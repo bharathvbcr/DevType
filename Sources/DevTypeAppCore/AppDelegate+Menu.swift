@@ -198,6 +198,20 @@ extension AppDelegate {
         menu.addItem(dictationItem)
         smartDictationMenuItem = dictationItem
 
+        menu.addItem(item(
+            loc.s("menu.dictationHistory"),
+            "waveform.badge.magnifyingglass",
+            #selector(openDictationHistory(_:))
+        ))
+
+        let studioItem = item(
+            loc.s("menu.transcriptionStudio"),
+            "waveform.badge.plus",
+            #selector(openTranscriptionStudio(_:))
+        )
+        menu.addItem(studioItem)
+        transcriptionStudioMenuItem = studioItem
+
         let speakItem = item(
             loc.s("menu.speakSelection"),
             "speaker.wave.2",
@@ -242,6 +256,26 @@ extension AppDelegate {
         recentSubmenu = recentMenu
         rebuildRecentMenu()
         menu.addItem(recentItem)
+
+        // Recent dictations submenu (populated lazily in menuWillOpen).
+        let recentDictationsItem = NSMenuItem(
+            title: loc.s("menu.recentDictations"),
+            action: nil,
+            keyEquivalent: ""
+        )
+        recentDictationsItem.image = DevTypeTheme.menuIcon("waveform")
+        let recentDictationsMenu = NSMenu()
+        let dictationsController = MainActor.assumeIsolated {
+            let controller = recentDictationsMenuController
+                ?? RecentDictationsMenuController(localization: loc)
+            recentDictationsMenuController = controller
+            return controller
+        }
+        recentDictationsMenu.delegate = dictationsController
+        recentDictationsItem.submenu = recentDictationsMenu
+        recentDictationsSubmenu = recentDictationsMenu
+        menu.addItem(recentDictationsItem)
+
         menu.addItem(item(
             loc.s("menu.recentActivity"),
             "list.bullet.rectangle",

@@ -28,38 +28,11 @@ enum AITransformFlow {
             return
         }
 
-        // The model being unavailable does not make every action unavailable. Open the
-        // panel with the ones that run locally and let it say why the list is short —
-        // Apple Intelligence needs macOS 26 and DevType supports macOS 14, so refusing
-        // outright turns most users away from transforms that would have worked.
-        //
-        // Refuse only when nothing at all would be offered; an empty picker is worse than
-        // the alert it replaced.
-        let modelUnavailable: AIModelAvailability.Reason?
-        switch AITextTransformSupport.availability {
-        case .available:
-            modelUnavailable = nil
-        case .unavailable(let reason):
-            guard !AITransformKind.palette(modelAvailable: false).isEmpty else {
-                softAlert(
-                    title: loc.s("ai.alert.unavailable.title"),
-                    message: localizedAvailability(reason, loc: loc),
-                    loc: loc
-                )
-                return
-            }
-            modelUnavailable = reason
-        }
-
-        // Before the selection read, and long before the model: `AIActionPanel` captures whatever
-        // is frontmost now as the source app, and `SourceAppDelivery` refuses to deliver into our
-        // own process. Invoked with a DevType window in front, every one of those steps runs — the
-        // read, the picker, the generation — and the finished result is then thrown away at the
-        // delivery guard. Asking the delivery's own entry gate up front turns a transform the user
-        // watched happen and lost into an instant, accurate refusal.
-        //
-        // `.noSourceSelection` already says the right thing ("DevType is in front, so there is no
-        // selected text behind it to read — switch to your text") in every shipped language.
+        // Resolve live availability asynchronously (so macOS 14+ local LLM endpoints are
+        // probed cleanly) right alongside the selection read. Refuse only when nothing at
+        // all would be offered.
+        hotkeyReadGeneration &+= 1
+        let generation = hotkeyReadGeneration
         if SourceAppDelivery.entryUnavailability(sourceApp: NSWorkspace.shared.frontmostApplication)
             == .ownProcess {
             softAlert(
@@ -80,8 +53,6 @@ enum AITransformFlow {
         // The read runs off main and can take its whole budget. Blocking main used to serialize
         // presses for free; now only the latest press may act on its result, so a second press
         // during the read cannot stack a second picker (or a stale alert) behind the first.
-        hotkeyReadGeneration &+= 1
-        let generation = hotkeyReadGeneration
         SelectionReader.readSelectionForExplicitAIAction { outcome in
             guard generation == hotkeyReadGeneration else { return }
             let selection: SelectionReader.Result
@@ -97,27 +68,58 @@ enum AITransformFlow {
                 return
             }
 
-            AIActionPanel.present(
-                input: selection.text,
-                source: selection.source,
-                loc: loc,
-                modelUnavailable: modelUnavailable
-            ) { picked, sourceApp in
-                // `picked.customInstructions` is the whole contract of a `.custom` pick — the
-                // kind's own prompt is a wrapper with no direction in it. Dropping it here (this
-                // argument was hard-coded `nil`) ran the model on nothing.
-                resolvePromptAndRun(
+            let presentPicker: @MainActor (AIModelAvailability) -> Void = { availability in
+                guard generation == hotkeyReadGeneration else { return }
+                let modelUnavailable: AIModelAvailability.Reason?
+                switch availability {
+                case .available:
+                    modelUnavailable = nil
+                case .unavailable(let reason):
+                    guard !AITransformKind.palette(modelAvailable: false).isEmpty else {
+                        softAlert(
+                            title: loc.s("ai.alert.unavailable.title"),
+                            message: localizedAvailability(reason, loc: loc),
+                            loc: loc
+                        )
+                        return
+                    }
+                    modelUnavailable = reason
+                }
+
+                AIActionPanel.present(
                     input: selection.text,
-                    picked: picked,
-                    sourceApp: sourceApp,
-                    forcePreview: picked.requiresPreview,
-                    replacing: selection.replacement,
-                    nestedSnippetLookup: nestedSnippetLookup(),
+                    source: selection.source,
                     loc: loc,
-                    checklistStore: checklistStore,
-                    onSnippetUsed: onSnippetUsed,
-                    onInject: onInject
-                )
+                    modelUnavailable: modelUnavailable
+                ) { picked, sourceApp in
+                    // `picked.customInstructions` is the whole contract of a `.custom` pick — the
+                    // kind's own prompt is a wrapper with no direction in it. Dropping it here (this
+                    // argument was hard-coded `nil`) ran the model on nothing.
+                    resolvePromptAndRun(
+                        input: selection.text,
+                        picked: picked,
+                        sourceApp: sourceApp,
+                        forcePreview: picked.requiresPreview,
+                        replacing: selection.replacement,
+                        nestedSnippetLookup: nestedSnippetLookup(),
+                        loc: loc,
+                        checklistStore: checklistStore,
+                        onSnippetUsed: onSnippetUsed,
+                        onInject: onInject
+                    )
+                }
+            }
+
+            let syncAvailability = AITextTransformSupport.availability
+            if case .available = syncAvailability {
+                MainActor.assumeIsolated {
+                    presentPicker(.available)
+                }
+                return
+            }
+            Task { @MainActor in
+                let liveAvailability = await AITransformRouter.shared.availability()
+                presentPicker(liveAvailability)
             }
         }
     }
@@ -143,20 +145,6 @@ enum AITransformFlow {
                 loc: loc
             )
             return
-        }
-
-        if picked.kind.requiresModel {
-            switch AITextTransformSupport.availability {
-            case .available:
-                break
-            case .unavailable(let reason):
-                softAlert(
-                    title: loc.s("ai.alert.unavailable.title"),
-                    message: localizedAvailability(reason, loc: loc),
-                    loc: loc
-                )
-                return
-            }
         }
 
         let frontmostApp = NSWorkspace.shared.frontmostApplication
@@ -186,18 +174,48 @@ enum AITransformFlow {
                 return
             }
 
-            resolvePromptAndRun(
-                input: selection.text,
-                picked: picked,
-                sourceApp: frontmostApp,
-                forcePreview: picked.requiresPreview,
-                replacing: selection.replacement,
-                nestedSnippetLookup: nestedSnippetLookup(),
-                loc: loc,
-                checklistStore: checklistStore,
-                onSnippetUsed: onSnippetUsed,
-                onInject: onInject
-            )
+            let continueDirectHotkey: @MainActor (AIModelAvailability) -> Void = { availability in
+                guard generation == hotkeyReadGeneration else { return }
+                if picked.kind.requiresModel, case .unavailable(let reason) = availability {
+                    softAlert(
+                        title: loc.s("ai.alert.unavailable.title"),
+                        message: localizedAvailability(reason, loc: loc),
+                        loc: loc
+                    )
+                    return
+                }
+
+                resolvePromptAndRun(
+                    input: selection.text,
+                    picked: picked,
+                    sourceApp: frontmostApp,
+                    forcePreview: picked.requiresPreview,
+                    replacing: selection.replacement,
+                    nestedSnippetLookup: nestedSnippetLookup(),
+                    loc: loc,
+                    checklistStore: checklistStore,
+                    onSnippetUsed: onSnippetUsed,
+                    onInject: onInject
+                )
+            }
+
+            if !picked.kind.requiresModel {
+                MainActor.assumeIsolated {
+                    continueDirectHotkey(.available)
+                }
+                return
+            }
+            let syncAvailability = AITextTransformSupport.availability
+            if case .available = syncAvailability {
+                MainActor.assumeIsolated {
+                    continueDirectHotkey(.available)
+                }
+                return
+            }
+            Task { @MainActor in
+                let liveAvailability = await AITransformRouter.shared.availability()
+                continueDirectHotkey(liveAvailability)
+            }
         }
     }
 
@@ -407,41 +425,55 @@ enum AITransformFlow {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
-        let modelUnavailable: AIModelAvailability.Reason?
-        switch AITextTransformSupport.availability {
-        case .available:
-            modelUnavailable = nil
-        case .unavailable(let reason):
-            guard !AITransformKind.palette(modelAvailable: false).isEmpty else {
-                softAlert(
-                    title: loc.s("ai.alert.unavailable.title"),
-                    message: localizedAvailability(reason, loc: loc),
-                    loc: loc
-                )
-                return
+        let presentPicker: @MainActor (AIModelAvailability) -> Void = { availability in
+            let modelUnavailable: AIModelAvailability.Reason?
+            switch availability {
+            case .available:
+                modelUnavailable = nil
+            case .unavailable(let reason):
+                guard !AITransformKind.palette(modelAvailable: false).isEmpty else {
+                    softAlert(
+                        title: loc.s("ai.alert.unavailable.title"),
+                        message: localizedAvailability(reason, loc: loc),
+                        loc: loc
+                    )
+                    return
+                }
+                modelUnavailable = reason
             }
-            modelUnavailable = reason
+
+            AIActionPanel.present(
+                input: input,
+                source: .live,
+                loc: loc,
+                modelUnavailable: modelUnavailable
+            ) { picked, _ in
+                resolvePromptAndRun(
+                    input: input,
+                    picked: picked,
+                    sourceApp: nil,
+                    forcePreview: true,
+                    replacing: nil,
+                    nestedSnippetLookup: defaultNestedSnippetLookup(),
+                    loc: loc,
+                    checklistStore: checklistStore,
+                    onInject: { text, _, _ in
+                        onComplete(text)
+                    }
+                )
+            }
         }
 
-        AIActionPanel.present(
-            input: input,
-            source: .live,
-            loc: loc,
-            modelUnavailable: modelUnavailable
-        ) { picked, _ in
-            resolvePromptAndRun(
-                input: input,
-                picked: picked,
-                sourceApp: nil,
-                forcePreview: true,
-                replacing: nil,
-                nestedSnippetLookup: defaultNestedSnippetLookup(),
-                loc: loc,
-                checklistStore: checklistStore,
-                onInject: { text, _, _ in
-                    onComplete(text)
-                }
-            )
+        let syncAvailability = AITextTransformSupport.availability
+        if case .available = syncAvailability {
+            MainActor.assumeIsolated {
+                presentPicker(.available)
+            }
+            return
+        }
+        Task { @MainActor in
+            let liveAvailability = await AITransformRouter.shared.availability()
+            presentPicker(liveAvailability)
         }
     }
 
@@ -538,35 +570,23 @@ enum AITransformFlow {
             return
         }
 
-        #if canImport(FoundationModels)
-        if #available(macOS 26.0, *) {
-            runDirectAsync(
-                input: input,
-                kind: kind,
-                sourceApp: sourceApp,
-                suspension: suspension,
-                loc: loc,
-                operationCenter: .shared,
-                startTransform: { completion in
-                    AITextTransformer.shared.transform(
-                        kind: kind,
-                        input: input,
-                        customInstructions: customInstructions,
-                        completionQueue: .main,
-                        completion: completion
-                    )
-                },
-                onInject: onInject
-            )
-            return
-        }
-        #endif
-
-        suspension.release()
-        softAlert(
-            title: loc.s("ai.alert.unavailable.title"),
-            message: localizedAvailability(.unsupportedOS, loc: loc),
-            loc: loc
+        runDirectAsync(
+            input: input,
+            kind: kind,
+            sourceApp: sourceApp,
+            suspension: suspension,
+            loc: loc,
+            operationCenter: .shared,
+            startTransform: { completion in
+                AITransformRouter.shared.transform(
+                    kind: kind,
+                    input: input,
+                    customInstructions: customInstructions,
+                    completionQueue: .main,
+                    completion: completion
+                )
+            },
+            onInject: onInject
         )
     }
 
@@ -689,6 +709,7 @@ enum AITransformFlow {
             title,
             detail: message,
             symbol: "exclamationmark.triangle.fill",
+            tone: .error,
             preempt: true
         )
     }

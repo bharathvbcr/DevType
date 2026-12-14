@@ -1972,24 +1972,35 @@ final class SourceContractTests: XCTestCase {
         )
 
         let dictation = try source("Sources/DevTypeAppCore/VoiceDictationController.swift")
-        for signature in [
-            "public func toggleDictation(",
-            "public func startHoldDictation(",
-            "public func startHandsFreeDictation("
+        // #212 moved the three entry points onto one path: beginDictationAttempt awaits the
+        // speech handoff and only then calls startDictation, and the entry points reach it
+        // (directly or via beginDictationIfIdle) without calling startDictation themselves.
+        let attempt = try SourceTree.functionBody("private func beginDictationAttempt(", in: dictation)
+        let handoff = try XCTUnwrap(
+            attempt.range(of: "await self.performSpeechHandoff()"),
+            "beginDictationAttempt must invoke and await performSpeechHandoff() before starting dictation"
+        )
+        let start = try XCTUnwrap(
+            attempt.range(of: "self.startDictation("),
+            "beginDictationAttempt must start dictation after speech handoff completes"
+        )
+        XCTAssertLessThan(
+            handoff.lowerBound,
+            start.lowerBound,
+            "beginDictationAttempt must await performSpeechHandoff() before calling startDictation"
+        )
+        let ifIdle = try SourceTree.functionBody("private func beginDictationIfIdle(", in: dictation)
+        XCTAssertTrue(ifIdle.contains("beginDictationAttempt("))
+        for (signature, route) in [
+            ("public func toggleDictation(", "beginDictationAttempt("),
+            ("public func startHoldDictation(", "beginDictationIfIdle("),
+            ("public func startHandsFreeDictation(", "beginDictationIfIdle(")
         ] {
             let body = try SourceTree.functionBody(signature, in: dictation)
-            let handoff = try XCTUnwrap(
-                body.range(of: "await self.performSpeechHandoff()"),
-                "\(signature) must invoke and await performSpeechHandoff() before starting dictation"
-            )
-            let start = try XCTUnwrap(
-                body.range(of: "self.startDictation("),
-                "\(signature) must start dictation after speech handoff completes"
-            )
-            XCTAssertLessThan(
-                handoff.lowerBound,
-                start.lowerBound,
-                "\(signature) must await performSpeechHandoff() before calling startDictation"
+            XCTAssertTrue(body.contains(route), "\(signature) must start through the handoff-awaiting path")
+            XCTAssertFalse(
+                body.contains("startDictation("),
+                "\(signature) must not call startDictation before the speech handoff"
             )
         }
     }

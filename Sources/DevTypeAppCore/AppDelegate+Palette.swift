@@ -77,6 +77,9 @@ extension AppDelegate {
         case .voiceDictation:
             VoiceDictationController.shared.toggleDictation(sourceApp: sourceApp)
 
+        case .openTranscriptionStudio:
+            openTranscriptionStudio(nil)
+
         case .speakSelection:
             runPaletteSpeakSelection(sourceApp: sourceApp, selection: selection)
 
@@ -192,17 +195,56 @@ extension AppDelegate {
         // The master AI switch above still does: this action lives on the AI surface, and
         // a user who turned that surface off should not find one of its rows still firing.
         if kind.requiresModel {
-            switch AITextTransformSupport.availability {
-            case .available:
-                break
-            case .unavailable(let reason):
-                DevTypeAlert.info(
-                    title: loc.s("ai.alert.unavailable.title"),
-                    message: AITransformFlow.localizedAvailability(reason, loc: loc)
+            let syncAvailability = AITextTransformSupport.availability
+            if case .available = syncAvailability {
+                continuePaletteAI(
+                    kind: kind,
+                    customInstructions: customInstructions,
+                    snippet: snippet,
+                    sourceApp: sourceApp,
+                    selection: selection
                 )
                 return
             }
+            let generation = paletteAIGeneration
+            Task { @MainActor [weak self] in
+                let availability = await AITransformRouter.shared.availability()
+                guard let self, generation == self.paletteAIGeneration else { return }
+                switch availability {
+                case .available:
+                    self.continuePaletteAI(
+                        kind: kind,
+                        customInstructions: customInstructions,
+                        snippet: snippet,
+                        sourceApp: sourceApp,
+                        selection: selection
+                    )
+                case .unavailable(let reason):
+                    DevTypeAlert.info(
+                        title: self.loc.s("ai.alert.unavailable.title"),
+                        message: AITransformFlow.localizedAvailability(reason, loc: self.loc)
+                    )
+                }
+            }
+            return
         }
+
+        continuePaletteAI(
+            kind: kind,
+            customInstructions: customInstructions,
+            snippet: snippet,
+            sourceApp: sourceApp,
+            selection: selection
+        )
+    }
+
+    private func continuePaletteAI(
+        kind: AITransformKind,
+        customInstructions: String?,
+        snippet: SnippetModel? = nil,
+        sourceApp: NSRunningApplication?,
+        selection: SelectionReader.Outcome
+    ) {
 
         switch selection {
         case .selection(let resolved):

@@ -161,6 +161,14 @@
 "prefs.ai.enable" = "온디바이스 AI 변환 사용";
 "prefs.ai.privacy" = "켜면 입력형 AI 트리거에 쓸 수 있도록 최상위 앱의 선택 텍스트를 관찰할 수 있습니다. 텍스트는 이 Mac에만 머물며 클라우드 API로 전송되지 않습니다. 기본값은 꺼짐입니다.";
 "prefs.ai.availability" = "모델 상태: %@";
+"prefs.ai.provider" = "AI 제공자";
+"prefs.ai.provider.automatic" = "자동 (Apple Intelligence → 로컬 LLM)";
+"prefs.ai.provider.appleIntelligence" = "Apple Intelligence";
+"prefs.ai.provider.localLLM" = "로컬 LLM (Ollama / LM Studio)";
+"prefs.ai.localLLM.modelLabel" = "AI 변환 모델";
+"prefs.ai.localLLM.useSharedModel" = "음성 모델 사용 (%@)";
+"prefs.ai.pill.localLLM" = "로컬 LLM";
+"prefs.ai.pill.onDevice" = "온디바이스";
 "prefs.ai.unsupported.hint" = "온디바이스 AI 변환에는 Apple Intelligence가 있는 macOS 26 이상이 필요합니다.";
 "prefs.ai.hotkey" = "AI 팔레트 단축키";
 "prefs.ai.hotkey.hint" = "현재 선택 위에 AI 동작 팔레트를 엽니다. 기본값은 ⌘⌥A입니다.";
@@ -238,6 +246,8 @@
 "prefs.voice.engine.whisper" = "로컬 Whisper(whisper.cpp)";
 "prefs.voice.speechModels.status.needsServer" = "로컬 서버를 찾을 수 없음";
 "prefs.voice.speechModels.status.needsSetup" = "설정 필요 — 음성 환경설정 참조";
+"prefs.voice.speechModels.status.needsModel" = "모델 다운로드 필요";
+"prefs.voice.speechModels.status.modelCorrupt" = "모델 검증 실패";
 "prefs.voice.speechModels.source.cloud" = "클라우드";
 "prefs.voice.gemini.keyLabel" = "Gemini API 키(macOS 키체인에 안전하게 저장)";
 "prefs.voice.gemini.placeholder.saved" = "키 저장됨(••••••••••••••••)";
@@ -283,6 +293,9 @@
 "prefs.voice.localLLM.ultraFast" = "%@ (1B — 매우 빠름)";
 "prefs.voice.options.card" = "스마트 받아쓰기 옵션";
 "prefs.voice.tone" = "출력 어조";
+"prefs.voice.language" = "받아쓰기 언어";
+"prefs.voice.language.auto" = "자동 감지";
+"prefs.voice.language.system" = "시스템 기본값";
 "prefs.voice.verbatim" = "원문 그대로 모드 (정리 없이 원본 받아쓰기)";
 "prefs.voice.verbatim.hint" = "원문 그대로 모드는 어조 규칙보다 우선합니다";
 "prefs.voice.perAppTone.card" = "앱별 어조 재정의";
@@ -310,6 +323,23 @@
 "prefs.voice.whisper.starting" = "시작 중…";
 "prefs.voice.whisper.external" = "실행 중 (DevType 외부에서 시작됨)";
 "prefs.voice.whisper.failed" = "Whisper 서버를 시작할 수 없습니다";
+"prefs.voice.whisper.model" = "Whisper 모델";
+"prefs.voice.whisper.download" = "다운로드";
+"prefs.voice.whisper.redownload" = "다시 다운로드";
+"prefs.voice.whisper.delete" = "삭제";
+"prefs.voice.whisper.deleteFailed" = "모델을 삭제할 수 없습니다";
+"prefs.voice.whisper.modelStatus.installed" = "검증 완료 및 준비됨";
+"prefs.voice.whisper.modelStatus.notDownloaded" = "다운로드되지 않음";
+"prefs.voice.whisper.modelStatus.corrupt" = "검증 실패 — 다시 다운로드 필요";
+"prefs.voice.whisper.diskUsageSummary" = "%@ — 디스크 사용량 %@";
+"prefs.voice.whisper.model.tinyEn" = "가장 빠른 영어 전용 모델 (약 78 MB)";
+"prefs.voice.whisper.model.tiny" = "가장 빠른 다국어 모델 (약 78 MB)";
+"prefs.voice.whisper.model.baseEn" = "균형 잡힌 영어 전용 모델 (약 148 MB)";
+"prefs.voice.whisper.model.base" = "균형 잡힌 다국어 모델 (약 148 MB)";
+"prefs.voice.whisper.model.smallEn" = "고정밀 영어 전용 모델 (약 488 MB)";
+"prefs.voice.whisper.model.small" = "고정밀 다국어 모델 (약 488 MB)";
+"prefs.voice.whisper.model.medium" = "최고 정밀 다국어 모델 (약 1.53 GB)";
+"prefs.voice.whisper.model.largeV3TurboQ5" = "양자화 Large v3 Turbo 다국어 모델 (약 574 MB)";
 "prefs.voice.tracing.reveal" = "기록 파일 보기…";
 "prefs.voice.tracing.delete" = "기록 삭제";
 "prefs.voice.terminalDiagnostics.delete" = "결과 기록 지우기";
@@ -403,6 +433,24 @@
 "prefs.hotkeys.speakSelection.hint" = "앱을 전환하지 않고 선택한 텍스트를 읽습니다. 다시 누르면 중지됩니다.";
 "prefs.hotkeys.pauseResumeSpeech" = "말하기 일시정지 또는 재개";
 "prefs.hotkeys.pauseResumeSpeech.hint" = "재생 중인 말하기를 일시정지하고 같은 위치에서 다시 시작합니다. 음성 HUD나 메뉴 막대를 사용하려면 설정하지 않고 두세요.";
+
+/* Voice History & Storage */
+"prefs.voice.history.card" = "받아쓰기 기록 및 저장 공간";
+"prefs.voice.history.audioRetention" = "오디오 녹음 보관 기간";
+"prefs.voice.history.transcriptRetention" = "받아쓰기 내용 보관 기간";
+"prefs.voice.history.diskCap" = "저장 공간 제한";
+"prefs.voice.history.hint" = "만료된 오디오 파일은 자동으로 정리되며 받아쓰기 내용은 자체 보관 기간이 끝날 때까지 검색할 수 있습니다. 저장 공간이 한도에 도달하면 오래된 오디오 녹음부터 제거됩니다.";
+"prefs.voice.history.open" = "받아쓰기 기록 열기…";
+"prefs.voice.history.retention.1h" = "1시간";
+"prefs.voice.history.retention.24h" = "24시간";
+"prefs.voice.history.retention.3d" = "3일";
+"prefs.voice.history.retention.7d" = "7일";
+"prefs.voice.history.retention.30d" = "30일";
+"prefs.voice.history.retention.90d" = "90일";
+"prefs.voice.history.diskCap.100mb" = "100 MB";
+"prefs.voice.history.diskCap.250mb" = "250 MB";
+"prefs.voice.history.diskCap.500mb" = "500 MB";
+"prefs.voice.history.diskCap.1gb" = "1 GB";
 
 /* Vault Sync */
 "prefs.advanced.vaultSync.card" = "보관함 동기화";

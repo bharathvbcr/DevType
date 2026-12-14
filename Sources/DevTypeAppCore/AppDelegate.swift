@@ -22,6 +22,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var snippetManagerRenderedLanguage: AppLanguage?
     var permissionWindowController: NSWindowController?
     var onboardingWindowController: NSWindowController?
+    var transcriptionStudioWindowController: TranscriptionStudioWindowController?
+    var crashReporterWindowController: CrashReporterWindowController?
+    /// Pending crash incident deferred while Setup or Permission Recovery is open.
+    var deferredCrashIncident: CrashIncidentRecord?
     var statusToggleMenuItem: NSMenuItem?
     /// Shown only while speech playback is active. See `refreshStatusItemUI`.
     var pauseResumeSpeakingMenuItem: NSMenuItem?
@@ -47,6 +51,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var openAtLoginMenuItem: NSMenuItem?
     var inlineSearchMenuItem: NSMenuItem?
     var smartDictationMenuItem: NSMenuItem?
+    var transcriptionStudioMenuItem: NSMenuItem?
     var speakSelectionMenuItem: NSMenuItem?
     var shortcutsToggleMenuItem: NSMenuItem?
     var conflictsToggleMenuItem: NSMenuItem?
@@ -59,6 +64,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var menuHeaderAccessibilityHost: NSView?
     var menuHeaderVersion = "1.0.0"
     var recentSubmenu: NSMenu?
+    var recentDictationsSubmenu: NSMenu?
+    var recentDictationsMenuController: RecentDictationsMenuController?
     /// IDs only: each menu rebuild and click resolves through the live library so edits,
     /// disables, deletions, and secret conversions cannot insert a stale snapshot.
     var recentSnippetIDs: [UUID] = []
@@ -113,6 +120,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Token for the Setup window's close observer, so re-creating the window cannot register a
     /// second one against the same notification.
     var onboardingCloseObserver: NSObjectProtocol?
+    /// Token for the Permission Recovery window's close observer so deferred Crash Reporter
+    /// presentation can resume once Recovery closes.
+    var permissionRecoveryCloseObserver: NSObjectProtocol?
     let hotkeyManager = HotkeyManager()
     let loc = LocalizationManager.shared
     /// Strong owner of the weakly registered `ThemeEngine` subscription.
@@ -213,6 +223,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
                onboarding.view.window?.isVisible == true {
                 onboarding.refreshLocalization()
             }
+            if let crashReporter = self?.crashReporterWindowController,
+               crashReporter.window?.isVisible == true {
+                crashReporter.refreshLocalization()
+            }
         }
 
         NotificationCenter.default.addObserver(
@@ -262,6 +276,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         )
 
         presentOnboardingOrRecoveryIfNeeded()
+        DispatchQueue.main.async { [weak self] in
+            self?.presentCrashReporterIfNeeded()
+        }
         warnIfCompetitorExpandersRunning()
         // Tap-failure alert is wired via coordinator `onTapStartFailed` (start + Finish refresh).
         refreshStatusItemUI()
@@ -300,7 +317,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         VoiceSpeechController.shared.stopForTermination()
         PreferencesWindowController.shared.stopSpeechPreview()
 
-        // A server DevType spawned must not outlive it.
+        // A server DevType spawned must not outlive it. A resident embedded Whisper context needs
+        // no unload here: process exit releases it, and an async unload would not run anyway.
         WhisperServerController.shared.stopIfManaged()
         speechSelectionGeneration &+= 1
         speechController.stop()
@@ -366,6 +384,10 @@ extension AppDelegate {
     var menuHeaderStatusPillForTesting: PillBadgeView? { menuHeaderStatusPill }
     var checkForUpdatesMenuItemForTesting: NSMenuItem? { checkForUpdatesMenuItem }
     var undoAIMenuItemForTesting: NSMenuItem? { undoAIMenuItem }
+    var recentDictationsSubmenuForTesting: NSMenu? { recentDictationsSubmenu }
+    var recentDictationsMenuControllerForTesting: RecentDictationsMenuController? {
+        recentDictationsMenuController
+    }
     func rebuildMenuForTesting() { rebuildMenu() }
     func updateDynamicMenuItemsForTesting() { updateDynamicMenuItems() }
     func refreshStatusItemUIForTesting() { refreshStatusItemUI() }
