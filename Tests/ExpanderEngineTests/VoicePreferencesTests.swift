@@ -310,4 +310,46 @@ final class VoicePreferencesTests: XCTestCase {
         XCTAssertEqual(VoicePreferences.speechSynthesisVolume, VoicePreferences.defaultSpeechSynthesisVolume, accuracy: 0.0001)
         XCTAssertEqual(VoicePreferences.defaultSpeechRate, VoicePreferences.defaultSpeechSynthesisRate, accuracy: 0.0001)
     }
+
+    func testSpeechRatePresetMappingAnchorsDefaultRateAndRoundTrips() {
+        XCTAssertEqual(SpeechRatePreset.allCases.map(\.segmentTitle), ["0.75x", "1.0x", "1.25x", "1.5x"])
+
+        // Default raw rate (0.5) is anchored at 1.00x.
+        XCTAssertEqual(SpeechRatePreset.normal.rawRate, VoicePreferences.defaultSpeechRate, accuracy: 0.0001)
+        XCTAssertEqual(SpeechRatePreset.multiplier(forRawRate: VoicePreferences.defaultSpeechRate), 1.00, accuracy: 0.0001)
+        XCTAssertEqual(SpeechRatePreset.formatMultiplier(forRawRate: VoicePreferences.defaultSpeechRate), "1.00x")
+
+        // Endpoints map 0.50x -> 0.0 and 2.00x -> 1.0.
+        XCTAssertEqual(SpeechRatePreset.rawRate(forMultiplier: 0.50), VoicePreferences.speechRateRange.lowerBound, accuracy: 0.0001)
+        XCTAssertEqual(SpeechRatePreset.rawRate(forMultiplier: 2.00), VoicePreferences.speechRateRange.upperBound, accuracy: 0.0001)
+        XCTAssertEqual(SpeechRatePreset.multiplier(forRawRate: VoicePreferences.speechRateRange.lowerBound), 0.50, accuracy: 0.0001)
+        XCTAssertEqual(SpeechRatePreset.multiplier(forRawRate: VoicePreferences.speechRateRange.upperBound), 2.00, accuracy: 0.0001)
+
+        // All named presets round-trip and match cleanly.
+        let expectedRawRates: [(SpeechRatePreset, Float, String)] = [
+            (.slow, 0.25, "0.75x"),
+            (.normal, 0.50, "1.00x"),
+            (.fast, 0.625, "1.25x"),
+            (.faster, 0.75, "1.50x")
+        ]
+        for (preset, expectedRaw, expectedFormatted) in expectedRawRates {
+            XCTAssertEqual(preset.rawRate, expectedRaw, accuracy: 0.0001)
+            XCTAssertEqual(SpeechRatePreset.multiplier(forRawRate: preset.rawRate), preset.multiplier, accuracy: 0.0001)
+            XCTAssertEqual(SpeechRatePreset.matching(rawRate: preset.rawRate), preset)
+            XCTAssertEqual(SpeechRatePreset.formatMultiplier(forRawRate: preset.rawRate), expectedFormatted)
+        }
+
+        // Custom non-preset raw rate does not match any preset and still round-trips.
+        let customMultiplier: Float = 1.35
+        let customRaw = SpeechRatePreset.rawRate(forMultiplier: customMultiplier)
+        XCTAssertNil(SpeechRatePreset.matching(rawRate: customRaw))
+        XCTAssertEqual(SpeechRatePreset.multiplier(forRawRate: customRaw), customMultiplier, accuracy: 0.001)
+        XCTAssertEqual(SpeechRatePreset.formatMultiplier(forRawRate: customRaw), "1.35x")
+
+        // Out-of-bounds and non-finite multipliers clamp safely.
+        XCTAssertEqual(SpeechRatePreset.clampMultiplier(0.1), 0.50, accuracy: 0.0001)
+        XCTAssertEqual(SpeechRatePreset.clampMultiplier(5.0), 2.00, accuracy: 0.0001)
+        XCTAssertEqual(SpeechRatePreset.clampMultiplier(.nan), 1.00, accuracy: 0.0001)
+        XCTAssertEqual(SpeechRatePreset.clampMultiplier(.infinity), 1.00, accuracy: 0.0001)
+    }
 }

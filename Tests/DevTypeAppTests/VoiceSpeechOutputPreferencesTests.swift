@@ -95,7 +95,8 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
         controller.voiceSpeechRateSlider.doubleValue = 0.75
         controller.voiceSpeechRateSliderChanged(controller.voiceSpeechRateSlider)
         XCTAssertEqual(VoicePreferences.speechRate, 0.75, accuracy: 0.001)
-        XCTAssertEqual(controller.voiceSpeechRateValueLabel.stringValue, "75%")
+        XCTAssertEqual(controller.voiceSpeechRateValueLabel.stringValue, "1.50x")
+        XCTAssertEqual(controller.voiceSpeechRatePresetsControl.selectedSegment, 3)
 
         controller.voiceSpeechPitchSlider.doubleValue = 1.5
         controller.voiceSpeechPitchSliderChanged(controller.voiceSpeechPitchSlider)
@@ -233,8 +234,16 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
         controller.reload()
 
         XCTAssertEqual(
+            controller.voiceSpeechEnabledSwitch.accessibilityLabel(),
+            LocalizationManager.shared.s("prefs.voice.speech.enable")
+        )
+        XCTAssertEqual(
             controller.voiceSpeechVoicePopup.accessibilityLabel(),
             LocalizationManager.shared.s("prefs.voice.speech.voice")
+        )
+        XCTAssertEqual(
+            controller.voiceSpeechRatePresetsControl.accessibilityLabel(),
+            LocalizationManager.shared.s("prefs.voice.speech.ratePresets")
         )
         XCTAssertEqual(
             controller.voiceSpeechRateSlider.accessibilityLabel(),
@@ -258,14 +267,104 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
         )
     }
 
+    func testRatePresetSegmentsSyncWithSliderAndCustomDragClearsPresetSelection() {
+        let mock = MockSpeechSynthesizer()
+        let controller = VoicePreferencesViewController(speechSynthesizer: mock)
+        _ = controller.view
+        controller.reload()
+
+        // Default 0.5 raw rate anchors at 1.00x (segment 1) with midpoint tick marks.
+        XCTAssertEqual(controller.voiceSpeechRatePresetsControl.selectedSegment, 1)
+        XCTAssertEqual(controller.voiceSpeechRateValueLabel.stringValue, "1.00x")
+        XCTAssertEqual(controller.voiceSpeechRateSlider.numberOfTickMarks, 5)
+        XCTAssertFalse(controller.voiceSpeechRateSlider.allowsTickMarkValuesOnly)
+
+        let expectedBySegment: [(Int, SpeechRatePreset, String)] = [
+            (0, .slow, "0.75x"),
+            (1, .normal, "1.00x"),
+            (2, .fast, "1.25x"),
+            (3, .faster, "1.50x")
+        ]
+        for (segment, preset, expectedReadout) in expectedBySegment {
+            controller.voiceSpeechRatePresetsControl.selectedSegment = segment
+            controller.voiceSpeechRatePresetChanged(controller.voiceSpeechRatePresetsControl)
+
+            XCTAssertEqual(VoicePreferences.speechRate, preset.rawRate, accuracy: 0.001)
+            XCTAssertEqual(controller.voiceSpeechRateSlider.doubleValue, Double(preset.rawRate), accuracy: 0.001)
+            XCTAssertEqual(controller.voiceSpeechRateValueLabel.stringValue, expectedReadout)
+            XCTAssertEqual(controller.voiceSpeechRatePresetsControl.selectedSegment, segment)
+        }
+
+        // Dragging to a non-preset value formats in %.2fx and clears the preset segment.
+        let customRaw = SpeechRatePreset.rawRate(forMultiplier: 1.35)
+        controller.voiceSpeechRateSlider.doubleValue = Double(customRaw)
+        controller.voiceSpeechRateSliderChanged(controller.voiceSpeechRateSlider)
+
+        XCTAssertEqual(VoicePreferences.speechRate, customRaw, accuracy: 0.001)
+        XCTAssertEqual(controller.voiceSpeechRateValueLabel.stringValue, "1.35x")
+        XCTAssertEqual(controller.voiceSpeechRatePresetsControl.selectedSegment, -1)
+    }
+
+    func testReadAloudHeaderSwitchCollapsesControlsStopsPreviewAndRestoresSavedState() throws {
+        VoicePreferences.speechVoiceIdentifier = "com.apple.voice.ja-JP.Kyoko"
+        VoicePreferences.speechRate = SpeechRatePreset.fast.rawRate
+        VoicePreferences.speechPitch = 1.2
+        VoicePreferences.speechVolume = 0.6
+
+        let mock = MockSpeechSynthesizer()
+        let controller = VoicePreferencesViewController(speechSynthesizer: mock)
+        _ = controller.view
+        controller.reload()
+
+        let loc = LocalizationManager.shared
+        let statusPill = try XCTUnwrap(controller.voiceSpeechStatusPill)
+
+        XCTAssertEqual(controller.voiceSpeechEnabledSwitch.state, .on)
+        XCTAssertEqual(statusPill.accessibilityValue() as? String, loc.s("prefs.voice.speech.status.enabled"))
+        XCTAssertFalse(controller.speechControlsContainer.isHidden)
+        XCTAssertTrue(controller.speechDisabledNoticeLabel.isHidden)
+
+        // Start a preview, then disable Read Aloud from the header switch.
+        controller.voiceSpeechPreviewButtonTapped()
+        XCTAssertTrue(mock.isSpeaking)
+
+        controller.voiceSpeechEnabledSwitch.state = .off
+        controller.voiceSpeechEnabledSwitchChanged(controller.voiceSpeechEnabledSwitch)
+
+        XCTAssertFalse(mock.isSpeaking)
+        XCTAssertFalse(VoicePreferences.isSpeechSynthesisEnabled)
+        XCTAssertFalse(UserDefaults.standard.bool(forKey: VoicePreferences.ttsEnabledKey))
+        XCTAssertTrue(controller.speechControlsContainer.isHidden)
+        XCTAssertFalse(controller.speechDisabledNoticeLabel.isHidden)
+        XCTAssertEqual(statusPill.accessibilityValue() as? String, loc.s("prefs.voice.speech.status.disabled"))
+
+        // Re-enabling persists true, expands controls, and preserves previously saved settings.
+        controller.voiceSpeechEnabledSwitch.state = .on
+        controller.voiceSpeechEnabledSwitchChanged(controller.voiceSpeechEnabledSwitch)
+
+        XCTAssertTrue(VoicePreferences.isSpeechSynthesisEnabled)
+        XCTAssertTrue(UserDefaults.standard.bool(forKey: VoicePreferences.ttsEnabledKey))
+        XCTAssertFalse(controller.speechControlsContainer.isHidden)
+        XCTAssertTrue(controller.speechDisabledNoticeLabel.isHidden)
+        XCTAssertEqual(statusPill.accessibilityValue() as? String, loc.s("prefs.voice.speech.status.enabled"))
+        XCTAssertEqual(controller.voiceSpeechVoicePopup.indexOfSelectedItem, 2)
+        XCTAssertEqual(controller.voiceSpeechRateValueLabel.stringValue, "1.25x")
+        XCTAssertEqual(controller.voiceSpeechRatePresetsControl.selectedSegment, 2)
+    }
+
     func testSpeechOutputLocalizationKeysExistAcrossEnglishJapaneseAndKorean() {
         let expectedKeys = [
             "prefs.tab.voice.subtitle",
             "prefs.voice.speech.card",
+            "prefs.voice.speech.enable",
+            "prefs.voice.speech.status.enabled",
+            "prefs.voice.speech.status.disabled",
+            "prefs.voice.speech.disabledNotice",
             "prefs.voice.speech.hint",
             "prefs.voice.speech.voice",
             "prefs.voice.speech.voice.systemDefault",
             "prefs.voice.speech.rate",
+            "prefs.voice.speech.ratePresets",
             "prefs.voice.speech.pitch",
             "prefs.voice.speech.volume",
             "prefs.voice.speech.preview",
