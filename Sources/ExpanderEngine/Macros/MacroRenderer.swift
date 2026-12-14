@@ -25,6 +25,8 @@ public struct MacroExpansionResult: Equatable {
     /// UTF-16 offset from start (DevType caret style).
     public let cursorOffset: Int?
     public let trailingKeys: [String]
+    /// True when any `%key:` token appeared before trailing position during rendering.
+    public let hasInlineKey: Bool
     public let fillFields: [FillField]
     public let needsFillIn: Bool
     public let failure: MacroRenderFailure?
@@ -40,11 +42,13 @@ public struct MacroExpansionResult: Equatable {
         fillFields: [FillField],
         needsFillIn: Bool,
         failure: MacroRenderFailure? = nil,
-        literalRanges: [NSRange] = []
+        literalRanges: [NSRange] = [],
+        hasInlineKey: Bool = false
     ) {
         self.text = text
         self.cursorOffset = cursorOffset
         self.trailingKeys = trailingKeys
+        self.hasInlineKey = hasInlineKey
         self.fillFields = fillFields
         self.needsFillIn = needsFillIn
         self.failure = failure
@@ -193,7 +197,8 @@ public enum MacroRenderer {
             fillFields: fields,
             needsFillIn: needsFillIn,
             failure: mustacheResult.failure,
-            literalRanges: document.failure == nil ? document.literals : []
+            literalRanges: document.failure == nil ? document.literals : [],
+            hasInlineKey: document.failure == nil ? teResult.hasInlineKey : false
         )
     }
 

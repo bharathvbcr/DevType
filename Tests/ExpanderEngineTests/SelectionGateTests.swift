@@ -487,12 +487,12 @@ final class SelectionGateTests: XCTestCase {
         let failures: [SelectionReader.Failure] = [
             .accessibilityUntrusted,
             .secureInputActive,
+            .concealedSelection,
             .appMuted("com.apple.Safari"),
             .noFocusedElement,
             .noSourceSelection,
             .emptySelection,
             .selectionTooLarge(999_999),
-            .concealedClipboard
         ]
         for language in AppLanguage.concreteCases {
             let table = LocalizationManager.stringTable(for: language)

@@ -547,7 +547,7 @@ public enum SelectionReader {
                     outcome = rescued
                 }
             case .concealedPayload:
-                outcome = .failure(.concealedClipboard)
+                outcome = .failure(.concealedSelection)
             case .boardUnchanged, .noStringOnBoard, .postFailed,
                  .sourceAppChanged, .secureInputActive, .clipboardChanged:
                 break

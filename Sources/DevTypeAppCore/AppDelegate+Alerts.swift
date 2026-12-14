@@ -89,6 +89,19 @@ extension AppDelegate {
         }
     }
 
+    /// Mirrors `presentLibraryHealthIfNeeded()`: observes `VaultHealthMonitor.shared` so master
+    /// key ACL mismatches, unreadable live archives, quarantined `.unreadable` copies, and pending
+    /// legacy accounts surface immediately in the status item and Secrets menu.
+    func presentVaultHealthIfNeeded() {
+        let monitor = VaultHealthMonitor.shared
+        monitor.start()
+        vaultHealthToken = monitor.addObserver { [weak self] _ in
+            guard let self else { return }
+            self.refreshStatusItemUI()
+            self.rebuildSecretsMenu()
+        }
+    }
+
     func presentTapFailedAlert() {
         // The wizard drives `refresh(presentTapFailureAlert: true)` from Request, Open Settings,
         // and each Verify/Done render, so a machine that cannot install the tap would throw a

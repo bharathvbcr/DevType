@@ -452,8 +452,8 @@ public final class PasteboardBroker {
     /// Invalidates any in-flight expansion restore so a later restore cannot clobber
     /// the copied text, and so `changeCount` tracking stays coherent with ownership.
     @discardableResult
-    public func writeUserClipboardString(_ string: String) -> Bool {
-        writeUserClipboard(representations: [(.string, Data(string.utf8))], pasteboard: .general)
+    public func writeUserClipboardString(_ string: String, pasteboard: NSPasteboard = .general) -> Bool {
+        writeUserClipboard(representations: [(.string, Data(string.utf8))], pasteboard: pasteboard)
     }
 
     /// A deliberate image copy uses the same checked publication and recovery as a text copy.
@@ -2086,30 +2086,58 @@ public final class PasteboardBroker {
         return capture
     }
 
+    /// Pure check: true when `org.nspasteboard.ConcealedType` appears either in top-level board
+    /// types or on any individual item of a multi-item board. Inspects declared types only so
+    /// lazy data providers are never materialized.
+    static func hasConcealedPayload(
+        types: [NSPasteboard.PasteboardType]?,
+        itemTypes: [[NSPasteboard.PasteboardType]]? = nil
+    ) -> Bool {
+        if let types, types.contains(concealedType) {
+            return true
+        }
+        if let itemTypes, itemTypes.contains(where: { $0.contains(concealedType) }) {
+            return true
+        }
+        return false
+    }
+
+    static func hasConcealedPayload(on pasteboard: NSPasteboard) -> Bool {
+        hasConcealedPayload(
+            types: pasteboard.types,
+            itemTypes: pasteboard.pasteboardItems?.map(\.types)
+        )
+    }
+
     /// A lazy string read can run target-app code. Check origin, clipboard ownership, and
-    /// nspasteboard.org privacy markers before touching `.string` so concealed payloads are
-    /// refused before any bytes enter memory; re-check origin and ownership after the read so
-    /// text from a superseding writer is never attributed to the source.
+    /// nspasteboard.org privacy markers on both sides of that I/O so concealed payloads are
+    /// refused before any bytes enter memory (and also if a lazy provider adds concealed markers
+    /// during the read), and text from a superseding writer is never attributed to the source.
     static func readObservedCopy(
         expectedChangeCount: Int,
         currentChangeCount: () -> Int,
         boundaryFailure: () -> CopyCaptureOutcome?,
         readTypes: () -> [NSPasteboard.PasteboardType]? = { nil },
+        hasConcealedType: () -> Bool = { false },
         readString: () -> String?
     ) -> CopyCaptureOutcome {
         if let failure = boundaryFailure() { return failure }
         guard currentChangeCount() == expectedChangeCount else { return .clipboardChanged }
-        let markers = ClipboardPrivacyMarkers.from(types: readTypes())
+        let preReadMarkers = ClipboardPrivacyMarkers.from(types: readTypes())
         if let failure = boundaryFailure() { return failure }
         guard currentChangeCount() == expectedChangeCount else { return .clipboardChanged }
-        if markers.isConcealed {
+        if preReadMarkers.isConcealed || hasConcealedType() {
             return .concealedPayload
         }
         let text = readString()
         if let failure = boundaryFailure() { return failure }
         guard currentChangeCount() == expectedChangeCount else { return .clipboardChanged }
+        let postReadMarkers = ClipboardPrivacyMarkers.from(types: readTypes())
+        if postReadMarkers.isConcealed || hasConcealedType() {
+            return .concealedPayload
+        }
         guard let text else { return .noStringOnBoard }
-        return .captured(text, markers: markers)
+        return .captured(text, markers: preReadMarkers.union(postReadMarkers))
     }
 
     /// §1.7: bounded pasteboard snapshot. See `snapshotMaxItems` for the tradeoff.

@@ -159,7 +159,7 @@ final class SpeechTriggerEngineTests: XCTestCase {
             concealedDelivered.fulfill()
         }
         wait(for: [concealedDelivered], timeout: 15)
-        XCTAssertEqual(concealedOutcome, .failure(.concealedClipboard))
+        XCTAssertEqual(concealedOutcome, .failure(.concealedSelection))
 
         let transientDelivered = expectation(description: "transient outcome delivered")
         var transientOutcome: SelectionReader.Outcome?

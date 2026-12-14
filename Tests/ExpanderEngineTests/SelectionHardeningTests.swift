@@ -1567,8 +1567,8 @@ final class SelectionHardeningTests: XCTestCase {
     /// would silently merge two different causes into one histogram bucket.
     func testAllFailureLabelsRemainDistinct() {
         let failures: [SelectionReader.Failure] = [
-            .accessibilityUntrusted, .secureInputActive, .appMuted("x"),
-            .noFocusedElement, .emptySelection, .selectionTooLarge(1), .concealedClipboard
+            .accessibilityUntrusted, .secureInputActive, .concealedSelection, .appMuted("x"),
+            .noFocusedElement, .emptySelection, .selectionTooLarge(1),
         ]
         XCTAssertEqual(Set(failures.map(\.diagnosticLabel)).count, failures.count)
         XCTAssertEqual(Set(failures.map(\.messageKey)).count, failures.count)

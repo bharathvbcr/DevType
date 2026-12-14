@@ -19,11 +19,11 @@
 "ai.selection.unavailable.title" = "선택을 읽을 수 없음";
 "ai.selection.fail.axUntrusted" = "손쉬운 사용 권한이 꺼져 있어 선택 영역을 읽을 수 없습니다. 권한 복구에서 다시 허용한 뒤 시도하세요.";
 "ai.selection.fail.secureInput" = "보안 입력이 활성화되어 macOS가 선택 영역 읽기를 차단합니다. 어딘가의 암호 입력란이 키보드를 점유하고 있습니다 — 일반 텍스트 필드를 클릭한 뒤 다시 시도하세요.";
+"ai.selection.fail.concealed" = "선택 영역이 숨김(비밀) 콘텐츠로 표시되어 DevType이 읽기를 거부했습니다. 일반 텍스트를 선택한 뒤 다시 시도하세요.";
 "ai.selection.fail.muted" = "%@에서 DevType이 음소거되어 있습니다. 환경설정 → 앱에서 음소거를 해제하세요.";
 "ai.selection.fail.noFocus" = "키보드 포커스를 가진 텍스트 필드가 없어 읽을 선택 영역이 없습니다. 텍스트를 클릭해 선택한 뒤 다시 시도하세요.";
 "ai.selection.fail.noSource" = "DevType이 앞에 있어 뒤쪽에서 읽을 선택 영역이 없습니다. 원하는 텍스트가 있는 앱으로 이동해 선택한 뒤 단축키를 다시 사용하세요.";
 "ai.selection.fail.tooLarge" = "선택한 텍스트가 %@자로, AI 작업 한도인 %@자를 초과합니다. 더 짧은 부분을 선택한 뒤 다시 시도하세요.";
-"ai.selection.fail.concealed" = "선택한 텍스트가 숨김(암호 또는 비밀 등)으로 표시되어 있어 DevType이 읽기를 거부했습니다.";
 "ai.error.emptyInput" = "변환할 텍스트가 없습니다.";
 "ai.error.missingInstructions" = "사용자 지정 변환은 직접 작성한 지시문이 전부인데, 이 변환에는 지시문이 없습니다. 모델에 아무것도 보내지 않았습니다.";
 "ai.preview.subtitle" = "결과를 확인한 뒤 바꾸기, 복사, 다시 시도, 취소를 하세요.";

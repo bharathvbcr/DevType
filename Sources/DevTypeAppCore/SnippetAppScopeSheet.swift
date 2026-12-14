@@ -58,8 +58,14 @@ enum SnippetAppScopeSheet {
             scope: scope,
             loc: loc,
             onFinish: { result in
-                presenter.dismiss {
-                    completion(result)
+                if let result {
+                    presenter.dismiss {
+                        completion(result)
+                    }
+                } else {
+                    presenter.requestCancel(loc: loc) {
+                        completion(nil)
+                    }
                 }
             }
         )
@@ -74,8 +80,11 @@ enum SnippetAppScopeSheet {
         panel.cancelHandler = { [weak controller] in
             controller?.cancelFromKeyboard()
         }
+        controller.rebuildKeyViewLoop(in: panel)
 
-        presenter.present(window: panel, controller: controller, from: hostWindow)
+        presenter.present(window: panel, controller: controller, from: hostWindow) {
+            controller.focusInitialControl()
+        }
     }
 
     static func dismiss() {
@@ -85,7 +94,7 @@ enum SnippetAppScopeSheet {
 
 // MARK: - Controller
 
-final class AppScopeController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
+final class AppScopeController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, ThemeReactive, ModalSheetDirtyStateChecking {
 
     /// Which of the two lists is on screen. Both are kept in memory either way.
     private enum Mode: Int {
@@ -93,6 +102,7 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
         case never
     }
 
+    private let initialScope: SnippetAppScope
     private var includeApps: [String]
     private var excludeApps: [String]
     private let loc: LocalizationManager
@@ -104,11 +114,16 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
     private var mode: Mode = .only
     private let modeControl = NSSegmentedControl()
     private let tableView = NSTableView()
-    let bundleField = GlassTextField()
+    let bundleField = GlassTextField(style: .footnote, minimumHeight: 24)
     private let summaryLabel = DevTypeTheme.makeLabel(
         "", style: .micro, color: DevTypeTheme.textTertiary, wrapping: true
     )
+    private var chooseButton: NSButton?
     private var removeButton: NSButton?
+    private var listScrollHeightConstraint: NSLayoutConstraint?
+    private var cancelButton: NSButton?
+    private var doneButton: CapsuleButton?
+    let keyViewLoopCoordinator = KeyViewLoopCoordinator()
 
     init(
         scope: SnippetAppScope,
@@ -117,6 +132,7 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
         feedbackSound: @escaping () -> Void = { NSSound.beep() },
         onFinish: @escaping (SnippetAppScope?) -> Void
     ) {
+        self.initialScope = scope
         self.includeApps = scope.includeApps
         self.excludeApps = scope.excludeApps
         self.loc = loc
@@ -143,6 +159,10 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
         SnippetAppScope(includeApps: includeApps, excludeApps: excludeApps)
     }
 
+    var hasUnsavedChanges: Bool {
+        scope != initialScope
+    }
+
     override func loadView() {
         let glass = GlassContainerView(
             cornerRadius: DevTypeTheme.Radius.panel,
@@ -151,6 +171,10 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
         )
         glass.frame = NSRect(origin: .zero, size: SnippetAppScopeSheet.panelSize)
         let root = glass.contentView
+        let sheetScroll = ThemedSheetScrollContainer()
+        root.addSubview(sheetScroll)
+        let body = sheetScroll.bodyView
+        let footer = sheetScroll.footerView
 
         let badge = IconBadgeView(symbol: "macwindow.on.rectangle", tint: DevTypeTheme.accent, size: 34)
         badge.translatesAutoresizingMaskIntoConstraints = false
@@ -193,9 +217,7 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
         tableView.addTableColumn(column)
         scroll.documentView = tableView
 
-        bundleField.translatesAutoresizingMaskIntoConstraints = false
         bundleField.placeholderString = loc.s("appscope.bundleID.placeholder")
-        bundleField.dtBindFont(style: .footnote)
         bundleField.target = self
         bundleField.action = #selector(addTyped)
         bundleField.setAccessibilityLabel(loc.s("appscope.bundleID.placeholder"))
@@ -205,6 +227,7 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
         )
         chooseButton.translatesAutoresizingMaskIntoConstraints = false
         chooseButton.bezelStyle = .rounded
+        self.chooseButton = chooseButton
 
         let remove = NSButton(title: loc.s("appscope.remove"), target: self, action: #selector(removeSelected))
         remove.translatesAutoresizingMaskIntoConstraints = false
@@ -216,24 +239,39 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
         cancel.translatesAutoresizingMaskIntoConstraints = false
         cancel.bezelStyle = .rounded
         cancel.keyEquivalent = "\u{1b}"
+        cancelButton = cancel
 
         let done = CapsuleButton(title: loc.s("common.done"), target: self, action: #selector(doneTapped))
         done.translatesAutoresizingMaskIntoConstraints = false
         done.keyEquivalent = "\r"
+        doneButton = done
 
-        for view in [badge, title, modeControl, summaryLabel, scroll, bundleField, chooseButton, remove, cancel, done] {
-            root.addSubview(view)
+        for view in [badge, title, modeControl, summaryLabel, scroll, bundleField, chooseButton, remove] {
+            body.addSubview(view)
+        }
+        for view in [cancel, done] {
+            footer.addSubview(view)
         }
 
+        let scrollHeight = scroll.heightAnchor.constraint(
+            equalToConstant: ThemeEngine.shared.snapshot.scaled(150)
+        )
+        listScrollHeightConstraint = scrollHeight
+
         NSLayoutConstraint.activate([
-            badge.topAnchor.constraint(equalTo: root.topAnchor, constant: 18),
-            badge.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
+            sheetScroll.topAnchor.constraint(equalTo: root.topAnchor),
+            sheetScroll.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            sheetScroll.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            sheetScroll.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+
+            badge.topAnchor.constraint(equalTo: body.topAnchor, constant: 18),
+            badge.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 20),
             title.centerYAnchor.constraint(equalTo: badge.centerYAnchor),
             title.leadingAnchor.constraint(equalTo: badge.trailingAnchor, constant: 10),
 
             modeControl.topAnchor.constraint(equalTo: badge.bottomAnchor, constant: 14),
-            modeControl.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
-            modeControl.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+            modeControl.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 20),
+            modeControl.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -20),
 
             summaryLabel.topAnchor.constraint(equalTo: modeControl.bottomAnchor, constant: 8),
             summaryLabel.leadingAnchor.constraint(equalTo: modeControl.leadingAnchor),
@@ -242,28 +280,58 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
             scroll.topAnchor.constraint(equalTo: summaryLabel.bottomAnchor, constant: 10),
             scroll.leadingAnchor.constraint(equalTo: modeControl.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: modeControl.trailingAnchor),
-            scroll.heightAnchor.constraint(equalToConstant: 150),
+            scrollHeight,
 
             bundleField.topAnchor.constraint(equalTo: scroll.bottomAnchor, constant: 10),
             bundleField.leadingAnchor.constraint(equalTo: modeControl.leadingAnchor),
-            bundleField.heightAnchor.constraint(equalToConstant: 24),
 
             chooseButton.centerYAnchor.constraint(equalTo: bundleField.centerYAnchor),
             chooseButton.leadingAnchor.constraint(equalTo: bundleField.trailingAnchor, constant: 8),
             chooseButton.trailingAnchor.constraint(equalTo: modeControl.trailingAnchor),
-            chooseButton.widthAnchor.constraint(equalToConstant: 110),
+            chooseButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 110),
 
             remove.topAnchor.constraint(equalTo: bundleField.bottomAnchor, constant: 10),
             remove.leadingAnchor.constraint(equalTo: modeControl.leadingAnchor),
+            remove.bottomAnchor.constraint(equalTo: body.bottomAnchor, constant: -10),
 
-            done.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16),
-            done.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+            done.topAnchor.constraint(equalTo: footer.topAnchor, constant: 6),
+            done.bottomAnchor.constraint(equalTo: footer.bottomAnchor, constant: -16),
+            done.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -20),
             cancel.centerYAnchor.constraint(equalTo: done.centerYAnchor),
-            cancel.trailingAnchor.constraint(equalTo: done.leadingAnchor, constant: -8),
+            cancel.trailingAnchor.constraint(equalTo: done.leadingAnchor, constant: -8)
         ])
 
         view = glass
+        ThemeEngine.shared.register(self, applyImmediately: false)
         refresh()
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        listScrollHeightConstraint?.constant = snapshot.scaled(150)
+        view.needsLayout = true
+    }
+
+    func focusInitialControl() {
+        view.window?.makeFirstResponder(bundleField)
+    }
+
+    @discardableResult
+    func rebuildKeyViewLoop(in window: NSWindow? = nil) -> [NSView] {
+        let entrySection: [NSView] = [bundleField, chooseButton].compactMap { $0 }
+        let removeSection: [NSView] = [removeButton].compactMap { $0 }
+        let footerSection: [NSView] = [cancelButton, doneButton].compactMap { $0 as NSView? }
+        let targetWindow = window ?? (isViewLoaded ? view.window : nil)
+        return keyViewLoopCoordinator.update(
+            sections: [
+                [modeControl],
+                [tableView],
+                entrySection,
+                removeSection,
+                footerSection
+            ],
+            in: targetWindow,
+            preferredInitialFirstResponder: bundleField
+        )
     }
 
     // MARK: - Actions
@@ -346,6 +414,7 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
             summaryLabel.setAccessibilityLabel(explanation)
             summaryLabel.setAccessibilityHelp(nil)
         }
+        rebuildKeyViewLoop()
     }
 
     // MARK: - Table
@@ -363,6 +432,7 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
 
     func tableViewSelectionDidChange(_ notification: Notification) {
         removeButton?.isEnabled = !tableView.selectedRowIndexes.isEmpty
+        rebuildKeyViewLoop()
     }
 }
 
