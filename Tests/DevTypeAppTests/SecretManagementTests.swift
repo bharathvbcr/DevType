@@ -328,7 +328,7 @@ final class SecretManagementTests: XCTestCase {
             revealStoredValue: { snippet, completion in
                 XCTAssertTrue(snippet.isSecret, "the reveal must take the gated secret path")
                 gatedReads.append(snippet.id)
-                completion(.success("synthetic-stored-value"))
+                completion(.success(.secret("synthetic-stored-value")))
             }, onDismiss: {})
         _ = editor.view
         XCTAssertEqual(editor.valueField.stringValue, "", "opening one must still never prefill")
@@ -408,7 +408,7 @@ final class SecretManagementTests: XCTestCase {
 
         let fetched = SecretEditorController(
             existing: secret, store: try store(secrets: [secret]), resources: Values().access,
-            revealStoredValue: { _, completion in reads += 1; completion(.success("synthetic-stored-value")) },
+            revealStoredValue: { _, completion in reads += 1; completion(.success(.secret("synthetic-stored-value"))) },
             onDismiss: {})
         _ = fetched.view
         try revealButton(fetched).performClick(nil)
@@ -647,7 +647,7 @@ final class SecretManagementTests: XCTestCase {
 
     func testEditorShowsAuthenticatingProgressAndRestoresButtonOnCancelAndSuccess() throws {
         let secret = SecretModel(title: "Work login")
-        var pendingCompletion: ((Result<String, SecretMenuFlow.ResolveFailure>) -> Void)?
+        var pendingCompletion: ((Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>) -> Void)?
         let editor = SecretEditorController(
             existing: secret,
             store: try store(secrets: [secret]),
@@ -672,7 +672,7 @@ final class SecretManagementTests: XCTestCase {
 
         try revealButton(editor).performClick(nil)
         XCTAssertFalse(spinner.isHidden)
-        pendingCompletion?(.success("synthetic-secret"))
+        pendingCompletion?(.success(.secret("synthetic-secret")))
         XCTAssertTrue(spinner.isHidden)
         XCTAssertTrue(authButton.isEnabled)
         XCTAssertEqual(authButton.title, LocalizationManager.shared.s("secrets.value.hide"))
@@ -684,7 +684,7 @@ final class SecretManagementTests: XCTestCase {
             existing: secret,
             store: try store(secrets: [secret]),
             resources: Values().access,
-            revealStoredValue: { _, completion in completion(.success("synthetic-stored")) },
+            revealStoredValue: { _, completion in completion(.success(.secret("synthetic-stored"))) },
             announce: { _, _ in },
             onDismiss: {}
         )
@@ -836,5 +836,581 @@ final class SecretManagementTests: XCTestCase {
         XCTAssertFalse(submenu.items.contains { $0.title == clearTitle })
         XCTAssertEqual(toasts.count, 2)
         XCTAssertEqual(toasts.last?.0, LocalizationManager.shared.s("secret.clipboard.cleared.toast"))
+
+        // Superseding an active secret via ClipboardCopyRouter clears the menu item immediately without an auto-clear toast.
+        let router = ClipboardCopyRouter(pasteboardBroker: PasteboardBroker(), secretClipboard: clipboard)
+        var fireSupersededByRouter: (() -> Void)?
+        XCTAssertTrue(router.copy(
+            .secret("synthetic-secret-4"),
+            pasteboard: board,
+            secretSchedule: { action, _ in fireSupersededByRouter = action }
+        ).didCopy)
+        XCTAssertTrue(submenu.items.contains { $0.title == clearTitle })
+
+        XCTAssertEqual(router.copy(.userText("regular snippet"), pasteboard: board), .copiedUserContent)
+        XCTAssertFalse(clipboard.hasOutstandingSecret)
+        XCTAssertFalse(submenu.items.contains { $0.title == clearTitle })
+        XCTAssertEqual(board.string(forType: .string), "regular snippet")
+        XCTAssertNil(board.data(forType: PasteboardBroker.concealedType))
+        XCTAssertEqual(toasts.count, 2, "Superseding a secret with user text must not flash an auto-clear toast.")
+
+        fireSupersededByRouter?()
+        XCTAssertEqual(board.string(forType: .string), "regular snippet")
+        XCTAssertEqual(toasts.count, 2)
     }
+
+    // MARK: - Guided vault setup banner & protection popover
+
+    func testSetupBannerVisibilityAndEnableTouchIDCompletesMilestoneAndCollapses() throws {
+        let suite = "SecretManagementTests.setupBanner.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(false, forKey: SecretPreferences.requireBiometryKey)
+
+        let center = NotificationCenter()
+        let checklistStore = OnboardingChecklistStore(defaults: defaults, notificationCenter: center)
+        let stub = StubBiometricAuthenticator(availability: .biometry("Touch ID"), outcomes: [])
+        let gate = BiometricGate(authenticator: stub, defaults: defaults)
+        let secret = SecretModel(title: "GitHub Deploy Token")
+        let store = try store(secrets: [secret])
+
+        var biometrySyncCount = 0
+        var preferencesNotifications = 0
+        let token = center.addObserver(forName: .devTypePreferencesChanged, object: nil, queue: nil) { _ in
+            preferencesNotifications += 1
+        }
+        defer { center.removeObserver(token) }
+
+        let manager = SecretManagerViewController(
+            store: store,
+            checklistStore: checklistStore,
+            biometricGate: gate,
+            defaults: defaults,
+            notificationCenter: center,
+            secretClipboard: SecretClipboard(),
+            highlightSetup: true,
+            onCopy: { _ in },
+            onRepair: {},
+            onBiometryPreferenceChanged: { biometrySyncCount += 1 }
+        )
+        _ = manager.view
+
+        XCTAssertFalse(
+            checklistStore.isSecretVaultConfigured,
+            "A saved secret with Touch ID off must not mark the vault milestone complete"
+        )
+        XCTAssertTrue(manager.isSetupBannerVisibleForTesting)
+        XCTAssertFalse(manager.enableProtectionButtonForTesting.isHidden)
+        XCTAssertTrue(manager.bannerAddSecretButtonForTesting.isHidden)
+        XCTAssertEqual(
+            manager.lockStatusButtonForTesting.nextKeyView,
+            manager.enableProtectionButtonForTesting,
+            "Visible banner action button must sit in the key view loop after the lock status pill"
+        )
+
+        manager.enableProtectionButtonForTesting.performClick(nil)
+
+        XCTAssertTrue(
+            SecretPreferences.requireBiometry(defaults: defaults, availability: .biometry("Touch ID"))
+        )
+        XCTAssertTrue(checklistStore.isSecretVaultConfigured)
+        XCTAssertFalse(
+            manager.isSetupBannerVisibleForTesting,
+            "Completing both vault steps must automatically collapse the setup banner"
+        )
+        XCTAssertEqual(biometrySyncCount, 1)
+        XCTAssertEqual(preferencesNotifications, 1)
+        XCTAssertEqual(
+            manager.lockStatusTextForTesting,
+            LocalizationManager.shared.s("secrets.lockStatus.required", "Touch ID")
+        )
+    }
+
+    func testUnavailableBiometryCompletesMilestoneAndHidesBannerOnceSecretExists() throws {
+        let suite = "SecretManagementTests.unavailable.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let center = NotificationCenter()
+        let checklistStore = OnboardingChecklistStore(defaults: defaults, notificationCenter: center)
+        let stub = StubBiometricAuthenticator(availability: .unavailable, outcomes: [])
+        let gate = BiometricGate(authenticator: stub, defaults: defaults)
+
+        let emptyManager = SecretManagerViewController(
+            store: try store(),
+            checklistStore: checklistStore,
+            biometricGate: gate,
+            defaults: defaults,
+            notificationCenter: center,
+            secretClipboard: SecretClipboard(),
+            onCopy: { _ in },
+            onRepair: {}
+        )
+        _ = emptyManager.view
+        XCTAssertFalse(checklistStore.isSecretVaultConfigured)
+        XCTAssertTrue(emptyManager.isSetupBannerVisibleForTesting)
+        XCTAssertTrue(emptyManager.enableProtectionButtonForTesting.isHidden)
+        XCTAssertFalse(emptyManager.bannerAddSecretButtonForTesting.isHidden)
+
+        let populatedManager = SecretManagerViewController(
+            store: try store(secrets: [SecretModel(title: "SSH Passphrase")]),
+            checklistStore: checklistStore,
+            biometricGate: gate,
+            defaults: defaults,
+            notificationCenter: center,
+            secretClipboard: SecretClipboard(),
+            onCopy: { _ in },
+            onRepair: {}
+        )
+        _ = populatedManager.view
+        XCTAssertTrue(checklistStore.isSecretVaultConfigured)
+        XCTAssertFalse(populatedManager.isSetupBannerVisibleForTesting)
+    }
+
+    func testProtectionPopoverToggleRollbackAuthorizedDowngradeAndOpenPreferences() throws {
+        let suite = "SecretManagementTests.popover.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let center = NotificationCenter()
+        let checklistStore = OnboardingChecklistStore(defaults: defaults, notificationCenter: center)
+        let stub = StubBiometricAuthenticator(
+            availability: .biometry("Touch ID"),
+            outcomes: [.cancelled, .authorized]
+        )
+        let gate = BiometricGate(authenticator: stub, defaults: defaults)
+        var openPreferencesCount = 0
+        var biometrySyncCount = 0
+
+        let manager = SecretManagerViewController(
+            store: try store(secrets: [SecretModel(title: "NPM Token")]),
+            checklistStore: checklistStore,
+            biometricGate: gate,
+            defaults: defaults,
+            notificationCenter: center,
+            secretClipboard: SecretClipboard(),
+            onCopy: { _ in },
+            onRepair: {},
+            onOpenPreferences: { openPreferencesCount += 1 },
+            onBiometryPreferenceChanged: { biometrySyncCount += 1 }
+        )
+        _ = manager.view
+
+        let lockButton = try XCTUnwrap(
+            descendants(manager.view).compactMap { $0 as? NSButton }
+                .first { $0.identifier?.rawValue == "secrets.lockStatus" }
+        )
+        lockButton.performClick(nil)
+
+        let popover = try XCTUnwrap(manager.protectionPopoverControllerForTesting)
+        _ = popover.view
+        XCTAssertEqual(popover.scopeTextForTesting, LocalizationManager.shared.s("prefs.secrets.note.scope"))
+        XCTAssertEqual(popover.toggleSwitchForTesting.state, .on)
+
+        // Cancelled downgrade must revert the switch back to on.
+        popover.toggleSwitchForTesting.state = .off
+        popover.toggleSwitchForTesting.sendAction(
+            popover.toggleSwitchForTesting.action,
+            to: popover.toggleSwitchForTesting.target
+        )
+        XCTAssertEqual(stub.evaluateCount, 1)
+        XCTAssertEqual(popover.toggleSwitchForTesting.state, .on)
+        XCTAssertTrue(
+            SecretPreferences.requireBiometry(defaults: defaults, availability: .biometry("Touch ID"))
+        )
+
+        // Authorized downgrade must apply and update lock status.
+        popover.toggleSwitchForTesting.state = .off
+        popover.toggleSwitchForTesting.sendAction(
+            popover.toggleSwitchForTesting.action,
+            to: popover.toggleSwitchForTesting.target
+        )
+        XCTAssertEqual(stub.evaluateCount, 2)
+        XCTAssertEqual(popover.toggleSwitchForTesting.state, .off)
+        XCTAssertFalse(
+            SecretPreferences.requireBiometry(defaults: defaults, availability: .biometry("Touch ID"))
+        )
+        XCTAssertEqual(
+            manager.lockStatusTextForTesting,
+            LocalizationManager.shared.s("secrets.lockStatus.disabled")
+        )
+        XCTAssertEqual(biometrySyncCount, 2)
+
+        popover.openPreferencesButtonForTesting.performClick(nil)
+        XCTAssertEqual(openPreferencesCount, 1)
+        XCTAssertNil(manager.protectionPopoverControllerForTesting)
+    }
+
+    // MARK: - SecretAccessCoordinator lock transitions & recovery
+
+    func testSecretAccessCoordinatorPurgesUnmodifiedEditorSecretOnInvalidateAndReuseWindowExpiry() throws {
+        let suite = "SecretManagementTests.coordinator.lock.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let stub = StubBiometricAuthenticator(availability: .biometry("Touch ID"), outcomes: [.authorized])
+        var now = Date(timeIntervalSince1970: 1_800_000_000)
+        let gate = BiometricGate(authenticator: stub, clock: { now }, defaults: defaults)
+        var fireExpiry: (() -> Void)?
+        let coordinator = SecretAccessCoordinator(
+            gate: gate,
+            clock: { now },
+            scheduleExpiry: { _, block in
+                fireExpiry = block
+                return { fireExpiry = nil }
+            }
+        )
+
+        let secret = SecretModel(title: "Prod API key")
+        var reads = 0
+        let editor = SecretEditorController(
+            existing: secret,
+            store: try store(secrets: [secret]),
+            resources: Values().access,
+            revealStoredValue: { _, completion in
+                reads += 1
+                gate.authorize(reason: "reveal") { outcome in
+                    switch outcome {
+                    case .authorized:
+                        completion(.success(.secret("synthetic-stored-value")))
+                    case .cancelled:
+                        completion(.failure(.authenticationCancelled))
+                    case .failed(let reason):
+                        completion(.failure(.authenticationFailed(reason)))
+                    }
+                }
+            },
+            announce: { _, _ in },
+            secretAccessCoordinator: coordinator,
+            onDismiss: {}
+        )
+        _ = editor.view
+
+        // Initial reveal authenticates and caches the stored value.
+        try revealButton(editor).performClick(nil)
+        XCTAssertEqual(reads, 1)
+        XCTAssertEqual(stub.evaluateCount, 1)
+        XCTAssertEqual(editor.revealedField.stringValue, "synthetic-stored-value")
+
+        // BiometricGate.invalidate() notifies coordinator -> conceals and purges unmodified value.
+        gate.invalidate()
+        XCTAssertEqual(editor.revealedField.stringValue, "")
+        XCTAssertEqual(editor.valueField.stringValue, "")
+        XCTAssertEqual(editor.secretValue, "")
+        let editableAfterInvalidate = descendants(editor.view).compactMap { $0 as? NSTextField }.filter(\.isEditable)
+        XCTAssertEqual(editableAfterInvalidate.count, 3)
+        XCTAssertTrue(editableAfterInvalidate.contains { $0 is NSSecureTextField })
+
+        // Clicking Show again must force fresh Touch ID authentication.
+        try revealButton(editor).performClick(nil)
+        XCTAssertEqual(reads, 2)
+        XCTAssertEqual(stub.evaluateCount, 2)
+        XCTAssertEqual(editor.revealedField.stringValue, "synthetic-stored-value")
+        XCTAssertNotNil(fireExpiry)
+
+        // Reuse-window expiry notifies coordinator -> conceals and purges unmodified value again.
+        now = now.addingTimeInterval(BiometricGate.reuseWindow + 1)
+        fireExpiry?()
+        XCTAssertEqual(editor.revealedField.stringValue, "")
+        XCTAssertEqual(editor.valueField.stringValue, "")
+        XCTAssertEqual(editor.secretValue, "")
+
+        // Next Show click forces another fresh Touch ID prompt.
+        try revealButton(editor).performClick(nil)
+        XCTAssertEqual(reads, 3)
+        XCTAssertEqual(stub.evaluateCount, 3)
+        XCTAssertEqual(editor.revealedField.stringValue, "synthetic-stored-value")
+    }
+
+    func testEditorPreservesUnsavedUserEditsOnLockWhileConcealing() throws {
+        let suite = "SecretManagementTests.coordinator.edits.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let stub = StubBiometricAuthenticator(availability: .biometry("Touch ID"), outcomes: [.authorized])
+        let gate = BiometricGate(authenticator: stub, defaults: defaults)
+        let coordinator = SecretAccessCoordinator(gate: gate)
+
+        let secret = SecretModel(title: "Work login")
+        let editor = SecretEditorController(
+            existing: secret,
+            store: try store(secrets: [secret]),
+            resources: Values().access,
+            revealStoredValue: { _, completion in
+                gate.authorize(reason: "reveal") { _ in
+                    completion(.success(.secret("synthetic-original")))
+                }
+            },
+            announce: { _, _ in },
+            secretAccessCoordinator: coordinator,
+            onDismiss: {}
+        )
+        _ = editor.view
+
+        try revealButton(editor).performClick(nil)
+        editor.revealedField.stringValue = "synthetic-user-edited"
+
+        gate.invalidate()
+        XCTAssertEqual(editor.revealedField.stringValue, "")
+        XCTAssertEqual(editor.valueField.stringValue, "synthetic-user-edited")
+        XCTAssertEqual(editor.secretValue, "synthetic-user-edited")
+        let editable = descendants(editor.view).compactMap { $0 as? NSTextField }.filter(\.isEditable)
+        XCTAssertEqual(editable.count, 3)
+        XCTAssertTrue(editable.contains { $0 is NSSecureTextField })
+    }
+
+    func testEditorRecoveryButtonInvokesSecretAccessCoordinatorAndRetriesReveal() throws {
+        let secret = SecretModel(title: "Locked login")
+        let cases: [(SecretMenuFlow.ResolveFailure, String)] = [
+            (.keychainLocked, LocalizationManager.shared.s("secret.keychainLocked.unlock")),
+            (.migrationRequired(pendingCount: 2), LocalizationManager.shared.s("secret.migrate.continue"))
+        ]
+
+        for (failure, expectedTitle) in cases {
+            var unlockCalls = 0
+            var migrationCalls: [(UUID, Int)] = []
+            var revealAttempts = 0
+            let coordinator = SecretAccessCoordinator(
+                gate: BiometricGate(authenticator: StubBiometricAuthenticator()),
+                offerKeychainUnlock: { retry in
+                    unlockCalls += 1
+                    retry()
+                },
+                offerSecretMigration: { snippet, pendingCount, retry in
+                    migrationCalls.append((snippet.id, pendingCount))
+                    retry()
+                }
+            )
+            let editor = SecretEditorController(
+                existing: secret,
+                store: try store(secrets: [secret]),
+                resources: Values().access,
+                revealStoredValue: { _, completion in
+                    revealAttempts += 1
+                    if revealAttempts == 1 {
+                        completion(.failure(failure))
+                    } else {
+                        completion(.success(.secret("synthetic-recovered")))
+                    }
+                },
+                announce: { _, _ in },
+                secretAccessCoordinator: coordinator,
+                onDismiss: {}
+            )
+            _ = editor.view
+
+            try revealButton(editor).performClick(nil)
+            let recovery = try XCTUnwrap(descendants(editor.view).compactMap { $0 as? NSButton }
+                .first { $0.identifier?.rawValue == "secret.recovery" })
+            XCTAssertFalse(recovery.isHidden)
+            XCTAssertEqual(recovery.title, expectedTitle)
+
+            recovery.performClick(nil)
+            XCTAssertEqual(revealAttempts, 2)
+            XCTAssertEqual(editor.revealedField.stringValue, "synthetic-recovered")
+            XCTAssertTrue(recovery.isHidden)
+            if case .keychainLocked = failure {
+                XCTAssertEqual(unlockCalls, 1)
+                XCTAssertTrue(migrationCalls.isEmpty)
+            } else {
+                XCTAssertEqual(unlockCalls, 0)
+                XCTAssertEqual(migrationCalls.count, 1)
+                XCTAssertEqual(migrationCalls.first?.0, secret.id)
+                XCTAssertEqual(migrationCalls.first?.1, 2)
+            }
+            let editable = descendants(editor.view).compactMap { $0 as? NSTextField }.filter(\.isEditable)
+            XCTAssertEqual(editable.count, 3)
+        }
+    }
+
+    func testSecretAccessCoordinatorRoutesCopyAndSearchRecoveryAndRetriesAutomatically() {
+        let secret = SecretModel(title: "Deploy token").snippetAdapter
+
+        // Locked keychain recovery + retry
+        var unlockAttempts = 0
+        var unlockResolveCalls = 0
+        let unlockCoordinator = SecretAccessCoordinator(
+            gate: BiometricGate(authenticator: StubBiometricAuthenticator()),
+            resolver: { _, _, _, _, _, completion in
+                unlockResolveCalls += 1
+                completion(unlockResolveCalls == 1 ? .failure(.keychainLocked) : .success(.secret("unlocked-token")))
+            },
+            offerKeychainUnlock: { retry in
+                unlockAttempts += 1
+                retry()
+            }
+        )
+        let delegate = AppDelegate()
+        delegate.secretAccessCoordinator = unlockCoordinator
+        var unlockResult: Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>?
+        delegate.resolveWithSecretCoordinator(secret) { unlockResult = $0 }
+        XCTAssertEqual(unlockAttempts, 1)
+        XCTAssertEqual(unlockResolveCalls, 2)
+        XCTAssertEqual(unlockResult, .success(.secret("unlocked-token")))
+
+        // Legacy migration recovery + retry
+        var migrationAttempts: [(UUID, Int)] = []
+        var migrationResolveCalls = 0
+        let migrationCoordinator = SecretAccessCoordinator(
+            gate: BiometricGate(authenticator: StubBiometricAuthenticator()),
+            resolver: { _, _, _, _, _, completion in
+                migrationResolveCalls += 1
+                completion(
+                    migrationResolveCalls == 1
+                        ? .failure(.migrationRequired(pendingCount: 3))
+                        : .success(.secret("migrated-token"))
+                )
+            },
+            offerSecretMigration: { snippet, pendingCount, retry in
+                migrationAttempts.append((snippet.id, pendingCount))
+                retry()
+            }
+        )
+        delegate.secretAccessCoordinator = migrationCoordinator
+        var migrationResult: Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>?
+        delegate.resolveWithSecretCoordinator(secret) { migrationResult = $0 }
+        XCTAssertEqual(migrationAttempts.count, 1)
+        XCTAssertEqual(migrationAttempts.first?.0, secret.id)
+        XCTAssertEqual(migrationAttempts.first?.1, 3)
+        XCTAssertEqual(migrationResolveCalls, 2)
+        XCTAssertEqual(migrationResult, .success(.secret("migrated-token")))
+
+        // Binding an unconfigured coordinator wires AppDelegate's single recovery doorways.
+        let freshDelegate = AppDelegate()
+        let freshCoordinator = SecretAccessCoordinator(gate: BiometricGate(authenticator: StubBiometricAuthenticator()))
+        freshDelegate.secretAccessCoordinator = freshCoordinator
+        XCTAssertFalse(freshCoordinator.hasConfiguredRecovery)
+        freshDelegate.bindSecretAccessCoordinator()
+        XCTAssertTrue(freshCoordinator.hasConfiguredRecovery)
+    }
+
+    /// A failure that survives `SecretAccessCoordinator`'s single recovery attempt maps to the
+    /// existing locked / migration toast text instead of being dropped.
+    func testUnrecoveredKeychainLockAndMigrationMapToTheExistingToasts() {
+        let loc = LocalizationManager.shared
+        let snippet = SecretModel(title: "Deploy token").snippetAdapter
+        let locked = AppDelegate.unrecoveredSecretAccessNotice(for: .keychainLocked, snippet: snippet, loc: loc)
+        XCTAssertEqual(locked?.message, loc.s("secret.keychainLocked.stillLocked"))
+        XCTAssertEqual(locked?.symbol, "lock.fill")
+        let migration = AppDelegate.unrecoveredSecretAccessNotice(
+            for: .migrationRequired(pendingCount: 2), snippet: snippet, loc: loc
+        )
+        XCTAssertEqual(migration?.message, loc.s("secret.migrate.declined.toast", snippet.displayTitle))
+        XCTAssertNil(AppDelegate.unrecoveredSecretAccessNotice(for: .authenticationCancelled, snippet: snippet, loc: loc))
+        XCTAssertNil(AppDelegate.unrecoveredSecretAccessNotice(for: .secretUnavailable, snippet: snippet, loc: loc))
+    }
+
+    func testManagerShowsExportRestoreButtonsAndVaultBannerWhenVaultKeyIsMissing() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let suite = "SecretManagementTests.VaultBanner.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: dir)
+        }
+
+        let secret = SecretModel(title: "Synthetic API Key")
+        let libraryURL = dir.appendingPathComponent("library.json")
+        try JSONEncoder().encode(SnippetDocument(groups: [], secrets: [secret])).write(to: libraryURL)
+
+        let tier = InMemorySecretBackingStore()
+        let archiveURL = dir.appendingPathComponent(ConsolidatedSecretBackingStore.archiveFileName)
+        let consolidated = ConsolidatedSecretBackingStore(
+            fileURL: archiveURL,
+            tier: tier,
+            diagnostics: SecretAccessDiagnostics()
+        )
+        let store = SnippetStore(
+            location: .init(fileURL: libraryURL, expectsExistingLibrary: true),
+            deviceDefaults: defaults,
+            localSupportDirectory: dir,
+            secretStore: SecretStore(backing: consolidated)
+        )
+        XCTAssertNoThrow(try store.secretStore.store("synthetic-secret-value", for: secret.id).get())
+
+        // Healthy vault: banner hidden, Export Vault and Restore Vault buttons present.
+        let healthyManager = SecretManagerViewController(store: store, onCopy: { _ in }, onRepair: {})
+        let healthyViews = descendants(healthyManager.view)
+        let healthyButtons = healthyViews.compactMap { $0 as? NSButton }
+        XCTAssertFalse(healthyManager.isKeyEpochBannerVisibleForTesting)
+        XCTAssertTrue(healthyButtons.contains { $0.title == LocalizationManager.shared.s("secrets.vault.export") })
+        XCTAssertTrue(healthyButtons.contains { $0.title == LocalizationManager.shared.s("secrets.vault.restore") })
+
+        // Missing master key: amber warning banner appears with Restore and Reset actions.
+        XCTAssertEqual(tier.delete(account: ConsolidatedSecretBackingStore.masterKeyAccount), errSecSuccess)
+        let brokenBacking = ConsolidatedSecretBackingStore(
+            fileURL: archiveURL,
+            tier: tier,
+            diagnostics: SecretAccessDiagnostics()
+        )
+        let brokenStore = SnippetStore(
+            location: .init(fileURL: libraryURL, expectsExistingLibrary: true),
+            deviceDefaults: defaults,
+            localSupportDirectory: dir,
+            secretStore: SecretStore(backing: brokenBacking)
+        )
+        let brokenManager = SecretManagerViewController(store: brokenStore, onCopy: { _ in }, onRepair: {})
+        _ = brokenManager.view
+        XCTAssertTrue(brokenManager.isKeyEpochBannerVisibleForTesting)
+        XCTAssertTrue(brokenManager.keyEpochBannerTextForTesting.contains("1"))
+        let brokenButtons = descendants(brokenManager.view).compactMap { $0 as? NSButton }
+        XCTAssertTrue(brokenButtons.contains { $0.title == LocalizationManager.shared.s("secrets.vault.reset") })
+    }
+
+    func testVaultExportAuthorizationRequiresFreshBiometricGateApproval() {
+        final class StubAuth: BiometricAuthenticating {
+            var nextOutcome: BiometricGate.Outcome = .cancelled
+            var evaluateCount = 0
+            var invalidateCount = 0
+
+            func availability() -> BiometricGate.Availability { .biometry("Touch ID") }
+
+            func evaluate(reason: String, completion: @escaping (BiometricGate.Outcome) -> Void) {
+                evaluateCount += 1
+                completion(nextOutcome)
+            }
+
+            func invalidate() {
+                invalidateCount += 1
+            }
+        }
+
+        let stub = StubAuth()
+        let gate = BiometricGate(authenticator: stub)
+
+        var cancelledResult: SecretVaultFlow.AuthorizationResult?
+        SecretVaultFlow.authorizeExport(gate: gate) { cancelledResult = $0 }
+        XCTAssertEqual(cancelledResult, .cancelled)
+        XCTAssertEqual(stub.invalidateCount, 1)
+        XCTAssertEqual(stub.evaluateCount, 1)
+
+        stub.nextOutcome = .authorized
+        var authorizedResult: SecretVaultFlow.AuthorizationResult?
+        SecretVaultFlow.authorizeExport(gate: gate) { authorizedResult = $0 }
+        XCTAssertEqual(authorizedResult, .authorized)
+        XCTAssertEqual(stub.invalidateCount, 2)
+        XCTAssertEqual(stub.evaluateCount, 2)
+    }
+
+    /// A Mac that can evaluate neither Touch ID nor the login password must not export every
+    /// plaintext secret unauthenticated: authorization fails closed and never evaluates.
+    func testVaultExportAuthorizationFailsClosedWhenTheMacCannotAuthenticate() {
+        final class UnavailableAuth: BiometricAuthenticating {
+            var evaluateCount = 0
+            func availability() -> BiometricGate.Availability { .unavailable }
+            func evaluate(reason: String, completion: @escaping (BiometricGate.Outcome) -> Void) {
+                evaluateCount += 1
+                completion(.authorized)
+            }
+            func invalidate() {}
+        }
+        let stub = UnavailableAuth()
+        var result: SecretVaultFlow.AuthorizationResult?
+        SecretVaultFlow.authorizeExport(gate: BiometricGate(authenticator: stub)) { result = $0 }
+        XCTAssertEqual(result, .failed(LocalizationManager.shared.s("secrets.vault.export.authUnavailable")))
+        XCTAssertNotEqual(result, .authorized)
+        XCTAssertEqual(stub.evaluateCount, 0)
+    }
+
 }

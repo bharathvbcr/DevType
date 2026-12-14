@@ -529,9 +529,16 @@ public enum SelectionReader {
                     secureInputProvider: platform.isSecureInputActive
                 )
             probeSummary += " clipboard:\(capture.diagnosticLabel)"
-            if case .captured(let text) = capture,
-               let rescued = outcomeForClipboardCapture(text: text, bundleID: frontmostBundleID) {
-                outcome = rescued
+            switch capture {
+            case .captured(let text):
+                if let rescued = outcomeForClipboardCapture(text: text, bundleID: frontmostBundleID) {
+                    outcome = rescued
+                }
+            case .concealedPayload:
+                outcome = .failure(.concealedSelection)
+            case .boardUnchanged, .noStringOnBoard, .postFailed,
+                 .sourceAppChanged, .secureInputActive, .clipboardChanged:
+                break
             }
         }
 

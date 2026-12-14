@@ -129,8 +129,26 @@ extension SnippetStore {
     /// Preview a prepared source against the store's current library snapshot.
     /// Commit still reloads under `rmwLock`, preserving edits made while the
     /// confirmation sheet is open.
-    public func previewImport(_ plan: SnippetImporter.ImportPlan) -> ImportPreview {
-        Self.previewImport(plan, against: loadGroups())
+    public func previewImport(_ plan: SnippetImporter.ImportPlan, mode: ImportMode = .merge) -> ImportPreview {
+        Self.previewImport(plan, against: loadGroups(), mode: mode)
+    }
+
+    /// Precomputes previews for `.merge`, `.skipConflicts`, and `.intoNewGroup`
+    /// against a single consistent library snapshot.
+    public func previewImportAllModes(_ plan: SnippetImporter.ImportPlan) -> ImportPreviewSet {
+        Self.previewImportAllModes(plan, against: loadGroups())
+    }
+
+    /// Pure multi-mode preview seam for tests and UI projections.
+    public static func previewImportAllModes(
+        _ plan: SnippetImporter.ImportPlan,
+        against existingGroups: [SnippetGroup]
+    ) -> ImportPreviewSet {
+        ImportPreviewSet(
+            merge: previewImport(plan, against: existingGroups, mode: .merge),
+            skipConflicts: previewImport(plan, against: existingGroups, mode: .skipConflicts),
+            intoNewGroup: previewImport(plan, against: existingGroups, mode: .intoNewGroup)
+        )
     }
 
     /// Pure preview seam for tests and UI projections. Same-named imported
@@ -138,27 +156,92 @@ extension SnippetStore {
     /// another group is deliberately not a collision.
     public static func previewImport(
         _ plan: SnippetImporter.ImportPlan,
-        against existingGroups: [SnippetGroup]
+        against existingGroups: [SnippetGroup],
+        mode: ImportMode = .merge
     ) -> ImportPreview {
         var projected = existingGroups
         var items: [ImportPreview.Item] = []
+        var createdGroupNames: [String] = []
 
         for group in plan.groups {
-            if let index = importTargetIndex(named: group.name, in: projected) {
-                let merge = mergeSnippets(incoming: group.snippets, into: projected[index].snippets)
-                projected[index].snippets = merge.snippets
-                items.append(contentsOf: zip(group.snippets, merge.statuses).map { snippet, status in
-                    ImportPreview.Item(snippet: snippet, groupName: group.name, status: status)
+            switch mode {
+            case .intoNewGroup:
+                var copy = group
+                copy.id = freshGroupID(excluding: projected)
+                copy.name = uniqueGroupName(base: group.name, existing: projected.map(\.name))
+                projected.append(copy)
+                createdGroupNames.append(copy.name)
+                items.append(contentsOf: copy.snippets.map {
+                    ImportPreview.Item(snippet: $0, groupName: copy.name, status: .isNew)
                 })
-            } else {
-                projected.append(group)
+
+            case .replaceGroup:
+                if let index = importTargetIndex(named: group.name, in: projected) {
+                    var replacement = group
+                    replacement.id = projected[index].id
+                    projected[index] = replacement
+                } else {
+                    var copy = group
+                    if projected.contains(where: { $0.id == copy.id }) {
+                        copy.id = freshGroupID(excluding: projected)
+                    }
+                    projected.append(copy)
+                    createdGroupNames.append(group.name)
+                }
                 items.append(contentsOf: group.snippets.map {
                     ImportPreview.Item(snippet: $0, groupName: group.name, status: .isNew)
                 })
+
+            case .merge:
+                if let index = importTargetIndex(named: group.name, in: projected) {
+                    let merge = mergeSnippets(incoming: group.snippets, into: projected[index].snippets)
+                    projected[index].snippets = merge.snippets
+                    items.append(contentsOf: zip(group.snippets, merge.statuses).map { snippet, status in
+                        ImportPreview.Item(snippet: snippet, groupName: group.name, status: status)
+                    })
+                } else {
+                    var copy = group
+                    if projected.contains(where: { $0.id == copy.id }) {
+                        copy.id = freshGroupID(excluding: projected)
+                    }
+                    projected.append(copy)
+                    createdGroupNames.append(group.name)
+                    items.append(contentsOf: group.snippets.map {
+                        ImportPreview.Item(snippet: $0, groupName: group.name, status: .isNew)
+                    })
+                }
+
+            case .skipConflicts:
+                if let index = importTargetIndex(named: group.name, in: projected) {
+                    let merge = mergeSnippets(
+                        incoming: group.snippets,
+                        into: projected[index].snippets,
+                        updateMatches: false
+                    )
+                    projected[index].snippets = merge.snippets
+                    items.append(contentsOf: zip(group.snippets, merge.statuses).map { snippet, status in
+                        ImportPreview.Item(snippet: snippet, groupName: group.name, status: status)
+                    })
+                } else {
+                    var copy = group
+                    if projected.contains(where: { $0.id == copy.id }) {
+                        copy.id = freshGroupID(excluding: projected)
+                    }
+                    projected.append(copy)
+                    createdGroupNames.append(group.name)
+                    items.append(contentsOf: group.snippets.map {
+                        ImportPreview.Item(snippet: $0, groupName: group.name, status: .isNew)
+                    })
+                }
             }
         }
 
-        return ImportPreview(plan: plan, items: items)
+        return ImportPreview(
+            plan: plan,
+            mode: mode,
+            items: items,
+            createdGroupNames: createdGroupNames
+        )
     }
 
     private static func importTargetIndex(named name: String, in groups: [SnippetGroup]) -> Int? {
@@ -223,13 +306,14 @@ extension SnippetStore {
             }
 
             let localSnippet = result[idx]
-            statuses.append(
-                exactMatch != nil || localSnippet.id == candidate.id ? .isUpdate : .isConflict
-            )
             if !updateMatches {
+                statuses.append(.isSkipped)
                 unchanged += 1
                 continue
             }
+            statuses.append(
+                exactMatch != nil || localSnippet.id == candidate.id ? .isUpdate : .isConflict
+            )
             var mergedTags = localSnippet.tags
             for tag in candidate.tags where !mergedTags.contains(tag) {
                 mergedTags.append(tag)

@@ -355,6 +355,107 @@ final class ThemedLabel: NSTextField, ThemeReactive {
     }
 }
 
+// MARK: - Theme-Aware Text Field
+
+/// Editable `NSTextField` bound to a semantic `DevTypeTextStyle` that scales its font,
+/// attributed placeholder, and intrinsic minimum height live on `ThemeEngine` broadcasts
+/// without relying on unscaled fixed height constraints.
+class ThemedTextField: NSTextField, ThemeReactive {
+    private var textStyle: DevTypeTextStyle
+    private var fontWeight: NSFont.Weight
+    private var fontFamily: DevTypeFontFamily
+    private var baseMinimumHeight: CGFloat?
+    private var lastSnapshot: ThemeSnapshot
+
+    private var themedPlaceholderText: String?
+    private var themedPlaceholderStyle: DevTypeTextStyle?
+    private var themedPlaceholderWeight: NSFont.Weight?
+    private var themedPlaceholderColor: NSColor?
+
+    init(
+        style: DevTypeTextStyle = .body,
+        weight: NSFont.Weight = .regular,
+        family: DevTypeFontFamily = .system,
+        minimumHeight: CGFloat? = nil
+    ) {
+        self.textStyle = style
+        self.fontWeight = weight
+        self.fontFamily = family
+        self.baseMinimumHeight = minimumHeight
+        self.lastSnapshot = ThemeEngine.shared.snapshot
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        setContentCompressionResistancePriority(.required, for: .vertical)
+        ThemeEngine.shared.register(self)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func setTextStyle(
+        _ style: DevTypeTextStyle,
+        weight: NSFont.Weight = .regular,
+        family: DevTypeFontFamily = .system
+    ) {
+        textStyle = style
+        fontWeight = weight
+        fontFamily = family
+        applyTheme(ThemeEngine.shared.snapshot)
+    }
+
+    func setMinimumHeight(_ height: CGFloat?) {
+        baseMinimumHeight = height
+        invalidateIntrinsicContentSize()
+    }
+
+    /// Installs a theme-reactive attributed placeholder whose font re-scales on every
+    /// `ThemeEngine` broadcast. Pass `style`/`weight` only when the placeholder should differ
+    /// from the field's own text style.
+    func setThemedPlaceholder(
+        _ text: String,
+        style: DevTypeTextStyle? = nil,
+        weight: NSFont.Weight? = nil,
+        color: NSColor = DevTypeTheme.textTertiary
+    ) {
+        themedPlaceholderText = text
+        themedPlaceholderStyle = style
+        themedPlaceholderWeight = weight
+        themedPlaceholderColor = color
+        refreshThemedPlaceholder(using: lastSnapshot)
+    }
+
+    override var intrinsicContentSize: NSSize {
+        let base = super.intrinsicContentSize
+        let resolvedFont = font ?? lastSnapshot.font(for: textStyle, weight: fontWeight, family: fontFamily)
+        let lineHeight = ceil(("Xg" as NSString).size(withAttributes: [.font: resolvedFont]).height)
+        let verticalPadding: CGFloat = isBezeled ? 6 : 4
+        let scaledMinimum = baseMinimumHeight.map { lastSnapshot.scaled($0) } ?? 0
+        let height = max(base.height, scaledMinimum, lineHeight + verticalPadding)
+        return NSSize(width: base.width, height: height)
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        lastSnapshot = snapshot
+        font = snapshot.font(for: textStyle, weight: fontWeight, family: fontFamily)
+        refreshThemedPlaceholder(using: snapshot)
+        invalidateIntrinsicContentSize()
+    }
+
+    private func refreshThemedPlaceholder(using snapshot: ThemeSnapshot) {
+        guard let text = themedPlaceholderText else { return }
+        let placeholderStyle = themedPlaceholderStyle ?? textStyle
+        let placeholderWeight = themedPlaceholderWeight ?? fontWeight
+        let placeholderColor = themedPlaceholderColor ?? DevTypeTheme.textTertiary
+        placeholderAttributedString = NSAttributedString(
+            string: text,
+            attributes: [
+                .foregroundColor: placeholderColor,
+                .font: snapshot.font(for: placeholderStyle, weight: placeholderWeight, family: fontFamily)
+            ]
+        )
+    }
+}
+
 // MARK: - Weak Associated Bindings for Controls, Text Views, and Tables
 
 private var dtControlFontBindingKey: UInt8 = 0
@@ -443,6 +544,10 @@ extension NSControl {
         family: DevTypeFontFamily = .system
     ) {
         MainActor.assumeIsolated {
+            if let themedField = self as? ThemedTextField {
+                themedField.setTextStyle(style, weight: weight, family: family)
+                return
+            }
             let binding = ControlFontThemeBinding(
                 control: self,
                 style: style,
