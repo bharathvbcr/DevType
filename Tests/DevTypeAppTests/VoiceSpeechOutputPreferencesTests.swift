@@ -259,12 +259,20 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
 
     func testPreferencesWindowControllerStopSpeechPreviewDoesNotLoadUnopenedWindow() {
         let mock = MockSpeechSynthesizer()
-        let windowController = PreferencesWindowController(speechSynthesizerFactory: { mock })
+        var preferencesBuilt = 0
+        let windowController = PreferencesWindowController(speechSynthesizerFactory: {
+            preferencesBuilt += 1
+            return mock
+        })
 
         windowController.stopSpeechPreview()
 
-        XCTAssertFalse(
-            windowController.isWindowLoaded,
+        // isWindowLoaded is already true for a nibless NSWindowController before any window
+        // exists, so it cannot detect a load; building the Preferences pane is what loading
+        // the window would do, and that is what the factory sees.
+        XCTAssertEqual(
+            preferencesBuilt,
+            0,
             "Stopping speech preview must not load an unopened Preferences window."
         )
         XCTAssertNil(windowController.visibleWindow)
@@ -398,7 +406,9 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
         )
         let liveTask = speechController.speak("Live utterance before preview")
         await liveTask.value
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        // Suspend rather than RunLoop.main.run: inside an async @MainActor test a nested run loop
+        // drains neither main-queue blocks nor main-actor jobs, so HUD updates never land.
+        try await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertTrue(hud.isVisible)
 
         let previewSynth = speechController.makePreviewSynthesizer(
@@ -409,7 +419,7 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
         controller.reload()
 
         controller.voiceSpeechPreviewButtonTapped()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+        try await Task.sleep(nanoseconds: 80_000_000)
 
         XCTAssertFalse(hud.isVisible)
         XCTAssertEqual(backend.stopCount, 1)
@@ -420,7 +430,7 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
         )
 
         controller.stopSpeechPreview()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+        try await Task.sleep(nanoseconds: 80_000_000)
     }
 
     func testVoicePopupFiltersOutThirdPartyVoicesAndResetsLegacyThirdPartyPreference() {
