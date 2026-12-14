@@ -19,14 +19,9 @@ public struct TriggerPrefixIndex: Equatable, Sendable {
     /// verbatim; case-insensitive keys are already lowercased. A trigger that waits for a
     /// terminator cannot shadow, so holding it would add latency for nothing.
     private let ambiguous: Set<String>
-    /// Every folded trigger key, for viable-extension queries.
-    private let allKeys: [String]
-    /// `allKeys` fully lowercased once at init (`allKeys` keeps case-sensitive keys verbatim;
-    /// the extension scan must fold those too).
-    private let allKeysLowercased: [String]
-    /// `allKeysLowercased[i].count`, taken once: `String.count` walks graphemes, and the
-    /// extension scan read it for every key on every keystroke while a hold is live.
-    private let allKeyLengthsLowercased: [Int]
+    /// Sorted lowercased trigger keys, retained so viable-extension queries binary search in
+    /// O(log N) instead of linearly scanning the library on every held keystroke.
+    private let scan: TriggerPrefixScan
     /// Same keys as a set, for exact-completion queries.
     private let completeKeys: Set<String>
     /// Longest trigger, so extension scans can bail early.
@@ -65,9 +60,7 @@ public struct TriggerPrefixIndex: Equatable, Sendable {
         }
 
         self.ambiguous = ambiguous
-        self.allKeys = keys
-        self.allKeysLowercased = lowercased
-        self.allKeyLengthsLowercased = lowercased.map { $0.count }
+        self.scan = scan
         self.completeKeys = Set(keys)
         self.maxKeyLength = longest
     }
@@ -88,11 +81,7 @@ public struct TriggerPrefixIndex: Equatable, Sendable {
     public func hasViableExtension(after text: String) -> Bool {
         guard !text.isEmpty, text.count < maxKeyLength else { return false }
         let folded = text.lowercased()
-        let foldedCount = folded.count
-        for index in allKeysLowercased.indices where allKeyLengthsLowercased[index] > foldedCount {
-            if allKeysLowercased[index].hasPrefix(folded) { return true }
-        }
-        return false
+        return scan.hasStrictExtension(ofPrefix: folded)
     }
 
     /// True when `text` **is** an enabled trigger, in full.

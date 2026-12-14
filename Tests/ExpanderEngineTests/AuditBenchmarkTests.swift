@@ -21,6 +21,7 @@ final class AuditBenchmarkTests: XCTestCase {
     private enum Ceiling {
         static let p1TriggerConflicts2000: Double = 25            // 2026-10-14 release 0.88 ms @ 2000; 2026-10-12 was 2.20; 180 ms before TriggerPrefixScan
         static let p2PrefixIndex2000: Double = 15                 // 2026-10-14 release 0.34 ms @ 2000; 2026-10-12 was 0.51; 118 ms before TriggerPrefixScan
+        static let p2ViableExtension8000: Double = 25             // 2,000 hasViableExtension queries @ 8,000 triggers via O(log N) binary search
         static let p3Matcher20kKeystrokes: Double = 40            // 2026-10-14 release 1.69 ms; 2026-10-12 was 3.39
         static let p4CachedSearch1kKeystrokes2000: Double = 60    // 2026-10-14 release 0.20 ms at 1,000 and at 2,000; 2026-10-12 was 5.57 / 2.82
         static let p6Localization200k: Double = 1_500             // 2026-10-14 release 10.74 ms; 2026-10-12 was 131.76
@@ -56,6 +57,56 @@ final class AuditBenchmarkTests: XCTestCase {
             let snippets = library(size)[0].snippets
             BenchmarkGate.assertWithin("P2 TriggerPrefixIndex @ \(size)", ceilingMs: Ceiling.p2PrefixIndex2000) {
                 _ = TriggerPrefixIndex(snippets: snippets)
+            }
+        }
+    }
+
+    /// Measures `TriggerPrefixIndex.hasViableExtension(after:)` (binary search over sorted keys)
+    /// against the previous O(N) linear scan over `allKeysLowercased` at 500, 2,000, and 8,000
+    /// triggers. Interleaved so thermal and load drift hit both sides equally.
+    func testP2ViableExtensionLookup() throws {
+        try BenchmarkGate.requireBenchMode()
+        let queries = (0..<2_000).map { index in
+            index.isMultiple(of: 4)
+                ? ";trigger\(index % 100)"
+                : ";miss\(index % 500)"
+        }
+        for size in [500, 2_000, 8_000] {
+            let snippets = library(size)[0].snippets
+            let index = TriggerPrefixIndex(snippets: snippets)
+            let allKeysLowercased = snippets.map { $0.triggerKeyword.lowercased() }
+            let allKeyLengthsLowercased = allKeysLowercased.map { $0.count }
+            let maxKeyLength = allKeyLengthsLowercased.max() ?? 0
+
+            let pair = BenchmarkGate.interleaved(rounds: 5, {
+                for query in queries {
+                    _ = index.hasViableExtension(after: query)
+                }
+            }, {
+                for query in queries {
+                    guard !query.isEmpty, query.count < maxKeyLength else { continue }
+                    let folded = query.lowercased()
+                    let foldedCount = folded.count
+                    for keyIndex in allKeysLowercased.indices where allKeyLengthsLowercased[keyIndex] > foldedCount {
+                        if allKeysLowercased[keyIndex].hasPrefix(folded) { break }
+                    }
+                }
+            })
+
+            print(String(
+                format: "  P2 hasViableExtension x2k @ %4d: binary %8.2f ms vs linear %8.2f ms",
+                size, pair.a, pair.b
+            ))
+            XCTAssertLessThan(
+                pair.a, pair.b,
+                "binary search should beat linear scan at \(size) triggers"
+            )
+            let result = BenchmarkGate.verdict(measuredMs: pair.a, ceilingMs: Ceiling.p2ViableExtension8000)
+            if !result.passed {
+                XCTFail(String(
+                    format: "P2 hasViableExtension @ %d: %.2f ms exceeds ceiling %.0f ms",
+                    size, pair.a, Ceiling.p2ViableExtension8000
+                ))
             }
         }
     }
