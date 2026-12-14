@@ -257,6 +257,8 @@ public final class DynamicTemplateEngine {
                     let offset = name.utf16.count + 1
                     let range = NSRange(location: bodyRange.location + offset, length: bodyRange.length - offset)
                     replacement = document.slice(range).transformed(transform, locale: environment.locale)
+                } else if spec == nil, name != "cursor", let captured = environment.regexCaptures[name] {
+                    replacement = MacroDocument(captured, literal: true)
                 } else {
                     switch name {
                     case "cursor" where spec == nil:
@@ -284,6 +286,28 @@ public final class DynamicTemplateEngine {
                     case "counter":
                         let parsed = MacroCounterSpec.parse(spec ?? "")
                         replacement = MacroDocument(environment.counterValue(name: parsed.name, step: parsed.step), literal: true)
+                    case "shell":
+                        if let spec, let resolver = environment.scriptResolver {
+                            switch resolver(.shell, spec) {
+                            case .success(let output):
+                                replacement = MacroDocument(output, literal: true)
+                            case .failure:
+                                document.failure = .scriptExecutionFailed
+                            }
+                        } else if !environment.rendersScriptPlaceholders {
+                            document.failure = .scriptExecutionFailed
+                        }
+                    case "script":
+                        if let spec, let resolver = environment.scriptResolver {
+                            switch resolver(.script, spec) {
+                            case .success(let output):
+                                replacement = MacroDocument(output, literal: true)
+                            case .failure:
+                                document.failure = .scriptExecutionFailed
+                            }
+                        } else if !environment.rendersScriptPlaceholders {
+                            document.failure = .scriptExecutionFailed
+                        }
                     default: break
                     }
                 }

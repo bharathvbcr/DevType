@@ -307,6 +307,7 @@
 "recovery.refuse.undo" = "元の挿入を確認できなかったため、取り消しを拒否しました。代わりにアプリ側で ⌘Z を使ってください — DevType は自分が行ったと証明できない編集を元に戻しません。";
 "recovery.refuse.selectionSource" = "元のフィールドが利用できなくなったため、生成テキストを配信できませんでした。そのフィールドをクリックし直してから再試行してください。";
 "recovery.refuse.selectionReplace" = "置き換える予定のテキストが選択されていなかったため、結果は貼り付けられませんでした（貼り付けると元のテキストの横に追加されていました）。結果はクリップボードにあります。元のテキストを選択して ⌘V を押してください。";
+"recovery.refuse.inlineKey" = "このスニペットは本文より前でキーを押します。DevType がキーを押せるのはスニペットの末尾だけなので、展開しませんでした。キーマクロを末尾に移すか、スニペットを分けてください。";
 "inject.selectionReplaceRefused" = "選択範囲が変わりました — 結果をコピーしました。元のテキストを選択して ⌘V を押してください。";
 "inject.selectionReplaceRefusedNoCopy" = "選択範囲が変わりました — 何も貼り付けず、結果もコピーできませんでした。";
 "inject.replaceNotLanded" = "結果が貼り付けられたか確認できませんでした — 結果をコピーしました。入っていなければ、元のテキストを選択して ⌘V を押してください。";
@@ -340,3 +341,8 @@
 "permission.dragCompanion.close" = "閉じる";
 "permission.dragCompanion.dragHelp" = "DevType.app をシステム設定の一覧にドラッグ";
 "permission.dragCompanion.ax.panel" = "DevType 権限ヘルパー";
+
+/* Script Macro Editor Accessibility */
+"ax.editor.script.approve" = "スクリプトコマンドを承認";
+"ax.editor.script.revoke" = "スクリプトの承認を取り消す";
+"ax.editor.script.testRun" = "承認済みスクリプトマクロをテスト実行";

@@ -186,6 +186,7 @@ final class ActivityCenterViewController: NSViewController, NSTableViewDataSourc
             vc.attachObserversIfNeeded()
             vc.refreshLocalization()
             vc.reload()
+            AppActivationPolicyCoordinator.shared.trackWindow(existing)
             WindowOrdering.makeKeyAndOrderFront(existing, context: "Activity")
             NSApp.activate(ignoringOtherApps: true)
             return
@@ -204,6 +205,7 @@ final class ActivityCenterViewController: NSViewController, NSTableViewDataSourc
 
         let wc = NSWindowController(window: window)
         windowController = wc
+        AppActivationPolicyCoordinator.shared.trackWindow(window)
         WindowOrdering.makeKeyAndOrderFront(window, context: "Activity")
         NSApp.activate(ignoringOtherApps: true)
     }

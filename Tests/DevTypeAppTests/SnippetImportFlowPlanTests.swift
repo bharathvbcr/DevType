@@ -9,10 +9,59 @@ final class SnippetImportFlowPlanTests: XCTestCase {
         let source = try SourceTree.text("Sources/DevTypeAppCore/SnippetImportFlow.swift")
 
         XCTAssertTrue(source.contains("SnippetImporter.prepareImport(from: url)"))
+        XCTAssertTrue(source.contains("store.previewImportAllModes(plan)"))
         XCTAssertTrue(source.contains("store.commitImport(preview.plan, mode: mode)"))
         XCTAssertFalse(
             source.contains("store.importSnippets(from: url, mode: mode)"),
             "The confirmation callback must commit the already-previewed value plan, never re-read its URL."
+        )
+    }
+
+    func testSwitchingImportModeAnnouncesTheNewModeSummaryOnce() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DevTypePreviewAnnounce-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let yaml = """
+        matches:
+          - trigger: ":same"
+            replace: "updated"
+          - trigger: ":new"
+            replace: "fresh"
+        """
+        let source = directory.appendingPathComponent("General.yml")
+        try yaml.write(to: source, atomically: true, encoding: .utf8)
+        let plan = try SnippetImporter.prepareImport(from: source)
+        let groupName = try XCTUnwrap(plan.groups.first?.name)
+        let existing = [
+            SnippetGroup(name: groupName, snippets: [
+                SnippetModel(title: "Exact", triggerKeyword: ":same", replacementText: "old")
+            ])
+        ]
+        let previewSet = SnippetStore.previewImportAllModes(plan, against: existing)
+
+        let sheet = SnippetImportPreviewSheet(previewSet: previewSet, onConfirm: { _ in }, onCancel: nil)
+        var announcements: [String] = []
+        sheet.announceModeChange = { announcements.append($0) }
+        _ = sheet.view
+        XCTAssertTrue(announcements.isEmpty, "Building the sheet must not announce a mode change")
+
+        sheet.selectMode(.skipConflicts)
+        XCTAssertEqual(
+            announcements,
+            [SnippetImportPreviewSheet.modeAnnouncement(for: previewSet.skipConflicts)]
+        )
+        XCTAssertTrue(announcements[0].contains(SnippetImportPreviewSheet.modeTitle(for: .skipConflicts)))
+        XCTAssertTrue(announcements[0].contains(SnippetImportPreviewSheet.modeSummary(for: previewSet.skipConflicts)))
+
+        sheet.selectMode(.skipConflicts)
+        XCTAssertEqual(announcements.count, 1, "Reselecting the current mode must not announce again")
+
+        sheet.selectMode(.intoNewGroup)
+        XCTAssertEqual(
+            announcements.last,
+            SnippetImportPreviewSheet.modeAnnouncement(for: previewSet.intoNewGroup)
         )
     }
 
@@ -104,7 +153,8 @@ final class SnippetImportFlowPlanTests: XCTestCase {
             .unsupportedMatchSkipped(7),
             .secretSnippetSkipped(8),
             .externalImageCleared(9),
-            .dynamicPlaceholderNotAdapted(10)
+            .dynamicPlaceholderNotAdapted(10),
+            .executableSnippetsRequireApproval(11)
         ]
         var renderedByLanguage: [AppLanguage: [String]] = [:]
 
@@ -124,6 +174,7 @@ final class SnippetImportFlowPlanTests: XCTestCase {
             XCTAssertTrue(rendered[6].contains("8"))
             XCTAssertTrue(rendered[7].contains("9"))
             XCTAssertTrue(rendered[8].contains("10"))
+            XCTAssertTrue(rendered[9].contains("11"))
             XCTAssertFalse(rendered.joined().contains("alert.import.note"))
         }
 
@@ -135,7 +186,7 @@ final class SnippetImportFlowPlanTests: XCTestCase {
     func testPreviewSheetRendersCountsAndRowsFromTheSamePreparedPlanProjection() throws {
         let source = try SourceTree.text("Sources/DevTypeAppCore/SnippetImportPreviewSheet.swift")
 
-        XCTAssertTrue(source.contains("preview: SnippetStore.ImportPreview"))
+        XCTAssertTrue(source.contains("previewSet: SnippetStore.ImportPreviewSet"))
         XCTAssertTrue(source.contains("preview.plan.snippetCount"))
         XCTAssertTrue(source.contains("preview.plan.kind.rawValue"))
         XCTAssertTrue(source.contains("preview.plan.notes"))
@@ -145,9 +196,101 @@ final class SnippetImportFlowPlanTests: XCTestCase {
         XCTAssertTrue(source.contains("NSSegmentedControl"))
         XCTAssertTrue(source.contains("NSSavePanel"))
         XCTAssertTrue(source.contains("SnippetImporter.formatMigrationReport"))
+        XCTAssertTrue(source.contains("ImportModeCardView"))
         XCTAssertFalse(
             source.contains("private func buildPreviewItems()"),
             "The UI must not maintain a second trigger-collision implementation."
+        )
+    }
+
+    func testPreviewSheetModeSummariesAndConfirmLabelsAreLocalizedAcrossAllLanguages() throws {
+        let savedLanguage = UserDefaults.standard.string(forKey: LocalizationManager.deviceKey)
+        defer {
+            if let savedLanguage {
+                UserDefaults.standard.set(savedLanguage, forKey: LocalizationManager.deviceKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: LocalizationManager.deviceKey)
+            }
+        }
+
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DevTypePreviewSheet-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let yaml = """
+        matches:
+          - trigger: ":same"
+            replace: "updated"
+          - trigger: ":case"
+            replace: "folded"
+          - trigger: ":new"
+            replace: "fresh"
+        """
+        let source = directory.appendingPathComponent("General.yml")
+        try yaml.write(to: source, atomically: true, encoding: .utf8)
+        let plan = try SnippetImporter.prepareImport(from: source)
+        let groupName = try XCTUnwrap(plan.groups.first?.name)
+        let existing = [
+            SnippetGroup(name: groupName, snippets: [
+                SnippetModel(title: "Exact", triggerKeyword: ":same", replacementText: "old"),
+                SnippetModel(title: "Folded", triggerKeyword: ":CASE", replacementText: "old")
+            ])
+        ]
+        let previewSet = SnippetStore.previewImportAllModes(plan, against: existing)
+
+        for language in AppLanguage.concreteCases {
+            let loc = LocalizationManager()
+            loc.language = language
+
+            let mergeSummary = SnippetImportPreviewSheet.modeSummary(for: previewSet.merge, loc: loc)
+            let skipSummary = SnippetImportPreviewSheet.modeSummary(for: previewSet.skipConflicts, loc: loc)
+            let copiesSummary = SnippetImportPreviewSheet.modeSummary(for: previewSet.intoNewGroup, loc: loc)
+
+            XCTAssertFalse(mergeSummary.contains("import.preview."))
+            XCTAssertFalse(skipSummary.contains("import.preview."))
+            XCTAssertFalse(copiesSummary.contains("import.preview."))
+            XCTAssertTrue(mergeSummary.contains("1"))
+            XCTAssertTrue(skipSummary.contains("2"))
+            XCTAssertTrue(copiesSummary.contains("3"))
+
+            let mergeConfirm = SnippetImportPreviewSheet.confirmButtonTitle(for: previewSet.merge, loc: loc)
+            let skipConfirm = SnippetImportPreviewSheet.confirmButtonTitle(for: previewSet.skipConflicts, loc: loc)
+            let copiesConfirm = SnippetImportPreviewSheet.confirmButtonTitle(for: previewSet.intoNewGroup, loc: loc)
+
+            XCTAssertFalse(mergeConfirm.contains("import.preview."))
+            XCTAssertFalse(skipConfirm.contains("import.preview."))
+            XCTAssertFalse(copiesConfirm.contains("import.preview."))
+            XCTAssertTrue(mergeConfirm.contains("3"))
+            XCTAssertTrue(skipConfirm.contains("1"))
+            XCTAssertTrue(copiesConfirm.contains("3"))
+        }
+
+        let enLoc = LocalizationManager()
+        enLoc.language = .en
+        XCTAssertEqual(
+            SnippetImportPreviewSheet.modeSummary(for: previewSet.merge, loc: enLoc),
+            "1 new · 1 updated · 1 conflict"
+        )
+        XCTAssertEqual(
+            SnippetImportPreviewSheet.modeSummary(for: previewSet.skipConflicts, loc: enLoc),
+            "1 new · 2 skipped"
+        )
+        XCTAssertEqual(
+            SnippetImportPreviewSheet.modeSummary(for: previewSet.intoNewGroup, loc: enLoc),
+            "3 new · 1 new group"
+        )
+        XCTAssertEqual(
+            SnippetImportPreviewSheet.confirmButtonTitle(for: previewSet.merge, loc: enLoc),
+            "Import 3 Snippets"
+        )
+        XCTAssertEqual(
+            SnippetImportPreviewSheet.confirmButtonTitle(for: previewSet.skipConflicts, loc: enLoc),
+            "Import 1 New Snippet"
+        )
+        XCTAssertEqual(
+            SnippetImportPreviewSheet.confirmButtonTitle(for: previewSet.intoNewGroup, loc: enLoc),
+            "Import 3 Copies"
         )
     }
 
@@ -178,10 +321,14 @@ final class SnippetImportFlowPlanTests: XCTestCase {
             .scriptImportedLiterally,
             .markdownImportedLiterally,
             .uppercaseStyleNotAdapted,
+            .inlineKeyMacro,
+            .unsupportedKeyMacro,
             .formTranslated,
             .variableTranslated,
             .matchReferenceTranslated,
-            .caseAdaptationPreserved
+            .caseAdaptationPreserved,
+            .regexTriggerTranslated,
+            .executableRequiresApproval
         ]
         var renderedByLanguage: [AppLanguage: [String]] = [:]
 

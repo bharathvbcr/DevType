@@ -55,7 +55,24 @@
 "prefs.snippets.library.done.title" = "ライブラリの場所を変更しました";
 "prefs.snippets.library.done.body" = "現在の場所:\n%@";
 "prefs.snippets.library.done.backup" = "バックアップの保存先:\n%@";
+"prefs.snippets.library.done.images" = "画像添付ファイル %d 件を新しい場所にコピーしました。";
 "prefs.snippets.library.failed.title" = "ライブラリの場所を変更できませんでした";
+"prefs.snippets.library.progress.title" = "ライブラリの場所を更新中";
+"prefs.snippets.library.progress.preflight" = "ライブラリの状態を確認しています…";
+"prefs.snippets.library.progress.materializing" = "iCloud ファイルをダウンロード中（残り %d / %d 件）…";
+"prefs.snippets.library.progress.stagingImages" = "画像添付ファイルをコピー中（%d / %d 件）…";
+"prefs.snippets.library.progress.committing" = "新しい場所にライブラリを保存しています…";
+"prefs.snippets.library.cancelled.title" = "ライブラリの移動をキャンセルしました";
+"prefs.snippets.library.cancelled.body" = "ファイルは変更されておらず、ライブラリは元の場所のままです。";
+"prefs.snippets.library.failed.health" = "現在のライブラリを読み込めませんでした。移動や同期停止の前に読み込みエラーを解決してください。";
+"prefs.snippets.library.failed.newerSchema" = "このライブラリは新しいバージョンの DevType で保存されているため、このバージョンでは移動や上書きができません。";
+"prefs.snippets.library.failed.conflicts" = "ライブラリの移動や同期停止の前に、iCloud の競合を解決してください。";
+"prefs.snippets.library.failed.timeout" = "iCloud からのダウンロードがタイムアウトしました: %@。ライブラリの場所は変更されていません。";
+"prefs.snippets.library.failed.images" = "画像添付ファイル %d 件をコピーできませんでした: %@。ライブラリの場所は変更されていません。";
+"prefs.snippets.library.failed.concurrent" = "iCloud ファイルの準備中にライブラリが変更されました。もう一度お試しください。";
+"prefs.snippets.library.failed.targetUnreadable" = "選択したライブラリファイルを読み込めないか、破損しています。現在のライブラリは変更されていません。";
+"prefs.snippets.library.done.noLocalBackup" = "リンクする前にこの Mac のライブラリをバックアップできませんでした: %@";
+"prefs.snippets.library.failed.imagesFolder" = "新しい場所に Images フォルダを準備できませんでした: %@。ライブラリの場所は変更されていません。";
 "prefs.snippets.restore" = "バックアップから復元…";
 "prefs.snippets.restore.message" = "復元するバックアップを選択してください。現在のライブラリを先にバックアップするので、同じ方法で元に戻せます。";
 "prefs.snippets.restore.none" = "ライブラリのバックアップはまだありません。変更でライブラリが置き換わるたびに DevType が 1 つ保存します。";
@@ -69,6 +86,9 @@
 "prefs.snippets.restore.kind.save" = "編集前";
 "prefs.snippets.restore.kind.pre-overwrite" = "デフォルトで置き換える前";
 "prefs.snippets.restore.kind.pre-restore" = "復元前";
+"prefs.snippets.restore.kind.pre-reset" = "デフォルトへリセット前";
+"prefs.snippets.restore.kind.pre-replace-import" = "グループ置換インポート前";
+"prefs.snippets.restore.kind.pre-bulk-delete" = "一括削除前";
 "prefs.snippets.restore.kind.pre-save-as" = "ライブラリの移動前";
 "prefs.snippets.restore.kind.pre-stop-sync" = "同期の停止前";
 "prefs.snippets.restore.kind.local-before-link" = "既存のライブラリへのリンク前";
@@ -111,6 +131,14 @@
 "prefs.advanced.orphans" = "未使用の画像を整理";
 "prefs.advanced.orphans.none" = "未使用の画像はありません。";
 "prefs.advanced.orphans.result" = "未使用の画像ファイルを %d 件削除しました。";
+"prefs.advanced.orphans.protectedOnly" = "削除対象の未使用画像はありません。%d 件の画像ファイルはバックアップにより保護されています。";
+"prefs.advanced.orphans.resultWithProtected" = "未使用の画像ファイルを %d 件削除しました。%d 件の画像ファイルはバックアップにより保護されています。";
+"prefs.advanced.orphans.skippedUnreadable" = "保持されているバックアップを読み込めなかったため、画像の整理をスキップしました。";
+"prefs.advanced.orphans.skippedUnsupported" = "保持されているバックアップが新しいバージョンの DevType で作成されたか、大きすぎて確認できないため、画像の整理をスキップしました。";
+"prefs.advanced.orphans.confirm.title" = "未使用の画像を削除しますか？";
+"prefs.advanced.orphans.confirm.message" = "未使用の画像ファイルを %d 件完全に削除しますか？保持されているライブラリのバックアップがまだ使っている画像は残ります。これらのファイルはライブラリにもどのバックアップにも使われていないため、削除は取り消せません。";
+"prefs.advanced.orphans.confirm.action" = "画像を削除";
+"prefs.advanced.orphans.blocked" = "ライブラリが正常かつ最新の状態になるまで、画像の整理は一時停止されます。";
 "prefs.advanced.secretCleanup.retry" = "シークレット整理を再試行";
 "prefs.advanced.secretRepair" = "シークレット保存領域を修復";
 "prefs.advanced.secretRepair.none" = "シークレット保存領域は正常です — 修復は不要です";
@@ -119,6 +147,7 @@
 "prefs.advanced.secretRepair.running" = "シークレット保存領域を修復中…";
 "prefs.advanced.secretRepair.result" = "シークレット保存領域を修復しました（%@項目）";
 "prefs.advanced.secretRepair.partial" = "%@項目がまだ認証を必要としています";
+"prefs.advanced.vaultRecovery" = "ボールトの回復…";
 "prefs.advanced.secretCleanup.running" = "シークレットの整理を再試行しています…";
 "prefs.advanced.secretCleanup.none" = "未使用のシークレットはありません。";
 "prefs.advanced.secretCleanup.result" = "未使用のシークレットを %d 件削除しました。";
@@ -363,3 +392,25 @@
 /* Speech Hotkey */
 "prefs.hotkeys.speakSelection" = "選択テキストを読み上げ";
 "prefs.hotkeys.speakSelection.hint" = "アプリを切り替えずに選択テキストを読み上げます。もう一度押すと停止します。";
+
+/* Vault Sync */
+"prefs.advanced.vaultSync.card" = "保管庫同期";
+"prefs.advanced.vaultSync.toggle" = "シークレット保管庫のマスターキーを iCloud キーチェーンで同期";
+"prefs.advanced.vaultSync.hint" = "デフォルトではオフです。署名済み Developer ID ビルドでは、マスターキーを iCloud データ保護キーチェーンに保存し、同期されたアーカイブを他の Mac でも復号できるようにします。ローカルの自己署名ビルドは常にローカルのログインキーチェーンを使用します。";
+"prefs.advanced.vaultSync.reset" = "保管庫をリセット…";
+"prefs.advanced.vaultSync.status.synced" = "有効 — iCloud キーチェーンでマスターキーを同期中（キー保護有効）。";
+"prefs.advanced.vaultSync.status.local" = "ローカルキーチェーン層 — マスターキーはこの Mac にのみ保存されます（キー保護有効）。";
+"prefs.advanced.vaultSync.status.unprovisioned" = "ローカルキーチェーン層 — このビルドは iCloud キーチェーン同期用にプロビジョニングされていません。";
+"prefs.advanced.vaultSync.status.mismatch" = "警告: アーカイブのキー指紋がこの Mac のマスターキーと一致しません。データ損失を防ぐため新規書き込みはブロックされています。";
+"prefs.advanced.vaultSync.status.missingKey" = "警告: 暗号化アーカイブにシークレットがありますが、マスターキーが見つかりません。キーを復元するか保管庫をリセットしてください。";
+"prefs.advanced.vaultSync.enableFailed" = "iCloud キーチェーン同期を有効にできませんでした（ステータス %@）。ローカルのマスターキーは保持されました。";
+"prefs.advanced.vaultSync.disableFailed" = "ローカルキーチェーン層へ戻せませんでした。";
+
+/* Shell & Script Macros */
+"prefs.scripts.card" = "シェルおよびスクリプトマクロ";
+"prefs.scripts.enable" = "承認済みのシェルおよびスクリプトマクロを許可";
+"prefs.scripts.requireBiometry" = "コマンドの承認に Touch ID またはパスワードを要求";
+"prefs.scripts.timeout" = "実行タイムアウト";
+"prefs.scripts.timeout.option" = "%d 秒";
+"prefs.scripts.timeout.defaultOption" = "%d 秒（デフォルト）";
+"prefs.scripts.note" = "デフォルトでオフです。各スニペットのコマンドはこの Mac で個別に承認する必要があり、1文字でも編集すると承認が取り消されます。";
