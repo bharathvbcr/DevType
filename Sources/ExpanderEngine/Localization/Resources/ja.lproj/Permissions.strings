@@ -104,6 +104,9 @@
 "ax.announce.bulkModeExited" = "一括操作バーを非表示にしました";
 "ax.announce.actionsOpened" = "アクションメニューを開きました、%d件の項目。%@";
 "ax.announce.actionsClosed" = "アクションメニューを閉じました";
+"ax.announce.fillin.draftCleared" = "下書きを消去し、フィールドを初期値に戻しました";
+"ax.announce.fillin.previewError" = "プレビューエラー: %@";
+"ax.announce.activity.removed" = "アクティビティ項目を削除しました";
 "onboarding.title" = "DevType セットアップ";
 "onboarding.subtitle" = "アクセスを許可して即時展開を有効にします";
 "onboarding.step" = "ステップ %d / %d";

@@ -104,6 +104,9 @@
 "ax.announce.bulkModeExited" = "일괄 작업 막대 숨겨짐";
 "ax.announce.actionsOpened" = "작업 메뉴 열림, %d개 항목. %@";
 "ax.announce.actionsClosed" = "작업 메뉴 닫힘";
+"ax.announce.fillin.draftCleared" = "임시 저장을 지우고 필드를 기본값으로 재설정했습니다";
+"ax.announce.fillin.previewError" = "미리보기 오류: %@";
+"ax.announce.activity.removed" = "활동 항목이 삭제되었습니다";
 "onboarding.title" = "DevType 설정";
 "onboarding.subtitle" = "권한을 허용하여 즉시 확장을 사용하세요";
 "onboarding.step" = "%d / %d 단계";

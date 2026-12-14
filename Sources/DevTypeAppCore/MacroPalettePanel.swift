@@ -6,6 +6,7 @@ final class MacroPaletteKeyablePanel: FormKeyablePanel {
 }
 
 // MARK: - §2: searchable macro palette
+
 //
 // Replaces the flat `NSMenu` that `SnippetEditorController.showMacroMenu` used to
 // pop. That menu had no descriptions, no examples, no search, no keyboard
@@ -69,8 +70,15 @@ enum MacroPalettePanel {
             onCancel: { presenter.dismiss() }
         )
         panel.contentView = controller.view
-        // Fixed-size sheet; the catalogue text inside truncates rather than resizing it.
-        panel.dtLockContentSize(panelSize)
+        let sizingPolicy = DynamicPanelSizingEngine.SizingPolicy(
+            baseWidth: panelSize.width,
+            minHeight: 360,
+            maxHeight: panelSize.height
+        )
+        panel.dtAttachDynamicSizing(
+            policy: sizingPolicy,
+            scrollContainer: controller.sheetScrollContainer
+        )
         panel.submitHandler = { [weak controller] in
             controller?.insertSelected()
         }
@@ -228,10 +236,10 @@ private final class MacroPaletteCellView: NSView {
 
 // MARK: - Controller
 
-private final class MacroPaletteController: NSViewController,
-                                            NSTableViewDataSource,
-                                            NSTableViewDelegate,
-                                            NSTextFieldDelegate {
+final class MacroPaletteController: AccessiblePanelController,
+    NSTableViewDataSource,
+    NSTableViewDelegate,
+    NSTextFieldDelegate {
     private let loc: LocalizationManager
     private let onPick: (MacroDescriptor) -> Void
     private let onCancel: () -> Void
@@ -239,32 +247,43 @@ private final class MacroPaletteController: NSViewController,
     private var rows: [MacroPaletteRow] = []
     private var selection = 0
 
-    private let searchField = ThemedTextField(style: .headline, weight: .light, minimumHeight: 24)
-    private let tableView = NSTableView()
-    private let scrollView = NSScrollView()
-    private let countLabel = DevTypeTheme.makeLabel(
+    let sheetScrollContainer = ThemedSheetScrollContainer()
+    let searchField = ThemedTextField(style: .headline, weight: .light, minimumHeight: 24)
+    let tableView = NSTableView()
+    let scrollView = NSScrollView()
+    let countLabel = DevTypeTheme.makeLabel(
         "",
         style: .micro, weight: .medium,
         color: DevTypeTheme.textTertiary
     )
-    private let emptyState = NSView()
+    let emptyState = NSView()
+    private(set) var footerStack: NSStackView?
 
     private static let headerRowHeight: CGFloat = 26
     private static let macroRowHeight: CGFloat = 46
 
+    override var keyViewLoopSections: [[NSView]] {
+        [[searchField, tableView]]
+    }
+
+    override var preferredInitialFocusView: NSView? {
+        searchField
+    }
+
     init(
         loc: LocalizationManager,
+        announcementCoordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator(),
         onPick: @escaping (MacroDescriptor) -> Void,
         onCancel: @escaping () -> Void
     ) {
         self.loc = loc
         self.onPick = onPick
         self.onCancel = onCancel
-        super.init(nibName: nil, bundle: nil)
+        super.init(announcementCoordinator: announcementCoordinator)
     }
 
     @available(*, unavailable)
-    required init?(coder: NSCoder) { nil }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override func loadView() {
         let glass = GlassContainerView(
@@ -274,8 +293,13 @@ private final class MacroPaletteController: NSViewController,
         )
         glass.frame = NSRect(origin: .zero, size: MacroPalettePanel.panelSize)
         let root = glass.contentView
+        root.addSubview(sheetScrollContainer)
+
+        let body = sheetScrollContainer.bodyView
+        let footer = sheetScrollContainer.footerView
 
         // MARK: Search row
+
         let badge = IconBadgeView(symbol: "curlybraces", tint: DevTypeTheme.accent, size: 30, pointSize: 14)
         let titleLabel = DevTypeTheme.makeLabel(
             loc.s("macro.palette.title"),
@@ -293,14 +317,19 @@ private final class MacroPaletteController: NSViewController,
         // §4: the visual caption is a separate view, so VoiceOver cannot infer it.
         searchField.setAccessibilityLabel(loc.s("ax.macroPalette.search"))
 
-        root.addSubview(badge)
-        root.addSubview(titleLabel)
-        root.addSubview(searchField)
+        body.addSubview(badge)
+        body.addSubview(titleLabel)
+        body.addSubview(searchField)
 
         let divider = DevTypeTheme.makeHairline()
-        root.addSubview(divider)
+        body.addSubview(divider)
 
         // MARK: Results
+
+        let resultsContainer = NSView()
+        resultsContainer.translatesAutoresizingMaskIntoConstraints = false
+        body.addSubview(resultsContainer)
+
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
@@ -319,13 +348,14 @@ private final class MacroPaletteController: NSViewController,
         tableView.addTableColumn(NSTableColumn(identifier: NSUserInterfaceItemIdentifier("macro")))
         tableView.setAccessibilityLabel(loc.s("ax.macroPalette"))
         scrollView.documentView = tableView
-        root.addSubview(scrollView)
+        resultsContainer.addSubview(scrollView)
 
-        setupEmptyState(in: root)
+        setupEmptyState(in: resultsContainer)
 
         // MARK: Footer — same key-cap grammar as InlineSearchPanel
+
         let footerDivider = DevTypeTheme.makeHairline()
-        root.addSubview(footerDivider)
+        footer.addSubview(footerDivider)
 
         let navigateCap = KeyCapView("↑↓")
         let navigateLabel = DevTypeTheme.makeLabel(
@@ -353,38 +383,63 @@ private final class MacroPaletteController: NSViewController,
         footerStack.alignment = .centerY
         footerStack.spacing = 6
         footerStack.translatesAutoresizingMaskIntoConstraints = false
+        footerStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        footerStack.setClippingResistancePriority(.defaultLow, for: .horizontal)
+        self.footerStack = footerStack
+
         countLabel.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(footerStack)
-        root.addSubview(countLabel)
+        countLabel.setContentHuggingPriority(.required, for: .horizontal)
+        countLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        footer.addSubview(footerStack)
+        footer.addSubview(countLabel)
+
+        let bodyFillHeight = body.heightAnchor.constraint(
+            greaterThanOrEqualTo: sheetScrollContainer.scrollView.contentView.heightAnchor
+        )
+        bodyFillHeight.priority = .defaultHigh
 
         NSLayoutConstraint.activate([
-            badge.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 18),
-            badge.topAnchor.constraint(equalTo: root.topAnchor, constant: 16),
+            sheetScrollContainer.topAnchor.constraint(equalTo: root.topAnchor),
+            sheetScrollContainer.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            sheetScrollContainer.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            sheetScrollContainer.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            bodyFillHeight,
+
+            badge.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 18),
+            badge.topAnchor.constraint(equalTo: body.topAnchor, constant: 16),
             titleLabel.leadingAnchor.constraint(equalTo: badge.trailingAnchor, constant: 10),
             titleLabel.centerYAnchor.constraint(equalTo: badge.centerYAnchor),
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -18),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: body.trailingAnchor, constant: -18),
 
             searchField.topAnchor.constraint(equalTo: badge.bottomAnchor, constant: 12),
-            searchField.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 18),
-            searchField.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -18),
+            searchField.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 18),
+            searchField.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -18),
 
             divider.topAnchor.constraint(equalTo: searchField.bottomAnchor, constant: 10),
-            divider.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
-            divider.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
+            divider.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 14),
+            divider.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -14),
 
-            scrollView.topAnchor.constraint(equalTo: divider.bottomAnchor, constant: 4),
-            scrollView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: footerDivider.topAnchor, constant: -4),
+            resultsContainer.topAnchor.constraint(equalTo: divider.bottomAnchor, constant: 4),
+            resultsContainer.leadingAnchor.constraint(equalTo: body.leadingAnchor),
+            resultsContainer.trailingAnchor.constraint(equalTo: body.trailingAnchor),
+            resultsContainer.bottomAnchor.constraint(equalTo: body.bottomAnchor, constant: -4),
+            resultsContainer.heightAnchor.constraint(greaterThanOrEqualToConstant: 280),
 
-            footerDivider.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
-            footerDivider.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
-            footerDivider.bottomAnchor.constraint(equalTo: footerStack.topAnchor, constant: -8),
+            scrollView.topAnchor.constraint(equalTo: resultsContainer.topAnchor),
+            scrollView.leadingAnchor.constraint(equalTo: resultsContainer.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: resultsContainer.trailingAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: resultsContainer.bottomAnchor),
 
-            footerStack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
-            footerStack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -10),
+            footerDivider.topAnchor.constraint(equalTo: footer.topAnchor),
+            footerDivider.leadingAnchor.constraint(equalTo: footer.leadingAnchor, constant: 14),
+            footerDivider.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -14),
 
-            countLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+            footerStack.topAnchor.constraint(equalTo: footerDivider.bottomAnchor, constant: 8),
+            footerStack.leadingAnchor.constraint(equalTo: footer.leadingAnchor, constant: 16),
+            footerStack.trailingAnchor.constraint(lessThanOrEqualTo: countLabel.leadingAnchor, constant: -12),
+            footerStack.bottomAnchor.constraint(equalTo: footer.bottomAnchor, constant: -10),
+
+            countLabel.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -16),
             countLabel.centerYAnchor.constraint(equalTo: footerStack.centerYAnchor)
         ])
 
@@ -439,17 +494,17 @@ private final class MacroPaletteController: NSViewController,
 
     override func viewDidAppear() {
         super.viewDidAppear()
-        rebuild()
+        rebuild(announce: false)
     }
 
     func focusSearch() {
-        view.window?.makeFirstResponder(searchField)
+        focusInitialControl()
     }
 
     // MARK: Filtering
 
     func controlTextDidChange(_ obj: Notification) {
-        rebuild()
+        rebuild(announce: true)
     }
 
     /// Size of the one macro catalogue. Ranking and the editor menu read the same value.
@@ -457,7 +512,7 @@ private final class MacroPaletteController: NSViewController,
         CommandPaletteCatalog.macros.count
     }
 
-    private func rebuild() {
+    func rebuild(announce: Bool = false) {
         let sections = MacroPaletteRanking.rank(query: searchField.stringValue, loc: loc)
         var newRows: [MacroPaletteRow] = []
         var matchCount = 0
@@ -476,8 +531,20 @@ private final class MacroPaletteController: NSViewController,
         ) ?? -1
         PaletteSelection.apply(selection, to: tableView, count: rows.count, scroll: true)
         emptyState.isHidden = matchCount > 0
+        scrollView.isHidden = matchCount == 0
+        rebuildKeyViewLoop()
         // The denominator is the unified catalogue the ranking just walked.
         countLabel.stringValue = loc.s("macro.palette.count", matchCount, unifiedMacroCount())
+
+        if announce {
+            if matchCount == 0 {
+                announceCoalesced(loc.s("macro.palette.empty"))
+            } else {
+                announceCoalesced(
+                    VoiceOverAnnouncementCoordinator.resultsCountMessage(matchCount, localization: loc)
+                )
+            }
+        }
     }
 
     // MARK: Selection
@@ -513,7 +580,8 @@ private final class MacroPaletteController: NSViewController,
         )
     }
 
-    private func moveSelection(by delta: Int) {
+    func moveSelection(by delta: Int) {
+        let previousSelection = selection
         if let next = PaletteSelection.next(
             from: selection,
             delta: delta,
@@ -522,6 +590,11 @@ private final class MacroPaletteController: NSViewController,
         ) {
             selection = next
             PaletteSelection.apply(next, to: tableView, count: rows.count, scroll: true)
+            if next != previousSelection, let descriptor = selectedDescriptor {
+                let name = descriptor.name(using: loc)
+                let detail = descriptor.detail(using: loc)
+                announceImmediate(detail.isEmpty ? name : "\(name), \(detail)", deduplicate: false)
+            }
         }
     }
 

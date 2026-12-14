@@ -200,6 +200,8 @@
 "activity.clear" = "履歴を消去";
 "activity.clear.failed.title" = "履歴を消去できませんでした";
 "activity.clear.failed.message" = "アクティビティ履歴ファイルを更新できませんでした。項目は削除されていません。";
+"activity.remove.failed.title" = "アクティビティ項目を削除できませんでした";
+"activity.remove.failed.message" = "アクティビティ履歴ファイルを更新できませんでした。選択した項目は削除されていません。";
 "activity.clear.confirm.message" = "最近のアクティビティ履歴をすべて消去しますか？この操作は取り消せません。";
 "diagnostics.copy.failed.title" = "診断情報をコピーできませんでした";
 "diagnostics.copy.failed.message" = "ペーストボードが診断レポートを受け付けませんでした。再試行するか、権限の復旧画面でレポートを選択してください。";

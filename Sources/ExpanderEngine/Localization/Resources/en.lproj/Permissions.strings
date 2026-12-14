@@ -109,6 +109,9 @@
 "ax.announce.bulkModeExited" = "Bulk actions bar hidden";
 "ax.announce.actionsOpened" = "Actions menu opened, %d options. %@";
 "ax.announce.actionsClosed" = "Actions menu closed";
+"ax.announce.fillin.draftCleared" = "Draft cleared and fields reset to defaults";
+"ax.announce.fillin.previewError" = "Preview error: %@";
+"ax.announce.activity.removed" = "Activity entry removed";
 
 /* §6.1: onboarding. */
 "onboarding.title" = "DevType Setup";
