@@ -311,6 +311,44 @@ public enum SnippetImporter {
             lhs.result == rhs.result && lhs.stagedAttachments == rhs.stagedAttachments
         }
 
+        /// Rewrites each flagged token in one left-to-right pass over the original body.
+        ///
+        /// At every position the longest flagged token that starts there wins, and its span is
+        /// consumed, so a shorter token is never matched inside a longer one (`{date}` inside
+        /// `{{date}}`), a kept-literal token protects its own span, and text produced by one
+        /// remediation is never re-scanned by another.
+        static func applyingTokenRemediations(
+            _ actions: [String: ImportRemediationAction],
+            to body: String
+        ) -> String {
+            let tokens = actions.keys
+                .filter { !$0.isEmpty }
+                .sorted { $0.count != $1.count ? $0.count > $1.count : $0 < $1 }
+            guard !tokens.isEmpty else { return body }
+
+            var output = ""
+            var index = body.startIndex
+            while index < body.endIndex {
+                let rest = body[index...]
+                guard let token = tokens.first(where: { rest.hasPrefix($0) }),
+                      let action = actions[token] else {
+                    output.append(body[index])
+                    index = body.index(after: index)
+                    continue
+                }
+                switch action {
+                case .keepLiteral:
+                    output += token
+                case .convertToFillText(let fieldName):
+                    output += FillInBuilder.fillText(name: fieldName, defaultValue: "")
+                case .stripToken:
+                    break
+                }
+                index = body.index(index, offsetBy: token.count)
+            }
+            return output
+        }
+
         /// Derives a new immutable `ImportPlan` snapshot after applying user exclusions and
         /// per-token quick-fix remediations from the import preview workbench.
         public func applyingRemediations(
@@ -330,18 +368,7 @@ public enum SnippetImporter {
                         continue
                     }
                     if let actions = tokenRemediations[snippet.id], !actions.isEmpty {
-                        var body = snippet.replacementText
-                        for (token, action) in actions.sorted(by: { $0.key < $1.key }) {
-                            switch action {
-                            case .keepLiteral:
-                                break
-                            case .convertToFillText(let fieldName):
-                                let fillIn = FillInBuilder.fillText(name: fieldName, defaultValue: "")
-                                body = body.replacingOccurrences(of: token, with: fillIn)
-                            case .stripToken:
-                                body = body.replacingOccurrences(of: token, with: "")
-                            }
-                        }
+                        let body = Self.applyingTokenRemediations(actions, to: snippet.replacementText)
                         snippet.replacementText = body
                         updatedBodyByID[snippet.id] = body
                     }

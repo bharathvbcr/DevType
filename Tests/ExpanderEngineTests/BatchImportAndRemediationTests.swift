@@ -196,4 +196,30 @@ final class BatchImportAndRemediationTests: XCTestCase {
         let literalKeep = try XCTUnwrap(literal.groups.flatMap(\.snippets).first { $0.id == keep.id })
         XCTAssertEqual(literalKeep.replacementText, "Selected: {selection}")
     }
+
+    func testRemediationsApplyByTokenSpanNotBySubstringReplacement() {
+        let body = "A {date} B {date:short} C {{date}} D {date}"
+        let fill = FillInBuilder.fillText(name: "d", defaultValue: "")
+        typealias Action = SnippetImporter.ImportRemediationAction
+
+        // '{date}' is stripped everywhere it stands as its own token, but never inside
+        // '{{date}}', and '{date:short}' (kept literal) is left alone.
+        let all: [String: Action] = [
+            "{date}": .stripToken,
+            "{date:short}": .keepLiteral,
+            "{{date}}": .convertToFillText(fieldName: "d")
+        ]
+        XCTAssertEqual(
+            SnippetImporter.ImportPlan.applyingTokenRemediations(all, to: body),
+            "A  B {date:short} C \(fill) D "
+        )
+
+        // A fill-in produced by one remediation is never re-scanned, and an unflagged
+        // '{date:short}' is not touched by the '{date}' rule.
+        let onlyShort: [String: Action] = ["{date}": .convertToFillText(fieldName: "d")]
+        let shortBody = SnippetImporter.ImportPlan.applyingTokenRemediations(onlyShort, to: body)
+        XCTAssertTrue(shortBody.contains("{date:short}"))
+        XCTAssertTrue(shortBody.hasPrefix("A \(fill) B "))
+        XCTAssertTrue(shortBody.hasSuffix(" D \(fill)"))
+    }
 }
