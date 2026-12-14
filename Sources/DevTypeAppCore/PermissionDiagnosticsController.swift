@@ -41,6 +41,42 @@ struct DiagnosticReportProjection: Equatable {
     }
 }
 
+enum DiagnosticLogExportError: Error, Equatable {
+    case emptyReport
+}
+
+/// Pure file-export helpers for the Diagnostics pane so filename formatting, UTF-8 writing, and
+/// empty-projection guards are deterministic and unit-testable without presenting an `NSSavePanel`.
+enum DiagnosticLogExporter {
+    static func suggestedFileName(
+        date: Date = Date(),
+        timeZone: TimeZone = .current
+    ) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.timeZone = timeZone
+        formatter.dateFormat = "yyyy-MM-dd-HHmmss"
+        return "DevType-Diagnostics-\(formatter.string(from: date)).txt"
+    }
+
+    @discardableResult
+    static func write(
+        projection: DiagnosticReportProjection,
+        to url: URL,
+        writer: (Data, URL) throws -> Void = { data, destination in
+            try data.write(to: destination, options: .atomic)
+        }
+    ) throws -> Int {
+        guard projection.isCopyable else {
+            throw DiagnosticLogExportError.emptyReport
+        }
+        let data = Data(projection.text.utf8)
+        try writer(data, url)
+        return data.count
+    }
+}
+
 /// Evidence half of Permission Recovery: binary identity, inject health, and the
 /// OSLog dump. Nothing here changes state — the Status tab owns every fix action,
 /// so this pane can stay collapsed until someone actually needs to file a bug.
@@ -65,7 +101,10 @@ final class PermissionDiagnosticsController: NSViewController {
     /// The report reads OSLogStore, so it is built on demand — opening Recovery
     /// or returning from System Settings must not pay for it.
     private var isBuildingReport = false
+    private var isExportPanelOpen = false
     private var pendingEvidence: Evidence?
+    /// Injectable URL opener so unit tests can verify generated issue URLs without launching a browser.
+    var openURL: (URL) -> Void = { _ = NSWorkspace.shared.open($0) }
 
     private let crashHistoryStore: CrashHistoryStore
     private var crashRecords: [CrashIncidentRecord] = []
@@ -104,6 +143,12 @@ final class PermissionDiagnosticsController: NSViewController {
         viewModel.onCopyLogs = { [weak self] in
             self?.copyDiagnosticLogs()
         }
+        viewModel.onExportLogs = { [weak self] in
+            self?.exportDiagnosticLogs()
+        }
+        viewModel.onReportIssue = { [weak self] in
+            self?.reportIssue()
+        }
         viewModel.onRefreshLogs = { [weak self] in
             self?.refreshDiagnosticLogs()
         }
@@ -137,6 +182,7 @@ final class PermissionDiagnosticsController: NSViewController {
         view = root
         reloadCrashHistory()
     }
+
     // MARK: - Log filter
 
     @objc private func logFilterChanged(_ sender: NSSearchField) {
@@ -153,10 +199,15 @@ final class PermissionDiagnosticsController: NSViewController {
             query: viewModel.filterQuery
         )
         viewModel.logPreviewText = projection.text
-        viewModel.isCopyEnabled = projection.isCopyable && !isBuildingReport
+        let canOutput = projection.isCopyable && !isBuildingReport
+        viewModel.isCopyEnabled = canOutput
         viewModel.copyButtonTitle = projection.isFiltered
             ? loc.s("diagnostics.copy.filtered")
             : loc.s("diagnostics.copy")
+        viewModel.isExportEnabled = canOutput && !isExportPanelOpen
+        viewModel.exportButtonTitle = projection.isFiltered
+            ? loc.s("diagnostics.export.filtered")
+            : loc.s("diagnostics.export")
         if updateStatus {
             viewModel.logsStatusText = projection.isFiltered
                 ? loc.s(
@@ -197,7 +248,7 @@ final class PermissionDiagnosticsController: NSViewController {
         if let pendingEvidence { apply(pendingEvidence) }
         viewModel.requestFocus()
         reloadCrashHistory()
-        reloadReport(copyToPasteboard: false)
+        reloadReport(action: .refresh)
     }
 
     // MARK: - Crash History
@@ -342,27 +393,45 @@ final class PermissionDiagnosticsController: NSViewController {
 
     // MARK: - Report
 
+    private enum ReportAction {
+        case refresh
+        case copy
+        case export
+    }
+
     @objc private func copyDiagnosticLogs() {
-        reloadReport(copyToPasteboard: true)
+        reloadReport(action: .copy)
+    }
+
+    @objc private func exportDiagnosticLogs() {
+        reloadReport(action: .export)
+    }
+
+    @objc func reportIssue() {
+        let url = SupportLinks.bugReportURL(
+            additionalContext: loc.s("support.bugReport.diagnosticsNote")
+        )
+        openURL(url)
     }
 
     @objc private func refreshDiagnosticLogs() {
-        reloadReport(copyToPasteboard: false)
+        reloadReport(action: .refresh)
     }
 
-    private func reloadReport(copyToPasteboard: Bool) {
-        guard !isBuildingReport else {
-            if copyToPasteboard {
+    private func reloadReport(action: ReportAction) {
+        guard !isBuildingReport, !(action == .export && isExportPanelOpen) else {
+            if action != .refresh {
                 viewModel.logsStatusText = loc.s("diagnostics.logs.busy")
             }
             return
         }
         isBuildingReport = true
         viewModel.isCopyEnabled = false
+        viewModel.isExportEnabled = false
         viewModel.isRefreshEnabled = false
-        viewModel.logsStatusText = copyToPasteboard
-            ? loc.s("diagnostics.logs.building")
-            : loc.s("diagnostics.logs.refreshing")
+        viewModel.logsStatusText = action == .refresh
+            ? loc.s("diagnostics.logs.refreshing")
+            : loc.s("diagnostics.logs.building")
         viewModel.logsStatusColor = DevTypeTheme.textSecondary
 
         DiagnosticReport.buildAsync(cdHash: pendingEvidence?.cdHash) { [weak self] report in
@@ -370,8 +439,8 @@ final class PermissionDiagnosticsController: NSViewController {
             self.isBuildingReport = false
             self.viewModel.isRefreshEnabled = true
             self.lastReport = report
-            self.applyLogFilter(updateStatus: !copyToPasteboard)
-            guard copyToPasteboard else {
+            self.applyLogFilter(updateStatus: action == .refresh)
+            guard action != .refresh else {
                 return
             }
             let projection = DiagnosticReportProjection.make(
@@ -387,28 +456,87 @@ final class PermissionDiagnosticsController: NSViewController {
                 self.viewModel.logsStatusColor = DevTypeTheme.textSecondary
                 return
             }
-            if DiagnosticReport.copyToPasteboard(projection.text) {
-                let copiedStatus = self.loc.s(
-                    "diagnostics.logs.copied",
-                    projection.text.count
-                )
-                self.viewModel.logsStatusText = copiedStatus
-                self.viewModel.logsStatusColor = DevTypeTheme.statusGreen
-                self.viewModel.copyButtonTitle = self.loc.s("diagnostics.copied")
-                DevTypeAccessibility.announce(copiedStatus, in: self.view.window)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
-                    guard let self else { return }
-                    self.applyLogFilter(updateStatus: false)
+            switch action {
+            case .refresh:
+                return
+            case .copy:
+                if DiagnosticReport.copyToPasteboard(projection.text) {
+                    let copiedStatus = self.loc.s(
+                        "diagnostics.logs.copied",
+                        projection.text.count
+                    )
+                    self.viewModel.logsStatusText = copiedStatus
+                    self.viewModel.logsStatusColor = DevTypeTheme.statusGreen
+                    self.viewModel.copyButtonTitle = self.loc.s("diagnostics.copied")
+                    DevTypeAccessibility.announce(copiedStatus, in: self.view.window)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+                        guard let self else { return }
+                        self.applyLogFilter(updateStatus: false)
+                    }
+                    DevTypeLog.permission.info(
+                        "[Permission] UI Recovery copied diagnostic projection chars=\(projection.text.count, privacy: .public) filtered=\(projection.isFiltered, privacy: .public)"
+                    )
+                } else {
+                    let failedStatus = self.loc.s("diagnostics.logs.copyFailed")
+                    self.viewModel.logsStatusText = failedStatus
+                    self.viewModel.logsStatusColor = DevTypeTheme.accentBright
+                    DevTypeAccessibility.announce(failedStatus, in: self.view.window)
                 }
-                DevTypeLog.permission.info(
-                    "[Permission] UI Recovery copied diagnostic projection chars=\(projection.text.count, privacy: .public) filtered=\(projection.isFiltered, privacy: .public)"
+            case .export:
+                self.presentExportPanel(for: projection)
+            }
+        }
+    }
+
+    private func presentExportPanel(for projection: DiagnosticReportProjection) {
+        guard !isExportPanelOpen else { return }
+        isExportPanelOpen = true
+        viewModel.isExportEnabled = false
+
+        let panel = NSSavePanel()
+        panel.title = loc.s("diagnostics.export.panel.title")
+        panel.prompt = loc.s("diagnostics.export.panel.prompt")
+        panel.message = loc.s("diagnostics.export.panel.message")
+        panel.canCreateDirectories = true
+        panel.isExtensionHidden = false
+        panel.allowedContentTypes = [.plainText]
+        panel.nameFieldStringValue = DiagnosticLogExporter.suggestedFileName()
+
+        let finish: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard let self else { return }
+            self.isExportPanelOpen = false
+            self.applyLogFilter(updateStatus: false)
+            guard response == .OK, let url = panel.url else {
+                return
+            }
+            do {
+                try DiagnosticLogExporter.write(projection: projection, to: url)
+                let exportedStatus = self.loc.s(
+                    "diagnostics.logs.exported",
+                    url.lastPathComponent
                 )
-            } else {
-                let failedStatus = self.loc.s("diagnostics.logs.copyFailed")
+                self.viewModel.logsStatusText = exportedStatus
+                self.viewModel.logsStatusColor = DevTypeTheme.statusGreen
+                DevTypeAccessibility.announce(exportedStatus, in: self.view.window)
+                DevTypeLog.permission.info(
+                    "[Permission] UI Recovery exported diagnostic projection chars=\(projection.text.count, privacy: .public) filtered=\(projection.isFiltered, privacy: .public)"
+                )
+            } catch {
+                let failedStatus = self.loc.s("diagnostics.logs.exportFailed")
                 self.viewModel.logsStatusText = failedStatus
                 self.viewModel.logsStatusColor = DevTypeTheme.accentBright
                 DevTypeAccessibility.announce(failedStatus, in: self.view.window)
+                DevTypeLog.permission.error(
+                    "[Permission] UI Recovery diagnostic export failed \(DevTypeLog.errorMetadata(error), privacy: .public)"
+                )
             }
+        }
+
+        if let window = view.window {
+            panel.beginSheetModal(for: window, completionHandler: finish)
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+            panel.begin(completionHandler: finish)
         }
     }
 }

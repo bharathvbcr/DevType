@@ -13,6 +13,7 @@ on:
     # workflow. A second `v*` push here raced the reusable suite for macos-26
     # runners and did not add a distinct gate.
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
   workflow_call:
 
@@ -129,7 +130,7 @@ jobs:
       - name: Install hygiene tools
         run: |
           missing=()
-          for tool in shellcheck actionlint ruff; do
+          for tool in shellcheck actionlint; do
             if ! command -v "${tool}" >/dev/null 2>&1; then
               missing+=("${tool}")
             fi
@@ -137,6 +138,9 @@ jobs:
           if (( ${#missing[@]} > 0 )); then
             brew install "${missing[@]}"
           fi
+
+      - name: Ruff tool
+        uses: ./.github/actions/ruff-tool
 
       - name: Hygiene
         run: ./Scripts/ci-hygiene.sh
@@ -146,3 +150,48 @@ jobs:
 
       - name: Swift lint and format
         run: ./Scripts/ci-swift-lint.sh
+
+  benchmark:
+    name: Release benchmarks (macOS 26, advisory)
+    runs-on: macos-26
+    timeout-minutes: 30
+    # Advisory until a hosted-runner baseline exists. docs/benchmarks/release-baseline.json
+    # holds local Apple Silicon numbers, and hosted runners share cores and throttle, so a
+    # 2x-over-baseline reading here is not evidence of a regression. The report and step
+    # summary still publish; the blocking gate is DEVTYPE_BENCH=1 ./Scripts/ci-local.sh.
+    # release.yml calls this workflow, so a blocking job here would also hold releases.
+    continue-on-error: true
+    if: >-
+      github.event_name == 'workflow_call' ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-benchmarks'))
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Toolchain and build cache
+        uses: ./.github/actions/swift-build-cache
+        with:
+          runner: macos-26
+
+      - name: Run release benchmarks
+        run: ./Scripts/run-benchmarks.sh --output .build/benchmark-report.json
+
+      - name: Compare against committed baseline
+        run: >-
+          python3 ./Scripts/check-benchmark-baseline.py
+          --baseline docs/benchmarks/release-baseline.json
+          --current .build/benchmark-report.json
+          --markdown-summary "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload benchmark report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: benchmark-report-macos-26
+          path: .build/benchmark-report.json
+          retention-days: 30
+          if-no-files-found: warn

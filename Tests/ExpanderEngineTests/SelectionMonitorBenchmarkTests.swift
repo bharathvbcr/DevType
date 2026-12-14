@@ -1,17 +1,20 @@
 import ApplicationServices
+import BenchmarkTestSupport
 import XCTest
 @testable import ExpanderEngine
 
 /// Main-thread time per AX selection-changed notification, before and after the callback was
-/// reduced to a hop (ft-06d301ac item 1). Set `DEVTYPE_BENCH=1` to run; skipped otherwise so CI
-/// is not timing-sensitive.
+/// reduced to a hop (ft-06d301ac item 1).
+///
+/// Tier 1 (`testAlgorithmicNotificationHopBeatsInlineRefresh`) runs on every CI job with
+/// `DEVTYPE_BENCH` unset using thread CPU time. Tier 2 (`testMainThreadTimePerNotification`)
+/// requires `DEVTYPE_BENCH=1` and emits a structured JSON metric for release baseline tracking.
 ///
 /// The AX round-trips are *simulated* through `Environment.axReads` with a fixed busy-wait per
 /// read, so the numbers are deterministic and comparable but are not a measurement of any real
-/// app's AX latency (unmeasured here: see the card's "No timings were measured"). Both arms run
-/// the same refresh body; "before" runs it inline on main exactly as the callback used to,
-/// "after" calls the real callback and times only what it does on main. Arms are interleaved and
-/// the minimum of N is reported.
+/// app's AX latency. Both arms run the same refresh body; "before" runs it inline on main
+/// exactly as the callback used to, "after" calls the real callback and times only what it does
+/// on main. Arms are interleaved and the minimum of N is reported.
 final class SelectionMonitorBenchmarkTests: XCTestCase {
     /// Per-read costs, a conservative lower bound for a healthy app (the engine-wide AX timeout
     /// is 50 ms per call; Chromium and large selections cost far more).
@@ -25,7 +28,9 @@ final class SelectionMonitorBenchmarkTests: XCTestCase {
     }
 
     private func makeMonitor() -> SelectionMonitor {
-        let defaults = UserDefaults(suiteName: "SelectionMonitorBenchmarkTests.\(UUID().uuidString)")!
+        let suite = "SelectionMonitorBenchmarkTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
         defaults.set(true, forKey: SelectionMonitor.featureEnabledDefaultsKey)
         let element = AXUIElementCreateSystemWide()
         var environment = SelectionMonitor.Environment.fixed()
@@ -40,16 +45,32 @@ final class SelectionMonitorBenchmarkTests: XCTestCase {
         return SelectionMonitor(defaults: defaults, environment: environment)
     }
 
-    private func milliseconds(_ body: () -> Void) -> Double {
-        let start = DispatchTime.now().uptimeNanoseconds
-        body()
-        return Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
+    func testAlgorithmicNotificationHopBeatsInlineRefresh() {
+        let monitor = makeMonitor()
+        monitor.performRefreshInlineForBenchmark(bundleID: "com.example.bench")
+        monitor.handleAXNotification()
+        monitor.waitForRefreshesForTesting()
+
+        var beforeMin = Double.infinity
+        var afterMin = Double.infinity
+        for _ in 0..<10 {
+            beforeMin = min(beforeMin, BenchmarkGate.threadCPUMilliseconds {
+                monitor.performRefreshInlineForBenchmark(bundleID: "com.example.bench")
+            })
+            afterMin = min(afterMin, BenchmarkGate.threadCPUMilliseconds {
+                monitor.handleAXNotification()
+            })
+            monitor.waitForRefreshesForTesting()
+        }
+        XCTAssertLessThan(
+            afterMin,
+            beforeMin / 4,
+            "notification hop (\(afterMin) ms) must cost less than a quarter of inline AX reads (\(beforeMin) ms)"
+        )
     }
 
     func testMainThreadTimePerNotification() throws {
-        guard ProcessInfo.processInfo.environment["DEVTYPE_BENCH"] == "1" else {
-            throw XCTSkip("set DEVTYPE_BENCH=1 to run benchmarks")
-        }
+        try BenchmarkGate.requireBenchMode()
         let monitor = makeMonitor()
         let rounds = 25
         var before: [Double] = []
@@ -59,8 +80,12 @@ final class SelectionMonitorBenchmarkTests: XCTestCase {
         monitor.handleAXNotification()
         monitor.waitForRefreshesForTesting()
         for _ in 0..<rounds {
-            before.append(milliseconds { monitor.performRefreshInlineForBenchmark(bundleID: "com.example.bench") })
-            after.append(milliseconds { monitor.handleAXNotification() })
+            before.append(BenchmarkGate.measure(warmup: 0, runs: 1) {
+                monitor.performRefreshInlineForBenchmark(bundleID: "com.example.bench")
+            })
+            after.append(BenchmarkGate.measure(warmup: 0, runs: 1) {
+                monitor.handleAXNotification()
+            })
             monitor.waitForRefreshesForTesting()   // keep the background read out of the next sample
         }
         let beforeMin = before.min() ?? 0
@@ -71,6 +96,12 @@ final class SelectionMonitorBenchmarkTests: XCTestCase {
                      beforeMin, before.sorted()[rounds / 2]))
         print(String(format: "    after  (hop to queue)     min %.3f ms  median %.3f ms",
                      afterMin, after.sorted()[rounds / 2]))
+        BenchmarkGate.recordMetric(
+            id: "selection_monitor.hop_ms",
+            suite: "SelectionMonitorBenchmarkTests",
+            measuredMs: afterMin,
+            ceilingMs: 5.0
+        )
         XCTAssertLessThan(afterMin, beforeMin / 4, "The callback must cost a small fraction of the inline read")
     }
 }

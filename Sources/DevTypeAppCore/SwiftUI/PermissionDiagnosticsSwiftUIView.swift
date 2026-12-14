@@ -32,6 +32,8 @@ final class PermissionDiagnosticsViewModel: ObservableObject {
     @Published var logsStatusColor: NSColor = DevTypeTheme.textSecondary
     @Published var copyButtonTitle: String = LocalizationManager.shared.s("diagnostics.copy")
     @Published var isCopyEnabled: Bool = true
+    @Published var exportButtonTitle: String = LocalizationManager.shared.s("diagnostics.export")
+    @Published var isExportEnabled: Bool = true
     @Published var isRefreshEnabled: Bool = true
     @Published var focusRequestToken: Int = 0
 
@@ -41,6 +43,8 @@ final class PermissionDiagnosticsViewModel: ObservableObject {
     var onRevealCrashBundle: (() -> Void)?
     var onFilterChanged: ((String) -> Void)?
     var onCopyLogs: (() -> Void)?
+    var onExportLogs: (() -> Void)?
+    var onReportIssue: (() -> Void)?
     var onRefreshLogs: (() -> Void)?
 
     func requestFocus() {
@@ -340,27 +344,51 @@ struct PermissionDiagnosticsView: View {
                         .strokeBorder(DevTypeSwiftUIColors.hairline, lineWidth: snapshot.borderWidth)
                 )
 
-                DevTypeAdaptiveButtonGroup(horizontalSpacing: 10, verticalSpacing: 8) {
-                    Button {
-                        viewModel.onCopyLogs?()
-                    } label: {
-                        DevTypeCapsuleLabel(viewModel.copyButtonTitle, symbolName: "doc.on.doc")
-                    }
-                    .buttonStyle(DevTypeCapsuleButtonStyle(.primary, fillWidth: true))
-                    .disabled(!viewModel.isCopyEnabled)
-                    .accessibilityLabel(viewModel.copyButtonTitle)
+                VStack(alignment: .leading, spacing: 8) {
+                    DevTypeAdaptiveButtonGroup(horizontalSpacing: 10, verticalSpacing: 8) {
+                        Button {
+                            viewModel.onCopyLogs?()
+                        } label: {
+                            DevTypeCapsuleLabel(viewModel.copyButtonTitle, symbolName: "doc.on.doc")
+                        }
+                        .buttonStyle(DevTypeCapsuleButtonStyle(.primary, fillWidth: true))
+                        .disabled(!viewModel.isCopyEnabled)
+                        .accessibilityLabel(viewModel.copyButtonTitle)
 
-                    Button {
-                        viewModel.onRefreshLogs?()
-                    } label: {
-                        DevTypeCapsuleLabel(
-                            loc.s("diagnostics.refresh"),
-                            symbolName: "arrow.triangle.2.circlepath"
-                        )
+                        Button {
+                            viewModel.onExportLogs?()
+                        } label: {
+                            DevTypeCapsuleLabel(viewModel.exportButtonTitle, symbolName: "square.and.arrow.up")
+                        }
+                        .buttonStyle(DevTypeCapsuleButtonStyle(.secondary, fillWidth: true))
+                        .disabled(!viewModel.isExportEnabled)
+                        .accessibilityLabel(viewModel.exportButtonTitle)
                     }
-                    .buttonStyle(DevTypeCapsuleButtonStyle(.secondary, fillWidth: true))
-                    .disabled(!viewModel.isRefreshEnabled)
-                    .accessibilityLabel(loc.s("diagnostics.refresh"))
+
+                    DevTypeAdaptiveButtonGroup(horizontalSpacing: 10, verticalSpacing: 8) {
+                        Button {
+                            viewModel.onReportIssue?()
+                        } label: {
+                            DevTypeCapsuleLabel(
+                                loc.s("diagnostics.reportIssue"),
+                                symbolName: "ladybug"
+                            )
+                        }
+                        .buttonStyle(DevTypeCapsuleButtonStyle(.secondary, fillWidth: true))
+                        .accessibilityLabel(loc.s("diagnostics.reportIssue"))
+
+                        Button {
+                            viewModel.onRefreshLogs?()
+                        } label: {
+                            DevTypeCapsuleLabel(
+                                loc.s("diagnostics.refresh"),
+                                symbolName: "arrow.triangle.2.circlepath"
+                            )
+                        }
+                        .buttonStyle(DevTypeCapsuleButtonStyle(.secondary, fillWidth: true))
+                        .disabled(!viewModel.isRefreshEnabled)
+                        .accessibilityLabel(loc.s("diagnostics.refresh"))
+                    }
                 }
             }
         }

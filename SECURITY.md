@@ -67,7 +67,14 @@ DevType strictly requests only the macOS permissions required for core expansion
 - `Microphone` (`AVCaptureDevice`): On-demand permission required exclusively for Smart Voice Dictation (`⌘⌥V`).
 - `Speech Recognition` (`SFSpeechRecognizer`): On-demand permission used for on-device Apple Speech transcription.
 
-Local builds use the available signing identity, preferring Developer ID, then Apple Development, then a local certificate. The release workflow permits ad-hoc signed, unnotarized artifacts; inspect the notes and signature of the particular artifact rather than assuming its trust status. A successful `codesign` verification is distinct from Gatekeeper approval: notarized distribution requires Developer ID signing and acceptance by Apple’s notary service. The installer compares designated requirements and handles a changed identity separately from a normal version update.
+Official tagged releases published from GitHub Actions are signed with a `Developer ID Application` certificate, notarized and stapled by Apple, and published with GitHub SLSA build provenance attestations. That gives macOS Gatekeeper approval without security overrides and preserves a stable designated requirement and `teamid:` Keychain partition across upgrades. Local developer builds continue to select the best available local signing identity (preferring Developer ID, then Apple Development, then a local certificate). The installer compares designated requirements and handles a changed identity separately from a normal version update.
+
+To verify a downloaded release DMG before opening it:
+
+```sh
+spctl --assess --type open --context context:primary-signature --verbose=2 DevType-<version>.dmg
+gh attestation verify DevType-<version>.dmg --repo bharathvbcr/DevType
+```
 
 ---
 
