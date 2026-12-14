@@ -198,8 +198,15 @@ public enum LibraryDirectoryFormat {
     /// group files in `groups/`), reporting per-file errors without stopping at the first failure.
     static func readDirectory(
         at root: URL,
-        maximumBytes: Int = LibraryConflictRecovery.maximumCandidateBytes
+        maximumBytes: Int = LibraryConflictRecovery.maximumCandidateBytes,
+        coordinated: Bool = true
     ) -> ReadResult {
+        // Pass `coordinated: false` only from inside a coordinated access to `root`.
+        let readFile: (URL) throws -> Data = { url in
+            coordinated
+                ? try SnippetStore.coordinatedRead(at: url, maximumBytes: maximumBytes)
+                : try SnippetStore.uncoordinatedBoundedRead(at: url, maximumBytes: maximumBytes)
+        }
         var out = ReadResult()
         let fm = FileManager.default
         var isDirectory: ObjCBool = false
@@ -228,7 +235,7 @@ public enum LibraryDirectoryFormat {
 
         if hasManifest {
             do {
-                let raw = try SnippetStore.coordinatedRead(at: manifestFile, maximumBytes: maximumBytes)
+                let raw = try readFile(manifestFile)
                 out.fileDigests[manifestFileName] = .sha(SnippetStore.sha256(of: raw))
                 if SnippetStore.isBlankLibraryPayload(raw) {
                     out.failures.append(PerFileFailure(relativePath: manifestFileName, reason: "Manifest file is empty."))
@@ -251,7 +258,7 @@ public enum LibraryDirectoryFormat {
         var decodedSecrets: [SecretModel] = []
         if hasSecrets {
             do {
-                let raw = try SnippetStore.coordinatedRead(at: secretsFile, maximumBytes: maximumBytes)
+                let raw = try readFile(secretsFile)
                 out.fileDigests[secretsFileName] = .sha(SnippetStore.sha256(of: raw))
                 if !SnippetStore.isBlankLibraryPayload(raw) {
                     decodedSecrets = try decoder.decode([SecretModel].self, from: raw)
@@ -287,7 +294,7 @@ public enum LibraryDirectoryFormat {
                 continue
             }
             do {
-                let raw = try SnippetStore.coordinatedRead(at: fileURL, maximumBytes: maximumBytes)
+                let raw = try readFile(fileURL)
                 out.fileDigests[relPath] = .sha(SnippetStore.sha256(of: raw))
                 if SnippetStore.isBlankLibraryPayload(raw) {
                     out.failures.append(PerFileFailure(relativePath: relPath, reason: "Group file is empty."))

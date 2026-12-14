@@ -247,7 +247,9 @@ extension SnippetStore {
             }
 
             // Snapshot the previous on-disk directory library as a compact backup envelope.
-            let previousRead = LibraryDirectoryFormat.readDirectory(at: actualRoot)
+            // Already inside the coordinated write of `actualRoot`: a nested coordinated read
+            // of a child file deadlocks against this claim.
+            let previousRead = LibraryDirectoryFormat.readDirectory(at: actualRoot, coordinated: false)
             let previousSnapshotData = previousRead.document.flatMap { try? Self.encodeLibrary($0.transactionGroups) }
 
             var backupFailure: String?

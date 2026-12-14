@@ -120,6 +120,16 @@ extension SnippetStore {
         return result
     }
 
+    /// The same bounded read without file coordination. Only for a caller that already holds a
+    /// coordinated access to an ancestor (the directory writer): a second coordinator's read
+    /// of a child item waits on that ancestor's write claim, which is this thread, forever.
+    static func uncoordinatedBoundedRead(
+        at url: URL,
+        maximumBytes: Int = LibraryConflictRecovery.maximumCandidateBytes
+    ) throws -> Data {
+        try readBounded(at: url, maximumBytes: maximumBytes, statedByteCount: nil)
+    }
+
     /// When `statedByteCount` is set it replaces the filesystem size. A nil size
     /// from that closure, or a filesystem that reports none, still caps the read.
     private static func readBounded(
