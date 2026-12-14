@@ -205,7 +205,8 @@
 "macro.calc.detail" = "Evaluates a small arithmetic expression.";
 "macro.keyEscape" = "Key: Escape";
 "macro.keySpace" = "Key: Space";
-"macro.key.detail" = "Presses this key after the snippet is inserted. Needs the Post Events permission.";
+"macro.key.detail" = "Trailing key only — place at the end of the snippet to press this key after text expansion. Needs the Post Events permission.";
+"inject.refused.inlineKey" = "Inline key macros are not supported — DevType presses a key only at the very end of a snippet, after it expands.";
 "macro.nested.detail" = "Inserts another snippet by its trigger, up to ten levels deep.";
 
 /* §4.2: shortcut recorder. */
@@ -248,6 +249,7 @@
 "shortcuts.section.ai" = "AI Actions & Preview";
 "shortcuts.section.dictation" = "Smart Dictation";
 "shortcuts.section.editor" = "Snippet Editor";
+"shortcuts.section.appAndWindow" = "App & Windows";
 "shortcuts.note.commandPrefix" = "Prefix a query with >";
 "shortcuts.note.mathPrefix" = "Prefix a query with =";
 "shortcuts.key.clickHUD" = "Click HUD";
@@ -257,5 +259,9 @@
 /* Speech Triggers */
 "palette.speech.speak" = "Speak Selection";
 "palette.speech.speak.detail" = "Read the selected text aloud";
+"palette.speech.togglePause" = "Pause / Resume Speaking";
+"palette.speech.togglePause.detail" = "Pause active speech or resume where it left off";
 "palette.speech.stop" = "Stop Speaking";
 "palette.speech.stop.detail" = "Stop reading aloud immediately";
+"palette.voice.transcriptionStudio" = "Transcription Studio";
+"palette.voice.transcriptionStudio.detail" = "Batch transcribe audio and video files with subtitles";

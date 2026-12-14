@@ -533,7 +533,8 @@ public enum DiagnosticReport {
                 pendingAuthorizationCount: { SecretStore.shared.accountsNeedingAuthorizationCount() },
                 pendingCleanupCount: { SnippetStore.shared.pendingSecretCleanupCount },
                 keychainLocked: { SecretStore.shared.isKeychainLocked() },
-                storageDescription: { SecretStore.shared.storageDescription() }
+                storageDescription: { SecretStore.shared.storageDescription() },
+                vaultHealth: { SecretStore.shared.vaultHealth() }
             ),
             prefixDebounceSummary: EventTapEngine.shared.prefixDebounceDiagnostics(),
             // The three that answer "I typed my trigger and nothing happened" — the one question
@@ -654,7 +655,8 @@ public enum DiagnosticReport {
         pendingAuthorizationCount: (() -> Int)? = nil,
         pendingCleanupCount: (() -> Int)? = nil,
         keychainLocked: (() -> Bool)? = nil,
-        storageDescription: (() -> String)? = nil
+        storageDescription: (() -> String)? = nil,
+        vaultHealth: (() -> SecretVaultHealth)? = nil
     ) -> [String] {
         let all = snippets ?? SnippetStore.shared.loadSnippets()
         let resolved = availability ?? BiometricGate.shared.availability()
@@ -685,6 +687,20 @@ public enum DiagnosticReport {
             domain: "secret-storage-description"
         )
         let pendingAuthorization = (pendingAuthorizationCount ?? { 0 })()
+        let resolvedHealth = (vaultHealth ?? { .healthy })()
+        let recoveryLines: [String]
+        switch resolvedHealth {
+        case .vaultKeyMissing(let count):
+            recoveryLines = [
+                "Vault recovery: master key missing for \(count) sealed secret(s) — restore an encrypted vault backup or reset the vault"
+            ]
+        case .vaultKeyMismatch(let count):
+            recoveryLines = [
+                "Vault recovery: master key mismatch for \(count) sealed secret(s) — restore an encrypted vault backup or reset the vault"
+            ]
+        case .healthy, .vaultKeyUnreadable, .vaultKeyMalformed, .archiveUnreadable, .archiveUnavailable:
+            recoveryLines = []
+        }
         let trailLines = accessDiagnostics.trail().suffix(16).map {
             let safeTrail = DiagnosticPrivacy.boundedIdentifier(
                 $0,
@@ -714,12 +730,14 @@ public enum DiagnosticReport {
             // A locked keychain fails every decrypt while metadata still answers — without
             // this line those reports read exactly like "the secret vanished".
             "Keychain: \((keychainLocked ?? { false })() ? "LOCKED" : "unlocked")",
-            // §8.11: where the values actually live, and whether the master key is intact.
-            "Storage: \(safeStorageDescription)",
+            // §8.11: where the values actually live, whether the master key is intact, the
+            // active keychain tier, Vault Sync state and the archive key-epoch guard (#249).
+            "Storage: \(safeStorageDescription)"
         ]
         + (pendingAuthorization > 0
             ? ["Repair: Preferences > Advanced > Repair Secret Storage (requires user authorization)"]
             : [])
+        + recoveryLines
         // The step trail: every fetch/heal/migrate with its OSStatus, accounts aliased to
         // "item A/B/…" — the exact sequence that produced whatever the user just saw.
         + trailLines
@@ -884,6 +902,10 @@ public enum DiagnosticReport {
                 availability = "unavailable — appleIntelligenceNotEnabled"
             case .modelNotReady:
                 availability = "unavailable — modelNotReady (assets still downloading)"
+            case .localServerUnreachable:
+                availability = "unavailable — localServerUnreachable (local LLM server not reachable)"
+            case .localEndpointInvalid:
+                availability = "unavailable — localEndpointInvalid (local LLM endpoint is invalid)"
             }
         }
         let iso = ISO8601DateFormatter()
@@ -944,6 +966,14 @@ public enum DiagnosticReport {
     }
 
     public static func formatHeader(_ context: Context) -> String {
+        formatHeader(context, includeIdentity: true, includeLogMirror: true)
+    }
+
+    public static func formatHeader(
+        _ context: Context,
+        includeIdentity: Bool,
+        includeLogMirror: Bool
+    ) -> String {
         let iso = ISO8601DateFormatter()
         iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         var lines: [String] = [
@@ -951,7 +981,7 @@ public enum DiagnosticReport {
             "Generated: \(iso.string(from: context.generatedAt))",
             "macOS: \(boundedScalar(context.macOSVersion, label: "macOS", domain: "macos-version"))",
             "App version: \(boundedOptionalScalar(context.appVersion, label: "appVersion", domain: "app-version", nilValue: "unknown"))",
-            context.buildToolchain ?? formatToolchain(xcode: nil, sdk: nil),
+            context.buildToolchain ?? formatToolchain(xcode: nil, sdk: nil)
         ]
         if !context.uncleanExitLines.isEmpty {
             lines.append("")
@@ -963,14 +993,18 @@ public enum DiagnosticReport {
                 to: &lines
             )
         }
+        if includeIdentity {
+            lines.append(contentsOf: [
+                "",
+                "-- Identity --",
+                "Bundle ID: \(boundedScalar(context.bundleID, label: "bundleID", domain: "process-bundle-id"))",
+                "App path: \(boundedScalar(context.appPath, label: "appPath", domain: "process-app-path"))",
+                "Executable: \(boundedScalar(context.executablePath, label: "executable", domain: "process-executable-path"))",
+                "CDHash: \(boundedOptionalScalar(context.cdHash, label: "cdHash", domain: "process-cdhash", nilValue: "(unknown)"))",
+                "Requirement: \(boundedOptionalScalar(context.designatedRequirement, label: "requirement", domain: "process-requirement", nilValue: "(unknown)"))"
+            ])
+        }
         lines.append(contentsOf: [
-            "",
-            "-- Identity --",
-            "Bundle ID: \(boundedScalar(context.bundleID, label: "bundleID", domain: "process-bundle-id"))",
-            "App path: \(boundedScalar(context.appPath, label: "appPath", domain: "process-app-path"))",
-            "Executable: \(boundedScalar(context.executablePath, label: "executable", domain: "process-executable-path"))",
-            "CDHash: \(boundedOptionalScalar(context.cdHash, label: "cdHash", domain: "process-cdhash", nilValue: "(unknown)"))",
-            "Requirement: \(boundedOptionalScalar(context.designatedRequirement, label: "requirement", domain: "process-requirement", nilValue: "(unknown)"))",
             "",
             "-- Capabilities --",
             "LIVE: \(PermissionCopy.livePreflightSummary(snapshot: context.snapshot))",
@@ -1060,15 +1094,17 @@ public enum DiagnosticReport {
             emptyLine: "(none)",
             to: &lines
         )
-        lines.append("")
-        lines.append("-- Sibling DevType paths --")
-        appendBoundedHeaderProjection(
-            context.siblingPathsProjection
-                ?? boundedHeaderProjection(context.siblingPaths),
-            label: "sibling-paths",
-            emptyLine: "(none)",
-            to: &lines
-        )
+        if includeIdentity {
+            lines.append("")
+            lines.append("-- Sibling DevType paths --")
+            appendBoundedHeaderProjection(
+                context.siblingPathsProjection
+                    ?? boundedHeaderProjection(context.siblingPaths),
+                label: "sibling-paths",
+                emptyLine: "(none)",
+                to: &lines
+            )
+        }
 
         // §2.10: tap-disable-by-timeout is the most likely silent field failure and used
         // to produce one indistinguishable `notice` line with no counter.
@@ -1215,21 +1251,23 @@ public enum DiagnosticReport {
         // §9.1: the mirror's own section. OSLog's direct fetch above is bounded by what logd
         // still holds; these lines were captured into process memory precisely so a report
         // generated after that window still shows what happened, in which app, at which level.
-        lines.append("")
-        lines.append("-- In-process log mirror (retained beyond OSLog) --")
-        if context.logMirrorLines.isEmpty {
-            lines.append("(mirror empty — not started or nothing logged yet)")
-        } else {
-            appendBoundedHeaderProjection(
-                boundedHeaderProjection(
-                    context.logMirrorLines,
-                    itemLimit: defaultMirrorLineLimit + 4,
-                    byteLimit: defaultLogByteLimit
-                ),
-                label: "log-mirror-lines",
-                emptyLine: "(mirror empty — not started or nothing logged yet)",
-                to: &lines
-            )
+        if includeLogMirror {
+            lines.append("")
+            lines.append("-- In-process log mirror (retained beyond OSLog) --")
+            if context.logMirrorLines.isEmpty {
+                lines.append("(mirror empty — not started or nothing logged yet)")
+            } else {
+                appendBoundedHeaderProjection(
+                    boundedHeaderProjection(
+                        context.logMirrorLines,
+                        itemLimit: defaultMirrorLineLimit + 4,
+                        byteLimit: defaultLogByteLimit
+                    ),
+                    label: "log-mirror-lines",
+                    emptyLine: "(mirror empty — not started or nothing logged yet)",
+                    to: &lines
+                )
+            }
         }
 
         return lines.joined(separator: "\n")

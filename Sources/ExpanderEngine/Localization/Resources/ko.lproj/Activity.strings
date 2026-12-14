@@ -16,6 +16,19 @@
 "menu.recent" = "최근 확장";
 "menu.recent.empty" = "최근 확장 없음";
 "menu.recent.unavailable" = "해당 최근 스니펫은 더 이상 사용할 수 없습니다.";
+"menu.recentDictations" = "최근 받아쓰기";
+"menu.recentDictations.empty" = "최근 받아쓰기 없음";
+"menu.recentDictations.clear" = "최근 받아쓰기 지우기";
+"menu.recentDictations.cleared" = "전달된 최근 받아쓰기를 지웠습니다";
+"menu.recentDictations.clear.confirm.title" = "전달된 받아쓰기를 지울까요?";
+"menu.recentDictations.clear.confirm.message" = "전달된 모든 받아쓰기의 오디오와 받아쓰기 내용이 영구적으로 삭제됩니다. 전달되지 않은 받아쓰기는 유지됩니다.";
+"menu.recentDictations.clear.confirm.action" = "지우기";
+"menu.recentDictations.copied" = "받아쓰기 복사됨";
+"menu.recentDictations.unavailable" = "해당 받아쓰기는 더 이상 사용할 수 없습니다.";
+"menu.recentDictations.review" = "검토";
+"menu.recentDictations.state.delivered" = "전달됨";
+"menu.recentDictations.state.undelivered" = "미전달";
+"menu.recentDictations.itemTooltip" = "클릭하여 전사문을 복사합니다. Option 키를 누른 채 클릭하면 검토, 다시 삽입 또는 삭제할 수 있습니다.";
 "menu.openAtLogin" = "로그인 시 열기";
 "menu.language" = "언어";
 "menu.troubleshooting" = "문제 해결";
@@ -235,6 +248,8 @@
 "activity.library.emptyFile.details" = "DevType은 빈 파일을 유효한 라이브러리로 처리하지 않고 현재 스니펫을 유지했습니다.";
 "activity.library.saveFailed.title" = "라이브러리를 저장할 수 없음";
 "activity.library.saveFailed.details" = "최근 라이브러리 변경 사항이 디스크에 기록되지 않았습니다. 관리자를 열어 다시 시도하세요.";
+"activity.library.backupFailed.title" = "라이브러리 백업에 실패함";
+"activity.library.backupFailed.details" = "최근 라이브러리 변경 사항은 저장되었지만 사전에 백업을 작성하지 못했습니다.";
 "activity.library.conflicts.title" = "스니펫 충돌을 검토해야 함";
 "activity.library.conflicts.details" = "충돌하는 스니펫 %d개를 관리자에서 검토해야 합니다.";
 "activity.library.restored.title" = "라이브러리 복원됨";
@@ -258,6 +273,10 @@
 "activity.recovery.activityDetails" = "%d자 · %@에 녹음";
 "activity.recovery.title" = "복구된 받아쓰기";
 "activity.recovery.subtitle" = "전달되지 않은 음성 세션 검토";
+"activity.recovery.subtitle.delivered" = "최근 음성 받아쓰기 검토";
+"activity.recovery.insertPreviousApp" = "이전 앱에 삽입";
+"activity.recovery.inserted" = "이전 앱에 받아쓰기를 삽입했습니다";
+"activity.recovery.noPreviousApp" = "삽입할 이전 앱이 없습니다. 대신 전사문을 복사하세요.";
 "activity.recovery.guidance" = "이 받아쓰기는 %d자이며 %@에 녹음되었습니다. 삭제할 때까지 보관된 음성 세션에 텍스트가 남아 있습니다.";
 "activity.recovery.transcript" = "복구된 받아쓰기 전사문";
 "activity.recovery.copied" = "복구된 받아쓰기 복사됨";
@@ -285,7 +304,10 @@
 
 /* Speech Triggers */
 "menu.speakSelection" = "선택 항목 말하기";
+"menu.pauseSpeaking" = "말하기 일시정지";
+"menu.resumeSpeaking" = "말하기 재개";
 "home.hotkeys.speakSelection" = "선택 항목 말하기";
+"home.hotkeys.pauseResumeSpeech" = "말하기 일시정지 또는 재개";
 
 /* Async Activity Coordinator */
 "activity.ops.header" = "실행 중인 작업";
@@ -295,6 +317,7 @@
 "activity.op.ai.running" = "%@ 실행 중…";
 "activity.op.whisper.title" = "로컬 Whisper 모델";
 "activity.op.whisper.downloading" = "다운로드 중…";
+"activity.op.whisper.downloadingModel" = "%@ 다운로드 중…";
 "activity.op.whisper.progress" = "다운로드 중… %d%%";
 "activity.op.appleSpeech.title" = "Apple 음성 모델";
 "activity.op.appleSpeech.installing" = "기기 내 음성 에셋 설치 중…";
@@ -304,3 +327,47 @@
 "prefs.general.updates.checking" = "확인 중…";
 "ax.activity.hud.title" = "실행 중인 작업";
 "ax.activity.cancel" = "%@ 취소";
+"menu.transcriptionStudio" = "전사 스튜디오…";
+
+/* Crash Reporter & Local Crash History */
+"crash.window.title" = "DevType 충돌 리포터";
+"crash.header.title" = "DevType이 예기치 않게 종료되었습니다";
+"crash.header.subtitle" = "발생한 문제를 검토하고 필요하면 로컬 진단 번들을 내보낼 수 있습니다.";
+"crash.summary.title" = "충돌 요약";
+"crash.meta.detected" = "감지 시각: %@";
+"crash.meta.version" = "버전: %@";
+"crash.meta.macOS" = "macOS: %@";
+"crash.meta.exception" = "예외: %@";
+"crash.meta.queue" = "오류 큐: %@";
+"crash.meta.ips" = "충돌 리포트: %@";
+"crash.value.uncleanExit" = "비정상 종료";
+"crash.value.unknown" = "알 수 없음";
+"crash.value.unavailable" = "사용 불가";
+"crash.value.none" = "없음";
+"crash.sections.title" = "포함할 진단 섹션";
+"crash.toggle.identity" = "바이너리 식별 정보 및 권한 상태 포함";
+"crash.toggle.logs" = "최근 진단 로그(OSLog 및 미러) 포함";
+"crash.toggle.ips" = "검증된 .ips 충돌 리포트 포함";
+"crash.toggle.ips.named" = "검증된 .ips 충돌 리포트 포함 (%@)";
+"crash.toggle.ips.unavailable" = "검증된 .ips 충돌 리포트 포함 (사용 불가)";
+"crash.privacy.note" = "데이터는 자동으로 전송되지 않습니다. 내보낸 .zip 번들을 GitHub 이슈에 직접 첨부하지 않는 한 모든 기록은 이 Mac에만 남습니다.";
+"crash.preview.title" = "번들 내용 미리보기";
+"crash.preview.loading" = "진단 미리보기를 불러오는 중…";
+"crash.status.ready" = "포함할 섹션을 선택한 뒤 .zip 번들을 내보내거나 창을 닫으세요.";
+"crash.status.exporting" = "진단 번들을 내보내는 중…";
+"crash.status.exported" = "%@ 내보내기 완료. Finder에서 보거나 GitHub 이슈에 첨부할 수 있습니다.";
+"crash.status.exportFailed" = "진단 번들을 내보내지 못했습니다. 폴더 권한을 확인한 뒤 다시 시도하세요.";
+"crash.action.export" = "번들 내보내기…";
+"crash.action.reveal" = "Finder에서 보기";
+"crash.action.reportIssue" = "이슈 보고";
+"crash.action.dismiss" = "닫기";
+"crash.export.panel.title" = "충돌 진단 번들 내보내기";
+"crash.export.panel.prompt" = "내보내기";
+"crash.export.panel.message" = "정제된 .zip 충돌 진단 번들을 저장할 위치를 선택하세요.";
+"diagnostics.crashes.title" = "충돌 기록";
+"diagnostics.crashes.hint" = "이 Mac에 로컬로 기록된 최근 비정상 종료 목록입니다. 항목을 선택해 확인하거나 진단 번들을 내보낼 수 있습니다.";
+"diagnostics.crashes.empty" = "기록된 로컬 충돌이 없습니다.";
+"diagnostics.crashes.selector" = "기록된 충돌 항목";
+"diagnostics.crashes.item" = "%@ — %@ (%@)";
+"diagnostics.crashes.export" = "번들 내보내기…";
+"diagnostics.crashes.inspect" = "검토 및 보고…";

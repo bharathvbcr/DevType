@@ -81,7 +81,235 @@ final class AsyncUIMutationRegressionTests: XCTestCase {
 
         controller.snippetUndoManager.undo()
         wait(for: [undone], timeout: 5)
+        waitForMutationQueueAndMain(store, description: "undo completion finished on main")
         XCTAssertTrue(store.loadGroups()[0].snippets[0].enabled)
+        XCTAssertFalse(controller.snippetUndoManager.canUndo, "Undo completion must not push a duplicate undo entry")
+        XCTAssertTrue(controller.snippetUndoManager.canRedo, "Undo must populate the redo stack")
+        XCTAssertEqual(controller.snippetUndoManager.redoActionName, "Toggle")
+
+        // Redo must reapply the undone change off-main and restore the undo stack.
+        let redone = expectation(description: "redo reapplied library")
+        var redoArmed = false
+        let redoToken = store.addGroupListener { groups in
+            guard redoArmed else { return }
+            if groups.first?.snippets.first?.enabled == false {
+                XCTAssertTrue(Thread.isMainThread)
+                redone.fulfill()
+            }
+        }
+        redoArmed = true
+        defer { store.removeListener(token: redoToken) }
+
+        controller.snippetUndoManager.redo()
+        wait(for: [redone], timeout: 5)
+        waitForMutationQueueAndMain(store, description: "redo completion finished on main")
+        XCTAssertFalse(store.loadGroups()[0].snippets[0].enabled)
+        XCTAssertTrue(controller.snippetUndoManager.canUndo, "Redo must repopulate the undo stack")
+        XCTAssertFalse(controller.snippetUndoManager.canRedo, "Redo stack must be empty after redoing the only action")
+        XCTAssertEqual(controller.snippetUndoManager.undoActionName, "Toggle")
+    }
+
+    private func waitForMutationQueueAndMain(
+        _ store: SnippetStore,
+        description: String = "mutation queue drained"
+    ) {
+        let drained = expectation(description: description)
+        store.mutationQueue.async {
+            DispatchQueue.main.async {
+                drained.fulfill()
+            }
+        }
+        wait(for: [drained], timeout: 5)
+    }
+
+    private func closePendingUndoGroup(_ undoManager: UndoManager) {
+        let deadline = Date().addingTimeInterval(1)
+        while undoManager.groupingLevel > 0 && Date() < deadline {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005))
+        }
+        if undoManager.groupingLevel > 0 {
+            undoManager.endUndoGrouping()
+        }
+    }
+
+    private func commitMutation(
+        on controller: SnippetManagerViewController,
+        actionName: String,
+        _ body: @escaping (inout [SnippetGroup]) -> Void
+    ) {
+        let committed = expectation(description: "commit \(actionName)")
+        controller.mutate(
+            actionName,
+            completion: { result in
+                if case .saved = result {
+                    committed.fulfill()
+                } else {
+                    XCTFail("Expected .saved for \(actionName), got \(result)")
+                }
+            },
+            body
+        )
+        wait(for: [committed], timeout: 5)
+        closePendingUndoGroup(controller.snippetUndoManager)
+    }
+
+    func testManagerSupportsConsecutiveMultiStepUndoAndRedo() throws {
+        let snippet = SnippetModel(title: "Initial", triggerKeyword: ":hi", replacementText: "v0")
+        let (store, _) = try makeStore(snippets: [snippet])
+        SnippetManagerViewController.libraryOverride = store
+        let controller = SnippetManagerViewController()
+        defer { SnippetManagerViewController.libraryOverride = nil }
+        _ = controller.view
+
+        commitMutation(on: controller, actionName: "Rename 1") { groups in
+            groups[0].snippets[0].title = "First"
+        }
+        commitMutation(on: controller, actionName: "Rename 2") { groups in
+            groups[0].snippets[0].title = "Second"
+        }
+        XCTAssertEqual(store.loadGroups()[0].snippets[0].title, "Second")
+        XCTAssertTrue(controller.snippetUndoManager.canUndo)
+        XCTAssertFalse(controller.snippetUndoManager.canRedo)
+
+        controller.snippetUndoManager.undo()
+        waitForMutationQueueAndMain(store, description: "first undo drained")
+        XCTAssertEqual(store.loadGroups()[0].snippets[0].title, "First")
+        XCTAssertTrue(controller.snippetUndoManager.canUndo)
+        XCTAssertTrue(controller.snippetUndoManager.canRedo)
+        XCTAssertEqual(controller.snippetUndoManager.undoActionName, "Rename 1")
+        XCTAssertEqual(controller.snippetUndoManager.redoActionName, "Rename 2")
+
+        controller.snippetUndoManager.undo()
+        waitForMutationQueueAndMain(store, description: "second undo drained")
+        XCTAssertEqual(store.loadGroups()[0].snippets[0].title, "Initial")
+        XCTAssertFalse(controller.snippetUndoManager.canUndo)
+        XCTAssertTrue(controller.snippetUndoManager.canRedo)
+        XCTAssertEqual(controller.snippetUndoManager.redoActionName, "Rename 1")
+
+        controller.snippetUndoManager.redo()
+        waitForMutationQueueAndMain(store, description: "first redo drained")
+        XCTAssertEqual(store.loadGroups()[0].snippets[0].title, "First")
+        XCTAssertTrue(controller.snippetUndoManager.canUndo)
+        XCTAssertTrue(controller.snippetUndoManager.canRedo)
+
+        controller.snippetUndoManager.redo()
+        waitForMutationQueueAndMain(store, description: "second redo drained")
+        XCTAssertEqual(store.loadGroups()[0].snippets[0].title, "Second")
+        XCTAssertTrue(controller.snippetUndoManager.canUndo)
+        XCTAssertFalse(controller.snippetUndoManager.canRedo)
+    }
+
+    func testManagerHandlesRapidChainedUndoPressesInFIFOOrder() throws {
+        let snippet = SnippetModel(title: "Initial", triggerKeyword: ":hi", replacementText: "v0")
+        let (store, _) = try makeStore(snippets: [snippet])
+        SnippetManagerViewController.libraryOverride = store
+        let controller = SnippetManagerViewController()
+        defer { SnippetManagerViewController.libraryOverride = nil }
+        _ = controller.view
+
+        commitMutation(on: controller, actionName: "Step 1") { groups in
+            groups[0].snippets[0].title = "Step 1"
+        }
+        commitMutation(on: controller, actionName: "Step 2") { groups in
+            groups[0].snippets[0].title = "Step 2"
+        }
+        XCTAssertEqual(store.loadGroups()[0].snippets[0].title, "Step 2")
+
+        // Trigger two back-to-back undos without waiting for the first async restore to finish.
+        controller.snippetUndoManager.undo()
+        controller.snippetUndoManager.undo()
+        waitForMutationQueueAndMain(store, description: "rapid chained undos drained")
+
+        XCTAssertEqual(store.loadGroups()[0].snippets[0].title, "Initial")
+        XCTAssertFalse(controller.snippetUndoManager.canUndo)
+        XCTAssertTrue(controller.snippetUndoManager.canRedo)
+
+        // Rapid chained redos must also replay cleanly in FIFO order.
+        controller.snippetUndoManager.redo()
+        controller.snippetUndoManager.redo()
+        waitForMutationQueueAndMain(store, description: "rapid chained redos drained")
+
+        XCTAssertEqual(store.loadGroups()[0].snippets[0].title, "Step 2")
+        XCTAssertTrue(controller.snippetUndoManager.canUndo)
+        XCTAssertFalse(controller.snippetUndoManager.canRedo)
+    }
+
+    func testManagerClearsUndoAndRedoStacksWhenStaleRestoreIsRejected() throws {
+        let snippet = SnippetModel(title: "Initial", triggerKeyword: ":hi", replacementText: "v0")
+        let (store, _) = try makeStore(snippets: [snippet])
+        SnippetManagerViewController.libraryOverride = store
+        let controller = SnippetManagerViewController()
+        defer { SnippetManagerViewController.libraryOverride = nil }
+        let window = NSWindow(contentViewController: controller)
+        defer {
+            window.attachedSheet.map { window.endSheet($0) }
+            window.close()
+        }
+
+        commitMutation(on: controller, actionName: "Edit 1") { groups in
+            groups[0].snippets[0].title = "First"
+        }
+        commitMutation(on: controller, actionName: "Edit 2") { groups in
+            groups[0].snippets[0].title = "Second"
+        }
+        XCTAssertTrue(controller.snippetUndoManager.canUndo)
+
+        // An external concurrent edit invalidates the conditional snapshot chain.
+        let externalResult = store.mutateGroups { groups in
+            groups[0].snippets[0].title = "External"
+            return true
+        }
+        guard case .saved = externalResult else {
+            return XCTFail("Expected external mutation to save, got \(externalResult)")
+        }
+
+        controller.snippetUndoManager.undo()
+        waitForMutationQueueAndMain(store, description: "stale undo rejection drained")
+
+        XCTAssertEqual(store.loadGroups()[0].snippets[0].title, "External")
+        XCTAssertFalse(controller.snippetUndoManager.canUndo, "Rejected restore must clear stale undo actions")
+        XCTAssertFalse(controller.snippetUndoManager.canRedo, "Rejected restore must clear optimistic redo actions")
+    }
+
+    /// A single committed edit, then an external edit, then undo: the conditional restore is
+    /// rejected. The user sees the stale-action alert, and both stacks are empty, so neither
+    /// undo nor redo can replay a snapshot chain the external edit invalidated.
+    func testStaleUndoAfterExternalEditShowsStaleAlertAndEmptiesBothStacks() throws {
+        let snippet = SnippetModel(title: "Initial", triggerKeyword: ":hi", replacementText: "v0")
+        let (store, _) = try makeStore(snippets: [snippet])
+        SnippetManagerViewController.libraryOverride = store
+        let controller = SnippetManagerViewController()
+        defer { SnippetManagerViewController.libraryOverride = nil }
+        _ = controller.view
+
+        var alertMessages: [String] = []
+        DevTypeAlert.presenterOverride = { _, message, _, _, _, handler in
+            alertMessages.append(message)
+            handler?(0)
+        }
+        defer { DevTypeAlert.presenterOverride = nil }
+
+        commitMutation(on: controller, actionName: "Rename") { groups in
+            groups[0].snippets[0].title = "Mine"
+        }
+        XCTAssertTrue(controller.snippetUndoManager.canUndo)
+        XCTAssertTrue(alertMessages.isEmpty)
+
+        let externalResult = store.mutateGroups { groups in
+            groups[0].snippets[0].title = "External"
+            return true
+        }
+        guard case .saved = externalResult else {
+            return XCTFail("Expected external mutation to save, got \(externalResult)")
+        }
+
+        controller.snippetUndoManager.undo()
+        waitForMutationQueueAndMain(store, description: "stale single undo drained")
+
+        XCTAssertEqual(store.loadGroups()[0].snippets[0].title, "External", "A stale undo must not overwrite the external edit")
+        XCTAssertEqual(alertMessages, [LocalizationManager.shared.s("manager.action.stale.message")])
+        XCTAssertFalse(controller.snippetUndoManager.canUndo, "A stale undo must leave nothing to undo")
+        XCTAssertFalse(controller.snippetUndoManager.canRedo, "A stale undo must not leave its inverse on the redo stack")
     }
 
     func testBulkImageDuplicationStagesImagesOutsideRmwLockAndCleansUpOnRejection() throws {

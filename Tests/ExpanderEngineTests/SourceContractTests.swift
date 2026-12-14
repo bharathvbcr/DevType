@@ -1135,11 +1135,16 @@ final class SourceContractTests: XCTestCase {
 
         // And the master key is never trusted without the read-back that proves this identity
         // can decrypt with it tomorrow.
-        guard let create = store.range(of: "diagnostics.note(\"master key created\""),
-              let readBack = store.range(of: "master key read-back failed") else {
-            return XCTFail("masterKey(createIfNeeded:) no longer has the shape this contract describes.")
+        // Both tiers (#249 added the iCloud one): each creation is followed by its own read-back.
+        for (created, readBackFailure) in [
+            ("diagnostics.note(\"master key created\"", "master key read-back failed"),
+            ("diagnostics.note(\"master key created (iCloud Keychain)\"", "iCloud master key read-back failed")
+        ] {
+            guard let create = store.range(of: created),
+                  store.range(of: readBackFailure, range: create.upperBound..<store.endIndex) != nil else {
+                return XCTFail("masterKey(createIfNeeded:) no longer reads back after: \(created)")
+            }
         }
-        XCTAssertTrue(create.lowerBound < readBack.lowerBound)
     }
 
     /// Secrets are filtered at the engine's own setter, not at its callers, so no future caller
@@ -1198,11 +1203,12 @@ final class SourceContractTests: XCTestCase {
             "The maintenance card must wire the repair action."
         )
         XCTAssertTrue(
-            prefs.contains("SecretStore.shared.accountsNeedingAuthorizationCount()"),
+            prefs.contains("secretStore: SecretStore = .shared")
+                && prefs.contains("secretStore.accountsNeedingAuthorizationCount()"),
             "Gate on the unfiltered count; the snippet-filtered set is what hid the master key."
         )
         XCTAssertTrue(
-            prefs.contains("SecretStore.shared.migrateLegacy(allowInteraction: true)"),
+            prefs.contains("store.migrateLegacy(allowInteraction: true)"),
             "The repair has to run the interactive pass; a silent one cannot fix a re-partitioned ACL."
         )
         XCTAssertTrue(
@@ -1358,6 +1364,116 @@ final class SourceContractTests: XCTestCase {
             body.contains("DevTypeAlert.info"),
             "A modal on the success path both interrupts the task and steals focus from the "
                 + "field the user is about to paste into."
+        )
+    }
+
+    /// Every deliberate copy from the app layer must route through `ClipboardCopyRouter` so
+    /// plain text snippets and palette commands are never concealed or auto-cleared as secrets,
+    /// and every user copy reconciles superseded secret ownership in one step.
+    func testDevTypeAppCoreRoutesCopiesThroughClipboardCopyRouter() throws {
+        let appDelegate = try source("Sources/DevTypeAppCore/AppDelegate.swift")
+        let applyBody = try SourceTree.functionBody("func applyCopyResult(", in: appDelegate)
+        let paletteBody = try SourceTree.functionBody("func openCopyPalette(", in: appDelegate)
+
+        XCTAssertTrue(
+            applyBody.contains("clipboardCopyRouter.copy(.secret("),
+            "Secret snippet copies must route through ClipboardCopyRouter as .secret."
+        )
+        XCTAssertTrue(
+            applyBody.contains("clipboardCopyRouter.copy(.userText("),
+            "Plain text snippet copies must route through ClipboardCopyRouter as .userText."
+        )
+        XCTAssertTrue(
+            applyBody.contains("clipboardCopyRouter.copy(.userImage("),
+            "Image snippet copies must route through ClipboardCopyRouter as .userImage."
+        )
+        XCTAssertTrue(
+            paletteBody.contains("clipboardCopyRouter.copy(.userText("),
+            "Copy palette command text must route through ClipboardCopyRouter as .userText."
+        )
+        let searchExpansion = try SourceTree.functionBody("func expandFromSearch(", in: appDelegate)
+        let plainTextArm = try XCTUnwrap(
+            searchExpansion.components(separatedBy: "case .success(.plainText):").dropFirst().first,
+            "expandFromSearch must handle a .plainText payload from the secret resolver explicitly."
+        )
+        let plainTextBody = plainTextArm.components(separatedBy: "case .").first ?? ""
+        XCTAssertFalse(
+            plainTextBody.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("break"),
+            "A .plainText payload for a secret is a contract violation; it must fail closed, not be dropped."
+        )
+        XCTAssertTrue(
+            plainTextBody.contains("applyCopyResult(.failure(.secretUnavailable)"),
+            "A .plainText payload for a secret must surface the secret-unavailable failure."
+        )
+        // A keychain-locked or migration-required failure reaching the result handlers has
+        // already had its one coordinator recovery attempt; dropping it with `break` leaves the
+        // user with no feedback at all.
+        let residualArm = try XCTUnwrap(
+            applyBody.components(separatedBy: "case .failure(.migrationRequired), .failure(.keychainLocked):").dropFirst().first,
+            "applyCopyResult must handle unrecovered keychain-locked / migration failures explicitly."
+        )
+        let residualBody = residualArm.components(separatedBy: "case .").first ?? ""
+        XCTAssertTrue(
+            residualBody.contains("showUnrecoveredSecretAccessNotice("),
+            "An unrecovered keychain-locked / migration failure must show the existing locked/migration toast."
+        )
+        let noticeBody = try SourceTree.functionBody("func showUnrecoveredSecretAccessNotice(", in: appDelegate)
+        XCTAssertTrue(
+            noticeBody.contains("unrecoveredSecretAccessNotice(for:") && noticeBody.contains("ToastPanel.show("),
+            "The unrecovered-access notice must be shown as the non-activating toast."
+        )
+        let searchResidualArm = try XCTUnwrap(
+            searchExpansion.components(separatedBy: "case .failure(.migrationRequired), .failure(.keychainLocked):").dropFirst().first,
+            "expandFromSearch must handle unrecovered keychain-locked / migration failures explicitly."
+        )
+        XCTAssertTrue(
+            (searchResidualArm.components(separatedBy: "case .").first ?? "").contains("applyCopyResult(result"),
+            "Search expansion must surface an unrecovered keychain-locked / migration failure, not drop it."
+        )
+        let paletteCopy = try XCTUnwrap(paletteBody.range(of: "clipboardCopyRouter.copy(.userText("))
+        let paletteUsage = try XCTUnwrap(paletteBody.range(of: "CommandUsageStatsStore.shared.recordUsage("))
+        XCTAssertLessThan(
+            paletteCopy.lowerBound,
+            paletteUsage.lowerBound,
+            "A palette command copy is counted as a use only after the clipboard write succeeded."
+        )
+
+        let directCopyResultCallers = try sourceFilesContaining(".copyResult(")
+            .filter { $0.hasPrefix("Sources/DevTypeAppCore/") }
+        XCTAssertEqual(
+            directCopyResultCallers,
+            [],
+            "DevTypeAppCore must route copies through ClipboardCopyRouter rather than calling SecretClipboard.copyResult directly."
+        )
+
+        let directCopyCallers = try sourceFilesContaining("SecretClipboard.shared.copy(")
+            .filter { $0.hasPrefix("Sources/DevTypeAppCore/") }
+        XCTAssertEqual(
+            directCopyCallers,
+            [],
+            "DevTypeAppCore must not bypass ClipboardCopyRouter via SecretClipboard.shared.copy."
+        )
+
+        let router = try source("Sources/ExpanderEngine/Engine/ClipboardCopyRouter.swift")
+        XCTAssertTrue(
+            router.contains("secretClipboard.copyResult("),
+            "ClipboardCopyRouter must dispatch .secret requests to SecretClipboard.copyResult."
+        )
+        XCTAssertTrue(
+            router.contains("pasteboardBroker.writeUserClipboardString("),
+            "ClipboardCopyRouter must dispatch .userText requests to PasteboardBroker.writeUserClipboardString."
+        )
+        XCTAssertTrue(
+            router.contains("pasteboardBroker.writeUserClipboardImage("),
+            "ClipboardCopyRouter must dispatch .userImage requests to PasteboardBroker.writeUserClipboardImage."
+        )
+        XCTAssertTrue(
+            router.contains("secretClipboard.reconcileSupersededOwnership("),
+            "A user copy must reconcile superseded secret ownership without going through the clear path."
+        )
+        XCTAssertFalse(
+            router.contains("clearIfStillOurs("),
+            "The router must never reach the pasteboard-clearing path after a user copy."
         )
     }
 
@@ -1542,7 +1658,8 @@ final class SourceContractTests: XCTestCase {
             "Closing the title-bar window must release the import guard just like Cancel."
         )
         XCTAssertTrue(
-            preview.contains("case 1: mode = .skipConflicts"),
+            preview.contains("static let selectableModes: [SnippetImportMode] = [.merge, .skipConflicts, .intoNewGroup]")
+                && preview.contains("let mode = selectedMode"),
             "Skip Conflicting must use the non-destructive store mode."
         )
     }
@@ -1720,6 +1837,174 @@ final class SourceContractTests: XCTestCase {
         )
     }
 
+    func testEncryptedVaultExportRequiresBiometricGateAndLibraryExporterExcludesSecrets() throws {
+        let flow = Self.strippingComments(
+            try source("Sources/DevTypeAppCore/SecretVaultFlow.swift")
+        )
+        let authorizeBody = try SourceTree.functionBody("static func authorizeExport(", in: flow)
+        XCTAssertTrue(
+            authorizeBody.contains("gate.invalidate()"),
+            "Full-vault export must invalidate any standing reuse window before prompting"
+        )
+        XCTAssertTrue(
+            authorizeBody.contains("gate.authorize("),
+            "Full-vault export must authorize via BiometricGate"
+        )
+
+        let beginExportBody = try SourceTree.functionBody("static func beginExport(", in: flow)
+        let authCall = try XCTUnwrap(
+            beginExportBody.range(of: "authorizeExport("),
+            "beginExport must gate behind BiometricGate via authorizeExport"
+        )
+        let panelCall = try XCTUnwrap(
+            beginExportBody.range(of: "presentExportSavePanel("),
+            "beginExport must only present export save panel after authorization"
+        )
+        XCTAssertLessThan(
+            authCall.lowerBound,
+            panelCall.lowerBound,
+            "BiometricGate authorization must happen before any secret values are read or exported"
+        )
+        XCTAssertFalse(
+            beginExportBody.contains("SecretVaultBackup.exportVault("),
+            "Secret values must not be read directly inside beginExport before authorization"
+        )
+
+        // Plaintext library exports must continue to exclude all secret records and values.
+        let exporter = Self.strippingComments(
+            try source("Sources/DevTypeAppCore/LibraryExporter.swift")
+        )
+        XCTAssertFalse(
+            exporter.contains("SecretStore"),
+            "LibraryExporter must never touch SecretStore"
+        )
+        XCTAssertFalse(
+            exporter.contains("loadSecrets("),
+            "LibraryExporter must never read secret records into plaintext exports"
+        )
+        XCTAssertFalse(
+            exporter.contains("SecretVaultBackup"),
+            "LibraryExporter must remain completely separate from encrypted vault backups"
+        )
+    }
+
+    func testSingleSpeechSynthesizerOwnerAndNoNSSpeechSynthesizerInSources() throws {
+        let legacyOwners = try sourceFilesContaining("NSSpeechSynthesizer")
+        XCTAssertEqual(
+            legacyOwners,
+            [],
+            "Production code must never instantiate or reference NSSpeechSynthesizer; route speech through VoiceSpeechController and SpeechSynthesisCoordinator: \(legacyOwners)"
+        )
+
+        let avInstantiators = try sourceFilesContaining("AVSpeechSynthesizer(")
+        XCTAssertEqual(
+            avInstantiators,
+            ["Sources/ExpanderEngine/Voice/Synthesis/SpeechSynthesisBackend.swift"],
+            "AVSpeechSynthesizerBackend must be the sole AVSpeechSynthesizer owner in Sources/: \(avInstantiators)"
+        )
+
+        let avDelegates = try sourceFilesContaining("AVSpeechSynthesizerDelegate")
+        XCTAssertEqual(
+            avDelegates,
+            ["Sources/ExpanderEngine/Voice/Synthesis/SpeechSynthesisBackend.swift"],
+            "No production file outside AVSpeechSynthesizerBackend may conform to AVSpeechSynthesizerDelegate: \(avDelegates)"
+        )
+    }
+
+    func testSpeechSurfacesAndDictationHandoffRouteThroughVoiceSpeechController() throws {
+        let appDelegate = try source("Sources/DevTypeAppCore/AppDelegate.swift")
+        XCTAssertTrue(
+            appDelegate.contains("var speechController: SpeechPlaybackControlling = VoiceSpeechController.shared"),
+            "AppDelegate.speechController must default to VoiceSpeechController.shared"
+        )
+        let launchBody = try SourceTree.functionBody("func applicationDidFinishLaunching(", in: appDelegate)
+        XCTAssertTrue(
+            launchBody.contains("bindSpeechController()"),
+            "Launch must mirror speech playback into the menu-bar speaking status"
+        )
+        let terminateBody = try SourceTree.functionBody("func applicationWillTerminate(", in: appDelegate)
+        XCTAssertTrue(terminateBody.contains("speechController.removeStateObserver(speechObserverToken)"))
+
+        // One VoiceOver announcement per pause or resume: VoiceHUDPanel announces the
+        // controller's .paused / .speaking state, so the menu, palette and hotkey path must not.
+        let menu = try source("Sources/DevTypeAppCore/AppDelegate+Menu.swift")
+        let togglePauseBody = try SourceTree.functionBody("@objc func togglePauseSpeaking(", in: menu)
+        XCTAssertFalse(
+            togglePauseBody.contains("DevTypeAccessibility.announce"),
+            "togglePauseSpeaking must leave the pause/resume announcement to VoiceHUDPanel"
+        )
+        let hud = try source("Sources/DevTypeAppCore/VoiceHUDPanel.swift")
+        XCTAssertTrue(hud.contains("announceIfChanged(.paused, message: statusText"))
+
+        let snippetEditor = try source("Sources/DevTypeAppCore/SnippetEditorSheet.swift")
+        XCTAssertTrue(
+            snippetEditor.contains("speechController: SpeechPlaybackControlling = VoiceSpeechController.shared"),
+            "SnippetEditorController must default to VoiceSpeechController.shared"
+        )
+
+        let prefs = try source("Sources/DevTypeAppCore/Preferences/PreferencesViewController.swift")
+        XCTAssertTrue(
+            prefs.contains("VoiceSpeechController.shared.makePreviewSynthesizer()"),
+            "PreferencesViewController must default to the coordinator-backed HUD-suppressed preview synthesizer"
+        )
+
+        let preferencesWindow = try source("Sources/DevTypeAppCore/PreferencesWindowController.swift")
+        XCTAssertTrue(
+            preferencesWindow.contains("VoiceSpeechController.shared.makePreviewSynthesizer()"),
+            "PreferencesWindowController must hand the Preferences pane the HUD-suppressed preview synthesizer"
+        )
+        XCTAssertFalse(
+            preferencesWindow.contains("AVSpeechOutputService()"),
+            "A bare AVSpeechOutputService preview bypasses VoiceSpeechController's HUD suppression and observers"
+        )
+
+        let voicePrefs = try source("Sources/DevTypeAppCore/Preferences/Voice/VoicePreferencesViewController.swift")
+        XCTAssertTrue(
+            voicePrefs.contains("VoiceSpeechController.shared.makePreviewSynthesizer()"),
+            "VoicePreferencesViewController must default to the coordinator-backed HUD-suppressed preview synthesizer"
+        )
+        let voicePrefsSpeechOutput = try source("Sources/DevTypeAppCore/Preferences/Voice/VoicePreferences+SpeechOutput.swift")
+        // #231 routes the picker through VoiceResolutionPolicy, whose admittedDescriptors applies
+        // OnDeviceVoiceFilter.admittedVoices before quality ranking.
+        XCTAssertTrue(
+            voicePrefsSpeechOutput.contains("VoiceResolutionPolicy.shared.admittedDescriptors("),
+            "Voice Preferences must filter its voice picker through OnDeviceVoiceFilter (via VoiceResolutionPolicy)"
+        )
+
+        let dictation = try source("Sources/DevTypeAppCore/VoiceDictationController.swift")
+        // #212 moved the three entry points onto one path: beginDictationAttempt awaits the
+        // speech handoff and only then calls startDictation, and the entry points reach it
+        // (directly or via beginDictationIfIdle) without calling startDictation themselves.
+        let attempt = try SourceTree.functionBody("private func beginDictationAttempt(", in: dictation)
+        let handoff = try XCTUnwrap(
+            attempt.range(of: "await self.performSpeechHandoff()"),
+            "beginDictationAttempt must invoke and await performSpeechHandoff() before starting dictation"
+        )
+        let start = try XCTUnwrap(
+            attempt.range(of: "self.startDictation("),
+            "beginDictationAttempt must start dictation after speech handoff completes"
+        )
+        XCTAssertLessThan(
+            handoff.lowerBound,
+            start.lowerBound,
+            "beginDictationAttempt must await performSpeechHandoff() before calling startDictation"
+        )
+        let ifIdle = try SourceTree.functionBody("private func beginDictationIfIdle(", in: dictation)
+        XCTAssertTrue(ifIdle.contains("beginDictationAttempt("))
+        for (signature, route) in [
+            ("public func toggleDictation(", "beginDictationAttempt("),
+            ("public func startHoldDictation(", "beginDictationIfIdle("),
+            ("public func startHandsFreeDictation(", "beginDictationIfIdle(")
+        ] {
+            let body = try SourceTree.functionBody(signature, in: dictation)
+            XCTAssertTrue(body.contains(route), "\(signature) must start through the handoff-awaiting path")
+            XCTAssertFalse(
+                body.contains("startDictation("),
+                "\(signature) must not call startDictation before the speech handoff"
+            )
+        }
+    }
+
     // `testVoiceAsyncCaptureTasksRejectCancellationAndStaleGenerations` lived here. It counted
     // `isCurrentGeneration` / `Task.checkCancellation` tokens inside the `.startAudioCapture`
     // and `.finalizeAudioCapture` switch cases to assert that a superseded session tears the
@@ -1732,5 +2017,20 @@ final class SourceContractTests: XCTestCase {
     // green if a guard checked the wrong generation or sat after the call it was meant to
     // precede. Deleted rather than kept alongside, so there is one owner of the rule; keeping
     // it would also have failed purely because the bodies moved into named methods.
+
+
+    /// One vault reset flow in the app (#248 banner, #249 sync details, #249 preferences): every
+    /// button goes through `SecretVaultFlow.beginReset`, so there is one confirmation text and one
+    /// place that decides what a reset may destroy.
+    func testDevTypeAppCoreResetsTheVaultOnlyThroughSecretVaultFlow() throws {
+        let appCore = SourceTree.root.appendingPathComponent("Sources/DevTypeAppCore")
+        let enumerator = try XCTUnwrap(FileManager.default.enumerator(at: appCore, includingPropertiesForKeys: nil))
+        var callers: [String] = []
+        for case let url as URL in enumerator where url.pathExtension == "swift" {
+            let text = try String(contentsOf: url, encoding: .utf8)
+            if text.contains(".resetVault()") { callers.append(url.lastPathComponent) }
+        }
+        XCTAssertEqual(callers, ["SecretVaultFlow.swift"])
+    }
 
 }

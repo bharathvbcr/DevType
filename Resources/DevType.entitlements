@@ -20,8 +20,12 @@
       com.apple.security.device.* keys; those are sandbox only and will cause
       notarization or launch to fail.
 
-      Deliberately absent:
+      Deliberately absent from this local / self-signed / ad-hoc profile:
         com.apple.security.app-sandbox (incompatible, see above)
+        keychain-access-groups (requires a provisioning profile; AMFI SIGKILLs
+          self-signed or ad-hoc binaries claiming Data Protection Keychain
+          entitlements. Provisioned Developer ID release builds use
+          Resources/DevType.release.entitlements instead.)
         Automation / Apple Events entitlement (no Apple Events API usage)
         com.apple.security.cs.allow-unsigned-executable-memory
         com.apple.security.cs.disable-library-validation

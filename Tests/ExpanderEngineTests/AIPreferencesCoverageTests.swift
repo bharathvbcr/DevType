@@ -127,6 +127,60 @@ final class AIPreferencesCoverageTests: XCTestCase {
         XCTAssertFalse(AIPreferences.isSemanticRoutingEnabled)
     }
 
+    func testAIPreferencesProviderModeAndLocalModelOverride() {
+        let originalMode = AIPreferences.providerMode
+        let originalOverride = AIPreferences.localModelOverride
+        let originalVoiceModel = VoicePreferences.localLLMModel
+        defer {
+            AIPreferences.providerMode = originalMode
+            AIPreferences.localModelOverride = originalOverride
+            VoicePreferences.localLLMModel = originalVoiceModel
+        }
+
+        for mode in AIProviderMode.allCases {
+            AIPreferences.providerMode = mode
+            XCTAssertEqual(AIPreferences.providerMode, mode)
+            XCTAssertFalse(mode.localizationKey.isEmpty)
+        }
+
+        VoicePreferences.localLLMModel = "llama3.2:3b"
+        AIPreferences.localModelOverride = nil
+        XCTAssertEqual(AIPreferences.effectiveLocalModel, "llama3.2:3b")
+
+        AIPreferences.localModelOverride = "   "
+        XCTAssertNil(AIPreferences.localModelOverride)
+        XCTAssertEqual(AIPreferences.effectiveLocalModel, "llama3.2:3b")
+
+        AIPreferences.localModelOverride = "qwen2.5:7b"
+        XCTAssertEqual(AIPreferences.localModelOverride, "qwen2.5:7b")
+        XCTAssertEqual(AIPreferences.effectiveLocalModel, "qwen2.5:7b")
+    }
+
+    func testLocalLLMIsOptInProviderModeDefaultsToAppleIntelligence() {
+        let defaults = UserDefaults.standard
+        let stored = defaults.object(forKey: AIPreferences.providerModeKey)
+        defer {
+            if let stored {
+                defaults.set(stored, forKey: AIPreferences.providerModeKey)
+            } else {
+                defaults.removeObject(forKey: AIPreferences.providerModeKey)
+            }
+        }
+
+        defaults.removeObject(forKey: AIPreferences.providerModeKey)
+        XCTAssertEqual(
+            AIPreferences.providerMode,
+            .appleIntelligence,
+            "with no stored choice, selected text must never be routed to a local LLM server"
+        )
+        defaults.set("not-a-mode", forKey: AIPreferences.providerModeKey)
+        XCTAssertEqual(AIPreferences.providerMode, .appleIntelligence)
+
+        // An explicit choice of Automatic still keeps its documented fallback.
+        AIPreferences.providerMode = .automatic
+        XCTAssertEqual(AIPreferences.providerMode, .automatic)
+    }
+
     func testLocalizationKeys() {
         let avail: AIModelAvailability = .available
         XCTAssertEqual(avail.localizationKey, "ai.availability.available")
@@ -135,6 +189,8 @@ final class AIPreferencesCoverageTests: XCTestCase {
         XCTAssertEqual(AIModelAvailability.unavailable(.deviceNotEligible).localizationKey, "ai.availability.deviceNotEligible")
         XCTAssertEqual(AIModelAvailability.unavailable(.appleIntelligenceNotEnabled).localizationKey, "ai.availability.notEnabled")
         XCTAssertEqual(AIModelAvailability.unavailable(.modelNotReady).localizationKey, "ai.availability.modelNotReady")
+        XCTAssertEqual(AIModelAvailability.unavailable(.localServerUnreachable).localizationKey, "ai.availability.localServerUnreachable")
+        XCTAssertEqual(AIModelAvailability.unavailable(.localEndpointInvalid).localizationKey, "ai.availability.localEndpointInvalid")
 
         let errs: [AITransformError] = [
             .unavailable(.unsupportedOS), .busy, .concurrentRequests, .emptyInput,
@@ -142,7 +198,8 @@ final class AIPreferencesCoverageTests: XCTestCase {
             .guardrailViolation, .exceededContextWindowSize, .rateLimited,
             .unsupportedLanguageOrLocale, .assetsUnavailable, .decodingFailure,
             .refusal, .unsupportedGuide, .languageDrift, .unexpectedRewrite,
-            .promptEcho, .discarded, .deferredBySystem, .unknown("err")
+            .promptEcho, .discarded, .deferredBySystem, .localServerUnreachable,
+            .localEndpointInvalid, .localResponseTooLarge, .unknown("err")
         ]
         for err in errs {
             XCTAssertFalse(err.localizationKey.isEmpty)

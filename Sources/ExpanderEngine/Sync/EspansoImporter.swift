@@ -37,6 +37,8 @@ public enum EspansoImporter {
         /// batch continues with the remaining imports; a broken top-level entry file
         /// still fails the import outright.
         public var skippedParseFailed: Int = 0
+        /// Imported snippets containing `shell` / `script` macros that require explicit approval.
+        public var executableCount: Int = 0
         /// Structured per-item diagnostics for the preview workbench and migration report.
         public var diagnostics: [SnippetImporter.ImportDiagnostic] = []
         /// Validated in-memory payloads. Kept internal so callers can only
@@ -454,22 +456,69 @@ public enum EspansoImporter {
         }
         try counters.budget.consumeSnippets(declaredTriggerCount)
 
-        let rawTriggers = collectTriggers(from: match)
-        let primaryTrigger = rawTriggers.first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var rawTriggers = collectTriggers(from: match)
+        var primaryTrigger = rawTriggers.first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let label = (match["label"] as? String) ?? ""
-        let diagnosticTitle = label.isEmpty ? primaryTrigger : label
+        var diagnosticTitle = label.isEmpty ? primaryTrigger : label
+        var isRegexTrigger = false
+        var isParameterizedTrigger = false
+        var translatedRegex = false
+        // Capture names a regex or parameterized trigger hands the replacement as `{{name}}`.
+        var regexCaptureNames: Set<String> = []
 
         if let rawRegex = match["regex"] {
-            counters.skippedRegex += 1
-            let regexTrigger = (rawRegex as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? primaryTrigger
-            counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
-                trigger: regexTrigger,
-                title: label.isEmpty ? regexTrigger : label,
-                groupName: groupName,
-                severity: .skipped,
-                reason: .regexTrigger
-            ))
-            return
+            guard let regexString = rawRegex as? String else {
+                counters.skippedRegex += 1
+                counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: primaryTrigger,
+                    title: diagnosticTitle,
+                    groupName: groupName,
+                    severity: .skipped,
+                    reason: .regexTrigger
+                ))
+                return
+            }
+            let regexTrigger = regexString.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !regexTrigger.isEmpty else {
+                counters.skippedEmptyTrigger += 1
+                counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: "",
+                    title: label,
+                    groupName: groupName,
+                    severity: .skipped,
+                    reason: .missingTrigger
+                ))
+                return
+            }
+            // Simple patterns become structured parameterized triggers (prefix-indexed, no regex
+            // engine); anything else must compile on the linear-time engine, or it is skipped.
+            if let translated = translateSimpleRegex(regexTrigger) {
+                isParameterizedTrigger = true
+                translatedRegex = true
+                regexCaptureNames = translated.slotNames
+                rawTriggers = [translated.trigger]
+                primaryTrigger = translated.trigger
+                diagnosticTitle = label.isEmpty ? translated.trigger : label
+            } else {
+                switch LinearRegex.compile(pattern: regexTrigger) {
+                case .success(let compiled):
+                    isRegexTrigger = true
+                    regexCaptureNames = Set(compiled.captureGroupNames)
+                    rawTriggers = [regexTrigger]
+                    primaryTrigger = regexTrigger
+                    diagnosticTitle = label.isEmpty ? regexTrigger : label
+                case .failure:
+                    counters.skippedRegex += 1
+                    counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                        trigger: regexTrigger,
+                        title: label.isEmpty ? regexTrigger : label,
+                        groupName: groupName,
+                        severity: .skipped,
+                        reason: .regexTrigger
+                    ))
+                    return
+                }
+            }
         }
         if let rawImagePath = match["image_path"] as? String, !rawImagePath.isEmpty {
             try appendImageSnippets(
@@ -499,28 +548,9 @@ public enum EspansoImporter {
                     ))
                     return
                 }
-                // Never execute shell or script commands — skip immediately with a specific reason.
+                // Shell and script variables are imported as unapproved executable macros
+                // (never executed during import) and surfaced under Needs Review.
                 switch parsed.kind {
-                case .shell:
-                    counters.skippedVars += 1
-                    counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
-                        trigger: primaryTrigger,
-                        title: diagnosticTitle,
-                        groupName: groupName,
-                        severity: .skipped,
-                        reason: .shellVariable
-                    ))
-                    return
-                case .script:
-                    counters.skippedVars += 1
-                    counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
-                        trigger: primaryTrigger,
-                        title: diagnosticTitle,
-                        groupName: groupName,
-                        severity: .skipped,
-                        reason: .scriptVariable
-                    ))
-                    return
                 case .unsupported:
                     counters.skippedVars += 1
                     counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
@@ -596,6 +626,7 @@ public enum EspansoImporter {
         // Resolve local vars and cross-file global_vars into native DevType macros.
         var translatedVar = false
         var translatedMatchRef = false
+        var hasExecutableMacro = false
         if !localVars.isEmpty || !counters.globalVars.isEmpty || payload.contains("{{") {
             let resolved = resolveEspansoVariables(
                 in: payload,
@@ -604,14 +635,16 @@ public enum EspansoImporter {
                 ownTriggers: ownTriggerSet,
                 triggerMatchDependencies: counters.triggerMatchDependencies,
                 resolvingStack: [],
-                depth: 0
+                depth: 0,
+                allowedCaptureNames: regexCaptureNames
             )
             switch resolved {
-            case .success(let output, let didTranslateVar, let didTranslateForm, let didTranslateMatch):
+            case .success(let output, let didTranslateVar, let didTranslateForm, let didTranslateMatch, let didTranslateExecutable):
                 payload = output
                 translatedVar = translatedVar || didTranslateVar
                 translatedForm = translatedForm || didTranslateForm
                 translatedMatchRef = translatedMatchRef || didTranslateMatch
+                hasExecutableMacro = hasExecutableMacro || didTranslateExecutable
             case .skip(let reason):
                 counters.skippedVars += 1
                 counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
@@ -627,7 +660,7 @@ public enum EspansoImporter {
 
         // §3.8: Only an actual Espanso variable reference — `{{identifier}}` naming
         // something DevType cannot resolve — is a reason to skip.
-        if containsUnresolvableEspansoVariable(payload) {
+        if containsUnresolvableEspansoVariable(payload, allowedCaptureNames: regexCaptureNames) {
             counters.skippedVars += 1
             counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
                 trigger: primaryTrigger,
@@ -652,10 +685,11 @@ public enum EspansoImporter {
         }
 
         // §3.8: `word` / `left_word` / `right_word` → requireWordBoundary.
+        // Parameterized triggers always require a trailing delimiter.
         let word = boolValue(match["word"])
         let leftWord = boolValue(match["left_word"])
         let rightWord = boolValue(match["right_word"])
-        let requireWordBoundary = word || leftWord || rightWord
+        let requireWordBoundary = isParameterizedTrigger || word || leftWord || rightWord
         // §3.8 / enhancement plan 1.4: `propagate_case` implies case-insensitive matching and maps
         // onto `SnippetModel.propagateCase`, whose shapes are Espanso's under its default
         // `uppercase_style: uppercase`. The two other styles change how a one-letter or Capitalized
@@ -710,16 +744,18 @@ public enum EspansoImporter {
                 label: label,
                 triggerKeyword: trimmed,
                 replacementText: replacement,
-                isCaseSensitive: false,
+                isCaseSensitive: isRegexTrigger ? !propagateCase : false,
                 propagateCase: propagateCase,
                 requireWordBoundary: requireWordBoundary,
-                delimiterModeOverride: requireWordBoundary ? .keepDelimiter : nil,
+                delimiterModeOverride: (isParameterizedTrigger || requireWordBoundary) ? .keepDelimiter : nil,
                 isPlainText: !isMarkdownFormatted,
                 contentFormat: isMarkdownFormatted ? .markdown : nil,
                 enabled: true,
                 tags: tags,
                 includeApps: includeApps,
-                excludeApps: excludeApps
+                excludeApps: excludeApps,
+                isRegexTrigger: isRegexTrigger,
+                isParameterizedTrigger: isParameterizedTrigger
             ))
             counters.snippetCount += 1
 
@@ -732,7 +768,25 @@ public enum EspansoImporter {
                     reason: .uppercaseStyleNotAdapted
                 ))
             }
-            if translatedForm {
+            if hasExecutableMacro || ScriptMacroExtractor.containsExecutableMacros(replacement) {
+                counters.executableCount += 1
+                counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: trimmed,
+                    title: title,
+                    groupName: groupName,
+                    severity: .needsReview,
+                    reason: .executableRequiresApproval
+                ))
+            }
+            if translatedRegex {
+                counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: trimmed,
+                    title: title,
+                    groupName: groupName,
+                    severity: .translated,
+                    reason: .regexTriggerTranslated
+                ))
+            } else if translatedForm {
                 counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
                     trigger: trimmed,
                     title: title,
@@ -772,8 +826,8 @@ public enum EspansoImporter {
         case echo(text: String)
         case form(layout: String, fields: [String: [String: Any]])
         case match(trigger: String)
-        case shell
-        case script
+        case shell(cmd: String)
+        case script(args: [String])
         case unsupported(String)
     }
 
@@ -789,7 +843,7 @@ public enum EspansoImporter {
     }
 
     private enum VariableResolutionOutcome {
-        case success(String, translatedVar: Bool, translatedForm: Bool, translatedMatch: Bool)
+        case success(String, translatedVar: Bool, translatedForm: Bool, translatedMatch: Bool, hasExecutable: Bool)
         case skip(SnippetImporter.ImportDiagnosticReason)
     }
 
@@ -832,9 +886,12 @@ public enum EspansoImporter {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             return EspansoVar(name: name, kind: .match(trigger: trigger))
         case "shell":
-            return EspansoVar(name: name, kind: .shell)
+            let cmd = (params["cmd"] as? String ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return EspansoVar(name: name, kind: .shell(cmd: cmd))
         case "script":
-            return EspansoVar(name: name, kind: .script)
+            let args = stringList(params["args"])
+            return EspansoVar(name: name, kind: .script(args: args))
         default:
             return EspansoVar(name: name, kind: .unsupported(type))
         }
@@ -951,19 +1008,20 @@ public enum EspansoImporter {
         ownTriggers: Set<String>,
         triggerMatchDependencies: [String: Set<String>],
         resolvingStack: Set<String>,
-        depth: Int
+        depth: Int,
+        allowedCaptureNames: Set<String> = []
     ) -> VariableResolutionOutcome {
         guard depth <= maxVariableResolutionDepth else {
             return .skip(.circularVariableReference)
         }
         guard text.contains("{{"), let regex = espansoVariableRegex else {
-            return .success(text, translatedVar: false, translatedForm: false, translatedMatch: false)
+            return .success(text, translatedVar: false, translatedForm: false, translatedMatch: false, hasExecutable: false)
         }
 
         let ns = text as NSString
         let matches = regex.matches(in: text, options: [], range: NSRange(location: 0, length: ns.length))
         guard !matches.isEmpty else {
-            return .success(text, translatedVar: false, translatedForm: false, translatedMatch: false)
+            return .success(text, translatedVar: false, translatedForm: false, translatedMatch: false, hasExecutable: false)
         }
 
         var output = ""
@@ -971,6 +1029,7 @@ public enum EspansoImporter {
         var didTranslateVar = false
         var didTranslateForm = false
         var didTranslateMatch = false
+        var didTranslateExecutable = false
 
         for match in matches where match.numberOfRanges >= 2 {
             let fullRange = match.range(at: 0)
@@ -985,7 +1044,8 @@ public enum EspansoImporter {
 
             let varDef = localVars[root] ?? globalVars[root]
             guard let resolvedVar = varDef else {
-                if devTypeResolvableTags.contains(root.lowercased()) {
+                if devTypeResolvableTags.contains(root.lowercased())
+                    || (subField == nil && allowedCaptureNames.contains(root)) {
                     output += fullTag
                     cursor = fullRange.location + fullRange.length
                     continue
@@ -1001,10 +1061,17 @@ public enum EspansoImporter {
             let replacementPiece: String
 
             switch resolvedVar.kind {
-            case .shell:
-                return .skip(.shellVariable)
-            case .script:
-                return .skip(.scriptVariable)
+            case .shell(let cmd):
+                guard !cmd.isEmpty else { return .skip(.shellVariable) }
+                replacementPiece = makeExecutableMacroToken(kind: .shell, command: cmd)
+                didTranslateVar = true
+                didTranslateExecutable = true
+            case .script(let args):
+                guard !args.isEmpty else { return .skip(.scriptVariable) }
+                let command = shellQuotedCommand(from: args)
+                replacementPiece = makeExecutableMacroToken(kind: .script, command: command)
+                didTranslateVar = true
+                didTranslateExecutable = true
             case .unsupported:
                 return .skip(.unsupportedVariable)
             case .clipboard:
@@ -1034,14 +1101,16 @@ public enum EspansoImporter {
                     ownTriggers: ownTriggers,
                     triggerMatchDependencies: triggerMatchDependencies,
                     resolvingStack: nextStack,
-                    depth: depth + 1
+                    depth: depth + 1,
+                    allowedCaptureNames: allowedCaptureNames
                 )
                 switch nested {
-                case .success(let resolvedText, let subVar, let subForm, let subMatch):
+                case .success(let resolvedText, let subVar, let subForm, let subMatch, let subExec):
                     replacementPiece = resolvedText
                     didTranslateVar = true || subVar
                     didTranslateForm = didTranslateForm || subForm
                     didTranslateMatch = didTranslateMatch || subMatch
+                    didTranslateExecutable = didTranslateExecutable || subExec
                 case .skip(let reason):
                     return .skip(reason)
                 }
@@ -1058,14 +1127,16 @@ public enum EspansoImporter {
                         ownTriggers: ownTriggers,
                         triggerMatchDependencies: triggerMatchDependencies,
                         resolvingStack: nextStack,
-                        depth: depth + 1
+                        depth: depth + 1,
+                        allowedCaptureNames: allowedCaptureNames
                     )
                     switch nested {
-                    case .success(let resolvedText, let subVar, _, let subMatch):
+                    case .success(let resolvedText, let subVar, _, let subMatch, let subExec):
                         replacementPiece = resolvedText
                         didTranslateForm = true
                         didTranslateVar = didTranslateVar || subVar
                         didTranslateMatch = didTranslateMatch || subMatch
+                        didTranslateExecutable = didTranslateExecutable || subExec
                     case .skip(let reason):
                         return .skip(reason)
                     }
@@ -1098,8 +1169,28 @@ public enum EspansoImporter {
             output,
             translatedVar: didTranslateVar,
             translatedForm: didTranslateForm,
-            translatedMatch: didTranslateMatch
+            translatedMatch: didTranslateMatch,
+            hasExecutable: didTranslateExecutable
         )
+    }
+
+    private static func makeExecutableMacroToken(kind: ScriptMacroKind, command: String) -> String {
+        if !command.contains("}}"), !command.contains("{{") {
+            return "{{\(kind.rawValue):\(command)}}"
+        }
+        let escaped = escapeMacroBodyComponent(command, stripColons: false)
+        return "%\(kind.rawValue):\(escaped)%"
+    }
+
+    private static func shellQuotedCommand(from args: [String]) -> String {
+        let safeCharset = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "_-./:@+="))
+        return args.map { arg in
+            if !arg.isEmpty, arg.unicodeScalars.allSatisfy({ safeCharset.contains($0) }) {
+                return arg
+            }
+            let escaped = arg.replacingOccurrences(of: "'", with: "'\\''")
+            return "'\(escaped)'"
+        }.joined(separator: " ")
     }
 
     /// Detects direct or transitive cycles in `type: match` trigger references within a bounded depth.
@@ -1268,16 +1359,145 @@ public enum EspansoImporter {
     /// Literal text such as `{{ hello }}`, `{{1}}`, or a Handlebars snippet the user is
     /// deliberately expanding is **not** variable syntax and must survive the import. DevType's
     /// own mustache tags are also fine — they resolve at expansion time.
-    static func containsUnresolvableEspansoVariable(_ text: String) -> Bool {
+    static func containsUnresolvableEspansoVariable(
+        _ text: String,
+        allowedCaptureNames: Set<String> = []
+    ) -> Bool {
         guard text.contains("{{"), let regex = espansoVariableRegex else { return false }
         let ns = text as NSString
         let matches = regex.matches(in: text, options: [], range: NSRange(location: 0, length: ns.length))
         for match in matches where match.numberOfRanges >= 2 {
-            let identifier = ns.substring(with: match.range(at: 1)).lowercased()
+            let rawIdentifier = ns.substring(with: match.range(at: 1))
+            if !rawIdentifier.contains("."), allowedCaptureNames.contains(rawIdentifier) {
+                continue
+            }
+            let identifier = rawIdentifier.lowercased()
             let root = identifier.components(separatedBy: ".").first ?? identifier
             if !devTypeResolvableTags.contains(root) { return true }
         }
         return false
+    }
+
+    // MARK: - Conservative Regex-to-Parameterized Trigger Translation
+
+    private static let regexMetaCharacters: Set<Character> = [
+        "^", "$", "(", ")", "[", "]", "|", "*", "+", "?", ".", "{", "}", "\\"
+    ]
+
+    private static let escapableLiteralPunctuation: Set<Character> = [
+        ".", "/", "-", ":", "_", "#", "@"
+    ]
+
+    /// Conservatively translates simple Espanso `regex:` patterns of the form
+    /// `prefix + (?P<name>\d+|\w+|[a-zA-Z0-9_-]+)` (1 or 2 named capture groups with literal
+    /// prefix >= 2 chars and non-empty literal separator between groups) into DevType's structured
+    /// parameterized trigger syntax. Any complex regex feature (alternations, quantifiers, custom
+    /// character classes, lookarounds, anchors) returns `nil` so it stays skipped with `.regexTrigger`.
+    static func translateSimpleRegex(_ rawPattern: String) -> (trigger: String, slotNames: Set<String>)? {
+        let pattern = rawPattern.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !pattern.isEmpty else { return nil }
+
+        let chars = Array(pattern)
+        var index = 0
+        var result = ""
+        var slotNames: Set<String> = []
+        var slotCount = 0
+
+        func scanLiteral() -> String? {
+            var literal = ""
+            while index < chars.count {
+                let c = chars[index]
+                if c == "(" {
+                    // Only `(?P<name>...)` named capture groups are supported.
+                    break
+                }
+                if c == "\\" {
+                    guard index + 1 < chars.count else { return nil }
+                    let escaped = chars[index + 1]
+                    guard escapableLiteralPunctuation.contains(escaped) else { return nil }
+                    literal.append(escaped)
+                    index += 2
+                    continue
+                }
+                if regexMetaCharacters.contains(c) {
+                    return nil
+                }
+                literal.append(c)
+                index += 1
+            }
+            return literal
+        }
+
+        func mapCaptureBody(_ body: String) -> ParameterizedSlotKind? {
+            switch body {
+            case "\\d+", "[0-9]+":
+                return .digits
+            case "\\w+":
+                return .word
+            case "[a-zA-Z0-9]+", "[A-Za-z0-9]+":
+                return .alnum
+            case "[a-zA-Z0-9_-]+", "[A-Za-z0-9_-]+", "[a-zA-Z0-9-_]+", "[A-Za-z0-9-_]+":
+                return .any
+            default:
+                return nil
+            }
+        }
+
+        guard let prefix = scanLiteral(), prefix.count >= ParameterizedTriggerTemplate.minimumPrefixLength else {
+            return nil
+        }
+        result += prefix
+
+        while index < chars.count {
+            guard slotCount < ParameterizedTriggerTemplate.maximumSlotCount else { return nil }
+            // Expect `(?P<name>body)`
+            guard index + 4 < chars.count,
+                  chars[index] == "(",
+                  chars[index + 1] == "?",
+                  chars[index + 2] == "P",
+                  chars[index + 3] == "<" else {
+                return nil
+            }
+            index += 4
+
+            let nameStart = index
+            while index < chars.count && chars[index] != ">" {
+                index += 1
+            }
+            guard index < chars.count, chars[index] == ">" else { return nil }
+            let name = String(chars[nameStart..<index])
+            index += 1 // consume '>'
+
+            let bodyStart = index
+            while index < chars.count && chars[index] != ")" {
+                // Reject nested groups or alternations inside the capture body.
+                if chars[index] == "(" || chars[index] == "|" {
+                    return nil
+                }
+                index += 1
+            }
+            guard index < chars.count, chars[index] == ")" else { return nil }
+            let body = String(chars[bodyStart..<index])
+            index += 1 // consume ')'
+
+            guard let kind = mapCaptureBody(body) else { return nil }
+            result += "{\(name):\(kind.rawValue)}"
+            slotNames.insert(name)
+            slotCount += 1
+
+            if index < chars.count {
+                guard let literalBetween = scanLiteral(), !literalBetween.isEmpty else { return nil }
+                result += literalBetween
+                // If there are no more capture groups after this trailing literal, reject unless
+                // it is strictly a simple literal suffix.
+            }
+        }
+
+        guard slotCount >= 1 else { return nil }
+        guard case .success(let template) = ParameterizedTriggerParser.parse(result) else {
+            return nil
+        }
+        return (template.rawTrigger, slotNames)
     }
 
     /// Tags DevType's own template engine resolves (`DynamicTemplateEngine` / `MacroRenderer`).
@@ -1287,6 +1507,7 @@ public enum EspansoImporter {
     private static let devTypeResolvableTags: Set<String> = [
         "cursor", "clipboard", "date", "time", "calc", "snippet",
         "uuid", "random", "counter", "upper", "lower", "title", "sentence",
+        "shell", "script",
     ]
 
     /// `{{ident}}` / `{{ident.field}}` / `{{ident:arg}}` — no spaces, identifier-shaped.
@@ -1630,6 +1851,7 @@ public enum EspansoImporter {
         // §hardening
         var skippedUnsafeImports = 0
         var skippedParseFailed = 0
+        var executableCount = 0
 
         var totalSkipped: Int {
             skippedVars + skippedForm + skippedHtml + skippedMarkdown
@@ -1665,6 +1887,7 @@ public enum EspansoImporter {
                 skippedOversized: skippedOversized,
                 skippedUnsafeImports: skippedUnsafeImports,
                 skippedParseFailed: skippedParseFailed,
+                executableCount: executableCount,
                 diagnostics: diagnostics,
                 stagedAttachments: stagedAttachments
             )
