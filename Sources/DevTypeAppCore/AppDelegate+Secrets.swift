@@ -247,9 +247,6 @@ extension AppDelegate {
                 // gesture. Anything else (AI, navigation) has no clipboard meaning — ignore it
                 // rather than half-perform it.
                 guard !insertText.isEmpty else { return }
-                if !command.isEphemeral {
-                    CommandUsageStatsStore.shared.recordUsage(for: command.id)
-                }
                 guard self.clipboardCopyRouter.copy(.userText(insertText)).didCopy else {
                     ToastPanel.show(
                         self.loc.s("clipboard.write.failed"),
@@ -257,6 +254,10 @@ extension AppDelegate {
                         preempt: true
                     )
                     return
+                }
+                // Counted only once the value is on the clipboard: a failed write is not a use.
+                if !command.isEphemeral {
+                    CommandUsageStatsStore.shared.recordUsage(for: command.id)
                 }
                 ToastPanel.show(self.loc.s("snippet.copied.toast", self.loc.s(command.titleKey)))
             }

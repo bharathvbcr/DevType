@@ -1385,6 +1385,13 @@ final class SourceContractTests: XCTestCase {
             paletteBody.contains("clipboardCopyRouter.copy(.userText("),
             "Copy palette command text must route through ClipboardCopyRouter as .userText."
         )
+        let paletteCopy = try XCTUnwrap(paletteBody.range(of: "clipboardCopyRouter.copy(.userText("))
+        let paletteUsage = try XCTUnwrap(paletteBody.range(of: "CommandUsageStatsStore.shared.recordUsage("))
+        XCTAssertLessThan(
+            paletteCopy.lowerBound,
+            paletteUsage.lowerBound,
+            "A palette command copy is counted as a use only after the clipboard write succeeded."
+        )
 
         let directCopyResultCallers = try sourceFilesContaining(".copyResult(")
             .filter { $0.hasPrefix("Sources/DevTypeAppCore/") }
