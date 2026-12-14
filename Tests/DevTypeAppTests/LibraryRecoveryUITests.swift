@@ -162,6 +162,84 @@ final class LibraryRecoveryUITests: XCTestCase {
         )
     }
 
+    func testReportRelocationWarnsForDegradedLoadAndImageMigrationIssues() throws {
+        var styles: [NSAlert.Style] = []
+        var titles: [String] = []
+        var messages: [String] = []
+        DevTypeAlert.presenterOverride = { title, message, style, _, _, handler in
+            titles.append(title)
+            messages.append(message)
+            styles.append(style)
+            handler?(0)
+        }
+
+        let pane = SnippetsPreferencesViewController()
+        let activeURL = root.appendingPathComponent("DevType-snippets.json")
+
+        pane.reportRelocation(SnippetStore.RelocationResult(
+            success: true,
+            backupURL: nil,
+            message: nil,
+            activeLocation: activeURL
+        ))
+        XCTAssertEqual(styles.last, .informational)
+        XCTAssertEqual(titles.last, loc.s("prefs.snippets.library.done.title"))
+
+        pane.reportRelocation(SnippetStore.RelocationResult(
+            success: true,
+            backupURL: nil,
+            message: nil,
+            activeLocation: activeURL,
+            loadState: .materializing
+        ))
+        XCTAssertEqual(styles.last, .warning)
+        XCTAssertEqual(titles.last, loc.s("prefs.snippets.library.doneWithWarnings.title"))
+        XCTAssertTrue(messages.last?.contains(loc.s("prefs.snippets.library.warning.materializing")) == true)
+
+        pane.reportRelocation(SnippetStore.RelocationResult(
+            success: true,
+            backupURL: nil,
+            message: nil,
+            activeLocation: activeURL,
+            imageMigration: ImageAttachmentStore.ImageMigrationResult(
+                copiedCount: 1,
+                evictedCount: 2,
+                failedCount: 1,
+                directoryCreationError: nil
+            )
+        ))
+        XCTAssertEqual(styles.last, .warning)
+        XCTAssertEqual(titles.last, loc.s("prefs.snippets.library.doneWithWarnings.title"))
+        XCTAssertTrue(messages.last?.contains(loc.s("prefs.snippets.library.warning.imagesEvicted", 2)) == true)
+        XCTAssertTrue(messages.last?.contains(loc.s("prefs.snippets.library.warning.imagesFailed", 1)) == true)
+    }
+
+    func testRelocationWarningStringsResolveInEveryLanguage() {
+        let keys = [
+            "prefs.snippets.library.doneWithWarnings.title",
+            "prefs.snippets.library.blocked.unreadable",
+            "prefs.snippets.library.blocked.newerSchema",
+            "prefs.snippets.library.blocked.conflicts",
+            "prefs.snippets.library.blocked.materializing",
+            "prefs.snippets.library.blocked.remoteChange",
+            "prefs.snippets.library.blocked.saveFailed",
+            "prefs.snippets.library.warning.unreadable",
+            "prefs.snippets.library.warning.materializing",
+            "prefs.snippets.library.warning.newerSchema",
+            "prefs.snippets.library.warning.conflicted",
+            "prefs.snippets.library.warning.blocked",
+            "prefs.snippets.library.warning.imagesEvicted",
+            "prefs.snippets.library.warning.imagesFailed",
+            "prefs.snippets.library.warning.imagesDirectory"
+        ]
+        for language in AppLanguage.concreteCases {
+            let table = LocalizationManager.stringTable(for: language)
+            for key in keys {
+                XCTAssertNotNil(table[key], "\(key) is missing from the \(language.rawValue) table")
+            }
+        }
+    }
+
     private func allSubviews(of view: NSView) -> [NSView] {
         view.subviews + view.subviews.flatMap(allSubviews(of:))
     }

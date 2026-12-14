@@ -438,6 +438,21 @@ public final class SnippetStore {
         }
     }
 
+    public typealias ImageMigrationResult = ImageAttachmentStore.ImageMigrationResult
+
+    public enum RelocationLoadState: Equatable {
+        case healthy
+        case unreadable(String)
+        case materializing
+        case newerSchema
+        case conflicted(Int)
+        case blocked(SaveOutcome)
+
+        public var isDegraded: Bool {
+            self != .healthy
+        }
+    }
+
     /// `message` explains a failure, or — on success — something the user should still know,
     /// such as a local backup that could not be written before a link.
     public struct RelocationResult: Equatable {
@@ -445,6 +460,28 @@ public final class SnippetStore {
         public let backupURL: URL?
         public let message: String?
         public let activeLocation: URL
+        public let imageMigration: ImageMigrationResult
+        public let loadState: RelocationLoadState
+
+        public init(
+            success: Bool,
+            backupURL: URL?,
+            message: String?,
+            activeLocation: URL,
+            imageMigration: ImageMigrationResult = .empty,
+            loadState: RelocationLoadState = .healthy
+        ) {
+            self.success = success
+            self.backupURL = backupURL
+            self.message = message
+            self.activeLocation = activeLocation
+            self.imageMigration = imageMigration
+            self.loadState = loadState
+        }
+
+        public var hasWarnings: Bool {
+            imageMigration.hasWarnings || loadState.isDegraded
+        }
     }
 
     public enum DeviceStateKey {

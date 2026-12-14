@@ -178,4 +178,221 @@ final class StoreRelocationTests: XCTestCase {
         XCTAssertEqual(store.loadGroups().flatMap(\.snippets).map(\.triggerKeyword), before,
                        "a failed relocation must not disturb the library it was moving")
     }
+
+    // MARK: - Fail-closed relocation guards
+
+    func testSaveSnippetsAsAndStopSyncingFailClosedWhenHardFailureIsSet() throws {
+        let home = try dir("corrupt-home")
+        let corruptFile = home.appendingPathComponent("snippets.json")
+        try Data("{not valid json".utf8).write(to: corruptFile)
+
+        let store = SnippetStore(
+            location: .init(fileURL: corruptFile, expectsExistingLibrary: false),
+            deviceDefaults: defaults,
+            localSupportDirectory: home,
+            watcherFactory: { _ in nil }
+        )
+        XCTAssertTrue(store.isLibraryReadFailed)
+
+        let targetDir = try dir("target-corrupt")
+        let targetFile = targetDir.appendingPathComponent(SnippetStore.syncedFileName)
+        let originalTarget = try SnippetStore.exportLibraryData(
+            groups: [SnippetGroup(name: "Existing", snippets: [snippet("keep")])]
+        )
+        try originalTarget.write(to: targetFile)
+
+        let moveResult = store.saveSnippetsAs(toDirectory: targetDir)
+        XCTAssertFalse(moveResult.success)
+        XCTAssertEqual(moveResult.activeLocation, corruptFile)
+        XCTAssertEqual(moveResult.message, LocalizationManager.shared.s("prefs.snippets.library.blocked.unreadable"))
+        XCTAssertEqual(try Data(contentsOf: targetFile), originalTarget)
+
+        let stopResult = store.stopSyncing()
+        XCTAssertFalse(stopResult.success)
+        XCTAssertEqual(stopResult.activeLocation, corruptFile)
+        XCTAssertEqual(stopResult.message, LocalizationManager.shared.s("prefs.snippets.library.blocked.unreadable"))
+        XCTAssertEqual(try Data(contentsOf: corruptFile), Data("{not valid json".utf8))
+    }
+
+    func testSaveSnippetsAsAndStopSyncingFailClosedWhenBlockedByNewerSchema() throws {
+        let syncedDir = try dir("newer-schema-sync")
+        let syncedFile = syncedDir.appendingPathComponent(SnippetStore.syncedFileName)
+        let newerSchemaJSON = """
+        {
+          "schemaVersion": 99,
+          "groups": [
+            {
+              "id": "\(UUID().uuidString)",
+              "name": "Future",
+              "enabled": true,
+              "snippets": []
+            }
+          ],
+          "secrets": []
+        }
+        """
+        try Data(newerSchemaJSON.utf8).write(to: syncedFile)
+
+        let localHome = try dir("newer-schema-local")
+        let localTarget = localHome.appendingPathComponent("snippets.json")
+        let originalLocal = try SnippetStore.exportLibraryData(
+            groups: [SnippetGroup(name: "Local", snippets: [snippet("local-keep")])]
+        )
+        try originalLocal.write(to: localTarget)
+
+        let store = SnippetStore(
+            location: .init(fileURL: syncedFile, expectsExistingLibrary: true),
+            deviceDefaults: defaults,
+            localSupportDirectory: localHome,
+            watcherFactory: { _ in nil }
+        )
+        XCTAssertEqual(store.blockedReason(), .blockedByNewerSchema)
+
+        let targetDir = try dir("newer-schema-target")
+        let targetFile = targetDir.appendingPathComponent(SnippetStore.syncedFileName)
+        try originalLocal.write(to: targetFile)
+
+        let moveResult = store.saveSnippetsAs(toDirectory: targetDir)
+        XCTAssertFalse(moveResult.success)
+        XCTAssertEqual(moveResult.activeLocation, syncedFile)
+        XCTAssertEqual(moveResult.message, LocalizationManager.shared.s("prefs.snippets.library.blocked.newerSchema"))
+        XCTAssertEqual(try Data(contentsOf: targetFile), originalLocal)
+
+        let stopResult = store.stopSyncing()
+        XCTAssertFalse(stopResult.success)
+        XCTAssertEqual(stopResult.activeLocation, syncedFile)
+        XCTAssertEqual(stopResult.message, LocalizationManager.shared.s("prefs.snippets.library.blocked.newerSchema"))
+        XCTAssertEqual(try Data(contentsOf: localTarget), originalLocal)
+    }
+
+    func testSaveSnippetsAsAndStopSyncingFailClosedWhenPendingConflictsExist() throws {
+        let store = try makeStore(named: "conflict-origin", seeded: [snippet("aaa")])
+        let syncedDir = try dir("conflict-synced")
+        XCTAssertTrue(store.saveSnippetsAs(toDirectory: syncedDir).success)
+
+        let conflict = SnippetStore.ConflictVersion(
+            url: syncedDir.appendingPathComponent("conflict.json"),
+            modificationDate: Date(),
+            deviceName: "Other Mac"
+        )
+        _ = store.storePendingConflicts([conflict])
+        XCTAssertFalse(store.pendingConflicts().isEmpty)
+
+        let targetDir = try dir("conflict-target")
+        let targetFile = targetDir.appendingPathComponent(SnippetStore.syncedFileName)
+        let originalTarget = try SnippetStore.exportLibraryData(
+            groups: [SnippetGroup(name: "Keep", snippets: [snippet("keep")])]
+        )
+        try originalTarget.write(to: targetFile)
+
+        let moveResult = store.saveSnippetsAs(toDirectory: targetDir)
+        XCTAssertFalse(moveResult.success)
+        XCTAssertEqual(moveResult.message, LocalizationManager.shared.s("prefs.snippets.library.blocked.conflicts"))
+        XCTAssertEqual(try Data(contentsOf: targetFile), originalTarget)
+
+        let localBefore = try Data(contentsOf: store.localDefaultURL)
+        let stopResult = store.stopSyncing()
+        XCTAssertFalse(stopResult.success)
+        XCTAssertEqual(stopResult.message, LocalizationManager.shared.s("prefs.snippets.library.blocked.conflicts"))
+        XCTAssertEqual(try Data(contentsOf: store.localDefaultURL), localBefore)
+    }
+
+    func testSaveSnippetsAsAndStopSyncingFailClosedWhenSourceIsPotentiallyMaterializing() throws {
+        let iCloudDir = try dir("evicted-source")
+        let logicalFile = iCloudDir.appendingPathComponent(SnippetStore.syncedFileName)
+        let placeholder = iCloudDir.appendingPathComponent(".\(SnippetStore.syncedFileName).icloud")
+        try Data("placeholder".utf8).write(to: placeholder)
+        XCTAssertTrue(SnippetStore.isPotentiallyMaterializing(logicalFile))
+
+        let localHome = try dir("evicted-local")
+        let localTarget = localHome.appendingPathComponent("snippets.json")
+        let originalLocal = try SnippetStore.exportLibraryData(
+            groups: [SnippetGroup(name: "Local", snippets: [snippet("keep")])]
+        )
+        try originalLocal.write(to: localTarget)
+
+        let store = SnippetStore(
+            location: .init(fileURL: logicalFile, expectsExistingLibrary: true),
+            deviceDefaults: defaults,
+            localSupportDirectory: localHome,
+            watcherFactory: { _ in nil }
+        )
+
+        let targetDir = try dir("evicted-target")
+        let targetFile = targetDir.appendingPathComponent(SnippetStore.syncedFileName)
+        try originalLocal.write(to: targetFile)
+
+        let moveResult = store.saveSnippetsAs(toDirectory: targetDir)
+        XCTAssertFalse(moveResult.success)
+        XCTAssertEqual(moveResult.activeLocation, logicalFile)
+        XCTAssertEqual(moveResult.message, LocalizationManager.shared.s("prefs.snippets.library.blocked.materializing"))
+        XCTAssertEqual(try Data(contentsOf: targetFile), originalLocal)
+
+        let stopResult = store.stopSyncing()
+        XCTAssertFalse(stopResult.success)
+        XCTAssertEqual(stopResult.activeLocation, logicalFile)
+        XCTAssertEqual(stopResult.message, LocalizationManager.shared.s("prefs.snippets.library.blocked.materializing"))
+        XCTAssertEqual(try Data(contentsOf: localTarget), originalLocal)
+    }
+
+    // MARK: - Post-load health preservation & lock release
+
+    func testLinkToSnippetsOnUnreadableFilePreservesReadBlockedState() throws {
+        let store = try makeStore(named: "link-origin", seeded: [snippet("local")])
+        let shared = try dir("link-corrupt")
+        let corruptTarget = shared.appendingPathComponent(SnippetStore.syncedFileName)
+        try Data("{corrupt".utf8).write(to: corruptTarget)
+
+        let result = store.linkToSnippets(at: corruptTarget)
+
+        XCTAssertTrue(result.success)
+        XCTAssertEqual(result.activeLocation, corruptTarget)
+        XCTAssertTrue(store.isLibraryReadFailed)
+        XCTAssertTrue(result.hasWarnings)
+        if case .unreadable = result.loadState {
+            // Expected degraded state.
+        } else {
+            XCTFail("Expected .unreadable loadState, got \(result.loadState)")
+        }
+    }
+
+    func testLinkToSnippetsOnEvictedICloudFilePreservesBlockedState() throws {
+        let store = try makeStore(named: "link-evicted-origin", seeded: [snippet("local")])
+        let shared = try dir("link-evicted-shared")
+        let logicalTarget = shared.appendingPathComponent(SnippetStore.syncedFileName)
+        let placeholder = shared.appendingPathComponent(".\(SnippetStore.syncedFileName).icloud")
+        try Data("placeholder".utf8).write(to: placeholder)
+
+        let result = store.linkToSnippets(at: logicalTarget)
+
+        XCTAssertTrue(result.success)
+        XCTAssertEqual(result.activeLocation, logicalTarget)
+        XCTAssertEqual(result.loadState, .materializing)
+        XCTAssertTrue(result.hasWarnings)
+        XCTAssertNotNil(store.blockedReason())
+    }
+
+    func testRelocationReleasesRMWLockBeforeNotifyingListeners() throws {
+        let store = try makeStore(named: "lock-origin", seeded: [snippet("aaa")])
+        let target = try dir("lock-target")
+
+        var callbackCount = 0
+        var rmwLockWasFree = false
+        let token = store.addGroupListener { _ in
+            callbackCount += 1
+            if callbackCount > 1 {
+                if store.rmwLock.try() {
+                    rmwLockWasFree = true
+                    store.rmwLock.unlock()
+                }
+            }
+        }
+        defer { store.removeListener(token: token) }
+
+        let result = store.saveSnippetsAs(toDirectory: target)
+
+        XCTAssertTrue(result.success)
+        XCTAssertGreaterThanOrEqual(callbackCount, 2)
+        XCTAssertTrue(rmwLockWasFree, "rmwLock must be released before relocation listeners fire")
+    }
 }

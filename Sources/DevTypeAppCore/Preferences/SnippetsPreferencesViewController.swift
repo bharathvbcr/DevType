@@ -301,24 +301,39 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
 
     /// Always names the backup on success: a relocation the user cannot undo by hand is one
     /// they have to trust blindly, and the store already wrote the copy that makes it undoable.
-    private func reportRelocation(_ result: SnippetStore.RelocationResult) {
+    func reportRelocation(_ result: SnippetStore.RelocationResult) {
         refreshLibraryLocation()
         NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+        LibraryHealthMonitor.shared.refresh()
         if result.success {
             var message = loc.s("prefs.snippets.library.done.body", result.activeLocation.path)
             if let backup = result.backupURL {
                 message += "\n\n" + loc.s("prefs.snippets.library.done.backup", backup.path)
+            }
+            if let loadWarning = relocationLoadWarning(for: result.loadState) {
+                message += "\n\n" + loadWarning
+            }
+            for imageWarning in imageMigrationWarnings(for: result.imageMigration) {
+                message += "\n\n" + imageWarning
             }
             // A success can still carry something the user must hear — a link that went ahead
             // with no local backup, for one.
             if let note = result.message {
                 message += "\n\n" + note
             }
-            DevTypeAlert.info(
-                title: loc.s("prefs.snippets.library.done.title"),
-                message: message,
-                window: view.window
-            )
+            if result.hasWarnings {
+                DevTypeAlert.warn(
+                    title: loc.s("prefs.snippets.library.doneWithWarnings.title"),
+                    message: message,
+                    window: view.window
+                )
+            } else {
+                DevTypeAlert.info(
+                    title: loc.s("prefs.snippets.library.done.title"),
+                    message: message,
+                    window: view.window
+                )
+            }
         } else {
             DevTypeAlert.warn(
                 title: loc.s("prefs.snippets.library.failed.title"),
@@ -326,6 +341,42 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
                 window: view.window
             )
         }
+    }
+
+    private func relocationLoadWarning(for state: SnippetStore.RelocationLoadState) -> String? {
+        switch state {
+        case .healthy:
+            return nil
+        case .unreadable(let reason):
+            return loc.s("prefs.snippets.library.warning.unreadable", reason)
+        case .materializing:
+            return loc.s("prefs.snippets.library.warning.materializing")
+        case .newerSchema:
+            return loc.s("prefs.snippets.library.warning.newerSchema")
+        case .conflicted(let count):
+            return loc.s("prefs.snippets.library.warning.conflicted", count)
+        case .blocked(let outcome):
+            if case .failed(let reason) = outcome {
+                return loc.s("prefs.snippets.library.warning.unreadable", reason)
+            }
+            return loc.s("prefs.snippets.library.warning.blocked")
+        }
+    }
+
+    private func imageMigrationWarnings(
+        for migration: ImageAttachmentStore.ImageMigrationResult
+    ) -> [String] {
+        var warnings: [String] = []
+        if let directoryError = migration.directoryCreationError {
+            warnings.append(loc.s("prefs.snippets.library.warning.imagesDirectory", directoryError))
+        }
+        if migration.evictedCount > 0 {
+            warnings.append(loc.s("prefs.snippets.library.warning.imagesEvicted", migration.evictedCount))
+        }
+        if migration.failedCount > 0 {
+            warnings.append(loc.s("prefs.snippets.library.warning.imagesFailed", migration.failedCount))
+        }
+        return warnings
     }
 
     /// Lists the library backups (date, snippet count, why it was taken) and restores the chosen

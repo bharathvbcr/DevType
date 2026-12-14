@@ -1158,4 +1158,172 @@ final class ImageAttachmentStoreLimitTests: XCTestCase {
         // Direct regular file via legacy absolute path still loads normally.
         XCTAssertNotNil(store.loadImage(path: validURL.path))
     }
+
+    func testAdoptLibraryLocationReportsCopiedAndEvictedAndRequestsDownloads() throws {
+        let sourceRoot = try makeTempDir("migrate-src")
+        defer { try? FileManager.default.removeItem(at: sourceRoot) }
+        let sourceImages = sourceRoot.appendingPathComponent("Images", isDirectory: true)
+        try FileManager.default.createDirectory(at: sourceImages, withIntermediateDirectories: true)
+
+        let png = try TestPNG.makePNGData()
+        let materializedSource = sourceImages.appendingPathComponent("local.png")
+        try png.write(to: materializedSource)
+        try Data("evicted".utf8).write(to: sourceImages.appendingPathComponent(".cloud-only.png.icloud"))
+        try Data("ignored".utf8).write(to: sourceImages.appendingPathComponent(".DS_Store"))
+
+        let targetRoot = try makeTempDir("migrate-dst")
+        defer { try? FileManager.default.removeItem(at: targetRoot) }
+        let targetLibrary = targetRoot.appendingPathComponent("DevType-snippets.json")
+
+        let requestedDownloads = LockedStrings()
+        let store = ImageAttachmentStore.makeForTesting(
+            directory: nil,
+            startDownloadingUbiquitousItemAtURL: { url in
+                requestedDownloads.append(url.standardizedFileURL.path)
+            }
+        )
+
+        let result = store.adoptLibraryLocation(targetLibrary, migratingFrom: sourceImages)
+
+        XCTAssertEqual(
+            result,
+            ImageAttachmentStore.ImageMigrationResult(
+                copiedCount: 1,
+                evictedCount: 1,
+                failedCount: 0,
+                directoryCreationError: nil
+            )
+        )
+        XCTAssertTrue(result.hasWarnings)
+        XCTAssertEqual(
+            requestedDownloads.snapshot(),
+            [sourceImages.appendingPathComponent("cloud-only.png").standardizedFileURL.path]
+        )
+
+        let targetImages = targetRoot.appendingPathComponent("Images", isDirectory: true)
+        XCTAssertEqual(try Data(contentsOf: targetImages.appendingPathComponent("local.png")), png)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: materializedSource.path),
+                      "migration must copy rather than move so the original folder stays intact")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: targetImages.appendingPathComponent(".DS_Store").path))
+    }
+
+    func testAdoptLibraryLocationReportsDirectoryCreationAndCopyFailures() throws {
+        let sourceRoot = try makeTempDir("migrate-err-src")
+        defer { try? FileManager.default.removeItem(at: sourceRoot) }
+        let sourceImages = sourceRoot.appendingPathComponent("Images", isDirectory: true)
+        try FileManager.default.createDirectory(at: sourceImages, withIntermediateDirectories: true)
+
+        let png = try TestPNG.makePNGData()
+        try png.write(to: sourceImages.appendingPathComponent("local.png"))
+        try Data("evicted".utf8).write(to: sourceImages.appendingPathComponent(".evicted.png.icloud"))
+
+        // Case 1: target Images path is occupied by a regular file so directory creation fails.
+        let blockedRoot = try makeTempDir("migrate-err-dir")
+        defer { try? FileManager.default.removeItem(at: blockedRoot) }
+        try Data("not-a-directory".utf8).write(to: blockedRoot.appendingPathComponent("Images"))
+        let blockedLibrary = blockedRoot.appendingPathComponent("DevType-snippets.json")
+
+        let dirFailDownloads = LockedStrings()
+        let dirFailStore = ImageAttachmentStore.makeForTesting(
+            directory: nil,
+            startDownloadingUbiquitousItemAtURL: { url in
+                dirFailDownloads.append(url.lastPathComponent)
+            }
+        )
+        let dirFailResult = dirFailStore.adoptLibraryLocation(blockedLibrary, migratingFrom: sourceImages)
+
+        XCTAssertEqual(dirFailResult.copiedCount, 0)
+        XCTAssertEqual(dirFailResult.evictedCount, 1)
+        XCTAssertEqual(dirFailResult.failedCount, 1)
+        XCTAssertNotNil(dirFailResult.directoryCreationError)
+        XCTAssertTrue(dirFailResult.hasWarnings)
+        XCTAssertEqual(dirFailDownloads.snapshot(), ["evicted.png"])
+
+        // Case 2: target Images directory exists but is unwritable so copyItem fails.
+        let readOnlyRoot = try makeTempDir("migrate-err-copy")
+        let readOnlyImages = readOnlyRoot.appendingPathComponent("Images", isDirectory: true)
+        try FileManager.default.createDirectory(at: readOnlyImages, withIntermediateDirectories: true)
+        defer {
+            try? FilePermissions.setPOSIX(readOnlyImages, 0o700)
+            try? FileManager.default.removeItem(at: readOnlyRoot)
+        }
+        try FilePermissions.setPOSIX(readOnlyImages, 0o500)
+        if FileManager.default.isWritableFile(atPath: readOnlyImages.path) {
+            throw XCTSkip("this process can write to a mode-500 directory")
+        }
+
+        let copyFailDownloads = LockedStrings()
+        let copyFailStore = ImageAttachmentStore.makeForTesting(
+            directory: nil,
+            startDownloadingUbiquitousItemAtURL: { url in
+                copyFailDownloads.append(url.lastPathComponent)
+            }
+        )
+        let copyFailLibrary = readOnlyRoot.appendingPathComponent("DevType-snippets.json")
+        let copyFailResult = copyFailStore.adoptLibraryLocation(copyFailLibrary, migratingFrom: sourceImages)
+
+        XCTAssertEqual(
+            copyFailResult,
+            ImageAttachmentStore.ImageMigrationResult(
+                copiedCount: 0,
+                evictedCount: 1,
+                failedCount: 1,
+                directoryCreationError: nil
+            )
+        )
+        XCTAssertTrue(copyFailResult.hasWarnings)
+        XCTAssertEqual(copyFailDownloads.snapshot(), ["evicted.png"])
+    }
+
+    func testLoadImageTriggersAsyncDownloadForEvictedPlaceholderAndKeepsSecurityChecks() throws {
+        let cap = ImageAttachmentStore.maxImportedImageBytes
+        defer { ImageAttachmentStore.maxImportedImageBytes = cap }
+
+        let storeDir = try makeTempDir("load-icloud-store")
+        defer { try? FileManager.default.removeItem(at: storeDir) }
+        let externalDir = try makeTempDir("load-icloud-ext")
+        defer { try? FileManager.default.removeItem(at: externalDir) }
+
+        try Data("placeholder".utf8).write(to: storeDir.appendingPathComponent(".evicted.png.icloud"))
+
+        let downloadExpectation = expectation(description: "evicted image download requested")
+        let requestedDownloads = LockedStrings()
+        let store = ImageAttachmentStore.makeForTesting(
+            directory: storeDir,
+            startDownloadingUbiquitousItemAtURL: { url in
+                requestedDownloads.append(url.lastPathComponent)
+                downloadExpectation.fulfill()
+            }
+        )
+
+        XCTAssertNil(store.loadImage(path: "evicted.png"))
+        wait(for: [downloadExpectation], timeout: 5.0)
+        XCTAssertEqual(requestedDownloads.snapshot(), ["evicted.png"])
+
+        // Symlinks, FIFOs, and oversized files must remain rejected without triggering downloads.
+        let strictStore = ImageAttachmentStore.makeForTesting(
+            directory: storeDir,
+            startDownloadingUbiquitousItemAtURL: { url in
+                XCTFail("Unexpected download request for \(url.lastPathComponent)")
+            }
+        )
+
+        let png = try TestPNG.makePNGData()
+        let externalValid = externalDir.appendingPathComponent("external.png")
+        try png.write(to: externalValid)
+
+        let symlinkURL = storeDir.appendingPathComponent("link.png")
+        try FileManager.default.createSymbolicLink(at: symlinkURL, withDestinationURL: externalValid)
+        XCTAssertNil(strictStore.loadImage(path: "link.png"))
+
+        let fifoURL = storeDir.appendingPathComponent("pipe.png")
+        let mkfifoResult = fifoURL.path.withCString { mkfifo($0, S_IRUSR | S_IWUSR) }
+        XCTAssertEqual(mkfifoResult, 0, "mkfifo failed with errno \(errno)")
+        XCTAssertNil(strictStore.loadImage(path: "pipe.png"))
+
+        let oversizedURL = storeDir.appendingPathComponent("big.png")
+        try png.write(to: oversizedURL)
+        ImageAttachmentStore.maxImportedImageBytes = png.count - 1
+        XCTAssertNil(strictStore.loadImage(path: "big.png"))
+    }
 }
