@@ -450,7 +450,7 @@ final class SearchHitCellView: NSView {
         switch hit.command.section {
         case .ai: tint = DevTypeTheme.accentBright
         case .commands: tint = DevTypeTheme.accent
-        case .snippets: tint = DevTypeTheme.accent
+        case .snippets, .pinned: tint = DevTypeTheme.accent
         }
         let triggerText = hit.command.trigger.isEmpty ? "·" : hit.command.trigger
         triggerPill.update(text: triggerText, tint: hit.isEnabled ? tint : DevTypeTheme.textTertiary)
