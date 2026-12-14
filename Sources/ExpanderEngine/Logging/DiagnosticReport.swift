@@ -539,7 +539,8 @@ public enum DiagnosticReport {
                 pendingAuthorizationCount: { SecretStore.shared.accountsNeedingAuthorizationCount() },
                 pendingCleanupCount: { SnippetStore.shared.pendingSecretCleanupCount },
                 keychainLocked: { SecretStore.shared.isKeychainLocked() },
-                storageDescription: { SecretStore.shared.storageDescription() }
+                storageDescription: { SecretStore.shared.storageDescription() },
+                vaultHealth: { SecretStore.shared.vaultHealth() }
             ),
             prefixDebounceSummary: EventTapEngine.shared.prefixDebounceDiagnostics(),
             // The three that answer "I typed my trigger and nothing happened" — the one question
@@ -661,7 +662,8 @@ public enum DiagnosticReport {
         pendingAuthorizationCount: (() -> Int)? = nil,
         pendingCleanupCount: (() -> Int)? = nil,
         keychainLocked: (() -> Bool)? = nil,
-        storageDescription: (() -> String)? = nil
+        storageDescription: (() -> String)? = nil,
+        vaultHealth: (() -> SecretVaultHealth)? = nil
     ) -> [String] {
         let all = snippets ?? SnippetStore.shared.loadSnippets()
         let resolved = availability ?? BiometricGate.shared.availability()
@@ -692,6 +694,20 @@ public enum DiagnosticReport {
             domain: "secret-storage-description"
         )
         let pendingAuthorization = (pendingAuthorizationCount ?? { 0 })()
+        let resolvedHealth = (vaultHealth ?? { .healthy })()
+        let recoveryLines: [String]
+        switch resolvedHealth {
+        case .vaultKeyMissing(let count):
+            recoveryLines = [
+                "Vault recovery: master key missing for \(count) sealed secret(s) — restore an encrypted vault backup or reset the vault"
+            ]
+        case .vaultKeyMismatch(let count):
+            recoveryLines = [
+                "Vault recovery: master key mismatch for \(count) sealed secret(s) — restore an encrypted vault backup or reset the vault"
+            ]
+        case .healthy, .vaultKeyUnreadable, .vaultKeyMalformed, .archiveUnreadable, .archiveUnavailable:
+            recoveryLines = []
+        }
         let trailLines = accessDiagnostics.trail().suffix(16).map {
             let safeTrail = DiagnosticPrivacy.boundedIdentifier(
                 $0,
@@ -721,12 +737,14 @@ public enum DiagnosticReport {
             // A locked keychain fails every decrypt while metadata still answers — without
             // this line those reports read exactly like "the secret vanished".
             "Keychain: \((keychainLocked ?? { false })() ? "LOCKED" : "unlocked")",
-            // §8.11: where the values actually live, and whether the master key is intact.
-            "Storage: \(safeStorageDescription)",
+            // §8.11: where the values actually live, whether the master key is intact, the
+            // active keychain tier, Vault Sync state and the archive key-epoch guard (#249).
+            "Storage: \(safeStorageDescription)"
         ]
         + (pendingAuthorization > 0
             ? ["Repair: Preferences > Advanced > Repair Secret Storage (requires user authorization)"]
             : [])
+        + recoveryLines
         // The step trail: every fetch/heal/migrate with its OSStatus, accounts aliased to
         // "item A/B/…" — the exact sequence that produced whatever the user just saw.
         + trailLines

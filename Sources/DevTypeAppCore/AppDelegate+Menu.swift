@@ -255,6 +255,15 @@ extension AppDelegate {
         menu.addItem(restartItem)
         restartEngineMenuItem = restartItem
 
+        let vaultRecoveryItem = item(
+            loc.s("menu.vaultRecovery.attention"),
+            "exclamationmark.shield.fill",
+            #selector(openVaultRecovery(_:))
+        )
+        vaultRecoveryItem.isHidden = VaultHealthMonitor.shared.condition == nil
+        menu.addItem(vaultRecoveryItem)
+        vaultRecoveryMenuItem = vaultRecoveryItem
+
         // §4.1: Open at Login, Language, and Muted Apps moved into Preferences.
         // `openAtLoginMenuItem` stays declared so `refreshOpenAtLoginMenuItem()`
         // keeps working for any caller that still holds it; it is simply nil now.
@@ -277,6 +286,7 @@ extension AppDelegate {
         diagnosticsMenuItem = diagnosticsItem
 
         troubleshootingMenu.addItem(item(loc.s("menu.diagnoseSecure"), "lock.shield", #selector(diagnoseSecureInput(_:))))
+        troubleshootingMenu.addItem(item(loc.s("menu.vaultRecovery"), "exclamationmark.shield", #selector(openVaultRecovery(_:))))
 
         troubleshootingItem.submenu = troubleshootingMenu
         menu.addItem(troubleshootingItem)
@@ -490,6 +500,9 @@ extension AppDelegate {
             }
         }()
         restartEngineMenuItem?.isHidden = !offersEngineRestart
+        let vaultCondition = VaultHealthMonitor.shared.condition
+        let vaultUnhealthy = vaultCondition != nil
+        vaultRecoveryMenuItem?.isHidden = !vaultUnhealthy
         stopSpeakingMenuItem?.isHidden = !statusItemContext.isSpeaking
         undoAIMenuItem?.isHidden = !AIUndoStore.hasUndo
         let presentation = StatusItemPresentation(
@@ -499,6 +512,8 @@ extension AppDelegate {
             isSpeaking: statusItemContext.isSpeaking,
             urgentInject: urgentInject,
             libraryUnhealthy: LibraryHealthMonitor.shared.condition != nil,
+            vaultUnhealthy: vaultUnhealthy,
+            vaultWarningText: vaultCondition?.bannerText(loc: loc),
             differentiateWithoutColor: DevTypeAccessibility.differentiateWithoutColor,
             highlighted: statusItemContext.menuIsOpen,
             // Urgent, but not a failure: a guard refused and the engine is fine.
@@ -524,8 +539,10 @@ extension AppDelegate {
             loc.s("ax.menu.header", menuHeaderVersion, presentation.headerStatusName)
         )
         permissionRecoveryMenuItem?.title = loc.s("menu.recovery")
-        if needsAttention {
-            diagnosticsMenuItem?.title = "\(loc.s("menu.diagnostics")) ⚠"
+        if needsAttention || vaultUnhealthy {
+            diagnosticsMenuItem?.title = needsAttention
+                ? "\(loc.s("menu.diagnostics")) ⚠"
+                : loc.s("menu.diagnostics")
             troubleshootingMenuItem?.title = "\(loc.s("menu.troubleshooting")) ⚠"
         } else {
             diagnosticsMenuItem?.title = loc.s("menu.diagnostics")
