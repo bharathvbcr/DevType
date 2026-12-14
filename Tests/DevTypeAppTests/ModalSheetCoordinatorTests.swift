@@ -992,7 +992,7 @@ final class ModalSheetCoordinatorTests: XCTestCase {
             completion: { completions.append($0) }
         )
         let dirtyPanel = try XCTUnwrap(
-            NSApp.windows.compactMap { $0 as? GroupEditorKeyablePanel }.first
+            NSApp.windows.compactMap { $0 as? GroupEditorKeyablePanel }.first { $0.isVisible }
         )
         let views = descendants(of: try XCTUnwrap(dirtyPanel.contentView))
         let nameField = try XCTUnwrap(
@@ -1038,7 +1038,7 @@ final class ModalSheetCoordinatorTests: XCTestCase {
 
         SnippetAppScopeSheet.present(from: nil, scope: .unscoped) { completions.append($0) }
         let dirtyPanel = try XCTUnwrap(
-            NSApp.windows.compactMap { $0 as? AppScopeKeyablePanel }.first
+            NSApp.windows.compactMap { $0 as? AppScopeKeyablePanel }.first { $0.isVisible }
         )
         let views = descendants(of: try XCTUnwrap(dirtyPanel.contentView))
         let placeholder = LocalizationManager.shared.s("appscope.bundleID.placeholder")
