@@ -91,52 +91,270 @@ private final class SecretRowView: NSView {
     }
 }
 
-final class SecretManagerViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSMenuItemValidation {
+/// Interactive header pill button displaying the current biometric lock state and opening
+/// `SecretProtectionPopoverController` on click.
+private final class SecretLockStatusButton: NSButton, ThemeReactive {
+    private var tint: NSColor
+    private var hovering = false { didSet { needsDisplay = true } }
+    private var lastSnapshot: ThemeSnapshot
+
+    init(text: String, tint: NSColor) {
+        self.tint = tint
+        self.lastSnapshot = ThemeEngine.shared.snapshot
+        super.init(frame: .zero)
+        title = text
+        isBordered = false
+        wantsLayer = true
+        focusRingType = .none
+        translatesAutoresizingMaskIntoConstraints = false
+        setAccessibilityRole(.button)
+        setAccessibilityValue(text)
+        setContentCompressionResistancePriority(.defaultHigh + 1, for: .horizontal)
+        setContentHuggingPriority(.defaultHigh + 1, for: .horizontal)
+        setContentCompressionResistancePriority(.required, for: .vertical)
+        setContentHuggingPriority(.required, for: .vertical)
+        ThemeEngine.shared.register(self)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func update(text: String, tint newTint: NSColor) {
+        assertMainThread()
+        title = text
+        tint = newTint
+        setAccessibilityValue(text)
+        invalidateIntrinsicContentSize()
+        needsDisplay = true
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        lastSnapshot = snapshot
+        invalidateIntrinsicContentSize()
+        needsDisplay = true
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        replaceTrackingAreaOverBounds()
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovering = true }
+    override func mouseExited(with event: NSEvent) { hovering = false }
+
+    override func becomeFirstResponder() -> Bool {
+        needsDisplay = true
+        return super.becomeFirstResponder()
+    }
+
+    override func resignFirstResponder() -> Bool {
+        needsDisplay = true
+        return super.resignFirstResponder()
+    }
+
+    private func resolvedStatusSymbolName() -> String {
+        if tint === DevTypeTheme.statusGreen { return "checkmark.circle.fill" }
+        if tint === DevTypeTheme.statusOrange || tint === DevTypeTheme.accent || tint === DevTypeTheme.accentBright {
+            return "exclamationmark.triangle.fill"
+        }
+        if tint === DevTypeTheme.statusBlue { return "lock.shield.fill" }
+        return "circle.inset.filled"
+    }
+
+    override var intrinsicContentSize: NSSize {
+        let font = lastSnapshot.font(for: .micro, weight: .semibold)
+        let textSize = (title as NSString).size(withAttributes: [.font: font])
+        let leadingWidth: CGFloat = lastSnapshot.differentiateWithoutColor ? 11 : 6
+        let chevronWidth: CGFloat = lastSnapshot.scaled(9)
+        let width = 10 + leadingWidth + 6 + textSize.width + 5 + chevronWidth + 9
+        let height = max(lastSnapshot.scaled(24), ceil(textSize.height) + 8)
+        return NSSize(width: ceil(width), height: ceil(height))
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let highContrast = lastSnapshot.increaseContrast
+        let borderWidth = lastSnapshot.borderWidth
+        let inset = borderWidth / 2
+        let rect = bounds.insetBy(dx: inset, dy: inset)
+        let radius = max(0, rect.height / 2)
+        let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+        let highlighted = cell?.isHighlighted == true && isEnabled
+
+        let fillAlpha: CGFloat = hovering
+            ? (highContrast ? 0.28 : 0.22)
+            : (highContrast ? 0.22 : 0.15)
+        let strokeAlpha: CGFloat = hovering
+            ? (highContrast ? 0.85 : 0.58)
+            : (highContrast ? 0.72 : 0.40)
+
+        tint.withAlphaComponent(fillAlpha).setFill()
+        path.fill()
+        tint.withAlphaComponent(strokeAlpha).setStroke()
+        path.lineWidth = borderWidth
+        path.stroke()
+
+        if highlighted {
+            NSColor.black.withAlphaComponent(0.14).setFill()
+            path.fill()
+        }
+
+        DevTypeTheme.drawFocusRing(for: self, cornerRadius: radius)
+
+        let font = lastSnapshot.font(for: .micro, weight: .semibold)
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: tint
+        ]
+        let textSize = (title as NSString).size(withAttributes: attributes)
+        var x: CGFloat = 10
+
+        if lastSnapshot.differentiateWithoutColor,
+           let glyph = DevTypeTheme.tintedSymbol(
+               resolvedStatusSymbolName(),
+               size: lastSnapshot.scaled(10),
+               weight: .semibold,
+               color: tint
+           ) {
+            let glyphRect = NSRect(
+                x: x,
+                y: (bounds.height - glyph.size.height) / 2,
+                width: glyph.size.width,
+                height: glyph.size.height
+            )
+            glyph.draw(
+                in: glyphRect,
+                from: .zero,
+                operation: .sourceOver,
+                fraction: 1.0,
+                respectFlipped: true,
+                hints: nil
+            )
+            x += max(11, glyph.size.width) + 6
+        } else {
+            let dotRect = NSRect(x: x, y: (bounds.height - 6) / 2, width: 6, height: 6)
+            tint.setFill()
+            NSBezierPath(ovalIn: dotRect).fill()
+            x += 6 + 6
+        }
+
+        (title as NSString).draw(
+            at: NSPoint(x: x, y: (bounds.height - textSize.height) / 2),
+            withAttributes: attributes
+        )
+        x += textSize.width + 5
+
+        if let chevron = DevTypeTheme.tintedSymbol(
+            "chevron.down",
+            size: lastSnapshot.scaled(9),
+            weight: .semibold,
+            color: tint
+        ) {
+            let chevronRect = NSRect(
+                x: x,
+                y: (bounds.height - chevron.size.height) / 2,
+                width: chevron.size.width,
+                height: chevron.size.height
+            )
+            chevron.draw(
+                in: chevronRect,
+                from: .zero,
+                operation: .sourceOver,
+                fraction: 0.9,
+                respectFlipped: true,
+                hints: nil
+            )
+        }
+    }
+}
+
+final class SecretManagerViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSMenuItemValidation, NSPopoverDelegate {
     private let store: SnippetStore
     private let checklistStore: OnboardingChecklistStore
     private let biometricGate: BiometricGate
+    private let defaults: UserDefaults
+    private let notificationCenter: NotificationCenter
     private let secretClipboard: SecretClipboard
     private let clock: () -> Date
     private let onCopy: (SecretModel) -> Void
     private let onRepair: () -> Void
+    private let onOpenPreferences: (() -> Void)?
+    private let onBiometryPreferenceChanged: (() -> Void)?
     private let onClearClipboard: (() -> Void)?
     private let loc: LocalizationManager
+    private var highlightSetup: Bool
     private let search = NSSearchField()
     private var searchFieldHandoff: SearchFieldTableHandoffDelegate?
     private let table = SecretTableView()
     private let status = NSTextField(wrappingLabelWithString: "")
-    private let lockStatusBadge = PillBadgeView(text: "", tint: DevTypeTheme.statusGray, showsDot: true)
+    private let lockStatusButton = SecretLockStatusButton(text: "", tint: DevTypeTheme.statusGray)
+    private let setupBanner = GlassCardView(tint: DevTypeTheme.accent.withAlphaComponent(0.06))
+    private let setupTitleLabel = DevTypeTheme.makeLabel("", style: .body, weight: .semibold, color: DevTypeTheme.textPrimary)
+    private let protectionStepIcon = NSImageView()
+    private let protectionStepLabel = DevTypeTheme.makeLabel("", style: .caption, color: DevTypeTheme.textPrimary)
+    private let protectionStepStatusLabel = DevTypeTheme.makeLabel("", style: .caption2, weight: .medium, color: DevTypeTheme.textTertiary)
+    private let enableProtectionButton = CapsuleButton(title: "", style: .primary, target: nil, action: nil)
+    private let secretStepIcon = NSImageView()
+    private let secretStepLabel = DevTypeTheme.makeLabel("", style: .caption, color: DevTypeTheme.textPrimary)
+    private let secretStepStatusLabel = DevTypeTheme.makeLabel("", style: .caption2, weight: .medium, color: DevTypeTheme.textTertiary)
+    private let bannerAddSecretButton = CapsuleButton(title: "", style: .secondary, target: nil, action: nil)
     private let clearClipboardButton = CapsuleButton(title: "", symbol: "trash", style: .secondary, target: nil, action: nil)
     private var secrets: [SecretModel] = []
     private var listener: UUID?
     private var biometricObserver: UUID?
     private var clipboardObserver: UUID?
+    private var preferencesObserver: NSObjectProtocol?
+    private var checklistObserver: NSObjectProtocol?
+    private var windowCloseObserver: NSObjectProtocol?
     private var countdownTimer: Timer?
     private var isViewVisible = false
     private var selectionButtons: [NSButton] = []
     private var actionButtons: [NSButton] = []
     private var copyButton: NSButton?
     private var repairButton: NSButton?
+    private var protectionPopover: NSPopover?
+    private var protectionPopoverController: SecretProtectionPopoverController?
     private let emptyState = EmptyStateView(symbol: "key.fill", ctaIdentifier: "secrets.empty.cta")
 
-    var lockStatusTextForTesting: String { lockStatusBadge.accessibilityValue() as? String ?? "" }
+    var lockStatusTextForTesting: String { lockStatusButton.accessibilityValue() as? String ?? "" }
     var isCountdownTimerActiveForTesting: Bool { countdownTimer != nil }
     var isClearClipboardButtonVisibleForTesting: Bool { !clearClipboardButton.isHidden }
+    var isSetupBannerVisibleForTesting: Bool { !setupBanner.isHidden }
+    var isProtectionPopoverShownForTesting: Bool { protectionPopover?.isShown == true }
+    var protectionPopoverControllerForTesting: SecretProtectionPopoverController? { protectionPopoverController }
+    var lockStatusButtonForTesting: NSButton { lockStatusButton }
+    var enableProtectionButtonForTesting: NSButton { enableProtectionButton }
+    var bannerAddSecretButtonForTesting: NSButton { bannerAddSecretButton }
 
     init(store: SnippetStore = .shared, loc: LocalizationManager = .shared,
          checklistStore: OnboardingChecklistStore = .shared,
-         biometricGate: BiometricGate = .shared, secretClipboard: SecretClipboard = .shared,
+         biometricGate: BiometricGate = .shared,
+         defaults: UserDefaults = .standard,
+         notificationCenter: NotificationCenter = .default,
+         secretClipboard: SecretClipboard = .shared,
          clock: @escaping () -> Date = Date.init,
+         highlightSetup: Bool = false,
          onCopy: @escaping (SecretModel) -> Void, onRepair: @escaping () -> Void,
+         onOpenPreferences: (() -> Void)? = nil,
+         onBiometryPreferenceChanged: (() -> Void)? = nil,
          onClearClipboard: (() -> Void)? = nil) {
         self.store = store
         self.loc = loc
         self.checklistStore = checklistStore
         self.biometricGate = biometricGate
+        self.defaults = defaults
+        self.notificationCenter = notificationCenter
         self.secretClipboard = secretClipboard
         self.clock = clock
+        self.highlightSetup = highlightSetup
         self.onCopy = onCopy
         self.onRepair = onRepair
+        self.onOpenPreferences = onOpenPreferences
+        self.onBiometryPreferenceChanged = onBiometryPreferenceChanged
         self.onClearClipboard = onClearClipboard
         super.init(nibName: nil, bundle: nil)
     }
@@ -166,14 +384,17 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         headingText.setContentHuggingPriority(.defaultLow, for: .horizontal)
         headingText.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        lockStatusBadge.identifier = .init("secrets.lockStatus")
-        lockStatusBadge.setAccessibilityRole(.staticText)
-        lockStatusBadge.setAccessibilityLabel(loc.s("secrets.lockStatus.axLabel"))
+        lockStatusButton.identifier = .init("secrets.lockStatus")
+        lockStatusButton.setAccessibilityLabel(loc.s("secrets.lockStatus.axLabel"))
+        lockStatusButton.target = self
+        lockStatusButton.action = #selector(lockStatusTapped)
 
-        let header = NSStackView(views: [badge, headingText, lockStatusBadge])
+        let header = NSStackView(views: [badge, headingText, lockStatusButton])
         header.orientation = .horizontal
         header.alignment = .top
         header.spacing = 10
+
+        buildSetupBanner()
 
         search.placeholderString = loc.s("menu.searchSecrets.placeholder")
         search.target = self
@@ -267,26 +488,27 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         footer.alignment = .centerY
         footer.spacing = 12
 
-        let stack = NSStackView(views: [header, search, card, status, clearClipboardButton, buttons, footer])
+        let stack = NSStackView(views: [header, setupBanner, search, card, status, clearClipboardButton, buttons, footer])
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 12
-        stack.setCustomSpacing(14, after: header)
+        stack.spacing = 10
+        stack.setCustomSpacing(12, after: header)
         stack.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(stack)
 
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 24),
             stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -24),
-            stack.topAnchor.constraint(equalTo: view.topAnchor, constant: 22),
-            stack.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -22),
+            stack.topAnchor.constraint(equalTo: view.topAnchor, constant: 20),
+            stack.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -20),
             header.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            setupBanner.widthAnchor.constraint(equalTo: stack.widthAnchor),
             search.widthAnchor.constraint(equalTo: stack.widthAnchor),
             card.widthAnchor.constraint(equalTo: stack.widthAnchor),
             status.widthAnchor.constraint(equalTo: stack.widthAnchor),
             buttons.widthAnchor.constraint(equalTo: stack.widthAnchor),
             footer.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            card.heightAnchor.constraint(greaterThanOrEqualToConstant: 160),
+            card.heightAnchor.constraint(greaterThanOrEqualToConstant: 152),
             scroll.leadingAnchor.constraint(equalTo: card.contentView.leadingAnchor, constant: 4),
             scroll.trailingAnchor.constraint(equalTo: card.contentView.trailingAnchor, constant: -4),
             scroll.topAnchor.constraint(equalTo: card.contentView.topAnchor, constant: 4),
@@ -311,6 +533,24 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         clipboardObserver = secretClipboard.addObserver { [weak self] _ in
             self?.refreshClipboardAction()
         }
+        preferencesObserver = notificationCenter.addObserver(
+            forName: .devTypePreferencesChanged,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.reconcileSecretVaultMilestone(hasSecrets: !self.store.loadSecrets().isEmpty)
+            self.refreshLockStatus()
+            self.refreshSetupBanner()
+            self.protectionPopoverController?.refreshState()
+        }
+        checklistObserver = notificationCenter.addObserver(
+            forName: OnboardingChecklistStore.didChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.refreshSetupBanner()
+        }
         reload()
         refreshLockStatus()
         refreshClipboardAction()
@@ -319,7 +559,9 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     override func viewDidAppear() {
         super.viewDidAppear()
         isViewVisible = true
+        installWindowCloseObserver()
         refreshLockStatus()
+        refreshSetupBanner()
         refreshClipboardAction()
         // The list is what this window is for; typing should filter, but arrowing should work
         // without a click first.
@@ -329,14 +571,292 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     override func viewWillDisappear() {
         super.viewWillDisappear()
         isViewVisible = false
+        closeProtectionPopover()
+        removeWindowCloseObserver()
         stopCountdownTimer()
     }
 
     deinit {
         countdownTimer?.invalidate()
+        protectionPopover?.close()
         if let listener { store.removeListener(token: listener) }
         if let biometricObserver { biometricGate.removeStateObserver(biometricObserver) }
         if let clipboardObserver { secretClipboard.removeObserver(clipboardObserver) }
+        if let preferencesObserver { notificationCenter.removeObserver(preferencesObserver) }
+        if let checklistObserver { notificationCenter.removeObserver(checklistObserver) }
+        if let windowCloseObserver { notificationCenter.removeObserver(windowCloseObserver) }
+    }
+
+    func setHighlightSetup(_ highlight: Bool) {
+        highlightSetup = highlight
+        if isViewLoaded {
+            refreshSetupBanner()
+        }
+    }
+
+    private func buildSetupBanner() {
+        setupBanner.identifier = .init("secrets.setupBanner")
+        setupBanner.translatesAutoresizingMaskIntoConstraints = false
+
+        setupTitleLabel.stringValue = loc.s("secrets.setup.title")
+        setupTitleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        protectionStepIcon.translatesAutoresizingMaskIntoConstraints = false
+        protectionStepIcon.imageScaling = .scaleProportionallyDown
+        protectionStepIcon.setAccessibilityElement(false)
+        protectionStepLabel.lineBreakMode = .byTruncatingTail
+        protectionStepLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        enableProtectionButton.identifier = .init("secrets.setup.enableProtection")
+        enableProtectionButton.dtBindFont(style: .caption2, weight: .semibold)
+        enableProtectionButton.target = self
+        enableProtectionButton.action = #selector(enableProtectionFromBanner)
+
+        let protectionSpacer = NSView()
+        protectionSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let protectionRow = NSStackView(views: [
+            protectionStepIcon,
+            protectionStepLabel,
+            protectionSpacer,
+            protectionStepStatusLabel,
+            enableProtectionButton
+        ])
+        protectionRow.orientation = .horizontal
+        protectionRow.alignment = .centerY
+        protectionRow.spacing = 8
+        protectionRow.translatesAutoresizingMaskIntoConstraints = false
+
+        secretStepIcon.translatesAutoresizingMaskIntoConstraints = false
+        secretStepIcon.imageScaling = .scaleProportionallyDown
+        secretStepIcon.setAccessibilityElement(false)
+        secretStepLabel.stringValue = loc.s("secrets.setup.step.addSecret")
+        secretStepLabel.lineBreakMode = .byTruncatingTail
+        secretStepLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        bannerAddSecretButton.title = loc.s("secrets.add")
+        bannerAddSecretButton.identifier = .init("secrets.setup.addSecret")
+        bannerAddSecretButton.dtBindFont(style: .caption2, weight: .medium)
+        bannerAddSecretButton.target = self
+        bannerAddSecretButton.action = #selector(addSecret)
+
+        let secretSpacer = NSView()
+        secretSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let secretRow = NSStackView(views: [
+            secretStepIcon,
+            secretStepLabel,
+            secretSpacer,
+            secretStepStatusLabel,
+            bannerAddSecretButton
+        ])
+        secretRow.orientation = .horizontal
+        secretRow.alignment = .centerY
+        secretRow.spacing = 8
+        secretRow.translatesAutoresizingMaskIntoConstraints = false
+
+        let bannerStack = NSStackView(views: [setupTitleLabel, protectionRow, secretRow])
+        bannerStack.orientation = .vertical
+        bannerStack.alignment = .leading
+        bannerStack.spacing = 6
+        bannerStack.translatesAutoresizingMaskIntoConstraints = false
+
+        setupBanner.contentView.addSubview(bannerStack)
+        NSLayoutConstraint.activate([
+            protectionStepIcon.widthAnchor.constraint(equalToConstant: 16),
+            protectionStepIcon.heightAnchor.constraint(equalToConstant: 16),
+            secretStepIcon.widthAnchor.constraint(equalToConstant: 16),
+            secretStepIcon.heightAnchor.constraint(equalToConstant: 16),
+            bannerStack.topAnchor.constraint(equalTo: setupBanner.contentView.topAnchor, constant: 10),
+            bannerStack.leadingAnchor.constraint(equalTo: setupBanner.contentView.leadingAnchor, constant: 14),
+            bannerStack.trailingAnchor.constraint(equalTo: setupBanner.contentView.trailingAnchor, constant: -14),
+            bannerStack.bottomAnchor.constraint(equalTo: setupBanner.contentView.bottomAnchor, constant: -10),
+            protectionRow.widthAnchor.constraint(equalTo: bannerStack.widthAnchor),
+            secretRow.widthAnchor.constraint(equalTo: bannerStack.widthAnchor)
+        ])
+    }
+
+    private func installWindowCloseObserver() {
+        removeWindowCloseObserver()
+        guard let window = view.window else { return }
+        windowCloseObserver = notificationCenter.addObserver(
+            forName: NSWindow.willCloseNotification,
+            object: window,
+            queue: .main
+        ) { [weak self] _ in
+            self?.closeProtectionPopover()
+        }
+    }
+
+    private func removeWindowCloseObserver() {
+        if let windowCloseObserver {
+            notificationCenter.removeObserver(windowCloseObserver)
+            self.windowCloseObserver = nil
+        }
+    }
+
+    func refreshSetupBanner(hasSecrets overrideHasSecrets: Bool? = nil) {
+        let shouldShow = !checklistStore.isSecretVaultConfigured || highlightSetup
+        setupBanner.isHidden = !shouldShow
+        guard shouldShow else {
+            enableProtectionButton.isHidden = true
+            enableProtectionButton.nextKeyView = nil
+            bannerAddSecretButton.isHidden = true
+            bannerAddSecretButton.nextKeyView = nil
+            rebuildKeyViewLoop()
+            return
+        }
+
+        let availability = biometricGate.availability()
+        let requireBiometry = SecretPreferences.requireBiometry(
+            defaults: defaults,
+            availability: availability
+        )
+        let protectionDone = !availability.canGate || requireBiometry
+        let hasSecrets = overrideHasSecrets ?? !store.loadSecrets().isEmpty
+
+        protectionStepIcon.image = DevTypeTheme.tintedSymbol(
+            protectionDone ? "checkmark.circle.fill" : "circle",
+            size: 14,
+            weight: .semibold,
+            color: protectionDone ? DevTypeTheme.statusGreen : DevTypeTheme.textTertiary
+        )
+        switch availability {
+        case .biometry(let name):
+            protectionStepLabel.stringValue = loc.s("secrets.setup.step.biometry", name)
+            enableProtectionButton.title = loc.s("secrets.setup.action.turnOnBiometry", name)
+        case .passwordOnly:
+            protectionStepLabel.stringValue = loc.s("secrets.setup.step.password")
+            enableProtectionButton.title = loc.s("secrets.setup.action.turnOn")
+        case .unavailable:
+            protectionStepLabel.stringValue = loc.s("secrets.setup.step.unavailable")
+            enableProtectionButton.title = loc.s("secrets.setup.action.turnOn")
+        }
+        protectionStepLabel.textColor = protectionDone ? DevTypeTheme.textSecondary : DevTypeTheme.textPrimary
+        enableProtectionButton.isHidden = protectionDone
+        if protectionDone {
+            enableProtectionButton.nextKeyView = nil
+        }
+        protectionStepStatusLabel.isHidden = !protectionDone
+        protectionStepStatusLabel.stringValue = availability.canGate
+            ? loc.s("secrets.setup.done")
+            : loc.s("secrets.setup.notRequired")
+
+        secretStepIcon.image = DevTypeTheme.tintedSymbol(
+            hasSecrets ? "checkmark.circle.fill" : "circle",
+            size: 14,
+            weight: .semibold,
+            color: hasSecrets ? DevTypeTheme.statusGreen : DevTypeTheme.textTertiary
+        )
+        secretStepLabel.textColor = hasSecrets ? DevTypeTheme.textSecondary : DevTypeTheme.textPrimary
+        bannerAddSecretButton.style = protectionDone ? .primary : .secondary
+        bannerAddSecretButton.isHidden = hasSecrets
+        if hasSecrets {
+            bannerAddSecretButton.nextKeyView = nil
+        }
+        secretStepStatusLabel.isHidden = !hasSecrets
+        secretStepStatusLabel.stringValue = loc.s("secrets.setup.done")
+
+        rebuildKeyViewLoop()
+    }
+
+    private func reconcileSecretVaultMilestone(hasSecrets: Bool) {
+        let wasConfigured = checklistStore.isSecretVaultConfigured
+        let availability = biometricGate.availability()
+        let requireBiometry = SecretPreferences.requireBiometry(
+            defaults: defaults,
+            availability: availability
+        )
+        if OnboardingChecklistStore.shouldMarkSecretVaultConfigured(
+            hasSecrets: hasSecrets,
+            availability: availability,
+            requireBiometry: requireBiometry
+        ) {
+            checklistStore.markSecretVaultConfigured()
+            if !wasConfigured {
+                highlightSetup = false
+            }
+        }
+    }
+
+    private func handleBiometryPreferenceUpdated() {
+        let hasSecrets = !store.loadSecrets().isEmpty
+        reconcileSecretVaultMilestone(hasSecrets: hasSecrets)
+        refreshLockStatus()
+        refreshSetupBanner(hasSecrets: hasSecrets)
+        protectionPopoverController?.refreshState()
+        onBiometryPreferenceChanged?()
+        notificationCenter.post(name: .devTypePreferencesChanged, object: nil)
+    }
+
+    @objc private func enableProtectionFromBanner() {
+        SecretPreferences.requestRequireBiometry(
+            true,
+            defaults: defaults,
+            gate: biometricGate
+        ) { [weak self] _ in
+            self?.handleBiometryPreferenceUpdated()
+        }
+    }
+
+    @objc private func lockStatusTapped() {
+        if let popover = protectionPopover, popover.isShown {
+            closeProtectionPopover()
+            return
+        }
+        openProtectionPopover()
+    }
+
+    private func openProtectionPopover() {
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.delegate = self
+        popover.animates = !DevTypeAccessibility.reduceMotion
+
+        let controller = SecretProtectionPopoverController(
+            biometricGate: biometricGate,
+            defaults: defaults,
+            loc: loc,
+            onBiometryChanged: { [weak self] _ in
+                self?.handleBiometryPreferenceUpdated()
+            },
+            onOpenPreferences: { [weak self] in
+                self?.openPreferencesSnippets()
+            },
+            onDismiss: { [weak self] in
+                self?.closeProtectionPopover()
+            }
+        )
+        popover.contentViewController = controller
+        protectionPopover = popover
+        protectionPopoverController = controller
+
+        if lockStatusButton.window != nil {
+            popover.show(
+                relativeTo: lockStatusButton.bounds,
+                of: lockStatusButton,
+                preferredEdge: .maxY
+            )
+        }
+    }
+
+    func closeProtectionPopover() {
+        if let popover = protectionPopover, popover.isShown {
+            popover.performClose(nil)
+        }
+        protectionPopover = nil
+        protectionPopoverController = nil
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        protectionPopover = nil
+        protectionPopoverController = nil
+    }
+
+    private func openPreferencesSnippets() {
+        if let onOpenPreferences {
+            onOpenPreferences()
+        } else {
+            PreferencesWindowController.shared.show(tab: .snippets, hotkeyManager: nil)
+        }
     }
 
     func refreshLockStatus(state overrideState: BiometricGate.LockState? = nil) {
@@ -350,7 +870,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
             case .passwordOnly, .unavailable:
                 text = loc.s("secrets.lockStatus.passwordRequired")
             }
-            lockStatusBadge.update(text: text, tint: DevTypeTheme.statusOrange)
+            lockStatusButton.update(text: text, tint: DevTypeTheme.statusOrange)
             stopCountdownTimer()
         case .unlocked(let expiresAt):
             let remaining = expiresAt.timeIntervalSince(clock())
@@ -359,7 +879,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
                 return
             }
             let seconds = max(1, Int(ceil(remaining)))
-            lockStatusBadge.update(
+            lockStatusButton.update(
                 text: loc.s("secrets.lockStatus.unlocked", "\(seconds)"),
                 tint: DevTypeTheme.statusGreen
             )
@@ -369,10 +889,10 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
                 stopCountdownTimer()
             }
         case .disabled:
-            lockStatusBadge.update(text: loc.s("secrets.lockStatus.disabled"), tint: DevTypeTheme.statusGray)
+            lockStatusButton.update(text: loc.s("secrets.lockStatus.disabled"), tint: DevTypeTheme.statusGray)
             stopCountdownTimer()
         case .unavailable:
-            lockStatusBadge.update(text: loc.s("secrets.lockStatus.unavailable"), tint: DevTypeTheme.statusGray)
+            lockStatusButton.update(text: loc.s("secrets.lockStatus.unavailable"), tint: DevTypeTheme.statusGray)
             stopCountdownTimer()
         }
     }
@@ -398,7 +918,14 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     }
 
     private func rebuildKeyViewLoop() {
-        var chain: [NSView] = [search, table, clearClipboardButton] + actionButtons
+        var chain: [NSView] = [
+            lockStatusButton,
+            enableProtectionButton,
+            bannerAddSecretButton,
+            search,
+            table,
+            clearClipboardButton
+        ] + actionButtons
         if let repairButton {
             chain.append(repairButton)
         }
@@ -432,9 +959,8 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         let selectedID = selection?.id
         let query = search.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let all = store.loadSecrets()
-        if !all.isEmpty {
-            checklistStore.markSecretVaultConfigured()
-        }
+        reconcileSecretVaultMilestone(hasSecrets: !all.isEmpty)
+        refreshSetupBanner(hasSecrets: !all.isEmpty)
         secrets = all.filter {
             query.isEmpty || ([$0.title, $0.label] + $0.tags).contains { $0.localizedCaseInsensitiveContains(query) }
         }.sorted { $0.displayTitle.localizedStandardCompare($1.displayTitle) == .orderedAscending }
@@ -499,12 +1025,26 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
 
     @objc private func addSecret() {
         guard let window = view.window else { return }
-        SecretEditorSheet.present(from: window, existing: nil, store: store)
+        SecretEditorSheet.present(
+            from: window,
+            existing: nil,
+            store: store,
+            checklistStore: checklistStore,
+            biometricGate: biometricGate,
+            defaults: defaults
+        )
     }
 
     @objc private func editSecret() {
         guard let secret = selection, let window = view.window else { return }
-        SecretEditorSheet.present(from: window, existing: secret, store: store)
+        SecretEditorSheet.present(
+            from: window,
+            existing: secret,
+            store: store,
+            checklistStore: checklistStore,
+            biometricGate: biometricGate,
+            defaults: defaults
+        )
     }
 
     @objc func copy(_ sender: Any?) {

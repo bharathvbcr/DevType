@@ -64,6 +64,8 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
     private let draft: SecretModel
     private let store: SnippetStore
     private let checklistStore: OnboardingChecklistStore
+    private let biometricGate: BiometricGate
+    private let defaults: UserDefaults
     private let transaction: SnippetEditTransaction
     private let loc: LocalizationManager
     private let revealStoredValue: GatedSecretRead
@@ -90,6 +92,8 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
          resources: SnippetEditResourceAccess = .live, loc: LocalizationManager = .shared,
          revealStoredValue: @escaping GatedSecretRead = { SecretMenuFlow.resolve($0, completion: $1) },
          checklistStore: OnboardingChecklistStore = .shared,
+         biometricGate: BiometricGate = .shared,
+         defaults: UserDefaults = .standard,
          announce: @escaping AccessibilityAnnouncer = { DevTypeAccessibility.announce($0, priority: $1) },
          notificationCenter: NotificationCenter = .default,
          onDismiss: @escaping () -> Void) {
@@ -97,6 +101,8 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
         self.draft = existing ?? SecretModel(title: "")
         self.store = store
         self.checklistStore = checklistStore
+        self.biometricGate = biometricGate
+        self.defaults = defaults
         self.transaction = SnippetEditTransaction(resources: resources)
         self.loc = loc
         self.revealStoredValue = revealStoredValue
@@ -451,11 +457,11 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
             self.saveButton?.isEnabled = true
             switch outcome {
             case .committed:
-                self.checklistStore.markSecretVaultConfigured()
+                self.markSecretVaultConfiguredIfEligible()
                 self.clearValueFields()
                 self.onDismiss()
             case .committedWithWarning:
-                self.checklistStore.markSecretVaultConfigured()
+                self.markSecretVaultConfiguredIfEligible()
                 self.setError(self.loc.s("editor.transaction.commitWarning.message"))
             case .failed(let failure):
                 let key: String
@@ -518,6 +524,21 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
         return true
     }
 
+    private func markSecretVaultConfiguredIfEligible() {
+        let availability = biometricGate.availability()
+        let requireBiometry = SecretPreferences.requireBiometry(
+            defaults: defaults,
+            availability: availability
+        )
+        if OnboardingChecklistStore.shouldMarkSecretVaultConfigured(
+            hasSecrets: true,
+            availability: availability,
+            requireBiometry: requireBiometry
+        ) {
+            checklistStore.markSecretVaultConfigured()
+        }
+    }
+
     /// Both twins, always: the hidden one still holds whatever was typed before the last toggle
     /// if it is not cleared, and a dismissed editor must not leave a value anywhere in the view
     /// tree for a later reader to find.
@@ -539,6 +560,9 @@ enum SecretEditorSheet {
         store: SnippetStore = .shared,
         resources: SnippetEditResourceAccess = .live,
         loc: LocalizationManager = .shared,
+        checklistStore: OnboardingChecklistStore = .shared,
+        biometricGate: BiometricGate = .shared,
+        defaults: UserDefaults = .standard,
         revealStoredValue: @escaping SecretEditorController.GatedSecretRead = { SecretMenuFlow.resolve($0, completion: $1) }
     ) {
         if presenter.isOpen { return }
@@ -556,6 +580,9 @@ enum SecretEditorSheet {
             resources: resources,
             loc: loc,
             revealStoredValue: revealStoredValue,
+            checklistStore: checklistStore,
+            biometricGate: biometricGate,
+            defaults: defaults,
             onDismiss: {
                 presenter.dismiss()
             }

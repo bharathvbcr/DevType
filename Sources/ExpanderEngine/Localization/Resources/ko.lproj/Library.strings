@@ -28,6 +28,17 @@
 "secrets.lockStatus.disabled" = "인증 꺼짐";
 "secrets.lockStatus.unavailable" = "인증 사용 불가";
 "secrets.lockStatus.axLabel" = "인증 상태";
+"secrets.protection.title" = "보관함 보호";
+"secrets.protection.openPreferences" = "환경설정 열기…";
+"secrets.setup.title" = "보관함 설정 완료";
+"secrets.setup.step.biometry" = "1. %@ 보호 켜기";
+"secrets.setup.step.password" = "1. 암호 보호 켜기";
+"secrets.setup.step.unavailable" = "1. 생체 인식 보호(이 Mac에서는 필요 없음)";
+"secrets.setup.step.addSecret" = "2. 첫 번째 비밀 추가";
+"secrets.setup.action.turnOnBiometry" = "%@ 켜기";
+"secrets.setup.action.turnOn" = "켜기";
+"secrets.setup.done" = "완료";
+"secrets.setup.notRequired" = "필요 없음";
 "secrets.add" = "비밀 추가";
 "secrets.edit" = "비밀 편집";
 "secrets.save" = "비밀 저장";

@@ -858,4 +858,186 @@ final class SecretManagementTests: XCTestCase {
         XCTAssertEqual(board.string(forType: .string), "regular snippet")
         XCTAssertEqual(toasts.count, 2)
     }
+
+    // MARK: - Guided vault setup banner & protection popover
+
+    func testSetupBannerVisibilityAndEnableTouchIDCompletesMilestoneAndCollapses() throws {
+        let suite = "SecretManagementTests.setupBanner.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(false, forKey: SecretPreferences.requireBiometryKey)
+
+        let center = NotificationCenter()
+        let checklistStore = OnboardingChecklistStore(defaults: defaults, notificationCenter: center)
+        let stub = StubBiometricAuthenticator(availability: .biometry("Touch ID"), outcomes: [])
+        let gate = BiometricGate(authenticator: stub, defaults: defaults)
+        let secret = SecretModel(title: "GitHub Deploy Token")
+        let store = try store(secrets: [secret])
+
+        var biometrySyncCount = 0
+        var preferencesNotifications = 0
+        let token = center.addObserver(forName: .devTypePreferencesChanged, object: nil, queue: nil) { _ in
+            preferencesNotifications += 1
+        }
+        defer { center.removeObserver(token) }
+
+        let manager = SecretManagerViewController(
+            store: store,
+            checklistStore: checklistStore,
+            biometricGate: gate,
+            defaults: defaults,
+            notificationCenter: center,
+            secretClipboard: SecretClipboard(),
+            highlightSetup: true,
+            onCopy: { _ in },
+            onRepair: {},
+            onBiometryPreferenceChanged: { biometrySyncCount += 1 }
+        )
+        _ = manager.view
+
+        XCTAssertFalse(
+            checklistStore.isSecretVaultConfigured,
+            "A saved secret with Touch ID off must not mark the vault milestone complete"
+        )
+        XCTAssertTrue(manager.isSetupBannerVisibleForTesting)
+        XCTAssertFalse(manager.enableProtectionButtonForTesting.isHidden)
+        XCTAssertTrue(manager.bannerAddSecretButtonForTesting.isHidden)
+        XCTAssertEqual(
+            manager.lockStatusButtonForTesting.nextKeyView,
+            manager.enableProtectionButtonForTesting,
+            "Visible banner action button must sit in the key view loop after the lock status pill"
+        )
+
+        manager.enableProtectionButtonForTesting.performClick(nil)
+
+        XCTAssertTrue(
+            SecretPreferences.requireBiometry(defaults: defaults, availability: .biometry("Touch ID"))
+        )
+        XCTAssertTrue(checklistStore.isSecretVaultConfigured)
+        XCTAssertFalse(
+            manager.isSetupBannerVisibleForTesting,
+            "Completing both vault steps must automatically collapse the setup banner"
+        )
+        XCTAssertEqual(biometrySyncCount, 1)
+        XCTAssertEqual(preferencesNotifications, 1)
+        XCTAssertEqual(
+            manager.lockStatusTextForTesting,
+            LocalizationManager.shared.s("secrets.lockStatus.required", "Touch ID")
+        )
+    }
+
+    func testUnavailableBiometryCompletesMilestoneAndHidesBannerOnceSecretExists() throws {
+        let suite = "SecretManagementTests.unavailable.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let center = NotificationCenter()
+        let checklistStore = OnboardingChecklistStore(defaults: defaults, notificationCenter: center)
+        let stub = StubBiometricAuthenticator(availability: .unavailable, outcomes: [])
+        let gate = BiometricGate(authenticator: stub, defaults: defaults)
+
+        let emptyManager = SecretManagerViewController(
+            store: try store(),
+            checklistStore: checklistStore,
+            biometricGate: gate,
+            defaults: defaults,
+            notificationCenter: center,
+            secretClipboard: SecretClipboard(),
+            onCopy: { _ in },
+            onRepair: {}
+        )
+        _ = emptyManager.view
+        XCTAssertFalse(checklistStore.isSecretVaultConfigured)
+        XCTAssertTrue(emptyManager.isSetupBannerVisibleForTesting)
+        XCTAssertTrue(emptyManager.enableProtectionButtonForTesting.isHidden)
+        XCTAssertFalse(emptyManager.bannerAddSecretButtonForTesting.isHidden)
+
+        let populatedManager = SecretManagerViewController(
+            store: try store(secrets: [SecretModel(title: "SSH Passphrase")]),
+            checklistStore: checklistStore,
+            biometricGate: gate,
+            defaults: defaults,
+            notificationCenter: center,
+            secretClipboard: SecretClipboard(),
+            onCopy: { _ in },
+            onRepair: {}
+        )
+        _ = populatedManager.view
+        XCTAssertTrue(checklistStore.isSecretVaultConfigured)
+        XCTAssertFalse(populatedManager.isSetupBannerVisibleForTesting)
+    }
+
+    func testProtectionPopoverToggleRollbackAuthorizedDowngradeAndOpenPreferences() throws {
+        let suite = "SecretManagementTests.popover.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let center = NotificationCenter()
+        let checklistStore = OnboardingChecklistStore(defaults: defaults, notificationCenter: center)
+        let stub = StubBiometricAuthenticator(
+            availability: .biometry("Touch ID"),
+            outcomes: [.cancelled, .authorized]
+        )
+        let gate = BiometricGate(authenticator: stub, defaults: defaults)
+        var openPreferencesCount = 0
+        var biometrySyncCount = 0
+
+        let manager = SecretManagerViewController(
+            store: try store(secrets: [SecretModel(title: "NPM Token")]),
+            checklistStore: checklistStore,
+            biometricGate: gate,
+            defaults: defaults,
+            notificationCenter: center,
+            secretClipboard: SecretClipboard(),
+            onCopy: { _ in },
+            onRepair: {},
+            onOpenPreferences: { openPreferencesCount += 1 },
+            onBiometryPreferenceChanged: { biometrySyncCount += 1 }
+        )
+        _ = manager.view
+
+        let lockButton = try XCTUnwrap(
+            descendants(manager.view).compactMap { $0 as? NSButton }
+                .first { $0.identifier?.rawValue == "secrets.lockStatus" }
+        )
+        lockButton.performClick(nil)
+
+        let popover = try XCTUnwrap(manager.protectionPopoverControllerForTesting)
+        _ = popover.view
+        XCTAssertEqual(popover.scopeTextForTesting, LocalizationManager.shared.s("prefs.secrets.note.scope"))
+        XCTAssertEqual(popover.toggleSwitchForTesting.state, .on)
+
+        // Cancelled downgrade must revert the switch back to on.
+        popover.toggleSwitchForTesting.state = .off
+        popover.toggleSwitchForTesting.sendAction(
+            popover.toggleSwitchForTesting.action,
+            to: popover.toggleSwitchForTesting.target
+        )
+        XCTAssertEqual(stub.evaluateCount, 1)
+        XCTAssertEqual(popover.toggleSwitchForTesting.state, .on)
+        XCTAssertTrue(
+            SecretPreferences.requireBiometry(defaults: defaults, availability: .biometry("Touch ID"))
+        )
+
+        // Authorized downgrade must apply and update lock status.
+        popover.toggleSwitchForTesting.state = .off
+        popover.toggleSwitchForTesting.sendAction(
+            popover.toggleSwitchForTesting.action,
+            to: popover.toggleSwitchForTesting.target
+        )
+        XCTAssertEqual(stub.evaluateCount, 2)
+        XCTAssertEqual(popover.toggleSwitchForTesting.state, .off)
+        XCTAssertFalse(
+            SecretPreferences.requireBiometry(defaults: defaults, availability: .biometry("Touch ID"))
+        )
+        XCTAssertEqual(
+            manager.lockStatusTextForTesting,
+            LocalizationManager.shared.s("secrets.lockStatus.disabled")
+        )
+        XCTAssertEqual(biometrySyncCount, 2)
+
+        popover.openPreferencesButtonForTesting.performClick(nil)
+        XCTAssertEqual(openPreferencesCount, 1)
+        XCTAssertNil(manager.protectionPopoverControllerForTesting)
+    }
 }
