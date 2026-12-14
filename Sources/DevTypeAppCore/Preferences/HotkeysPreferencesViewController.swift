@@ -217,10 +217,11 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
         let pauseShortcut = HotkeyPreferences.pauseResumeSpeechShortcut
         pauseResumeSpeechRecorder?.setShortcut(pauseShortcut)
         clearPauseResumeSpeechButton?.isEnabled = pauseShortcut != nil
-        hotkeyWarningLabel.stringValue = shortcut.isDefaultInlineSearch
+        let isDefaultInline = shortcut?.isDefaultInlineSearch == true
+        hotkeyWarningLabel.stringValue = isDefaultInline
             ? loc.s("prefs.hotkeys.conflictWarning")
             : ""
-        hotkeyWarningLabel.isHidden = !shortcut.isDefaultInlineSearch
+        hotkeyWarningLabel.isHidden = !isDefaultInline
         macros = hotkeyManager?.macros ?? HotkeyManager.loadMacros()
         macroTable.reloadData()
         macroEmptyLabel.stringValue = macros.isEmpty ? loc.s("prefs.hotkeys.macros.empty") : ""

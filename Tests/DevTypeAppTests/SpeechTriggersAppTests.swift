@@ -253,8 +253,8 @@ final class SpeechTriggersAppTests: XCTestCase {
             pauseResumeSpeech: nil
         )
         XCTAssertEqual(unboundEntries[4].title, loc.s("home.hotkeys.pauseResumeSpeech"))
-        XCTAssertTrue(unboundEntries[4].keyCaps.isEmpty)
-        XCTAssertEqual(unboundEntries[4].note, loc.s("shortcut.none"))
+        XCTAssertEqual(unboundEntries[4].keyCaps, [loc.s("shortcut.none")])
+        XCTAssertNil(unboundEntries[4].note)
 
         let pause = DevTypeShortcut(keyCode: UInt32(kVK_ANSI_P), carbonModifiers: UInt32(cmdKey | optionKey))
         let boundEntries = ShortcutReferenceCatalog.make(
@@ -313,7 +313,8 @@ final class SpeechTriggersAppTests: XCTestCase {
         let loc = LocalizationManager.shared
         HotkeyPreferences.resetPauseResumeSpeechShortcut()
 
-        let controller = HotkeysPreferencesViewController(hotkeyManager: nil)
+        let controller = HotkeysPreferencesViewController()
+        controller.hotkeyManager = nil
         let root = controller.view
 
         func descendants(of view: NSView) -> [NSView] {

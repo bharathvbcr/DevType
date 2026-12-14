@@ -246,6 +246,7 @@
 "shortcuts.section.ai" = "AI 작업 및 미리보기";
 "shortcuts.section.dictation" = "스마트 음성 입력";
 "shortcuts.section.editor" = "스니펫 편집기";
+"shortcuts.section.appAndWindow" = "앱 및 윈도우";
 "shortcuts.note.commandPrefix" = "검색어 앞에 > 입력";
 "shortcuts.note.mathPrefix" = "검색어 앞에 = 입력";
 "shortcuts.key.clickHUD" = "HUD 클릭";

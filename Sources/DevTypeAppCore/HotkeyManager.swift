@@ -39,17 +39,21 @@ final class HotkeyManager {
     var macros: [HotkeyMacroAction] = HotkeyManager.loadMacros()
 
     /// §4.2: user-configurable, persisted in `devtype.hotkey.inlineSearch`.
-    /// Defaults to ⌘/ for compatibility with the old hardcoded binding.
-    var inlineSearchShortcut: DevTypeShortcut = HotkeyPreferences.inlineSearchShortcut
+    /// Defaults to ⌘/ for compatibility with the old hardcoded binding. `nil` means explicitly unbound.
+    var inlineSearchShortcut: DevTypeShortcut? = HotkeyPreferences.inlineSearchShortcut
 
-    /// Persisted in `devtype.hotkey.aiPalette`. Defaults to ⌘⌥A.
-    var aiPaletteShortcut: DevTypeShortcut = HotkeyPreferences.aiPaletteShortcut
+    /// Persisted in `devtype.hotkey.aiPalette`. Defaults to ⌘⌥A. `nil` means explicitly unbound.
+    var aiPaletteShortcut: DevTypeShortcut? = HotkeyPreferences.aiPaletteShortcut
 
-    /// Persisted in `devtype.voice.hotkey`. Defaults to ⌘⌥V.
-    var voiceShortcut: DevTypeShortcut = HotkeyPreferences.voiceShortcut
+    /// Persisted in `devtype.voice.hotkey`. Defaults to ⌘⌥V. `nil` means explicitly unbound.
+    var voiceShortcut: DevTypeShortcut? = HotkeyPreferences.voiceShortcut
 
-    /// Persisted in `devtype.hotkey.speakSelection`. Defaults to ⌘⌥S.
-    var speakSelectionShortcut: DevTypeShortcut = HotkeyPreferences.speakSelectionShortcut
+    /// Persisted in `devtype.hotkey.speakSelection`. Defaults to ⌘⌥S. `nil` means explicitly unbound.
+    var speakSelectionShortcut: DevTypeShortcut? = HotkeyPreferences.speakSelectionShortcut
+
+    func isBuiltInRegistered(_ kind: BuiltInHotkey) -> Bool {
+        builtInHotkeyIDs[kind] != nil
+    }
 
     /// Persisted in `devtype.hotkey.pauseResumeSpeech`. Unbound (`nil`) by default.
     var pauseResumeSpeechShortcut: DevTypeShortcut? = HotkeyPreferences.pauseResumeSpeechShortcut
@@ -73,11 +77,11 @@ final class HotkeyManager {
         }
     }
 
-    /// Rebinds one built-in shortcut, persists it, and re-registers.
+    /// Rebinds or unbinds one built-in shortcut, persists it, and re-registers.
     /// Returns `noErr` on success so Preferences can surface the failure inline
     /// as well as through `onRegistrationFailed`.
     @discardableResult
-    func apply(_ shortcut: DevTypeShortcut, to kind: BuiltInHotkey) -> OSStatus {
+    func apply(_ shortcut: DevTypeShortcut?, to kind: BuiltInHotkey) -> OSStatus {
         HotkeyPreferences.setShortcut(shortcut, for: kind)
         switch kind {
         case .inlineSearch: inlineSearchShortcut = shortcut
@@ -92,18 +96,9 @@ final class HotkeyManager {
         return builtInRegistrationStatus[kind] ?? noErr
     }
 
-    /// Unbinds an optional built-in shortcut, removes its persisted value, and re-registers.
+    /// Unbinds a built-in shortcut, persists the unbound state, and re-registers.
     func clear(_ kind: BuiltInHotkey) {
-        HotkeyPreferences.reset(kind)
-        switch kind {
-        case .pauseResumeSpeech:
-            pauseResumeSpeechShortcut = nil
-        case .inlineSearch, .aiPalette, .voiceDictation, .speakSelection:
-            break
-        }
-        builtInRegistrationStatus[kind] = noErr
-        registerAll()
-        NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+        _ = apply(nil, to: kind)
     }
 
     /// §4.3: replaces the macro list, persists it, and re-registers.
@@ -206,9 +201,10 @@ final class HotkeyManager {
 
     private func register(_ kind: BuiltInHotkey) {
         // §4.2: inline search was `kVK_ANSI_Slash` + `cmdKey`, hardcoded. Now read from
-        // `HotkeyPreferences` so the Preferences recorder can rebind it.
+        // `HotkeyPreferences` so the Preferences recorder can rebind or unbind it.
         guard let binding = shortcut(for: kind) else {
             builtInRegistrationStatus[kind] = noErr
+            DevTypeLog.app.info("[Hotkey] \(kind.logName, privacy: .public) unbound — skipping registration")
             return
         }
         if kind == .voiceDictation && binding.isModifierOnly {

@@ -164,7 +164,17 @@ final class P1UICompletionTests: XCTestCase {
             (loc.s("common.cancel"), ["⎋"]),
 
             (loc.s("editor.save"), ["⌘", "↩"]),
-            (loc.s("editor.macroGuide"), ["⇧", "⌘", "/"])
+            (loc.s("editor.macroGuide"), ["⇧", "⌘", "/"]),
+
+            (loc.s("menu.preferences"), ["⌘", ","]),
+            (loc.s("menu.manage"), ["⇧", "⌘", "M"]),
+            (loc.s("menu.recovery"), ["⇧", "⌘", "P"]),
+            (loc.s("menu.diagnostics"), ["⇧", "⌘", "D"]),
+            (loc.s("mainMenu.closeWindow"), ["⌘", "W"]),
+            (loc.s("mainMenu.minimize"), ["⌘", "M"]),
+            (loc.s("mainMenu.hideApp"), ["⌘", "H"]),
+            (loc.s("mainMenu.hideOthers"), ["⌥", "⌘", "H"]),
+            (loc.s("menu.quit"), ["⌘", "Q"])
         ]
 
         XCTAssertEqual(actual.count, expected.count)
