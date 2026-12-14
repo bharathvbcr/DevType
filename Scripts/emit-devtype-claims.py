@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Assemble docs/benchmarks/devtype-claims.json from Swift source and benchmark NDJSON."""
 
+from __future__ import annotations
+
 import argparse
 import datetime
 import json
@@ -134,7 +136,7 @@ def build_claims_document(
     if not resolved_recorded_date:
         resolved_recorded_date = datetime.date.today().isoformat()
 
-    now_iso = generated_at or datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    now_iso = generated_at or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     return {
         "schemaVersion": SCHEMA_VERSION,

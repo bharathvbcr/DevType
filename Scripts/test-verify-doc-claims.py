@@ -82,6 +82,12 @@ class DocClaimsTests(unittest.TestCase):
         self.assertEqual(doc["capabilities"]["modelTransforms"], ["proofread", "toTable"])
         self.assertEqual(VERIFY.verify_repo(self.repo, release_tag="v1.2.0"), [])
 
+    def test_emitter_defaults_run_on_the_oldest_supported_python(self):
+        # macOS /usr/bin/python3 is 3.9 and ruff targets py39: the default timestamp path
+        # must not depend on datetime.UTC (3.11+) or PEP 604 annotations at runtime.
+        doc = EMIT.build_claims_document(self.repo, tag="v1.2.0", commit="b" * 40)
+        self.assertRegex(doc["generatedAt"], r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
+
     def test_release_tag_mismatch_is_rejected(self):
         self.emit_fixture("v1.2.0")
         errors = VERIFY.verify_repo(self.repo, release_tag="v1.3.0")

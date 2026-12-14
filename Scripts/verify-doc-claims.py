@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Verify docs/benchmarks/devtype-claims.json parity and block retired unmeasured claims."""
 
+from __future__ import annotations
+
 import argparse
 import importlib.util
 import json
