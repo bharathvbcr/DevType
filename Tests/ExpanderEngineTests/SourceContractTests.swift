@@ -1866,7 +1866,7 @@ final class SourceContractTests: XCTestCase {
 
         // Plaintext library exports must continue to exclude all secret records and values.
         let exporter = Self.strippingComments(
-            try source("Sources/ExpanderEngine/Models/LibraryExporter.swift")
+            try source("Sources/DevTypeAppCore/LibraryExporter.swift")
         )
         XCTAssertFalse(
             exporter.contains("SecretStore"),

@@ -148,7 +148,7 @@ final class SecretVaultExportTests: XCTestCase {
         // Diagnostic report surfaces the mismatch without leaking titles, IDs, or values.
         let secretModel = SecretModel(id: secretID, title: "Production Root Token")
         let lines = DiagnosticReport.captureSecretLines(
-            snippets: [secretModel.snippetRepresentation],
+            snippets: [secretModel.snippetAdapter],
             availability: .biometry("Touch ID"),
             storageDescription: { reopened.storageDescription() },
             vaultHealth: { reopened.vaultHealth() }
@@ -182,8 +182,8 @@ final class SecretVaultExportTests: XCTestCase {
             secrets: [firstSecret, secondSecret],
             backing: sourceBacking
         )
-        XCTAssertEqual(sourceStore.secretStore.store("sk-prod-99887766", for: firstSecret.id), .success(()))
-        XCTAssertEqual(sourceStore.secretStore.store("pg-s3cr3t-!@#", for: secondSecret.id), .success(()))
+        XCTAssertNoThrow(try sourceStore.secretStore.store("sk-prod-99887766", for: firstSecret.id).get())
+        XCTAssertNoThrow(try sourceStore.secretStore.store("pg-s3cr3t-!@#", for: secondSecret.id).get())
         let sourceVaultKey = try XCTUnwrap(
             sourceTier.value(account: ConsolidatedSecretBackingStore.masterKeyAccount)
         )
@@ -268,7 +268,7 @@ final class SecretVaultExportTests: XCTestCase {
             let (backing, _, _) = makeConsolidatedStore(subpath: "conflict-skip")
             let existing = SecretModel(id: sharedID, title: "Existing Local", tags: ["local"])
             let store = try makeSnippetStore(subpath: "conflict-skip", secrets: [existing], backing: backing)
-            XCTAssertEqual(store.secretStore.store("local-value", for: sharedID), .success(()))
+            XCTAssertNoThrow(try store.secretStore.store("local-value", for: sharedID).get())
 
             let result = try SecretVaultBackup.restore(
                 payload: payload,
@@ -285,7 +285,7 @@ final class SecretVaultExportTests: XCTestCase {
             let (backing, _, _) = makeConsolidatedStore(subpath: "conflict-overwrite")
             let existing = SecretModel(id: sharedID, title: "Existing Local", tags: ["local"])
             let store = try makeSnippetStore(subpath: "conflict-overwrite", secrets: [existing], backing: backing)
-            XCTAssertEqual(store.secretStore.store("local-value", for: sharedID), .success(()))
+            XCTAssertNoThrow(try store.secretStore.store("local-value", for: sharedID).get())
 
             let result = try SecretVaultBackup.restore(
                 payload: payload,
@@ -302,7 +302,7 @@ final class SecretVaultExportTests: XCTestCase {
             let (backing, _, _) = makeConsolidatedStore(subpath: "conflict-both")
             let existing = SecretModel(id: sharedID, title: "Existing Local", tags: ["local"])
             let store = try makeSnippetStore(subpath: "conflict-both", secrets: [existing], backing: backing)
-            XCTAssertEqual(store.secretStore.store("local-value", for: sharedID), .success(()))
+            XCTAssertNoThrow(try store.secretStore.store("local-value", for: sharedID).get())
 
             let result = try SecretVaultBackup.restore(
                 payload: payload,
@@ -325,7 +325,7 @@ final class SecretVaultExportTests: XCTestCase {
         let (liveBacking, _, archiveURL) = makeConsolidatedStore(subpath: "live-vault")
         let liveSecret = SecretModel(title: "Live Credential")
         let liveStore = try makeSnippetStore(subpath: "live-vault", secrets: [liveSecret], backing: liveBacking)
-        XCTAssertEqual(liveStore.secretStore.store("live-value-untouched", for: liveSecret.id), .success(()))
+        XCTAssertNoThrow(try liveStore.secretStore.store("live-value-untouched", for: liveSecret.id).get())
         let archiveBefore = try Data(contentsOf: archiveURL)
         let libraryBefore = try Data(contentsOf: liveStore.activeLocationURL)
 
@@ -414,7 +414,7 @@ final class SecretVaultExportTests: XCTestCase {
             includingPropertiesForKeys: nil
         )
         let quarantine = try XCTUnwrap(
-            files.first { $0.lastPathComponent.hasPrefix("\(ConsolidatedSecretBackingStore.archiveFileName).orphaned-") }
+            files.first { $0.lastPathComponent.hasPrefix("\(ConsolidatedSecretBackingStore.archiveFileName).orphaned") }
         )
         XCTAssertEqual(try Data(contentsOf: quarantine), orphanedBytes)
 

@@ -1327,7 +1327,7 @@ final class SecretManagementTests: XCTestCase {
             localSupportDirectory: dir,
             secretStore: SecretStore(backing: consolidated)
         )
-        XCTAssertEqual(store.secretStore.store("synthetic-secret-value", for: secret.id), .success(()))
+        XCTAssertNoThrow(try store.secretStore.store("synthetic-secret-value", for: secret.id).get())
 
         // Healthy vault: banner hidden, Export Vault and Restore Vault buttons present.
         let healthyManager = SecretManagerViewController(store: store, onCopy: { _ in }, onRepair: {})

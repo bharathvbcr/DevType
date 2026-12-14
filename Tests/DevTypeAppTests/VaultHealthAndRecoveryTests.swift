@@ -184,6 +184,7 @@ final class VaultHealthAndRecoveryTests: XCTestCase {
         let monitor = VaultHealthMonitor(store: SecretStore(backing: InMemorySecretBackingStore()))
         let controller = SecretManagerViewController(
             store: library,
+            secretStore: SecretStore(backing: InMemorySecretBackingStore()),
             vaultMonitor: monitor,
             highlightSetup: true,
             onCopy: { _ in },
