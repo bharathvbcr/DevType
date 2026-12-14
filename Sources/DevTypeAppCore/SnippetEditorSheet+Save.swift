@@ -31,6 +31,9 @@ extension SnippetEditorController {
             ? Self.derivedTitle(from: replacement, localization: loc)
             : title
         snippet.triggerKeyword = trigger
+        // Literal, parameterized and regex are exclusive: with the Regex chip on, braces are
+        // regex quantifiers, so brace syntax never makes a regex trigger parameterized.
+        snippet.isParameterizedTrigger = !regexChip.isOn && ParameterizedTriggerParser.isValid(trigger)
 
         // Tags are rebuilt from the chips rather than appended to, so switching one off
         // actually removes it. Suggestions are then normalized against what survived, so an
@@ -57,6 +60,7 @@ extension SnippetEditorController {
 
         snippet.isCaseSensitive = caseSensitive
         snippet.propagateCase = !caseSensitive && propagateCaseChip.isOn
+        snippet.isRegexTrigger = regexChip.isOn
         snippet.delimiterModeOverride = selectedDelimiterModeOverride
         snippet.requireWordBoundary = effectiveMode.requiresDelimiter
         snippet.isPlainText = plainChip.isOn
@@ -76,9 +80,11 @@ extension SnippetEditorController {
             guard let self else { return }
             switch outcome {
             case .committed:
+                self.commitPendingScriptApprovalIfNeeded(for: snippet)
                 self.dispatch(.saveCompleted)
                 self.onDismiss()
             case .committedWithWarning:
+                self.commitPendingScriptApprovalIfNeeded(for: snippet)
                 self.dispatch(.saveCompleted)
                 DevTypeAlert.present(
                     title: self.loc.s("editor.transaction.commitWarning.title"),

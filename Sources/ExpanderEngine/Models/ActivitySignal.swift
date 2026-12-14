@@ -9,6 +9,7 @@ public enum ActivitySignal: Codable, Equatable, Sendable {
         case corrupted
         case emptyFile
         case saveFailed
+        case backupFailed
         case conflicts
     }
 
