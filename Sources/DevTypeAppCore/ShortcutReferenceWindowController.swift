@@ -12,12 +12,13 @@ final class ShortcutReferenceWindowController: NSWindowController {
         let vc = ShortcutReferenceViewController()
         let window = NSWindow(contentViewController: vc)
         window.title = LocalizationManager.shared.s("shortcuts.window.title")
-        window.styleMask = [.titled, .closable, .resizable]
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         window.setContentSize(NSSize(width: 580, height: 480))
         window.minSize = NSSize(width: 480, height: 360)
         DevTypeTheme.styleWindow(window, title: LocalizationManager.shared.s("shortcuts.window.title"))
         window.center()
         window.isReleasedWhenClosed = false
+        window.initialFirstResponder = vc.searchField
         super.init(window: window)
     }
 
@@ -25,8 +26,11 @@ final class ShortcutReferenceWindowController: NSWindowController {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     static func show() {
-        (shared.window?.contentViewController as? ShortcutReferenceViewController)?.refreshLocalization()
+        let controller = shared.window?.contentViewController as? ShortcutReferenceViewController
+        controller?.refreshLocalization()
+        AppActivationPolicyCoordinator.shared.trackWindow(shared.window)
         WindowOrdering.makeKeyAndOrderFront(shared.window, context: "Shortcuts")
+        controller?.focusSearchField()
         NSApp.activate(ignoringOtherApps: true)
     }
 }
@@ -65,16 +69,19 @@ struct ShortcutReferenceProjection: Equatable {
 enum ShortcutReferenceCatalog {
     static func make(
         loc: LocalizationManager,
-        inlineSearch: DevTypeShortcut,
-        aiPalette: DevTypeShortcut,
-        voice: DevTypeShortcut,
-        speakSelection: DevTypeShortcut = HotkeyPreferences.speakSelectionShortcut
+        inlineSearch: DevTypeShortcut?,
+        aiPalette: DevTypeShortcut?,
+        voice: DevTypeShortcut?,
+        speakSelection: DevTypeShortcut? = HotkeyPreferences.speakSelectionShortcut,
+        pauseResumeSpeech: DevTypeShortcut? = HotkeyPreferences.pauseResumeSpeechShortcut
     ) -> [ShortcutReferenceEntry] {
-        [
-            ShortcutReferenceEntry(section: loc.s("shortcuts.section.global"), title: loc.s("home.hotkeys.search"), keyCaps: inlineSearch.keyCaps, note: nil),
-            ShortcutReferenceEntry(section: loc.s("shortcuts.section.global"), title: loc.s("home.hotkeys.ai"), keyCaps: aiPalette.keyCaps, note: nil),
-            ShortcutReferenceEntry(section: loc.s("shortcuts.section.global"), title: loc.s("home.hotkeys.dictation"), keyCaps: voice.keyCaps, note: nil),
-            ShortcutReferenceEntry(section: loc.s("shortcuts.section.global"), title: loc.s("home.hotkeys.speakSelection"), keyCaps: speakSelection.keyCaps, note: nil),
+        let noneCap = [loc.s("shortcut.none")]
+        return [
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.global"), title: loc.s("home.hotkeys.search"), keyCaps: inlineSearch?.keyCaps ?? noneCap, note: nil),
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.global"), title: loc.s("home.hotkeys.ai"), keyCaps: aiPalette?.keyCaps ?? noneCap, note: nil),
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.global"), title: loc.s("home.hotkeys.dictation"), keyCaps: voice?.keyCaps ?? noneCap, note: nil),
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.global"), title: loc.s("home.hotkeys.speakSelection"), keyCaps: speakSelection?.keyCaps ?? noneCap, note: nil),
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.global"), title: loc.s("home.hotkeys.pauseResumeSpeech"), keyCaps: pauseResumeSpeech?.keyCaps ?? noneCap, note: nil),
 
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.manager"), title: loc.s("common.edit"), keyCaps: ["↩"], note: nil),
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.manager"), title: loc.s("manager.context.duplicate"), keyCaps: ["⌘", "D"], note: nil),
@@ -97,7 +104,17 @@ enum ShortcutReferenceCatalog {
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.ai"), title: loc.s("common.cancel"), keyCaps: ["⎋"], note: nil),
 
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.editor"), title: loc.s("editor.save"), keyCaps: ["⌘", "↩"], note: nil),
-            ShortcutReferenceEntry(section: loc.s("shortcuts.section.editor"), title: loc.s("editor.macroGuide"), keyCaps: ["⇧", "⌘", "/"], note: loc.s("shortcuts.note.dynamicMacro"))
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.editor"), title: loc.s("editor.macroGuide"), keyCaps: ["⇧", "⌘", "/"], note: loc.s("shortcuts.note.dynamicMacro")),
+
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.appAndWindow"), title: loc.s("menu.preferences"), keyCaps: ["⌘", ","], note: nil),
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.appAndWindow"), title: loc.s("menu.manage"), keyCaps: ["⇧", "⌘", "M"], note: nil),
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.appAndWindow"), title: loc.s("menu.recovery"), keyCaps: ["⇧", "⌘", "P"], note: nil),
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.appAndWindow"), title: loc.s("menu.diagnostics"), keyCaps: ["⇧", "⌘", "D"], note: nil),
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.appAndWindow"), title: loc.s("mainMenu.closeWindow"), keyCaps: ["⌘", "W"], note: nil),
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.appAndWindow"), title: loc.s("mainMenu.minimize"), keyCaps: ["⌘", "M"], note: nil),
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.appAndWindow"), title: loc.s("mainMenu.hideApp"), keyCaps: ["⌘", "H"], note: nil),
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.appAndWindow"), title: loc.s("mainMenu.hideOthers"), keyCaps: ["⌥", "⌘", "H"], note: nil),
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.appAndWindow"), title: loc.s("menu.quit"), keyCaps: ["⌘", "Q"], note: nil)
         ]
     }
 }
@@ -105,8 +122,9 @@ enum ShortcutReferenceCatalog {
 final class ShortcutReferenceViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
 
     private let loc: LocalizationManager
-    private let searchField = NSSearchField()
-    private let tableView = NSTableView()
+    let searchField = NSSearchField()
+    let tableView = NSTableView()
+    var searchFieldHandoff: SearchFieldTableHandoffDelegate?
     private let headerLabel = DevTypeTheme.makeLabel(
         "",
         style: .title3, weight: .bold,
@@ -138,6 +156,10 @@ final class ShortcutReferenceViewController: NSViewController, NSTableViewDataSo
 
     override func loadView() {
         let root = ThemedSurfaceView(background: { DevTypeTheme.windowBackground })
+        root.onPerformKeyEquivalent = { [weak self] event in
+            guard let self else { return false }
+            return KeyboardNavigation.handleSearchShortcut(event, searchField: self.searchField)
+        }
 
         headerLabel.stringValue = loc.s("shortcuts.window.title")
         headerLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -146,6 +168,7 @@ final class ShortcutReferenceViewController: NSViewController, NSTableViewDataSo
         searchField.target = self
         searchField.action = #selector(searchChanged)
         searchField.translatesAutoresizingMaskIntoConstraints = false
+        searchField.setAccessibilityLabel(loc.s("shortcuts.search"))
 
         let scroll = NSScrollView()
         scroll.translatesAutoresizingMaskIntoConstraints = false
@@ -162,7 +185,17 @@ final class ShortcutReferenceViewController: NSViewController, NSTableViewDataSo
         tableView.dataSource = self
         tableView.delegate = self
         tableView.addTableColumn(NSTableColumn(identifier: NSUserInterfaceItemIdentifier("shortcutCol")))
+        tableView.setAccessibilityLabel(loc.s("shortcuts.window.title"))
         scroll.documentView = tableView
+
+        let handoff = SearchFieldTableHandoffDelegate(
+            searchField: searchField,
+            tableView: tableView,
+            onClearSearch: { [weak self] in self?.searchChanged() },
+            onEmptyEscape: { [weak self] in self?.cancelOperation(nil) }
+        )
+        searchFieldHandoff = handoff
+        searchField.delegate = handoff
 
         let openHotkeysBtn = CapsuleButton(
             title: loc.s("prefs.tab.hotkeys"),
@@ -199,7 +232,24 @@ final class ShortcutReferenceViewController: NSViewController, NSTableViewDataSo
 
         buildShortcutsCatalog()
         filteredShortcuts = allShortcuts
+        // The data source was attached before the catalog existed; reload so the table's row
+        // count is current before first display (Command-F/Down handoff selects row 0).
+        tableView.reloadData()
+        KeyViewLoop.connect([searchField, tableView, openHotkeysBtn])
         view = root
+    }
+
+    func focusSearchField() {
+        _ = KeyboardNavigation.focusSearchField(searchField)
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        if !searchField.stringValue.isEmpty {
+            searchField.stringValue = ""
+            searchChanged()
+            return
+        }
+        view.window?.close()
     }
 
     override func viewWillAppear() {
@@ -272,6 +322,8 @@ final class ShortcutReferenceViewController: NSViewController, NSTableViewDataSo
         guard isViewLoaded else { return }
         headerLabel.stringValue = loc.s("shortcuts.window.title")
         searchField.placeholderString = loc.s("shortcuts.search")
+        searchField.setAccessibilityLabel(loc.s("shortcuts.search"))
+        tableView.setAccessibilityLabel(loc.s("shortcuts.window.title"))
         openHotkeysButton?.title = loc.s("prefs.tab.hotkeys")
         refreshEmptyStateLocalization()
         if let window = view.window {
@@ -297,7 +349,8 @@ final class ShortcutReferenceViewController: NSViewController, NSTableViewDataSo
             inlineSearch: HotkeyPreferences.inlineSearchShortcut,
             aiPalette: HotkeyPreferences.aiPaletteShortcut,
             voice: HotkeyPreferences.voiceShortcut,
-            speakSelection: HotkeyPreferences.speakSelectionShortcut
+            speakSelection: HotkeyPreferences.speakSelectionShortcut,
+            pauseResumeSpeech: HotkeyPreferences.pauseResumeSpeechShortcut
         )
     }
 
@@ -370,6 +423,16 @@ final class ShortcutReferenceViewController: NSViewController, NSTableViewDataSo
             capsStack.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
             leftStack.trailingAnchor.constraint(lessThanOrEqualTo: capsStack.leadingAnchor, constant: -10)
         ])
+
+        var accessibilityParts = [item.title, item.section, item.keyCaps.joined(separator: " ")]
+        if let note = item.note, !note.isEmpty {
+            accessibilityParts.append(note)
+        }
+        cell.dtHideSubviewsFromAccessibility()
+        cell.dtApplyAccessibility(
+            role: NSAccessibility.Role.row,
+            label: accessibilityParts.joined(separator: ", ")
+        )
 
         return cell
     }
