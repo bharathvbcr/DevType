@@ -32,7 +32,207 @@ final class AIDiagnosticsTests: XCTestCase {
         XCTAssertTrue(text.contains("appleIntelligenceNotEnabled"))
         XCTAssertTrue(text.contains("Last failure: (none)"))
         XCTAssertTrue(text.contains("Last success: (none)"))
+        XCTAssertTrue(text.contains("Transform timing: (none this session)"))
         XCTAssertTrue(text.contains("Selection reads: (none this session)"))
+    }
+
+    // MARK: - Transform timing runs
+
+    func testTransformRunRingIsBoundedAndResetClearsHistory() {
+        let store = AIDiagnosticsStore()
+        let total = AIDiagnosticsStore.capacity + 15
+        for index in 0..<total {
+            store.recordTransformRun(
+                AIDiagnosticsStore.TransformRun(
+                    at: Date(timeIntervalSince1970: TimeInterval(index)),
+                    kind: "proofread",
+                    outcome: "success",
+                    elapsedMilliseconds: 100 + index,
+                    timeToFirstTokenMilliseconds: 40 + index,
+                    generationCalls: 1,
+                    policyRetries: 0,
+                    chunkCount: 1,
+                    usedLineRepair: false,
+                    wasPrewarmed: index.isMultiple(of: 2),
+                    inputCharacters: 50,
+                    outputCharacters: 48
+                )
+            )
+        }
+
+        let runs = store.recentTransformRuns()
+        XCTAssertEqual(runs.count, AIDiagnosticsStore.capacity)
+        XCTAssertEqual(
+            runs.last?.elapsedMilliseconds,
+            100 + total - 1,
+            "The transform run ring must keep the newest entries, not the oldest."
+        )
+
+        let report = store.diagnosticLines(
+            enabled: true,
+            availability: "available",
+            localeNote: nil,
+            iso: makeISO()
+        ).joined(separator: "\n")
+        XCTAssertTrue(
+            report.contains("Transform timing: \(total) runs (retained \(AIDiagnosticsStore.capacity)/\(AIDiagnosticsStore.capacity); dropped 15)"),
+            report
+        )
+
+        store.reset()
+        XCTAssertTrue(store.recentTransformRuns().isEmpty)
+        let afterReset = store.diagnosticLines(
+            enabled: true,
+            availability: "available",
+            localeNote: nil,
+            iso: makeISO()
+        ).joined(separator: "\n")
+        XCTAssertTrue(afterReset.contains("Transform timing: (none this session)"), afterReset)
+    }
+
+    func testTransformRunSanitizesFreeFormLabelsAndRetainsZeroUserText() {
+        let store = AIDiagnosticsStore()
+        let secret = "my bank password is hunter2"
+        let attackerControlled = "private-user-content/\(secret)"
+
+        store.recordTransformRun(
+            AIDiagnosticsStore.TransformRun(
+                at: Date(timeIntervalSince1970: 1_700_000_000),
+                kind: attackerControlled,
+                outcome: attackerControlled,
+                elapsedMilliseconds: -50,
+                timeToFirstTokenMilliseconds: -10,
+                generationCalls: -1,
+                policyRetries: -2,
+                chunkCount: -3,
+                usedLineRepair: false,
+                wasPrewarmed: false,
+                inputCharacters: secret.count,
+                outputCharacters: 0
+            )
+        )
+
+        let stored = store.recentTransformRuns().last
+        XCTAssertEqual(stored?.kind, "unknown")
+        XCTAssertEqual(stored?.outcome, "unknown")
+        XCTAssertEqual(stored?.elapsedMilliseconds, 0)
+        XCTAssertEqual(stored?.timeToFirstTokenMilliseconds, 0)
+        XCTAssertEqual(stored?.generationCalls, 0)
+        XCTAssertEqual(stored?.policyRetries, 0)
+        XCTAssertEqual(stored?.chunkCount, 0)
+
+        let mirror = Mirror(reflecting: AIDiagnosticsStore.TransformRun(
+            kind: "proofread",
+            outcome: "success",
+            elapsedMilliseconds: 120,
+            inputCharacters: secret.count,
+            outputCharacters: 12
+        ))
+        let fields = Set(mirror.children.compactMap(\.label))
+        XCTAssertFalse(fields.contains("input"))
+        XCTAssertFalse(fields.contains("output"))
+        XCTAssertFalse(fields.contains("text"))
+        XCTAssertTrue(fields.contains("inputCharacters"))
+        XCTAssertTrue(fields.contains("outputCharacters"))
+
+        let report = store.diagnosticLines(
+            enabled: true,
+            availability: "available",
+            localeNote: nil,
+            iso: makeISO()
+        ).joined(separator: "\n")
+        XCTAssertFalse(report.contains(secret))
+        XCTAssertFalse(report.contains("hunter2"))
+        XCTAssertFalse(report.contains("private-user-content"))
+        XCTAssertTrue(report.contains("inChars=\(secret.count)"), report)
+    }
+
+    func testTransformRunDiagnosticLinesSurfaceTTFTDurationRetriesAndLineRepair() {
+        let store = AIDiagnosticsStore()
+        store.recordTransformRun(
+            AIDiagnosticsStore.TransformRun(
+                at: Date(timeIntervalSince1970: 1_700_000_100),
+                kind: "proofread",
+                outcome: "success",
+                elapsedMilliseconds: 1_250,
+                timeToFirstTokenMilliseconds: 320,
+                generationCalls: 1,
+                policyRetries: 0,
+                chunkCount: 1,
+                usedLineRepair: false,
+                wasPrewarmed: true,
+                inputCharacters: 80,
+                outputCharacters: 78
+            )
+        )
+        store.recordTransformRun(
+            AIDiagnosticsStore.TransformRun(
+                at: Date(timeIntervalSince1970: 1_700_000_200),
+                kind: "proofread",
+                outcome: "success",
+                elapsedMilliseconds: 4_200,
+                timeToFirstTokenMilliseconds: 910,
+                generationCalls: 5,
+                policyRetries: 2,
+                chunkCount: 3,
+                usedLineRepair: true,
+                wasPrewarmed: false,
+                inputCharacters: 140,
+                outputCharacters: 136
+            )
+        )
+
+        let report = store.diagnosticLines(
+            enabled: true,
+            availability: "available",
+            localeNote: nil,
+            iso: makeISO()
+        ).joined(separator: "\n")
+
+        XCTAssertTrue(report.contains("Transform timing: 2 runs"), report)
+        XCTAssertTrue(report.contains("elapsedMs=4200"), report)
+        XCTAssertTrue(report.contains("ttftMs=910"), report)
+        XCTAssertTrue(report.contains("calls=5"), report)
+        XCTAssertTrue(report.contains("retries=2"), report)
+        XCTAssertTrue(report.contains("chunks=3"), report)
+        XCTAssertTrue(report.contains("lineRepair=true"), report)
+        XCTAssertTrue(report.contains("prewarmed=false"), report)
+        XCTAssertTrue(report.contains("policyRetries=2"), report)
+        XCTAssertTrue(report.contains("lineRepairs=1"), report)
+        XCTAssertTrue(report.contains("prewarmed=1/2"), report)
+        XCTAssertTrue(report.contains("ttftMs=p50:910/max:910"), report)
+    }
+
+    func testTransformRunNilTTFTAndDiscardedOutcomeDoNotCountAsFailures() {
+        let store = AIDiagnosticsStore()
+        store.recordTransformRun(
+            AIDiagnosticsStore.TransformRun(
+                at: Date(timeIntervalSince1970: 1_700_000_300),
+                kind: "rewrite",
+                outcome: "discarded",
+                elapsedMilliseconds: 640,
+                timeToFirstTokenMilliseconds: nil,
+                generationCalls: 1,
+                policyRetries: 0,
+                chunkCount: 1,
+                usedLineRepair: false,
+                wasPrewarmed: false,
+                inputCharacters: 95,
+                outputCharacters: 0
+            )
+        )
+
+        XCTAssertTrue(store.recentFailures().isEmpty)
+        let report = store.diagnosticLines(
+            enabled: true,
+            availability: "available",
+            localeNote: nil,
+            iso: makeISO()
+        ).joined(separator: "\n")
+        XCTAssertTrue(report.contains("0 succeeded, 0 failed"), report)
+        XCTAssertTrue(report.contains("outcome=discarded elapsedMs=640 calls=1"), report)
+        XCTAssertTrue(report.contains("ttftMs=n/a"), report)
+        XCTAssertFalse(report.contains("ttftMs=0"), report)
     }
 
     // MARK: - Selection reads

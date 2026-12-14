@@ -338,8 +338,8 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
         let sourceURL = tempDir.appendingPathComponent("import-loop.yml")
         try yaml.write(to: sourceURL, atomically: true, encoding: .utf8)
         let plan = try SnippetImporter.prepareImport(from: sourceURL)
-        let preview = SnippetStore.previewImport(plan, against: [])
-        SnippetImportPreviewSheet.present(from: nil, preview: preview, onConfirm: { _ in })
+        let previewSet = SnippetStore.previewImportAllModes(plan, against: [])
+        SnippetImportPreviewSheet.present(from: nil, previewSet: previewSet, onConfirm: { _ in })
         let importWindow = try XCTUnwrap(
             NSApp.windows.compactMap { $0 as? ModalSheetWindow }.first { $0.contentViewController is SnippetImportPreviewSheet }
         )

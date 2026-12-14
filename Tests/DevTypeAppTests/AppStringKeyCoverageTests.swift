@@ -120,7 +120,8 @@ final class AppStringKeyCoverageTests: XCTestCase {
             .exceededContextWindowSize, .rateLimited, .unsupportedLanguageOrLocale,
             .assetsUnavailable, .decodingFailure, .refusal, .concurrentRequests,
             .unsupportedGuide, .languageDrift, .unexpectedRewrite, .promptEcho, .discarded,
-            .deferredBySystem, .unknown("x"),
+            .deferredBySystem, .localServerUnreachable, .localEndpointInvalid,
+            .localResponseTooLarge, .unknown("x")
         ]
         for error in errors {
             assertResolves(error.localizationKey, origin: "AITransformError.\(error)")
@@ -289,6 +290,57 @@ final class AppStringKeyCoverageTests: XCTestCase {
             "ai.preview.announce.showingResult"
         ] {
             assertResolves(key, origin: "AIPreviewPanel")
+        }
+    }
+
+    /// #180's bulk prefix/suffix sheet and pluralized bulk-delete confirmation. Plural keys are
+    /// read through `loc.p`, which falls back to `.other`, so `.other` must exist everywhere.
+    func testBulkTriggerSheetAndBulkDeleteKeysResolve() {
+        for key in [
+            "manager.bulk.prefixSuffix.subtitle",
+            "manager.bulk.prefixSuffix.prefixLabel",
+            "manager.bulk.prefixSuffix.prefixPlaceholder",
+            "manager.bulk.prefixSuffix.suffixLabel",
+            "manager.bulk.prefixSuffix.suffixPlaceholder",
+            "manager.bulk.prefixSuffix.skipEmpty",
+            "manager.bulk.prefixSuffix.skipEmpty.count",
+            "manager.bulk.prefixSuffix.previewTitle",
+            "manager.bulk.prefixSuffix.previewTitle.noSkip",
+            "manager.bulk.prefixSuffix.skipped",
+            "manager.bulk.prefixSuffix.noTrigger",
+            "manager.bulk.prefixSuffix.applyDisabled",
+            "manager.bulk.prefixSuffix.ax.prefix",
+            "manager.bulk.prefixSuffix.ax.suffix",
+            "manager.bulk.prefixSuffix.ax.preview",
+            "manager.bulk.prefixSuffix.apply.other",
+            "manager.bulk.delete.confirm.title.other",
+            "manager.bulk.delete.confirm.message.other"
+        ] {
+            assertResolves(key, origin: "BulkTriggerEditSheet / SnippetManagerViewController+Bulk")
+        }
+
+        for countKey in [
+            "manager.bulk.prefixSuffix.skipEmpty.count",
+            "manager.bulk.prefixSuffix.previewTitle.noSkip",
+            "manager.bulk.prefixSuffix.apply.other",
+            "manager.bulk.delete.confirm.title.other",
+            "manager.bulk.delete.confirm.message.other"
+        ] {
+            for (language, table) in tables {
+                guard let format = table[countKey] else { continue }
+                XCTAssertTrue(
+                    format.contains("%d"),
+                    "\(countKey) in \(language.rawValue) must include a %d placeholder"
+                )
+            }
+        }
+
+        for (language, table) in tables {
+            guard let format = table["manager.bulk.prefixSuffix.previewTitle"] else { continue }
+            XCTAssertTrue(
+                format.contains("%1$d") && format.contains("%2$d"),
+                "manager.bulk.prefixSuffix.previewTitle in \(language.rawValue) must include %1$d and %2$d"
+            )
         }
     }
 }

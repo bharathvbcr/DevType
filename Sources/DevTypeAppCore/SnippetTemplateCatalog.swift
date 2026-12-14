@@ -112,7 +112,7 @@ enum SnippetTemplateCatalog {
                 titleKey: kind.localizationKey,
                 symbol: "sparkles",
                 trigger: defaultTrigger(for: kind),
-                replacement: aiInstruction(for: kind),
+                replacement: "",
                 aiTransform: kind.rawValue
             )
         }

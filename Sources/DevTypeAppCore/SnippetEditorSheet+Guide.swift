@@ -48,6 +48,10 @@ extension SnippetEditorController {
             }
             return
         }
+        if isBuiltInAITransform {
+            aiTransformPopup.selectItem(at: 0)
+            updateAITransformUI()
+        }
         triggerField.stringValue = starter.trigger
         if titleField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             titleField.stringValue = loc.s(starter.titleKey)
@@ -63,7 +67,7 @@ extension SnippetEditorController {
     }
 
     func syncEditorMetadata() {
-        if hasImage {
+        if isBuiltInAITransform || hasImage {
             charCountLabel.stringValue = ""
         } else {
             charCountLabel.stringValue = loc.s("editor.chars", replacementView.string.count)
@@ -89,16 +93,37 @@ extension SnippetEditorController {
         previewRefreshWorkItem?.cancel()
         previewRefreshWorkItem = nil
 
+        if let aiKind = selectedAITransformKind {
+            let kindName = loc.s(aiKind.localizationKey)
+            if aiKind == .custom {
+                let source = replacementView.string
+                charCountLabel.stringValue = loc.s("editor.chars", source.count)
+                if let instructions = AIActionSelection.normalized(source) {
+                    stage.updatePreview("✦ \(kindName): \(instructions)", fillInsText: nil)
+                } else {
+                    stage.updatePreview("✦ \(kindName)", fillInsText: nil)
+                }
+            } else {
+                charCountLabel.stringValue = ""
+                stage.updatePreview("✦ \(kindName)", fillInsText: nil)
+            }
+            updateListenButtonState()
+            refreshScriptTrustState()
+            return
+        }
+
         if hasImage {
             charCountLabel.stringValue = ""
             let name = pickedImageURL?.lastPathComponent ?? attachedImagePath
             stage.updatePreview("🖼 \(name)", fillInsText: nil)
             updateListenButtonState()
+            refreshScriptTrustState()
             return
         }
         let source = replacementView.string
         charCountLabel.stringValue = loc.s("editor.chars", source.count)
         updateListenButtonState()
+        refreshScriptTrustState()
 
         let isMarkdownMode = !(plainChip?.isOn ?? true)
         let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -142,7 +167,7 @@ extension SnippetEditorController {
             stageText = stageRendered
         }
         stage.updatePreview(
-            stageText,
+            lastTestRunOutput ?? stageText,
             fillInsText: fillCount > 0 ? loc.s("editor.fillins", fillCount) : nil
         )
     }
