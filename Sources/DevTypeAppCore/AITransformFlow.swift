@@ -244,7 +244,7 @@ enum AITransformFlow {
             }
             onInject(text, app, replacement)
         }
-        let execute: (String?) -> Void = { instructions in
+        func execute(customInstructions instructions: String?) {
             if let runStep {
                 runStep(instructions, deliver)
                 return
@@ -273,12 +273,13 @@ enum AITransformFlow {
                 refuse(loc.s("ai.error.missingInstructions"))
                 return
             }
-            execute(nil)
+            execute(customInstructions: picked.customInstructions)
             return
         }
 
+        // Not a saved template: forward exactly what the user typed.
         guard picked.snippetID != nil else {
-            execute(rawInstructions)
+            execute(customInstructions: picked.customInstructions)
             return
         }
 
@@ -290,7 +291,7 @@ enum AITransformFlow {
             clipboardText: clipboard
         ) {
         case .ready(let expandedInstructions):
-            execute(expandedInstructions)
+            execute(customInstructions: expandedInstructions)
         case .empty:
             refuse(loc.s("ai.error.missingInstructions"))
         case .failed(let failure):
@@ -324,7 +325,7 @@ enum AITransformFlow {
                     context: renderContext
                 ) {
                 case .ready(let expandedInstructions):
-                    execute(expandedInstructions)
+                    execute(customInstructions: expandedInstructions)
                 case .empty:
                     refuse(loc.s("ai.error.missingInstructions"))
                 case .failed(let failure):
@@ -381,7 +382,7 @@ enum AITransformFlow {
             }
             return .ready(AIActionSelection(kind: .custom, customInstructions: instructions))
         }
-        return .ready(AIActionSelection(kind: kind, customInstructions: nil))
+        return .ready(AIActionSelection(kind: kind))
     }
 
     /// Shared snippet execution coordinator for Command Palette and Recent Snippets.
