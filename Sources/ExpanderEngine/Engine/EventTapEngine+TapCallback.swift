@@ -186,7 +186,7 @@ extension EventTapEngine {
         if let onEscapeKey,
            event.getIntegerValueField(.keyboardEventKeycode) == 53,
            event.getIntegerValueField(.keyboardEventAutorepeat) == 0,
-           event.flags.intersection([.maskCommand, .maskAlternate, .maskControl, .maskShift]).isEmpty,
+           event.flags.isDisjoint(with: [.maskCommand, .maskAlternate, .maskControl, .maskShift]),
            onEscapeKey() {
             noteBypassedRealKey()
             resetBuffer()
@@ -450,7 +450,7 @@ extension EventTapEngine {
             return Unmanaged.passUnretained(event)
         }
 
-        let snapshot = PermissionCoordinator.shared.cachedSnapshot
+        let snapshot = expansionEnvironment.permissionSnapshot()
         // Dedicated terminals only on hot path (cached bundle ID); IDE shell needs AX → deferred.
         let isTerminal = context.isTerminal
         // This used to render the whole snippet first — macros, nested `{{snippet:…}}` lookups
@@ -565,6 +565,7 @@ extension EventTapEngine {
         }
         let matchedSnippet = match.snippet
         let matchedCaptures = match.captures
+        let tapMatchedAt = expansionEnvironment.monotonicNow()
         processingQueue.async { [weak self] in
             self?.performDeferredExpand(
                 snippet: matchedSnippet,
@@ -576,7 +577,8 @@ extension EventTapEngine {
                 erasePlan: erasePlan,
                 armedFocusPID: focusPID,
                 caseShape: match.caseShape,
-                captures: matchedCaptures
+                captures: matchedCaptures,
+                tapMatchedAt: tapMatchedAt
             )
         }
         return nil // Swallow only after sync-safe planner allow

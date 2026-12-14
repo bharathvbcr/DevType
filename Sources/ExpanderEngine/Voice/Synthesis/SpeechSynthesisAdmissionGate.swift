@@ -9,25 +9,35 @@ import Foundation
 /// 3. Empty/whitespace-only utterances and inputs exceeding the UTF-8 byte ceiling (default 32 KiB).
 public struct SpeechSynthesisAdmissionGate: Sendable {
     /// Fixed UTF-8 byte ceiling (32 KiB) so oversized pasteboard or snippet bodies cannot stall TTS.
-    public static let defaultMaximumUTF8Bytes = 32 * 1024
+    public static let defaultMaximumUTF8Bytes = 32 * 1_024
 
     public let maximumUTF8Bytes: Int
+    public let speechRenderer: SnippetSpeechRenderer
+    let snippetLookup: (@Sendable (String) -> String?)?
     private let isSecureContext: @Sendable () -> Bool
 
     public init(
         maximumUTF8Bytes: Int = SpeechSynthesisAdmissionGate.defaultMaximumUTF8Bytes,
+        speechRenderer: SnippetSpeechRenderer = SnippetSpeechRenderer(),
+        snippetLookup: (@Sendable (String) -> String?)? = nil,
         isSecureContext: @escaping @Sendable () -> Bool
     ) {
         self.maximumUTF8Bytes = max(1, maximumUTF8Bytes)
+        self.speechRenderer = speechRenderer
+        self.snippetLookup = snippetLookup
         self.isSecureContext = isSecureContext
     }
 
     /// Production fail-closed gate matching `SECURITY.md` secure input rules.
     public static func live(
-        maximumUTF8Bytes: Int = SpeechSynthesisAdmissionGate.defaultMaximumUTF8Bytes
+        maximumUTF8Bytes: Int = SpeechSynthesisAdmissionGate.defaultMaximumUTF8Bytes,
+        speechRenderer: SnippetSpeechRenderer = SnippetSpeechRenderer(),
+        snippetLookup: (@Sendable (String) -> String?)? = nil
     ) -> SpeechSynthesisAdmissionGate {
         SpeechSynthesisAdmissionGate(
             maximumUTF8Bytes: maximumUTF8Bytes,
+            speechRenderer: speechRenderer,
+            snippetLookup: snippetLookup,
             isSecureContext: {
                 AXContextChecker.isSecureEventInputEnabledLive()
                     || AXContextChecker.shared.isFocusedElementSecure()
@@ -41,12 +51,34 @@ public struct SpeechSynthesisAdmissionGate: Sendable {
         return .failure(.secretRefused)
     }
 
-    /// Refuses any snippet with `isSecret == true`, then validates the snippet body text.
-    public func validate(snippet: SnippetModel) -> Result<String, SpeechSynthesisFailure> {
+    /// Refuses any snippet with `isSecret == true` or `isImageSnippet == true` before rendering,
+    /// then renders macros/Markdown into spoken text and validates emptiness and byte limits.
+    public func validate(
+        snippet: SnippetModel,
+        speechRenderer: SnippetSpeechRenderer? = nil,
+        snippetLookup: ((String) -> String?)? = nil
+    ) -> Result<String, SpeechSynthesisFailure> {
         guard !snippet.isSecret else {
             return .failure(.secretRefused)
         }
-        return validate(text: snippet.replacementText)
+        guard !snippet.isImageSnippet else {
+            return .failure(.emptyText)
+        }
+        if isSecureContext() {
+            return .failure(.secureInputActive)
+        }
+        let renderer = speechRenderer ?? self.speechRenderer
+        let lookup = snippetLookup ?? self.snippetLookup
+        let rendered = renderer.render(snippet: snippet, snippetLookup: lookup)
+        return validate(text: rendered)
+    }
+
+    /// Refuses any selection carrying concealed clipboard markers, then validates the selection text.
+    public func validate(selection: SelectionReader.Result) -> Result<String, SpeechSynthesisFailure> {
+        guard !selection.clipboardPrivacyMarkers.isConcealed else {
+            return .failure(.secretRefused)
+        }
+        return validate(text: selection.text)
     }
 
     /// Validates raw text against secure input state, emptiness, and the UTF-8 byte ceiling.

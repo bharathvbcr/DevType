@@ -43,56 +43,64 @@ extension AppDelegate {
             sourceApp?.activate()
             return
         }
-        SourceAppDelivery.perform(sourceApp: sourceApp, onUnavailable: { [self] cause in
-            reportDeliveryTargetUnavailable(cause, path: "aiResultDelivery")
-        }) { [self] shouldContinue in
-            let snapshot = PermissionCoordinator.shared.cachedSnapshot
-            let snippet = SnippetModel(
-                title: "AI Transform",
-                triggerKeyword: "",
-                replacementText: text
-            )
-            let needsCursor = InjectionPlanner.needsCursorHID(
-                cursorOffset: nil,
-                totalUTF16Length: text.utf16.count
-            )
-            let isTerminal = AXContextChecker.shared.isFrontmostAppTerminal()
-            let plan = InjectionPlanner().plan(
-                snapshot: snapshot,
-                isTerminal: isTerminal,
-                needsCursorHID: needsCursor,
-                isMultiLine: text.contains(where: \.isNewline)
-            )
-            if case .refuse(let reason) = plan {
-                reportDeliveryPlanRefusal(reason: reason, path: "aiResultPlanRefused")
-                return
-            }
-
-            // Named for this delivery, not copied from the secret path it was cloned from.
-            // This string is printed verbatim in the diagnostic report as "held by <reason>",
-            // so a suspension stuck during an AI delivery used to send whoever read the report
-            // into the secrets subsystem. Matches the `path:` this same function already
-            // reports its refusals under.
-            let suspension = EventTapEngine.shared.suspendMatching(reason: "aiResultDelivery")
-            TextInjectionPipeline.shared.inject(
-                snippet: snippet,
-                triggerLength: 0,
-                swallowed: .notSwallowed,
-                plan: plan,
-                erasePlan: .empty,
-                preResolvedText: text,
-                secureClipboardPaste: true,
-                shouldContinue: shouldContinue,
-                replacingSelection: replacing,
-                completion: { _ in
-                    suspension.release()
-                    self.refreshStatusItemUI()
+        SourceAppDelivery.perform(
+            sourceApp: sourceApp,
+            onUnavailable: { [self] cause in
+                reportDeliveryTargetUnavailable(cause, path: "aiResultDelivery")
+            },
+            operation: { [self] shouldContinue in
+                let snapshot = PermissionCoordinator.shared.cachedSnapshot
+                let snippet = SnippetModel(
+                    title: "AI Transform",
+                    triggerKeyword: "",
+                    replacementText: text
+                )
+                let needsCursor = InjectionPlanner.needsCursorHID(
+                    cursorOffset: nil,
+                    totalUTF16Length: text.utf16.count
+                )
+                let isTerminal = AXContextChecker.shared.isFrontmostAppTerminal()
+                let plan = InjectionPlanner().plan(
+                    snapshot: snapshot,
+                    isTerminal: isTerminal,
+                    needsCursorHID: needsCursor,
+                    isMultiLine: text.contains(where: \.isNewline)
+                )
+                if case .refuse(let reason) = plan {
+                    reportDeliveryPlanRefusal(reason: reason, path: "aiResultPlanRefused")
+                    return
                 }
-            )
-        }
+
+                // Named for this delivery, not copied from the secret path it was cloned from.
+                // This string is printed verbatim in the diagnostic report as "held by <reason>",
+                // so a suspension stuck during an AI delivery used to send whoever read the report
+                // into the secrets subsystem. Matches the `path:` this same function already
+                // reports its refusals under.
+                let suspension = EventTapEngine.shared.suspendMatching(reason: "aiResultDelivery")
+                TextInjectionPipeline.shared.inject(
+                    snippet: snippet,
+                    triggerLength: 0,
+                    swallowed: .notSwallowed,
+                    plan: plan,
+                    erasePlan: .empty,
+                    preResolvedText: text,
+                    secureClipboardPaste: true,
+                    shouldContinue: shouldContinue,
+                    replacingSelection: replacing,
+                    completion: { _ in
+                        suspension.release()
+                        self.refreshStatusItemUI()
+                    }
+                )
+            }
+        )
     }
 
-    func expandFromSearch(_ snippet: SnippetModel, sourceApp: NSRunningApplication?) {
+    func expandFromSearch(
+        _ snippet: SnippetModel,
+        sourceApp: NSRunningApplication?,
+        selection: SelectionReader.Outcome? = nil
+    ) {
         let sourceApp = sourceApp ?? NSWorkspace.shared.frontmostApplication
         // Inline search: erase 0, no quiescence (palette typing would always abort).
         let clipboard = NSPasteboard.general.string(forType: .string)
@@ -153,6 +161,27 @@ extension AppDelegate {
                         }
                     }
                 }
+            }
+            return
+        }
+
+        // AI-transform snippets execute through the shared AI coordinator instead of pasting
+        // raw replacement text or custom prompt instructions.
+        if !snippet.aiTransform.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let selectionSource: AITransformFlow.SnippetSelectionSource = selection.map {
+                .captured($0)
+            } ?? .readLive
+            AITransformFlow.presentFromSnippet(
+                snippet,
+                sourceApp: sourceApp,
+                selectionSource: selectionSource,
+                loc: loc,
+                nestedSnippetLookup: { lookup }
+            ) { [weak self] text, app, replacing in
+                guard let self else { return }
+                SnippetStore.shared.incrementUsage(for: snippet.id)
+                self.recordRecent(snippet)
+                self.injectAIReplacement(text: text, sourceApp: app, replacing: replacing)
             }
             return
         }
@@ -222,48 +251,49 @@ extension AppDelegate {
             allowInitialThirdApp: allowInitialThirdApp,
             onUnavailable: { [self] cause in
                 reportDeliveryTargetUnavailable(cause, path: "searchExpansionDelivery")
-            }
-        ) { [self] shouldContinue in
-            let snapshot = PermissionCoordinator.shared.cachedSnapshot
-            let needsCursor = InjectionPlanner.needsCursorHID(
-                cursorOffset: resolved.cursorOffset,
-                totalUTF16Length: resolved.text.utf16.count
-            )
-            let isTerminal = AXContextChecker.shared.isFrontmostAppTerminal()
-            let plan = InjectionPlanner().plan(
-                snapshot: snapshot,
-                isTerminal: isTerminal,
-                needsCursorHID: needsCursor,
-                isMultiLine: resolved.text.contains(where: \.isNewline)
-            )
-            if case .refuse(let reason) = plan {
-                reportDeliveryPlanRefusal(reason: reason, path: "searchExpansionPlanRefused")
-                return
-            }
-
-            let suspension = EventTapEngine.shared.suspendMatching(reason: "expandFromSearch")
-            TextInjectionPipeline.shared.inject(
-                snippet: snippet,
-                triggerLength: 0,
-                swallowed: .notSwallowed,
-                plan: plan,
-                eraseCountOverride: 0,
-                preResolvedText: resolved.text,
-                preResolvedCursorOffset: resolved.cursorOffset,
-                preResolvedLiteralRanges: resolved.literalRanges,
-                trailingKeys: resolved.trailingKeys,
-                secureClipboardPaste: true,
-                shouldContinue: shouldContinue,
-                completion: { [weak self] outcome in
-                    suspension.release()
-                    if outcome.isConfirmedSuccess {
-                        SnippetStore.shared.incrementUsage(for: snippet.id)
-                        self?.recordRecent(snippet)
-                        self?.expansionAnnouncer.announceExpansionSucceeded(snippet)
-                    }
-                    self?.refreshStatusItemUI()
+            },
+            operation: { [self] shouldContinue in
+                let snapshot = PermissionCoordinator.shared.cachedSnapshot
+                let needsCursor = InjectionPlanner.needsCursorHID(
+                    cursorOffset: resolved.cursorOffset,
+                    totalUTF16Length: resolved.text.utf16.count
+                )
+                let isTerminal = AXContextChecker.shared.isFrontmostAppTerminal()
+                let plan = InjectionPlanner().plan(
+                    snapshot: snapshot,
+                    isTerminal: isTerminal,
+                    needsCursorHID: needsCursor,
+                    isMultiLine: resolved.text.contains(where: \.isNewline)
+                )
+                if case .refuse(let reason) = plan {
+                    reportDeliveryPlanRefusal(reason: reason, path: "searchExpansionPlanRefused")
+                    return
                 }
-            )
-        }
+
+                let suspension = EventTapEngine.shared.suspendMatching(reason: "expandFromSearch")
+                TextInjectionPipeline.shared.inject(
+                    snippet: snippet,
+                    triggerLength: 0,
+                    swallowed: .notSwallowed,
+                    plan: plan,
+                    eraseCountOverride: 0,
+                    preResolvedText: resolved.text,
+                    preResolvedCursorOffset: resolved.cursorOffset,
+                    preResolvedLiteralRanges: resolved.literalRanges,
+                    trailingKeys: resolved.trailingKeys,
+                    secureClipboardPaste: true,
+                    shouldContinue: shouldContinue,
+                    completion: { [weak self] outcome in
+                        suspension.release()
+                        if outcome.isConfirmedSuccess {
+                            SnippetStore.shared.incrementUsage(for: snippet.id)
+                            self?.recordRecent(snippet)
+                            self?.expansionAnnouncer.announceExpansionSucceeded(snippet)
+                        }
+                        self?.refreshStatusItemUI()
+                    }
+                )
+            }
+        )
     }
 }
