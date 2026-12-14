@@ -299,7 +299,8 @@ public actor UpdateChecker {
         return .updateAvailable(release)
     }
 
-    /// Runs a check only if the user opted in to automatic checks and the interval has elapsed.
+    /// Runs a check only if automatic checks are on (default on; the user can turn them off) and
+    /// the interval has elapsed.
     /// Returns `nil` when no check was attempted, so a caller cannot mistake "did not run" for
     /// an outcome.
     public func checkIfDue(currentVersion: AppVersion? = AppVersion.current()) async -> UpdateCheckOutcome? {

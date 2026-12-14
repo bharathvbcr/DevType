@@ -200,11 +200,31 @@ final class UpdateCheckerTests: XCTestCase {
 
     // MARK: - Automatic check policy
 
-    func testAutomaticCheckIsOffByDefault() {
-        XCTAssertFalse(UpdatePreferences.automaticCheckEnabled,
-                       "no network request until the user opts in")
+    func testAutomaticCheckIsOnByDefaultAndStopsWhenDisabled() {
+        XCTAssertTrue(UpdatePreferences.automaticCheckEnabled,
+                      "automatic checks default to on (opt-out) on fresh installs")
+        XCTAssertTrue(UpdatePreferences.isAutomaticCheckDue(),
+                      "due on fresh installs before any check has completed")
+
+        UpdatePreferences.automaticCheckEnabled = false
+        XCTAssertFalse(UpdatePreferences.automaticCheckEnabled)
         XCTAssertFalse(UpdatePreferences.isAutomaticCheckDue(),
-                       "never due while disabled, regardless of elapsed time")
+                       "never due once the user turns off automatic checks")
+    }
+
+    func testRecordLaunchedVersionDetectsUpgradesWithoutFalsePositiveOnFirstLaunch() {
+        XCTAssertNil(UpdatePreferences.lastLaunchedVersion)
+        XCTAssertFalse(UpdatePreferences.recordLaunchedVersion(nil))
+        XCTAssertFalse(UpdatePreferences.recordLaunchedVersion("   "))
+        XCTAssertFalse(UpdatePreferences.recordLaunchedVersion("1.2.0"),
+                       "first recorded launch must not be treated as a version change")
+        XCTAssertEqual(UpdatePreferences.lastLaunchedVersion, "1.2.0")
+        XCTAssertFalse(UpdatePreferences.recordLaunchedVersion("1.2.0"),
+                       "relaunching the same version is not a version change")
+        XCTAssertTrue(UpdatePreferences.recordLaunchedVersion("1.3.0"),
+                      "launching a newer version must flag a version change")
+        XCTAssertEqual(UpdatePreferences.lastLaunchedVersion, "1.3.0")
+        XCTAssertFalse(UpdatePreferences.recordLaunchedVersion("1.3.0"))
     }
 
     func testAutomaticCheckDueOnlyAfterInterval() {

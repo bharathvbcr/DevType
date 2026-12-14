@@ -21,17 +21,26 @@ A native macOS menu bar app for reusable snippets, voice dictation, on-device wr
 
 ## Start here
 
-1. Download `DevType-<version>.dmg` (and its companion `DevType-<version>.dmg.sha256` checksum file) from [GitHub Releases](https://github.com/bharathvbcr/DevType/releases/latest), move **DevType.app** to **Applications**, and open it. Tagged releases are signed with a `Developer ID Application` certificate, notarized and stapled by Apple for macOS Gatekeeper, and attested with GitHub build provenance.
-2. To verify download integrity, Gatekeeper notarization, and cryptographic build provenance before opening the disk image, place both files in the same directory and run:
+1. **Install via Homebrew Cask** (recommended for CLI upgrades):
 
    ```sh
-   shasum -a 256 -c DevType-<version>.dmg.sha256
-   spctl --assess --type open --context context:primary-signature --verbose=2 DevType-<version>.dmg
-   gh attestation verify DevType-<version>.dmg --repo bharathvbcr/DevType
+   brew tap bharathvbcr/devtype https://github.com/bharathvbcr/DevType
+   brew install --cask devtype
    ```
 
-   `shasum` confirms the download bytes match the release checksum, `spctl --assess` confirms Apple notarization and Developer ID signing, and `gh attestation verify` proves the artifact was built from the official tagged workflow in `bharathvbcr/DevType`.
-3. Follow the permission setup for **Accessibility** and **Input Monitoring**. See [permission recovery](docs/PERMISSIONS_GUIDE.md) if macOS does not recognize the grant.
+   Upgrade later with `brew upgrade --cask devtype`, which fetches the SHA-256 verified DMG automatically.
+2. **Or download directly from GitHub Releases**: download `DevType-<version>.dmg` (and its companion `DevType-<version>.dmg.sha256` checksum file) from [GitHub Releases](https://github.com/bharathvbcr/DevType/releases/latest), move **DevType.app** to **Applications**, and open it. Tagged releases are signed with a `Developer ID Application` certificate, notarized and stapled by Apple for macOS Gatekeeper, and attested with GitHub build provenance.
+   - To verify download integrity, Gatekeeper notarization, and cryptographic build provenance before opening the disk image, place both files in the same directory and run:
+
+     ```sh
+     shasum -a 256 -c DevType-<version>.dmg.sha256
+     spctl --assess --type open --context context:primary-signature --verbose=2 DevType-<version>.dmg
+     gh attestation verify DevType-<version>.dmg --repo bharathvbcr/DevType
+     ```
+
+     `shasum` confirms the download bytes match the release checksum, `spctl --assess` confirms Apple notarization and Developer ID signing, and `gh attestation verify` proves the artifact was built from the official tagged workflow in `bharathvbcr/DevType`.
+   - **In-app updates**: DevType checks GitHub Releases once a day by default (opt-out in **Preferences → General**). When an update is available, DevType can download it, verify its SHA-256 digest against the release, and stage it in place, keeping the previous build for rollback.
+3. Follow the permission setup for **Accessibility** and **Input Monitoring**. On ad-hoc signed upgrades, DevType detects version changes on launch and opens **Permission Recovery** automatically if macOS revoked prior grants. See [permission recovery](docs/PERMISSIONS_GUIDE.md) if macOS does not recognize the grant.
 4. Open **Snippet Manager** from the menu bar. Create a text snippet with trigger `;sig` and a short signature, then try it in a regular text field.
 5. Open **Preferences → Hotkeys** to review the palette, AI, voice, and Speak Selection shortcuts.
 

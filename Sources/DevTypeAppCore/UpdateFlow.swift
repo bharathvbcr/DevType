@@ -76,7 +76,8 @@ enum UpdateFlow {
 
     // MARK: - Automatic
 
-    /// Runs a check only if the user opted in and the interval has elapsed, and surfaces only a
+    /// Runs a check only if automatic checks are on (the default; users can opt out) and the
+    /// interval has elapsed, and surfaces only a
     /// genuine update. Stays silent and never publishes to `AsyncOperationCenter` or the floating HUD.
     /// Background failures are recorded in `UpdatePreferences` for Preferences without showing
     /// a modal alert.
