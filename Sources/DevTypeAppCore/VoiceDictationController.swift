@@ -390,9 +390,11 @@ public final class VoiceDictationController: @unchecked Sendable {
     public func performLaunchRecovery() {
         DispatchQueue.global(qos: .utility).async {
             let service = VoiceRecoveryService.shared
-            // Prune according to independent audio retention, transcript retention, session cap,
-            // and disk-size cap preferences. Activity Center still surfaces at most `maxEvents`
-            // undelivered recovery rows so recent activity stays compact.
+            // Prune according to independent audio retention, transcript retention, session cap
+            // (VoicePreferences.historyMaxSessions, default 50) and disk-size cap preferences.
+            // Activity Center surfaces only the newest `maxEvents` undelivered rows; the older
+            // retained ones are no longer stranded, because the Dictation History browser lists
+            // every retained session (recentHistory).
             let pruneReport = service.pruneWithPreferences()
             let pending = service.recoverableUndelivered()
                 .prefix(ActivityHistoryStore.maxEvents)
