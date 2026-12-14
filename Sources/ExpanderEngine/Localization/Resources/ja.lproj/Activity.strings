@@ -300,7 +300,16 @@
 "activity.op.appleSpeech.installing" = "オンデバイス音声アセットをインストール中…";
 "activity.op.updateCheck.title" = "アップデートを確認中…";
 "activity.op.updateCheck.detail" = "リリースサーバーに接続中";
+"activity.op.updateInstall.title" = "DevType を %@ にアップデート中…";
+"activity.op.updateInstall.checksum" = "SHA-256 チェックサムをダウンロード中…";
+"activity.op.updateInstall.downloading" = "リリースパッケージをダウンロード中…";
+"activity.op.updateInstall.verifying" = "SHA-256 チェックサムを検証中…";
+"activity.op.updateInstall.inspecting" = "バンドルとコード署名を検証中…";
+"activity.op.updateInstall.installing" = "バックアップとアップデートをインストール中…";
+"activity.op.updateInstall.relaunching" = "DevType を再起動中…";
 "menu.checkForUpdates.checking" = "アップデートを確認中…";
+"menu.checkForUpdates.installing" = "アップデートをインストール中…";
+"menu.checkForUpdates.available" = "アップデート利用可能 (v%@)…";
 "prefs.general.updates.checking" = "確認中…";
 "ax.activity.hud.title" = "実行中のタスク";
 "ax.activity.cancel" = "%@をキャンセル";

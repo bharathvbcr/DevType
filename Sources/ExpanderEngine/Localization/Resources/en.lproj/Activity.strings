@@ -309,7 +309,16 @@
 "activity.op.appleSpeech.installing" = "Installing on-device speech assets…";
 "activity.op.updateCheck.title" = "Checking for Updates…";
 "activity.op.updateCheck.detail" = "Connecting to release server";
+"activity.op.updateInstall.title" = "Updating DevType to %@…";
+"activity.op.updateInstall.checksum" = "Downloading SHA-256 checksum…";
+"activity.op.updateInstall.downloading" = "Downloading release package…";
+"activity.op.updateInstall.verifying" = "Verifying SHA-256 checksum…";
+"activity.op.updateInstall.inspecting" = "Verifying bundle and code signature…";
+"activity.op.updateInstall.installing" = "Backing up and installing update…";
+"activity.op.updateInstall.relaunching" = "Relaunching DevType…";
 "menu.checkForUpdates.checking" = "Checking for Updates…";
+"menu.checkForUpdates.installing" = "Installing Update…";
+"menu.checkForUpdates.available" = "Update Available (v%@)…";
 "prefs.general.updates.checking" = "Checking…";
 "ax.activity.hud.title" = "Active Tasks";
 "ax.activity.cancel" = "Cancel %@";

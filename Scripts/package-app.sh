@@ -392,6 +392,20 @@ engine_resources_match() {
   diff -rq -x _CodeSignature "${ENGINE_RESOURCES_SRC}" "${ENGINE_RESOURCES_DST}" >/dev/null 2>&1
 }
 
+VERSION_CORE="${VERSION_SHORT%%[-+]*}"
+RELEASE_NOTES_SRC="${ROOT}/docs/releases/v${VERSION_CORE}.md"
+RELEASE_NOTES_DST="${RESOURCES_DIR}/ReleaseNotes.md"
+
+# Curated release notes are surfaced offline from Preferences ("View Release Notes").
+# Keep them part of the sealed resource identity so notes edits refresh the bundle.
+release_notes_match() {
+  if [[ -s "${RELEASE_NOTES_SRC}" ]]; then
+    [[ -f "${RELEASE_NOTES_DST}" ]] && cmp -s "${RELEASE_NOTES_SRC}" "${RELEASE_NOTES_DST}"
+  else
+    [[ ! -e "${RELEASE_NOTES_DST}" ]]
+  fi
+}
+
 IDENTITY_SUPPORT_UNCHANGED=1
 if ! engine_resources_match; then
   IDENTITY_SUPPORT_UNCHANGED=0
@@ -403,6 +417,9 @@ if [[ ! -f "${CONTENTS}/PkgInfo" ]]; then
   IDENTITY_SUPPORT_UNCHANGED=0
 fi
 if ! localized_info_resources_match; then
+  IDENTITY_SUPPORT_UNCHANGED=0
+fi
+if ! release_notes_match; then
   IDENTITY_SUPPORT_UNCHANGED=0
 fi
 
@@ -486,6 +503,13 @@ else
   # Replace, not merge: a table removed from the source must not survive in the bundle.
   rm -rf "${ENGINE_RESOURCES_DST}"
   cp -R "${ENGINE_RESOURCES_SRC}" "${ENGINE_RESOURCES_DST}"
+
+  # Bundle matching curated release notes for offline "View Release Notes" in Preferences.
+  if [[ -s "${RELEASE_NOTES_SRC}" ]]; then
+    cp "${RELEASE_NOTES_SRC}" "${RELEASE_NOTES_DST}"
+  else
+    rm -f "${RELEASE_NOTES_DST}"
+  fi
 
   # PkgInfo marks this as an application bundle (APPL / ???? creator).
   printf 'APPL????' > "${CONTENTS}/PkgInfo"

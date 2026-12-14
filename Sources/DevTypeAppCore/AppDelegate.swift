@@ -92,6 +92,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     private var themeBinding: AnyObject?
     /// Cancels active voice dictation on system sleep, display sleep, user switch, or screen lock.
     private var voiceLifecycleObserver: VoiceSystemLifecycleObserver?
+    /// Periodic daily timer and wake-from-sleep trigger for automatic update checks.
+    private var updateScheduler: UpdateScheduler?
+    private var updateStatusObserver: NSObjectProtocol?
     /// §0.3: banner/alert state for an unreadable, unwritable, or conflicted library.
     var libraryHealthToken: UUID?
     /// One launch-time escalation per run, not one per observer callback.
@@ -155,10 +158,25 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         // diagnostic report can answer for incidents older than what logd retains.
         DevLogMirror.shared.start()
 
+        // Confirm clean launch after an in-app update swap (keeps `.previous` available for rollback).
+        UpdateInstaller.confirmCleanLaunch()
+
         // §7.5: no-op unless the user opted in AND a day has passed. It reports only a genuine
-        // update — never a failure — so a launch without connectivity stays silent. Async and
-        // off the launch path: a slow DNS lookup must not delay the status item appearing.
+        // update — never a failure modal — so a launch without connectivity stays silent. Async
+        // and off the launch path: a slow DNS lookup must not delay the status item appearing.
         UpdateFlow.checkAutomaticallyIfDue()
+        MainActor.assumeIsolated {
+            updateScheduler = UpdateScheduler {
+                UpdateFlow.checkAutomaticallyIfDue()
+            }
+        }
+        updateStatusObserver = NotificationCenter.default.addObserver(
+            forName: UpdatePreferences.didChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.refreshCheckForUpdatesMenuItem()
+        }
 
         NotificationCenter.default.addObserver(
             forName: .devTypeLanguageChanged,
@@ -256,6 +274,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     public func applicationWillTerminate(_ notification: Notification) {
         voiceLifecycleObserver?.invalidate()
         voiceLifecycleObserver = nil
+        MainActor.assumeIsolated {
+            updateScheduler?.invalidate()
+            updateScheduler = nil
+        }
+        if let updateStatusObserver {
+            NotificationCenter.default.removeObserver(updateStatusObserver)
+            self.updateStatusObserver = nil
+        }
         VoiceDictationController.shared.cancelForTermination()
 
         // A server DevType spawned must not outlive it.
