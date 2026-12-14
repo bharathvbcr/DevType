@@ -1895,4 +1895,19 @@ final class SourceContractTests: XCTestCase {
     // precede. Deleted rather than kept alongside, so there is one owner of the rule; keeping
     // it would also have failed purely because the bodies moved into named methods.
 
+
+    /// One vault reset flow in the app (#248 banner, #249 sync details, #249 preferences): every
+    /// button goes through `SecretVaultFlow.beginReset`, so there is one confirmation text and one
+    /// place that decides what a reset may destroy.
+    func testDevTypeAppCoreResetsTheVaultOnlyThroughSecretVaultFlow() throws {
+        let appCore = SourceTree.root.appendingPathComponent("Sources/DevTypeAppCore")
+        let enumerator = try XCTUnwrap(FileManager.default.enumerator(at: appCore, includingPropertiesForKeys: nil))
+        var callers: [String] = []
+        for case let url as URL in enumerator where url.pathExtension == "swift" {
+            let text = try String(contentsOf: url, encoding: .utf8)
+            if text.contains(".resetVault()") { callers.append(url.lastPathComponent) }
+        }
+        XCTAssertEqual(callers, ["SecretVaultFlow.swift"])
+    }
+
 }

@@ -308,23 +308,15 @@ final class AdvancedPreferencesViewController: PreferencesPaneViewController {
         }
     }
 
+    /// Same confirmation and store call as the Secrets window (`SecretVaultFlow.beginReset`).
     @objc private func resetVault() {
-        DevTypeAlert.confirm(
-            title: loc.s("secrets.vaultSync.resetVault.confirm.title"),
-            message: loc.s("secrets.vaultSync.resetVault.confirm.message"),
-            confirmTitle: loc.s("prefs.advanced.vaultSync.reset"),
-            destructive: true,
-            window: view.window
+        SecretVaultFlow.beginReset(
+            from: view.window,
+            secretStore: secretStore,
+            loc: loc
         ) { [weak self] in
-            guard let self else { return }
-            let didReset = self.secretStore.resetVault()
-            self.refreshVaultSyncState()
-            self.vaultSyncStatus.stringValue = self.loc.s(
-                didReset ? "prefs.advanced.vaultSync.resetDone" : "prefs.advanced.vaultSync.resetFailed"
-            )
-            self.vaultSyncStatus.textColor = didReset
-                ? DevTypeTheme.statusGreen
-                : DevTypeTheme.statusOrange
+            VaultHealthMonitor.shared.refresh()
+            self?.refreshVaultSyncState()
         }
     }
 

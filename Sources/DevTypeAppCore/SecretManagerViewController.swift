@@ -1152,23 +1152,10 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         }
     }
 
+    /// The details alert offers the same reset as the key-epoch banner: one confirmation, one
+    /// store call (`SecretVaultFlow.beginReset`), whichever button started it.
     private func confirmResetVault() {
-        DevTypeAlert.confirm(
-            title: loc.s("secrets.vaultSync.resetVault.confirm.title"),
-            message: loc.s("secrets.vaultSync.resetVault.confirm.message"),
-            confirmTitle: loc.s("secrets.vaultSync.resetVault"),
-            destructive: true,
-            window: view.window
-        ) { [weak self] in
-            guard let self else { return }
-            let didReset = self.secretStore.resetVault()
-            self.reload()
-            self.status.stringValue = self.loc.s(
-                didReset ? "secrets.vaultSync.resetVault.done" : "secrets.vaultSync.resetVault.failed"
-            )
-            self.status.textColor = didReset ? DevTypeTheme.statusGreen : .systemOrange
-            self.status.isHidden = false
-        }
+        resetVaultTapped()
     }
 
     func refreshLockStatus(state overrideState: BiometricGate.LockState? = nil) {
@@ -1467,6 +1454,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         ) { [weak self] in
             self?.reload()
             self?.refreshVaultHealthBanner()
+            self?.refreshVaultSyncStatus()
         }
     }
 
