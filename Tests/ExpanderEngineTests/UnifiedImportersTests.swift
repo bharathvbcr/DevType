@@ -838,4 +838,28 @@ final class UnifiedImportersTests: XCTestCase {
             XCTAssertFalse(report.contains(dir.path), "Private directory path must never leak for \(plan.kind)")
         }
     }
+
+    func testUnsupportedPlaceholderNoteCountsSnippetsNotTokens() throws {
+        let dir = try makeTempDir("unsupported-fold")
+        defer { removeTempDir(dir) }
+
+        let payload = """
+        [
+          { "name": "Two Tokens", "text": "A {selection} B {selection:raw} C {applescript}", "keyword": ":two" },
+          { "name": "One Token", "text": "Wrap {selection}", "keyword": ":one" }
+        ]
+        """
+        let url = dir.appendingPathComponent("Raycast.json")
+        try payload.write(to: url, atomically: true, encoding: .utf8)
+        let plan = try SnippetImporter.prepareImport(from: url)
+
+        let unsupported = plan.diagnostics.filter { $0.reason == .unsupportedPlaceholder }
+        XCTAssertGreaterThan(unsupported.count, 2, "Fixture must yield several unsupported tokens")
+        // The note says "N snippets contain dynamic placeholders", so it counts snippets.
+        XCTAssertTrue(plan.notes.contains(.dynamicPlaceholderNotAdapted(2)), "\(plan.notes)")
+        XCTAssertEqual(
+            SnippetImporter.warningNoteItemCount(in: plan.notes),
+            SnippetImporter.warningNoteDiagnosticCount(in: plan.diagnostics)
+        )
+    }
 }
