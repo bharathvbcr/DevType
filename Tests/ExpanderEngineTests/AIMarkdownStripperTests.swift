@@ -648,7 +648,10 @@ final class AIMarkdownStripperTests: XCTestCase {
         BenchmarkGate.recordMetric(
             id: "ai_markdown.precomputed_constructs_30x",
             suite: "AIMarkdownStripperTests",
-            measuredMs: times.a
+            measuredMs: times.a,
+            label: "AIMarkdownStripper precomputed constructs x30 snapshots",
+            comparisonMs: times.b,
+            speedup: speedup
         )
         XCTAssertGreaterThan(
             speedup,

@@ -356,7 +356,9 @@ final class AuditBenchmarkTests: XCTestCase {
             id: "audit.b6_clip_window",
             suite: "AuditBenchmarkTests",
             measuredMs: pair.a,
-            ceilingMs: 15
+            ceilingMs: 15,
+            label: "B6 clipboard preview clip window",
+            comparisonMs: pair.b
         )
         XCTAssertLessThan(pair.a, pair.b, "clipping the window should beat folding the whole paste")
         let result = BenchmarkGate.verdict(measuredMs: pair.a, ceilingMs: 15)
@@ -381,7 +383,9 @@ final class AuditBenchmarkTests: XCTestCase {
             id: "audit.b8_conflict_scan_once",
             suite: "AuditBenchmarkTests",
             measuredMs: pair.a,
-            ceilingMs: 50
+            ceilingMs: 50,
+            label: "B8 conflict scan once @ 400",
+            comparisonMs: pair.b
         )
         XCTAssertLessThan(pair.a, pair.b)
         let result = BenchmarkGate.verdict(measuredMs: pair.a, ceilingMs: 50)
@@ -438,7 +442,9 @@ final class AuditBenchmarkTests: XCTestCase {
             id: "audit.b5_usage_sort_hoisted",
             suite: "AuditBenchmarkTests",
             measuredMs: pair.a,
-            ceilingMs: 50
+            ceilingMs: 50,
+            label: "B5 hoisted usage sort @ 2000",
+            comparisonMs: pair.b
         )
         XCTAssertLessThan(pair.a, pair.b)
         let result = BenchmarkGate.verdict(measuredMs: pair.a, ceilingMs: 50)

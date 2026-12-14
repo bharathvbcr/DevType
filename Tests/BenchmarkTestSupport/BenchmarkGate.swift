@@ -175,20 +175,38 @@ public enum BenchmarkGate {
     }
 
     /// Formats a machine-readable JSON metric line for `Scripts/run-benchmarks.sh`.
+    ///
+    /// This is the one benchmark recording format. `run-benchmarks.sh` folds these lines into its
+    /// JSON report, `check-benchmark-baseline.py` gates on it, and `emit-devtype-claims.py`
+    /// publishes it as `docs/benchmarks/devtype-claims.json`. `label` is the human-readable
+    /// claim; `comparisonMs` and `speedup` carry the slower arm of an interleaved A/B pair.
     public static func formatMetricLine(
         id: String,
         suite: String,
         measuredMs: Double,
-        ceilingMs: Double? = nil
+        ceilingMs: Double? = nil,
+        label: String? = nil,
+        comparisonMs: Double? = nil,
+        speedup: Double? = nil
     ) -> String {
-        let safeMeasured = measuredMs.isFinite ? (measuredMs * 1_000_000).rounded() / 1_000_000 : 0
+        func rounded(_ value: Double) -> Double { (value * 1_000_000).rounded() / 1_000_000 }
+        let safeMeasured = measuredMs.isFinite ? rounded(measuredMs) : 0
         var payload: [String: Any] = [
             "id": id,
             "suite": suite,
             "measured_ms": safeMeasured
         ]
         if let ceilingMs, ceilingMs.isFinite {
-            payload["ceiling_ms"] = (ceilingMs * 1_000_000).rounded() / 1_000_000
+            payload["ceiling_ms"] = rounded(ceilingMs)
+        }
+        if let label, !label.isEmpty {
+            payload["label"] = label
+        }
+        if let comparisonMs, comparisonMs.isFinite {
+            payload["comparison_ms"] = rounded(comparisonMs)
+        }
+        if let speedup, speedup.isFinite {
+            payload["speedup"] = rounded(speedup)
         }
         guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]),
               let json = String(data: data, encoding: .utf8) else {
@@ -202,8 +220,19 @@ public enum BenchmarkGate {
         id: String,
         suite: String,
         measuredMs: Double,
-        ceilingMs: Double? = nil
+        ceilingMs: Double? = nil,
+        label: String? = nil,
+        comparisonMs: Double? = nil,
+        speedup: Double? = nil
     ) {
-        print(formatMetricLine(id: id, suite: suite, measuredMs: measuredMs, ceilingMs: ceilingMs))
+        print(formatMetricLine(
+            id: id,
+            suite: suite,
+            measuredMs: measuredMs,
+            ceilingMs: ceilingMs,
+            label: label,
+            comparisonMs: comparisonMs,
+            speedup: speedup
+        ))
     }
 }

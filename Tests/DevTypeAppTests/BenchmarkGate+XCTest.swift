@@ -23,7 +23,7 @@ extension BenchmarkGate {
         let ms = measure(warmup: warmup, runs: runs, body)
         print(String(format: "  %-46@ %8.2f ms (ceiling %.0f ms)", label as NSString, ms, ceilingMs))
         if let metricID {
-            recordMetric(id: metricID, suite: suite, measuredMs: ms, ceilingMs: ceilingMs)
+            recordMetric(id: metricID, suite: suite, measuredMs: ms, ceilingMs: ceilingMs, label: label)
         }
         let result = verdict(measuredMs: ms, ceilingMs: ceilingMs)
         if !result.passed {

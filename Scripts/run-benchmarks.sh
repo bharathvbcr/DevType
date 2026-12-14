@@ -12,7 +12,7 @@ cd "${ROOT}"
 
 OUTPUT_PATH="${DEVTYPE_BENCH_OUTPUT:-${ROOT}/.build/benchmark-report.json}"
 SWIFT_BIN="${DEVTYPE_SWIFT_BIN:-swift}"
-DEFAULT_FILTER='AuditBenchmarkTests|BenchmarkGateSelfTests|ExpansionHotPathBenchmarkTests|FollowThroughBenchmarkTests|PaletteSearchBenchmarkTests|SelectionMonitorBenchmarkTests|SnippetStoreAsyncMutationTests|TriggerConflictTests|VoiceStreamingBenchmarkTests'
+DEFAULT_FILTER='AuditBenchmarkTests|BenchmarkGateSelfTests|ExpansionHotPathBenchmarkTests|FollowThroughBenchmarkTests|PaletteSearchBenchmarkTests|SelectionMonitorBenchmarkTests|SnippetStoreAsyncMutationTests|TriggerConflictTests|VoiceStreamingBenchmarkTests|AIMarkdownStripperTests/testPrecomputedConstructsSpeedsUpRepeatedSnapshotsOnLargeInput'
 FILTER="${DEFAULT_FILTER}"
 CUSTOM_FILTER=0
 
@@ -169,6 +169,18 @@ for line_no, raw_line in enumerate(output.splitlines(), start=1):
         if not isinstance(ceiling_ms, (int, float)) or isinstance(ceiling_ms, bool):
             sys.exit(f"error: DEVTYPE_BENCH_RESULT on log line {line_no} has non-numeric 'ceiling_ms'")
         entry["ceiling_ms"] = float(ceiling_ms)
+    label = payload.get("label")
+    if label is not None:
+        if not isinstance(label, str) or not label:
+            sys.exit(f"error: DEVTYPE_BENCH_RESULT on log line {line_no} has an empty or non-string 'label'")
+        entry["label"] = label
+    for optional in ("comparison_ms", "speedup"):
+        value = payload.get(optional)
+        if value is None:
+            continue
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            sys.exit(f"error: DEVTYPE_BENCH_RESULT on log line {line_no} has non-numeric '{optional}'")
+        entry[optional] = float(value)
     metrics[metric_id] = entry
     suites_seen.add(suite)
 

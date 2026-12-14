@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Assemble docs/benchmarks/devtype-claims.json from Swift source and benchmark NDJSON."""
+"""Assemble docs/benchmarks/devtype-claims.json from Swift source and the run-benchmarks.sh report."""
 
 from __future__ import annotations
 
@@ -82,19 +82,43 @@ def resolve_tag_and_version(repo_root: Path, explicit_tag: str | None) -> tuple[
     return tag, tag[1:]
 
 
-def load_ndjson_metrics(results_path: Path) -> dict[str, dict]:
+def load_benchmark_report(report_path: Path) -> tuple[dict[str, dict], str | None, str | None]:
+    """Read the JSON report written by Scripts/run-benchmarks.sh.
+
+    Returns (metrics, git_sha, recorded_date). The report is the one benchmark recording
+    format: run-benchmarks.sh builds it from BenchmarkGate.recordMetric lines and
+    check-benchmark-baseline.py gates on the same file, so the published claims are the
+    numbers the gate passed, not a second recording.
+    """
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    if not isinstance(report, dict) or not isinstance(report.get("metrics"), dict):
+        raise ValueError(f"Benchmark report has no 'metrics' object: {report_path}")
+    if report.get("configuration") != "release":
+        raise ValueError(f"Benchmark report is not a release-configuration run: {report_path}")
     metrics: dict[str, dict] = {}
-    for raw_line in results_path.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line:
-            continue
-        entry = json.loads(line)
-        metric_id = entry.pop("id", None)
-        if not isinstance(metric_id, str) or not metric_id:
-            raise ValueError(f"Benchmark record missing valid 'id': {line}")
-        # Drop null optional fields for compact deterministic JSON.
-        metrics[metric_id] = {k: v for k, v in entry.items() if v is not None}
-    return metrics
+    for metric_id, entry in report["metrics"].items():
+        if not isinstance(metric_id, str) or not metric_id or not isinstance(entry, dict):
+            raise ValueError(f"Benchmark report has an invalid metric entry: {metric_id!r}")
+        measured = entry.get("measured_ms")
+        if not isinstance(measured, (int, float)) or isinstance(measured, bool):
+            raise ValueError(f"Benchmark metric '{metric_id}' has no numeric measured_ms")
+        claim: dict = {
+            "label": entry.get("label") or metric_id,
+            "suite": entry.get("suite", "unknown"),
+            "measuredMs": round(float(measured), 2),
+            "unit": "ms",
+        }
+        for source, target in (("ceiling_ms", "ceilingMs"), ("comparison_ms", "comparisonMs"), ("speedup", "speedup")):
+            value = entry.get(source)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                claim[target] = round(float(value), 2)
+        metrics[metric_id] = claim
+    if not metrics:
+        raise ValueError(f"Benchmark report is empty: {report_path}")
+    git_sha = report.get("git_sha") if isinstance(report.get("git_sha"), str) else None
+    generated = report.get("generated_at")
+    recorded_date = generated[:10] if isinstance(generated, str) and len(generated) >= 10 else None
+    return metrics, git_sha, recorded_date
 
 
 def build_claims_document(
@@ -102,7 +126,7 @@ def build_claims_document(
     *,
     tag: str | None = None,
     commit: str | None = None,
-    results_path: Path | None = None,
+    report_path: Path | None = None,
     existing_path: Path | None = None,
     recorded_date: str | None = None,
     generated_at: str | None = None,
@@ -113,11 +137,16 @@ def build_claims_document(
 
     local_transforms, model_transforms = parse_requires_model(swift_path.read_text(encoding="utf-8"))
     resolved_tag, resolved_version = resolve_tag_and_version(repo_root, tag)
-    resolved_commit = commit or git_output(repo_root, "rev-parse", "HEAD") or ("0" * 40)
-
     metrics: dict[str, dict] = {}
     resolved_recorded_date = recorded_date
-    if existing_path and existing_path.is_file():
+    measured_commit: str | None = None
+    if report_path is not None:
+        # A fresh run replaces every metric. Merging it over the previous file kept numbers
+        # that no longer had a test behind them.
+        recorded, measured_commit, report_date = load_benchmark_report(report_path)
+        metrics.update(recorded)
+        resolved_recorded_date = recorded_date or report_date
+    elif existing_path and existing_path.is_file():
         existing = json.loads(existing_path.read_text(encoding="utf-8"))
         existing_benchmarks = existing.get("benchmarks", {})
         if isinstance(existing_benchmarks.get("metrics"), dict):
@@ -125,16 +154,11 @@ def build_claims_document(
         if not resolved_recorded_date and isinstance(existing_benchmarks.get("recordedDate"), str):
             resolved_recorded_date = existing_benchmarks["recordedDate"]
 
-    if results_path and results_path.is_file():
-        recorded = load_ndjson_metrics(results_path)
-        if not recorded:
-            raise ValueError(f"Benchmark results file is empty: {results_path}")
-        metrics.update(recorded)
-        if not recorded_date:
-            resolved_recorded_date = datetime.date.today().isoformat()
-
     if not resolved_recorded_date:
         resolved_recorded_date = datetime.date.today().isoformat()
+    if measured_commit == "unknown":
+        measured_commit = None
+    resolved_commit = commit or measured_commit or git_output(repo_root, "rev-parse", "HEAD") or ("0" * 40)
 
     now_iso = generated_at or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -157,7 +181,7 @@ def build_claims_document(
         "benchmarks": {
             "configuration": "release",
             "recordedDate": resolved_recorded_date,
-            "source": "Tests/ExpanderEngineTests/AuditBenchmarkTests.swift",
+            "source": "Scripts/run-benchmarks.sh",
             "metrics": dict(sorted(metrics.items())),
         },
     }
@@ -166,7 +190,7 @@ def build_claims_document(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Emit docs/benchmarks/devtype-claims.json")
     parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[1])
-    parser.add_argument("--results", type=Path, default=None, help="NDJSON benchmark results written by BenchmarkGate")
+    parser.add_argument("--report", type=Path, default=None, help="JSON report written by Scripts/run-benchmarks.sh")
     parser.add_argument("--output", type=Path, default=None, help="Destination JSON path")
     parser.add_argument("--tag", default=None, help="Explicit SemVer release tag (vMAJOR.MINOR.PATCH)")
     parser.add_argument("--commit", default=None, help="Explicit git commit SHA")
@@ -181,7 +205,7 @@ def main(argv: list[str] | None = None) -> int:
         repo_root,
         tag=args.tag,
         commit=args.commit,
-        results_path=args.results,
+        report_path=args.report,
         existing_path=output_path,
         recorded_date=args.recorded_date,
         generated_at=args.generated_at,

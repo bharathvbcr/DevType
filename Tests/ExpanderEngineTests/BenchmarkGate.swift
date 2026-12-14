@@ -24,7 +24,7 @@ extension BenchmarkGate {
         let ms = measure(warmup: warmup, runs: runs, body)
         print(String(format: "  %-46@ %8.2f ms (ceiling %.0f ms)", label as NSString, ms, ceilingMs))
         if let metricID {
-            recordMetric(id: metricID, suite: suite, measuredMs: ms, ceilingMs: ceilingMs)
+            recordMetric(id: metricID, suite: suite, measuredMs: ms, ceilingMs: ceilingMs, label: label)
         }
         let result = verdict(measuredMs: ms, ceilingMs: ceilingMs)
         if !result.passed {
@@ -121,5 +121,28 @@ final class BenchmarkGateSelfTests: XCTestCase {
         XCTAssertEqual(parsed["suite"] as? String, "AuditBenchmarkTests")
         XCTAssertEqual(try XCTUnwrap(parsed["measured_ms"] as? Double), 0.88, accuracy: 0.0001)
         XCTAssertEqual(try XCTUnwrap(parsed["ceiling_ms"] as? Double), 25, accuracy: 0.0001)
+    }
+
+    /// devtype-claims.json is built from these lines, so the A/B context a claim rests on
+    /// (its label, the slower arm, the speedup) must survive the one recording format.
+    func testFormatMetricLineCarriesClaimContext() throws {
+        let line = BenchmarkGate.formatMetricLine(
+            id: "ai_markdown.precomputed_constructs_30x",
+            suite: "AIMarkdownStripperTests",
+            measuredMs: 1.5,
+            label: "AIMarkdownStripper precomputed constructs x30 snapshots",
+            comparisonMs: 9,
+            speedup: 6
+        )
+        let data = try XCTUnwrap(String(line.dropFirst(BenchmarkGate.metricLinePrefix.count)).data(using: .utf8))
+        let parsed = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(parsed["label"] as? String, "AIMarkdownStripper precomputed constructs x30 snapshots")
+        XCTAssertEqual(try XCTUnwrap(parsed["comparison_ms"] as? Double), 9, accuracy: 0.0001)
+        XCTAssertEqual(try XCTUnwrap(parsed["speedup"] as? Double), 6, accuracy: 0.0001)
+        XCTAssertNil(parsed["ceiling_ms"], "an absent ceiling must not be written as a number")
+
+        let bare = BenchmarkGate.formatMetricLine(id: "x", suite: "S", measuredMs: 1, comparisonMs: .infinity)
+        XCTAssertFalse(bare.contains("comparison_ms"), "a non-finite comparison must be dropped, not serialised")
+        XCTAssertFalse(bare.contains("label"))
     }
 }

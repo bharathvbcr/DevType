@@ -227,6 +227,35 @@ class BenchmarkRunnerTests(unittest.TestCase):
         self.assertEqual(report["suites"], sorted(self.REQUIRED_SUITES))
         self.assertEqual(len(report["metrics"]), 7)
 
+    def test_report_keeps_claim_context_fields(self) -> None:
+        labelled = {
+            "id": "ai_markdown.precomputed_constructs_30x",
+            "suite": "AIMarkdownStripperTests",
+            "measured_ms": 1.5,
+            "label": "AIMarkdownStripper precomputed constructs x30 snapshots",
+            "comparison_ms": 9.0,
+            "speedup": 6.0,
+        }
+        output = (
+            f"{self._metric_lines()}\n"
+            f"DEVTYPE_BENCH_RESULT {json.dumps(labelled, sort_keys=True)}\n"
+            f"{self._summary(count=8)}"
+        )
+        result, report = self._run_fixture(output)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        assert report is not None
+        entry = report["metrics"]["ai_markdown.precomputed_constructs_30x"]
+        self.assertEqual(entry["label"], "AIMarkdownStripper precomputed constructs x30 snapshots")
+        self.assertEqual(entry["comparison_ms"], 9.0)
+        self.assertEqual(entry["speedup"], 6.0)
+
+    def test_rejects_non_numeric_comparison(self) -> None:
+        bad = {"id": "x.y", "suite": "AuditBenchmarkTests", "measured_ms": 1.0, "comparison_ms": "fast"}
+        output = f"{self._metric_lines()}\nDEVTYPE_BENCH_RESULT {json.dumps(bad)}\n{self._summary(count=8)}"
+        result, _ = self._run_fixture(output)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("comparison_ms", result.stderr)
+
     def test_rejects_skipped_tests_in_summary(self) -> None:
         output = f"{self._metric_lines()}\n{self._summary(count=7, skipped=1)}"
         result, _ = self._run_fixture(output)

@@ -47,27 +47,40 @@ class DocClaimsTests(unittest.TestCase):
         (self.repo / "docs/releases").mkdir(parents=True)
         (self.repo / "docs/ARCHITECTURE.md").write_text("# Architecture\n\nClean copy.\n", encoding="utf-8")
 
-    def emit_fixture(self, tag: str = "v1.2.0"):
-        ndjson = self.repo / "bench.ndjson"
-        ndjson.write_text(
+    def write_report(self, metrics: dict, git_sha: str = "c" * 40) -> Path:
+        report = self.repo / "benchmark-report.json"
+        report.write_text(
             json.dumps(
                 {
-                    "id": "p3_matcher_20k_keystrokes",
-                    "label": "P3 matcher x20k keystrokes (longest 61)",
-                    "measuredMs": 1.69,
-                    "ceilingMs": 40,
-                    "unit": "ms",
-                    "method": "min-of-5",
+                    "schema_version": 1,
+                    "generated_at": "2026-10-14T00:00:00Z",
+                    "git_sha": git_sha,
+                    "configuration": "release",
+                    "executed_tests": 1,
+                    "suites": sorted({m["suite"] for m in metrics.values()}),
+                    "metrics": metrics,
                 }
-            )
-            + "\n",
+            ),
             encoding="utf-8",
+        )
+        return report
+
+    def emit_fixture(self, tag: str = "v1.2.0"):
+        report = self.write_report(
+            {
+                "audit.p3_matcher_20k": {
+                    "suite": "AuditBenchmarkTests",
+                    "label": "P3 matcher x20k keystrokes (longest 61)",
+                    "measured_ms": 1.69,
+                    "ceiling_ms": 40.0,
+                }
+            }
         )
         doc = EMIT.build_claims_document(
             self.repo,
             tag=tag,
             commit="a" * 40,
-            results_path=ndjson,
+            report_path=report,
             recorded_date="2026-10-14",
             generated_at="2026-10-14T00:00:00Z",
         )
@@ -75,6 +88,43 @@ class DocClaimsTests(unittest.TestCase):
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
         return doc
+
+    def test_emitter_reads_the_run_benchmarks_report_and_replaces_stale_metrics(self):
+        self.emit_fixture("v1.2.0")
+        out = self.repo / "docs/benchmarks/devtype-claims.json"
+        report = self.write_report(
+            {
+                "ai_markdown.precomputed_constructs_30x": {
+                    "suite": "AIMarkdownStripperTests",
+                    "label": "AIMarkdownStripper precomputed constructs x30 snapshots",
+                    "measured_ms": 1.234,
+                    "comparison_ms": 9.876,
+                    "speedup": 8.0,
+                }
+            },
+            git_sha="d" * 40,
+        )
+        doc = EMIT.build_claims_document(
+            self.repo, tag="v1.2.0", report_path=report, existing_path=out,
+            generated_at="2026-10-14T00:00:00Z",
+        )
+        metrics = doc["benchmarks"]["metrics"]
+        self.assertEqual(list(metrics), ["ai_markdown.precomputed_constructs_30x"],
+                         "a fresh run must not keep metrics from the previous file")
+        entry = metrics["ai_markdown.precomputed_constructs_30x"]
+        self.assertEqual(entry["measuredMs"], 1.23)
+        self.assertEqual(entry["comparisonMs"], 9.88)
+        self.assertEqual(entry["speedup"], 8.0)
+        self.assertEqual(doc["commit"], "d" * 40, "commit must be the measured commit from the report")
+        self.assertEqual(doc["benchmarks"]["recordedDate"], "2026-10-14")
+
+    def test_emitter_rejects_a_debug_report(self):
+        report = self.write_report({"a.b": {"suite": "S", "measured_ms": 1.0}})
+        data = json.loads(report.read_text(encoding="utf-8"))
+        data["configuration"] = "debug"
+        report.write_text(json.dumps(data), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            EMIT.build_claims_document(self.repo, tag="v1.2.0", report_path=report)
 
     def test_emitter_and_verifier_pass_on_matching_fixture(self):
         doc = self.emit_fixture("v1.2.0")
