@@ -171,6 +171,39 @@ final class InlineKeyGuardrailsTests: XCTestCase {
         XCTAssertFalse(skippedAfterKey.hasInlineKey)
     }
 
+    /// The import diagnostic (`MacroParser.hasInlineKey(in:)`) and the runtime refusal
+    /// (`MacroRenderer.expand(...).hasInlineKey`) must agree on every snippet without optional
+    /// fill parts, including tokens that render empty this time.
+    func testImportDiagnosticAndRuntimeRefusalAgreeOnInlineKeys() {
+        let cases: [(template: String, inline: Bool)] = [
+            ("Jane%key:tab%Doe", true),
+            ("%key:tab%%clipboard%", true),
+            ("%key:tab%%snippet:sig%", true),
+            ("%key:tab%%filltext:name=Last%", true),
+            ("%key:tab%%|", true),
+            ("Hello%key:enter%", false),
+            ("Hello%key:tab%%key:enter%", false),
+            ("%clipboard%%key:enter%", false)
+        ]
+        for (template, inline) in cases {
+            let tokens = MacroParser.parse(template)
+            XCTAssertEqual(MacroParser.hasInlineKey(in: tokens), inline, "import diagnostic for \(template)")
+            // An empty clipboard and an empty fill value used to slip past the runtime check,
+            // which judged by rendered length, while the import diagnostic flagged them.
+            let runtime = MacroRenderer.expand(content: template, fillValues: [0: ""], clipboardText: "")
+            XCTAssertEqual(runtime.hasInlineKey, inline, "runtime refusal for \(template)")
+        }
+
+        // An optional part that is off is skipped at runtime; the static check cannot know
+        // the user's choice, so it warns (a superset, never a subset, of runtime refusals).
+        let optional = "Hello%key:enter%%fillpart:name=Extra:default=no%World%fillpartend%"
+        XCTAssertTrue(MacroParser.hasInlineKey(in: MacroParser.parse(optional)))
+        XCTAssertTrue(
+            MacroRenderer.expand(content: optional, fillValues: [0: "yes"], clipboardText: "").hasInlineKey,
+            "Switching the optional part on puts content after the key and must be refused"
+        )
+    }
+
     // MARK: - TextInjectionPipeline refusal before trigger mutation
 
     func testPipelineRefusesInlineKeySnippetWithoutErasingTriggerOrMutatingClipboard() throws {

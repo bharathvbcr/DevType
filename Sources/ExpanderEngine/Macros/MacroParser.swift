@@ -479,22 +479,37 @@ public enum MacroParser {
         }
     }
 
-    /// Returns `true` when any `.key` token precedes content-producing tokens in `tokens`.
+    /// The one owner of "this token puts content (or the caret) where a `%key:` would no
+    /// longer be trailing". Decided by the token's kind, never by what it rendered to: a
+    /// `%clipboard%` or a fill field after a key is inline whether or not it happens to be empty
+    /// this time, so the import diagnostic and the runtime refusal cannot disagree on it.
+    static func placesContentAfterKey(_ token: MacroToken) -> Bool {
+        switch token {
+        case .text(let s):
+            return !s.isEmpty
+        case .fillText, .fillArea, .fillPopup, .snippet, .clipboard,
+             .cursor, .date, .uuid, .random, .counter:
+            return true
+        case .key, .fillPartStart, .fillPartEnd, .caseStart, .caseEnd:
+            return false
+        }
+    }
+
+    /// Returns `true` when any `.key` token precedes a content-producing token in `tokens`.
     /// Keys appearing only at the end of the token stream (followed at most by other `.key`
-    /// tokens or closing structural markers) are considered trailing and return `false`.
+    /// tokens or structural markers) are trailing and return `false`.
+    ///
+    /// Static, so it cannot know which optional fill parts the user will switch off: content
+    /// inside a `%fillpart%` counts here, while the render path (`renderDocument`) skips a part
+    /// that is off. The import diagnostic is therefore a superset of runtime refusals, never
+    /// a subset. Every other token is judged by `placesContentAfterKey` on both paths.
     public static func hasInlineKey(in tokens: [MacroToken]) -> Bool {
         var sawKey = false
         for token in tokens {
-            switch token {
-            case .key:
+            if case .key = token {
                 sawKey = true
-            case .text(let s) where s.isEmpty:
-                break
-            case .text, .fillText, .fillArea, .fillPopup, .snippet, .clipboard,
-                 .cursor, .date, .uuid, .random, .counter:
-                if sawKey { return true }
-            case .fillPartStart, .fillPartEnd, .caseStart, .caseEnd:
-                break
+            } else if sawKey, placesContentAfterKey(token) {
+                return true
             }
         }
         return false
@@ -585,7 +600,9 @@ public enum MacroParser {
                 }
                 continue
             }
-            let lengthBefore = out.length
+            if sawKey, placesContentAfterKey(token) {
+                hasInlineKey = true
+            }
             switch token {
             case .text(let s):
                 out.append(s)
@@ -603,7 +620,6 @@ public enum MacroParser {
                 trailingKeys.append(k)
                 sawKey = true
             case .cursor:
-                if sawKey { hasInlineKey = true }
                 out.cursor()
             case .date(let format):
                 // Named presets (us, full, iso, …), raw DateFormatter patterns, and `:+1d`
@@ -629,9 +645,6 @@ public enum MacroParser {
                 out.addCase(open.transform, from: open.start)
             case .fillPartStart, .fillPartEnd:
                 break
-            }
-            if sawKey, out.length > lengthBefore {
-                hasInlineKey = true
             }
         }
 
