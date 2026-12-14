@@ -76,7 +76,13 @@ final class AIPreferencesCoverageTests: XCTestCase {
         XCTAssertFalse(SnippetTagSuggester.isActive)
         XCTAssertFalse(PaletteToolRouter.shouldAttemptRouting(query: "valid query"))
         let readiness = await AITransformCorrector(kind: .proofread).probe()
-        XCTAssertEqual(readiness, .requiresConfiguration(.missingModelDownload))
+        XCTAssertEqual(readiness, .requiresConfiguration(.disabledInSettings))
+
+        // The AI master switch off reports the same setting reason, not a missing download.
+        VoicePreferences.isProofreadBeforeInsertEnabled = true
+        AIPreferences.isEnabled = false
+        let disabledReadiness = await AITransformCorrector(kind: .proofread).probe()
+        XCTAssertEqual(disabledReadiness, .requiresConfiguration(.disabledInSettings))
     }
 
     func testTypedTriggersMigrationKeepsPassiveCachingForExplicitlyEnabledUpgrades() throws {

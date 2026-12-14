@@ -45,8 +45,10 @@ public final class AITransformCorrector: TranscriptCorrector, @unchecked Sendabl
     }
 
     public func probe() async -> ProviderReadiness {
+        // Switched off by the user: report that, not a missing model download, so nothing
+        // offers an install for a provider that only needs a setting turned back on.
         guard AIPreferences.isEnabled, VoicePreferences.isProofreadBeforeInsertEnabled else {
-            return .requiresConfiguration(.missingModelDownload)
+            return .requiresConfiguration(.disabledInSettings)
         }
         guard AITextTransformSupport.isRunningOnCompatibleOS else {
             return .incompatible(reason: .modelNotFound)

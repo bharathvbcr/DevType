@@ -208,6 +208,9 @@ public enum ConfigurationRequirement: String, Codable, Sendable, Equatable {
     case missingEndpoint
     case missingModelDownload
     case invalidEndpointFormat
+    /// The provider is switched off by a user preference (for example the AI master switch or
+    /// "Proofread before insert"), not missing anything it could download or be given.
+    case disabledInSettings
 }
 
 public enum ProviderReadiness: Sendable, Equatable {
