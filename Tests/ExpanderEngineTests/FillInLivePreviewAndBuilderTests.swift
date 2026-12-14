@@ -100,6 +100,157 @@ final class FillInLivePreviewAndBuilderTests: XCTestCase {
         XCTAssertNil(disabled.fieldRanges[0])
     }
 
+    // MARK: - Deduplicated named fill-in fields
+
+    func testRepeatedNamedValueFieldsDeduplicateAndRenderAllOccurrences() {
+        let context = MacroRenderContext(clipboardText: "")
+        let template = "Hi %filltext:name=Customer:default=Ada% (%filltext:name= Customer :default=Ignored%). Plan: %fillpopup:name=Tier:free:pro% / %fillpopup:name=Tier:other%. Notes: %fillarea:name=Notes:default=First% | %fillarea:name=Notes:default=Second%."
+        let probe = MacroRenderer.expand(content: template, context: context)
+
+        XCTAssertTrue(probe.needsFillIn)
+        XCTAssertEqual(
+            probe.fillFields,
+            [
+                FillField(id: 0, name: "Customer", kind: .text, defaultValue: "Ada"),
+                FillField(id: 1, name: "Tier", kind: .popup(options: ["free", "pro"]), defaultValue: ""),
+                FillField(id: 2, name: "Notes", kind: .area, defaultValue: "First")
+            ]
+        )
+
+        // Default values fall back to each canonical first-occurrence default.
+        let defaultPreview = MacroRenderer.preview(content: template, fillValues: [:], context: context)
+        XCTAssertNil(defaultPreview.failure)
+        XCTAssertEqual(defaultPreview.text, "Hi Ada (Ada). Plan: free / free. Notes: First | First.")
+
+        let values: [Int: String] = [0: "Grace", 1: "pro", 2: "Line 1\nLine 2"]
+        let preview = MacroRenderer.preview(content: template, fillValues: values, context: context)
+        let expanded = MacroRenderer.expand(content: template, fillValues: values, context: context)
+        XCTAssertNil(preview.failure)
+        XCTAssertEqual(preview.text, "Hi Grace (Grace). Plan: pro / pro. Notes: Line 1\nLine 2 | Line 1\nLine 2.")
+        XCTAssertEqual(expanded.text, preview.text)
+
+        let nsText = preview.text as NSString
+        XCTAssertEqual(preview.fieldRanges[0]?.map { nsText.substring(with: $0) }, ["Grace", "Grace"])
+        XCTAssertEqual(preview.fieldRanges[1]?.map { nsText.substring(with: $0) }, ["pro", "pro"])
+        XCTAssertEqual(preview.fieldRanges[2]?.map { nsText.substring(with: $0) }, ["Line 1\nLine 2", "Line 1\nLine 2"])
+    }
+
+    func testRepeatedNamedPartFieldsShareOneToggleAndStaySeparateFromValueFields() {
+        let context = MacroRenderContext(clipboardText: "")
+        let template = "Title: %filltext:name=Footer:default=Hello% %fillpart:name=Footer:default=yes%[Part A]%fillpartend% %fillpart:name=Footer:default=no%[Part B]%fillpartend%"
+        let probe = MacroRenderer.expand(content: template, context: context)
+
+        XCTAssertEqual(
+            probe.fillFields,
+            [
+                FillField(id: 0, name: "Footer", kind: .text, defaultValue: "Hello"),
+                FillField(id: 1, name: "Footer", kind: .part, defaultValue: "yes")
+            ]
+        )
+
+        let defaultPreview = MacroRenderer.preview(content: template, fillValues: [:], context: context)
+        XCTAssertEqual(defaultPreview.text, "Title: Hello [Part A] [Part B]")
+        let defaultNS = defaultPreview.text as NSString
+        XCTAssertEqual(defaultPreview.fieldRanges[0]?.map { defaultNS.substring(with: $0) }, ["Hello"])
+        XCTAssertEqual(defaultPreview.fieldRanges[1]?.map { defaultNS.substring(with: $0) }, ["[Part A]", "[Part B]"])
+
+        let disabled = MacroRenderer.preview(content: template, fillValues: [0: "Updated", 1: "no"], context: context)
+        XCTAssertEqual(disabled.text, "Title: Updated  ")
+        let disabledNS = disabled.text as NSString
+        XCTAssertEqual(disabled.fieldRanges[0]?.map { disabledNS.substring(with: $0) }, ["Updated"])
+        XCTAssertNil(disabled.fieldRanges[1])
+    }
+
+    func testUnnamedFillFieldsRemainUnlinkedWithDistinctIDs() {
+        let context = MacroRenderContext(clipboardText: "")
+        let template = "%filltext:default=A% / %filltext:name=   :default=B% / %filltext:default=C%"
+        let probe = MacroRenderer.expand(content: template, context: context)
+
+        XCTAssertEqual(probe.fillFields.map(\.id), [0, 1, 2])
+        let preview = MacroRenderer.preview(
+            content: template,
+            fillValues: [0: "One", 1: "Two", 2: "Three"],
+            context: context
+        )
+        XCTAssertEqual(preview.text, "One / Two / Three")
+        let nsText = preview.text as NSString
+        XCTAssertEqual(preview.fieldRanges[0]?.map { nsText.substring(with: $0) }, ["One"])
+        XCTAssertEqual(preview.fieldRanges[1]?.map { nsText.substring(with: $0) }, ["Two"])
+        XCTAssertEqual(preview.fieldRanges[2]?.map { nsText.substring(with: $0) }, ["Three"])
+    }
+
+    func testRepeatedFieldWithFirstOccurrenceInsideDisabledPartStillResolvesCanonicalID() {
+        let context = MacroRenderContext(clipboardText: "")
+        let template = "%fillpart:name=Intro:default=no%Hi %filltext:name=Name:default=Ada%! %fillpartend%Thanks, %filltext:name=Name%!"
+        let probe = MacroRenderer.expand(content: template, context: context)
+
+        XCTAssertEqual(
+            probe.fillFields,
+            [
+                FillField(id: 0, name: "Intro", kind: .part, defaultValue: "no"),
+                FillField(id: 1, name: "Name", kind: .text, defaultValue: "Ada")
+            ]
+        )
+
+        let defaultWhenSkipped = MacroRenderer.preview(content: template, fillValues: [0: "no"], context: context)
+        XCTAssertEqual(defaultWhenSkipped.text, "Thanks, Ada!")
+        let defaultNS = defaultWhenSkipped.text as NSString
+        XCTAssertEqual(defaultWhenSkipped.fieldRanges[1]?.map { defaultNS.substring(with: $0) }, ["Ada"])
+
+        let customWhenSkipped = MacroRenderer.preview(content: template, fillValues: [0: "no", 1: "Grace"], context: context)
+        XCTAssertEqual(customWhenSkipped.text, "Thanks, Grace!")
+        let customNS = customWhenSkipped.text as NSString
+        XCTAssertEqual(customWhenSkipped.fieldRanges[1]?.map { customNS.substring(with: $0) }, ["Grace"])
+
+        let enabled = MacroRenderer.expand(content: template, fillValues: [0: "yes", 1: "Grace"], context: context)
+        XCTAssertEqual(enabled.text, "Hi Grace! Thanks, Grace!")
+    }
+
+    func testEspansoImportedFormWithRepeatedFieldDeduplicatesToSingleInput() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-espanso-dedup-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+
+        let yaml = """
+        matches:
+          - trigger: ":repeat"
+            label: "Repeated Form Field"
+            form: |
+              Hello [[name]], welcome back [[name]]!
+            form_fields:
+              name:
+                default: "Ada"
+        """
+        try yaml.write(to: dir.appendingPathComponent("forms.yml"), atomically: true, encoding: .utf8)
+
+        let imported = try EspansoImporter.importFrom(dir)
+        let snippet = try XCTUnwrap(imported.groups.flatMap(\.snippets).first { $0.triggerKeyword == ":repeat" })
+
+        let context = MacroRenderContext(clipboardText: "")
+        let probe = MacroRenderer.expand(content: snippet.replacementText, context: context)
+        XCTAssertTrue(probe.needsFillIn)
+        XCTAssertEqual(
+            probe.fillFields,
+            [FillField(id: 0, name: "name", kind: .text, defaultValue: "Ada")]
+        )
+
+        let preview = MacroRenderer.preview(
+            content: snippet.replacementText,
+            fillValues: [0: "Grace"],
+            context: context
+        )
+        let expanded = MacroRenderer.expand(
+            content: snippet.replacementText,
+            fillValues: [0: "Grace"],
+            context: context
+        )
+        XCTAssertEqual(preview.text.trimmingCharacters(in: .whitespacesAndNewlines), "Hello Grace, welcome back Grace!")
+        XCTAssertEqual(expanded.text, preview.text)
+        let nsText = preview.text as NSString
+        XCTAssertEqual(preview.fieldRanges[0]?.map { nsText.substring(with: $0) }, ["Grace", "Grace"])
+    }
+
     // MARK: - FillInBuilder.locateToken & FillInSpec round-trip
 
     func testLocateTokenParsesAllFourFillInKindsAndRoundTrips() throws {
