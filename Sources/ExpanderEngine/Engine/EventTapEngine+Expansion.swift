@@ -739,6 +739,47 @@ extension EventTapEngine {
         }
     }
 
+    /// Validates policy and per-snippet SHA-256 trust before any subprocess is spawned.
+    private func validateScriptExecutionAllowed(
+        snippet: SnippetModel,
+        commands: [ScriptCommandDescriptor],
+        erasePlan: ErasePlan,
+        swallowed: SwallowedKey
+    ) -> Bool {
+        if snippet.isSecret {
+            refuseAfterSwallow(
+                reason: "Shell/script macros are blocked in secret snippets",
+                drop: .renderFailed,
+                erasePlan: erasePlan,
+                swallowed: swallowed
+            )
+            notifyScriptMacroHint(titleKey: "script.toast.blocked.title", messageKey: "script.error.secretBlocked")
+            return false
+        }
+        guard ScriptMacroPreferences.isEnabled() else {
+            refuseAfterSwallow(
+                reason: "Shell/script macros are disabled in Preferences",
+                drop: .renderFailed,
+                erasePlan: erasePlan,
+                swallowed: swallowed
+            )
+            notifyScriptMacroHint(titleKey: "script.toast.disabled.title", messageKey: "script.error.disabled")
+            return false
+        }
+        guard let hash = ScriptMacroExtractor.contentHash(for: commands),
+              ScriptTrustLedger.shared.isApproved(snippetID: snippet.id, contentHash: hash) else {
+            refuseAfterSwallow(
+                reason: "Shell/script macro requires approval",
+                drop: .renderFailed,
+                erasePlan: erasePlan,
+                swallowed: swallowed
+            )
+            notifyScriptMacroHint(titleKey: "script.toast.unapproved.title", messageKey: "script.error.unapproved")
+            return false
+        }
+        return true
+    }
+
     /// Records refuse and reinjects the swallowed key while `isExpanding` still suppresses rematch.
     ///
     /// The one owner of "a matched expansion was abandoned after the claim": `drop` is required,
@@ -804,47 +845,6 @@ extension EventTapEngine {
             }
         }
         poll(remaining: max(0, maxPolls))
-    }
-
-    /// Validates policy and per-snippet SHA-256 trust before any subprocess is spawned.
-    private func validateScriptExecutionAllowed(
-        snippet: SnippetModel,
-        commands: [ScriptCommandDescriptor],
-        erasePlan: ErasePlan,
-        swallowed: SwallowedKey
-    ) -> Bool {
-        if snippet.isSecret {
-            refuseAfterSwallow(
-                reason: "Shell/script macros are blocked in secret snippets",
-                drop: .renderFailed,
-                erasePlan: erasePlan,
-                swallowed: swallowed
-            )
-            notifyScriptMacroHint(titleKey: "script.toast.blocked.title", messageKey: "script.error.secretBlocked")
-            return false
-        }
-        guard ScriptMacroPreferences.isEnabled() else {
-            refuseAfterSwallow(
-                reason: "Shell/script macros are disabled in Preferences",
-                drop: .renderFailed,
-                erasePlan: erasePlan,
-                swallowed: swallowed
-            )
-            notifyScriptMacroHint(titleKey: "script.toast.disabled.title", messageKey: "script.error.disabled")
-            return false
-        }
-        guard let hash = ScriptMacroExtractor.contentHash(for: commands),
-              ScriptTrustLedger.shared.isApproved(snippetID: snippet.id, contentHash: hash) else {
-            refuseAfterSwallow(
-                reason: "Shell/script macro requires approval",
-                drop: .renderFailed,
-                erasePlan: erasePlan,
-                swallowed: swallowed
-            )
-            notifyScriptMacroHint(titleKey: "script.toast.unapproved.title", messageKey: "script.error.unapproved")
-            return false
-        }
-        return true
     }
 
     /// Whether a script expansion that failed after `_isExpanding` was released puts the swallowed
