@@ -323,6 +323,48 @@ final class VoiceHistoryAndRetranscriptionTests: XCTestCase {
         XCTAssertTrue(service.recentHistory(baseDirectory: base).map(\.id).contains(liveID))
     }
 
+    func testDiskCapNeverEvictsUndeliveredSessions() throws {
+        let base = try makeTempDir(named: "disk-cap-undelivered")
+        defer { try? FileManager.default.removeItem(at: base) }
+        let store = VoiceSessionStore(baseDirectory: base)
+        let now = Date()
+        let undeliveredID = try writePersistedSession(
+            store: store,
+            createdAt: now.addingTimeInterval(-300),
+            rawText: "only copy",
+            finalText: "Only copy of this.",
+            bundleID: "com.example.app",
+            delivered: false,
+            audioByteCount: 1_000
+        )
+        let deliveredID = try writePersistedSession(
+            store: store,
+            createdAt: now.addingTimeInterval(-100),
+            rawText: "delivered",
+            finalText: "Delivered.",
+            bundleID: "com.example.app",
+            delivered: true,
+            audioByteCount: 1_000
+        )
+        let service = VoiceRecoveryService(sessionStore: store, liveSessions: VoiceLiveSessionRegistry())
+        // A zero-byte cap cannot be met by audio eviction alone; phase 2 runs.
+        let report = service.pruneReport(
+            olderThan: 7 * 24 * 3_600,
+            audioOlderThan: nil,
+            keepingAtMost: 50,
+            maxDiskBytes: 0,
+            baseDirectory: base,
+            now: now
+        )
+        XCTAssertNil(service.session(id: deliveredID, baseDirectory: base), "delivered sessions are evictable")
+        let kept = try XCTUnwrap(
+            service.session(id: undeliveredID, baseDirectory: base),
+            "the disk cap must not delete the only copy of undelivered text"
+        )
+        XCTAssertEqual(kept.finalTranscript?.text, "Only copy of this.")
+        XCTAssertEqual(report.removedSessions, 1)
+    }
+
     // MARK: - Isolated Offline Re-transcription
 
     func testRetranscribeSavesUpdatedTranscriptsAndPreservesManifestAndReceipt() async throws {

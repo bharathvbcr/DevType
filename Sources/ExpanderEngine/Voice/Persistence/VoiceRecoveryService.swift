@@ -391,6 +391,7 @@ public final class VoiceRecoveryService: Sendable {
                 audioFileURL: currentAudioURL,
                 createdAt: session.snapshot.createdAt,
                 isRecovery: !session.isDelivered && !Self.recoveredText(session).isEmpty,
+                isDelivered: session.isDelivered,
                 audioBytes: currentAudioBytes,
                 totalBytes: currentTotalBytes
             )
@@ -424,13 +425,24 @@ public final class VoiceRecoveryService: Sendable {
                 }
             }
 
-            // Phase 2: If lightweight JSON still exceeds the disk cap, evict oldest sessions.
-            while totalRetainedBytes > maxDiskBytes, let evicted = retained.popLast() {
-                if discardDirectory(at: evicted.directoryURL) {
+            // Phase 2: If lightweight JSON still exceeds the disk cap, evict the oldest delivered
+            // sessions. Undelivered ones are the only copy of text the user never received; the
+            // disk cap never deletes them (the session-count cap still bounds them).
+            var index = retained.count - 1
+            while totalRetainedBytes > maxDiskBytes, index >= 0 {
+                let candidate = retained[index]
+                if candidate.isDelivered, discardDirectory(at: candidate.directoryURL) {
                     removedSessions += 1
-                    freedBytes += evicted.totalBytes
-                    totalRetainedBytes = max(0, totalRetainedBytes - evicted.totalBytes)
+                    freedBytes += candidate.totalBytes
+                    totalRetainedBytes = max(0, totalRetainedBytes - candidate.totalBytes)
+                    retained.remove(at: index)
                 }
+                index -= 1
+            }
+            if totalRetainedBytes > maxDiskBytes {
+                DevTypeLog.voice.error(
+                    "[Voice] history disk cap exceeded by undelivered sessions; kept \(totalRetainedBytes, privacy: .public) bytes over a \(maxDiskBytes, privacy: .public)-byte cap"
+                )
             }
         }
 
@@ -551,6 +563,7 @@ public final class VoiceRecoveryService: Sendable {
         var audioFileURL: URL?
         let createdAt: Date
         let isRecovery: Bool
+        let isDelivered: Bool
         var audioBytes: Int64
         var totalBytes: Int64
     }
