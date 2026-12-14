@@ -77,8 +77,15 @@ extension AppDelegate {
         case .voiceDictation:
             VoiceDictationController.shared.toggleDictation(sourceApp: sourceApp)
 
+        case .openTranscriptionStudio:
+            openTranscriptionStudio(nil)
+
         case .speakSelection:
             runPaletteSpeakSelection(sourceApp: sourceApp, selection: selection)
+
+        case .togglePauseSpeaking:
+            togglePauseSpeaking(nil)
+            sourceApp?.activate()
 
         case .stopSpeaking:
             speechSelectionGeneration &+= 1
@@ -195,17 +202,52 @@ extension AppDelegate {
         // The master AI switch above still does: this action lives on the AI surface, and
         // a user who turned that surface off should not find one of its rows still firing.
         if kind.requiresModel {
-            switch AITextTransformSupport.availability {
-            case .available:
-                break
-            case .unavailable(let reason):
-                DevTypeAlert.info(
-                    title: loc.s("ai.alert.unavailable.title"),
-                    message: AITransformFlow.localizedAvailability(reason, loc: loc)
+            let syncAvailability = AITextTransformSupport.availability
+            if case .available = syncAvailability {
+                continuePaletteAI(
+                    kind: kind,
+                    customInstructions: customInstructions,
+                    sourceApp: sourceApp,
+                    selection: selection
                 )
                 return
             }
+            let generation = paletteAIGeneration
+            Task { @MainActor [weak self] in
+                let availability = await AITransformRouter.shared.availability()
+                guard let self, generation == self.paletteAIGeneration else { return }
+                switch availability {
+                case .available:
+                    self.continuePaletteAI(
+                        kind: kind,
+                        customInstructions: customInstructions,
+                        sourceApp: sourceApp,
+                        selection: selection
+                    )
+                case .unavailable(let reason):
+                    DevTypeAlert.info(
+                        title: self.loc.s("ai.alert.unavailable.title"),
+                        message: AITransformFlow.localizedAvailability(reason, loc: self.loc)
+                    )
+                }
+            }
+            return
         }
+
+        continuePaletteAI(
+            kind: kind,
+            customInstructions: customInstructions,
+            sourceApp: sourceApp,
+            selection: selection
+        )
+    }
+
+    private func continuePaletteAI(
+        kind: AITransformKind,
+        customInstructions: String?,
+        sourceApp: NSRunningApplication?,
+        selection: SelectionReader.Outcome
+    ) {
 
         switch selection {
         case .selection(let resolved):
@@ -298,17 +340,18 @@ extension AppDelegate {
         sourceApp: NSRunningApplication?
     ) {
         let picked = AIActionSelection(kind: kind, customInstructions: customInstructions)
-        AITransformFlow.run(
+        AITransformFlow.resolvePromptAndRun(
             input: resolved.text,
-            kind: picked.kind,
+            picked: picked,
             sourceApp: sourceApp,
-            customInstructions: picked.customInstructions,
             forcePreview: picked.requiresPreview,
             replacing: resolved.replacement,
-            loc: loc
-        ) { [weak self] text, app, replacing in
-            self?.injectAIReplacement(text: text, sourceApp: app, replacing: replacing)
-        }
+            nestedSnippetLookup: nestedSnippetLookup(),
+            loc: loc,
+            onInject: { [weak self] text, app, replacing in
+                self?.injectAIReplacement(text: text, sourceApp: app, replacing: replacing)
+            }
+        )
     }
 
     private func presentPaletteSelectionFailure(
@@ -322,7 +365,7 @@ extension AppDelegate {
         sourceApp?.activate()
     }
 
-    private func runPaletteSpeakSelection(
+    func runPaletteSpeakSelection(
         sourceApp: NSRunningApplication?,
         selection: SelectionReader.Outcome
     ) {
@@ -330,14 +373,13 @@ extension AppDelegate {
         switch selection {
         case .selection(let resolved):
             sourceApp?.activate()
-            guard !SelectionReader.isBlankSelection(resolved.text) else { return }
-            speechController.speak(resolved.text)
+            speakAdmittedSelection(resolved)
 
         case .failure(.noFocusedElement):
             guard let sourceApp else {
-                ToastPanel.show(
+                speakSelectionToastPresenter(
                     SelectionReader.Failure.noFocusedElement.message(loc: loc),
-                    symbol: "exclamationmark.triangle.fill"
+                    "exclamationmark.triangle.fill"
                 )
                 return
             }
@@ -346,21 +388,21 @@ extension AppDelegate {
 
         case .failure(let failure):
             sourceApp?.activate()
-            ToastPanel.show(
+            speakSelectionToastPresenter(
                 failure.message(loc: loc),
-                symbol: "exclamationmark.triangle.fill"
+                "exclamationmark.triangle.fill"
             )
         }
     }
 
-    private func retryPaletteSpeechSelectionAfterFocus(
+    func retryPaletteSpeechSelectionAfterFocus(
         sourceApp: NSRunningApplication,
         remainingPolls: Int = SelectionReader.sourceFocusMaxPolls
     ) {
         let generation = speechSelectionGeneration
         switch SelectionReader.sourceFocusRetryDecision(
             sourcePID: sourceApp.processIdentifier,
-            frontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+            frontmostPID: frontmostPIDProvider(),
             sourceTerminated: sourceApp.isTerminated,
             remainingPolls: remainingPolls
         ) {
@@ -376,24 +418,15 @@ extension AppDelegate {
             }
 
         case .read:
-            SelectionReader.readSelectionForExplicitUserAction { [weak self] outcome in
+            speakSelectionReader { [weak self] outcome in
                 guard let self, self.speechSelectionGeneration == generation else { return }
-                switch outcome {
-                case .selection(let resolved):
-                    guard !SelectionReader.isBlankSelection(resolved.text) else { return }
-                    self.speechController.speak(resolved.text)
-                case .failure(let failure):
-                    ToastPanel.show(
-                        failure.message(loc: self.loc),
-                        symbol: "exclamationmark.triangle.fill"
-                    )
-                }
+                self.handleSpeakSelectionOutcome(outcome)
             }
 
         case .fail:
-            ToastPanel.show(
+            speakSelectionToastPresenter(
                 SelectionReader.Failure.noFocusedElement.message(loc: loc),
-                symbol: "exclamationmark.triangle.fill"
+                "exclamationmark.triangle.fill"
             )
         }
     }
@@ -476,8 +509,16 @@ extension AppDelegate {
     }
 
     func presentAIPalette() {
-        AITransformFlow.presentFromHotkey { [weak self] text, sourceApp, replacing in
-            self?.injectAIReplacement(text: text, sourceApp: sourceApp, replacing: replacing)
-        }
+        AITransformFlow.presentFromHotkey(
+            nestedSnippetLookup: { [weak self] in
+                self?.nestedSnippetLookup() ?? { _ in nil }
+            },
+            onSnippetUsed: { [weak self] snippetID in
+                self?.recordAISnippetUsed(snippetID: snippetID, fallback: nil)
+            },
+            onInject: { [weak self] text, sourceApp, replacing in
+                self?.injectAIReplacement(text: text, sourceApp: sourceApp, replacing: replacing)
+            }
+        )
     }
 }

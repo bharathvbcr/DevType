@@ -16,7 +16,11 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     let voiceModelPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     let voiceEngines = TranscriptionEngine.allCases
     let voiceTonePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let voiceLanguagePopup = NSPopUpButton(frame: .zero, pullsDown: false)
     let voiceLiveDeliveryPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let voiceAudioRetentionPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let voiceTranscriptRetentionPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let voiceHistoryDiskCapPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     let voiceTracingSwitch = NSSwitch()
     let voiceTraceStatusLabel = DevTypeTheme.makeLabel(
         "",
@@ -27,8 +31,15 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     let voiceProofreadSwitch = NSSwitch()
     let appleSpeechAssetButton = NSButton()
     weak var appleSpeechAssetRow: NSView?
-    let whisperServerButton = NSButton()
-    let whisperModelButton = NSButton()
+    let whisperModelPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let whisperDownloadButton = NSButton()
+    let whisperDeleteButton = NSButton()
+    let whisperModelStatusLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .micro,
+        color: DevTypeTheme.textTertiary,
+        wrapping: true
+    )
     lazy var whisperProgressRow = AsyncProgressRowView(
         operationCenter: operationCenter,
         kind: .whisperModelDownload,
@@ -98,12 +109,11 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     var localAICorrectionProviderID: String?
     var appleSpeechReadinessRefresh = AppleSpeechReadinessRefreshLifecycle()
     var appleSpeechReadinessTask: Task<Void, Never>?
-    var whisperReadinessState: WhisperServerSetup.State?
     var whisperModelStatus: WhisperModelStatus?
+    var whisperInstalledModelIDs: Set<String> = []
+    var whisperTotalDiskUsageBytes: Int64 = 0
     var whisperReadinessRefresh = EndpointBoundRefreshLifecycle()
     var whisperReadinessTask: Task<Void, Never>?
-    var whisperActionLifecycle = WhisperActionLifecycle()
-    var whisperServerStartTask: Task<Void, Never>?
     let operationCenter: AsyncOperationCenter
     private var operationCenterObserverToken: UUID?
     private var wasWhisperDownloadActive = false
@@ -130,8 +140,19 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
 
     // Speech Output controls
     let speechSynthesizer: SpeechSynthesizing
+    let voiceSpeechEnabledSwitch = NSSwitch()
+    var voiceSpeechStatusPill: PillBadgeView?
+    let speechControlsContainer = NSStackView()
+    let speechDisabledNoticeLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .micro,
+        color: DevTypeTheme.textTertiary,
+        wrapping: true
+    )
     let voiceSpeechVoicePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let voiceSpeechAutoDetectLanguageSwitch = NSSwitch()
     var voiceSpeechAvailableVoices: [SpeechVoiceDescriptor] = []
+    let voiceSpeechRatePresetsControl = NSSegmentedControl()
     let voiceSpeechRateSlider = NSSlider()
     let voiceSpeechPitchSlider = NSSlider()
     let voiceSpeechVolumeSlider = NSSlider()
@@ -156,7 +177,7 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     init(
         operationCenter: AsyncOperationCenter = .shared,
         onLocalizationBlockingOperationDidEnd: (() -> Void)? = nil,
-        speechSynthesizer: SpeechSynthesizing = AVSpeechOutputService()
+        speechSynthesizer: SpeechSynthesizing = VoiceSpeechController.shared.makePreviewSynthesizer()
     ) {
         self.operationCenter = operationCenter
         self.onLocalizationBlockingOperationDidEnd = onLocalizationBlockingOperationDidEnd
@@ -180,7 +201,6 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         speechSynthesizer.stop()
         appleSpeechReadinessTask?.cancel()
         whisperReadinessTask?.cancel()
-        whisperServerStartTask?.cancel()
         localModelScanTask?.cancel()
         geminiKeyValidationTask?.cancel()
     }
@@ -204,7 +224,6 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
 
     var blocksLocalizationReplacement: Bool {
         geminiKeyValidationLifecycle.isActive
-            || whisperActionLifecycle.activeAction != nil
             || operationCenter.hasPreferencesLocalizationBlockingOperation
     }
 
@@ -235,13 +254,24 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         let permCard = makeVoicePermissionCard()
         let modelsCard = makeVoiceModelsCard()
         let optionsCard = makeVoiceOptionsCard()
+        let historyCard = makeVoiceHistoryCard()
         let perAppToneCard = makeVoicePerAppToneCard()
         let hotkeyCard = makeVoiceHotkeyCard()
         let dictCard = makeVoiceDictionaryCard()
         let triggersCard = makeVoiceTriggersCard()
         let speechOutputCard = makeVoiceSpeechOutputCard()
 
-        let cards = [permCard, modelsCard, optionsCard, perAppToneCard, hotkeyCard, dictCard, triggersCard, speechOutputCard]
+        let cards = [
+            permCard,
+            modelsCard,
+            optionsCard,
+            historyCard,
+            perAppToneCard,
+            hotkeyCard,
+            dictCard,
+            triggersCard,
+            speechOutputCard
+        ]
         for card in cards {
             stack.addArrangedSubview(card)
         }
@@ -279,7 +309,6 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         // Show Checking until this refresh's probe earns Ready again.
         appleSpeechReadiness = nil
         localAICorrectionProviderID = nil
-        whisperReadinessState = nil
         whisperModelStatus = nil
         for engine in voiceEngines {
             let presentation = voiceEngineStatus(
@@ -306,6 +335,13 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         let currentTone = VoicePreferences.tone
         if let index = DictationTone.allCases.firstIndex(of: currentTone) {
             voiceTonePopup.selectItem(at: index)
+        }
+
+        let currentLanguage = VoicePreferences.dictationLanguage
+        if let index = DictationLanguage.curatedOptions.firstIndex(of: currentLanguage) {
+            voiceLanguagePopup.selectItem(at: index)
+        } else {
+            voiceLanguagePopup.selectItem(at: 1) // .system
         }
 
         if let index = VoicePreferences.LiveDeliveryMode.allCases
@@ -368,6 +404,7 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         refreshRemovalButton(for: voiceTriggersTable)
 
         reloadSpeechOutputControls()
+        reloadHistoryRetentionControls()
     }
 
     func controlTextDidChange(_ notification: Notification) {

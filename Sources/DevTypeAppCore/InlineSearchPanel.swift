@@ -103,7 +103,9 @@ enum InlineSearchPanel {
             return insertText.isEmpty ? .ignore : .copyText(insertText)
         case .navigate(let target):
             return .navigate(target)
-        case .ai, .aiCustom, .textOp, .count, .undoAI, .voiceDictation, .speakSelection, .stopSpeaking:
+        case .ai, .aiCustom, .textOp, .count, .undoAI,
+             .voiceDictation, .openTranscriptionStudio,
+             .speakSelection, .togglePauseSpeaking, .stopSpeaking:
             return .ignore
         }
     }

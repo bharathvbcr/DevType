@@ -16,6 +16,19 @@
 "menu.recent" = "Recent Expansions";
 "menu.recent.empty" = "No Recent Expansions";
 "menu.recent.unavailable" = "That recent snippet is no longer available.";
+"menu.recentDictations" = "Recent Dictations";
+"menu.recentDictations.empty" = "No Recent Dictations";
+"menu.recentDictations.clear" = "Clear Recent Dictations";
+"menu.recentDictations.cleared" = "Recent delivered dictations cleared";
+"menu.recentDictations.clear.confirm.title" = "Clear Delivered Dictations?";
+"menu.recentDictations.clear.confirm.message" = "This permanently deletes the audio and transcripts of every delivered dictation. Undelivered dictations are kept.";
+"menu.recentDictations.clear.confirm.action" = "Clear";
+"menu.recentDictations.copied" = "Dictation copied";
+"menu.recentDictations.unavailable" = "That dictation is no longer available.";
+"menu.recentDictations.review" = "Review";
+"menu.recentDictations.state.delivered" = "Delivered";
+"menu.recentDictations.state.undelivered" = "Undelivered";
+"menu.recentDictations.itemTooltip" = "Click to copy transcript. Hold Option to review, re-insert, or delete.";
 "menu.openAtLogin" = "Open at Login";
 "menu.language" = "Language";
 "menu.troubleshooting" = "Troubleshooting";
@@ -244,6 +257,8 @@
 "activity.library.emptyFile.details" = "DevType kept the current snippets instead of treating an empty file as a valid library.";
 "activity.library.saveFailed.title" = "Library Could Not Be Saved";
 "activity.library.saveFailed.details" = "The latest library change was not written to disk. Open Manager and retry.";
+"activity.library.backupFailed.title" = "Library Backup Failed";
+"activity.library.backupFailed.details" = "The latest library change was saved, but DevType could not write a backup beforehand.";
 "activity.library.conflicts.title" = "Snippet Conflicts Need Review";
 "activity.library.conflicts.details" = "%d conflicting snippets need review in Manager.";
 "activity.library.restored.title" = "Library Restored";
@@ -267,6 +282,10 @@
 "activity.recovery.activityDetails" = "%d characters · recorded %@";
 "activity.recovery.title" = "Recovered Dictation";
 "activity.recovery.subtitle" = "Review an undelivered voice session";
+"activity.recovery.subtitle.delivered" = "Review a recent voice dictation";
+"activity.recovery.insertPreviousApp" = "Insert into Previous App";
+"activity.recovery.inserted" = "Dictation inserted into previous app";
+"activity.recovery.noPreviousApp" = "No previous app is available to insert into. Copy the transcript instead.";
 "activity.recovery.guidance" = "This dictation has %d characters and was recorded %@. Its text remains in the retained voice session until you delete it.";
 "activity.recovery.transcript" = "Recovered dictation transcript";
 "activity.recovery.copied" = "Recovered dictation copied";
@@ -294,7 +313,10 @@
 
 /* Speech Triggers */
 "menu.speakSelection" = "Speak Selection";
+"menu.pauseSpeaking" = "Pause Speaking";
+"menu.resumeSpeaking" = "Resume Speaking";
 "home.hotkeys.speakSelection" = "Speak Selection";
+"home.hotkeys.pauseResumeSpeech" = "Pause or Resume Speech";
 
 /* Async Activity Coordinator */
 "activity.ops.header" = "Active Tasks";
@@ -304,6 +326,7 @@
 "activity.op.ai.running" = "Running %@…";
 "activity.op.whisper.title" = "Local Whisper model";
 "activity.op.whisper.downloading" = "Downloading…";
+"activity.op.whisper.downloadingModel" = "Downloading %@…";
 "activity.op.whisper.progress" = "Downloading… %d%%";
 "activity.op.appleSpeech.title" = "Apple Speech model";
 "activity.op.appleSpeech.installing" = "Installing on-device speech assets…";
@@ -313,3 +336,47 @@
 "prefs.general.updates.checking" = "Checking…";
 "ax.activity.hud.title" = "Active Tasks";
 "ax.activity.cancel" = "Cancel %@";
+"menu.transcriptionStudio" = "Transcription Studio…";
+
+/* Crash Reporter & Local Crash History */
+"crash.window.title" = "DevType Crash Reporter";
+"crash.header.title" = "DevType quit unexpectedly";
+"crash.header.subtitle" = "Review what happened and optionally export a local diagnostic bundle.";
+"crash.summary.title" = "Crash Summary";
+"crash.meta.detected" = "Detected: %@";
+"crash.meta.version" = "Version: %@";
+"crash.meta.macOS" = "macOS: %@";
+"crash.meta.exception" = "Exception: %@";
+"crash.meta.queue" = "Faulting queue: %@";
+"crash.meta.ips" = "Crash report: %@";
+"crash.value.uncleanExit" = "Unclean exit";
+"crash.value.unknown" = "unknown";
+"crash.value.unavailable" = "unavailable";
+"crash.value.none" = "none";
+"crash.sections.title" = "Included Diagnostic Sections";
+"crash.toggle.identity" = "Include binary identity & capabilities";
+"crash.toggle.logs" = "Include recent diagnostic logs (OSLog & mirror)";
+"crash.toggle.ips" = "Include validated .ips crash report";
+"crash.toggle.ips.named" = "Include validated .ips crash report (%@)";
+"crash.toggle.ips.unavailable" = "Include validated .ips crash report (not available)";
+"crash.privacy.note" = "Nothing is sent automatically. All crash records stay on your Mac unless you attach the exported .zip bundle to a GitHub issue.";
+"crash.preview.title" = "Bundle Contents Preview";
+"crash.preview.loading" = "Loading diagnostic preview…";
+"crash.status.ready" = "Choose which sections to include, then export a .zip bundle or dismiss.";
+"crash.status.exporting" = "Exporting diagnostic bundle…";
+"crash.status.exported" = "Exported %@. You can reveal it in Finder or attach it to a GitHub issue.";
+"crash.status.exportFailed" = "Could not export the diagnostic bundle. Check folder permissions and try again.";
+"crash.action.export" = "Export Bundle…";
+"crash.action.reveal" = "Reveal in Finder";
+"crash.action.reportIssue" = "Report Issue";
+"crash.action.dismiss" = "Dismiss";
+"crash.export.panel.title" = "Export Crash Diagnostic Bundle";
+"crash.export.panel.prompt" = "Export";
+"crash.export.panel.message" = "Choose where to save the sanitized .zip crash diagnostic bundle.";
+"diagnostics.crashes.title" = "Crash History";
+"diagnostics.crashes.hint" = "Recent unclean exits recorded locally on this Mac. Select an incident to inspect or export a diagnostic bundle.";
+"diagnostics.crashes.empty" = "No local crashes recorded.";
+"diagnostics.crashes.selector" = "Recorded crash incidents";
+"diagnostics.crashes.item" = "%@ — %@ (%@)";
+"diagnostics.crashes.export" = "Export Bundle…";
+"diagnostics.crashes.inspect" = "Inspect & Report…";

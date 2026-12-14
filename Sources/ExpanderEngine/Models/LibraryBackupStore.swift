@@ -26,6 +26,12 @@ public final class LibraryBackupStore {
         case preOverwrite = "pre-overwrite"
         /// The library a "Restore from Backup…" replaced.
         case preRestore = "pre-restore"
+        /// The library a "Reset to Defaults" replaced.
+        case preReset = "pre-reset"
+        /// The library a `.replaceGroup` import replaced.
+        case preReplaceImport = "pre-replace-import"
+        /// The library a group deletion or bulk snippet removal replaced.
+        case preBulkDelete = "pre-bulk-delete"
         /// A library already at a Save As destination.
         case preSaveAs = "pre-save-as"
         /// The local library Stop Syncing replaced.
@@ -87,6 +93,16 @@ public final class LibraryBackupStore {
         var failed = 0
     }
 
+    enum BackupImageScanResult: Equatable {
+        case scanned(Set<String>)
+        /// A retained backup could not be read or decoded.
+        case failedUnreadableBackup(URL)
+        /// A retained backup is intact but this build cannot vouch for its references: it was
+        /// written by a newer DevType, or it exceeds the bounded read. Reported separately so the
+        /// UI can say why cleanup is held instead of calling a healthy backup unreadable.
+        case failedUnsupportedBackup(URL)
+    }
+
     /// Retention promise for rolling (`.save`) backups: the newest `rollingCount`, plus the newest
     /// of each calendar day for the last `dailyWindowDays` days.
     static let rollingCount = 20
@@ -112,6 +128,9 @@ public final class LibraryBackupStore {
     private let pruneStateLock = NSLock()
     private var pruneQueued = false
     private var pruneCompletions: [(PruneReport) -> Void] = []
+    /// Optional hook invoked after `prune()` completes (outside `lock`).
+    /// `SnippetStore` wires this so backup pruning triggers deferred backup-aware image cleanup.
+    var onDidPrune: ((PruneReport) -> Void)?
 
     private static let stampFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -380,6 +399,44 @@ public final class LibraryBackupStore {
         return lhs.url.lastPathComponent > rhs.url.lastPathComponent
     }
 
+    /// Scans every retained backup in `directory` for referenced image attachment paths,
+    /// respecting `maximumBackupBytes` on every read. Fails closed if any retained backup cannot
+    /// be read or decoded so deferred image GC never deletes an attachment needed by a backup.
+    func referencedImagePaths() -> BackupImageScanResult {
+        var referenced = Set<String>()
+        for entry in entries() {
+            do {
+                let data = try LibraryConflictRecovery.boundedRead(entry.url)
+                let document = try SnippetStore.decodeDocument(from: data)
+                guard document.schemaVersion <= SnippetDocument.currentSchemaVersion else {
+                    DevTypeLog.store.notice(
+                        "[Backup] Holding image cleanup: backup written by a newer DevType \(entry.url.lastPathComponent, privacy: .public)"
+                    )
+                    return .failedUnsupportedBackup(entry.url)
+                }
+                for snippet in document.snippets where !snippet.imagePath.isEmpty {
+                    referenced.insert(snippet.imagePath)
+                }
+            } catch LibraryConflictRecovery.Failure.oversizedCandidate {
+                DevTypeLog.store.notice(
+                    "[Backup] Holding image cleanup: backup exceeds the bounded read \(entry.url.lastPathComponent, privacy: .public)"
+                )
+                return .failedUnsupportedBackup(entry.url)
+            } catch {
+                DevTypeLog.store.error(
+                    "[Backup] Could not scan backup for referenced images \(entry.url.lastPathComponent, privacy: .public) \(DevTypeLog.errorMetadata(error), privacy: .public)"
+                )
+                return .failedUnreadableBackup(entry.url)
+            }
+        }
+        return .scanned(referenced)
+    }
+
+    /// Runs `work` off the main thread on `pruneQueue`.
+    func runOnPruneQueue(_ work: @escaping () -> Void) {
+        pruneQueue.async(execute: work)
+    }
+
     // MARK: Retention
 
     /// Exactly the rolling backups the retention promise keeps: the `rollingCount` newest, plus
@@ -461,6 +518,7 @@ public final class LibraryBackupStore {
                 "[Backup] prune removed=\(report.removed, privacy: .public) retained=\(report.retained, privacy: .public) failed=\(report.failed, privacy: .public)"
             )
         }
+        onDidPrune?(report)
         return report
     }
 

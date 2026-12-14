@@ -72,4 +72,74 @@ final class HotkeyMacroPersistenceTests: XCTestCase {
             .contains { $0.key.hasPrefix("devtype.hotkeyMacros.unreadable") }
         XCTAssertTrue(kept)
     }
+
+    func testAITransformMacroPersistsAlongsideLegacyInsertTextAndOpenURLMacros() throws {
+        let snippetID = UUID()
+        let saved: [HotkeyMacroAction] = [
+            HotkeyMacroAction(id: 0, keyCode: 1, modifiers: 256, kind: .insertText, argument: "hello"),
+            HotkeyMacroAction(id: 1, keyCode: 2, modifiers: 256, kind: .openURL, argument: "https://example.com"),
+            HotkeyMacroAction(id: 2, keyCode: 3, modifiers: 768, kind: .aiTransform, argument: "proofread"),
+            HotkeyMacroAction(
+                id: 3,
+                keyCode: 4,
+                modifiers: 768,
+                kind: .aiTransform,
+                argument: AITransformHotkeyTarget.snippet(snippetID).argumentValue
+            )
+        ]
+
+        HotkeyPreferences.saveMacros(saved, defaults: defaults)
+        let loaded = HotkeyManager.loadMacros(defaults: defaults)
+        XCTAssertEqual(loaded.count, 4)
+        XCTAssertEqual(loaded[0].kind, .insertText)
+        XCTAssertEqual(loaded[0].argument, "hello")
+        XCTAssertEqual(loaded[1].kind, .openURL)
+        XCTAssertEqual(loaded[1].argument, "https://example.com")
+        XCTAssertEqual(loaded[2].kind, .aiTransform)
+        XCTAssertEqual(loaded[2].argument, "proofread")
+        XCTAssertEqual(loaded[3].kind, .aiTransform)
+        XCTAssertEqual(loaded[3].argument, "snippet:\(snippetID.uuidString)")
+    }
+
+    func testLegacyMacroJSONWithoutAITransformStillDecodesCleanly() throws {
+        let legacyJSON = """
+        [
+            {"id": 10, "keyCode": 12, "modifiers": 256, "kind": "insertText", "argument": "sig"},
+            {"id": 11, "keyCode": 13, "modifiers": 256, "kind": "openURL", "argument": "https://devtype.app"}
+        ]
+        """
+        defaults.set(Data(legacyJSON.utf8), forKey: HotkeyPreferences.macrosKey)
+
+        let loaded = HotkeyManager.loadMacros(defaults: defaults)
+        XCTAssertEqual(loaded.count, 2)
+        XCTAssertEqual(loaded[0].kind, .insertText)
+        XCTAssertEqual(loaded[1].kind, .openURL)
+        XCTAssertTrue(preservedCopies().isEmpty)
+    }
+
+    func testAIActionPaletteProjectionFiltersSavedCommandsByTitleTriggerAndBody() {
+        let slackSnippet = SnippetModel(
+            title: "Slack Update",
+            triggerKeyword: ";slack",
+            replacementText: "Rewrite as a concise team status update.",
+            tags: ["comms"],
+            aiTransform: AITransformKind.custom.rawValue
+        )
+        let items: [AIActionPaletteItem] = [
+            .builtIn(.proofread),
+            .savedSnippet(slackSnippet)
+        ]
+
+        let byTrigger = AIActionPaletteProjection(items: items, query: ";slack", localize: { $0 })
+        XCTAssertEqual(byTrigger.items, [.savedSnippet(slackSnippet)])
+        XCTAssertTrue(byTrigger.actions.isEmpty)
+
+        let byTag = AIActionPaletteProjection(items: items, query: "comms", localize: { $0 })
+        XCTAssertEqual(byTag.items, [.savedSnippet(slackSnippet)])
+
+        let byBuiltIn = AIActionPaletteProjection(items: items, query: "proofread", localize: { $0 })
+        XCTAssertEqual(byBuiltIn.items, [.builtIn(.proofread)])
+        XCTAssertEqual(byBuiltIn.actions, [.proofread])
+    }
 }
+

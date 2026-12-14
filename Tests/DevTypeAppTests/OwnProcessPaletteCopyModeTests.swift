@@ -122,7 +122,9 @@ final class OwnProcessPaletteCopyModeTests: XCTestCase {
             .count,
             .undoAI,
             .voiceDictation,
+            .openTranscriptionStudio,
             .speakSelection,
+            .togglePauseSpeaking,
             .stopSpeaking
         ]
         for action in ignoredActions {

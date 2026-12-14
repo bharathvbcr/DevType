@@ -86,6 +86,30 @@ struct BoundedUTF8Tail<Element> {
         return AppendResult(accepted: true, evicted: evicted)
     }
 
+    /// Evicts oldest retained entries until both `maxCount` and `maxBytes` are satisfied.
+    /// Increments `evictedCount` for every dropped entry so callers' retention accounting stays exact.
+    mutating func trim(maxCount: Int, maxBytes: Int) -> [Element] {
+        let resolvedCount = max(0, maxCount)
+        let resolvedBytes = max(0, maxBytes)
+        var evicted: [Element] = []
+        while storage.count - head > resolvedCount || retainedUTF8Bytes > resolvedBytes {
+            guard let oldest = storage[head] else {
+                head += 1
+                continue
+            }
+            storage[head] = nil
+            head += 1
+            retainedUTF8Bytes -= oldest.utf8ByteCount
+            evictedCount = Saturating.incrementing(evictedCount)
+            evicted.append(oldest.value)
+        }
+        if head > 0 {
+            storage.removeFirst(head)
+            head = 0
+        }
+        return evicted
+    }
+
     private mutating func compactIfNeeded() {
         guard head > 0, head >= countLimit || head * 2 >= storage.count else { return }
         storage.removeFirst(head)

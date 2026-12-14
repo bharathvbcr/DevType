@@ -341,3 +341,8 @@
 "permission.dragCompanion.close" = "閉じる";
 "permission.dragCompanion.dragHelp" = "DevType.app をシステム設定の一覧にドラッグ";
 "permission.dragCompanion.ax.panel" = "DevType 権限ヘルパー";
+
+/* Script Macro Editor Accessibility */
+"ax.editor.script.approve" = "スクリプトコマンドを承認";
+"ax.editor.script.revoke" = "スクリプトの承認を取り消す";
+"ax.editor.script.testRun" = "承認済みスクリプトマクロをテスト実行";

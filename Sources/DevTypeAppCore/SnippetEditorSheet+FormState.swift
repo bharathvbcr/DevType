@@ -18,6 +18,14 @@ enum SnippetEditorTriggerValidation: Equatable {
     case caseShadow(trigger: String)
     /// Shorter immediate trigger shadows one or more longer triggers.
     case prefixShadow(trigger: String, blocked: String)
+    /// Regex pattern uses a backtracking feature unsupported by the linear-time engine.
+    case unsupportedRegexFeature(detail: String)
+    /// Regex pattern has invalid syntax or exceeds compilation limits.
+    case invalidRegex(detail: String)
+    /// Parameterized trigger has invalid placeholder syntax.
+    case invalidParameterizedTrigger(ParameterizedTriggerError)
+    /// Parameterized trigger requires a trailing delimiter mode (not immediate).
+    case parameterizedRequiresDelimiter
 
     var isValid: Bool {
         self == .valid
@@ -27,7 +35,9 @@ enum SnippetEditorTriggerValidation: Equatable {
         switch self {
         case .empty, .valid:
             return false
-        case .emptySubmitted, .tooLong, .duplicate, .caseShadow, .prefixShadow:
+        case .emptySubmitted, .tooLong, .duplicate, .caseShadow, .prefixShadow,
+             .unsupportedRegexFeature, .invalidRegex,
+             .invalidParameterizedTrigger, .parameterizedRequiresDelimiter:
             return true
         }
     }
@@ -46,6 +56,34 @@ enum SnippetEditorTriggerValidation: Equatable {
             return loc.s("editor.error.conflict.caseShadow", trigger)
         case .prefixShadow(let trigger, let blocked):
             return loc.s("editor.error.conflict.prefixShadow", trigger, blocked)
+        case .unsupportedRegexFeature(let detail):
+            return loc.s("editor.error.regex.unsupported", detail)
+        case .invalidRegex(let detail):
+            return loc.s("editor.error.regex.invalid", detail)
+        case .invalidParameterizedTrigger(let error):
+            switch error {
+            case .missingPrefix:
+                return loc.s(
+                    "editor.error.parameterized.missingPrefix",
+                    ParameterizedTriggerTemplate.minimumPrefixLength
+                )
+            case .missingSlot:
+                return loc.s("editor.error.parameterized.missingSlot")
+            case .tooManySlots(let max):
+                return loc.s("editor.error.parameterized.tooManySlots", max)
+            case .unbalancedBraces:
+                return loc.s("editor.error.parameterized.unbalancedBraces")
+            case .malformedPlaceholder(let raw):
+                return loc.s("editor.error.parameterized.malformed", raw)
+            case .unknownSlotKind(let kind):
+                return loc.s("editor.error.parameterized.unknownKind", kind)
+            case .duplicateSlotName(let name):
+                return loc.s("editor.error.parameterized.duplicateName", name)
+            case .adjacentSlots:
+                return loc.s("editor.error.parameterized.adjacentSlots")
+            }
+        case .parameterizedRequiresDelimiter:
+            return loc.s("editor.error.parameterized.requiresDelimiter")
         }
     }
 
@@ -127,7 +165,7 @@ enum SnippetEditorFormAction: Equatable {
         triggerValidation: SnippetEditorTriggerValidation,
         hasImage: Bool,
         replacement: String,
-        isCustomAITransform: Bool
+        aiTransformKind: AITransformKind?
     )
     case saveCompleted
     case saveFailed(String)
@@ -203,7 +241,7 @@ struct SnippetEditorFormState: Equatable {
 
         case .aiTransformChanged:
             guard !savePhase.isSaving else { return }
-            if bodyValidation == .missingCustomInstructions {
+            if bodyValidation == .emptyReplacement || bodyValidation == .missingCustomInstructions {
                 bodyValidation = .valid
             }
             clearFailedSavePhaseIfNeeded()
@@ -221,7 +259,7 @@ struct SnippetEditorFormState: Equatable {
             let evaluatedTrigger,
             let hasImage,
             let replacement,
-            let isCustomAITransform
+            let aiTransformKind
         ):
             guard !savePhase.isSaving else { return }
             clearFailedSavePhaseIfNeeded()
@@ -237,24 +275,30 @@ struct SnippetEditorFormState: Equatable {
                 return
             }
 
-            if !hasImage, replacement.isEmpty {
-                bodyValidation = .emptyReplacement
-                focusTarget = .replacementView
-                shakeTarget = .replacementView
-                if let bodyError = bodyValidation.errorMessage(loc: loc) {
-                    enqueueAnnouncement(bodyError)
+            switch aiTransformKind {
+            case .some(.custom):
+                if AIActionSelection.normalized(replacement) == nil {
+                    bodyValidation = .missingCustomInstructions
+                    focusTarget = .replacementView
+                    shakeTarget = .replacementView
+                    if let bodyError = bodyValidation.errorMessage(loc: loc) {
+                        enqueueAnnouncement(bodyError)
+                    }
+                    return
                 }
-                return
-            }
-
-            if isCustomAITransform, AIActionSelection.normalized(replacement) == nil {
-                bodyValidation = .missingCustomInstructions
-                focusTarget = .replacementView
-                shakeTarget = .replacementView
-                if let bodyError = bodyValidation.errorMessage(loc: loc) {
-                    enqueueAnnouncement(bodyError)
+            case .some:
+                // Built-in AI transforms operate on the active selection and need no replacement body.
+                break
+            case .none:
+                if !hasImage, replacement.isEmpty {
+                    bodyValidation = .emptyReplacement
+                    focusTarget = .replacementView
+                    shakeTarget = .replacementView
+                    if let bodyError = bodyValidation.errorMessage(loc: loc) {
+                        enqueueAnnouncement(bodyError)
+                    }
+                    return
                 }
-                return
             }
 
             bodyValidation = .valid

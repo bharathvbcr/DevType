@@ -1,12 +1,34 @@
 import Foundation
 
+/// Which backend `AITransformRouter` selects for AI text transforms.
+public enum AIProviderMode: String, Sendable, Equatable, CaseIterable {
+    /// Use Apple Foundation Models when available on macOS 26+, otherwise fall back to the
+    /// configured loopback local LLM server.
+    case automatic
+    /// Always use Apple Foundation Models (macOS 26+).
+    case appleIntelligence
+    /// Always use the configured loopback local LLM server (Ollama or OpenAI-compatible).
+    case localLLM
+
+    public var localizationKey: String {
+        switch self {
+        case .automatic: return "prefs.ai.provider.automatic"
+        case .appleIntelligence: return "prefs.ai.provider.appleIntelligence"
+        case .localLLM: return "prefs.ai.provider.localLLM"
+        }
+    }
+}
+
 /// Persistence for the Preferences AI tab and runtime gates (`devtype.ai.*`).
 ///
-/// Master enable defaults **off** (`UserDefaults.bool` is false when unset).
+/// Master enable defaults **on** when unset so explicit on-demand AI and local transforms
+/// work immediately on fresh installs. Passive background `SelectionMonitor` caching for
+/// typed AI triggers is gated separately by `isTypedTriggersEnabled`, which defaults **off**.
 /// Per-action output mode falls back to `AITransformKind.defaultOutputMode` when unset.
 /// Typed-path allowlist: empty means all apps; non-empty restricts to listed bundle IDs.
 public enum AIPreferences {
-    public static let enabledKey = SelectionMonitor.featureEnabledDefaultsKey
+    public static let enabledKey = SelectionMonitor.aiEnabledDefaultsKey
+    public static let typedTriggersEnabledKey = SelectionMonitor.typedTriggersEnabledDefaultsKey
     public static let typedPathAllowlistKey = "devtype.ai.typedPathAllowlist"
 
     private static func outputModeKey(for kind: AITransformKind) -> String {
@@ -15,12 +37,51 @@ public enum AIPreferences {
 
     // MARK: - Master enable
 
+    /// Whether explicit on-device AI and local transforms are enabled.
+    ///
+    /// Defaults **on** when unset so fresh installs can use Home sandbox, hotkey, and palette
+    /// actions without first visiting Preferences.
     public static var isEnabled: Bool {
-        get { UserDefaults.standard.bool(forKey: enabledKey) }
+        get {
+            guard UserDefaults.standard.object(forKey: enabledKey) != nil else {
+                return true
+            }
+            return UserDefaults.standard.bool(forKey: enabledKey)
+        }
         set {
             UserDefaults.standard.set(newValue, forKey: enabledKey)
             SelectionMonitor.shared.syncWithPreferences()
         }
+    }
+
+    /// Whether passive background `SelectionMonitor` caching is enabled for typed AI triggers.
+    ///
+    /// Defaults **off** so fresh installs do not watch selections in other apps until opted in.
+    public static var isTypedTriggersEnabled: Bool {
+        get { UserDefaults.standard.bool(forKey: typedTriggersEnabledKey) }
+        set {
+            UserDefaults.standard.set(newValue, forKey: typedTriggersEnabledKey)
+            SelectionMonitor.shared.syncWithPreferences()
+        }
+    }
+
+    /// One-time upgrade step for the split between the master switch and passive selection
+    /// caching. Before the split, an explicit `enabledKey == true` also ran `SelectionMonitor`
+    /// for typed AI triggers; afterwards that needs `typedTriggersEnabledKey`, which an
+    /// upgraded install does not have, so typed triggers would silently lose their cached
+    /// selection. Carries the old behaviour forward when the user had explicitly turned AI on.
+    ///
+    /// Always writes the key when it is absent, so it runs once: a fresh install records
+    /// `false` and a later explicit AI toggle can never opt it into background monitoring.
+    ///
+    /// - Returns: `true` when this call wrote the key.
+    @discardableResult
+    public static func migrateTypedTriggersOptInIfNeeded(defaults: UserDefaults = .standard) -> Bool {
+        guard defaults.object(forKey: typedTriggersEnabledKey) == nil else { return false }
+        let explicitlyEnabled = defaults.object(forKey: enabledKey) != nil
+            && defaults.bool(forKey: enabledKey)
+        defaults.set(explicitlyEnabled, forKey: typedTriggersEnabledKey)
+        return true
     }
 
     // MARK: - Output mode
@@ -139,6 +200,57 @@ public enum AIPreferences {
         typedPathAllowlist = typedPathAllowlist.filter { !remove.contains($0.lowercased()) }
     }
 
+    // MARK: - Provider & local LLM model
+
+    public static let providerModeKey = "devtype.ai.providerMode"
+    public static let localModelOverrideKey = "devtype.ai.localModelOverride"
+
+    /// Active AI backend selection. Defaults to `.appleIntelligence`.
+    ///
+    /// The local LLM path (`.localLLM`, and `.automatic`'s fallback to it) sends the selected
+    /// text to whatever server answers on the configured loopback port, so it is opt-in: a user
+    /// who never chose a provider keeps the Apple-only behaviour DevType had before local LLM
+    /// support, and never has text sent to a local server they did not pick.
+    public static let defaultProviderMode: AIProviderMode = .appleIntelligence
+
+    public static var providerMode: AIProviderMode {
+        get {
+            guard let raw = UserDefaults.standard.string(forKey: providerModeKey),
+                  let mode = AIProviderMode(rawValue: raw) else {
+                return defaultProviderMode
+            }
+            return mode
+        }
+        set {
+            UserDefaults.standard.set(newValue.rawValue, forKey: providerModeKey)
+        }
+    }
+
+    /// Optional model name override for AI transforms on the local LLM backend.
+    /// When `nil`, falls back to `VoicePreferences.localLLMModel`.
+    public static var localModelOverride: String? {
+        get {
+            guard let raw = UserDefaults.standard.string(forKey: localModelOverrideKey) else {
+                return nil
+            }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        set {
+            let trimmed = newValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if trimmed.isEmpty {
+                UserDefaults.standard.removeObject(forKey: localModelOverrideKey)
+            } else {
+                UserDefaults.standard.set(trimmed, forKey: localModelOverrideKey)
+            }
+        }
+    }
+
+    /// Model identifier sent to the local loopback LLM server for AI transforms.
+    public static var effectiveLocalModel: String {
+        localModelOverride ?? VoicePreferences.localLLMModel
+    }
+
     // MARK: - Semantic routing (C4 Stage 2)
 
     public static let semanticRoutingEnabledKey = "devtype.ai.semanticRoutingEnabled"
@@ -173,6 +285,8 @@ public extension AIModelAvailability.Reason {
         case .deviceNotEligible: return "ai.availability.deviceNotEligible"
         case .appleIntelligenceNotEnabled: return "ai.availability.notEnabled"
         case .modelNotReady: return "ai.availability.modelNotReady"
+        case .localServerUnreachable: return "ai.availability.localServerUnreachable"
+        case .localEndpointInvalid: return "ai.availability.localEndpointInvalid"
         }
     }
 }
@@ -217,6 +331,12 @@ public extension AITransformError {
             return "ai.error.discarded"
         case .deferredBySystem:
             return "ai.error.deferredBySystem"
+        case .localServerUnreachable:
+            return "ai.error.localServerUnreachable"
+        case .localEndpointInvalid:
+            return "ai.error.localEndpointInvalid"
+        case .localResponseTooLarge:
+            return "ai.error.localResponseTooLarge"
         case .unknown:
             return "ai.error.unknown"
         }
