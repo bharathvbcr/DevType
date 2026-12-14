@@ -494,3 +494,37 @@
 "editor.listen" = "Listen";
 "editor.listen.stop" = "Stop";
 "editor.listen.help" = "Preview snippet text aloud";
+
+/* Vault Health Monitor & Guided Recovery Sheet */
+"menu.vaultRecovery" = "Vault Recovery…";
+"menu.vaultRecovery.attention" = "Vault Recovery Needed…";
+"vault.banner.masterKeyACL" = "Secret vault key needs Keychain authorization before sealed secrets can be read.";
+"vault.banner.unreadableArchive" = "Secret vault archive could not be read. Open Vault Recovery to inspect and repair.";
+"vault.banner.quarantined" = "%@ quarantined secret archive copy(s) found. Open Vault Recovery to review.";
+"vault.banner.pendingLegacy" = "%@ legacy secret(s) still require a one-time Keychain upgrade.";
+"vault.banner.recover" = "Recover Vault…";
+"vault.recovery.title" = "Vault Recovery";
+"vault.recovery.subtitle" = "Inspect secret vault health, repair Keychain access, and manage quarantined unreadable archive copies.";
+"vault.recovery.open" = "Vault Recovery…";
+"vault.recovery.issues.title" = "Vault Health";
+"vault.recovery.repairKeychain" = "Repair Keychain Access";
+"vault.recovery.refresh" = "Refresh";
+"vault.recovery.copyDiagnostics" = "Copy Sanitized Diagnostics";
+"vault.recovery.diagnostics.copied" = "Sanitized vault diagnostics copied to clipboard.";
+"vault.recovery.quarantined.title" = "Quarantined Archive Copies";
+"vault.recovery.quarantined.subtitle" = "Unreadable vault files are moved aside for forensics and are never auto-decrypted or deleted without your confirmation.";
+"vault.recovery.quarantined.empty" = "No quarantined archive copies found.";
+"vault.recovery.quarantined.remove" = "Remove Copy…";
+"vault.recovery.quarantined.remove.confirm.title" = "Remove Quarantined Archive Copy?";
+"vault.recovery.quarantined.remove.confirm.message" = "Permanently delete “%@”? This cannot be undone. Reveal in Finder first if you want to back it up.";
+"vault.recovery.quarantined.removed" = "Quarantined archive copy removed.";
+"vault.recovery.quarantined.removeFailed" = "Could not remove the quarantined archive copy.";
+"vault.status.healthy" = "Healthy";
+"vault.status.warning" = "Attention";
+"vault.status.needsAttention" = "Needs Repair";
+"vault.issue.masterKeyACL" = "Master key ACL mismatch: Keychain authorization is needed to unlock sealed secrets.";
+"vault.issue.unreadableArchive" = "Live secret archive is unreadable or unavailable.";
+"vault.issue.quarantinedCount" = "%@ quarantined unreadable archive copy(s) preserved on disk.";
+"vault.issue.pendingLegacy" = "%@ legacy Keychain secret(s) pending one-time upgrade.";
+"vault.issue.keychainLocked" = "Login Keychain is currently locked.";
+"vault.issues.none" = "No active vault issues detected.";

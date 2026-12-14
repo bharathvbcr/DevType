@@ -115,6 +115,7 @@
 "prefs.advanced.secretRepair.running" = "シークレット保存領域を修復中…";
 "prefs.advanced.secretRepair.result" = "シークレット保存領域を修復しました（%@項目）";
 "prefs.advanced.secretRepair.partial" = "%@項目がまだ認証を必要としています";
+"prefs.advanced.vaultRecovery" = "ボールトの回復…";
 "prefs.advanced.secretCleanup.running" = "シークレットの整理を再試行しています…";
 "prefs.advanced.secretCleanup.none" = "未使用のシークレットはありません。";
 "prefs.advanced.secretCleanup.result" = "未使用のシークレットを %d 件削除しました。";

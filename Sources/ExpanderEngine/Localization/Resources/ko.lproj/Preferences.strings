@@ -115,6 +115,7 @@
 "prefs.advanced.secretRepair.running" = "보안 저장소를 복구하는 중…";
 "prefs.advanced.secretRepair.result" = "보안 저장소를 복구했습니다 (%@개 항목)";
 "prefs.advanced.secretRepair.partial" = "%@개 항목에 여전히 인증이 필요합니다";
+"prefs.advanced.vaultRecovery" = "보관함 복구…";
 "prefs.advanced.secretCleanup.running" = "비밀 정보 정리를 다시 시도하는 중…";
 "prefs.advanced.secretCleanup.none" = "정리할 고아 비밀 정보가 없습니다.";
 "prefs.advanced.secretCleanup.result" = "고아 비밀 정보 %d개를 삭제했습니다.";

@@ -475,3 +475,37 @@
 "editor.listen" = "듣기";
 "editor.listen.stop" = "중지";
 "editor.listen.help" = "스니펫 텍스트를 음성으로 미리 듣기";
+
+/* Vault Health Monitor & Guided Recovery Sheet */
+"menu.vaultRecovery" = "보관함 복구…";
+"menu.vaultRecovery.attention" = "보관함 복구 필요…";
+"vault.banner.masterKeyACL" = "봉인된 비밀을 읽으려면 보관함 키에 대한 키체인 접근 허용이 필요합니다.";
+"vault.banner.unreadableArchive" = "비밀 보관함 아카이브를 읽을 수 없습니다. 보관함 복구를 열어 확인하고 복구하세요.";
+"vault.banner.quarantined" = "격리된 비밀 아카이브 사본이 %@개 발견되었습니다. 보관함 복구에서 확인하세요.";
+"vault.banner.pendingLegacy" = "이전 형식의 비밀 %@개에 일회성 키체인 업그레이드가 필요합니다.";
+"vault.banner.recover" = "보관함 복구…";
+"vault.recovery.title" = "보관함 복구";
+"vault.recovery.subtitle" = "비밀 보관함 상태를 확인하고, 키체인 접근을 복구하며, 격리된 읽을 수 없는 아카이브 사본을 관리합니다.";
+"vault.recovery.open" = "보관함 복구…";
+"vault.recovery.issues.title" = "보관함 상태";
+"vault.recovery.repairKeychain" = "키체인 접근 복구";
+"vault.recovery.refresh" = "새로고침";
+"vault.recovery.copyDiagnostics" = "정제된 진단 복사";
+"vault.recovery.diagnostics.copied" = "정제된 보관함 진단 정보를 클립보드에 복사했습니다.";
+"vault.recovery.quarantined.title" = "격리된 아카이브 사본";
+"vault.recovery.quarantined.subtitle" = "읽을 수 없는 보관함 파일은 분석을 위해 별도로 보존되며, 사용자 확인 없이 자동으로 복호화하거나 삭제하지 않습니다.";
+"vault.recovery.quarantined.empty" = "격리된 아카이브 사본이 없습니다.";
+"vault.recovery.quarantined.remove" = "사본 삭제…";
+"vault.recovery.quarantined.remove.confirm.title" = "격리된 아카이브 사본을 삭제할까요?";
+"vault.recovery.quarantined.remove.confirm.message" = "“%@”을(를) 영구적으로 삭제할까요? 이 작업은 취소할 수 없습니다. 백업이 필요하면 먼저 Finder에서 보기 기능을 사용하세요.";
+"vault.recovery.quarantined.removed" = "격리된 아카이브 사본을 삭제했습니다.";
+"vault.recovery.quarantined.removeFailed" = "격리된 아카이브 사본을 삭제하지 못했습니다.";
+"vault.status.healthy" = "정상";
+"vault.status.warning" = "주의";
+"vault.status.needsAttention" = "복구 필요";
+"vault.issue.masterKeyACL" = "마스터 키 ACL 불일치: 봉인된 비밀을 열려면 키체인 접근 허용이 필요합니다.";
+"vault.issue.unreadableArchive" = "현재 비밀 아카이브를 읽을 수 없거나 사용할 수 없습니다.";
+"vault.issue.quarantinedCount" = "격리된 읽을 수 없는 아카이브 사본 %@개가 디스크에 보관되어 있습니다.";
+"vault.issue.pendingLegacy" = "이전 키체인 비밀 %@개가 일회성 업그레이드 대기 중입니다.";
+"vault.issue.keychainLocked" = "로그인 키체인이 현재 잠겨 있습니다.";
+"vault.issues.none" = "감지된 보관함 문제가 없습니다.";

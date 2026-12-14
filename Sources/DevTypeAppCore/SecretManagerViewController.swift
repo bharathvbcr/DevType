@@ -96,11 +96,14 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     private let checklistStore: OnboardingChecklistStore
     private let biometricGate: BiometricGate
     private let secretClipboard: SecretClipboard
+    private let vaultMonitor: VaultHealthMonitor
     private let clock: () -> Date
     private let onCopy: (SecretModel) -> Void
     private let onRepair: () -> Void
     private let onClearClipboard: (() -> Void)?
+    private let onOpenVaultRecovery: (() -> Void)?
     private let loc: LocalizationManager
+    private let vaultBanner = VaultHealthBannerView()
     private let search = NSSearchField()
     private var searchFieldHandoff: SearchFieldTableHandoffDelegate?
     private let table = SecretTableView()
@@ -111,6 +114,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     private var listener: UUID?
     private var biometricObserver: UUID?
     private var clipboardObserver: UUID?
+    private var vaultHealthObserver: UUID?
     private var countdownTimer: Timer?
     private var isViewVisible = false
     private var selectionButtons: [NSButton] = []
@@ -122,22 +126,28 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     var lockStatusTextForTesting: String { lockStatusBadge.accessibilityValue() as? String ?? "" }
     var isCountdownTimerActiveForTesting: Bool { countdownTimer != nil }
     var isClearClipboardButtonVisibleForTesting: Bool { !clearClipboardButton.isHidden }
+    var isVaultBannerVisibleForTesting: Bool { !vaultBanner.isHidden }
+    var vaultBannerTextForTesting: String { vaultBanner.messageTextForTesting }
 
     init(store: SnippetStore = .shared, loc: LocalizationManager = .shared,
          checklistStore: OnboardingChecklistStore = .shared,
          biometricGate: BiometricGate = .shared, secretClipboard: SecretClipboard = .shared,
+         vaultMonitor: VaultHealthMonitor = .shared,
          clock: @escaping () -> Date = Date.init,
          onCopy: @escaping (SecretModel) -> Void, onRepair: @escaping () -> Void,
-         onClearClipboard: (() -> Void)? = nil) {
+         onClearClipboard: (() -> Void)? = nil,
+         onOpenVaultRecovery: (() -> Void)? = nil) {
         self.store = store
         self.loc = loc
         self.checklistStore = checklistStore
         self.biometricGate = biometricGate
         self.secretClipboard = secretClipboard
+        self.vaultMonitor = vaultMonitor
         self.clock = clock
         self.onCopy = onCopy
         self.onRepair = onRepair
         self.onClearClipboard = onClearClipboard
+        self.onOpenVaultRecovery = onOpenVaultRecovery
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -267,7 +277,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         footer.alignment = .centerY
         footer.spacing = 12
 
-        let stack = NSStackView(views: [header, search, card, status, clearClipboardButton, buttons, footer])
+        let stack = NSStackView(views: [header, vaultBanner, search, card, status, clearClipboardButton, buttons, footer])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 12
@@ -281,6 +291,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
             stack.topAnchor.constraint(equalTo: view.topAnchor, constant: 22),
             stack.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -22),
             header.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            vaultBanner.widthAnchor.constraint(equalTo: stack.widthAnchor),
             search.widthAnchor.constraint(equalTo: stack.widthAnchor),
             card.widthAnchor.constraint(equalTo: stack.widthAnchor),
             status.widthAnchor.constraint(equalTo: stack.widthAnchor),
@@ -311,6 +322,9 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         clipboardObserver = secretClipboard.addObserver { [weak self] _ in
             self?.refreshClipboardAction()
         }
+        vaultHealthObserver = vaultMonitor.addObserver { [weak self] condition in
+            self?.applyVaultHealthBanner(condition)
+        }
         reload()
         refreshLockStatus()
         refreshClipboardAction()
@@ -337,6 +351,18 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         if let listener { store.removeListener(token: listener) }
         if let biometricObserver { biometricGate.removeStateObserver(biometricObserver) }
         if let clipboardObserver { secretClipboard.removeObserver(clipboardObserver) }
+        if let vaultHealthObserver { vaultMonitor.removeObserver(vaultHealthObserver) }
+    }
+
+    private func applyVaultHealthBanner(_ condition: VaultCondition?) {
+        vaultBanner.apply(condition, loc: loc) { [weak self] in
+            guard let self else { return }
+            if let onOpenVaultRecovery = self.onOpenVaultRecovery {
+                onOpenVaultRecovery()
+            } else {
+                VaultRecoverySheet.present(from: self.view.window, monitor: self.vaultMonitor, loc: self.loc)
+            }
+        }
     }
 
     func refreshLockStatus(state overrideState: BiometricGate.LockState? = nil) {
@@ -452,6 +478,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
             status.stringValue = ""
         }
         status.isHidden = status.stringValue.isEmpty
+        applyVaultHealthBanner(vaultMonitor.condition)
     }
 
     /// Two different empty lists. "You have none yet" invites adding one; "none match" invites
