@@ -24,6 +24,7 @@ final class HomeViewController: NSViewController {
     private let permissionSnapshotProvider: () -> PermissionSnapshot
     private let isTapRunningProvider: (() -> Bool)?
     private let openPermissionRecovery: () -> Void
+    private let openSearchPalette: () -> Void
     private weak var hotkeyManager: HotkeyManager?
 
     // UI Elements
@@ -104,6 +105,9 @@ final class HomeViewController: NSViewController {
         isTapRunningProvider: (() -> Bool)? = nil,
         openPermissionRecovery: @escaping () -> Void = {
             (NSApp.delegate as? AppDelegate)?.openPermissionRecovery(nil)
+        },
+        openSearchPalette: @escaping () -> Void = {
+            (NSApp.delegate as? AppDelegate)?.openCopyPalette(nil)
         }
     ) {
         self.store = store
@@ -122,6 +126,7 @@ final class HomeViewController: NSViewController {
         self.permissionSnapshotProvider = permissionSnapshotProvider
         self.isTapRunningProvider = isTapRunningProvider
         self.openPermissionRecovery = openPermissionRecovery
+        self.openSearchPalette = openSearchPalette
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -714,7 +719,7 @@ final class HomeViewController: NSViewController {
     }
 
     @objc private func openSearchPaletteTapped() {
-        (NSApp.delegate as? AppDelegate)?.toggleInlineSearch(nil)
+        openSearchPalette()
     }
 
     @objc private func tryAISandboxTapped() {
@@ -985,6 +990,7 @@ final class HomeViewController: NSViewController {
             actionBadgeFont: DevTypeTheme.mono(.caption2, .medium),
             rowAction: #selector(openSearchPaletteTapped)
         )
+        paletteRow.identifier = NSUserInterfaceItemIdentifier("home.checklist.action.searchPalette")
 
         // #124's AI and vault milestones use #128's single-control checklist row: the whole row
         // is the action (one Tab stop, no nested buttons), and the badge names what it does.
