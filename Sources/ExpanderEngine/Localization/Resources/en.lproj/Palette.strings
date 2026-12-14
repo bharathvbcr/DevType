@@ -264,5 +264,9 @@
 /* Speech Triggers */
 "palette.speech.speak" = "Speak Selection";
 "palette.speech.speak.detail" = "Read the selected text aloud";
+"palette.speech.togglePause" = "Pause / Resume Speaking";
+"palette.speech.togglePause.detail" = "Pause active speech or resume where it left off";
 "palette.speech.stop" = "Stop Speaking";
 "palette.speech.stop.detail" = "Stop reading aloud immediately";
+"palette.voice.transcriptionStudio" = "Transcription Studio";
+"palette.voice.transcriptionStudio.detail" = "Batch transcribe audio and video files with subtitles";

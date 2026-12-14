@@ -224,4 +224,120 @@ final class SnippetTagSuggesterEngineTests: XCTestCase {
         let result = await suggest(engine: ok.engine())
         XCTAssertEqual(result.tags, ["invoice"], "a thrown call must not strand the latch")
     }
+
+    // MARK: - Timeout & Telemetry
+
+    func testDefaultTimeoutConstantIsBounded() {
+        XCTAssertEqual(SnippetTagSuggester.timeoutSeconds, 8)
+    }
+
+    func testHungEngineAbortsAtTimeoutAndReleasesLatch() async {
+        let hung = await SnippetTagSuggester.suggestWithTelemetry(
+            title: "Invoice reply",
+            body: body,
+            isSecret: false,
+            existingTags: [],
+            groupNames: ["Work"],
+            engine: { _ in
+                try await Task.sleep(nanoseconds: 60_000_000_000)
+                return SnippetTagSuggester.RawTagging(tags: ["never"], group: nil)
+            },
+            timeout: 0.05
+        )
+        XCTAssertEqual(hung.suggestion, .none)
+        XCTAssertEqual(hung.outcome, .timedOut)
+        XCTAssertGreaterThan(hung.latencyMs, 0)
+
+        let ok = EngineSpy(tags: ["invoice"], group: "Work")
+        let recovered = await SnippetTagSuggester.suggestWithTelemetry(
+            title: "Invoice reply",
+            body: body,
+            isSecret: false,
+            existingTags: [],
+            groupNames: ["Work"],
+            engine: ok.engine(),
+            timeout: 1.0
+        )
+        XCTAssertEqual(recovered.outcome, .tagged)
+        XCTAssertEqual(recovered.suggestion.tags, ["invoice"])
+        XCTAssertEqual(recovered.suggestion.groupName, "Work")
+        XCTAssertGreaterThanOrEqual(recovered.latencyMs, 0)
+    }
+
+    func testTelemetryOutcomesDistinguishTaggedEmptyAndFailed() async {
+        let tagged = await SnippetTagSuggester.suggestWithTelemetry(
+            title: "Invoice reply",
+            body: body,
+            isSecret: false,
+            existingTags: [],
+            groupNames: [],
+            engine: EngineSpy(tags: ["invoice"]).engine()
+        )
+        XCTAssertEqual(tagged.outcome, .tagged)
+        XCTAssertGreaterThanOrEqual(tagged.latencyMs, 0)
+
+        let empty = await SnippetTagSuggester.suggestWithTelemetry(
+            title: "Invoice reply",
+            body: body,
+            isSecret: false,
+            existingTags: [],
+            groupNames: [],
+            engine: EngineSpy(tags: [], group: nil).engine()
+        )
+        XCTAssertEqual(empty.outcome, .empty)
+        XCTAssertEqual(empty.suggestion, .none)
+
+        struct Refused: Error {}
+        let failing = EngineSpy()
+        failing.result = .failure(Refused())
+        let failed = await SnippetTagSuggester.suggestWithTelemetry(
+            title: "Invoice reply",
+            body: body,
+            isSecret: false,
+            existingTags: [],
+            groupNames: [],
+            engine: failing.engine()
+        )
+        XCTAssertEqual(failed.outcome, .failed)
+        XCTAssertEqual(failed.suggestion, .none)
+    }
+
+    func testCallRefusedByAStillHeldLatchReportsBusyNotEmpty() async {
+        let started = DispatchSemaphore(value: 0)
+        let engineFinished = DispatchSemaphore(value: 0)
+        // Holds the latch past its own timeout: blocks the thread instead of honouring cancel.
+        let hung = Task {
+            await SnippetTagSuggester.suggestWithTelemetry(
+                title: "Invoice reply",
+                body: body,
+                isSecret: false,
+                existingTags: [],
+                groupNames: [],
+                engine: { _ in
+                    started.signal()
+                    Thread.sleep(forTimeInterval: 1.0)
+                    engineFinished.signal()
+                    return SnippetTagSuggester.RawTagging(tags: ["late"], group: nil)
+                },
+                timeout: 0.05
+            )
+        }
+        started.wait()
+        let refused = await SnippetTagSuggester.suggestWithTelemetry(
+            title: "Invoice reply",
+            body: body,
+            isSecret: false,
+            existingTags: [],
+            groupNames: [],
+            engine: EngineSpy(tags: ["invoice"]).engine(),
+            timeout: 0.5
+        )
+        XCTAssertEqual(refused.outcome, .busy)
+        XCTAssertEqual(refused.suggestion, .none)
+        let first = await hung.value
+        XCTAssertEqual(first.outcome, .timedOut)
+        // Let the hung engine finish and release the shared latch before the next test.
+        XCTAssertEqual(engineFinished.wait(timeout: .now() + 5), .success)
+        try? await Task.sleep(nanoseconds: 100_000_000)
+    }
 }

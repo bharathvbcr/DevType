@@ -352,6 +352,30 @@ if [[ -n "${OLD_SOURCE_HASH}" && "${NEW_SOURCE_HASH}" == "${OLD_SOURCE_HASH}" ]]
   BINARY_UNCHANGED=1
 fi
 
+# Embedded whisper.framework (PR #186). When the executable links it, a missing copy is fatal:
+# the packaged app would otherwise die in dyld at launch.
+WHISPER_FW_SRC="${PRODUCT_DIR}/whisper.framework"
+WHISPER_FW_HASH_STAMP="${APP_BUNDLE}.whisper-framework-sha256"
+REQUIRE_WHISPER_FW=0
+if devtype_binary_links_whisper_framework "${BINARY}"; then
+  REQUIRE_WHISPER_FW=1
+fi
+NEW_WHISPER_FW_HASH=""
+if [[ -d "${WHISPER_FW_SRC}" ]]; then
+  NEW_WHISPER_FW_HASH="$(devtype_whisper_framework_hash "${WHISPER_FW_SRC}")"
+elif [[ "${REQUIRE_WHISPER_FW}" -eq 1 ]]; then
+  echo "error: ${BINARY} links whisper.framework but ${WHISPER_FW_SRC} is missing" >&2
+  exit 1
+fi
+OLD_WHISPER_FW_HASH=""
+if [[ -f "${WHISPER_FW_HASH_STAMP}" ]]; then
+  OLD_WHISPER_FW_HASH="$(tr -d '[:space:]' < "${WHISPER_FW_HASH_STAMP}")"
+fi
+WHISPER_FW_UNCHANGED=0
+if [[ "${NEW_WHISPER_FW_HASH}" == "${OLD_WHISPER_FW_HASH}" ]]; then
+  WHISPER_FW_UNCHANGED=1
+fi
+
 ENTITLEMENTS_CURRENT=0
 if devtype_entitlements_are_current \
     "${ENTITLEMENTS}" "${ENTITLEMENTS_HASH_STAMP}" "${APP_BUNDLE}"; then
@@ -447,7 +471,8 @@ SKIP_RESIGN=0
 if [[ "${BINARY_UNCHANGED}" -eq 1 \
    && "${IDENTITY_SUPPORT_UNCHANGED}" -eq 1 \
    && "${BINARY_ALIGN_OK}" -eq 1 \
-   && "${ENTITLEMENTS_CURRENT}" -eq 1 ]] \
+   && "${ENTITLEMENTS_CURRENT}" -eq 1 \
+   && "${WHISPER_FW_UNCHANGED}" -eq 1 ]] \
    && bundle_codesign_ok "${APP_BUNDLE}" \
    && devtype_bundle_hardened_runtime_matches "${APP_BUNDLE}" "${HARDENED}"; then
   SKIP_RESIGN=1
@@ -503,6 +528,18 @@ else
   rm -rf "${ENGINE_RESOURCES_DST}"
   cp -R "${ENGINE_RESOURCES_SRC}" "${ENGINE_RESOURCES_DST}"
 
+  # Embed dynamic frameworks produced by SwiftPM binary targets (e.g. whisper.framework)
+  # so the packaged .app launches without relying on .build/ rpaths.
+  FRAMEWORKS_DIR="${CONTENTS}/Frameworks"
+  if [[ -d "${WHISPER_FW_SRC}" ]]; then
+    mkdir -p "${FRAMEWORKS_DIR}"
+    rm -rf "${FRAMEWORKS_DIR}/whisper.framework"
+    cp -R "${WHISPER_FW_SRC}" "${FRAMEWORKS_DIR}/whisper.framework"
+    if ! otool -l "${PACKAGED_EXE}" 2>/dev/null | grep -q '@executable_path/../Frameworks'; then
+      install_name_tool -add_rpath "@executable_path/../Frameworks" "${PACKAGED_EXE}"
+    fi
+  fi
+
   # PkgInfo marks this as an application bundle (APPL / ???? creator).
   printf 'APPL????' > "${CONTENTS}/PkgInfo"
 
@@ -512,6 +549,11 @@ else
     cp "${PROVISIONING_PROFILE}" "${CONTENTS}/embedded.provisionprofile"
   else
     rm -f "${CONTENTS}/embedded.provisionprofile"
+  fi
+
+  # The nested whisper.framework is signed first, on its own (same runtime policy as the bundle).
+  if [[ -d "${FRAMEWORKS_DIR}/whisper.framework" ]]; then
+    devtype_sign_whisper_framework "${SIGN_ARG}" "${HARDENED}" "${FRAMEWORKS_DIR}/whisper.framework"
   fi
 
   # Sign with stable bundle ID (no --deep; sign the bundle itself).
@@ -620,11 +662,19 @@ if ! devtype_bundle_hardened_runtime_matches "${APP_BUNDLE}" "${HARDENED}"; then
   echo "error: packaged Hardened Runtime state does not match effective policy ${HARDENED}" >&2
   exit 1
 fi
+if ! devtype_verify_whisper_framework "${APP_BUNDLE}" "${REQUIRE_WHISPER_FW}" "${HARDENED}"; then
+  exit 1
+fi
 
 # Record both successful-package inputs only after signature, entitlement, and runtime checks pass.
 # (Cannot compare MacOS/DevType sha256 to SPM — codesign rewrites the Mach-O signature blob.)
 printf '%s\n' "${NEW_SOURCE_HASH}" > "${SOURCE_HASH_STAMP}"
 printf '%s\n' "${NEW_ENTITLEMENTS_HASH}" > "${ENTITLEMENTS_HASH_STAMP}"
+if [[ -n "${NEW_WHISPER_FW_HASH}" ]]; then
+  printf '%s\n' "${NEW_WHISPER_FW_HASH}" > "${WHISPER_FW_HASH_STAMP}"
+else
+  rm -f "${WHISPER_FW_HASH_STAMP}"
+fi
 
 CDHASH="$(awk -F= '/^CDHash=/{print $2; exit}' <<<"${SIGNED_INFO}")"
 # The designated requirement is what TCC stores; print it so a CDHash-pinned bundle

@@ -8,6 +8,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=package-signing-contract.sh
+source "${ROOT}/Scripts/package-signing-contract.sh"
 
 if [[ "$#" -ne 1 ]]; then
   echo "usage: $0 <App.app>" >&2
@@ -63,4 +65,17 @@ done
 "${ROOT}/Scripts/verify-release-capabilities.sh" "${APP}"
 
 codesign --verify --strict --verbose=2 "${APP}"
+
+# Embedded whisper.framework: required when the executable links it, signed, and at the same
+# Hardened Runtime state as the bundle.
+EXECUTABLE_NAME="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "${PLIST}")"
+REQUIRE_WHISPER_FW=0
+if devtype_binary_links_whisper_framework "${APP}/Contents/MacOS/${EXECUTABLE_NAME}"; then
+  REQUIRE_WHISPER_FW=1
+fi
+BUNDLE_HARDENED=0
+if devtype_bundle_hardened_runtime_matches "${APP}" 1; then
+  BUNDLE_HARDENED=1
+fi
+devtype_verify_whisper_framework "${APP}" "${REQUIRE_WHISPER_FW}" "${BUNDLE_HARDENED}"
 echo "ok: ${APP} passed bundle verification"

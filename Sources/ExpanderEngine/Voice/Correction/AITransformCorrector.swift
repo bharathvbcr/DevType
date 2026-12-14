@@ -45,8 +45,10 @@ public final class AITransformCorrector: TranscriptCorrector, @unchecked Sendabl
     }
 
     public func probe() async -> ProviderReadiness {
-        guard AIPreferences.isEnabled else {
-            return .requiresConfiguration(.missingModelDownload)
+        // Switched off by the user: report that, not a missing model download, so nothing
+        // offers an install for a provider that only needs a setting turned back on.
+        guard AIPreferences.isEnabled, VoicePreferences.isProofreadBeforeInsertEnabled else {
+            return .requiresConfiguration(.disabledInSettings)
         }
         guard AITextTransformSupport.isRunningOnCompatibleOS else {
             return .incompatible(reason: .modelNotFound)
@@ -105,7 +107,8 @@ public final class AITransformCorrector: TranscriptCorrector, @unchecked Sendabl
                 instructions: CorrectionPromptBuilder.systemPrompt(
                     policy: request.policy,
                     protectedSpans: request.protectedSpans,
-                    locale: request.locale
+                    locale: request.locale,
+                    dictationLanguage: request.dictationLanguage
                 )
             )
         )
@@ -123,7 +126,8 @@ public final class AITransformCorrector: TranscriptCorrector, @unchecked Sendabl
                 customInstructions: CorrectionPromptBuilder.systemPrompt(
                     policy: request.policy,
                     protectedSpans: request.protectedSpans,
-                    locale: request.locale
+                    locale: request.locale,
+                    dictationLanguage: request.dictationLanguage
                 )
             )
             switch result {
