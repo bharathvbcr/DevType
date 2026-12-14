@@ -1219,8 +1219,6 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     private func rebuildKeyViewLoop() {
         var chain: [NSView] = [
             lockStatusButton,
-            vaultSyncDetailsButton,
-            vaultSyncSwitch,
             enableProtectionButton,
             bannerAddSecretButton
         ]
@@ -1228,7 +1226,9 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
             if let bannerRestoreButton { chain.append(bannerRestoreButton) }
             if let bannerResetButton { chain.append(bannerResetButton) }
         }
-        chain.append(contentsOf: [search, table, clearClipboardButton])
+        // The banner slot's actions stay right after the lock pill; the always-present sync bar
+        // follows, then the list.
+        chain.append(contentsOf: [vaultSyncDetailsButton, vaultSyncSwitch, search, table, clearClipboardButton])
         chain.append(contentsOf: actionButtons)
         chain.append(contentsOf: vaultButtons)
         if let repairButton {
