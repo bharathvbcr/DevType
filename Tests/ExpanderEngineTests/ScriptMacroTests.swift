@@ -129,13 +129,29 @@ final class ScriptMacroTests: XCTestCase {
             "DEVTYPE_TEST_SECRET": "nope"
         ]
         let clean = ScriptMacroRunner.scrubbedEnvironment(from: dirty)
-        XCTAssertEqual(clean["PATH"], "/usr/bin:/bin")
+        XCTAssertEqual(clean["PATH"], "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin:/usr/sbin:/sbin")
         XCTAssertEqual(clean["HOME"], "/Users/tester")
         XCTAssertEqual(clean["LANG"], "en_US.UTF-8")
         XCTAssertNil(clean["OPENAI_API_KEY"])
         XCTAssertNil(clean["AWS_SECRET_ACCESS_KEY"])
         XCTAssertNil(clean["GITHUB_TOKEN"])
         XCTAssertNil(clean["DEVTYPE_TEST_SECRET"])
+    }
+
+    /// launchd's minimal PATH (what a Dock-launched app inherits) still reaches Homebrew and
+    /// /usr/local: the defaults are appended to whatever PATH there is, not only to a missing one.
+    func testChildPathAlwaysCarriesTheDefaultSegmentsAfterTheInheritedOnes() {
+        let launchd = ScriptMacroRunner.scrubbedEnvironment(from: ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin"])
+        XCTAssertEqual(launchd["PATH"], "/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin")
+
+        let custom = ScriptMacroRunner.scrubbedEnvironment(from: ["PATH": "/Users/me/bin:/opt/homebrew/bin"])
+        XCTAssertEqual(
+            custom["PATH"],
+            "/Users/me/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        )
+
+        let missing = ScriptMacroRunner.scrubbedEnvironment(from: [:])
+        XCTAssertEqual(missing["PATH"], ScriptMacroRunner.defaultPathSegments.joined(separator: ":"))
     }
 
     func testInvocationRoutingForShellAndAppleScript() {

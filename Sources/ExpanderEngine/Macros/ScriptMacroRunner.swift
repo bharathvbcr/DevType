@@ -72,10 +72,28 @@ public enum ScriptMacroRunner {
                 clean[key] = value
             }
         }
-        if clean["PATH"] == nil {
-            clean["PATH"] = "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-        }
+        clean["PATH"] = pathWithDefaultSegments(clean["PATH"])
         return clean
+    }
+
+    /// Directories every child PATH carries. An app launched from the Dock inherits launchd's
+    /// minimal PATH, which lacks Homebrew and /usr/local, so a command that works in the user's
+    /// terminal would fail only when DevType runs it.
+    public static let defaultPathSegments = [
+        "/usr/local/bin", "/opt/homebrew/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"
+    ]
+
+    /// The inherited PATH, in its own order, followed by each default segment it lacks.
+    static func pathWithDefaultSegments(_ inherited: String?) -> String {
+        var segments: [String] = []
+        for segment in (inherited ?? "").split(separator: ":").map(String.init)
+        where !segment.isEmpty && !segments.contains(segment) {
+            segments.append(segment)
+        }
+        for segment in defaultPathSegments where !segments.contains(segment) {
+            segments.append(segment)
+        }
+        return segments.joined(separator: ":")
     }
 
     /// Resolves the executable and arguments for a `ScriptCommandDescriptor`.
