@@ -268,16 +268,28 @@ final class VoiceSpeechControllerTests: XCTestCase {
             "performSpeechHandoff must still stop VoiceSpeechController-owned speech"
         )
         XCTAssertLessThan(preempt.lowerBound, controllerStop.lowerBound)
-        for signature in [
-            "public func toggleDictation(",
-            "public func startHoldDictation(",
-            "public func startHandsFreeDictation("
+        // #212 unified the three entry points behind beginDictationAttempt; the handoff must be
+        // awaited there, before startDictation, and every entry point must route through it.
+        let beginBody = try SourceTree.functionBody("private func beginDictationAttempt(", in: dictationSource)
+        let awaitedHandoff = try XCTUnwrap(
+            beginBody.range(of: "await self.performSpeechHandoff()"),
+            "beginDictationAttempt must preempt active speech before starting dictation"
+        )
+        let start = try XCTUnwrap(beginBody.range(of: "self.startDictation("))
+        XCTAssertLessThan(awaitedHandoff.lowerBound, start.lowerBound)
+        let ifIdleBody = try SourceTree.functionBody("private func beginDictationIfIdle(", in: dictationSource)
+        XCTAssertTrue(ifIdleBody.contains("beginDictationAttempt("))
+        for (signature, route) in [
+            ("public func toggleDictation(", "beginDictationAttempt("),
+            ("public func startHoldDictation(", "beginDictationIfIdle("),
+            ("public func startHandsFreeDictation(", "beginDictationIfIdle(")
         ] {
             let body = try SourceTree.functionBody(signature, in: dictationSource)
             XCTAssertTrue(
-                body.contains("await self.performSpeechHandoff()"),
-                "\(signature) must preempt active speech before starting dictation"
+                body.contains(route),
+                "\(signature) must start through the shared handoff-awaiting path"
             )
+            XCTAssertFalse(body.contains("startDictation("), "\(signature) must not bypass the handoff")
         }
 
         XCTAssertThrowsError(

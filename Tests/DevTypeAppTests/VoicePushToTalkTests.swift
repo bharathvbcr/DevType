@@ -24,6 +24,16 @@ private final class PostConsentProbe: @unchecked Sendable {
 @MainActor
 final class VoicePushToTalkTests: XCTestCase {
 
+    /// Spins the main run loop until `condition` holds (bounded), so work the start path hops
+    /// onto after `performSpeechHandoff()` can land.
+    private func waitForPreflight(timeout: TimeInterval = 5, _ condition: () -> Bool) {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition(), Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertTrue(condition(), "dictation preflight did not start within \(timeout)s")
+    }
+
     override func tearDown() {
         super.tearDown()
         HotkeyPreferences.resetVoiceShortcut()
@@ -152,6 +162,9 @@ final class VoicePushToTalkTests: XCTestCase {
         )
 
         controller.startHoldDictation()
+        // Preflight runs after the awaited speech handoff (main's #150 ordering), so the
+        // consent prompt appears asynchronously.
+        waitForPreflight { capturedHandler != nil }
         XCTAssertEqual(controller.lifecyclePhaseForTesting, .awaitingPreflight(attempt: 1, holdReleased: false))
         XCTAssertEqual(controller.activeDictationModeForTesting, .hold)
         XCTAssertTrue(EventTapEngine.shared.isVoiceSessionActive)
@@ -198,6 +211,9 @@ final class VoicePushToTalkTests: XCTestCase {
         )
 
         controller.startHoldDictation()
+        // Preflight runs after the awaited speech handoff (main's #150 ordering), so the
+        // consent prompt appears asynchronously.
+        waitForPreflight { capturedHandler != nil }
         controller.releaseHoldDictation()
         XCTAssertEqual(controller.lifecyclePhaseForTesting, .awaitingPreflight(attempt: 1, holdReleased: true))
 
@@ -233,6 +249,9 @@ final class VoicePushToTalkTests: XCTestCase {
         )
 
         controller.startHoldDictation()
+        // Preflight runs after the awaited speech handoff (main's #150 ordering), so the
+        // consent prompt appears asynchronously.
+        waitForPreflight { capturedHandler != nil }
         XCTAssertEqual(controller.lifecyclePhaseForTesting, .awaitingPreflight(attempt: 1, holdReleased: false))
 
         XCTAssertTrue(controller.cancelActiveDictationIfNeeded())
