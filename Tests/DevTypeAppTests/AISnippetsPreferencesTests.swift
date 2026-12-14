@@ -273,11 +273,18 @@ final class AISnippetsPreferencesTests: XCTestCase {
         let providerPopup = try XCTUnwrap(popups.first { $0.accessibilityLabel() == loc.s("prefs.ai.provider") })
         XCTAssertEqual(providerPopup.numberOfItems, AIProviderMode.allCases.count)
 
-        providerPopup.selectItem(withTag: AIProviderMode.allCases.firstIndex(of: .localLLM) ?? 2)
+        // Items carry their mode in representedObject (no tags are set), so select by mode.
+        func selectMode(_ mode: AIProviderMode) throws {
+            let index = try XCTUnwrap(providerPopup.itemArray.firstIndex {
+                ($0.representedObject as? String) == mode.rawValue
+            })
+            providerPopup.selectItem(at: index)
+        }
+        try selectMode(.localLLM)
         trigger(providerPopup)
         XCTAssertEqual(AIPreferences.providerMode, .localLLM)
 
-        providerPopup.selectItem(withTag: AIProviderMode.allCases.firstIndex(of: .appleIntelligence) ?? 1)
+        try selectMode(.appleIntelligence)
         trigger(providerPopup)
         XCTAssertEqual(AIPreferences.providerMode, .appleIntelligence)
     }
