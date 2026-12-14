@@ -360,3 +360,16 @@
 /* Speech Hotkey */
 "prefs.hotkeys.speakSelection" = "선택 항목 말하기";
 "prefs.hotkeys.speakSelection.hint" = "앱을 전환하지 않고 선택한 텍스트를 읽습니다. 다시 누르면 중지됩니다.";
+
+/* Vault Sync */
+"prefs.advanced.vaultSync.card" = "보관함 동기화";
+"prefs.advanced.vaultSync.toggle" = "iCloud 키체인으로 비밀 보관함 마스터 키 동기화";
+"prefs.advanced.vaultSync.hint" = "기본적으로 꺼져 있습니다. 서명된 Developer ID 빌드에서는 보관함 마스터 키를 iCloud 데이터 보호 키체인에 저장하여 동기화된 보관함을 다른 Mac에서도 복호화할 수 있습니다. 로컬 자체 서명 빌드는 항상 로컬 로그인 키체인을 사용합니다.";
+"prefs.advanced.vaultSync.reset" = "보관함 재설정…";
+"prefs.advanced.vaultSync.status.synced" = "활성 — iCloud 키체인으로 마스터 키 동기화 중(키 보호 활성).";
+"prefs.advanced.vaultSync.status.local" = "로컬 키체인 계층 — 마스터 키가 이 Mac에만 유지됩니다(키 보호 활성).";
+"prefs.advanced.vaultSync.status.unprovisioned" = "로컬 키체인 계층 — 이 빌드는 iCloud 키체인 동기화용으로 프로비저닝되지 않았습니다.";
+"prefs.advanced.vaultSync.status.mismatch" = "경고: 보관함 키 지문이 이 Mac의 마스터 키와 일치하지 않습니다. 데이터 손실을 방지하기 위해 새 쓰기가 차단됩니다.";
+"prefs.advanced.vaultSync.status.missingKey" = "경고: 암호화된 보관함에 봉인된 비밀이 있지만 마스터 키가 없습니다. 키를 복원하거나 보관함을 재설정하세요.";
+"prefs.advanced.vaultSync.enableFailed" = "iCloud 키체인 동기화를 켜지 못했습니다(상태 %@). 로컬 마스터 키는 보존되었습니다.";
+"prefs.advanced.vaultSync.disableFailed" = "로컬 키체인 계층으로 되돌리지 못했습니다.";

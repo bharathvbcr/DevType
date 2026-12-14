@@ -109,7 +109,7 @@ final class VaultHealthStoreTests: XCTestCase {
 
         let id = UUID()
         let writeResult = store.store("synthetic-secret-value", for: id)
-        XCTAssertEqual(writeResult, .success(()))
+        XCTAssertNoThrow(try writeResult.get())
         XCTAssertEqual(events.count, 1)
         XCTAssertTrue(events[0].fileName.hasPrefix("secrets.enc.unreadable"))
         XCTAssertEqual(events[0].byteSize, Int64("corrupted-bytes".utf8.count))

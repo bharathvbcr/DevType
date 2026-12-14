@@ -17,6 +17,7 @@ final class HomeViewController: NSViewController {
     private let openSnippetFilter: (SnippetFilterChip) -> Void
     private let openSnippet: (UUID) -> Void
     private let openSecretManager: () -> Void
+    private let openSecretManagerForSetup: () -> Void
     private let aiAvailabilityProvider: () -> AIModelAvailability
     private let biometricAvailabilityProvider: () -> BiometricGate.Availability
     private let requireBiometryProvider: (BiometricGate.Availability) -> Bool
@@ -85,9 +86,8 @@ final class HomeViewController: NSViewController {
         openSnippet: @escaping (UUID) -> Void = { snippetID in
             (NSApp.delegate as? AppDelegate)?.openSnippetManager(selecting: snippetID)
         },
-        openSecretManager: @escaping () -> Void = {
-            (NSApp.delegate as? AppDelegate)?.openSecretManager(nil)
-        },
+        openSecretManager: (() -> Void)? = nil,
+        openSecretManagerForSetup: (() -> Void)? = nil,
         aiAvailabilityProvider: @escaping () -> AIModelAvailability = {
             AITextTransformSupport.availability
         },
@@ -114,7 +114,12 @@ final class HomeViewController: NSViewController {
         self.openSnippetManager = openSnippetManager
         self.openSnippetFilter = openSnippetFilter
         self.openSnippet = openSnippet
-        self.openSecretManager = openSecretManager
+        self.openSecretManager = openSecretManager ?? {
+            (NSApp.delegate as? AppDelegate)?.openSecretManager(highlightSetup: false)
+        }
+        self.openSecretManagerForSetup = openSecretManagerForSetup ?? openSecretManager ?? {
+            (NSApp.delegate as? AppDelegate)?.openSecretManager(highlightSetup: true)
+        }
         self.aiAvailabilityProvider = aiAvailabilityProvider
         self.biometricAvailabilityProvider = biometricAvailabilityProvider
         self.requireBiometryProvider = requireBiometryProvider
@@ -759,6 +764,10 @@ final class HomeViewController: NSViewController {
         openSecretManager()
     }
 
+    @objc private func openSecretVaultMilestoneTapped() {
+        openSecretManagerForSetup()
+    }
+
     @objc private func starterChipTapped(_ sender: StarterTriggerChipButton) {
         guard isLiveExpansionReady else { return }
         selectedStarterTrigger = sender.snippet.triggerKeyword
@@ -927,8 +936,16 @@ final class HomeViewController: NSViewController {
         isRefreshingChecklist = true
         defer { isRefreshingChecklist = false }
 
-        if !checklistStore.isSecretVaultConfigured && !store.loadSecrets().isEmpty {
-            checklistStore.markSecretVaultConfigured()
+        if !checklistStore.isSecretVaultConfigured {
+            let availability = biometricAvailabilityProvider()
+            let requireBiometry = requireBiometryProvider(availability)
+            if OnboardingChecklistStore.shouldMarkSecretVaultConfigured(
+                hasSecrets: !store.loadSecrets().isEmpty,
+                availability: availability,
+                requireBiometry: requireBiometry
+            ) {
+                checklistStore.markSecretVaultConfigured()
+            }
         }
         let shouldShow = checklistStore.shouldShowChecklist
         gettingStartedCard?.isHidden = !shouldShow
@@ -1014,7 +1031,7 @@ final class HomeViewController: NSViewController {
             actionBadgeTitle: vaultDone ? nil : loc.s("home.checklist.action.setUp"),
             actionBadgeTint: DevTypeTheme.accent,
             actionBadgeFont: DevTypeTheme.font(.caption, .semibold),
-            rowAction: #selector(openSecretVaultTapped)
+            rowAction: #selector(openSecretVaultMilestoneTapped)
         )
         vaultRow.identifier = NSUserInterfaceItemIdentifier("home.checklist.action.secretVault")
 

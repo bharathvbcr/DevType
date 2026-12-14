@@ -372,6 +372,11 @@ public enum TEImporter {
                     ))
                 }
 
+                diagnostics.append(contentsOf: SnippetImporter.keyMacroDiagnostics(
+                    for: SnippetModel(title: title, triggerKeyword: abbreviation, replacementText: replacementText),
+                    groupName: name
+                ))
+
                 snippets.append(SnippetModel(
                     title: title,
                     label: label,

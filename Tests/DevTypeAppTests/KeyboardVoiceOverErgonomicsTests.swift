@@ -710,4 +710,161 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
             }
         }
     }
+
+    func testHasNoChordModifiersAllowsPlainAndNonChordFlagsAndRejectsChords() throws {
+        for allowed: NSEvent.ModifierFlags in [[], [.capsLock], [.numericPad], [.function], [.capsLock, .numericPad]] {
+            let event = try keyDown("\r", keyCode: kVK_Return, modifiers: allowed)
+            XCTAssertTrue(KeyboardNavigation.hasNoChordModifiers(event))
+            XCTAssertTrue(ManagerListErgonomics.isUnmodifiedKeyCommand(event))
+        }
+        for rejected: NSEvent.ModifierFlags in [.command, .option, .control, .shift] {
+            let event = try keyDown("\r", keyCode: kVK_Return, modifiers: rejected)
+            XCTAssertFalse(KeyboardNavigation.hasNoChordModifiers(event))
+            XCTAssertFalse(ManagerListErgonomics.isUnmodifiedKeyCommand(event))
+        }
+    }
+
+    func testSecretTableIgnoresModifiedReturnAndDeleteChords() throws {
+        let secret = SecretModel(title: "Alpha", enabled: true)
+        let store = try makeStore(secrets: [secret])
+        var copied: [UUID] = []
+        let manager = SecretManagerViewController(
+            store: store,
+            onCopy: { copied.append($0.id) },
+            onRepair: {}
+        )
+        _ = manager.view
+        let table = try XCTUnwrap(descendants(of: manager.view).compactMap { $0 as? NSTableView }.first)
+        table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+
+        for modifier: NSEvent.ModifierFlags in [.command, .option, .control, .shift] {
+            table.keyDown(with: try keyDown("\r", keyCode: kVK_Return, modifiers: modifier))
+            table.keyDown(with: try keyDown("\u{8}", keyCode: kVK_Delete, modifiers: modifier))
+        }
+        XCTAssertTrue(copied.isEmpty, "Modified Return/Delete chords must not trigger copy or delete")
+
+        table.keyDown(with: try keyDown("\r", keyCode: kVK_Return, modifiers: [.capsLock]))
+        table.keyDown(with: try keyDown("\r", keyCode: kVK_ANSI_KeypadEnter, modifiers: [.numericPad]))
+        XCTAssertEqual(copied, [secret.id, secret.id])
+    }
+
+    func testSecretManagerUsesManagerListErgonomicsForFocusAnnouncementsAndDeleteClamp() throws {
+        var announced: [(String, NSAccessibilityPriorityLevel)] = []
+        var scheduled: [() -> Void] = []
+        let coordinator = VoiceOverAnnouncementCoordinator(
+            coalesceInterval: 0.25,
+            post: { message, priority, _ in
+                announced.append((message, priority))
+            },
+            schedule: { _, block in
+                scheduled.append(block)
+                return {}
+            }
+        )
+        let ergonomics = ManagerListErgonomics(announcementCoordinator: coordinator)
+
+        // Empty secret library includes EmptyStateView CTA in the closed key-view loop.
+        let emptyManager = SecretManagerViewController(
+            store: try makeStore(),
+            listErgonomics: ergonomics,
+            onCopy: { _ in },
+            onRepair: {}
+        )
+        _ = emptyManager.view
+        let emptySearch = try XCTUnwrap(descendants(of: emptyManager.view).compactMap { $0 as? NSSearchField }.first)
+        let emptyCTA = try XCTUnwrap(descendants(of: emptyManager.view).compactMap { $0 as? NSButton }
+            .first { $0.identifier?.rawValue == "secrets.empty.cta" })
+        let emptyLoop = walkKeyViewLoop(startingAt: emptySearch)
+        XCTAssertTrue(emptyLoop.contains(where: { $0 === emptyCTA }))
+        XCTAssertTrue(emptyLoop.last?.nextKeyView === emptySearch)
+
+        // Populated secret library excludes CTA from the key-view loop, announces search counts &
+        // empty states, and clamps selection after deletion.
+        let alpha = SecretModel(title: "Alpha")
+        let beta = SecretModel(title: "Beta")
+        let gamma = SecretModel(title: "Gamma")
+        let store = try makeStore(secrets: [alpha, beta, gamma])
+        let manager = SecretManagerViewController(
+            store: store,
+            listErgonomics: ergonomics,
+            onCopy: { _ in },
+            onRepair: {}
+        )
+        _ = manager.view
+        let search = try XCTUnwrap(descendants(of: manager.view).compactMap { $0 as? NSSearchField }.first)
+        let table = try XCTUnwrap(descendants(of: manager.view).compactMap { $0 as? NSTableView }.first)
+        let cta = try XCTUnwrap(descendants(of: manager.view).compactMap { $0 as? NSButton }
+            .first { $0.identifier?.rawValue == "secrets.empty.cta" })
+        XCTAssertFalse(walkKeyViewLoop(startingAt: search).contains(where: { $0 === cta }))
+
+        // Search announces result count.
+        search.stringValue = "Beta"
+        search.sendAction(search.action, to: search.target)
+        scheduled.last?()
+        XCTAssertEqual(announced.last?.0, "1 result")
+
+        // Unmatched search announces empty state and keeps CTA out of the Tab loop.
+        search.stringValue = "no-such-secret"
+        search.sendAction(search.action, to: search.target)
+        scheduled.last?()
+        XCTAssertTrue(announced.last?.0.contains(LocalizationManager.shared.s("secrets.empty.noMatch.title")) == true)
+        XCTAssertFalse(walkKeyViewLoop(startingAt: search).contains(where: { $0 === cta }))
+
+        // Clear search, select last row (Gamma), and delete -> clamps selection to Beta & announces.
+        search.stringValue = ""
+        search.sendAction(search.action, to: search.target)
+        XCTAssertEqual(table.numberOfRows, 3)
+        table.selectRowIndexes(IndexSet(integer: 2), byExtendingSelection: false)
+        let deleted = expectation(description: "secret delete completed")
+        manager.performDelete(of: gamma) { _ in deleted.fulfill() }
+        wait(for: [deleted], timeout: 5)
+
+        XCTAssertEqual(table.numberOfRows, 2)
+        XCTAssertEqual(table.selectedRow, 1, "Deleting the last secret must clamp selection to the new last row")
+        XCTAssertTrue(announced.contains { $0.0.contains("Gamma") })
+    }
+
+    /// A reload that runs after the delete was requested but before the store saved it (a
+    /// queued store-listener or search reload) must not consume the selection clamp; the reload
+    /// that actually drops the deleted row clamps to the nearest surviving row.
+    func testSecretDeleteClampSurvivesAReloadThatRunsBeforeTheDeleteLands() throws {
+        let alpha = SecretModel(title: "Alpha")
+        let beta = SecretModel(title: "Beta")
+        let gamma = SecretModel(title: "Gamma")
+        let store = try makeStore(secrets: [alpha, beta, gamma])
+        let manager = SecretManagerViewController(store: store, onCopy: { _ in }, onRepair: {})
+        _ = manager.view
+        let search = try XCTUnwrap(descendants(of: manager.view).compactMap { $0 as? NSSearchField }.first)
+        let table = try XCTUnwrap(descendants(of: manager.view).compactMap { $0 as? NSTableView }.first)
+        table.selectRowIndexes(IndexSet(integer: 2), byExtendingSelection: false)
+
+        let deleted = expectation(description: "secret delete completed")
+        // Hold the store's mutation queue so the delete cannot land before the early reload.
+        let gate = DispatchSemaphore(value: 0)
+        store.mutationQueue.async { gate.wait() }
+        manager.performDelete(of: gamma) { _ in deleted.fulfill() }
+        // Search's action is `reload`: an early reload while the delete is still queued.
+        search.sendAction(search.action, to: search.target)
+        XCTAssertEqual(table.selectedRow, 2, "The early reload still sees Gamma and keeps it selected")
+        gate.signal()
+        wait(for: [deleted], timeout: 5)
+
+        XCTAssertEqual(table.numberOfRows, 2)
+        XCTAssertEqual(table.selectedRow, 1, "The reload that drops Gamma must still clamp to the new last row")
+    }
+
+    func testSnippetManagerIncludesEmptyStateCTAInKeyViewLoopWhenEmpty() throws {
+        let store = try makeStore(snippets: [])
+        SnippetManagerViewController.libraryOverride = store
+        defer { SnippetManagerViewController.libraryOverride = nil }
+
+        let controller = SnippetManagerViewController()
+        _ = controller.view
+
+        XCTAssertTrue(controller.listErgonomics.announcementCoordinator === controller.announcementCoordinator)
+        let cta = try XCTUnwrap(controller.emptyState.focusableCTAButton)
+        let loop = walkKeyViewLoop(startingAt: controller.filterField, limit: 64)
+        XCTAssertTrue(loop.contains(where: { $0 === cta }), "Visible empty-state CTA must be reachable by Tab")
+        XCTAssertTrue(loop.last?.nextKeyView === controller.filterField)
+    }
 }

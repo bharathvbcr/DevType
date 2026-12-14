@@ -305,3 +305,111 @@ final class VoiceOverAnnouncementCoordinator {
         return { item.cancel() }
     }
 }
+
+/// Shared keyboard, selection, and VoiceOver ergonomics helper for manager list windows
+/// (`SnippetManagerViewController` and `SecretManagerViewController`).
+final class ManagerListErgonomics {
+    struct SelectionSnapshot<ID: Hashable> {
+        let ids: Set<ID>
+        let anchorRow: Int?
+    }
+
+    let announcementCoordinator: VoiceOverAnnouncementCoordinator
+
+    init(announcementCoordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator()) {
+        self.announcementCoordinator = announcementCoordinator
+    }
+
+    /// Captures the currently selected item IDs and first selected row before a table reload.
+    func captureSelection<ID: Hashable>(
+        in tableView: NSTableView,
+        idAtRow: (Int) -> ID?
+    ) -> SelectionSnapshot<ID> {
+        let previousRows = tableView.selectedRowIndexes
+        let ids = Set(previousRows.compactMap(idAtRow))
+        return SelectionSnapshot(ids: ids, anchorRow: previousRows.first)
+    }
+
+    /// Restores selection after a reload via `TableSelectionRestoration`, clamping to the nearest
+    /// surviving row only when `clampWhenRemoved` is `true`.
+    @discardableResult
+    func restoreSelection<ID: Hashable>(
+        in tableView: NSTableView,
+        snapshot: SelectionSnapshot<ID>,
+        newIDs: [ID],
+        clampWhenRemoved: Bool
+    ) -> IndexSet {
+        let rows = TableSelectionRestoration.restoredSelection(
+            previousIDs: snapshot.ids,
+            anchorRow: snapshot.anchorRow,
+            newIDs: newIDs,
+            clampWhenRemoved: clampWhenRemoved
+        )
+        guard !rows.isEmpty else { return rows }
+        tableView.selectRowIndexes(rows, byExtendingSelection: false)
+        if let first = rows.first {
+            tableView.scrollRowToVisible(first)
+        }
+        return rows
+    }
+
+    /// Connects a closed key-view loop and inserts `emptyState.focusableCTAButton` (when visible)
+    /// right after `anchor` (or at the end when `anchor` is omitted or absent).
+    func connectKeyViewLoop(
+        _ views: [NSView],
+        emptyState: EmptyStateView?,
+        after anchor: NSView? = nil
+    ) {
+        var chain = views
+        if let cta = emptyState?.focusableCTAButton {
+            if let anchor, let index = chain.firstIndex(where: { $0 === anchor }) {
+                chain.insert(cta, at: index + 1)
+            } else {
+                chain.append(cta)
+            }
+        }
+        KeyViewLoop.connect(chain)
+    }
+
+    /// Announces either an empty-state explanation or the plural-aware results count using the
+    /// shared coalescing VoiceOver coordinator.
+    func announceListUpdate(
+        count: Int,
+        emptyAnnouncement: String?,
+        localization: LocalizationManager = .shared
+    ) {
+        if let emptyAnnouncement {
+            announcementCoordinator.announceCoalesced(emptyAnnouncement)
+        } else {
+            announcementCoordinator.announceCoalesced(
+                VoiceOverAnnouncementCoordinator.resultsCountMessage(count, localization: localization)
+            )
+        }
+    }
+
+    /// Posts an immediate VoiceOver announcement for discrete transitions (deletions, bulk mode,
+    /// errors).
+    func announceImmediate(
+        _ message: String,
+        priority: NSAccessibilityPriorityLevel = .medium,
+        allowDuringVoiceCapture: Bool = false,
+        deduplicate: Bool = true
+    ) {
+        announcementCoordinator.announceImmediate(
+            message,
+            priority: priority,
+            allowDuringVoiceCapture: allowDuringVoiceCapture,
+            deduplicate: deduplicate
+        )
+    }
+
+    /// Returns `true` when `event` has no chord-forming modifiers so table key commands ignore
+    /// modified Return/Delete chords.
+    static func isUnmodifiedKeyCommand(_ event: NSEvent) -> Bool {
+        KeyboardNavigation.hasNoChordModifiers(event)
+    }
+
+    func resetAnnouncements(clearHistory: Bool = false) {
+        announcementCoordinator.reset(clearHistory: clearHistory)
+    }
+}

@@ -14,7 +14,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var secretWindowController: NSWindowController?
     var vaultRecoveryWindowController: NSWindowController?
     var secretClipboard: SecretClipboard = .shared
+    var clipboardCopyRouter: ClipboardCopyRouter = .shared
     var secretClipboardObserverToken: UUID?
+    var secretAccessCoordinator: SecretAccessCoordinator = .shared
     var nestedResolverCache: (revision: UInt64, resolver: NestedSnippetResolver)?
     var snippetWindowController: NSWindowController?
     var snippetManagerRenderedLanguage: AppLanguage?
@@ -148,6 +150,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         bindSnippetStore()
         bindSecretClipboard()
+        bindSecretAccessCoordinator()
         wireExpansionUsage()
         wireRepetitionSuggestions()
         registerHotkeys()

@@ -97,6 +97,56 @@ extension AppDelegate {
         appendBiometryToggle(to: secretsSubmenu)
     }
 
+    func bindSecretAccessCoordinator() {
+        secretAccessCoordinator.configureRecovery(
+            offerKeychainUnlock: { [weak self] retry in
+                self?.offerKeychainUnlock(thenRetry: retry)
+            },
+            offerSecretMigration: { [weak self] snippet, pendingCount, retry in
+                self?.offerSecretMigration(for: snippet, pendingCount: pendingCount, thenRetry: retry)
+            }
+        )
+    }
+
+    static func defaultSecretResolver(
+        _ snippet: SnippetModel,
+        clipboardText: String?,
+        lookup: ((String) -> String?)?,
+        renderContext: MacroRenderContext?,
+        loc: LocalizationManager,
+        completion: @escaping (Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>) -> Void
+    ) {
+        SecretMenuFlow.resolve(
+            snippet,
+            clipboardText: clipboardText,
+            lookup: lookup,
+            renderContext: renderContext,
+            loc: loc,
+            completion: completion
+        )
+    }
+
+    func resolveWithSecretCoordinator(
+        _ snippet: SnippetModel,
+        clipboardText: String? = nil,
+        lookup: ((String) -> String?)? = nil,
+        renderContext: MacroRenderContext? = nil,
+        completion: @escaping (Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>) -> Void
+    ) {
+        if !secretAccessCoordinator.hasConfiguredRecovery {
+            bindSecretAccessCoordinator()
+        }
+        secretAccessCoordinator.resolve(
+            snippet,
+            clipboardText: clipboardText,
+            lookup: lookup,
+            renderContext: renderContext,
+            loc: loc,
+            allowInteractiveRecovery: true,
+            completion: completion
+        )
+    }
+
     func bindSecretClipboard(
         onToast: ((String, String) -> Void)? = nil
     ) {
@@ -156,14 +206,29 @@ extension AppDelegate {
     }
 
     @objc func openSecretManager(_ sender: Any?) {
+        openSecretManager(highlightSetup: false)
+    }
+
+    func openSecretManager(highlightSetup: Bool) {
         if secretWindowController == nil {
+            if !secretAccessCoordinator.hasConfiguredRecovery {
+                bindSecretAccessCoordinator()
+            }
             let controller = SecretManagerViewController(
                 secretClipboard: secretClipboard,
+                secretAccessCoordinator: secretAccessCoordinator,
+                highlightSetup: highlightSetup,
                 onCopy: { [weak self] secret in
                     self?.copyToClipboard(secret.snippetAdapter)
                 },
                 onRepair: { [weak self] in
                     self?.openPreferences(nil, tab: .advanced)
+                },
+                onOpenPreferences: { [weak self] in
+                    self?.openPreferences(nil, tab: .snippets)
+                },
+                onBiometryPreferenceChanged: { [weak self] in
+                    self?.syncBiometryPreferenceChange()
                 },
                 onClearClipboard: { [weak self] in
                     self?.clearSecretClipboard(nil)
@@ -172,11 +237,14 @@ extension AppDelegate {
             let window = NSWindow(contentViewController: controller)
             window.title = loc.s("secrets.title")
             window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-            window.setContentSize(NSSize(width: 620, height: 470))
-            window.minSize = NSSize(width: 620, height: 470)
+            window.setContentSize(NSSize(width: 740, height: 500))
+            window.minSize = NSSize(width: 740, height: 500)
             window.dtRestoreFrame(named: "DevTypeSecretsWindow")
             window.isReleasedWhenClosed = false
             secretWindowController = NSWindowController(window: window)
+        } else if highlightSetup,
+                  let controller = secretWindowController?.contentViewController as? SecretManagerViewController {
+            controller.setHighlightSetup(true)
         }
         AppActivationPolicyCoordinator.shared.trackWindow(secretWindowController?.window)
         NSApp.activate(ignoringOtherApps: true)
@@ -237,6 +305,15 @@ extension AppDelegate {
         menu.addItem(item)
     }
 
+    func syncBiometryPreferenceChange() {
+        rebuildSecretsMenu()
+        // The same switch lives in Preferences; an open window must not show the opposite of
+        // what is now in force.
+        if PreferencesWindowController.shared.window?.isVisible == true {
+            PreferencesWindowController.shared.refreshSecretsCard()
+        }
+    }
+
     @objc private func toggleRequireBiometry(_ sender: NSMenuItem) {
         let availability = BiometricGate.shared.availability()
         let enabled = !SecretPreferences.requireBiometry(availability: availability)
@@ -244,12 +321,8 @@ extension AppDelegate {
         // menu is rebuilt from what ended up in force rather than from what was clicked.
         SecretPreferences.requestRequireBiometry(enabled) { [weak self] _ in
             guard let self else { return }
-            self.rebuildSecretsMenu()
-            // The same switch lives in Preferences; an open window must not show the opposite of
-            // what is now in force.
-            if PreferencesWindowController.shared.window?.isVisible == true {
-                PreferencesWindowController.shared.refreshSecretsCard()
-            }
+            self.syncBiometryPreferenceChange()
+            NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
         }
     }
 
@@ -276,16 +349,17 @@ extension AppDelegate {
                 // gesture. Anything else (AI, navigation) has no clipboard meaning — ignore it
                 // rather than half-perform it.
                 guard !insertText.isEmpty else { return }
-                if !command.isEphemeral {
-                    CommandUsageStatsStore.shared.recordUsage(for: command.id)
-                }
-                guard SecretClipboard.shared.copyResult(insertText).didCopy else {
+                guard self.clipboardCopyRouter.copy(.userText(insertText)).didCopy else {
                     ToastPanel.show(
                         self.loc.s("clipboard.write.failed"),
                         symbol: "exclamationmark.triangle.fill",
                         preempt: true
                     )
                     return
+                }
+                // Counted only once the value is on the clipboard: a failed write is not a use.
+                if !command.isEphemeral {
+                    CommandUsageStatsStore.shared.recordUsage(for: command.id)
                 }
                 ToastPanel.show(self.loc.s("snippet.copied.toast", self.loc.s(command.titleKey)))
             }
@@ -356,6 +430,33 @@ extension AppDelegate {
         }
     }
 
+    func showUnrecoveredSecretAccessNotice(
+        _ result: Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>,
+        for snippet: SnippetModel
+    ) {
+        guard case .failure(let failure) = result,
+              let notice = Self.unrecoveredSecretAccessNotice(for: failure, snippet: snippet, loc: loc)
+        else { return }
+        ToastPanel.show(notice.message, symbol: notice.symbol, preempt: true)
+    }
+
+    /// The toast for a keychain-locked or migration-required failure that survived the
+    /// coordinator's single recovery attempt. `nil` for every other failure.
+    static func unrecoveredSecretAccessNotice(
+        for failure: SecretMenuFlow.ResolveFailure,
+        snippet: SnippetModel,
+        loc: LocalizationManager
+    ) -> (message: String, symbol: String)? {
+        switch failure {
+        case .keychainLocked:
+            return (loc.s("secret.keychainLocked.stillLocked"), "lock.fill")
+        case .migrationRequired:
+            return (loc.s("secret.migrate.declined.toast", snippet.displayTitle), "exclamationmark.lock.fill")
+        default:
+            return nil
+        }
+    }
+
     /// Read on every nested lookup, not when the resolver is built. One cached snapshot serves
     /// every app; tests replace this instead of touching `SnippetStore.shared`.
     static var nestedSnippetFrontmostBundleID: () -> String? = {
@@ -392,12 +493,12 @@ extension AppDelegate {
         let renderContext = MacroRenderContext(clipboardText: clipboard ?? "")
 
         // Gated entry point: a secret asks for Touch ID here, before anything is read.
-        SecretMenuFlow.resolve(
+        // Keychain unlock and legacy migration failures are routed through `SecretAccessCoordinator`.
+        resolveWithSecretCoordinator(
             snippet,
             clipboardText: clipboard,
             lookup: lookup,
-            renderContext: renderContext,
-            loc: loc
+            renderContext: renderContext
         ) { [weak self] result in
             guard let self else { return }
             if case .failure(.needsFillIn(let fields)) = result {
@@ -419,12 +520,12 @@ extension AppDelegate {
     }
 
     func applyCopyResult(
-        _ result: Result<String, SecretMenuFlow.ResolveFailure>,
+        _ result: Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>,
         for snippet: SnippetModel
     ) {
         switch result {
-        case .success(let text):
-            guard SecretClipboard.shared.copyResult(text).didCopy else {
+        case .success(.secret(let secret)):
+            guard clipboardCopyRouter.copy(.secret(secret)).didCopy else {
                 ToastPanel.show(
                     loc.s("clipboard.write.failed"),
                     symbol: "exclamationmark.triangle.fill",
@@ -436,15 +537,22 @@ extension AppDelegate {
             // Never an alert. A modal here made the user dismiss a dialog mid-task, and — because
             // an alert activates DevType — took focus off the very field they were about to paste
             // into. The toast neither activates the app nor takes the click.
-            if snippet.isSecret {
+            ToastPanel.show(
+                loc.s("secret.copied.toast", snippet.displayTitle),
+                detail: loc.s("secret.copied.toast.detail", "\(Int(SecretClipboard.defaultClearAfter))"),
+                symbol: "key.fill"
+            )
+        case .success(.plainText(let text)):
+            guard clipboardCopyRouter.copy(.userText(text)).didCopy else {
                 ToastPanel.show(
-                    loc.s("secret.copied.toast", snippet.displayTitle),
-                    detail: loc.s("secret.copied.toast.detail", "\(Int(SecretClipboard.defaultClearAfter))"),
-                    symbol: "key.fill"
+                    loc.s("clipboard.write.failed"),
+                    symbol: "exclamationmark.triangle.fill",
+                    preempt: true
                 )
-            } else {
-                ToastPanel.show(loc.s("snippet.copied.toast", snippet.displayTitle))
+                return
             }
+            SnippetStore.shared.incrementUsage(for: snippet.id)
+            ToastPanel.show(loc.s("snippet.copied.toast", snippet.displayTitle))
         case .failure(.macroFailed(let reason)):
             ToastPanel.show(reason, symbol: "exclamationmark.triangle.fill", preempt: true)
         case .failure(.selectionChanged):
@@ -475,7 +583,7 @@ extension AppDelegate {
                 )
                 return
             }
-            guard PasteboardBroker.shared.writeUserClipboardImage(image) else {
+            guard clipboardCopyRouter.copy(.userImage(image)).didCopy else {
                 ToastPanel.show(
                     loc.s("clipboard.write.failed"),
                     symbol: "exclamationmark.triangle.fill",
@@ -499,15 +607,11 @@ extension AppDelegate {
             // Handled in `copyToClipboard` by presenting `FillInPanel` before re-rendering.
             break
 
-        case .failure(.migrationRequired(let pendingCount)):
-            offerSecretMigration(for: snippet, pendingCount: pendingCount) { [weak self] in
-                self?.copyToClipboard(snippet)
-            }
-
-        case .failure(.keychainLocked):
-            offerKeychainUnlock { [weak self] in
-                self?.copyToClipboard(snippet)
-            }
+        case .failure(.migrationRequired), .failure(.keychainLocked):
+            // `SecretAccessCoordinator` already offered unlock / migration once and retried. A
+            // failure that still reaches here means that one recovery attempt did not take; say
+            // so instead of dropping the user's copy silently.
+            showUnrecoveredSecretAccessNotice(result, for: snippet)
 
         case .failure(.authenticationCancelled):
             // Silence on purpose. The user dismissed the prompt; telling them they dismissed the
