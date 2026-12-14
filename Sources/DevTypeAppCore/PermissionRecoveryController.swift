@@ -107,6 +107,9 @@ final class PermissionRecoveryController: NSViewController {
     private var renderCount = 0
     private var lastDiagnosticsEvidence: PermissionDiagnosticsController.Evidence?
 
+    /// Cadence for live polling while the Recovery window is visible.
+    static let liveRefreshInterval: TimeInterval = PermissionLiveRefreshController.defaultInterval
+
     /// How long after a Request before TCC is re-checked. Matches
     /// `PermissionOnboardingController.requestSettleInterval`.
     static let requestSettleInterval: TimeInterval = 1.0
@@ -131,6 +134,7 @@ final class PermissionRecoveryController: NSViewController {
     private let dragCompanion: PermissionDragCompanionController
     private var systemSettingsActivationObserver: NSObjectProtocol?
     private var activeDragCompanionKind: PermissionKind?
+    private var liveRefresh: PermissionLiveRefreshController?
 
     init(
         permissionSnapshotProvider: @escaping () -> PermissionSnapshot = { PermissionProbe().snapshot() },
@@ -165,9 +169,22 @@ final class PermissionRecoveryController: NSViewController {
                 self?.handleDragCompanionPermissionGranted()
             }
         }
+        liveRefresh = PermissionLiveRefreshController(
+            interval: Self.liveRefreshInterval,
+            isVisible: { [weak self] in
+                self?.view.window?.isVisible == true
+            },
+            signatureProvider: { [weak self] in
+                self?.currentRenderSignature() ?? ""
+            },
+            onSignatureChanged: { [weak self] in
+                self?.handleLiveRefreshSignatureChange()
+            }
+        )
     }
 
     deinit {
+        liveRefresh?.stop()
         if let systemSettingsActivationObserver {
             workspaceNotificationCenter.removeObserver(systemSettingsActivationObserver)
         }
@@ -444,10 +461,12 @@ final class PermissionRecoveryController: NSViewController {
         super.viewDidAppear()
         WindowOrdering.makeKeyAndOrderFront(view.window, context: "PermissionRecovery")
         refreshPermissions(presentTapFailureAlert: false)
+        liveRefresh?.start()
     }
 
     override func viewDidDisappear() {
         super.viewDidDisappear()
+        liveRefresh?.stop()
         clearDragCompanionTracking()
         SettingsDeepLinker.shared.cancelPendingOpen()
         requestGeneration &+= 1
@@ -461,6 +480,26 @@ final class PermissionRecoveryController: NSViewController {
         DevTypeLog.permission.info("[Permission] UI Recovery refresh from app activation")
         let status = latestCoordinatorStatusProvider() ?? refreshCoordinatorStatus(false)
         applyCoordinatorStatus(status)
+    }
+
+    /// A live tick only has to notice TCC changes the coordinator cannot see on its own; tap
+    /// lifecycle, relaunch advice and inject outcomes already reach this window through
+    /// `applyCoordinatorStatus` (#259's status routing).
+    private func handleLiveRefreshSignatureChange() {
+        DevTypeLog.permission.debug("[Permission] UI Recovery live refresh — state changed")
+        refreshPermissions(presentTapFailureAlert: false)
+    }
+
+    private func currentRenderSignature(snapshot: PermissionSnapshot? = nil) -> String {
+        let resolvedSnapshot = snapshot ?? permissionSnapshotProvider()
+        return [
+            String(resolvedSnapshot.canListenTap),
+            String(resolvedSnapshot.canUseAX),
+            String(resolvedSnapshot.canPostEvents),
+            cdHash ?? "",
+            String(ProcessIdentity.shared.cachedDevelopmentBundlePresent),
+            String(requestInFlight)
+        ].joined(separator: "|")
     }
 
     /// Refresh the dynamic permission diagnosis without replacing the controller or losing an
@@ -622,6 +661,9 @@ final class PermissionRecoveryController: NSViewController {
         guard isViewLoaded else { return }
 
         let snapshot = status.snapshot
+        // Every exit (including the unchanged-render early return) records what was seen, so the
+        // next live tick only fires when TCC state actually moved.
+        defer { liveRefresh?.recordSignature(currentRenderSignature(snapshot: snapshot)) }
         clearSettingsFallbackIfResolved(for: snapshot)
         if let activeKind = activeDragCompanionKind,
            PermissionDragCompanionController.isGranted(kind: activeKind, snapshot: snapshot) {
@@ -1111,6 +1153,7 @@ final class PermissionRecoveryController: NSViewController {
                     siblingPaths: siblings,
                     binaryPath: identity.executablePath
                 )
+            settingsFallbackTargetKind = kind
             settingsFallbackLabel.isHidden = false
             return
         }
@@ -1133,6 +1176,7 @@ final class PermissionRecoveryController: NSViewController {
                 bundleID: identity.bundleIdentifier
             )
         }
+        settingsFallbackTargetKind = kind
         settingsFallbackLabel.isHidden = false
         dragCompanion.show(for: kind, anchorScreen: view.window?.screen)
         refreshPermissions(presentTapFailureAlert: false)
@@ -1244,6 +1288,7 @@ final class PermissionRecoveryController: NSViewController {
             siblingPaths: identity.siblingPaths(),
             binaryPath: identity.executablePath
         )
+        settingsFallbackTargetKind = kind
         settingsFallbackLabel.isHidden = false
 
         // Do NOT auto-open Settings. Offer Open if still denied after settle.
@@ -1362,6 +1407,7 @@ final class PermissionRecoveryController: NSViewController {
     var dragCompanionForTesting: PermissionDragCompanionController { dragCompanion }
     var isObservingSystemSettingsActivationForTesting: Bool { systemSettingsActivationObserver != nil }
     var renderCountForTesting: Int { renderCount }
+    var isLiveRefreshRunningForTesting: Bool { liveRefresh?.isRunning == true }
     var lastDiagnosticsEvidenceForTesting: PermissionDiagnosticsController.Evidence? { lastDiagnosticsEvidence }
 
     func showSettingsFallbackForTesting(kind: PermissionKind?, text: String) {
@@ -1376,5 +1422,10 @@ final class PermissionRecoveryController: NSViewController {
 
     func refreshPermissionsForTesting() {
         refreshPermissions()
+    }
+
+    @discardableResult
+    func handleLiveRefreshTickForTesting(requireVisible: Bool = false) -> Bool {
+        liveRefresh?.tick(requireVisible: requireVisible) ?? false
     }
 }
