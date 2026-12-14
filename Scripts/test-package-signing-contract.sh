@@ -526,4 +526,90 @@ if ! grep -Fq 'devtype_render_release_entitlements' "${ROOT}/Scripts/package-app
   exit 1
 fi
 
+# --- Embedded whisper.framework (PR #186) ---------------------------------------------------------
+FW_APP="${TEST_ROOT}/FW.app"
+FW_DIR="$(devtype_whisper_framework_path "${FW_APP}")"
+mkdir -p "${FW_APP}/Contents"
+make_fake_whisper_framework() {
+  local dir="$1"
+  rm -rf "${dir}"
+  mkdir -p "${dir}/Versions/A/Resources"
+  cp /usr/bin/true "${dir}/Versions/A/whisper"
+  plutil -create xml1 "${dir}/Versions/A/Resources/Info.plist"
+  /usr/libexec/PlistBuddy -c 'Add :CFBundleExecutable string whisper' \
+    -c 'Add :CFBundleIdentifier string com.devtype.signing-contract-test.whisper' \
+    -c 'Add :CFBundlePackageType string FMWK' "${dir}/Versions/A/Resources/Info.plist" >/dev/null
+  ln -s A "${dir}/Versions/Current"
+  ln -s Versions/Current/whisper "${dir}/whisper"
+  ln -s Versions/Current/Resources "${dir}/Resources"
+}
+
+# Absent: fine when the executable does not link it, fatal when it does.
+devtype_verify_whisper_framework "${FW_APP}" 0 ""
+if devtype_verify_whisper_framework "${FW_APP}" 1 "" 2>/dev/null; then
+  echo "error: a missing whisper.framework passed although the executable links it" >&2
+  exit 1
+fi
+
+# Unsigned copy must fail the strict signature check.
+make_fake_whisper_framework "${FW_DIR}"
+if devtype_verify_whisper_framework "${FW_APP}" 1 "" 2>/dev/null; then
+  echo "error: an unsigned whisper.framework passed verification" >&2
+  exit 1
+fi
+
+# Signed with the bundle's runtime policy passes; a runtime mismatch fails.
+devtype_sign_whisper_framework - 0 "${FW_DIR}"
+devtype_verify_whisper_framework "${FW_APP}" 1 0
+if devtype_verify_whisper_framework "${FW_APP}" 1 1 2>/dev/null; then
+  echo "error: a non-hardened whisper.framework passed a hardened bundle" >&2
+  exit 1
+fi
+devtype_sign_whisper_framework - 1 "${FW_DIR}" 2>/dev/null || {
+  # --timestamp needs a network timestamp server; ad-hoc signatures skip it, so retry without.
+  codesign --force --sign - --options runtime "${FW_DIR}" >/dev/null
+}
+devtype_verify_whisper_framework "${FW_APP}" 1 1
+
+# Changing the framework changes its fingerprint (forces the re-sign path); same bytes do not.
+FW_HASH_1="$(devtype_whisper_framework_hash "${FW_DIR}")"
+FW_HASH_1B="$(devtype_whisper_framework_hash "${FW_DIR}")"
+[[ "${#FW_HASH_1}" -eq 64 && "${FW_HASH_1}" == "${FW_HASH_1B}" ]]
+printf 'x' >> "${FW_DIR}/Versions/A/Resources/Info.plist"
+FW_HASH_2="$(devtype_whisper_framework_hash "${FW_DIR}")"
+if [[ "${FW_HASH_1}" == "${FW_HASH_2}" ]]; then
+  echo "error: a changed whisper.framework kept the same fingerprint" >&2
+  exit 1
+fi
+
+# A symlink pointing out of the bundle is refused even when its target is validly signed.
+OUTSIDE_FW="${TEST_ROOT}/outside/whisper.framework"
+mkdir -p "${TEST_ROOT}/outside"
+make_fake_whisper_framework "${OUTSIDE_FW}"
+codesign --force --sign - "${OUTSIDE_FW}" >/dev/null
+rm -rf "${FW_DIR}"
+ln -s "${OUTSIDE_FW}" "${FW_DIR}"
+if devtype_verify_whisper_framework "${FW_APP}" 1 "" 2>/dev/null; then
+  echo "error: a symlinked whisper.framework passed verification" >&2
+  exit 1
+fi
+
+# package-app.sh must fail closed, gate skip-resign on the framework fingerprint, and verify it.
+# shellcheck disable=SC2016 # literal bash source lines in package-app.sh
+for required_line in \
+  'if devtype_binary_links_whisper_framework "${BINARY}"; then' \
+  'echo "error: ${BINARY} links whisper.framework but ${WHISPER_FW_SRC} is missing" >&2' \
+  '&& "${WHISPER_FW_UNCHANGED}" -eq 1 ]] \' \
+  'if ! devtype_verify_whisper_framework "${APP_BUNDLE}" "${REQUIRE_WHISPER_FW}" "${HARDENED}"; then'
+do
+  if ! grep -Fq -- "${required_line}" "${ROOT}/Scripts/package-app.sh"; then
+    echo "error: package-app.sh lost whisper.framework contract line: ${required_line}" >&2
+    exit 1
+  fi
+done
+if ! grep -Fq 'devtype_verify_whisper_framework' "${ROOT}/Scripts/verify-packaged-bundle.sh"; then
+  echo "error: verify-packaged-bundle.sh must verify the embedded whisper.framework" >&2
+  exit 1
+fi
+
 echo "package signing contract regression passed"
