@@ -165,7 +165,7 @@ enum SnippetEditorFormAction: Equatable {
         triggerValidation: SnippetEditorTriggerValidation,
         hasImage: Bool,
         replacement: String,
-        isCustomAITransform: Bool
+        aiTransformKind: AITransformKind?
     )
     case saveCompleted
     case saveFailed(String)
@@ -241,7 +241,7 @@ struct SnippetEditorFormState: Equatable {
 
         case .aiTransformChanged:
             guard !savePhase.isSaving else { return }
-            if bodyValidation == .missingCustomInstructions {
+            if bodyValidation == .emptyReplacement || bodyValidation == .missingCustomInstructions {
                 bodyValidation = .valid
             }
             clearFailedSavePhaseIfNeeded()
@@ -259,7 +259,7 @@ struct SnippetEditorFormState: Equatable {
             let evaluatedTrigger,
             let hasImage,
             let replacement,
-            let isCustomAITransform
+            let aiTransformKind
         ):
             guard !savePhase.isSaving else { return }
             clearFailedSavePhaseIfNeeded()
@@ -275,24 +275,30 @@ struct SnippetEditorFormState: Equatable {
                 return
             }
 
-            if !hasImage, replacement.isEmpty {
-                bodyValidation = .emptyReplacement
-                focusTarget = .replacementView
-                shakeTarget = .replacementView
-                if let bodyError = bodyValidation.errorMessage(loc: loc) {
-                    enqueueAnnouncement(bodyError)
+            switch aiTransformKind {
+            case .some(.custom):
+                if AIActionSelection.normalized(replacement) == nil {
+                    bodyValidation = .missingCustomInstructions
+                    focusTarget = .replacementView
+                    shakeTarget = .replacementView
+                    if let bodyError = bodyValidation.errorMessage(loc: loc) {
+                        enqueueAnnouncement(bodyError)
+                    }
+                    return
                 }
-                return
-            }
-
-            if isCustomAITransform, AIActionSelection.normalized(replacement) == nil {
-                bodyValidation = .missingCustomInstructions
-                focusTarget = .replacementView
-                shakeTarget = .replacementView
-                if let bodyError = bodyValidation.errorMessage(loc: loc) {
-                    enqueueAnnouncement(bodyError)
+            case .some:
+                // Built-in AI transforms operate on the active selection and need no replacement body.
+                break
+            case .none:
+                if !hasImage, replacement.isEmpty {
+                    bodyValidation = .emptyReplacement
+                    focusTarget = .replacementView
+                    shakeTarget = .replacementView
+                    if let bodyError = bodyValidation.errorMessage(loc: loc) {
+                        enqueueAnnouncement(bodyError)
+                    }
+                    return
                 }
-                return
             }
 
             bodyValidation = .valid

@@ -12,7 +12,25 @@ public actor VoiceSessionCoordinator {
     /// follows the ordinary stop/finalize path so the captured audio is preserved.
     public static let defaultMaximumCaptureSeconds: Double = 30 * 60
 
-    private var activeState: VoiceSessionState?
+    private var activeState: VoiceSessionState? {
+        didSet { Self.syncLiveSessionRegistry(old: oldValue, new: activeState) }
+    }
+
+    /// Keeps `VoiceLiveSessionRegistry` in step with the session this coordinator is running, so
+    /// History and retention skip its directory until it reaches a terminal phase or is replaced.
+    private static func syncLiveSessionRegistry(old: VoiceSessionState?, new: VoiceSessionState?) {
+        let registry = VoiceLiveSessionRegistry.shared
+        if let old, old.snapshot.sessionID != new?.snapshot.sessionID {
+            registry.end(old.snapshot.sessionID)
+        }
+        guard let new else { return }
+        switch new.phase {
+        case .completed, .failed, .cancelled, .recoverable:
+            registry.end(new.snapshot.sessionID)
+        default:
+            registry.begin(new.snapshot.sessionID)
+        }
+    }
 
     /// Whether a phase notification carries new information.
     ///
@@ -206,6 +224,270 @@ public actor VoiceSessionCoordinator {
               let raw = state.rawTranscript,
               let final = state.finalTranscript else { return nil }
         return (raw.text, final.text)
+    }
+
+    /// Output of an isolated offline re-transcription pass on a persisted `AudioArtifact`.
+    public struct RetranscriptionResult: Sendable, Equatable {
+        public let rawTranscript: RawTranscript
+        public let finalTranscript: FinalTranscript
+        public let resolvedSpeechProvider: SpeechProviderDescriptor
+        public let resolvedCorrectionProvider: CorrectionProviderDescriptor?
+
+        public init(
+            rawTranscript: RawTranscript,
+            finalTranscript: FinalTranscript,
+            resolvedSpeechProvider: SpeechProviderDescriptor,
+            resolvedCorrectionProvider: CorrectionProviderDescriptor?
+        ) {
+            self.rawTranscript = rawTranscript
+            self.finalTranscript = finalTranscript
+            self.resolvedSpeechProvider = resolvedSpeechProvider
+            self.resolvedCorrectionProvider = resolvedCorrectionProvider
+        }
+    }
+
+    /// Re-runs speech recognition and transcript correction against a persisted `capture.caf`
+    /// recording without opening the microphone or mutating active live-dictation state.
+    ///
+    /// Saves updated `raw-transcript.json` and `final-transcript.json` back to the session
+    /// directory via `VoiceSessionStore` while preserving the original `manifest.json` and
+    /// `delivery-receipt.json` audit trail.
+    public func retranscribe(
+        session: RecoverableVoiceSession,
+        engine: TranscriptionEngine? = nil,
+        tone: DictationTone? = nil,
+        locale: Locale? = nil,
+        timeoutSeconds: Double? = nil
+    ) async throws -> RetranscriptionResult {
+        try Task.checkCancellation()
+
+        let plan = VoiceSessionSnapshotFactory.retranscriptionPlan(
+            for: session,
+            engine: engine,
+            tone: tone
+        )
+
+        guard VoicePermissionPolicy.mayStartCloudAudio(
+            privacyRoute: plan.privacyRoute,
+            consentGranted: VoicePreferences.hasCloudAudioConsent
+        ) else {
+            DevTypeLog.voice.error(
+                "[Voice] cloud-capable re-transcription refused because explicit audio consent is absent"
+            )
+            throw CloudAudioConsentRequiredError()
+        }
+
+        let audioArtifact = try Self.resolvePersistedAudioArtifact(for: session)
+        let effectiveTimeout = SessionWatchdog.normalizedSeconds(
+            timeoutSeconds ?? session.snapshot.timeoutSeconds
+        )
+        let effectiveLocale = locale ?? Locale(identifier: session.snapshot.localeIdentifier)
+        let replayGeneration = session.snapshot.generation.next()
+
+        let resolution = await speechRegistry.resolveActiveRecognizer(
+            preferredID: plan.speechProviderID,
+            privacyRoute: plan.privacyRoute
+        )
+        try Task.checkCancellation()
+
+        guard let recognizer = resolution.recognizer else {
+            throw resolution.failure ?? VoiceFailure(
+                stage: .recognition,
+                code: .noReadyProvider,
+                retryClass: .afterUserAction,
+                artifactState: .durable,
+                userAction: .retryWithOtherProvider
+            )
+        }
+
+        let speechRequest = SpeechRequest(
+            sessionID: session.id,
+            generation: replayGeneration,
+            audio: audioArtifact,
+            locale: effectiveLocale,
+            dictationLanguage: session.snapshot.dictationLanguage,
+            vocabulary: session.snapshot.vocabularySnapshot,
+            tone: plan.toneCategory,
+            verbatim: plan.correctionPolicy.tone == .exact,
+            deadline: Date().addingTimeInterval(effectiveTimeout),
+            privacyRoute: plan.privacyRoute
+        )
+
+        let rawTranscript: RawTranscript
+        do {
+            var completedRaw: RawTranscript?
+            var finalSegments: [String] = []
+            let stream = recognizer.transcribe(speechRequest)
+            for try await event in stream {
+                try Task.checkCancellation()
+                switch event {
+                case .segment(let segment):
+                    if segment.finality == .final {
+                        finalSegments.append(segment.text)
+                    }
+                case .metrics:
+                    break
+                case .completed(let completion):
+                    completedRaw = completion.rawTranscript
+                }
+            }
+            if let completedRaw {
+                rawTranscript = completedRaw
+            } else {
+                let joined = finalSegments.joined(separator: " ")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !joined.isEmpty else {
+                    throw VoiceFailure(
+                        stage: .recognition,
+                        code: .speechNoSpeech,
+                        providerID: recognizer.descriptor.id,
+                        retryClass: .afterUserAction,
+                        artifactState: .durable
+                    )
+                }
+                rawTranscript = RawTranscript(
+                    text: joined,
+                    localeIdentifier: effectiveLocale.identifier,
+                    providerID: recognizer.descriptor.id,
+                    modelVersion: recognizer.descriptor.modelVersion,
+                    audioSHA256: audioArtifact.sha256Hex
+                )
+            }
+        } catch is CancellationError {
+            await recognizer.cancel(sessionID: session.id)
+            throw CancellationError()
+        } catch let providerFailure as VoiceFailure {
+            throw VoiceFailure(
+                stage: providerFailure.stage,
+                code: providerFailure.code,
+                providerID: recognizer.descriptor.id,
+                retryClass: providerFailure.effectiveRetryClass,
+                artifactState: .durable,
+                userAction: providerFailure.userAction,
+                diagnosticID: providerFailure.diagnosticID,
+                redactedDetail: providerFailure.redactedDetail
+            )
+        } catch {
+            throw VoiceFailure(
+                stage: .recognition,
+                code: .endpointUnreachable,
+                providerID: recognizer.descriptor.id,
+                retryClass: .jitteredBackoff,
+                artifactState: .durable
+            )
+        }
+
+        try Task.checkCancellation()
+
+        let corrector = await correctionRegistry.resolveActiveCorrector(
+            preferredID: plan.correctionProviderID,
+            fallbackIDs: plan.correctionFallbackProviderIDs,
+            privacyRoute: plan.privacyRoute
+        )
+        try Task.checkCancellation()
+
+        let finalTranscript: FinalTranscript
+        var resolvedCorrectionProvider = corrector?.descriptor
+        if let corrector {
+            finalTranscript = await CorrectionPipeline.execute(
+                rawTranscript: rawTranscript,
+                corrector: corrector,
+                policy: plan.correctionPolicy,
+                vocabulary: session.snapshot.vocabularySnapshot,
+                deadline: Date().addingTimeInterval(effectiveTimeout),
+                privacyRoute: plan.privacyRoute,
+                sessionID: session.id,
+                generation: replayGeneration
+            )
+            if let candidateID = finalTranscript.correctionCandidate?.providerID,
+               candidateID != corrector.descriptor.id,
+               let candidateCorrector = await correctionRegistry.corrector(for: candidateID) {
+                resolvedCorrectionProvider = candidateCorrector.descriptor
+            }
+        } else {
+            finalTranscript = FinalTranscript(
+                text: rawTranscript.text,
+                rawTranscript: rawTranscript,
+                correctionCandidate: nil,
+                validationOutcome: .notApplicable
+            )
+        }
+
+        try Task.checkCancellation()
+
+        do {
+            try store.saveRawTranscript(rawTranscript, for: session.id)
+            try store.saveFinalTranscript(finalTranscript, for: session.id)
+        } catch {
+            throw VoiceFailure(
+                stage: .persistence,
+                code: .manifestWriteFailed,
+                retryClass: .afterUserAction,
+                artifactState: .durable,
+                userAction: .freeDiskSpace
+            )
+        }
+
+        return RetranscriptionResult(
+            rawTranscript: rawTranscript,
+            finalTranscript: finalTranscript,
+            resolvedSpeechProvider: recognizer.descriptor,
+            resolvedCorrectionProvider: resolvedCorrectionProvider
+        )
+    }
+
+    private static func resolvePersistedAudioArtifact(
+        for session: RecoverableVoiceSession
+    ) throws -> AudioArtifact {
+        guard let audioURL = session.audioFileURL,
+              FileManager.default.fileExists(atPath: audioURL.path) else {
+            throw VoiceFailure(
+                stage: .audioFinalization,
+                code: .zeroFramesCaptured,
+                retryClass: .none,
+                artifactState: .absent
+            )
+        }
+
+        if let stored = session.audioArtifact, stored.frameCount > 0 {
+            return AudioArtifact(
+                fileURL: audioURL,
+                format: stored.format,
+                sampleRate: stored.sampleRate,
+                channelCount: stored.channelCount,
+                frameCount: stored.frameCount,
+                durationSeconds: stored.durationSeconds,
+                byteCount: stored.byteCount,
+                sha256Hex: stored.sha256Hex,
+                gapCount: stored.gapCount
+            )
+        }
+
+        let fileAttributes = try? FileManager.default.attributesOfItem(atPath: audioURL.path)
+        let byteCount = (fileAttributes?[.size] as? NSNumber)?.int64Value ?? 0
+        do {
+            let audioFile = try AVAudioFile(forReading: audioURL)
+            let sampleRate = audioFile.fileFormat.sampleRate > 0 ? audioFile.fileFormat.sampleRate : 16_000
+            let channels = max(1, Int(audioFile.fileFormat.channelCount))
+            let frames = audioFile.length
+            let duration = sampleRate > 0 ? Double(frames) / sampleRate : 0
+            return AudioArtifact(
+                fileURL: audioURL,
+                format: audioURL.pathExtension.isEmpty ? "caf" : audioURL.pathExtension,
+                sampleRate: sampleRate,
+                channelCount: channels,
+                frameCount: frames,
+                durationSeconds: duration,
+                byteCount: byteCount
+            )
+        } catch {
+            throw VoiceFailure(
+                stage: .audioFinalization,
+                code: .audioEncodingFailed,
+                retryClass: .none,
+                artifactState: .corrupted
+            )
+        }
     }
 
     public func startSession(
@@ -771,6 +1053,7 @@ public actor VoiceSessionCoordinator {
     ) -> LiveRecognitionFailureDisposition {
         switch finalSpeechProviderID {
         case VoiceSessionSnapshotFactory.ProviderID.gemini,
+             VoiceSessionSnapshotFactory.ProviderID.whisperInProcess,
              VoiceSessionSnapshotFactory.ProviderID.whisperServer,
              VoiceSessionSnapshotFactory.ProviderID.appleSpeechAnalyzer:
             return .disableOptionalPreview
@@ -1019,11 +1302,17 @@ public actor VoiceSessionCoordinator {
                         generation: generation,
                         audio: audio,
                         locale: Locale(identifier: snapshot.localeIdentifier),
+                        dictationLanguage: snapshot.dictationLanguage,
                         vocabulary: snapshot.vocabularySnapshot,
                         tone: snapshot.toneCategory,
                         verbatim: snapshot.correctionPolicy.tone == .exact,
                         deadline: Date().addingTimeInterval(snapshot.timeoutSeconds),
-                        privacyRoute: snapshot.privacyRoute
+                        privacyRoute: snapshot.privacyRoute,
+                        // The immutable manifest decides the model, so a mid-session switch in
+                        // Preferences cannot change what this session runs on.
+                        speechModelID: snapshot.speechProvider.id == VoiceSessionSnapshotFactory.ProviderID.whisperInProcess
+                            ? snapshot.speechProvider.modelVersion
+                            : nil
                     )
 
                     do {
@@ -1114,6 +1403,7 @@ public actor VoiceSessionCoordinator {
                         corrector: corrector,
                         policy: snapshot.correctionPolicy,
                         vocabulary: snapshot.vocabularySnapshot,
+                        dictationLanguage: snapshot.dictationLanguage,
                         deadline: Date().addingTimeInterval(snapshot.timeoutSeconds),
                         privacyRoute: snapshot.privacyRoute,
                         sessionID: snapshot.sessionID,

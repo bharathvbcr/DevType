@@ -85,6 +85,7 @@ public final class TextInjectionPipeline {
     private let eraser: EraseExecutor
     private let timing: InjectTimingStore
     private let postPasteCoordinator: PostPasteActionCoordinator
+    private let telemetry: InjectTelemetryLog
 
     /// §2.4 + §3.1: the undo record, the input revision and the current operation. One owner,
     /// one lock — the pipeline holds none of that state itself.
@@ -161,7 +162,8 @@ public final class TextInjectionPipeline {
         },
         environment: Environment = .live,
         hid: HIDKeyPoster = .shared,
-        eraser: EraseExecutor = .shared
+        eraser: EraseExecutor = .shared,
+        telemetry: InjectTelemetryLog = .shared
     ) {
         self.focusQuery = focusQuery
         self.deliveryTrust = deliveryTrust
@@ -174,6 +176,7 @@ public final class TextInjectionPipeline {
         self.eraser = eraser
         timing = InjectTimingStore.shared
         postPasteCoordinator = PostPasteActionCoordinator(timing: timing)
+        self.telemetry = telemetry
         self.selectionConfirmer = selectionConfirmer
         self.keepRefusedReplacement = keepRefusedReplacement
     }
@@ -284,6 +287,9 @@ public final class TextInjectionPipeline {
         /// When true, the expansion succeeded under `.keepDelimiter` with a control delimiter
         /// (Return/Tab) or mid-text cursor offset, so `swallowed` must be replayed after delivery.
         replayKeptDelimiter: Bool = false,
+        /// Stage-latency recorder for a typed expansion (`EventTapEngine+Expansion`); `nil`
+        /// for every other caller.
+        trace: ExpansionTraceRecorder? = nil,
         completion: InjectionCompletion? = nil
     ) {
         enqueueInjection(
@@ -297,6 +303,7 @@ public final class TextInjectionPipeline {
             eraseCaretVouched: eraseCaretVouched, shouldContinue: shouldContinue, targetFocus: targetFocus,
             replacingSelection: replacingSelection,
             replayKeptDelimiter: replayKeptDelimiter,
+            trace: trace,
             completion: completion
         )
     }
@@ -323,6 +330,7 @@ public final class TextInjectionPipeline {
         purpose: InjectionPurpose = .expansion,
         replacingSelection: SelectionReplacement? = nil,
         replayKeptDelimiter: Bool = false,
+        trace: ExpansionTraceRecorder? = nil,
         completion: InjectionCompletion? = nil
     ) {
         let operation = InjectCompletionGuard(shouldContinue: shouldContinue)
@@ -376,7 +384,8 @@ public final class TextInjectionPipeline {
                 eraseCaretVouched: eraseCaretVouched,
                 operation: operation, inputRevision: revision, target: target, purpose: purpose,
                 replacing: replacingSelection, replacesSelection: replacingSelection != nil,
-                replayKeptDelimiter: replayKeptDelimiter
+                replayKeptDelimiter: replayKeptDelimiter,
+                trace: trace
             )
             DispatchQueue.main.async {
                 self.injectOnMain(request) { outcome in
@@ -413,6 +422,7 @@ public final class TextInjectionPipeline {
             // not be conditional on the inject having finished. A missing terminal callback is
             // itself a failure, and the watchdog path remains explicit rather than looking like a
             // successful completion.
+            trace?.cancel()
             completion?(completionGuard.terminalOutcome ?? .failedSilent)
         }
     }
@@ -1074,6 +1084,8 @@ public final class TextInjectionPipeline {
         /// `.waivedBeforeErase` once `BoardHoldOff` spent its budget with a previous payload still
         /// unread: this inject publishes over it rather than wait again after the erase.
         var publicationGate: PasteboardBroker.PublicationGate = .wait
+        /// Per-expansion stage latency trace and `os_signpost` recorder (nil for undo / direct calls).
+        let trace: ExpansionTraceRecorder?
 
         /// The request after its selection was confirmed. `target` is recaptured when the guard
         /// had to re-select: the range moved on purpose, and a range-gated host would otherwise
@@ -1099,7 +1111,8 @@ public final class TextInjectionPipeline {
                 inputRevision: inputRevision, target: newTarget, purpose: purpose,
                 replacing: newReplacing, replacesSelection: replacesSelection,
                 replayKeptDelimiter: replayKeptDelimiter,
-                publicationGate: publicationGate
+                publicationGate: publicationGate,
+                trace: trace
             )
         }
     }
@@ -1174,6 +1187,7 @@ public final class TextInjectionPipeline {
         var purpose: InjectionPurpose { request.purpose }
         var replacesSelection: Bool { request.replacesSelection }
         var replayKeptDelimiter: Bool { request.replayKeptDelimiter }
+        var trace: ExpansionTraceRecorder? { request.trace }
         var frontBundle: String { frontBundleID ?? "nil" }
     }
 
@@ -1206,6 +1220,7 @@ public final class TextInjectionPipeline {
             }
             return
         }
+        request.trace?.beginBoardHoldOff()
         BoardHoldOff.untilFree(
             remaining: { self.clipboard.publicationGateRemaining() },
             stillCurrent: {
@@ -1213,6 +1228,7 @@ public final class TextInjectionPipeline {
             },
             schedule: { delay, work in DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work) },
             proceed: { waived in
+                request.trace?.endBoardHoldOff()
                 var request = request
                 if waived {
                     request.publicationGate = .waivedBeforeErase
@@ -1225,6 +1241,8 @@ public final class TextInjectionPipeline {
                 }
             },
             abandon: {
+                request.trace?.endBoardHoldOff()
+                request.trace?.cancel()
                 // Nothing was erased, so there is nothing to restore; the entry-gate refusal records
                 // which condition ended the wait (input, cancellation, trust, Secure Input).
                 self.refuseEntryGate(
@@ -2215,6 +2233,7 @@ public final class TextInjectionPipeline {
             }
 
             let hidPasteBaseline = self.verifier.captureFocusedTextObservation(focus: focus)
+            context.trace?.beginPasteHold()
             self.clipboard.pasteViaClipboardDetailed(
                 text: recoveryText,
                 expectedText: recoveryText,
@@ -2225,36 +2244,39 @@ public final class TextInjectionPipeline {
                 followVouchedReplacement: { self.vouchedPasteTarget(context) },
                 publicationGate: context.request.publicationGate,
                 additionalRepresentations: resolved.richRepresentations,
-                shouldContinue: canProceedAfterMutation
-            ) { report in
-                // #region agent log
-                TextInjectionPipeline.debugLogInject(
-                    hypothesisId: "M4",
-                    message: "inject path",
-                    data: [
-                        "frontmostBundle": frontBundle,
-                        "path": "hidPaste",
-                        "result": TextInjectionPipeline.pasteResultLabel(report.result)
-                    ]
-                )
-                // #endregion
-                self.finishPasteDelivery(
-                    report: report,
-                    expectedText: recoveryText,
-                    undoText: textToInject,
-                    baseline: hidPasteBaseline,
-                    context: context,
-                    focusedRole: focusedRole,
-                    path: "hidPaste",
-                    cursorOffset: cursorOffset,
-                    totalUTF16Length: totalUTF16,
-                    trailingKeys: keysToPress,
-                    completion: completion
-                )
-            }
+                shouldContinue: canProceedAfterMutation,
+                completion: { report in
+                    context.trace?.endPasteHold()
+                    // #region agent log
+                    TextInjectionPipeline.debugLogInject(
+                        hypothesisId: "M4",
+                        message: "inject path",
+                        data: [
+                            "frontmostBundle": frontBundle,
+                            "path": "hidPaste",
+                            "result": TextInjectionPipeline.pasteResultLabel(report.result)
+                        ]
+                    )
+                    // #endregion
+                    self.finishPasteDelivery(
+                        report: report,
+                        expectedText: recoveryText,
+                        undoText: textToInject,
+                        baseline: hidPasteBaseline,
+                        context: context,
+                        focusedRole: focusedRole,
+                        path: "hidPaste",
+                        cursorOffset: cursorOffset,
+                        totalUTF16Length: totalUTF16,
+                        trailingKeys: keysToPress,
+                        completion: completion
+                    )
+                }
+            )
         }
 
         func beginGuardedErase() {
+            context.trace?.beginErase()
             eraser.performGuardedErase(
                 plan: erasePlan,
                 focus: focus,
@@ -2293,6 +2315,7 @@ public final class TextInjectionPipeline {
                 },
                 elementAfterContinue: { context.focusedElement }
             ) { erased in
+                context.trace?.endErase()
                 afterErase(erased, settleAttempt: 0)
             }
         }
@@ -2419,10 +2442,12 @@ public final class TextInjectionPipeline {
             return nil
         }
         if context.snippet.isMarkdownFormatted {
+            context.trace?.beginRTFCompile()
             let compiled = MarkdownRichTextCompiler.compile(
                 textToInject,
                 literalRanges: literalRanges
             )
+            context.trace?.endRTFCompile()
             let projectedCursor = cursorOffset.map { compiled.projectCursorOffset($0) }
             return ResolvedText(
                 text: compiled.plainText,
@@ -3187,6 +3212,22 @@ public final class TextInjectionPipeline {
         )
         if undoable, !context.replayKeptDelimiter, case .expansion = context.purpose {
             rememberExpansion(context: context, injectedText: injectedText)
+        }
+        if case .expansion = context.purpose, let durations = context.trace?.finishDelivery() {
+            telemetry.recordStageLatency(durations, bundleID: context.frontBundleID)
+            let safeBundle = DevTypeLog.boundedPublicIdentifier(context.frontBundleID, label: "bundleID")
+            let deliveryPath = context.purpose.deliveryPath(path)
+            let totalMs = Int((durations.total * 1_000).rounded())
+            let axGateMs = Int((durations.axGate * 1_000).rounded())
+            let clipMs = Int((durations.clipboardRead * 1_000).rounded())
+            let macroMs = Int((durations.macroRender * 1_000).rounded())
+            let holdOffMs = Int((durations.boardHoldOff * 1_000).rounded())
+            let rtfMs = Int((durations.rtfCompile * 1_000).rounded())
+            let eraseMs = Int((durations.erase * 1_000).rounded())
+            let pasteHoldMs = Int((durations.pasteHold * 1_000).rounded())
+            DevTypeLog.inject.info(
+                "[Inject] latency app=\(safeBundle, privacy: .public) path=\(deliveryPath, privacy: .public) total=\(totalMs, privacy: .public)ms axGate=\(axGateMs, privacy: .public)ms clip=\(clipMs, privacy: .public)ms macro=\(macroMs, privacy: .public)ms holdOff=\(holdOffMs, privacy: .public)ms rtf=\(rtfMs, privacy: .public)ms erase=\(eraseMs, privacy: .public)ms pasteHold=\(pasteHoldMs, privacy: .public)ms"
+            )
         }
         completion(outcome)
     }

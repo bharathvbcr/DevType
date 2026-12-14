@@ -310,4 +310,161 @@ final class VoicePreferencesTests: XCTestCase {
         XCTAssertEqual(VoicePreferences.speechSynthesisVolume, VoicePreferences.defaultSpeechSynthesisVolume, accuracy: 0.0001)
         XCTAssertEqual(VoicePreferences.defaultSpeechRate, VoicePreferences.defaultSpeechSynthesisRate, accuracy: 0.0001)
     }
+
+    func testSpeechVoiceIdentifierRejectsThirdPartyWritesAndSanitizesLegacyValues() {
+        VoicePreferences.speechVoiceIdentifier = "com.apple.voice.compact.en-US.Samantha"
+        XCTAssertEqual(VoicePreferences.speechVoiceIdentifier, "com.apple.voice.compact.en-US.Samantha")
+
+        // Writing a third-party identifier via speechVoiceIdentifier clears the shared key.
+        VoicePreferences.speechVoiceIdentifier = "com.example.neuraltts.voice.alice"
+        XCTAssertNil(VoicePreferences.speechVoiceIdentifier)
+        XCTAssertNil(UserDefaults.standard.object(forKey: VoicePreferences.ttsVoiceIdentifierKey))
+
+        // Writing a third-party or malformed identifier via speechSynthesisVoiceIdentifier also clears the key.
+        VoicePreferences.speechSynthesisVoiceIdentifier = "com.apple.voice.compact.en-US.Samantha"
+        VoicePreferences.speechSynthesisVoiceIdentifier = "com.example.thirdparty.Voice"
+        XCTAssertNil(VoicePreferences.speechSynthesisVoiceIdentifier)
+        XCTAssertNil(UserDefaults.standard.object(forKey: VoicePreferences.ttsVoiceIdentifierKey))
+
+        VoicePreferences.speechVoiceIdentifier = "com.apple."
+        XCTAssertNil(VoicePreferences.speechVoiceIdentifier)
+        XCTAssertNil(UserDefaults.standard.object(forKey: VoicePreferences.ttsVoiceIdentifierKey))
+
+        VoicePreferences.speechSynthesisVoiceIdentifier = "com.apple.voice/bad"
+        XCTAssertNil(VoicePreferences.speechSynthesisVoiceIdentifier)
+        XCTAssertNil(UserDefaults.standard.object(forKey: VoicePreferences.ttsVoiceIdentifierKey))
+
+        // Legacy persisted third-party values are sanitized to nil and removed on read.
+        UserDefaults.standard.set("com.vendor.audiounit.Voice", forKey: VoicePreferences.ttsVoiceIdentifierKey)
+        XCTAssertNil(VoicePreferences.speechVoiceIdentifier)
+        XCTAssertNil(UserDefaults.standard.object(forKey: VoicePreferences.ttsVoiceIdentifierKey))
+
+        UserDefaults.standard.set("com.vendor.audiounit.Voice", forKey: VoicePreferences.ttsVoiceIdentifierKey)
+        XCTAssertNil(VoicePreferences.speechSynthesisVoiceIdentifier)
+        XCTAssertNil(UserDefaults.standard.object(forKey: VoicePreferences.ttsVoiceIdentifierKey))
+    }
+
+    func testResolveVoiceIdentifierRejectsUnpermittedVoicesEvenFromUnfilteredSynthesizer() {
+        final class UnfilteredStubSynthesizer: SpeechSynthesizing {
+            var isSpeaking: Bool = false
+            var onSpeakingStateChanged: ((Bool) -> Void)?
+            let voices: [SpeechVoiceDescriptor]
+            init(voices: [SpeechVoiceDescriptor]) { self.voices = voices }
+            func availableVoices() -> [SpeechVoiceDescriptor] { voices }
+            func speak(_ text: String, configuration: SpeechOutputConfiguration) -> Bool { true }
+            func stop() { isSpeaking = false }
+        }
+
+        let unfilteredVoices = [
+            SpeechVoiceDescriptor(identifier: "com.apple.voice.en", name: "Samantha", language: "en-US"),
+            SpeechVoiceDescriptor(identifier: "com.thirdparty.Voice", name: "ThirdParty", language: "en-US"),
+            SpeechVoiceDescriptor(identifier: "com.apple.", name: "Malformed", language: "en-US")
+        ]
+        let synth = UnfilteredStubSynthesizer(voices: unfilteredVoices)
+
+        XCTAssertEqual(synth.resolveVoiceIdentifier("com.apple.voice.en", in: unfilteredVoices), "com.apple.voice.en")
+        XCTAssertNil(synth.resolveVoiceIdentifier("com.thirdparty.Voice", in: unfilteredVoices))
+        XCTAssertNil(synth.resolveVoiceIdentifier("com.apple.", in: unfilteredVoices))
+    }
+
+    func testAutoDetectSpeechLanguagePreferenceDefaultsPersistsAndResets() {
+        VoicePreferences.resetAllForTesting()
+
+        XCTAssertTrue(VoicePreferences.isAutoDetectSpeechLanguageEnabled)
+        XCTAssertNil(UserDefaults.standard.object(forKey: VoicePreferences.ttsAutoDetectLanguageKey))
+
+        VoicePreferences.isAutoDetectSpeechLanguageEnabled = false
+        XCTAssertFalse(VoicePreferences.isAutoDetectSpeechLanguageEnabled)
+        XCTAssertEqual(
+            UserDefaults.standard.object(forKey: "devtype.voice.tts.autoDetectLanguage") as? Bool,
+            false
+        )
+
+        VoicePreferences.resetSpeechOutputDefaults()
+        XCTAssertTrue(VoicePreferences.isAutoDetectSpeechLanguageEnabled)
+        XCTAssertNil(UserDefaults.standard.object(forKey: VoicePreferences.ttsAutoDetectLanguageKey))
+
+        VoicePreferences.isAutoDetectSpeechLanguageEnabled = false
+        VoicePreferences.resetAllForTesting()
+        XCTAssertTrue(VoicePreferences.isAutoDetectSpeechLanguageEnabled)
+    }
+
+    func testSpeechVoiceDescriptorIncludesQualityTierInDisplayName() {
+        let savedLanguage = LanguageDefaultsFixture.current()
+        defer { LanguageDefaultsFixture.restore(savedLanguage) }
+
+        let loc = LocalizationManager(pseudolocalize: false)
+        loc.language = .en
+
+        let standard = SpeechVoiceDescriptor(
+            identifier: "com.apple.voice.compact.en-US.Samantha",
+            name: "Samantha",
+            language: "en-US",
+            quality: 1
+        )
+        let enhanced = SpeechVoiceDescriptor(
+            identifier: "com.apple.voice.enhanced.en-US.Zoe",
+            name: "Zoe",
+            language: "en-US",
+            quality: 2
+        )
+        let premium = SpeechVoiceDescriptor(
+            identifier: "com.apple.voice.premium.en-US.Ava",
+            name: "Ava",
+            language: "en-US",
+            quality: 3
+        )
+
+        XCTAssertEqual(standard.qualityTier, .standard)
+        XCTAssertFalse(standard.displayName(localization: loc).contains("Enhanced"))
+        XCTAssertFalse(standard.displayName(localization: loc).contains("Premium"))
+
+        XCTAssertEqual(enhanced.qualityTier, .enhanced)
+        XCTAssertTrue(enhanced.displayName(localization: loc).contains(loc.s("prefs.voice.speech.quality.enhanced")))
+
+        XCTAssertEqual(premium.qualityTier, .premium)
+        XCTAssertTrue(premium.displayName(localization: loc).contains(loc.s("prefs.voice.speech.quality.premium")))
+    }
+
+    func testSpeechRatePresetMappingAnchorsDefaultRateAndRoundTrips() {
+        XCTAssertEqual(SpeechRatePreset.allCases.map(\.segmentTitle), ["0.75x", "1.0x", "1.25x", "1.5x"])
+
+        // Default raw rate (0.5) is anchored at 1.00x.
+        XCTAssertEqual(SpeechRatePreset.normal.rawRate, VoicePreferences.defaultSpeechRate, accuracy: 0.0001)
+        XCTAssertEqual(SpeechRatePreset.multiplier(forRawRate: VoicePreferences.defaultSpeechRate), 1.00, accuracy: 0.0001)
+        XCTAssertEqual(SpeechRatePreset.formatMultiplier(forRawRate: VoicePreferences.defaultSpeechRate), "1.00x")
+
+        // Endpoints map 0.50x -> 0.0 and 2.00x -> 1.0.
+        XCTAssertEqual(SpeechRatePreset.rawRate(forMultiplier: 0.50), VoicePreferences.speechRateRange.lowerBound, accuracy: 0.0001)
+        XCTAssertEqual(SpeechRatePreset.rawRate(forMultiplier: 2.00), VoicePreferences.speechRateRange.upperBound, accuracy: 0.0001)
+        XCTAssertEqual(SpeechRatePreset.multiplier(forRawRate: VoicePreferences.speechRateRange.lowerBound), 0.50, accuracy: 0.0001)
+        XCTAssertEqual(SpeechRatePreset.multiplier(forRawRate: VoicePreferences.speechRateRange.upperBound), 2.00, accuracy: 0.0001)
+
+        // All named presets round-trip and match cleanly.
+        let expectedRawRates: [(SpeechRatePreset, Float, String)] = [
+            (.slow, 0.25, "0.75x"),
+            (.normal, 0.50, "1.00x"),
+            (.fast, 0.625, "1.25x"),
+            (.faster, 0.75, "1.50x")
+        ]
+        for (preset, expectedRaw, expectedFormatted) in expectedRawRates {
+            XCTAssertEqual(preset.rawRate, expectedRaw, accuracy: 0.0001)
+            XCTAssertEqual(SpeechRatePreset.multiplier(forRawRate: preset.rawRate), preset.multiplier, accuracy: 0.0001)
+            XCTAssertEqual(SpeechRatePreset.matching(rawRate: preset.rawRate), preset)
+            XCTAssertEqual(SpeechRatePreset.formatMultiplier(forRawRate: preset.rawRate), expectedFormatted)
+        }
+
+        // Custom non-preset raw rate does not match any preset and still round-trips.
+        let customMultiplier: Float = 1.35
+        let customRaw = SpeechRatePreset.rawRate(forMultiplier: customMultiplier)
+        XCTAssertNil(SpeechRatePreset.matching(rawRate: customRaw))
+        XCTAssertEqual(SpeechRatePreset.multiplier(forRawRate: customRaw), customMultiplier, accuracy: 0.001)
+        XCTAssertEqual(SpeechRatePreset.formatMultiplier(forRawRate: customRaw), "1.35x")
+
+        // Out-of-bounds and non-finite multipliers clamp safely.
+        XCTAssertEqual(SpeechRatePreset.clampMultiplier(0.1), 0.50, accuracy: 0.0001)
+        XCTAssertEqual(SpeechRatePreset.clampMultiplier(5.0), 2.00, accuracy: 0.0001)
+        XCTAssertEqual(SpeechRatePreset.clampMultiplier(.nan), 1.00, accuracy: 0.0001)
+        XCTAssertEqual(SpeechRatePreset.clampMultiplier(.infinity), 1.00, accuracy: 0.0001)
+    }
 }
