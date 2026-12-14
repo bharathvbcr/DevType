@@ -294,6 +294,28 @@ extension EventTapEngine {
             }
         }
 
+        // 2b. Regex triggers the matcher holds but never runs: past the per-snapshot compile bound,
+        //     or refused by the linear engine. Same experience as overlong — silent — so named here.
+        let matcher = matchSnapshot.matcher
+        let regexGroups: [(triggers: [String], header: String, reason: String)] = [
+            (matcher.regexTriggersOverBudget,
+             "regex trigger(s) exceed the \(AbbreviationMatcher.maxCompiledRegexTriggers)-per-library regex budget and can never fire:",
+             "regex-trigger-budget"),
+            (matcher.uncompilableRegexTriggers,
+             "regex trigger(s) do not compile on the linear-time engine and can never fire:",
+             "regex-does-not-compile"),
+        ]
+        for group in regexGroups where !group.triggers.isEmpty {
+            builder.observe("\(group.triggers.count) \(group.header)")
+            for trigger in group.triggers {
+                builder.observe(
+                    "  triggerHash=\(DiagnosticPrivacy.fingerprint(trigger, domain: "typed-trigger"))"
+                        + " triggerChars=\(trigger.count) triggerUTF16=\(trigger.utf16.count)"
+                        + " reason=\(group.reason)"
+                )
+            }
+        }
+
         // 3. Duplicates. Exact and case-insensitive tables are distinct, and app-scoped variants
         //    sharing one trigger can each be reachable in a different app. Only call a later row
         //    unreachable when the earlier variants cover every app context in which it applies.

@@ -35,6 +35,9 @@ final class SnippetThumbnailCache: ResourceGovernorParticipant {
     private var trackedCosts: [String: Int] = [:]
     private let lock = NSLock()
 
+    private var materializationObserver: NSObjectProtocol?
+    private var directoryObserver: NSObjectProtocol?
+
     init(
         countLimit: Int = 400,
         totalCostLimit: Int = SnippetThumbnailCache.defaultTotalCostLimit
@@ -43,6 +46,31 @@ final class SnippetThumbnailCache: ResourceGovernorParticipant {
         // of thousands of image snippets should not hold unbounded decoded bitmaps in memory.
         cache.countLimit = max(1, countLimit)
         cache.totalCostLimit = max(1, totalCostLimit)
+        materializationObserver = NotificationCenter.default.addObserver(
+            forName: ImageAttachmentStore.didMaterializeImageNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            guard let self,
+                  let path = notification.userInfo?["path"] as? String else { return }
+            self.invalidate(path: path)
+        }
+        directoryObserver = NotificationCenter.default.addObserver(
+            forName: ImageAttachmentStore.didChangeDirectoryNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.removeAll()
+        }
+    }
+
+    deinit {
+        if let materializationObserver {
+            NotificationCenter.default.removeObserver(materializationObserver)
+        }
+        if let directoryObserver {
+            NotificationCenter.default.removeObserver(directoryObserver)
+        }
     }
 
     var countLimit: Int { cache.countLimit }

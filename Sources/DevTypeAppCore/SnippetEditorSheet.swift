@@ -178,6 +178,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     let aiTransformPopup = NSPopUpButton()
     let delimiterModePopup = NSPopUpButton()
     let delimiterInheritedBadge = PillBadgeView(text: "", tint: DevTypeTheme.statusBlue)
+    let scriptStatusBadge = PillBadgeView(text: "", tint: DevTypeTheme.statusOrange, showsDot: true)
     let replacementView = NSTextView()
     let stage = ExpansionStageView()
     var enabledChip: ToggleChip!
@@ -185,6 +186,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     /// Enhancement plan 1.4. Shown only while Case Sensitive is off: a case-sensitive trigger
     /// matches one spelling, so how it was typed carries no request for the output.
     var propagateCaseChip: ToggleChip!
+    var regexChip: ToggleChip!
     var plainChip: ToggleChip!
     /// The replacement text view's scroller, hidden while the secure field or Markdown preview has the slot.
     weak var replacementScroll: NSScrollView?
@@ -204,6 +206,18 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     var bodyErrorStrip: NSView?
     var bodyErrorHeightConstraint: NSLayoutConstraint?
     var bodyErrorTopConstraint: NSLayoutConstraint?
+    var scriptTrustCard: NSView?
+    var scriptTrustHeightConstraint: NSLayoutConstraint?
+    var scriptTrustTopConstraint: NSLayoutConstraint?
+    weak var scriptTrustIconView: NSImageView?
+    weak var scriptTrustTitleLabel: NSTextField?
+    weak var scriptTrustDetailLabel: NSTextField?
+    weak var scriptTrustCommandLabel: NSTextField?
+    weak var scriptTrustActionButton: CapsuleButton?
+    var pendingApprovedScriptHash: String?
+    var lastTestedScriptHash: String?
+    var lastTestRunOutput: String?
+    var isTestRunningScript = false
     /// The option-chip row, held so suggestion chips can be appended to and removed from it.
     weak var chipsRow: NSStackView?
     var macroButton: NSButton!
@@ -214,6 +228,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     weak var listenButton: ComposerPillButton?
     private(set) var isAuditioningSpeech = false
     private var speechObserverToken: UUID?
+    private var imageMaterializationObserver: NSObjectProtocol?
     var imagePreviewBar: NSView!
     let imagePreviewView = ThemedImageView(
         border: { DevTypeTheme.hairline },
@@ -342,6 +357,9 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         if let speechObserverToken {
             speechController.removeStateObserver(speechObserverToken)
         }
+        if let imageMaterializationObserver {
+            NotificationCenter.default.removeObserver(imageMaterializationObserver)
+        }
         if isAuditioningSpeech {
             speechController.stop()
         }
@@ -384,6 +402,9 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         headerLabel.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(badge)
         root.addSubview(headerLabel)
+        scriptStatusBadge.translatesAutoresizingMaskIntoConstraints = false
+        scriptStatusBadge.isHidden = true
+        root.addSubview(scriptStatusBadge)
 
         // §1: the "?" affordance — dismissing the guide is never permanent.
         if isNew {
@@ -397,11 +418,19 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             root.addSubview(button)
             NSLayoutConstraint.activate([
                 button.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
-                button.centerYAnchor.constraint(equalTo: badge.centerYAnchor)
+                button.centerYAnchor.constraint(equalTo: badge.centerYAnchor),
+                scriptStatusBadge.trailingAnchor.constraint(equalTo: button.leadingAnchor, constant: -8),
+                scriptStatusBadge.centerYAnchor.constraint(equalTo: badge.centerYAnchor)
+            ])
+        } else {
+            NSLayoutConstraint.activate([
+                scriptStatusBadge.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+                scriptStatusBadge.centerYAnchor.constraint(equalTo: badge.centerYAnchor)
             ])
         }
 
         // Expansion stage (live simulation hero)
+        stage.onTestRun = { [weak self] in self?.runScriptTestFromStage() }
         root.addSubview(stage)
 
         // §1: new-snippet guide — trigger rule, live, plus one-click starters.
@@ -470,11 +499,14 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         self.editorContainer = editorContainer
         let bodyErrorStrip = makeBodyErrorStrip()
         self.bodyErrorStrip = bodyErrorStrip
+        let scriptTrustCard = makeScriptTrustCard()
+        self.scriptTrustCard = scriptTrustCard
         let imageBar = makeImagePreviewBar()
         self.imagePreviewBar = imageBar
         root.addSubview(replacementCaption)
         root.addSubview(editorContainer)
         root.addSubview(bodyErrorStrip)
+        root.addSubview(scriptTrustCard)
         root.addSubview(imageBar)
 
         let aiTransformRaw = seed?.aiTransform.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -523,6 +555,12 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             target: self, action: #selector(chipTapped(_:))
         )
         propagateCaseChip.isHidden = caseChip.isOn
+        regexChip = ToggleChip(
+            title: loc.s("editor.regex"), symbol: "asterisk",
+            isOn: seed?.isRegexTrigger ?? false,
+            help: loc.s("editor.regex.help"),
+            target: self, action: #selector(chipTapped(_:))
+        )
         plainChip = ToggleChip(
             title: loc.s("editor.plainText"), symbol: "doc.plaintext",
             // Seeded from the format the snippet actually expands with, so a pre-Markdown snippet
@@ -532,7 +570,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             help: loc.s("editor.plainText.help"),
             target: self, action: #selector(chipTapped(_:))
         )
-        let chipsRow = NSStackView(views: [enabledChip, caseChip, propagateCaseChip, plainChip])
+        let chipsRow = NSStackView(views: [enabledChip, caseChip, propagateCaseChip, regexChip, plainChip])
         // Suggestion chips are appended to this same row rather than given a row of their own:
         // the panel is a fixed 690pt and this one already scrolls horizontally when it overflows.
         self.chipsRow = chipsRow
@@ -712,6 +750,12 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         let bodyErrorTop = bodyErrorStrip.topAnchor.constraint(equalTo: editorContainer.bottomAnchor, constant: 0)
         bodyErrorTopConstraint = bodyErrorTop
 
+        // Inline Trust Review card collapses to zero height for non-executable snippets.
+        let scriptTrustHeight = scriptTrustCard.heightAnchor.constraint(equalToConstant: 0)
+        scriptTrustHeightConstraint = scriptTrustHeight
+        let scriptTrustTop = scriptTrustCard.topAnchor.constraint(equalTo: bodyErrorStrip.bottomAnchor, constant: 0)
+        scriptTrustTopConstraint = scriptTrustTop
+
         // The footer transaction error takes no space until there is something to say.
         errorLabel.preferredMaxLayoutWidth = SnippetEditorSheet.panelWidth - 40
         let errorHeight = errorLabel.heightAnchor.constraint(equalToConstant: 0)
@@ -760,6 +804,8 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             editorMinHeight,
             bodyErrorHeight,
             bodyErrorTop,
+            scriptTrustHeight,
+            scriptTrustTop,
             errorHeight,
             chipsToError,
             errorBottom,
@@ -824,9 +870,12 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             bodyErrorStrip.leadingAnchor.constraint(equalTo: titleField.leadingAnchor),
             bodyErrorStrip.trailingAnchor.constraint(equalTo: titleField.trailingAnchor),
 
+            scriptTrustCard.leadingAnchor.constraint(equalTo: titleField.leadingAnchor),
+            scriptTrustCard.trailingAnchor.constraint(equalTo: titleField.trailingAnchor),
+
             // Bottom half, anchored UP from the footer: the composer's bottom
             // edge is whatever is left over.
-            bodyErrorStrip.bottomAnchor.constraint(equalTo: delimiterModeRow.topAnchor, constant: -8),
+            scriptTrustCard.bottomAnchor.constraint(equalTo: delimiterModeRow.topAnchor, constant: -8),
             delimiterModeRow.leadingAnchor.constraint(equalTo: titleField.leadingAnchor),
             delimiterModeRow.trailingAnchor.constraint(equalTo: titleField.trailingAnchor),
             delimiterModeRow.bottomAnchor.constraint(equalTo: behaviorCaption.topAnchor, constant: -8),
@@ -868,6 +917,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         applyGuideVisibility()
         updateImageUI()
         updateMarkdownBarVisibility()
+        refreshScriptTrustState()
         rebuildKeyViewLoop()
         view = glass
         initialSnapshot = currentSnapshot()
@@ -878,7 +928,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     @discardableResult
     func rebuildKeyViewLoop(in panel: FormKeyablePanel? = nil) -> [NSView] {
         guard enabledChip != nil else { return [] }
-        let headerSection: [NSView] = [helpButton].compactMap { $0 }
+        let headerSection: [NSView] = [helpButton, stage.testRunButton].compactMap { $0 }
         var guideSection: [NSView] = []
         if let guideView {
             guideSection.append(guideView.hideButton)
@@ -897,10 +947,11 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         if let imageButton { composerSection.append(imageButton) }
         if let listenButton { composerSection.append(listenButton) }
         if let removeImageButton { composerSection.append(removeImageButton) }
+        if let scriptTrustActionButton { composerSection.append(scriptTrustActionButton) }
 
         let delimiterSection: [NSView] = [delimiterModePopup]
         let chipsSection: [NSView] = chipsRow?.arrangedSubviews ?? [
-            enabledChip, caseChip, propagateCaseChip, plainChip
+            enabledChip, caseChip, propagateCaseChip, regexChip, plainChip
         ].compactMap { $0 }
         let footerSection: [NSView] = [cancelButton, saveButton].compactMap { $0 }
 
@@ -923,6 +974,20 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        if imageMaterializationObserver == nil {
+            imageMaterializationObserver = NotificationCenter.default.addObserver(
+                forName: ImageAttachmentStore.didMaterializeImageNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] notification in
+                guard let self,
+                      self.pickedImageURL == nil,
+                      !self.attachedImagePath.isEmpty,
+                      let path = notification.userInfo?["path"] as? String,
+                      path == self.attachedImagePath else { return }
+                self.updateImageUI()
+            }
+        }
         triggerDidChange()
     }
 
@@ -1016,9 +1081,9 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             updateMarkdownBarVisibility()
             refreshPreview()
         }
-        // Case sensitivity and enabled state change what counts as a conflict — re-run live.
+        // Case sensitivity, regex mode, and enabled state change validation and conflicts — re-run live.
         // The delimiter mode popup re-runs it through its own action.
-        if sender === caseChip || sender === enabledChip {
+        if sender === caseChip || sender === enabledChip || sender === regexChip {
             triggerDidChange()
         }
         rebuildKeyViewLoop()
