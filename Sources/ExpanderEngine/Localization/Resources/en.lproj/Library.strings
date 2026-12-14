@@ -609,6 +609,20 @@
 "import.diagnostic.reason.matchReferenceTranslated" = "Translated: Nested snippet";
 "import.diagnostic.reason.caseAdaptationPreserved" = "Translated: Adapt to case";
 "import.diagnostic.reason.regexTriggerTranslated" = "Translated: Parameterized trigger";
+"import.diagnostic.reason.placeholderTranslated" = "Translated: Dynamic placeholder";
+"import.diagnostic.reason.placeholderApproximate" = "Downgraded: Approximate placeholder translation";
+"import.diagnostic.reason.unsupportedPlaceholder" = "Downgraded: Unsupported placeholder kept literal";
+"import.diagnostic.reason.brokenSnippetReference" = "Downgraded: Referenced snippet not found";
+"import.preview.action.exclude" = "Exclude";
+"import.preview.action.exclude.accessibility" = "Exclude %@ from import";
+"import.preview.action.restoreExcluded" = "Restore Excluded (%d)";
+"import.preview.remediation.convertToFillIn" = "Convert to Fill-In";
+"import.preview.remediation.convertToFillIn.accessibility" = "Convert %@ to a fill-in field";
+"import.preview.remediation.stripToken" = "Strip Token";
+"import.preview.remediation.stripToken.accessibility" = "Remove %@ from snippet";
+"import.preview.remediation.keepLiteral" = "Keep Literal";
+"import.preview.remediation.keepLiteral.accessibility" = "Keep %@ as literal text";
+"import.preview.remediation.beforeAfter" = "%@ → %@";
 
 /* Density & Filter Chips */
 "manager.density.comfortable" = "Comfortable";

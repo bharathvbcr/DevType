@@ -310,6 +310,11 @@ final class UnifiedImportersTests: XCTestCase {
             "keyword": ":due"
           },
           {
+            "name": "Selection Helper",
+            "text": "Wrap {selection}",
+            "keyword": ":sel"
+          },
+          {
             "name": "Code Block",
             "text": "func run() { return 1 }",
             "keyword": ":code"
@@ -326,14 +331,17 @@ final class UnifiedImportersTests: XCTestCase {
 
         let plan = try SnippetImporter.prepareImport(from: url)
         XCTAssertEqual(plan.kind, .raycastJSON)
-        XCTAssertEqual(plan.snippetCount, 3)
+        XCTAssertEqual(plan.snippetCount, 4)
         XCTAssertEqual(plan.groups.first?.name, "Raycast")
         XCTAssertTrue(plan.notes.contains(.dynamicPlaceholderNotAdapted(1)))
         XCTAssertTrue(plan.notes.contains(.missingAbbreviationSkipped(1)))
+        XCTAssertTrue(plan.diagnostics.contains { $0.trigger == ":sel" && $0.reason == .unsupportedPlaceholder })
 
         let snippets = plan.groups.flatMap(\.snippets)
         let standup = try XCTUnwrap(snippets.first { $0.triggerKeyword == ":standup" })
         XCTAssertEqual(standup.replacementText, "Clipboard: {{clipboard}}\nNotes: {{cursor}}")
+        let due = try XCTUnwrap(snippets.first { $0.triggerKeyword == ":due" })
+        XCTAssertEqual(due.replacementText, "Due {{date:+1d}} — %filltext:name=owner%")
         let code = try XCTUnwrap(snippets.first { $0.triggerKeyword == ":code" })
         XCTAssertEqual(code.replacementText, "func run() { return 1 }")
     }
@@ -459,7 +467,7 @@ final class UnifiedImportersTests: XCTestCase {
         let snippet2 = Data("""
         {
           "alfredsnippet": {
-            "snippet": "Today is {date:short}",
+            "snippet": "Today is {date:short} ({selection})",
             "dontautoexpand": true,
             "uid": "2",
             "name": "Date Note",
@@ -482,6 +490,7 @@ final class UnifiedImportersTests: XCTestCase {
         XCTAssertEqual(plan.snippetCount, 2)
         XCTAssertEqual(plan.groups.first?.name, "WorkSnippets")
         XCTAssertTrue(plan.notes.contains(.dynamicPlaceholderNotAdapted(1)))
+        XCTAssertTrue(plan.diagnostics.contains { $0.trigger == "!today;" && $0.reason == .unsupportedPlaceholder })
 
         let snippets = plan.groups.flatMap(\.snippets)
         let greeting = try XCTUnwrap(snippets.first { $0.title == "Greeting" })
@@ -491,6 +500,7 @@ final class UnifiedImportersTests: XCTestCase {
 
         let dateNote = try XCTUnwrap(snippets.first { $0.title == "Date Note" })
         XCTAssertEqual(dateNote.triggerKeyword, "!today;")
+        XCTAssertEqual(dateNote.replacementText, "Today is {{date:short}} ({selection})")
         XCTAssertFalse(dateNote.enabled)
     }
 

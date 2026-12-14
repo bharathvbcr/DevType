@@ -141,7 +141,7 @@ enum SnippetImportFlow {
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = false
+        panel.allowsMultipleSelection = true
         panel.prompt = loc.s("alert.import.prompt")
         panel.message = loc.s("alert.import.message")
 
@@ -152,11 +152,11 @@ enum SnippetImportFlow {
         }
 
         let finish: (NSApplication.ModalResponse) -> Void = { response in
-            guard response == .OK, let url = panel.url else {
+            guard response == .OK, !panel.urls.isEmpty else {
                 resetImportState()
                 return
             }
-            perform(url: url, store: store, window: window, completion: completion)
+            perform(urls: panel.urls, store: store, window: window, completion: completion)
         }
 
         if let window {
@@ -168,7 +168,7 @@ enum SnippetImportFlow {
     }
 
     private static func perform(
-        url: URL,
+        urls: [URL],
         store: SnippetStore,
         window: NSWindow?,
         completion: (() -> Void)?
@@ -180,37 +180,43 @@ enum SnippetImportFlow {
             window: window
         )
 
-        // Parse once, precompute all mode previews against one snapshot, then commit the chosen mode.
+        // Parse once, precompute all mode previews against one snapshot, then commit the remediated plan.
         DispatchQueue.global(qos: .userInitiated).async { [store] in
             do {
-                let plan = try SnippetImporter.prepareImport(from: url)
+                let existingGroups = store.loadGroups()
+                let plan = try SnippetImporter.prepareImport(from: urls, existingGroups: existingGroups)
                 let preview = store.previewImportAllModes(plan)
                 DispatchQueue.main.async {
                     parsingProgress.dismiss()
                     SnippetImportPreviewSheet.present(
                         from: window,
-                        previewSet: preview
-                    ) { mode in
-                        let committingProgress = DevTypeProgressPresentation.present(
-                            title: loc.s("alert.import.progress.committing.title"),
-                            message: loc.s("alert.import.progress.committing.message"),
-                            window: window
-                        )
-                        DispatchQueue.global(qos: .userInitiated).async {
-                            let outcome: Result<
-                                (result: SnippetImporter.ImportResult, summary: SnippetStore.ImportSummary),
-                                Error
-                            >
-                            outcome = .success(store.commitImport(preview.plan, mode: mode))
-                            DispatchQueue.main.async {
-                                committingProgress.dismiss()
-                                operationGate.finish()
-                                report(outcome, window: window, loc: loc, completion: completion)
+                        previewSet: preview,
+                        recomputePreviewSet: { updatedPlan in
+                            SnippetStore.previewImportAllModes(updatedPlan, against: existingGroups)
+                        },
+                        onConfirmPlan: { mode, remediatedPlan in
+                            let committingProgress = DevTypeProgressPresentation.present(
+                                title: loc.s("alert.import.progress.committing.title"),
+                                message: loc.s("alert.import.progress.committing.message"),
+                                window: window
+                            )
+                            DispatchQueue.global(qos: .userInitiated).async {
+                                let outcome: Result<
+                                    (result: SnippetImporter.ImportResult, summary: SnippetStore.ImportSummary),
+                                    Error
+                                >
+                                outcome = .success(store.commitImport(remediatedPlan, mode: mode))
+                                DispatchQueue.main.async {
+                                    committingProgress.dismiss()
+                                    operationGate.finish()
+                                    report(outcome, window: window, loc: loc, completion: completion)
+                                }
                             }
+                        },
+                        onCancel: {
+                            resetImportState()
                         }
-                    } onCancel: {
-                        resetImportState()
-                    }
+                    )
                 }
             } catch {
                 DispatchQueue.main.async {

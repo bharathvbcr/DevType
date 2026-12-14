@@ -582,6 +582,20 @@
 "import.diagnostic.reason.matchReferenceTranslated" = "変換済み: ネストされたスニペット";
 "import.diagnostic.reason.caseAdaptationPreserved" = "変換済み: 大文字・小文字の追従";
 "import.diagnostic.reason.regexTriggerTranslated" = "変換済み: パラメータ付きトリガー";
+"import.diagnostic.reason.placeholderTranslated" = "変換済み: 動的プレースホルダー";
+"import.diagnostic.reason.placeholderApproximate" = "ダウングレード: プレースホルダーの近似変換";
+"import.diagnostic.reason.unsupportedPlaceholder" = "ダウングレード: 未対応のプレースホルダーをそのまま保持";
+"import.diagnostic.reason.brokenSnippetReference" = "ダウングレード: 参照先スニペットが見つかりません";
+"import.preview.action.exclude" = "除外";
+"import.preview.action.exclude.accessibility" = "%@ をインポートから除外";
+"import.preview.action.restoreExcluded" = "除外を復元 (%d)";
+"import.preview.remediation.convertToFillIn" = "入力欄に変換";
+"import.preview.remediation.convertToFillIn.accessibility" = "%@ を入力欄フィールドに変換";
+"import.preview.remediation.stripToken" = "トークンを削除";
+"import.preview.remediation.stripToken.accessibility" = "スニペットから %@ を削除";
+"import.preview.remediation.keepLiteral" = "そのまま保持";
+"import.preview.remediation.keepLiteral.accessibility" = "%@ をそのまま文字列として保持";
+"import.preview.remediation.beforeAfter" = "%@ → %@";
 
 /* Density & Filter Chips */
 "manager.density.comfortable" = "快適";
