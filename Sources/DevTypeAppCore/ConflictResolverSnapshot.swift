@@ -174,28 +174,68 @@ enum ConflictInlineRenameValidator {
     }
 }
 
-/// Explicit row geometry shared by the table delegate and row contents. Every additional snippet
-/// adds one full summary height plus spacing; the enclosing table scroll view handles large rows.
-enum ConflictResolverLayout {
-    static let emptyRowHeight: CGFloat = 96
-    static let snippetRowHeight: CGFloat = 86
+/// Theme-scaled row geometry shared by `SnippetConflictResolverSheet.tableView(_:heightOfRow:)`
+/// and `ConflictRowView`. Every additional snippet adds one full scaled summary height plus
+/// spacing; the enclosing table scroll view handles large rows.
+struct ConflictResolverLayout: Equatable, Sendable {
+    let snapshot: ThemeSnapshot
+
+    init(snapshot: ThemeSnapshot = ThemeSnapshot()) {
+        self.snapshot = snapshot
+    }
+
+    var emptyRowHeight: CGFloat {
+        snapshot.rowHeight(base: 96)
+    }
+
+    var snippetRowHeight: CGFloat {
+        max(snapshot.scaled(86), snapshot.controlHeight * 2 + snapshot.scaled(6) + 16)
+    }
+
     /// Extra vertical space added to a snippet item row while its inline trigger-rename editor
     /// (text field, Save/Cancel controls, and live validation feedback) is expanded.
-    static let inlineRenameExtraHeight: CGFloat = 76
-    static let snippetSpacing: CGFloat = 8
-    static let headerRowHeight: CGFloat = 24
-    /// Card exterior (8) + content top/bottom (18) + header-to-list gap (8) + header (24).
-    private static let rowChromeHeight: CGFloat = 58
+    var inlineRenameExtraHeight: CGFloat {
+        max(snapshot.scaled(76), snapshot.controlHeight + snapshot.scaled(50))
+    }
 
-    static func snippetItemHeight(isRenaming: Bool) -> CGFloat {
+    var snippetSpacing: CGFloat {
+        snapshot.scaled(8)
+    }
+
+    var headerRowHeight: CGFloat {
+        max(snapshot.scaled(24), ceil(snapshot.font(for: .caption2, weight: .semibold).pointSize * 1.4) + 8)
+    }
+
+    /// Card exterior (8) + content top/bottom (18) + header-to-list gap (8) + header.
+    private var rowChromeHeight: CGFloat {
+        snapshot.scaled(34) + headerRowHeight
+    }
+
+    func snippetItemHeight(isRenaming: Bool) -> CGFloat {
         isRenaming ? snippetRowHeight + inlineRenameExtraHeight : snippetRowHeight
     }
 
-    static func rowHeight(snippetCount: Int, hasExpandedInlineRename: Bool = false) -> CGFloat {
+    func rowHeight(snippetCount: Int, hasExpandedInlineRename: Bool = false) -> CGFloat {
         guard snippetCount > 0 else { return emptyRowHeight }
         let base = rowChromeHeight
             + CGFloat(snippetCount) * snippetRowHeight
             + CGFloat(max(0, snippetCount - 1)) * snippetSpacing
         return hasExpandedInlineRename ? base + inlineRenameExtraHeight : base
+    }
+
+    // Default 1.0× convenience accessors for unit tests and base-scale callers.
+    private static let baseline = ConflictResolverLayout()
+    static var emptyRowHeight: CGFloat { baseline.emptyRowHeight }
+    static var snippetRowHeight: CGFloat { baseline.snippetRowHeight }
+    static var inlineRenameExtraHeight: CGFloat { baseline.inlineRenameExtraHeight }
+    static var snippetSpacing: CGFloat { baseline.snippetSpacing }
+    static var headerRowHeight: CGFloat { baseline.headerRowHeight }
+
+    static func snippetItemHeight(isRenaming: Bool) -> CGFloat {
+        baseline.snippetItemHeight(isRenaming: isRenaming)
+    }
+
+    static func rowHeight(snippetCount: Int, hasExpandedInlineRename: Bool = false) -> CGFloat {
+        baseline.rowHeight(snippetCount: snippetCount, hasExpandedInlineRename: hasExpandedInlineRename)
     }
 }

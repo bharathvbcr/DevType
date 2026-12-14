@@ -194,7 +194,8 @@ final class OwnProcessPaletteCopyModeTests: XCTestCase {
 
         let appSource = try SourceTree.text("Sources/DevTypeAppCore/AppDelegate.swift")
         let copyCmdBody = try SourceTree.functionBody("func handleCopyPaletteCommand(", in: appSource)
-        XCTAssertTrue(copyCmdBody.contains("SecretClipboard.shared.copyResult"))
+        XCTAssertTrue(copyCmdBody.contains("clipboardCopyRouter.copy(.userText("))
+        XCTAssertFalse(copyCmdBody.contains("SecretClipboard"))
         XCTAssertTrue(copyCmdBody.contains("snippet.copied.toast"))
         XCTAssertTrue(copyCmdBody.contains("handlePaletteNavigation("))
         XCTAssertFalse(copyCmdBody.contains("SourceAppDelivery"))

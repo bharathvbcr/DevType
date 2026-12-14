@@ -2343,9 +2343,19 @@ public final class TextInjectionPipeline {
         }
     }
 
+    /// Refusal reason returned when a snippet contains a `%key:` macro before trailing position.
+    /// Shown to the user (toast / inject outcome), so it is read from the string tables in the
+    /// current UI language rather than being an English literal.
+    public static var inlineKeyRefusalMessage: String {
+        LocalizationManager.shared.s(inlineKeyRefusalMessageKey)
+    }
+
+    static let inlineKeyRefusalMessageKey = "inject.refused.inlineKey"
+
     /// Renders the snippet (unless the caller already did) and refuses an inject that cannot
-    /// proceed: a macro failure, a fill-in that was never presented, or an empty body with no
-    /// caret marker. `nil` means the inject was refused and `completion` already ran.
+    /// proceed: a macro failure, a fill-in that was never presented, an inline `%key:` macro,
+    /// or an empty body with no caret marker. `nil` means the inject was refused and `completion`
+    /// already ran.
     private func resolveText(
         context: InjectContext,
         completion: @escaping InjectionCompletion
@@ -2378,6 +2388,15 @@ public final class TextInjectionPipeline {
                 refuseInject(
                     "Fill-in required — present FillInPanel before inject",
                     path: "fillInRequired",
+                    swallowed: swallowed,
+                    completion: completion
+                )
+                return nil
+            }
+            if expanded.hasInlineKey {
+                refuseInject(
+                    Self.inlineKeyRefusalMessage,
+                    path: InjectRefusalKind.inlineKeyRefusalPath,
                     swallowed: swallowed,
                     completion: completion
                 )
@@ -2578,6 +2597,15 @@ public final class TextInjectionPipeline {
                 refuseInject(
                     "Fill-in required — present FillInPanel before inject",
                     path: "secureClipboardPaste",
+                    swallowed: swallowed,
+                    completion: completion
+                )
+                return
+            }
+            if expanded.hasInlineKey {
+                refuseInject(
+                    Self.inlineKeyRefusalMessage,
+                    path: InjectRefusalKind.inlineKeyRefusalPath,
                     swallowed: swallowed,
                     completion: completion
                 )

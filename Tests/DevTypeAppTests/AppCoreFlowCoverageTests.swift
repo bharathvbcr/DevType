@@ -178,7 +178,7 @@ final class AppCoreFlowCoverageTests: XCTestCase {
             replacementText: "Hello there!"
         )
         let textResult = SecretMenuFlow.resolveForCopy(textSnippet)
-        XCTAssertEqual(textResult, .success("Hello there!"))
+        XCTAssertEqual(textResult, .success(.plainText("Hello there!")))
 
         // Empty text snippet
         let emptySnippet = SnippetModel(
@@ -228,7 +228,7 @@ final class AppCoreFlowCoverageTests: XCTestCase {
         // Non-secret snippet resolves directly without gating
         let exp1 = expectation(description: "resolve text snippet")
         SecretMenuFlow.resolve(textSnippet, preferenceEnabled: false) { result in
-            XCTAssertEqual(result, .success("Hello there!"))
+            XCTAssertEqual(result, .success(.plainText("Hello there!")))
             exp1.fulfill()
         }
         waitForExpectations(timeout: 2.0)

@@ -33,11 +33,9 @@ public final class PermissionRequester {
     }
 
     private let probe = PermissionProbe()
-    /// Intended non-regular policy to restore (usually `.accessory`). Survives stacked Requests
-    /// that observe `.regular` as the current policy and would otherwise "restore" to `.regular`.
-    private var intendedRestorePolicy: NSApplication.ActivationPolicy = .accessory
-    /// When Setup is presented, keep `.regular` so TCC prompts work; Request must not flip back to accessory mid-wizard.
-    private var setupHoldsRegular = false
+    private let activationCoordinator: AppActivationPolicyCoordinator
+    private let notificationCenter: NotificationCenter
+    private let promptSettleInterval: TimeInterval
     private var restoreWorkItem: DispatchWorkItem?
     private var resignObserver: NSObjectProtocol?
     private let microphoneRequest: @Sendable () async -> Bool
@@ -47,10 +45,25 @@ public final class PermissionRequester {
 
     public convenience init() {
         self.init(
+            activationCoordinator: .shared,
+            notificationCenter: .default,
+            promptSettleInterval: Self.activationPolicySettleInterval
+        )
+    }
+
+    public convenience init(
+        activationCoordinator: AppActivationPolicyCoordinator,
+        notificationCenter: NotificationCenter = .default,
+        promptSettleInterval: TimeInterval = PermissionRequester.activationPolicySettleInterval
+    ) {
+        self.init(
             microphoneRequest: { await DurableVoiceCapture.requestMicrophonePermission() },
             microphonePreflight: { DurableVoiceCapture.checkMicrophonePermission() },
             speechRequest: { await SpeechAuthorization.request() },
-            speechStatus: { SpeechAuthorization.status() }
+            speechStatus: { SpeechAuthorization.status() },
+            activationCoordinator: activationCoordinator,
+            notificationCenter: notificationCenter,
+            promptSettleInterval: promptSettleInterval
         )
     }
 
@@ -58,135 +71,85 @@ public final class PermissionRequester {
         microphoneRequest: @escaping @Sendable () async -> Bool,
         microphonePreflight: @escaping @Sendable () -> Bool,
         speechRequest: @escaping @Sendable () async -> SpeechAuthorization.Status,
-        speechStatus: @escaping @Sendable () -> SpeechAuthorization.Status
+        speechStatus: @escaping @Sendable () -> SpeechAuthorization.Status,
+        activationCoordinator: AppActivationPolicyCoordinator = .shared,
+        notificationCenter: NotificationCenter = .default,
+        promptSettleInterval: TimeInterval = PermissionRequester.activationPolicySettleInterval
     ) {
         self.microphoneRequest = microphoneRequest
         self.microphonePreflight = microphonePreflight
         self.speechRequest = speechRequest
         self.speechStatus = speechStatus
+        self.activationCoordinator = activationCoordinator
+        self.notificationCenter = notificationCenter
+        self.promptSettleInterval = promptSettleInterval
     }
 
     /// Hold `.regular` for the Setup window lifetime (SnipKey-style Dock prompts without accessory-only Request dance).
     public func beginSetupActivation() {
-        setupHoldsRegular = true
-        cancelPendingActivationRestore()
+        activationCoordinator.acquireHold(.setup, reason: "Setup")
         guard let app = NSApp else {
-            // No NSApplication yet (tests, very early launch) — nothing to promote. Fail closed
+            // No NSApplication yet (tests, very early launch) — nothing to activate. Fail closed
             // rather than trap; Setup presentation itself will re-run this once the app exists.
             DevTypeLog.permission.notice("[Permission] beginSetupActivation without NSApplication — skipped")
             return
         }
-        let current = app.activationPolicy()
-        if current != .regular {
-            app.setActivationPolicy(.regular)
-            DevTypeLog.permission.info(
-                "[Permission] activationPolicy \(String(describing: current), privacy: .public) → .regular for Setup"
-            )
-        }
         app.activate(ignoringOtherApps: true)
     }
 
-    /// Restore menu-bar `.accessory` when Setup closes / Finish / skip / dismiss.
+    /// Release the Setup `.regular` hold when Setup closes / Finish / skip / dismiss.
+    /// Restores `.accessory` only when no other titled windows or prompt holds remain active.
     public func endSetupActivation() {
-        guard setupHoldsRegular else { return }
-        setupHoldsRegular = false
-        cancelPendingActivationRestore()
-        intendedRestorePolicy = .accessory
-        guard let app = NSApp else {
-            DevTypeLog.permission.notice("[Permission] endSetupActivation without NSApplication — skipped")
-            return
-        }
-        let current = app.activationPolicy()
-        if current != .accessory {
-            app.setActivationPolicy(.accessory)
-            DevTypeLog.permission.info(
-                "[Permission] activationPolicy \(String(describing: current), privacy: .public) → .accessory after Setup"
-            )
-        }
+        guard activationCoordinator.hasHold(.setup) else { return }
+        activationCoordinator.releaseHold(.setup, reason: "Setup")
     }
 
-    /// Temporarily become `.regular`, activate, run `body`, then restore prior policy after settle
+    /// Temporarily hold `.regular`, activate, run `body`, then release the prompt hold after settle
     /// or when the app resigns active (whichever first) — not immediately in `defer`.
-    /// While Setup holds `.regular`, restore stays at `.regular` (does not undo Setup).
+    /// While Setup or any titled window remains open, the coordinator keeps `.regular`.
     public func withPromptActivation<T>(_ body: () -> T) -> T {
-        // No NSApplication yet (tests, very early launch): skip the activation dance entirely and
-        // just run the body — the prompt still happens, only the Dock/focus choreography is lost.
-        guard let app = NSApp else {
+        if activationCoordinator === AppActivationPolicyCoordinator.shared, NSApp == nil {
+            // No NSApplication yet (tests, very early launch): skip the activation dance entirely and
+            // just run the body — the prompt still happens, only the Dock/focus choreography is lost.
             DevTypeLog.permission.notice("[Permission] withPromptActivation without NSApplication — running body without activation")
             return body()
         }
-        let current = app.activationPolicy()
-        cancelPendingActivationRestore()
-
-        // Capture the real accessory/prior once; never overwrite with `.regular` from a prior Request.
-        // During Setup, keep intended restore as `.regular` until endSetupActivation.
-        if !setupHoldsRegular, current != .regular {
-            intendedRestorePolicy = current
-        }
-
-        if current != .regular {
-            app.setActivationPolicy(.regular)
-            DevTypeLog.permission.debug(
-                "[Permission] activationPolicy \(String(describing: current), privacy: .public) → .regular for TCC prompt"
-            )
-        } else {
-            DevTypeLog.permission.debug(
-                "[Permission] activationPolicy already .regular — keeping; will restore to \(String(describing: self.setupHoldsRegular ? .regular : self.intendedRestorePolicy), privacy: .public)"
-            )
-        }
-        app.activate(ignoringOtherApps: true)
+        cancelPendingPromptHoldRelease()
+        activationCoordinator.acquireHold(.prompt, reason: "TCC prompt")
+        NSApp?.activate(ignoringOtherApps: true)
         let result = body()
-        let restoreTo: NSApplication.ActivationPolicy = setupHoldsRegular ? .regular : intendedRestorePolicy
-        scheduleActivationPolicyRestore(to: restoreTo)
+        schedulePromptHoldRelease()
         return result
     }
 
-    private func scheduleActivationPolicyRestore(to prior: NSApplication.ActivationPolicy) {
-        // Menu-bar apps must not stay `.regular` after Recovery Request — unless Setup holds it.
-        let target: NSApplication.ActivationPolicy
-        if setupHoldsRegular {
-            target = .regular
-        } else if prior == .regular {
-            target = .accessory
-        } else {
-            target = prior
-        }
-
-        let restore: () -> Void = { [weak self] in
+    private func schedulePromptHoldRelease() {
+        let release: () -> Void = { [weak self] in
             guard let self else { return }
-            self.cancelPendingActivationRestore()
-            // Setup may have started while a Request settle was pending.
-            let effectiveTarget: NSApplication.ActivationPolicy = self.setupHoldsRegular ? .regular : target
-            let now = NSApp.activationPolicy()
-            if now != effectiveTarget {
-                NSApp.setActivationPolicy(effectiveTarget)
-                DevTypeLog.permission.debug(
-                    "[Permission] activationPolicy restored \(String(describing: now), privacy: .public) → \(String(describing: effectiveTarget), privacy: .public) after settle/resign"
-                )
-            }
+            self.cancelPendingPromptHoldRelease()
+            self.activationCoordinator.releaseHold(.prompt, reason: "TCC prompt settle/resign")
         }
 
-        let work = DispatchWorkItem(block: restore)
+        let work = DispatchWorkItem(block: release)
         restoreWorkItem = work
         DispatchQueue.main.asyncAfter(
-            deadline: .now() + Self.activationPolicySettleInterval,
+            deadline: .now() + promptSettleInterval,
             execute: work
         )
 
-        resignObserver = NotificationCenter.default.addObserver(
+        resignObserver = notificationCenter.addObserver(
             forName: NSApplication.didResignActiveNotification,
             object: nil,
             queue: .main
         ) { _ in
-            restore()
+            release()
         }
     }
 
-    private func cancelPendingActivationRestore() {
+    private func cancelPendingPromptHoldRelease() {
         restoreWorkItem?.cancel()
         restoreWorkItem = nil
         if let resignObserver {
-            NotificationCenter.default.removeObserver(resignObserver)
+            notificationCenter.removeObserver(resignObserver)
             self.resignObserver = nil
         }
     }

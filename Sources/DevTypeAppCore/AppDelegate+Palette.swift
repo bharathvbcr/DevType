@@ -101,16 +101,17 @@ extension AppDelegate {
     ) {
         switch InlineSearchPanel.copyCommandDispatch(for: command, insertText: insertText) {
         case .copyText(let text):
-            if !command.isEphemeral {
-                CommandUsageStatsStore.shared.recordUsage(for: command.id)
-            }
-            guard SecretClipboard.shared.copyResult(text).didCopy else {
+            guard clipboardCopyRouter.copy(.userText(text)).didCopy else {
                 ToastPanel.show(
                     loc.s("clipboard.write.failed"),
                     symbol: "exclamationmark.triangle.fill",
                     preempt: true
                 )
                 return
+            }
+            // Counted only once the value is on the clipboard: a failed write is not a use.
+            if !command.isEphemeral {
+                CommandUsageStatsStore.shared.recordUsage(for: command.id)
             }
             ToastPanel.show(loc.s("snippet.copied.toast", loc.s(command.titleKey)))
 
