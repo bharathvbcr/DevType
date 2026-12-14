@@ -204,6 +204,46 @@ final class InlineKeyGuardrailsTests: XCTestCase {
         )
     }
 
+    /// Non-TextExpander sources get the same warning before the user meets a refused expansion.
+    func testEveryImporterFlagsInlineAndUnsupportedKeyMacros() throws {
+        let dir = try makeTempDir("espanso")
+        let yaml = """
+        matches:
+          - trigger: ":form"
+            replace: "Jane%key:tab%Doe"
+          - trigger: ":odd"
+            replace: "Hi%key:hyperspace%"
+          - trigger: ":ok"
+            replace: "Hello%key:enter%"
+        """
+        let source = dir.appendingPathComponent("base.yml")
+        try yaml.write(to: source, atomically: true, encoding: .utf8)
+
+        let plan = try SnippetImporter.prepareImport(from: source)
+        XCTAssertEqual(plan.kind, .espanso)
+        let byTrigger = Dictionary(grouping: plan.result.diagnostics, by: \.trigger)
+        XCTAssertEqual(byTrigger[":form"]?.map(\.reason), [.inlineKeyMacro])
+        XCTAssertEqual(byTrigger[":form"]?.first?.severity, .downgraded)
+        XCTAssertEqual(byTrigger[":odd"]?.map(\.reason), [.unsupportedKeyMacro])
+        XCTAssertNil(byTrigger[":ok"], "A trailing supported key needs no warning")
+    }
+
+    func testKeyMacroDiagnosticsAreNotDuplicatedForTextExpanderSources() throws {
+        let dir = try makeTempDir("te-dedupe")
+        try writeTEGroup(in: dir, snippets: [[
+            "uuidString": UUID().uuidString,
+            "abbreviation": ";ff",
+            "plainText": "Jane%key:tab%Doe",
+            "label": "Form",
+            "snippetType": 0,
+            "abbreviationMode": 0,
+            "creationDate": Date(),
+            "modificationDate": Date()
+        ]])
+        let plan = try SnippetImporter.prepareImport(from: dir)
+        XCTAssertEqual(plan.result.diagnostics.filter { $0.reason == .inlineKeyMacro }.count, 1)
+    }
+
     func testInlineKeyRefusalMessageIsLocalizedInEveryTable() {
         let key = TextInjectionPipeline.inlineKeyRefusalMessageKey
         for language in AppLanguage.concreteCases {
