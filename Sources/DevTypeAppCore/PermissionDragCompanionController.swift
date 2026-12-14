@@ -58,6 +58,7 @@ final class PermissionDragCompanionController {
     private let announcementCoordinator: VoiceOverAnnouncementCoordinator
     private let visibleFrameProvider: () -> NSRect?
     private let keyViewLoopCoordinator = KeyViewLoopCoordinator()
+    var onPermissionGranted: ((PermissionKind, PermissionSnapshot) -> Void)?
 
     private var panel: NSPanel?
     private var glassContainer: GlassContainerView?
@@ -105,7 +106,8 @@ final class PermissionDragCompanionController {
         autoDismissDelay: TimeInterval = defaultAutoDismissDelay,
         loc: LocalizationManager = .shared,
         announcementCoordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator(),
-        visibleFrameProvider: @escaping () -> NSRect? = PermissionDragCompanionController.defaultVisibleFrame
+        visibleFrameProvider: @escaping () -> NSRect? = PermissionDragCompanionController.defaultVisibleFrame,
+        onPermissionGranted: ((PermissionKind, PermissionSnapshot) -> Void)? = nil
     ) {
         self.probe = probe
         self.isPackagedProvider = isPackagedProvider
@@ -117,6 +119,7 @@ final class PermissionDragCompanionController {
         self.loc = loc
         self.announcementCoordinator = announcementCoordinator
         self.visibleFrameProvider = visibleFrameProvider
+        self.onPermissionGranted = onPermissionGranted
     }
 
     deinit {
@@ -265,6 +268,7 @@ final class PermissionDragCompanionController {
             resizeAndPosition(activePanel)
         }
         announcementCoordinator.announceImmediate(grantedStatusText(for: kind))
+        onPermissionGranted?(kind, snapshot)
         scheduleAutoDismiss()
     }
 

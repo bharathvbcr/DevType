@@ -326,6 +326,10 @@ extension AppDelegate {
                 PreferencesWindowController.shared.refreshPermissionState()
             }
         }
+        if isPermissionRecoveryVisible,
+           let recovery = permissionWindowController?.contentViewController as? PermissionRecoveryController {
+            recovery.applyCoordinatorStatus(status)
+        }
         refreshStatusItemUI()
     }
 

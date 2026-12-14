@@ -298,10 +298,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         if SnippetStore.shared.pendingSecretCleanupCount > 0 {
             requestOrphanSecretCleanupRetryRefreshingPreferences()
         }
-        if let recovery = permissionWindowController?.contentViewController as? PermissionRecoveryController {
+        if isPermissionRecoveryVisible,
+           let recovery = permissionWindowController?.contentViewController as? PermissionRecoveryController {
             recovery.refreshFromAppActivation()
         }
-        if let onboarding = onboardingWindowController?.contentViewController as? PermissionOnboardingController {
+        if isOnboardingVisible,
+           let onboarding = onboardingWindowController?.contentViewController as? PermissionOnboardingController {
             onboarding.refreshFromAppActivation()
         }
         if PreferencesWindowController.shared.window?.isVisible == true {

@@ -113,9 +113,9 @@ extension AppDelegate {
         }
         DevTypeLog.permission.info("[Permission] UI → open Permission Recovery")
         if permissionWindowController == nil || permissionWindowController?.window == nil {
-            let viewController = PermissionRecoveryController { [weak self] in
+            let viewController = PermissionRecoveryController(onStatusChanged: { [weak self] in
                 self?.refreshStatusItemUI()
-            }
+            })
             let window = NSWindow(contentViewController: viewController)
             window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
             PermissionRecoveryWindowLayout.apply(to: window)
