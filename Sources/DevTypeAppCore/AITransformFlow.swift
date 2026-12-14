@@ -696,6 +696,7 @@ enum AITransformFlow {
         forcePreview: Bool,
         restoreOnCancel: String? = nil,
         replacing: SelectionReplacement?,
+        modelAvailable: Bool? = nil,
         loc: LocalizationManager = .shared,
         checklistStore: OnboardingChecklistStore = .shared,
         onInject: @escaping Inject
@@ -712,6 +713,7 @@ enum AITransformFlow {
                 sourceApp: sourceApp,
                 customInstructions: customInstructions,
                 restoreOnCancel: restoreOnCancel,
+                modelAvailable: modelAvailable ?? (AITextTransformSupport.availability == .available),
                 loc: loc,
                 onReplace: { text, app in
                     checklistStore.markAITransformCompleted()
