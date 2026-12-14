@@ -364,6 +364,12 @@ final class AIEvalCoreTests: XCTestCase {
         XCTAssertThrowsError(try EvalCLIOptions.parse(["--kind", "removemarkdown"]))
         XCTAssertThrowsError(try EvalCLIOptions.parse(["--trials", "0"]))
     }
+
+    func testErrorLabelNamesLocalProviderFailures() {
+        XCTAssertEqual(EvalRunner.errorLabel(.localServerUnreachable), "localServerUnreachable")
+        XCTAssertEqual(EvalRunner.errorLabel(.localEndpointInvalid), "localEndpointInvalid")
+        XCTAssertEqual(EvalRunner.errorLabel(.localResponseTooLarge), "localResponseTooLarge")
+    }
 }
 
 // MARK: - Test Doubles
