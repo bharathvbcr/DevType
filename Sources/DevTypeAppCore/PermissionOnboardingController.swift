@@ -1157,7 +1157,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
               let kind = activeDragCompanionKind else {
             return
         }
-        dragCompanion.show(for: kind)
+        dragCompanion.show(for: kind, anchorScreen: view.window?.screen)
     }
 
     /// Runs a TCC request and schedules exactly one settle pass.
@@ -1196,7 +1196,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
                 )
                 self.setTransientHint(stillMissingHint(), color: DevTypeTheme.statusOrange)
                 if Self.isDragCompanionEligibleKind(kind) {
-                    self.dragCompanion.show(for: kind)
+                    self.dragCompanion.show(for: kind, anchorScreen: self.view.window?.screen)
                 }
             } else {
                 self.clearDragCompanionTracking()
@@ -1860,7 +1860,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
                     "[Permission] onboarding Open Settings failed kind=\(DevTypeLog.kindName(kind), privacy: .public)"
                 )
             } else {
-                self.dragCompanion.show(for: kind)
+                self.dragCompanion.show(for: kind, anchorScreen: self.view.window?.screen)
             }
             let hint = self.openSettingsHint(
                 for: kind,

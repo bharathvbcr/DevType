@@ -987,7 +987,7 @@ final class PermissionRecoveryController: NSViewController {
             )
         }
         settingsFallbackLabel.isHidden = false
-        dragCompanion.show(for: kind)
+        dragCompanion.show(for: kind, anchorScreen: view.window?.screen)
         refreshPermissions()
     }
 
@@ -1057,7 +1057,7 @@ final class PermissionRecoveryController: NSViewController {
               let kind = activeDragCompanionKind else {
             return
         }
-        dragCompanion.show(for: kind)
+        dragCompanion.show(for: kind, anchorScreen: view.window?.screen)
     }
 
     /// Shared shape for all three Request buttons: show the "not listed?" hint up
@@ -1110,7 +1110,7 @@ final class PermissionRecoveryController: NSViewController {
                 )
                 self.settingsFallbackLabel.stringValue += "\n" + stillMissingHint
                 if Self.isDragCompanionEligibleKind(kind) {
-                    self.dragCompanion.show(for: kind)
+                    self.dragCompanion.show(for: kind, anchorScreen: self.view.window?.screen)
                 }
             } else {
                 self.clearDragCompanionTracking()

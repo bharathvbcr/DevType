@@ -157,6 +157,9 @@ final class KeyViewLoopCoordinator {
         if let textView = view as? NSTextView, !textView.isSelectable && !textView.isEditable {
             return false
         }
+        if !(view is NSControl), !(view is NSTextView), !view.acceptsFirstResponder {
+            return false
+        }
         return true
     }
 
