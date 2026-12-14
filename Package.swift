@@ -117,6 +117,22 @@ let package = Package(
                 .linkedFramework("Security")
             ]
         ),
+        // Developer and CI evaluation tooling, not shipped in DevType.app: the versioned
+        // 23-kind AI corpus, deterministic & structured-judge rubrics, multi-trial runner,
+        // baseline regression gate, and scorecard renderers.
+        .target(
+            name: "AIEvalCore",
+            dependencies: ["ExpanderEngine"],
+            resources: [
+                .copy("Resources")
+            ]
+        ),
+        // Self-hosted Apple Silicon macOS 26 CLI harness for live Foundation Models evaluation.
+        // Not part of the shipped DevType.app bundle.
+        .executableTarget(
+            name: "AIEvalHarness",
+            dependencies: ["AIEvalCore", "ExpanderEngine"]
+        ),
         // Test support, not product code: the single reader source-contract tests use so a contract
         // covers a whole `Type.swift` + `Type+*.swift` family. Test targets cannot share a file.
         .target(
@@ -160,6 +176,10 @@ let package = Package(
         .testTarget(
             name: "DevTypeCLITests",
             dependencies: ["DevTypeCLI", "TestWindowShield"]
+        ),
+        .testTarget(
+            name: "AIEvalCoreTests",
+            dependencies: ["AIEvalCore", "ExpanderEngine", "TestWindowShield"]
         )
     ]
 )
