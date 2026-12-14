@@ -350,3 +350,8 @@
 "permission.dragCompanion.close" = "Close";
 "permission.dragCompanion.dragHelp" = "Drag DevType.app into the System Settings list";
 "permission.dragCompanion.ax.panel" = "DevType permission helper";
+
+/* Script Macro Editor Accessibility */
+"ax.editor.script.approve" = "Approve script command";
+"ax.editor.script.revoke" = "Revoke script approval";
+"ax.editor.script.testRun" = "Test run approved script macro";

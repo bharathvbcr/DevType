@@ -235,6 +235,8 @@
 "activity.library.emptyFile.details" = "DevType은 빈 파일을 유효한 라이브러리로 처리하지 않고 현재 스니펫을 유지했습니다.";
 "activity.library.saveFailed.title" = "라이브러리를 저장할 수 없음";
 "activity.library.saveFailed.details" = "최근 라이브러리 변경 사항이 디스크에 기록되지 않았습니다. 관리자를 열어 다시 시도하세요.";
+"activity.library.backupFailed.title" = "라이브러리 백업에 실패함";
+"activity.library.backupFailed.details" = "최근 라이브러리 변경 사항은 저장되었지만 사전에 백업을 작성하지 못했습니다.";
 "activity.library.conflicts.title" = "스니펫 충돌을 검토해야 함";
 "activity.library.conflicts.details" = "충돌하는 스니펫 %d개를 관리자에서 검토해야 합니다.";
 "activity.library.restored.title" = "라이브러리 복원됨";
@@ -285,7 +287,10 @@
 
 /* Speech Triggers */
 "menu.speakSelection" = "선택 항목 말하기";
+"menu.pauseSpeaking" = "말하기 일시정지";
+"menu.resumeSpeaking" = "말하기 재개";
 "home.hotkeys.speakSelection" = "선택 항목 말하기";
+"home.hotkeys.pauseResumeSpeech" = "말하기 일시정지 또는 재개";
 
 /* Async Activity Coordinator */
 "activity.ops.header" = "실행 중인 작업";

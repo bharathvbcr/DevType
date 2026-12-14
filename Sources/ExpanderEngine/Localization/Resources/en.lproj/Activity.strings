@@ -244,6 +244,8 @@
 "activity.library.emptyFile.details" = "DevType kept the current snippets instead of treating an empty file as a valid library.";
 "activity.library.saveFailed.title" = "Library Could Not Be Saved";
 "activity.library.saveFailed.details" = "The latest library change was not written to disk. Open Manager and retry.";
+"activity.library.backupFailed.title" = "Library Backup Failed";
+"activity.library.backupFailed.details" = "The latest library change was saved, but DevType could not write a backup beforehand.";
 "activity.library.conflicts.title" = "Snippet Conflicts Need Review";
 "activity.library.conflicts.details" = "%d conflicting snippets need review in Manager.";
 "activity.library.restored.title" = "Library Restored";
@@ -294,7 +296,10 @@
 
 /* Speech Triggers */
 "menu.speakSelection" = "Speak Selection";
+"menu.pauseSpeaking" = "Pause Speaking";
+"menu.resumeSpeaking" = "Resume Speaking";
 "home.hotkeys.speakSelection" = "Speak Selection";
+"home.hotkeys.pauseResumeSpeech" = "Pause or Resume Speech";
 
 /* Async Activity Coordinator */
 "activity.ops.header" = "Active Tasks";

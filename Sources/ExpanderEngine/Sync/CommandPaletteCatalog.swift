@@ -68,6 +68,8 @@ public enum PaletteCommandAction: Equatable, Sendable {
     case voiceDictation
     /// Speak the currently selected text aloud.
     case speakSelection
+    /// Pause or resume active speech synthesis playback.
+    case togglePauseSpeaking
     /// Stop active speech synthesis playback.
     case stopSpeaking
 }
@@ -279,6 +281,18 @@ public enum CommandPaletteCatalog {
                     "text to speech", "tts", "listen"
                 ],
                 action: .speakSelection
+            ),
+            PaletteCommand(
+                id: "speech.togglePause",
+                section: .commands,
+                trigger: "pausespeak",
+                titleKey: "palette.speech.togglePause",
+                subtitleKey: "palette.speech.togglePause.detail",
+                aliases: [
+                    "pause speaking", "resume speaking", "pause speech", "resume speech",
+                    "toggle pause", "pause reading", "resume reading", "pausespeak"
+                ],
+                action: .togglePauseSpeaking
             ),
             PaletteCommand(
                 id: "speech.stop",
