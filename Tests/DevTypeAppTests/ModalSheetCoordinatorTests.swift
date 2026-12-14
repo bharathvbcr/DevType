@@ -751,9 +751,11 @@ final class ModalSheetCoordinatorTests: XCTestCase {
         let importWindow = try XCTUnwrap(
             NSApp.windows.compactMap { $0 as? ModalSheetWindow }.first { $0.contentViewController is SnippetImportPreviewSheet }
         )
-        XCTAssertTrue(
-            importWindow.firstResponder is NSTableView,
-            "SnippetImportPreviewSheet must focus its table immediately"
+        let importFirstResponder = try XCTUnwrap(importWindow.firstResponder as? NSView)
+        XCTAssertEqual(
+            importFirstResponder.accessibilityRole(),
+            .radioButton,
+            "SnippetImportPreviewSheet must focus its selected mode card immediately"
         )
         SnippetImportPreviewSheet.dismiss()
 
@@ -1298,7 +1300,8 @@ final class ModalSheetCoordinatorTests: XCTestCase {
             "Sources/DevTypeAppCore/SnippetConflictResolverSheet.swift",
             "Sources/DevTypeAppCore/MacroPalettePanel.swift",
             "Sources/DevTypeAppCore/SnippetImportPreviewSheet.swift",
-            "Sources/DevTypeAppCore/SnippetTemplatePanel.swift"
+            "Sources/DevTypeAppCore/SnippetTemplatePanel.swift",
+            "Sources/DevTypeAppCore/TestExpansionLab.swift"
         ]
 
         for path in modalSheetFiles {

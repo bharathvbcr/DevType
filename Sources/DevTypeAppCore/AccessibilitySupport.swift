@@ -250,4 +250,15 @@ extension NSView {
             subview.dtHideSubviewsFromAccessibility()
         }
     }
+
+    /// Configures a composite table row container as a single accessible `.row` element
+    /// and hides all descendant views so VoiceOver announces the row once.
+    func dtApplyAccessibleRow(
+        label: String,
+        value: String? = nil,
+        help: String? = nil
+    ) {
+        dtHideSubviewsFromAccessibility()
+        dtApplyAccessibility(role: .row, label: label, value: value, help: help)
+    }
 }

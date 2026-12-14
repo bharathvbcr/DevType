@@ -94,6 +94,7 @@
 "diagnostics.logs.filter" = "로그 필터…";
 "diagnostics.logs.filtered" = "%d/%d줄 표시 중";
 "lab.refused.title" = "확장 테스트 — 거부됨";
+"lab.refused.fillIn" = "확장 테스트를 사용하기 전에 이 스니펫의 입력 항목을 채워 주세요.";
 "lab.refused.body" = "플래너가 거부하여 삽입을 시도하지 않았습니다.\n\n트리거: %@\n계획: %@\n사유: %@\n\n수신=%@ AX=%@ 전송=%@ 탭=%@\n\n손쉬운 사용(필요하면 이벤트 전송도)을 허용한 뒤 다시 시도하세요.";
 "lab.caption" = "제어된 텍스트 뷰 — 삽입이 다른 앱이 아닌 이 필드로 실행됩니다. 계획: %@";
 "lab.focusing" = "테스트 필드에 포커스 중…";

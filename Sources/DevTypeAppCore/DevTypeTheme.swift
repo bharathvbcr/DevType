@@ -1368,11 +1368,16 @@ final class CapsuleButton: NSButton, ThemeReactive {
         }
     }
 
+    var symbol: String? {
+        get { symbolName }
+        set { setSymbol(newValue) }
+    }
+
     func setSymbol(_ name: String?) {
         symbolName = name
         rebuildSymbols(for: lastSnapshot)
-        needsDisplay = true
         invalidateIntrinsicContentSize()
+        needsDisplay = true
     }
 
     override var intrinsicContentSize: NSSize {

@@ -18,7 +18,7 @@ extension SnippetStore.ImportPreview.Status {
 /// Previews incoming snippets and per-item diagnostics before committing them to the library,
 /// surfacing counts of new/updated/conflicting items, tabbed Importable vs Warnings & Skipped
 /// views with filter chips, mode selection, and sanitized plain-text report export.
-final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
+final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, NSTableViewDelegate, ThemeReactive {
     typealias SnippetImportMode = SnippetStore.ImportMode
 
     enum ActiveTab: Int {
@@ -127,16 +127,23 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         }
     }
 
-    static func confirmButtonTitle(for preview: SnippetStore.ImportPreview, loc: LocalizationManager = .shared) -> String {
+    static func importableCount(for preview: SnippetStore.ImportPreview) -> Int {
         switch preview.mode {
         case .merge, .replaceGroup:
-            let count = preview.items.count
+            return preview.items.count
+        case .skipConflicts, .intoNewGroup:
+            return preview.newCount
+        }
+    }
+
+    static func confirmButtonTitle(for preview: SnippetStore.ImportPreview, loc: LocalizationManager = .shared) -> String {
+        let count = importableCount(for: preview)
+        switch preview.mode {
+        case .merge, .replaceGroup:
             return loc.p("import.preview.confirm.merge", count: count, count)
         case .skipConflicts:
-            let count = preview.newCount
             return loc.p("import.preview.confirm.skip", count: count, count)
         case .intoNewGroup:
-            let count = preview.newCount
             return loc.p("import.preview.confirm.duplicate", count: count, count)
         }
     }
@@ -171,6 +178,10 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
 
     var activePreview: SnippetStore.ImportPreview {
         previewSet.preview(for: selectedMode)
+    }
+
+    var canConfirmActiveMode: Bool {
+        Self.importableCount(for: activePreview) > 0
     }
 
     private var preview: SnippetStore.ImportPreview {
@@ -381,14 +392,18 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
             toolbarBar.topAnchor.constraint(equalTo: topDivider.bottomAnchor),
             toolbarBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             toolbarBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            toolbarBar.heightAnchor.constraint(equalToConstant: 44),
+            toolbarBar.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
 
             tabControl.leadingAnchor.constraint(equalTo: toolbarBar.leadingAnchor, constant: 20),
             tabControl.centerYAnchor.constraint(equalTo: toolbarBar.centerYAnchor),
+            tabControl.topAnchor.constraint(greaterThanOrEqualTo: toolbarBar.topAnchor, constant: 8),
+            tabControl.bottomAnchor.constraint(lessThanOrEqualTo: toolbarBar.bottomAnchor, constant: -8),
 
             filterStack.leadingAnchor.constraint(greaterThanOrEqualTo: tabControl.trailingAnchor, constant: 12),
             filterStack.trailingAnchor.constraint(equalTo: toolbarBar.trailingAnchor, constant: -20),
             filterStack.centerYAnchor.constraint(equalTo: toolbarBar.centerYAnchor),
+            filterStack.topAnchor.constraint(greaterThanOrEqualTo: toolbarBar.topAnchor, constant: 8),
+            filterStack.bottomAnchor.constraint(lessThanOrEqualTo: toolbarBar.bottomAnchor, constant: -8),
 
             bottomDivider.topAnchor.constraint(equalTo: toolbarBar.bottomAnchor),
             bottomDivider.leadingAnchor.constraint(equalTo: root.leadingAnchor),
@@ -405,13 +420,18 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
             footerBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             footerBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             footerBar.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-            footerBar.heightAnchor.constraint(equalToConstant: 52),
+            footerBar.heightAnchor.constraint(greaterThanOrEqualToConstant: 52),
 
             exportBtn.leadingAnchor.constraint(equalTo: footerBar.leadingAnchor, constant: 20),
             exportBtn.centerYAnchor.constraint(equalTo: footerBar.centerYAnchor),
+            exportBtn.topAnchor.constraint(greaterThanOrEqualTo: footerBar.topAnchor, constant: 10),
+            exportBtn.bottomAnchor.constraint(lessThanOrEqualTo: footerBar.bottomAnchor, constant: -10),
 
+            actionButtonsRow.leadingAnchor.constraint(greaterThanOrEqualTo: exportBtn.trailingAnchor, constant: 12),
             actionButtonsRow.trailingAnchor.constraint(equalTo: footerBar.trailingAnchor, constant: -20),
-            actionButtonsRow.centerYAnchor.constraint(equalTo: footerBar.centerYAnchor)
+            actionButtonsRow.centerYAnchor.constraint(equalTo: footerBar.centerYAnchor),
+            actionButtonsRow.topAnchor.constraint(greaterThanOrEqualTo: footerBar.topAnchor, constant: 10),
+            actionButtonsRow.bottomAnchor.constraint(lessThanOrEqualTo: footerBar.bottomAnchor, constant: -10)
         ]
 
         // #41's aggregate-notes banner sits between the mode comparison strip and the tab toolbar,
@@ -437,6 +457,11 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         syncModeSelectionUI()
         syncTabAndFilterUI()
         applyAppearanceColors()
+        ThemeEngine.shared.register(self, applyImmediately: false)
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        updateFilterChipStyles()
     }
 
     private func buildModeCards() {
@@ -498,10 +523,13 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
 
     private func syncModeSelectionUI() {
         let current = activePreview
+        let canConfirm = canConfirmActiveMode
         for card in modeCards {
             card.isSelected = (card.mode == selectedMode)
         }
         confirmButton?.title = Self.confirmButtonTitle(for: current, loc: loc)
+        confirmButton?.isEnabled = canConfirm
+        confirmButton?.keyEquivalent = canConfirm ? "\r" : ""
         tabControl.setLabel(
             loc.s("import.preview.tab.importable", current.items.count),
             forSegment: ActiveTab.importable.rawValue
@@ -509,6 +537,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         if activeTab == .importable {
             tableView.reloadData()
         }
+        rebuildKeyViewLoop()
     }
 
     private func buildFilterChips() {
@@ -555,7 +584,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
             btn.setAccessibilityLabel(title)
             btn.translatesAutoresizingMaskIntoConstraints = false
             NSLayoutConstraint.activate([
-                btn.heightAnchor.constraint(equalToConstant: 24),
+                btn.heightAnchor.constraint(greaterThanOrEqualToConstant: 24),
                 btn.widthAnchor.constraint(greaterThanOrEqualToConstant: 56)
             ])
             filterStack.addArrangedSubview(btn)
@@ -572,8 +601,16 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         rebuildKeyViewLoop()
     }
 
+    private var selectedModeCard: ImportModeCardView? {
+        modeCards.first(where: { $0.mode == selectedMode }) ?? modeCards.first
+    }
+
     func focusInitialControl() {
-        view.window?.makeFirstResponder(tableView)
+        if let card = selectedModeCard {
+            view.window?.makeFirstResponder(card)
+        } else {
+            view.window?.makeFirstResponder(tableView)
+        }
     }
 
     @discardableResult
@@ -589,7 +626,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
                 footerSection
             ],
             in: targetWindow,
-            preferredInitialFirstResponder: tableView
+            preferredInitialFirstResponder: selectedModeCard ?? tableView
         )
     }
 
@@ -742,6 +779,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
     }
 
     func confirmFromKeyboard() {
+        guard canConfirmActiveMode else { return }
         confirmTapped()
     }
 
@@ -757,6 +795,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
     }
 
     @objc private func confirmTapped() {
+        guard canConfirmActiveMode else { return }
         didConfirm = true
         let mode = selectedMode
         if let onDismiss {
@@ -882,9 +921,9 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
             trailingStack.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
         ])
 
-        cell.setAccessibilityElement(true)
-        cell.setAccessibilityRole(.row)
-        cell.setAccessibilityLabel("\(item.snippet.triggerKeyword), \(item.snippet.displayTitle), \(item.groupName), \(accessibilitySuffix)")
+        cell.dtApplyAccessibleRow(
+            label: "\(item.snippet.triggerKeyword), \(item.snippet.displayTitle), \(item.groupName), \(accessibilitySuffix)"
+        )
         return cell
     }
 
@@ -956,9 +995,9 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
             reasonBadge.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
         ])
 
-        cell.setAccessibilityElement(true)
-        cell.setAccessibilityRole(.row)
-        cell.setAccessibilityLabel("\(triggerText), \(diagnostic.displayTitle), \(diagnostic.groupName), \(reasonText)")
+        cell.dtApplyAccessibleRow(
+            label: "\(triggerText), \(diagnostic.displayTitle), \(diagnostic.groupName), \(reasonText)"
+        )
         return cell
     }
 

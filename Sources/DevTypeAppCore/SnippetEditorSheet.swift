@@ -218,6 +218,21 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     var lastTestedScriptHash: String?
     var lastTestRunOutput: String?
     var isTestRunningScript = false
+    var isApprovingScript = false
+    var scriptApprovalHandler: (
+        _ snippetID: UUID?,
+        _ content: String,
+        _ snippetTitle: String,
+        _ completion: @escaping (Result<String, ScriptApprovalError>) -> Void
+    ) -> Void = { snippetID, content, snippetTitle, completion in
+        ScriptTrustLedger.shared.approveWithGate(
+            snippetID: snippetID,
+            content: content,
+            snippetTitle: snippetTitle,
+            isSecret: false,
+            completion: completion
+        )
+    }
     /// The option-chip row, held so suggestion chips can be appended to and removed from it.
     weak var chipsRow: NSStackView?
     var macroButton: NSButton!

@@ -103,6 +103,7 @@
 
 /* §6.1: test expansion lab. */
 "lab.refused.title" = "Test Expansion — Refused";
+"lab.refused.fillIn" = "Fill in this snippet before using the expansion lab.";
 "lab.refused.body" = "Inject was not attempted — the planner refused.\n\nTrigger: %@\nPlan: %@\nReason: %@\n\nListen=%@ AX=%@ Post=%@ Tap=%@\n\nGrant Accessibility (and Post Events if needed), then retry. Live typing in another app is separate from this lab.";
 "lab.caption" = "Controlled text view — inject runs into this field, not into another app. Plan: %@";
 "lab.focusing" = "Focusing lab field…";
