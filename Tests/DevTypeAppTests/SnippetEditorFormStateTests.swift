@@ -495,4 +495,59 @@ final class SnippetEditorFormStateTests: XCTestCase {
             XCTAssertEqual(panel.frame.height, SnippetEditorSheet.panelHeight, accuracy: 0.5)
         }
     }
+
+    /// Literal, parameterized and regex triggers are exclusive in the editor: with the Regex chip
+    /// on, braces are quantifiers (never placeholder syntax) and the saved snippet is regex only;
+    /// with it off, placeholder syntax saves a parameterized (never regex) trigger.
+    @MainActor
+    func testRegexChipAndPlaceholderSyntaxSaveMutuallyExclusiveTriggerKinds() throws {
+        _ = NSApplication.shared
+        var saved: [SnippetModel] = []
+        let persisted = expectation(description: "both drafts persisted")
+        persisted.expectedFulfillmentCount = 2
+        func makeController() -> SnippetEditorController {
+            SnippetEditorController(
+                existing: nil,
+                draft: nil,
+                groups: [SnippetGroup(name: "General", snippets: [])],
+                currentGroupID: nil,
+                loc: loc,
+                announcement: { _ in },
+                persist: { snippet, _ in
+                    DispatchQueue.main.async {
+                        saved.append(snippet)
+                        persisted.fulfill()
+                    }
+                    return SnippetEditorPersistenceReceipt(outcome: .saved, rollback: { .saved }, finalize: {})
+                },
+                onDismiss: {}
+            )
+        }
+
+        let regexEditor = makeController()
+        _ = regexEditor.view
+        regexEditor.regexChip.isOn = true
+        regexEditor.triggerField.stringValue = #":t\d{2}"#
+        regexEditor.triggerDidChange()
+        XCTAssertEqual(regexEditor.evaluateTriggerValidation(), .valid)
+        regexEditor.replacementView.string = "regex body"
+        regexEditor.saveTapped()
+
+        let parameterizedEditor = makeController()
+        _ = parameterizedEditor.view
+        parameterizedEditor.regexChip.isOn = false
+        parameterizedEditor.triggerField.stringValue = ":pr{num:digits}"
+        parameterizedEditor.triggerDidChange()
+        XCTAssertEqual(parameterizedEditor.evaluateTriggerValidation(), .valid)
+        parameterizedEditor.replacementView.string = "PR {{num}}"
+        parameterizedEditor.saveTapped()
+
+        wait(for: [persisted], timeout: 5)
+        let regex = try XCTUnwrap(saved.first { $0.triggerKeyword == #":t\d{2}"# })
+        XCTAssertTrue(regex.isRegexTrigger)
+        XCTAssertFalse(regex.isParameterizedTrigger)
+        let parameterized = try XCTUnwrap(saved.first { $0.triggerKeyword == ":pr{num:digits}" })
+        XCTAssertTrue(parameterized.isParameterizedTrigger)
+        XCTAssertFalse(parameterized.isRegexTrigger)
+    }
 }

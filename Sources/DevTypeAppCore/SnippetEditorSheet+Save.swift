@@ -31,7 +31,9 @@ extension SnippetEditorController {
             ? Self.derivedTitle(from: replacement, localization: loc)
             : title
         snippet.triggerKeyword = trigger
-        snippet.isParameterizedTrigger = ParameterizedTriggerParser.isValid(trigger)
+        // Literal, parameterized and regex are exclusive: with the Regex chip on, braces are
+        // regex quantifiers, so brace syntax never makes a regex trigger parameterized.
+        snippet.isParameterizedTrigger = !regexChip.isOn && ParameterizedTriggerParser.isValid(trigger)
 
         // Tags are rebuilt from the chips rather than appended to, so switching one off
         // actually removes it. Suggestions are then normalized against what survived, so an

@@ -178,7 +178,10 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
     public var triggerKeyword: String
     /// True when `triggerKeyword` uses structured parameterized placeholders (e.g. `:pr{num:digits}`).
     /// Backward-compatible via `decodeIfPresent` (defaults to `false`). Always `false` for secrets.
-    public var isParameterizedTrigger: Bool
+    /// Mutually exclusive with `isRegexTrigger`: setting either one on clears the other.
+    public var isParameterizedTrigger: Bool {
+        didSet { if isParameterizedTrigger, isRegexTrigger { isRegexTrigger = false } }
+    }
     public var replacementText: String
     public var isCaseSensitive: Bool
     /// Enhancement plan 1.4: the expansion takes the case the trigger was typed in (`sig` / `Sig` /
@@ -224,7 +227,14 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
     /// When `true`, `triggerKeyword` is compiled as a linear-time NFA/PikeVM regular expression
     /// rather than a static literal trigger. Backward-compatible via `decodeIfPresent` (defaults to `false`).
     /// Secret snippets (`isSecret == true`) are never eligible for regex triggers.
-    public var isRegexTrigger: Bool
+    /// Mutually exclusive with `isParameterizedTrigger`: setting either one on clears the other.
+    public var isRegexTrigger: Bool {
+        didSet { if isRegexTrigger, isParameterizedTrigger { isParameterizedTrigger = false } }
+    }
+
+    /// The trigger is a literal key: neither a regex nor a parameterized template. Only literal
+    /// triggers can duplicate, case-shadow or prefix-shadow one another, or be nested by name.
+    public var isLiteralTrigger: Bool { !isRegexTrigger && !isParameterizedTrigger }
 
     /// The replacement text lives in the keychain (`SecretStore`), not in this struct.
     ///
@@ -320,7 +330,9 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         self.title = title
         self.label = label
         self.triggerKeyword = triggerKeyword
-        self.isParameterizedTrigger = isSecret ? false : isParameterizedTrigger
+        // A trigger is literal, parameterized or regex — never two at once. The Regex chip is the
+        // explicit choice, so it wins over a parameterized flag derived from brace syntax.
+        self.isParameterizedTrigger = isSecret || isRegexTrigger ? false : isParameterizedTrigger
         self.replacementText = replacementText
         self.isCaseSensitive = isCaseSensitive
         self.propagateCase = propagateCase
@@ -500,6 +512,8 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         isRegexTrigger = try c.decodeIfPresent(Bool.self, forKey: .isRegexTrigger) ?? false
         isSecret = try c.decodeIfPresent(Bool.self, forKey: .isSecret) ?? false
         isParameterizedTrigger = try c.decodeIfPresent(Bool.self, forKey: .isParameterizedTrigger) ?? false
+        // A hand-edited or merged library can carry both flags; regex wins, as in `init`.
+        if isRegexTrigger { isParameterizedTrigger = false }
         // Belt and braces against a library written by a build that did not redact, or edited by
         // hand: a snippet that says it is secret never carries a value in memory either.
         if isSecret {

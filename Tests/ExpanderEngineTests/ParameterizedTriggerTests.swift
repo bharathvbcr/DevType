@@ -280,4 +280,54 @@ final class ParameterizedTriggerTests: XCTestCase {
             $0.severity == .skipped && $0.reason == .regexTrigger
         })
     }
+
+    // MARK: - Trigger kind exclusivity
+
+    /// A snippet is literal, parameterized or regex — never two at once — whichever way the flags
+    /// arrive: initializer, decoded library, or later mutation. Regex is the explicit choice and
+    /// wins when both arrive together.
+    func testRegexAndParameterizedFlagsAreMutuallyExclusive() throws {
+        let both = SnippetModel(
+            title: "Both",
+            triggerKeyword: ":pr{num:digits}",
+            replacementText: "x",
+            isRegexTrigger: true,
+            isParameterizedTrigger: true
+        )
+        XCTAssertTrue(both.isRegexTrigger)
+        XCTAssertFalse(both.isParameterizedTrigger)
+        XCTAssertFalse(both.isLiteralTrigger)
+
+        let secret = SnippetModel(
+            title: "Secret",
+            triggerKeyword: ":pw{n:digits}",
+            replacementText: "",
+            isRegexTrigger: true,
+            isSecret: true,
+            isParameterizedTrigger: true
+        )
+        XCTAssertFalse(secret.isRegexTrigger)
+        XCTAssertFalse(secret.isParameterizedTrigger)
+
+        var encoded = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(both)) as? [String: Any]
+        )
+        encoded["isRegexTrigger"] = true
+        encoded["isParameterizedTrigger"] = true
+        let decoded = try JSONDecoder().decode(
+            SnippetModel.self,
+            from: JSONSerialization.data(withJSONObject: encoded)
+        )
+        XCTAssertTrue(decoded.isRegexTrigger)
+        XCTAssertFalse(decoded.isParameterizedTrigger)
+
+        var mutated = SnippetModel(title: "M", triggerKeyword: ":pr{num:digits}", replacementText: "x")
+        mutated.isParameterizedTrigger = true
+        XCTAssertFalse(mutated.isRegexTrigger)
+        mutated.isRegexTrigger = true
+        XCTAssertFalse(mutated.isParameterizedTrigger)
+        mutated.isParameterizedTrigger = true
+        XCTAssertFalse(mutated.isRegexTrigger)
+        XCTAssertTrue(SnippetModel(title: "L", triggerKeyword: ":lit", replacementText: "x").isLiteralTrigger)
+    }
 }
