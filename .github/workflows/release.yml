@@ -22,8 +22,12 @@ jobs:
     permissions:
       contents: read
 
+  # Live Apple Intelligence eval needs a registered [self-hosted, macOS, ARM64, macos-26]
+  # runner. Until the repository variable AI_EVAL_RUNNER is 'true' it is skipped, and it is
+  # not in `release.needs`: a job queued for a runner that does not exist would hold every
+  # tagged release forever. Add it back to `needs` once the runner is registered.
   ai-eval:
-    if: github.ref_type == 'tag'
+    if: github.ref_type == 'tag' && vars.AI_EVAL_RUNNER == 'true'
     uses: ./.github/workflows/ai-eval.yml
     with:
       trials: 3
@@ -32,7 +36,7 @@ jobs:
 
   release:
     name: Build & Publish Release
-    needs: [ci, ai-eval]
+    needs: [ci]
     permissions:
       contents: write
     # Every step below assumes a strict tag ref (release name, notes file,
