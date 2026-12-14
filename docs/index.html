@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>DevType — Less typing. More of your own words.</title>
-  <meta name="description" content="A native Mac menu bar app for reusable snippets and templates, voice dictation with local or cloud engines, on-device writing tools, and independent secrets. Imports TextExpander and Espanso. Free, open source, and built with Swift and AppKit.">
+  <meta name="description" content="A native Mac menu bar app for reusable snippets and templates, voice dictation with local or cloud engines, Speak Selection, on-device writing tools, and independent secrets. Imports TextExpander, Espanso, DevType JSON, Raycast JSON, CSV, and Alfred. Free, open source, and built with Swift and AppKit.">
   <link rel="canonical" href="https://devtype.vbcr.dev/">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://devtype.vbcr.dev/">
@@ -21,7 +21,7 @@
   <link rel="stylesheet" href="assets/site.css">
   <script src="assets/site.js" defer></script>
   <script type="application/ld+json">
-  {"@context":"https://schema.org","@type":"SoftwareApplication","name":"DevType","operatingSystem":"macOS 14+","applicationCategory":"ProductivityApplication","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"license":"https://github.com/bharathvbcr/DevType/blob/main/LICENSE","url":"https://devtype.vbcr.dev/","description":"Native macOS menu bar app for snippets and fill-in templates, voice dictation, on-device writing tools, and independent secret management. Imports TextExpander and Espanso libraries.","featureList":["Snippet and template expansion with dates, fill-in fields, and cursor markers","Command palette with structured library search and text tools","Voice dictation with Apple Speech, Local AI, Local Whisper, or optional Gemini","On-device writing actions with Apple Foundation Models","Independent Secrets manager with encrypted storage","TextExpander and Espanso import; JSON, YAML, and CSV export","Recent Activity review and permission recovery"]}
+  {"@context":"https://schema.org","@type":"SoftwareApplication","name":"DevType","operatingSystem":"macOS 14+","applicationCategory":"ProductivityApplication","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"license":"https://github.com/bharathvbcr/DevType/blob/main/LICENSE","url":"https://devtype.vbcr.dev/","description":"Native macOS menu bar app for snippets and fill-in templates, voice dictation, Speak Selection, on-device writing tools, and independent secret management. Imports TextExpander, Espanso, DevType JSON, Raycast JSON, CSV, and Alfred libraries.","featureList":["Snippet and template expansion with dates, fill-in fields, and cursor markers","Command palette with structured library search and text tools","Voice dictation with Apple Speech, Local AI, Local Whisper, or optional Gemini, plus Speak Selection","On-device writing actions with Apple Foundation Models","Independent Secrets manager with encrypted storage","TextExpander, Espanso, DevType JSON, Raycast JSON, CSV, and Alfred import; JSON, YAML, and CSV export","Recent Activity review and permission recovery"]}
   </script>
 </head>
 <body>
@@ -77,7 +77,7 @@
       <div class="feature-grid">
         <article class="feature feature-snippets">
           <span class="feature-number">01 / SNIPPETS</span>
-<h3>A few keys.<br>The whole message.</h3><p>Turn a short trigger into a signature, a reply, an image, or a template with dates and fill-in fields. Organize snippets into groups and tags, get a warning when two triggers collide, and bring your TextExpander or Espanso library with you.</p>
+<h3>A few keys.<br>The whole message.</h3><p>Turn a short trigger into a signature, a reply, an image, or a template with dates and fill-in fields. Organize snippets into groups and tags, get a warning when two triggers collide, and bring your TextExpander, Espanso, DevType JSON, Raycast JSON, CSV, or Alfred library with you.</p>
           <figure class="expansion-example"><figcaption class="visually-hidden">Snippet expansion example</figcaption><code>;intro</code><span aria-hidden="true">→</span><span class="visually-hidden">expands to</span>
 <div>Hi there,<br>Lovely to meet you.</div>
 </figure>
@@ -194,7 +194,7 @@ End with the next action.</code></pre><p>A custom instruction runs on your selec
       <div class="tools-layout">
         <figure class="palette-shot"><img src="assets/screenshots/preferences-hotkeys.png" width="1400" height="1091" loading="lazy" alt="DevType Hotkeys preferences with controls for recording keyboard shortcuts"><figcaption>Shortcut settings in the native app. Screenshots may predate recent interface changes.</figcaption></figure>
         <dl class="tool-catalog">
-          <div><dt>Shortcuts your hands remember</dt><dd>Re-record the palette, AI, and dictation shortcuts in Preferences → Hotkeys if the defaults conflict with another app. Add hotkey macros for text insertion or opening a URL.</dd></div>
+          <div><dt>Shortcuts your hands remember</dt><dd>Re-record the palette, AI, dictation, and Speak Selection shortcuts in Preferences → Hotkeys if the defaults conflict with another app. Add hotkey macros for text insertion or opening a URL.</dd></div>
           <div><dt>Names you say every day</dt><dd>Add custom vocabulary in Voice preferences for names and specialized terms. Choose a tone such as Natural, Email, Chat, Code, or Verbatim for your dictation workflow.</dd></div>
           <div><dt>Room for apps with their own rules</dt><dd>Use Mute Frontmost App from the menu bar, or manage the Muted Apps list in General preferences. Keep expansion out of a game, terminal, or another app where you want plain typing.</dd></div>
           <div><dt>A familiar language and startup</dt><dd>Follow the system language or choose English, Korean, or Japanese for the interface. Turn Launch at Login on when you want DevType ready at the start of the day.</dd></div>
@@ -244,7 +244,7 @@ End with the next action.</code></pre><p>A custom instruction runs on your selec
     <section class="section wrap portability-section" id="library" aria-labelledby="portability-title">
       <div class="section-heading"><p class="eyebrow">Bring what already works</p><h2 id="portability-title">Your library, with room to move.</h2><p>You do not have to rewrite every snippet to get started—or keep your library in one format forever.</p></div>
       <div class="portability-grid">
-        <article><h3>Bring snippets in.</h3><p>Import TextExpander settings bundles and backups, or Espanso YAML files, match folders, and packages. Review the import results for anything that needs attention.</p><ul class="format-list" aria-label="Supported import sources"><li>TextExpander</li><li>Espanso YAML</li></ul></article>
+        <article><h3>Bring snippets in.</h3><p>Import from Preferences → Snippets using TextExpander settings bundles and backups, Espanso YAML files, match folders, and packages, DevType Archive, DevType JSON, Raycast JSON, CSV, or Alfred collections. Review the import results for anything that needs attention.</p><ul class="format-list" aria-label="Supported import sources"><li>TextExpander</li><li>Espanso</li><li>DevType Archive</li><li>DevType JSON</li><li>Raycast JSON</li><li>CSV</li><li>Alfred</li></ul></article>
         <article><h3>Take snippets with you.</h3><p>Export to DevType JSON, Espanso YAML, an Espanso match folder, or CSV. Snippet exports do not include secret records, secret values, or all device preferences.</p><ul class="format-list" aria-label="Supported export formats"><li>JSON</li><li>YAML</li><li>Match folder</li><li>CSV</li></ul></article>
       </div>
       <div class="library-note"><h3>Choose where the library lives.</h3><p>Preferences → Snippets lets you move the library or link an existing one. If you choose a folder watched by iCloud Drive or another sync client, that provider handles those files. Secret keys are device-only; moving the library is not a portable secret backup.</p></div>
@@ -292,7 +292,7 @@ End with the next action.</code></pre><p>A custom instruction runs on your selec
 <summary>Does everything need Apple Intelligence?</summary><p>No. Snippets, palette utilities, Secrets, and deterministic text tools work on macOS 14+. Foundation Models actions need macOS 26+, a compatible Mac, Apple Intelligence enabled, and a ready system model. Voice engines have their own requirements.</p>
 </details>
 <details>
-<summary>Can I use my existing snippet library?</summary><p>Import TextExpander settings bundles or Espanso YAML from the app. Export snippets as DevType JSON, Espanso YAML or a match folder, or CSV. Secret values are stored separately and are not part of snippet exports.</p>
+<summary>Can I use my existing snippet library?</summary><p>Import TextExpander, Espanso, DevType Archive, DevType JSON, Raycast JSON, CSV, or Alfred libraries from Preferences → Snippets. Export snippets as DevType JSON, Espanso YAML or a match folder, or CSV. Secret values are stored separately and are not part of snippet exports.</p>
 </details>
 <details>
 <summary>Will it work in every text field?</summary><p>Editors expose text and selection differently. DevType checks the target and can refuse an unsafe or unverifiable replacement. Password fields and muted apps pause expansion. Check the destination before retrying a paste reported as unverified.</p>
@@ -301,7 +301,7 @@ End with the next action.</code></pre><p>A custom instruction runs on your selec
 <summary>Is it free?</summary><p>DevType is free and MIT-licensed. Optional services you configure yourself, such as Gemini, may have their own costs. You can use snippets and local text tools without a cloud account.</p>
 </details>
 <details>
-<summary>Can I change the shortcuts or pause expansion?</summary><p>Yes. Preferences → Hotkeys lets you rebind the palette, AI, and voice shortcuts. Add apps to the Muted Apps list to pause expansion there. Preferences → General also controls whether Backspace reverses a recent expansion.</p>
+<summary>Can I change the shortcuts or pause expansion?</summary><p>Yes. Preferences → Hotkeys lets you rebind all 4 global shortcuts: palette, AI, dictation, and Speak Selection. Add apps to the Muted Apps list to pause expansion there. Preferences → General also controls whether Backspace reverses a recent expansion.</p>
 </details>
 <details>
 <summary>Does DevType download updates automatically?</summary><p>No. Automatic update checks are off by default. If enabled, they check at most once a day and offer a link to the release page. You choose when to download and install a release.</p>

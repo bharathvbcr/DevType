@@ -1,0 +1,159 @@
+#!/usr/bin/env bash
+# Regression tests for Scripts/verify-release-docs.sh and its release-preflight.sh gate.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/devtype-release-docs.XXXXXX")"
+trap 'rm -rf "${TMP_ROOT}"' EXIT
+
+# shellcheck source=Scripts/lib-shell-test-harness.sh
+source "${ROOT}/Scripts/lib-shell-test-harness.sh"
+harness_subject "${ROOT}/Scripts/verify-release-docs.sh" "${TMP_ROOT}"
+
+# 1. Live repository must pass
+expect_ok "live repository passes release doc verification" "${ROOT}"
+
+# Helper to seed a clean passing fixture repository
+seed_fixture() {
+  local dest="$1"
+  rm -rf "${dest}"
+  mkdir -p "${dest}/Sources/DevTypeAppCore" \
+           "${dest}/Sources/ExpanderEngine/Sync" \
+           "${dest}/Sources/ExpanderEngine/AI" \
+           "${dest}/docs/releases" \
+           "${dest}/docs/benchmarks"
+
+  cp "${ROOT}/docs/capabilities.json" "${dest}/docs/capabilities.json"
+  cp "${ROOT}/Sources/DevTypeAppCore/PreferencesWindowController.swift" \
+     "${dest}/Sources/DevTypeAppCore/PreferencesWindowController.swift"
+  cp "${ROOT}/Sources/DevTypeAppCore/ShortcutReferenceWindowController.swift" \
+     "${dest}/Sources/DevTypeAppCore/ShortcutReferenceWindowController.swift"
+  cp "${ROOT}/Sources/DevTypeAppCore/ShortcutRecorder.swift" \
+     "${dest}/Sources/DevTypeAppCore/ShortcutRecorder.swift"
+  cp "${ROOT}/Sources/ExpanderEngine/Sync/SnippetImporter.swift" \
+     "${dest}/Sources/ExpanderEngine/Sync/SnippetImporter.swift"
+  cp "${ROOT}/README.md" "${dest}/README.md"
+  cp "${ROOT}/SUPPORT.md" "${dest}/SUPPORT.md"
+  cp "${ROOT}/CHANGELOG.md" "${dest}/CHANGELOG.md"
+  cp "${ROOT}/docs/USER_GUIDE.md" "${dest}/docs/USER_GUIDE.md"
+  cp "${ROOT}/docs/index.html" "${dest}/docs/index.html"
+  # release-preflight.sh also runs verify-doc-claims.py (#252) against the same tag.
+  cp "${ROOT}/docs/benchmarks/devtype-claims.json" "${dest}/docs/benchmarks/devtype-claims.json"
+  cp "${ROOT}/Sources/ExpanderEngine/AI/AITransformKind.swift" \
+     "${dest}/Sources/ExpanderEngine/AI/AITransformKind.swift"
+}
+
+FIXTURE="${TMP_ROOT}/fixture"
+seed_fixture "${FIXTURE}"
+expect_ok "clean fixture passes" "${FIXTURE}"
+expect_ok "matching --tag passes" --tag v1.6.1 "${FIXTURE}"
+expect_fail "mismatched --tag rejected" --tag v1.6.2 "${FIXTURE}"
+
+# 2. Drift: new SnippetImporter.SourceKind case missing from manifest
+seed_fixture "${FIXTURE}"
+python3 - "${FIXTURE}/Sources/ExpanderEngine/Sync/SnippetImporter.swift" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+text = p.read_text(encoding="utf-8")
+p.write_text(
+    text.replace('case alfred = "Alfred"', 'case alfred = "Alfred"\n        case customXML = "Custom XML"'),
+    encoding="utf-8",
+)
+PY
+expect_fail "undeclared SnippetImporter.SourceKind case rejected" "${FIXTURE}"
+
+# 3. Drift: new PreferencesTab case missing from manifest
+seed_fixture "${FIXTURE}"
+python3 - "${FIXTURE}/Sources/DevTypeAppCore/PreferencesWindowController.swift" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+text = p.read_text(encoding="utf-8")
+p.write_text(
+    text.replace("case advanced\n", "case advanced\n    case plugins\n"),
+    encoding="utf-8",
+)
+PY
+expect_fail "undeclared PreferencesTab case rejected" "${FIXTURE}"
+
+# 4. Drift: global hotkey count mismatch in ShortcutReferenceWindowController.swift
+seed_fixture "${FIXTURE}"
+python3 - "${FIXTURE}/Sources/DevTypeAppCore/ShortcutReferenceWindowController.swift" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+text = p.read_text(encoding="utf-8")
+p.write_text(text.replace('home.hotkeys.speakSelection', 'home.hotkeys.removed').replace('shortcuts.section.global', 'shortcuts.section.other', 1), encoding="utf-8")
+PY
+expect_fail "global hotkey count drift rejected" "${FIXTURE}"
+
+# 5. Drift: importer omitted from README.md
+seed_fixture "${FIXTURE}"
+python3 - "${FIXTURE}/README.md" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+p.write_text(p.read_text(encoding="utf-8").replace("Alfred", "OtherTool"), encoding="utf-8")
+PY
+expect_fail "README.md omitting importer rejected" "${FIXTURE}"
+
+# 6. Drift: stale Preferences tab count in docs/USER_GUIDE.md
+seed_fixture "${FIXTURE}"
+python3 - "${FIXTURE}/docs/USER_GUIDE.md" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+p.write_text(p.read_text(encoding="utf-8").replace("8 dedicated tabs", "7 dedicated tabs"), encoding="utf-8")
+PY
+expect_fail "stale tab count in docs/USER_GUIDE.md rejected" "${FIXTURE}"
+
+# 7. Drift: importer omitted from docs/index.html Supported import sources list
+seed_fixture "${FIXTURE}"
+python3 - "${FIXTURE}/docs/index.html" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+p.write_text(p.read_text(encoding="utf-8").replace("<li>Raycast JSON</li>", ""), encoding="utf-8")
+PY
+expect_fail "docs/index.html omitting importer rejected" "${FIXTURE}"
+
+# 8. End-to-end release-preflight.sh integration check
+harness_subject "${ROOT}/Scripts/release-preflight.sh" "${TMP_ROOT}"
+GIT_FIXTURE="${TMP_ROOT}/git-fixture"
+seed_fixture "${GIT_FIXTURE}"
+printf '%s\n' '# DevType v1.6.1' > "${GIT_FIXTURE}/docs/releases/v1.6.1.md"
+git -C "${GIT_FIXTURE}" init -q
+git -C "${GIT_FIXTURE}" config user.email test@example.com
+git -C "${GIT_FIXTURE}" config user.name "DevType Release Test"
+git -C "${GIT_FIXTURE}" add .
+git -C "${GIT_FIXTURE}" commit -q -m 'test: v1.6.1 passing preflight fixture'
+git -C "${GIT_FIXTURE}" tag v1.6.1
+expect_ok "release-preflight.sh passes with synced docs and enums" v1.6.1 "${GIT_FIXTURE}"
+
+# Both version manifests are checked against the tag; one drifting must fail the release.
+python3 - "${GIT_FIXTURE}/docs/benchmarks/devtype-claims.json" <<'PY'
+import json, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+doc = json.loads(p.read_text(encoding="utf-8"))
+doc["version"], doc["tag"] = "1.2.0", "v1.2.0"
+p.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+PY
+git -C "${GIT_FIXTURE}" add docs/benchmarks/devtype-claims.json
+git -C "${GIT_FIXTURE}" commit -q --amend --no-edit
+git -C "${GIT_FIXTURE}" tag -f v1.6.1 >/dev/null 2>&1
+expect_fail "release-preflight.sh rejects claims that disagree with docs/capabilities.json" v1.6.1 "${GIT_FIXTURE}"
+cp "${ROOT}/docs/benchmarks/devtype-claims.json" "${GIT_FIXTURE}/docs/benchmarks/devtype-claims.json"
+git -C "${GIT_FIXTURE}" add docs/benchmarks/devtype-claims.json
+git -C "${GIT_FIXTURE}" commit -q --amend --no-edit
+git -C "${GIT_FIXTURE}" tag -f v1.6.1 >/dev/null 2>&1
+
+python3 - "${GIT_FIXTURE}/Sources/ExpanderEngine/Sync/SnippetImporter.swift" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+text = p.read_text(encoding="utf-8")
+p.write_text(
+    text.replace('case alfred = "Alfred"', 'case alfred = "Alfred"\n        case notion = "Notion"'),
+    encoding="utf-8",
+)
+PY
+git -C "${GIT_FIXTURE}" add Sources/ExpanderEngine/Sync/SnippetImporter.swift
+git -C "${GIT_FIXTURE}" commit -q --amend --no-edit
+git -C "${GIT_FIXTURE}" tag -f v1.6.1 >/dev/null 2>&1
+expect_fail "release-preflight.sh rejects undeclared SnippetImporter.SourceKind case" v1.6.1 "${GIT_FIXTURE}"
+
+harness_summary "verify release docs"

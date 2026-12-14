@@ -105,6 +105,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     /// the wizard thrown back in their face a beat later, on top of whatever they had moved on to.
     /// The latch is per-launch: the next launch still offers Setup, as it should.
     var onboardingDismissedThisLaunch = false
+    /// True when `CFBundleShortVersionString` changed since the previous launch (e.g. after an
+    /// ad-hoc upgrade whose new CDHash invalidated Accessibility or Input Monitoring grants).
+    var launchedAfterVersionChange = false
     /// Set when the user completes onboarding via Finish & Open Home so the close observer
     /// raises Preferences on `PreferencesTab.home` after `endSetupActivation()` finishes.
     var openHomeAfterOnboardingClose = false
@@ -136,6 +139,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Cancels active voice dictation and speech playback on system sleep, display sleep,
     /// user switch, or screen lock.
     private var voiceLifecycleObserver: VoiceSystemLifecycleObserver?
+    /// Periodic daily timer and wake-from-sleep trigger for automatic update checks.
+    private var updateScheduler: UpdateScheduler?
+    private var updateStatusObserver: NSObjectProtocol?
     /// Registration tokens for `ResourceGovernor.shared`, unregistered on termination.
     private var resourceGovernorTokens: [UUID] = []
     /// §0.3: banner/alert state for an unreadable, unwritable, or conflicted library.
@@ -208,10 +214,33 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         DevLogMirror.shared.start()
         startResourceGovernance()
 
-        // §7.5: no-op unless the user opted in AND a day has passed. It reports only a genuine
-        // update — never a failure — so a launch without connectivity stays silent. Async and
-        // off the launch path: a slow DNS lookup must not delay the status item appearing.
+        // Confirm clean launch after an in-app update swap (keeps the rollback backup available).
+        UpdateInstaller.confirmCleanLaunch()
+
+        let currentShortVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        launchedAfterVersionChange = UpdatePreferences.recordLaunchedVersion(currentShortVersion)
+        if launchedAfterVersionChange {
+            DevTypeLog.app.notice(
+                "[App] detected version change on launch version=\(currentShortVersion ?? "nil", privacy: .public)"
+            )
+        }
+
+        // §7.5: runs once a day by default unless the user turned off automatic checks in
+        // Preferences. Reports only a genuine update — never a failure — so a launch without
+        // connectivity stays silent. Async and off the launch path.
         UpdateFlow.checkAutomaticallyIfDue()
+        MainActor.assumeIsolated {
+            updateScheduler = UpdateScheduler {
+                UpdateFlow.checkAutomaticallyIfDue()
+            }
+        }
+        updateStatusObserver = NotificationCenter.default.addObserver(
+            forName: UpdatePreferences.didChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.refreshCheckForUpdatesMenuItem()
+        }
 
         NotificationCenter.default.addObserver(
             forName: .devTypeLanguageChanged,
@@ -326,6 +355,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         stopResourceGovernance()
         voiceLifecycleObserver?.invalidate()
         voiceLifecycleObserver = nil
+        MainActor.assumeIsolated {
+            updateScheduler?.invalidate()
+            updateScheduler = nil
+        }
+        if let updateStatusObserver {
+            NotificationCenter.default.removeObserver(updateStatusObserver)
+            self.updateStatusObserver = nil
+        }
         VoiceDictationController.shared.cancelForTermination()
         VoiceSpeechController.shared.stopForTermination()
         PreferencesWindowController.shared.stopSpeechPreview()
