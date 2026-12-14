@@ -39,8 +39,9 @@ flowchart TD
 5. [Inline Math Calculations (`{{calc:...}}`)](#5-inline-math-calculations-calc)
 6. [Generated Values (UUID / Random / Counter)](#6-generated-values-uuid--random--counter)
 7. [Case Transforms](#7-case-transforms)
-8. [Real-World Snippet Recipes](#8-real-world-snippet-recipes)
-9. [Testing Templates from the Command Line](#9-testing-templates-from-the-command-line)
+8. [Shell & Script Macros (Opt-In)](#8-shell--script-macros-opt-in)
+9. [Real-World Snippet Recipes](#9-real-world-snippet-recipes)
+10. [Testing Templates from the Command Line](#10-testing-templates-from-the-command-line)
 
 ---
 
@@ -241,7 +242,30 @@ Dear {{upper:%filltext:name=Name%}},
 
 ---
 
-## 8. Real-World Snippet Recipes
+## 8. Shell & Script Macros (Opt-In)
+
+DevType supports opt-in local shell and script execution in both Mustache and TextExpander syntaxes:
+
+| Mustache | TextExpander | Execution |
+|---|---|---|
+| `{{shell:git rev-parse --short HEAD}}` | `%shell:git rev-parse --short HEAD%` | Runs via `/bin/sh -c` |
+| `{{script:applescript:return "hello"}}` | `%script:applescript:return "hello"%` | Runs via `/usr/bin/osascript -e` (when prefixed with `applescript:`), or `/bin/sh -c` |
+
+### Security & Approval Model
+- **Off by default**: Enable **Shell & Script Macros** in **Preferences → Snippets**.
+- **Per-snippet SHA-256 trust ledger**: Every snippet containing shell or script macros must be explicitly approved in the Snippet Editor on this Mac. Approvals are bound to the SHA-256 hash of the snippet's executable commands in a local owner-only (`0600`) trust ledger outside the synced snippet library (`script-trust-ledger.json`). Editing any character in a command immediately revokes approval.
+- **Touch ID / Password Gate**: Optionally require Touch ID or macOS login password (via `BiometricGate`) whenever approving a command.
+- **Hard Execution Guardrails**:
+  - Commands run asynchronously off the main thread with a configurable timeout (default 2 seconds, configurable in Preferences) and a hard stdout byte cap (`MacroDocument.maximumUTF16`). Process groups are terminated cleanly on timeout or overflow.
+  - Command output is inserted with literal provenance (`literal: true`) so stdout containing macro syntax like `{{clipboard}}` or `%date:iso%` is never reparsed.
+  - Scripts **never** execute during live previews (`MacroRenderer.preview`), import previews, library reloads, inside Secret snippets, or while Secure Event Input / a password field is active.
+  - Failures, timeouts, and non-zero exits surface a non-blocking toast without inserting partial output.
+  - Child processes run with a scrubbed environment (`PATH`, `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `LANG`, `LC_ALL`, `LC_CTYPE`, `SHELL`, `TERM` only).
+- **Explicit Test Run**: In the Snippet Editor's Expansion Stage, use the **Test Run** button to execute an approved command on demand; live preview never runs scripts automatically.
+
+---
+
+## 9. Real-World Snippet Recipes
 
 ### 🛠️ Git Conventional Commit
 - **Trigger**: `:gcommit`
@@ -315,7 +339,7 @@ Rendering is bounded to 1,048,576 UTF-16 units, 4,096 tokens/operations, and a c
 
 ---
 
-## 9. Testing Templates from the Command Line
+## 10. Testing Templates from the Command Line
 
 You can test and render macro expressions headlessly without typing into another application by using `devtype-cli expand`:
 

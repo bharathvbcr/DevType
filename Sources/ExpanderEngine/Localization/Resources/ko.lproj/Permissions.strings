@@ -341,3 +341,8 @@
 "permission.dragCompanion.close" = "닫기";
 "permission.dragCompanion.dragHelp" = "DevType.app을 시스템 설정 목록으로 드래그";
 "permission.dragCompanion.ax.panel" = "DevType 권한 도우미";
+
+/* Script Macro Editor Accessibility */
+"ax.editor.script.approve" = "스크립트 명령 승인";
+"ax.editor.script.revoke" = "스크립트 승인 취소";
+"ax.editor.script.testRun" = "승인된 스크립트 매크로 테스트 실행";

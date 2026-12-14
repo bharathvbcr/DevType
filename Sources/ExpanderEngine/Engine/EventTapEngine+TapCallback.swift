@@ -562,6 +562,7 @@ extension EventTapEngine {
             erasePlan = .counted(match.eraseCount)
         }
         let matchedSnippet = match.snippet
+        let matchedCaptures = match.captures
         let tapMatchedAt = expansionEnvironment.monotonicNow()
         processingQueue.async { [weak self] in
             self?.performDeferredExpand(
@@ -574,6 +575,7 @@ extension EventTapEngine {
                 erasePlan: erasePlan,
                 armedFocusPID: focusPID,
                 caseShape: match.caseShape,
+                captures: matchedCaptures,
                 tapMatchedAt: tapMatchedAt
             )
         }

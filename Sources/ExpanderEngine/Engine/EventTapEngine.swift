@@ -246,6 +246,11 @@ public final class EventTapEngine {
     /// title key and a message key (see the `ai.typed.*` keys above).
     public var presentAITransformHint: ((_ titleKey: String, _ messageKey: String) -> Void)?
 
+    /// Non-blocking failure / block hint for shell & script macros. Invoked on the main queue
+    /// with a title localization key and a message localization key so the app can display a
+    /// toast without stealing focus or inserting partial output.
+    public var presentScriptMacroHint: ((_ titleKey: String, _ messageKey: String) -> Void)?
+
     /// Synchronous hook invoked on the tap thread when a bare, non-autorepeat Escape keyDown
     /// arrives. Returning `true` consumes and swallows Escape after resetting the buffer and
     /// clearing the last expansion record; returning `false` lets Escape pass through normally.

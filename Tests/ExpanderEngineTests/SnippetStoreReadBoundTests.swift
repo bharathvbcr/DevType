@@ -156,8 +156,9 @@ final class SnippetStoreReadBoundTests: XCTestCase {
             SnippetStore.Location(fileURL: scratch.library, expectsExistingLibrary: true),
             backups: LibraryBackupStore(directory: scratch.support.appendingPathComponent("Backups"))
         )
-        XCTAssertTrue(loaded.decodeSucceeded)
+        XCTAssertFalse(loaded.decodeSucceeded)
         XCTAssertNil(loaded.hardFailure)
+        XCTAssertNotNil(loaded.blocked)
         XCTAssertEqual(loaded.loadIssue, .emptyFile(path: scratch.library.path))
         XCTAssertTrue(loaded.groups.isEmpty)
         XCTAssertTrue(scratch.backups().isEmpty)

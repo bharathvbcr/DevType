@@ -333,6 +333,10 @@ enum SnippetImportFlow {
                 summary.snippetsUpdated,
                 summary.snippetsUnchanged
             )
+            if case .savedWithoutBackup = summary.outcome {
+                LibraryHealthMonitor.shared.refresh()
+                body += "\n\n" + loc.s("alert.import.backupWarning")
+            }
             if !result.notes.isEmpty {
                 body += "\n\n" + result.notes
                     .map { localizedNote($0, loc: loc) }
@@ -470,6 +474,8 @@ enum SnippetImportFlow {
             return loc.p("alert.import.note.externalImageCleared", count: count, count)
         case .dynamicPlaceholderNotAdapted(let count):
             return loc.p("alert.import.note.dynamicPlaceholder", count: count, count)
+        case .executableSnippetsRequireApproval(let count):
+            return loc.p("alert.import.note.executableReview", count: count, count)
         }
     }
 
