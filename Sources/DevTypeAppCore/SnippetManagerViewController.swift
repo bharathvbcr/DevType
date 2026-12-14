@@ -565,6 +565,7 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
             symbol: "ellipsis.circle",
             actions: [
                 (loc.s("manager.import"), #selector(importSnippets)),
+                (loc.s("import.source.macOSTextReplacements"), #selector(importMacOSTextReplacements)),
                 (loc.s("manager.export"), #selector(exportSnippets)),
                 (loc.s("manager.reset"), #selector(resetDefaults))
             ]

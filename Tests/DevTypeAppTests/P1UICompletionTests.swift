@@ -48,7 +48,12 @@ final class P1UICompletionTests: XCTestCase {
             })
             XCTAssertEqual(
                 Set(utilityOverflow.itemTitles.dropFirst()),
-                Set([loc.s("manager.import"), loc.s("manager.export"), loc.s("manager.reset")])
+                Set([
+                    loc.s("manager.import"),
+                    loc.s("import.source.macOSTextReplacements"),
+                    loc.s("manager.export"),
+                    loc.s("manager.reset")
+                ])
             )
             for item in utilityOverflow.itemArray.dropFirst() {
                 XCTAssertTrue(item.target === controller)

@@ -71,7 +71,9 @@
 "alert.import.body" = "Imported %1$d snippets in %2$d groups from %3$@.";
 "alert.import.failed.title" = "Import Failed";
 "alert.import.prompt" = "Import";
-"alert.import.message" = "Choose a DevType archive (.devtypelib), TextExpander settings folder, Espanso folder or .yml file, DevType or Raycast .json file, .csv file, or Alfred .alfredsnippets archive";
+"alert.import.message" = "Choose a DevType archive (.devtypelib), TextExpander settings folder, Espanso folder or .yml file, DevType or Raycast .json file, .csv file, Alfred .alfredsnippets archive, or macOS Text Replacement .plist file";
+"import.source.file" = "Import from File…";
+"import.source.macOSTextReplacements" = "Import macOS Text Replacements";
 "alert.import.summary" = "Added %d · Updated %d · Unchanged %d";
 "alert.import.backupWarning" = "Your import was saved, but DevType could not write a safety backup first.";
 "alert.import.inprogress.title" = "Import Already Running";
@@ -81,7 +83,7 @@
 "alert.import.progress.committing.title" = "Saving Import";
 "alert.import.progress.committing.message" = "Applying the prepared import to your current snippet library…";
 "alert.import.failed.unavailable" = "The selected item is no longer available. Choose it again and retry.";
-"alert.import.failed.unsupported" = "DevType did not recognize a supported snippet library. Choose a DevType archive (.devtypelib), TextExpander settings folder, Espanso folder or YAML file, DevType or Raycast JSON file, CSV file, or Alfred .alfredsnippets archive.";
+"alert.import.failed.unsupported" = "DevType did not recognize a supported snippet library. Choose a DevType archive (.devtypelib), TextExpander settings folder, Espanso folder or YAML file, DevType or Raycast JSON file, CSV file, Alfred .alfredsnippets archive, or macOS Text Replacement .plist file.";
 "alert.import.failed.empty" = "No importable snippets were found. Check that the selected source contains valid snippets in a supported format.";
 "alert.import.failed.schema" = "This snippet file was created by a newer version of DevType. Update DevType before importing it.";
 "alert.import.failed.malformed" = "The selected snippet data could not be parsed. Repair the source file or choose another copy, then retry.";

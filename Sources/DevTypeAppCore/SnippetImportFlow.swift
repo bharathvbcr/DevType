@@ -121,6 +121,91 @@ enum SnippetImportFlow {
     /// committed; a second entry point can never race it with a second read-modify-write.
     private static let operationGate = SnippetOperationGate()
 
+    private final class ImportSourceMenuTarget: NSObject {
+        private let onFileImport: () -> Void
+        private let onLiveMacOSImport: () -> Void
+
+        init(
+            onFileImport: @escaping () -> Void,
+            onLiveMacOSImport: @escaping () -> Void
+        ) {
+            self.onFileImport = onFileImport
+            self.onLiveMacOSImport = onLiveMacOSImport
+        }
+
+        @objc func selectFile(_ sender: Any?) {
+            onFileImport()
+        }
+
+        @objc func selectLiveMacOS(_ sender: Any?) {
+            onLiveMacOSImport()
+        }
+    }
+
+    /// Presents a source menu anchored to `anchorView` offering either the standard file/folder
+    /// import panel or direct live import from macOS Text Replacements.
+    static func presentImportMenu(
+        from anchorView: NSView?,
+        window: NSWindow?,
+        store: SnippetStore = .shared,
+        completion: (() -> Void)? = nil
+    ) {
+        guard let anchorView else {
+            present(from: window, store: store, completion: completion)
+            return
+        }
+        let loc = LocalizationManager.shared
+        let target = ImportSourceMenuTarget(
+            onFileImport: {
+                present(from: window, store: store, completion: completion)
+            },
+            onLiveMacOSImport: {
+                presentLiveMacOSTextReplacements(from: window, store: store, completion: completion)
+            }
+        )
+        let menu = NSMenu()
+        let fileItem = NSMenuItem(
+            title: loc.s("import.source.file"),
+            action: #selector(ImportSourceMenuTarget.selectFile(_:)),
+            keyEquivalent: ""
+        )
+        fileItem.target = target
+        let liveMacOSItem = NSMenuItem(
+            title: loc.s("import.source.macOSTextReplacements"),
+            action: #selector(ImportSourceMenuTarget.selectLiveMacOS(_:)),
+            keyEquivalent: ""
+        )
+        liveMacOSItem.target = target
+        menu.addItem(fileItem)
+        menu.addItem(liveMacOSItem)
+        withExtendedLifetime(target) {
+            let location = NSPoint(x: 0, y: anchorView.bounds.height + 4)
+            _ = menu.popUp(positioning: nil, at: location, in: anchorView)
+        }
+    }
+
+    /// Directly imports live macOS Text Replacements from the local global preferences domain
+    /// and routes them through the standard preview sheet and commit flow.
+    static func presentLiveMacOSTextReplacements(
+        from window: NSWindow?,
+        store: SnippetStore = .shared,
+        completion: (() -> Void)? = nil
+    ) {
+        let loc = LocalizationManager.shared
+        guard operationGate.begin() else {
+            DevTypeAlert.info(
+                title: loc.s("alert.import.inprogress.title"),
+                message: loc.s("alert.import.inprogress.message"),
+                window: window
+            )
+            return
+        }
+
+        perform(store: store, window: window, completion: completion) {
+            try SnippetImporter.prepareLiveMacOSTextReplacementImport()
+        }
+    }
+
     /// Presents the open panel, imports with `.merge`, and reports the result.
     /// `window` makes both the panel and the result alert sheets.
     static func present(
@@ -146,7 +231,7 @@ enum SnippetImportFlow {
         panel.message = loc.s("alert.import.message")
 
         if let first = SnippetImporter.detectedSources().first {
-            panel.directoryURL = first.kind == .textExpander
+            panel.directoryURL = (first.kind == .textExpander || first.kind == .macOSTextReplacement)
                 ? first.url.deletingLastPathComponent()
                 : first.url
         }
@@ -173,6 +258,17 @@ enum SnippetImportFlow {
         window: NSWindow?,
         completion: (() -> Void)?
     ) {
+        perform(store: store, window: window, completion: completion) {
+            try SnippetImporter.prepareImport(from: url)
+        }
+    }
+
+    private static func perform(
+        store: SnippetStore,
+        window: NSWindow?,
+        completion: (() -> Void)?,
+        preparePlan: @escaping () throws -> SnippetImporter.ImportPlan
+    ) {
         let loc = LocalizationManager.shared
         let parsingProgress = DevTypeProgressPresentation.present(
             title: loc.s("alert.import.progress.parsing.title"),
@@ -183,7 +279,7 @@ enum SnippetImportFlow {
         // Parse once, precompute all mode previews against one snapshot, then commit the chosen mode.
         DispatchQueue.global(qos: .userInitiated).async { [store] in
             do {
-                let plan = try SnippetImporter.prepareImport(from: url)
+                let plan = try preparePlan()
                 let preview = store.previewImportAllModes(plan)
                 DispatchQueue.main.async {
                     parsingProgress.dismiss()

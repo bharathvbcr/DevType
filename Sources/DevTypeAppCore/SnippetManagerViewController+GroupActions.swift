@@ -241,6 +241,12 @@ extension SnippetManagerViewController {
         }
     }
 
+    @objc func importMacOSTextReplacements() {
+        SnippetImportFlow.presentLiveMacOSTextReplacements(from: view.window) { [weak self] in
+            self?.reloadGroups()
+        }
+    }
+
     /// §0.4: JSON / Espanso YAML / CSV export.
     @objc func exportSnippets() {
         LibraryExporter.present(from: view.window)
