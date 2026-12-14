@@ -636,3 +636,25 @@
 "vault.issue.pendingLegacy" = "%@ legacy Keychain secret(s) pending one-time upgrade.";
 "vault.issue.keychainLocked" = "Login Keychain is currently locked.";
 "vault.issues.none" = "No active vault issues detected.";
+
+/* iCloud Keychain Vault Sync & Key Guard */
+"secrets.vaultSync.title" = "iCloud Keychain Vault Sync";
+"secrets.vaultSync.status.synced" = "Master key synced across your Macs";
+"secrets.vaultSync.status.paused" = "Local Keychain only — turn on to sync master key via iCloud Keychain";
+"secrets.vaultSync.status.unprovisioned" = "Local Keychain only — requires a signed release build for iCloud Keychain";
+"secrets.vaultSync.status.mismatch" = "Key mismatch detected — archive sealed with a different master key";
+"secrets.vaultSync.status.missingKey" = "Master key missing — archive protected from overwrite";
+"secrets.vaultSync.details" = "Sync Details…";
+"secrets.vaultSync.details.title" = "iCloud Keychain Vault Sync";
+"secrets.vaultSync.details.message" = "Keychain tier: %@\nVault Sync: %@\nKey-Epoch Guard: %@\n\nDevType never overwrites an encrypted vault with a new master key. If this Mac cannot decrypt a synced vault, restore the original master key or choose Reset Vault to start fresh.";
+"secrets.vaultSync.enableFailed.title" = "Could Not Enable Vault Sync";
+"secrets.vaultSync.enableFailed.message" = "DevType could not migrate the master key to iCloud Keychain (status %@). Your local Keychain master key was left unchanged.";
+"secrets.vaultSync.disableFailed.message" = "Could not move the master key back to the local Keychain. Vault Sync remains unchanged.";
+"secrets.vaultSync.resetVault" = "Reset Vault…";
+"secrets.vaultSync.resetVault.confirm.title" = "Reset Encrypted Secret Vault?";
+"secrets.vaultSync.resetVault.confirm.message" = "DevType will quarantine the unreadable secrets archive aside and clear the current master key so you can store new secrets. Existing sealed values in the quarantined copy cannot be decrypted without the original key.";
+"secrets.vaultSync.resetVault.done" = "Vault reset. You can now store new secrets.";
+"secrets.vaultSync.resetVault.failed" = "Could not reset the secret vault. Check Keychain access and try again.";
+"secrets.keyGuard.active" = "Key Guard Active";
+"secrets.keyGuard.mismatch" = "Key Mismatch";
+"secrets.keyGuard.axLabel" = "Key-Epoch Guard status";

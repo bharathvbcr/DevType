@@ -730,8 +730,9 @@ public enum DiagnosticReport {
             // A locked keychain fails every decrypt while metadata still answers — without
             // this line those reports read exactly like "the secret vanished".
             "Keychain: \((keychainLocked ?? { false })() ? "LOCKED" : "unlocked")",
-            // §8.11: where the values actually live, and whether the master key is intact.
-            "Storage: \(safeStorageDescription)",
+            // §8.11: where the values actually live, whether the master key is intact, the
+            // active keychain tier, Vault Sync state and the archive key-epoch guard (#249).
+            "Storage: \(safeStorageDescription)"
         ]
         + (pendingAuthorization > 0
             ? ["Repair: Preferences > Advanced > Repair Secret Storage (requires user authorization)"]

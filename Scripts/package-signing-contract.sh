@@ -110,6 +110,26 @@ devtype_effective_hardened_runtime() {
   esac
 }
 
+devtype_select_entitlements() {
+  local sign_kind="$1"
+  local root_dir="$2"
+  local provisioning_profile="${3:-}"
+
+  # Data Protection Keychain entitlements (keychain-access-groups) require a provisioning
+  # profile and Developer ID signing; AMFI SIGKILLs self-signed or ad-hoc binaries that
+  # claim them. Fall back to the local entitlement profile whenever either is absent.
+  if [[ "${sign_kind}" == "developer-id" && -n "${provisioning_profile}" && -f "${provisioning_profile}" ]]; then
+    printf '%s\n' "${root_dir}/Resources/DevType.release.entitlements"
+  else
+    printf '%s\n' "${root_dir}/Resources/DevType.entitlements"
+  fi
+}
+
+devtype_entitlements_has_data_protection_keychain() {
+  local plist="$1"
+  python3 -c 'import plistlib, sys; data = plistlib.load(open(sys.argv[1], "rb")); groups = data.get("keychain-access-groups"); sys.exit(0 if isinstance(groups, list) and len(groups) > 0 else 1)' "${plist}"
+}
+
 devtype_bundle_hardened_runtime_matches() {
   local signed_target="$1"
   local required="$2"

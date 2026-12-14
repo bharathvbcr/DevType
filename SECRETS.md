@@ -120,13 +120,35 @@ account com.devtype.masterkey                          ← ONE 256-bit master ke
 - Each value is sealed with **CryptoKit AES-GCM** (fresh random nonce per seal; nonce +
   ciphertext + tag stored as one base64 blob). Tampering — a flipped bit, truncation, the
   wrong key — fails the GCM tag and yields nothing, never plausible garbage.
-- The archive is versioned JSON with sorted keys, written atomically, owner-only permissions.
+- The archive is versioned JSON (**v2**, backward-compatible with v1) with sorted keys, written
+  atomically with owner-only (`0600`) permissions. Format v2 adds a non-secret `keyFingerprint`
+  header (truncated SHA-256 of the master key) and per-entry `updatedAt` revision timestamps so
+  concurrently synced copies sealed under the same master key can merge cleanly by keeping the
+  latest revision per entry without dropping keys.
   Bytes a build cannot vouch for (corruption, a *future* format version) are **quarantined
   aside, never overwritten** — forensics beat tidiness.
   Every quarantine keeps a distinct recovery copy; at 32 copies, new quarantine attempts
   refuse instead of deleting earlier data. Reads and writes are capped at 64 MiB. An I/O
   failure, symbolic link, or special file is unavailable, never an empty archive. Diagnostics
   report an unknown archive count when the file cannot be examined.
+- **Key-Epoch Guard (fail-closed):** before minting a new master key or writing to `secrets.enc`,
+  `ConsolidatedSecretBackingStore` verifies that the archive does not already hold sealed entries
+  under a missing or mismatched `keyFingerprint`. If `secrets.enc` has sealed entries and the
+  matching master key is absent or different, DevType refuses to mint a replacement key or
+  overwrite the archive. Recovery requires restoring the original master key or explicitly
+  choosing **Reset Vault…** (which quarantines the unreadable archive aside and clears the old
+  master key).
+- **Dual-tier Keychain & opt-in iCloud Keychain Vault Sync:**
+  - By default (and always on local self-signed builds), the master key lives in the file-based
+    login keychain (`KeychainSecretBackingStore`, `ThisDeviceOnly`). Local builds use
+    `Resources/DevType.entitlements` (no `keychain-access-groups`, no App Sandbox) so AMFI never
+    rejects unprovisioned binaries.
+  - On provisioned Developer ID release builds (`Resources/DevType.release.entitlements`, carrying
+    `$(AppIdentifierPrefix)com.devtype.app.vault` and an embedded provisioning profile), users can
+    explicitly opt into **iCloud Keychain Vault Sync** from the Secrets Manager or
+    **Preferences → Advanced → Vault Sync**. Opting in copies `com.devtype.masterkey` to the
+    Data Protection Keychain (`kSecUseDataProtectionKeychain` + `kSecAttrSynchronizable`), verifies
+    a read-back, and rolls back safely to the local tier if writing or reading back fails.
 - The **master key** is the only keychain object. It is fetched at most once per process and
   **warmed into memory at launch**, while the keychain is still unlocked from login — so
   copies keep working even if the login keychain auto-locks later (see below).
@@ -215,7 +237,8 @@ Secrets pending migration: 0
 Keychain accounts needing authorization (including master key): 0
 Secret cleanup pending: 0
 Keychain: unlocked
-Storage: archive: 4 sealed, keychain-resident: 0, master key: present
+Vault sync: tier: local-login-keychain, sync: disabled, key guard: matched
+Storage: archive: 4 sealed, keychain-resident: 0, master key: present, tier: local-login-keychain, sync: disabled, key guard: matched
   trail: item A: v2 fetch → -25300
   trail: item A: consolidated into archive
 ```

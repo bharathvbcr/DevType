@@ -323,6 +323,11 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     private let secretStepLabel = DevTypeTheme.makeLabel("", style: .caption, color: DevTypeTheme.textPrimary)
     private let secretStepStatusLabel = DevTypeTheme.makeLabel("", style: .caption2, weight: .medium, color: DevTypeTheme.textTertiary)
     private let bannerAddSecretButton = CapsuleButton(title: "", style: .secondary, target: nil, action: nil)
+    private let keyGuardBadge = PillBadgeView(text: "", tint: DevTypeTheme.statusGreen, showsDot: true)
+    private let vaultSyncTitleLabel = DevTypeTheme.makeLabel("", style: .callout, weight: .semibold, color: DevTypeTheme.textPrimary)
+    private let vaultSyncSubtitleLabel = DevTypeTheme.makeLabel("", style: .micro, color: DevTypeTheme.textSecondary)
+    private let vaultSyncDetailsButton = CapsuleButton(title: "", style: .secondary, target: nil, action: nil)
+    private let vaultSyncSwitch = NSSwitch()
     private let clearClipboardButton = CapsuleButton(title: "", symbol: "trash", style: .secondary, target: nil, action: nil)
     private var secrets: [SecretModel] = []
     private var listener: UUID?
@@ -363,6 +368,10 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     var vaultBannerTextForTesting: String { vaultBanner.messageTextForTesting }
     var isKeyEpochBannerVisibleForTesting: Bool { !keyEpochBanner.isHidden }
     var keyEpochBannerTextForTesting: String { keyEpochBannerLabel.stringValue }
+    var vaultSyncStatusTextForTesting: String { vaultSyncSubtitleLabel.stringValue }
+    var isVaultSyncToggleOnForTesting: Bool { vaultSyncSwitch.state == .on }
+    var isVaultSyncToggleEnabledForTesting: Bool { vaultSyncSwitch.isEnabled }
+    var keyGuardTextForTesting: String { keyGuardBadge.accessibilityValue() as? String ?? "" }
 
     init(store: SnippetStore = .shared, secretStore: SecretStore? = nil,
          loc: LocalizationManager = .shared,
@@ -439,6 +448,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         header.spacing = 10
 
         buildSetupBanner()
+        let vaultSyncBar = makeVaultSyncBar()
 
         search.placeholderString = loc.s("menu.searchSecrets.placeholder")
         search.target = self
@@ -547,7 +557,8 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
 
         let buttons = NSStackView()
         buttons.orientation = .horizontal
-        buttons.spacing = 8
+        buttons.alignment = .centerY
+        buttons.spacing = 6
         // Symbols match the snippet manager's action bar: the two windows are siblings and should
         // not read as two different apps.
         actionButtons = []
@@ -595,6 +606,11 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         buttons.addArrangedSubview(exportBtn)
         buttons.addArrangedSubview(restoreBtn)
 
+        keyGuardBadge.identifier = .init("secrets.keyGuard")
+        keyGuardBadge.setAccessibilityRole(.staticText)
+        keyGuardBadge.setAccessibilityLabel(loc.s("secrets.keyGuard.axLabel"))
+        buttons.addArrangedSubview(keyGuardBadge)
+
         clearClipboardButton.title = loc.s("secrets.clearClipboard")
         clearClipboardButton.identifier = .init("secrets.clearClipboard")
         clearClipboardButton.target = self
@@ -613,7 +629,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
 
         // One banner slot above the search field, highest priority first: vault health /
         // recovery (#243), key-epoch warning (#248), setup (#204). At most one is visible.
-        let stack = NSStackView(views: [header, vaultBanner, keyEpochBanner, setupBanner, search, card, status, clearClipboardButton, buttons, footer])
+        let stack = NSStackView(views: [header, vaultSyncBar, vaultBanner, keyEpochBanner, setupBanner, search, card, status, clearClipboardButton, buttons, footer])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 10
@@ -630,6 +646,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
             setupBanner.widthAnchor.constraint(equalTo: stack.widthAnchor),
             vaultBanner.widthAnchor.constraint(equalTo: stack.widthAnchor),
             keyEpochBanner.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            vaultSyncBar.widthAnchor.constraint(equalTo: stack.widthAnchor),
             search.widthAnchor.constraint(equalTo: stack.widthAnchor),
             card.widthAnchor.constraint(equalTo: stack.widthAnchor),
             status.widthAnchor.constraint(equalTo: stack.widthAnchor),
@@ -647,6 +664,51 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         ])
 
         rebuildKeyViewLoop()
+    }
+
+    private func makeVaultSyncBar() -> NSView {
+        let syncCard = GlassCardView(tint: DevTypeTheme.accent.withAlphaComponent(0.06))
+        syncCard.translatesAutoresizingMaskIntoConstraints = false
+        syncCard.identifier = .init("secrets.vaultSync.bar")
+
+        let icon = IconBadgeView(symbol: "icloud.and.arrow.up", tint: DevTypeTheme.accent, size: 24, pointSize: 11)
+        vaultSyncTitleLabel.stringValue = loc.s("secrets.vaultSync.title")
+        vaultSyncTitleLabel.lineBreakMode = .byTruncatingTail
+        vaultSyncSubtitleLabel.lineBreakMode = .byTruncatingTail
+
+        let textStack = NSStackView(views: [vaultSyncTitleLabel, vaultSyncSubtitleLabel])
+        textStack.orientation = .vertical
+        textStack.alignment = .leading
+        textStack.spacing = 1
+        textStack.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        textStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        vaultSyncDetailsButton.title = loc.s("secrets.vaultSync.details")
+        vaultSyncDetailsButton.identifier = .init("secrets.vaultSync.details")
+        vaultSyncDetailsButton.dtBindFont(style: .caption2, weight: .medium)
+        vaultSyncDetailsButton.target = self
+        vaultSyncDetailsButton.action = #selector(showVaultSyncDetails)
+
+        vaultSyncSwitch.controlSize = .small
+        vaultSyncSwitch.identifier = .init("secrets.vaultSync.toggle")
+        vaultSyncSwitch.target = self
+        vaultSyncSwitch.action = #selector(vaultSyncToggled)
+        vaultSyncSwitch.setAccessibilityLabel(loc.s("secrets.vaultSync.title"))
+
+        let row = NSStackView(views: [icon, textStack, vaultSyncDetailsButton, vaultSyncSwitch])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 10
+        row.translatesAutoresizingMaskIntoConstraints = false
+        syncCard.contentView.addSubview(row)
+
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: syncCard.contentView.leadingAnchor, constant: 12),
+            row.trailingAnchor.constraint(equalTo: syncCard.contentView.trailingAnchor, constant: -12),
+            row.topAnchor.constraint(equalTo: syncCard.contentView.topAnchor, constant: 8),
+            row.bottomAnchor.constraint(equalTo: syncCard.contentView.bottomAnchor, constant: -8)
+        ])
+        return syncCard
     }
 
     override func viewDidLoad() {
@@ -686,6 +748,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         refreshLockStatus()
         refreshClipboardAction()
         refreshVaultHealthBanner()
+        refreshVaultSyncStatus()
     }
 
     override func viewDidAppear() {
@@ -696,6 +759,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         refreshSetupBanner()
         refreshClipboardAction()
         refreshVaultHealthBanner()
+        refreshVaultSyncStatus()
         // The list is what this window is for; typing should filter, but arrowing should work
         // without a click first.
         view.window?.makeFirstResponder(table)
@@ -1008,6 +1072,105 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         applyKeyEpochBanner()
     }
 
+    func refreshVaultSyncStatus() {
+        let syncStatus = secretStore.vaultSyncStatus()
+        vaultSyncSwitch.state = syncStatus.isSyncEnabled ? .on : .off
+        switch syncStatus.readiness {
+        case .enabled, .availableNotEnabled:
+            vaultSyncSwitch.isEnabled = true
+        case .unavailableUnprovisioned, .unavailableRuntime:
+            vaultSyncSwitch.isEnabled = false
+        }
+
+        switch syncStatus.keyEpochStatus {
+        case .keyFingerprintMismatch:
+            vaultSyncSubtitleLabel.stringValue = loc.s("secrets.vaultSync.status.mismatch")
+            vaultSyncSubtitleLabel.textColor = DevTypeTheme.statusOrange
+        case .missingKeyWithSealedEntries:
+            vaultSyncSubtitleLabel.stringValue = loc.s("secrets.vaultSync.status.missingKey")
+            vaultSyncSubtitleLabel.textColor = DevTypeTheme.statusOrange
+        case .empty, .matched, .legacyUntagged, .unreadableArchive:
+            vaultSyncSubtitleLabel.textColor = DevTypeTheme.textSecondary
+            switch syncStatus.readiness {
+            case .enabled:
+                vaultSyncSubtitleLabel.stringValue = loc.s("secrets.vaultSync.status.synced")
+            case .availableNotEnabled:
+                vaultSyncSubtitleLabel.stringValue = loc.s("secrets.vaultSync.status.paused")
+            case .unavailableUnprovisioned, .unavailableRuntime:
+                vaultSyncSubtitleLabel.stringValue = loc.s("secrets.vaultSync.status.unprovisioned")
+            }
+        }
+
+        if syncStatus.keyEpochStatus.isWarning {
+            keyGuardBadge.update(text: loc.s("secrets.keyGuard.mismatch"), tint: DevTypeTheme.statusOrange)
+        } else {
+            keyGuardBadge.update(text: loc.s("secrets.keyGuard.active"), tint: DevTypeTheme.statusGreen)
+        }
+        rebuildKeyViewLoop()
+    }
+
+    @objc private func vaultSyncToggled() {
+        if vaultSyncSwitch.state == .on {
+            switch secretStore.enableVaultSync() {
+            case .migratedToICloud, .alreadySynced:
+                break
+            case .unavailable:
+                vaultSyncSwitch.state = .off
+            case .failed(let osStatus):
+                vaultSyncSwitch.state = .off
+                DevTypeAlert.present(
+                    title: loc.s("secrets.vaultSync.enableFailed.title"),
+                    message: loc.s("secrets.vaultSync.enableFailed.message", "\(osStatus)"),
+                    style: .warning,
+                    buttons: [loc.s("common.ok")]
+                ) { _ in }
+            }
+        } else {
+            if !secretStore.disableVaultSync() {
+                status.stringValue = loc.s("secrets.vaultSync.disableFailed.message")
+                status.isHidden = false
+            }
+        }
+        refreshVaultSyncStatus()
+    }
+
+    @objc private func showVaultSyncDetails() {
+        let syncStatus = secretStore.vaultSyncStatus()
+        DevTypeAlert.present(
+            title: loc.s("secrets.vaultSync.details.title"),
+            message: loc.s(
+                "secrets.vaultSync.details.message",
+                syncStatus.tier.rawValue,
+                syncStatus.syncDiagnosticLabel,
+                syncStatus.keyEpochStatus.diagnosticLabel
+            ),
+            style: syncStatus.keyEpochStatus.isWarning ? .warning : .informational,
+            buttons: [loc.s("common.ok"), loc.s("secrets.vaultSync.resetVault")]
+        ) { [weak self] index in
+            guard index == 1 else { return }
+            self?.confirmResetVault()
+        }
+    }
+
+    private func confirmResetVault() {
+        DevTypeAlert.confirm(
+            title: loc.s("secrets.vaultSync.resetVault.confirm.title"),
+            message: loc.s("secrets.vaultSync.resetVault.confirm.message"),
+            confirmTitle: loc.s("secrets.vaultSync.resetVault"),
+            destructive: true,
+            window: view.window
+        ) { [weak self] in
+            guard let self else { return }
+            let didReset = self.secretStore.resetVault()
+            self.reload()
+            self.status.stringValue = self.loc.s(
+                didReset ? "secrets.vaultSync.resetVault.done" : "secrets.vaultSync.resetVault.failed"
+            )
+            self.status.textColor = didReset ? DevTypeTheme.statusGreen : .systemOrange
+            self.status.isHidden = false
+        }
+    }
+
     func refreshLockStatus(state overrideState: BiometricGate.LockState? = nil) {
         let state = overrideState ?? biometricGate.lockState()
         switch state {
@@ -1069,6 +1232,8 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     private func rebuildKeyViewLoop() {
         var chain: [NSView] = [
             lockStatusButton,
+            vaultSyncDetailsButton,
+            vaultSyncSwitch,
             enableProtectionButton,
             bannerAddSecretButton
         ]
@@ -1177,6 +1342,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         }
         status.isHidden = status.stringValue.isEmpty
         applyVaultHealthBanner(vaultMonitor.condition)
+        refreshVaultSyncStatus()
     }
 
     /// Two different empty lists. "You have none yet" invites adding one; "none match" invites

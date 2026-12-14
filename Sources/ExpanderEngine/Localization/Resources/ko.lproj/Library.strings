@@ -609,3 +609,25 @@
 "vault.issue.pendingLegacy" = "이전 키체인 비밀 %@개가 일회성 업그레이드 대기 중입니다.";
 "vault.issue.keychainLocked" = "로그인 키체인이 현재 잠겨 있습니다.";
 "vault.issues.none" = "감지된 보관함 문제가 없습니다.";
+
+/* iCloud Keychain Vault Sync & Key Guard */
+"secrets.vaultSync.title" = "iCloud 키체인 보관함 동기화";
+"secrets.vaultSync.status.synced" = "마스터 키가 모든 Mac에서 동기화됨";
+"secrets.vaultSync.status.paused" = "로컬 키체인 전용 — 켜면 iCloud 키체인으로 마스터 키를 동기화합니다";
+"secrets.vaultSync.status.unprovisioned" = "로컬 키체인 전용 — iCloud 키체인 동기화는 서명된 릴리스 빌드가 필요합니다";
+"secrets.vaultSync.status.mismatch" = "키 불일치 감지 — 다른 마스터 키로 암호화된 보관함입니다";
+"secrets.vaultSync.status.missingKey" = "마스터 키 없음 — 보관함이 덮어쓰기에서 보호됩니다";
+"secrets.vaultSync.details" = "동기화 세부 정보…";
+"secrets.vaultSync.details.title" = "iCloud 키체인 보관함 동기화";
+"secrets.vaultSync.details.message" = "키체인 계층: %@\n보관함 동기화: %@\n키 에포크 보호: %@\n\nDevType은 암호화된 보관함을 새 마스터 키로 덮어쓰지 않습니다. 이 Mac에서 동기화된 보관함을 복호화할 수 없으면 원래 마스터 키를 복원하거나 보관함 재설정을 선택하세요.";
+"secrets.vaultSync.enableFailed.title" = "보관함 동기화를 켤 수 없음";
+"secrets.vaultSync.enableFailed.message" = "마스터 키를 iCloud 키체인으로 마이그레이션하지 못했습니다(상태 %@). 로컬 키체인 마스터 키는 그대로 유지되었습니다.";
+"secrets.vaultSync.disableFailed.message" = "마스터 키를 로컬 키체인으로 되돌리지 못했습니다. 보관함 동기화 상태가 유지됩니다.";
+"secrets.vaultSync.resetVault" = "보관함 재설정…";
+"secrets.vaultSync.resetVault.confirm.title" = "암호화된 비밀 보관함을 재설정하시겠습니까?";
+"secrets.vaultSync.resetVault.confirm.message" = "DevType이 읽을 수 없는 비밀 보관함을 별도로 격리하고 현재 마스터 키를 지워 새 비밀을 저장할 수 있게 합니다. 격리된 사본의 기존 암호화 값은 원래 키 없이는 복호화할 수 없습니다.";
+"secrets.vaultSync.resetVault.done" = "보관함이 재설정되었습니다. 이제 새 비밀을 저장할 수 있습니다.";
+"secrets.vaultSync.resetVault.failed" = "비밀 보관함을 재설정하지 못했습니다. 키체인 접근 권한을 확인하고 다시 시도하세요.";
+"secrets.keyGuard.active" = "키 보호 활성";
+"secrets.keyGuard.mismatch" = "키 불일치";
+"secrets.keyGuard.axLabel" = "키 에포크 보호 상태";
