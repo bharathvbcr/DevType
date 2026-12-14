@@ -450,6 +450,10 @@
 "export.title" = "Export Snippets";
 "export.prompt" = "Export";
 "export.format" = "Format";
+"export.package" = "DevType Package (.devtype)";
+"export.package.file" = "DevTypeLibrary.devtype";
+"export.packageZip" = "DevType Package Archive (.devtype.zip)";
+"export.packageZip.file" = "DevTypeLibrary.devtype.zip";
 "export.archive" = "DevType Archive (.devtypelib)";
 "export.archive.file" = "devtype-library.devtypelib";
 "export.json" = "DevType JSON";

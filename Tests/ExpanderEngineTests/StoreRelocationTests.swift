@@ -72,7 +72,8 @@ final class StoreRelocationTests: XCTestCase {
         let result = store.saveSnippetsAs(toDirectory: target)
 
         XCTAssertTrue(result.success, "relocation failed: \(result.message ?? "no message")")
-        let written = target.appendingPathComponent(SnippetStore.syncedFileName)
+        let packageURL = LibraryPackage.packageURL(in: target)
+        let written = LibraryPackage.snippetsFileURL(in: packageURL)
         XCTAssertTrue(FileManager.default.fileExists(atPath: written.path))
         XCTAssertEqual(try triggers(at: written), ["aaa", "bbb"])
         XCTAssertEqual(result.activeLocation, written,
@@ -86,8 +87,9 @@ final class StoreRelocationTests: XCTestCase {
 
         XCTAssertTrue(store.saveSnippetsAs(toDirectory: target).success)
 
+        let packageURL = LibraryPackage.packageURL(in: target)
         let resolved = SnippetStore.resolveLocation(defaults: defaults)
-        XCTAssertEqual(resolved.fileURL, target.appendingPathComponent(SnippetStore.syncedFileName))
+        XCTAssertEqual(resolved.fileURL, LibraryPackage.snippetsFileURL(in: packageURL))
         XCTAssertTrue(resolved.expectsExistingLibrary,
                       "a user-chosen location must not be seeded with demo snippets when empty")
     }
@@ -96,7 +98,9 @@ final class StoreRelocationTests: XCTestCase {
     func testSaveSnippetsAsBacksUpAnExistingLibraryAtTheTarget() throws {
         let store = try makeStore(named: "origin", seeded: [snippet("new")])
         let target = try dir("iCloud")
-        let existing = target.appendingPathComponent(SnippetStore.syncedFileName)
+        let packageURL = LibraryPackage.packageURL(in: target)
+        try LibraryPackage.ensurePackageStructure(at: packageURL)
+        let existing = LibraryPackage.snippetsFileURL(in: packageURL)
         try SnippetStore.exportLibraryData(groups: [SnippetGroup(name: "Old", snippets: [snippet("old")])])
             .write(to: existing)
 
@@ -358,12 +362,13 @@ final class StoreRelocationTests: XCTestCase {
         let relocation = try XCTUnwrap(result)
         XCTAssertTrue(relocation.success, "relocation failed: \(relocation.message ?? "no message")")
         XCTAssertEqual(relocation.imageMigration?.copiedCount, 1)
-        let targetFile = target.appendingPathComponent(SnippetStore.syncedFileName)
+        let targetPackage = LibraryPackage.packageURL(in: target)
+        let targetFile = LibraryPackage.snippetsFileURL(in: targetPackage)
         XCTAssertEqual(try triggers(at: targetFile), ["cloud"])
-        let targetImage = target.appendingPathComponent("Images", isDirectory: true)
+        let targetImage = LibraryPackage.imagesDirectoryURL(in: targetPackage)
             .appendingPathComponent("pic.png")
         XCTAssertEqual(try Data(contentsOf: targetImage), imagePayload)
-        XCTAssertEqual(defaults.string(forKey: SnippetStore.DeviceStateKey.storeLocationPath), targetFile.path)
+        XCTAssertEqual(defaults.string(forKey: SnippetStore.DeviceStateKey.storeLocationPath), targetPackage.path)
     }
 
     func testSaveSnippetsAsAsyncTimesOutWhenEvictedFilesNeverMaterialize() throws {
@@ -463,7 +468,8 @@ final class StoreRelocationTests: XCTestCase {
 
         let imageStore = ImageAttachmentStore(adoptedDirectory: sourceImages)
         let target = try dir("imgfail-target")
-        let targetImages = target.appendingPathComponent("Images", isDirectory: true)
+        let targetPackage = LibraryPackage.packageURL(in: target)
+        let targetImages = LibraryPackage.imagesDirectoryURL(in: targetPackage)
 
         enum CopyFailure: Error { case diskFull }
 
@@ -497,7 +503,7 @@ final class StoreRelocationTests: XCTestCase {
             atPath: targetImages.appendingPathComponent("a.png").path
         ), "partially staged image must be rolled back on failure")
         XCTAssertFalse(FileManager.default.fileExists(
-            atPath: target.appendingPathComponent(SnippetStore.syncedFileName).path
+            atPath: LibraryPackage.snippetsFileURL(in: targetPackage).path
         ))
         XCTAssertNil(defaults.string(forKey: SnippetStore.DeviceStateKey.storeLocationPath))
     }
@@ -511,7 +517,8 @@ final class StoreRelocationTests: XCTestCase {
 
         let imageStore = ImageAttachmentStore(adoptedDirectory: sourceImages)
         let target = try dir("concurrent-target")
-        let targetImages = target.appendingPathComponent("Images", isDirectory: true)
+        let targetPackage = LibraryPackage.packageURL(in: target)
+        let targetImages = LibraryPackage.imagesDirectoryURL(in: targetPackage)
 
         let done = expectation(description: "concurrent modification caught")
         var result: SnippetStore.RelocationResult?
@@ -535,7 +542,7 @@ final class StoreRelocationTests: XCTestCase {
             atPath: targetImages.appendingPathComponent("a.png").path
         ), "staged image must be rolled back when commit-time digest check fails")
         XCTAssertFalse(FileManager.default.fileExists(
-            atPath: target.appendingPathComponent(SnippetStore.syncedFileName).path
+            atPath: LibraryPackage.snippetsFileURL(in: targetPackage).path
         ))
         XCTAssertNil(defaults.string(forKey: SnippetStore.DeviceStateKey.storeLocationPath))
     }

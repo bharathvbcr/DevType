@@ -631,6 +631,7 @@ public final class SnippetStore {
 
     public static let storeDirEnvKey = "DEVTYPE_STORE_DIR"
     public static let syncedFileName = "DevType-snippets.json"
+    public static let syncedPackageName = LibraryPackage.defaultPackageName
 
     /// §2.5: watcher events are coalesced over this window before any disk work happens.
     public static let externalChangeDebounce: TimeInterval = 0.25
@@ -811,6 +812,20 @@ public final class SnippetStore {
         LibraryDirectoryFormat.isDirectoryLibrary(at: fileURL) ? .directory : .monolithicFile
     }
 
+    /// The active `.devtype` package directory when the store is backed by a package bundle,
+    /// or `nil` for local default and legacy loose-file locations.
+    public var activePackageURL: URL? { LibraryPackage.packageURL(forLibraryFile: fileURL) }
+
+    /// User-facing location URL: the `.devtype` package bundle when synced as a package,
+    /// otherwise the raw `snippets.json` / legacy `.json` file URL.
+    public var activeDisplayLocationURL: URL { activePackageURL ?? fileURL }
+
+    /// True when the store is currently linked to a legacy loose `snippets.json` / `DevType-snippets.json`
+    /// sync file outside a `.devtype` package bundle and can be migrated.
+    public var isUsingLegacyLooseSyncLocation: Bool {
+        expectsExistingLibrary && LibraryPackage.isLegacyLooseSnippetsLocation(fileURL)
+    }
+
     public var isUsingConfiguredLocation: Bool { expectsExistingLibrary }
 
     public var allSnippets: [SnippetModel] {
@@ -833,7 +848,8 @@ public final class SnippetStore {
             )
         }
         if let path = defaults.string(forKey: DeviceStateKey.storeLocationPath), !path.isEmpty {
-            return Location(fileURL: URL(fileURLWithPath: path), expectsExistingLibrary: true)
+            let resolved = LibraryPackage.resolveSnippetsFileURL(from: URL(fileURLWithPath: path))
+            return Location(fileURL: resolved, expectsExistingLibrary: true)
         }
         return Location(
             fileURL: defaultLocalSupportDirectory.appendingPathComponent("snippets.json"),
@@ -951,6 +967,9 @@ public final class SnippetStore {
         self.watcher = watcherFactory(fileURL)
         startWatching()
         Self.setActiveLibraryDirectory(fileURL.deletingLastPathComponent())
+        if loaded.decodeSucceeded, LibraryPackage.isPackageURL(fileURL.deletingLastPathComponent()) {
+            ImageAttachmentStore.shared.prefetchReferencedImages(in: loaded.groups)
+        }
         // Deferred, backup-aware image GC: once pruning drops the last backup that references an
         // attachment, the attachment is collected — through the same health gates as the manual
         // cleanup, and never for a file young enough to be an in-flight edit's staged image.
