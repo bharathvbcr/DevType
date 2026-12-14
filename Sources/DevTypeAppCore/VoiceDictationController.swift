@@ -254,20 +254,29 @@ public final class VoiceDictationController: @unchecked Sendable {
 
     private var cancelCoordinatorSessionForTesting: (@Sendable (VoiceDictationLifecycle.Attempt) -> Void)?
     private var hideHUDForTesting: (@Sendable () -> Void)?
+    private let audioArbitrator: VoiceAudioArbitrator
     private let speechHandoff: @Sendable () async -> Void
 
-    private convenience init() {
-        self.init(speechHandoff: {
+    init(
+        audioArbitrator: VoiceAudioArbitrator = .shared,
+        speechHandoff: @escaping @Sendable () async -> Void = {
             await VoiceSpeechController.shared.stopForDictationHandoff()
-        })
-    }
-
-    init(speechHandoff: @escaping @Sendable () async -> Void) {
+        }
+    ) {
+        self.audioArbitrator = audioArbitrator
         self.speechHandoff = speechHandoff
     }
 
-    /// Stops any active speech synthesis before dictation captures the microphone.
+    /// Preempts any active speech output lease via `VoiceAudioArbitrator` before dictation
+    /// captures the microphone.
+    func preemptActiveSpeechForDictation() async {
+        await audioArbitrator.preemptActiveOutput(reason: "dictation")
+    }
+
+    /// Single active audio owner: preempts the arbitrator's output lease, then stops any
+    /// speech still owned by `VoiceSpeechController`, before dictation opens the microphone.
     func performSpeechHandoff() async {
+        await preemptActiveSpeechForDictation()
         await speechHandoff()
     }
 

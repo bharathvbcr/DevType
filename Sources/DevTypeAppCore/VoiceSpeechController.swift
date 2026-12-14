@@ -129,6 +129,8 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 if didBecomeActive {
                     self.notifyStateObservers(true)
                 }
+            } catch is CancellationError {
+                self.handleCancellation()
             } catch let failure as SpeechSynthesisFailure {
                 await self.handleFailure(failure)
             } catch {
@@ -174,6 +176,8 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 if didBecomeActive {
                     self.notifyStateObservers(true)
                 }
+            } catch is CancellationError {
+                self.handleCancellation()
             } catch let failure as SpeechSynthesisFailure {
                 await self.handleFailure(failure)
             } catch {
@@ -275,7 +279,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
         }
         guard needsWire else { return }
 
-        await coordinator.setOnStateChange { [weak self] state, voiceName in
+        _ = await coordinator.addStateChangeObserver { [weak self] state, voiceName in
             self?.handleCoordinatorState(state, voiceName: voiceName)
         }
     }
@@ -361,6 +365,16 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 }
             }
         }
+    }
+
+    private func handleCancellation() {
+        lock.withLock {
+            isActivePlayback = false
+            activeGeneration = nil
+            activeText = ""
+            suppressHUDForActiveUtterance = false
+        }
+        notifyStateObservers(false)
     }
 
     private func handleFailure(_ failure: SpeechSynthesisFailure) async {

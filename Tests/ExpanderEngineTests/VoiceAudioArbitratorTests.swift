@@ -664,4 +664,163 @@ final class VoiceAudioArbitratorTests: XCTestCase {
         let activeAfterCancel = await arbitrator.isCaptureLeaseActive
         XCTAssertFalse(activeAfterCancel)
     }
+
+    // MARK: - Speech Output Lease Arbitration & Route Forwarding
+
+    func testAcquiringCaptureLeasePreemptsActiveOutputLeaseBeforeCaptureStarts() async throws {
+        VoicePreferences.isVoiceTracingEnabled = true
+        let timeline = EventTimeline()
+        let recorder = try makeDiagnosticsRecorder()
+        let inspector = MockOutputDeviceInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let arbitrator = VoiceAudioArbitrator(
+            outputInspector: inspector,
+            readInputRoute: {
+                AudioDeviceRoute(deviceID: 11, transportType: kAudioDeviceTransportTypeBuiltIn)
+            },
+            soundPlayer: SpySoundCuePlayer(timeline: timeline),
+            diagnosticsRecorder: recorder,
+            startCueSettlingNanoseconds: 0
+        )
+
+        let outputGen = SessionGeneration(rawValue: 10)
+        let outputLease = try await arbitrator.acquireOutputLease(
+            for: outputGen,
+            onPreempt: { [arbitrator, timeline] in
+                timeline.record("output.preempt")
+                await arbitrator.releaseOutputLease(for: outputGen)
+                timeline.record("output.released")
+            }
+        )
+        let outputActiveBeforeCapture = await arbitrator.isOutputLeaseActive
+        XCTAssertTrue(outputActiveBeforeCapture)
+        let currentOutGen = await arbitrator.currentOutputGeneration
+        XCTAssertEqual(currentOutGen, outputLease.generation)
+
+        let captureLease = try await arbitrator.acquireCaptureLease(
+            for: SessionGeneration(rawValue: 11),
+            playStartCue: false
+        )
+        timeline.record("capture.granted")
+
+        let outputActiveDuringCapture = await arbitrator.isOutputLeaseActive
+        let captureActive = await arbitrator.isCaptureLeaseActive
+        XCTAssertFalse(outputActiveDuringCapture)
+        XCTAssertTrue(captureActive)
+        XCTAssertEqual(
+            timeline.events,
+            ["output.preempt", "output.released", "capture.granted"]
+        )
+
+        await arbitrator.releaseCaptureLease(captureLease)
+        let trace = try XCTUnwrap(recorder.read())
+        XCTAssertTrue(trace.contains("audio.outputPreempted"), "Expected output preemption trace record")
+    }
+
+    func testOutputLeaseDefersWhileCaptureIsActiveAndResumesOrCancelsCleanly() async throws {
+        VoicePreferences.isVoiceTracingEnabled = true
+        let timeline = EventTimeline()
+        let recorder = try makeDiagnosticsRecorder()
+        let inspector = MockOutputDeviceInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let arbitrator = VoiceAudioArbitrator(
+            outputInspector: inspector,
+            readInputRoute: {
+                AudioDeviceRoute(deviceID: 11, transportType: kAudioDeviceTransportTypeBuiltIn)
+            },
+            soundPlayer: SpySoundCuePlayer(timeline: timeline),
+            diagnosticsRecorder: recorder,
+            startCueSettlingNanoseconds: 0
+        )
+
+        let captureLease = try await arbitrator.acquireCaptureLease(
+            for: SessionGeneration(rawValue: 1),
+            playStartCue: false
+        )
+        timeline.record("capture.active")
+
+        let cancelledOutputTask = Task {
+            try await arbitrator.acquireOutputLease(for: SessionGeneration(rawValue: 2))
+        }
+        let deferredOutputTask = Task {
+            let lease = try await arbitrator.acquireOutputLease(for: SessionGeneration(rawValue: 3))
+            timeline.record("output.granted")
+            return lease
+        }
+
+        try await Task.sleep(nanoseconds: 30_000_000)
+        let outputActiveDuringCapture = await arbitrator.isOutputLeaseActive
+        XCTAssertFalse(outputActiveDuringCapture, "Output lease must defer while capture holds the lease")
+
+        cancelledOutputTask.cancel()
+        do {
+            _ = try await cancelledOutputTask.value
+            XCTFail("Cancelled deferred output lease must throw CancellationError")
+        } catch is CancellationError {
+            // Expected.
+        }
+
+        timeline.record("capture.releasing")
+        await arbitrator.releaseCaptureLease(captureLease)
+        let outputLease = try await deferredOutputTask.value
+        XCTAssertEqual(outputLease.generation, SessionGeneration(rawValue: 3))
+        XCTAssertEqual(
+            timeline.events,
+            ["capture.active", "capture.releasing", "output.granted"]
+        )
+
+        await arbitrator.releaseOutputLease(outputLease)
+        let outputActiveAfterRelease = await arbitrator.isOutputLeaseActive
+        XCTAssertFalse(outputActiveAfterRelease)
+
+        let trace = try XCTUnwrap(recorder.read())
+        XCTAssertTrue(trace.contains("audio.leaseWait"), "Expected lease wait diagnostic in trace")
+    }
+
+    func testOutputRouteChangesForwardToActiveOutputLeaseWithoutActiveCapture() async throws {
+        let inspector = MockOutputDeviceInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let arbitrator = VoiceAudioArbitrator(
+            outputInspector: inspector,
+            readInputRoute: {
+                AudioDeviceRoute(deviceID: 11, transportType: kAudioDeviceTransportTypeBuiltIn)
+            },
+            soundPlayer: SpySoundCuePlayer(),
+            diagnosticsRecorder: try makeDiagnosticsRecorder(),
+            startCueSettlingNanoseconds: 0
+        )
+
+        actor RouteCollector {
+            private(set) var routes: [AudioDeviceRoute] = []
+            func append(_ route: AudioDeviceRoute) { routes.append(route) }
+        }
+        let collector = RouteCollector()
+
+        let outputLease = try await arbitrator.acquireOutputLease(
+            for: SessionGeneration(rawValue: 1),
+            onOutputRouteChange: { route in
+                await collector.append(route)
+            }
+        )
+        let captureActive = await arbitrator.isCaptureLeaseActive
+        XCTAssertFalse(captureActive)
+
+        let bluetoothRoute = AudioDeviceRoute(
+            deviceID: 88,
+            transportType: kAudioDeviceTransportTypeBluetooth
+        )
+        inspector.emitRouteChange(bluetoothRoute)
+
+        let deadline = Date().addingTimeInterval(2)
+        while await collector.routes.isEmpty && Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        let received = await collector.routes
+        XCTAssertEqual(received, [bluetoothRoute])
+        await arbitrator.releaseOutputLease(outputLease)
+    }
 }
