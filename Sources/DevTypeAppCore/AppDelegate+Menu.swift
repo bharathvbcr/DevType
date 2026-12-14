@@ -338,10 +338,75 @@ extension AppDelegate {
         checkForUpdatesMenuItem = updatesItem
         refreshCheckForUpdatesMenuItem()
 
+        let helpItem = NSMenuItem(title: loc.s("menu.help"), action: nil, keyEquivalent: "")
+        helpItem.image = DevTypeTheme.menuIcon("questionmark.circle")
+        let helpMenu = NSMenu()
+        helpMenu.addItem(item(
+            loc.s("menu.help.shortcuts"),
+            "keyboard",
+            #selector(openKeyboardShortcuts(_:))
+        ))
+        helpMenu.addItem(item(
+            loc.s("menu.help.userGuide"),
+            "book",
+            #selector(openUserGuide(_:))
+        ))
+        helpMenu.addItem(item(
+            loc.s("menu.help.reportIssue"),
+            "ladybug",
+            #selector(openReportIssue(_:))
+        ))
+        helpMenu.addItem(NSMenuItem.separator())
+        helpMenu.addItem(item(
+            loc.s("menu.help.about"),
+            "info.circle",
+            #selector(openAboutPanel(_:))
+        ))
+        helpItem.submenu = helpMenu
+        menu.addItem(helpItem)
+
         menu.addItem(NSMenuItem.separator())
 
         menu.addItem(item(loc.s("menu.quit"), "power", #selector(quitApp(_:)), key: "q"))
         return menu
+    }
+
+    static var helpUserGuideURL: URL? {
+        URL(
+            string: "https://github.com/\(UpdateChecker.repositoryOwner)/\(UpdateChecker.repositoryName)/blob/main/docs/USER_GUIDE.md"
+        )
+    }
+
+    static var helpReportIssueURL: URL? {
+        URL(
+            string: "https://github.com/\(UpdateChecker.repositoryOwner)/\(UpdateChecker.repositoryName)/issues"
+        )
+    }
+
+    @objc private func openKeyboardShortcuts(_ sender: Any?) {
+        ShortcutReferenceWindowController.show()
+    }
+
+    @objc private func openUserGuide(_ sender: Any?) {
+        guard let url = Self.helpUserGuideURL else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    @objc private func openReportIssue(_ sender: Any?) {
+        guard let url = Self.helpReportIssueURL else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    @objc private func openAboutPanel(_ sender: Any?) {
+        let credits = NSAttributedString(
+            string: loc.s("menu.help.about.credits"),
+            attributes: [
+                .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize),
+                .foregroundColor: NSColor.secondaryLabelColor
+            ]
+        )
+        NSApp.activate(ignoringOtherApps: true)
+        NSApp.orderFrontStandardAboutPanel(options: [.credits: credits])
     }
 
     /// §7.5 — explicit user request; reports every outcome, including failures.

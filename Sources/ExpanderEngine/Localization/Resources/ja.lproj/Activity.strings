@@ -29,6 +29,12 @@
 "menu.mute.apps" = "ミュート中のアプリ…";
 "menu.quit" = "DevType を終了";
 "menu.checkForUpdates" = "アップデートを確認…";
+"menu.help" = "ヘルプ";
+"menu.help.shortcuts" = "キーボードショートカット…";
+"menu.help.userGuide" = "ユーザーガイド";
+"menu.help.reportIssue" = "問題を報告…";
+"menu.help.about" = "DevType について";
+"menu.help.about.credits" = "ネイティブ macOS テキスト展開、音声入力、オンデバイス文章作成ツール。\nhttps://github.com/bharathvbcr/DevType";
 "menu.textExpanderWarning" = "TextExpander が実行中です — 競合を避けるには無効にしてください。";
 "menu.espansoWarning" = "Espanso が実行中です — 競合を避けるには無効にしてください。";
 "status.active" = "動作中";

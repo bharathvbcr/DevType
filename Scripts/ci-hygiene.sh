@@ -63,6 +63,9 @@ done
 echo "==> Release, installer, and publication fixtures"
 ./Scripts/ci-release-fixtures.sh
 
+echo "==> Release documentation and capability manifest"
+./Scripts/verify-release-docs.sh
+
 echo "==> Localization table parity"
 # LocalizationParityTests is the real assertion. This fails the hygiene job
 # before that suite when Korean is dropped from the language enum or a

@@ -29,6 +29,12 @@
 "menu.mute.apps" = "음소거된 앱…";
 "menu.quit" = "DevType 종료";
 "menu.checkForUpdates" = "업데이트 확인…";
+"menu.help" = "도움말";
+"menu.help.shortcuts" = "키보드 단축키…";
+"menu.help.userGuide" = "사용자 가이드";
+"menu.help.reportIssue" = "문제 신고…";
+"menu.help.about" = "DevType 정보";
+"menu.help.about.credits" = "네이티브 macOS 텍스트 확장, 음성 받아쓰기 및 온디바이스 글쓰기 도구.\nhttps://github.com/bharathvbcr/DevType";
 "menu.textExpanderWarning" = "TextExpander가 실행 중입니다 — 충돌을 피하려면 비활성화하세요.";
 "menu.espansoWarning" = "Espanso가 실행 중입니다 — 충돌을 피하려면 비활성화하세요.";
 "status.active" = "활성";
