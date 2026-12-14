@@ -25,9 +25,12 @@ SELECTION="$("${ROOT}/Scripts/select-release-dmg.sh" "${DIST}" "${TAG#v}")"
 LOCAL_DMG="$(sed -n 's/^dmg_path=//p' <<<"${SELECTION}")"
 EXPECTED_DMG="DevType-${TAG#v}.dmg"
 EXPECTED_CHECKSUM="${EXPECTED_DMG}.sha256"
+EXPECTED_CLAIMS="devtype-claims.json"
 LOCAL_CHECKSUM="$(dirname "${LOCAL_DMG}")/${EXPECTED_CHECKSUM}"
+LOCAL_CLAIMS="${ROOT}/docs/benchmarks/${EXPECTED_CLAIMS}"
 NOTES="${ROOT}/docs/releases/${TAG}.md"
 HEAD_COMMIT="$(git -C "${ROOT}" rev-parse HEAD)"
+[[ -s "${LOCAL_CLAIMS}" ]] || die "claims contract is missing or empty: ${LOCAL_CLAIMS}"
 
 verify_checksum_pair() {
   local dir="$1"
@@ -139,14 +142,14 @@ esac
 
 uploaded=0
 for attempt in 1 2 3 4 5; do
-  if gh release upload "${TAG}" "${LOCAL_DMG}" "${LOCAL_CHECKSUM}" --clobber; then
+  if gh release upload "${TAG}" "${LOCAL_DMG}" "${LOCAL_CHECKSUM}" "${LOCAL_CLAIMS}" --clobber; then
     uploaded=1
     break
   fi
   [[ "${attempt}" -lt 5 ]] || break
   sleep "$((attempt * 2))"
 done
-[[ "${uploaded}" -eq 1 ]] || die "could not upload ${LOCAL_DMG} and ${LOCAL_CHECKSUM} after bounded retries"
+[[ "${uploaded}" -eq 1 ]] || die "could not upload ${LOCAL_DMG}, ${LOCAL_CHECKSUM}, and ${LOCAL_CLAIMS} after bounded retries"
 
 download_release_asset() {
   local asset_name="$1"
@@ -202,14 +205,17 @@ for asset in assets:
 PY
   "${ROOT}/Scripts/verify-release-asset-list.sh" "${EXPECTED_DMG}" < "${VERIFY_DIR}/asset-names.txt"
 
-  rm -f "${VERIFY_DIR}/${EXPECTED_DMG}" "${VERIFY_DIR}/${EXPECTED_CHECKSUM}"
+  rm -f "${VERIFY_DIR}/${EXPECTED_DMG}" "${VERIFY_DIR}/${EXPECTED_CHECKSUM}" "${VERIFY_DIR}/${EXPECTED_CLAIMS}"
   download_release_asset "${EXPECTED_DMG}"
   download_release_asset "${EXPECTED_CHECKSUM}"
+  download_release_asset "${EXPECTED_CLAIMS}"
   "${ROOT}/Scripts/select-release-dmg.sh" "${VERIFY_DIR}" "${TAG#v}" >/dev/null
   cmp -s "${LOCAL_DMG}" "${VERIFY_DIR}/${EXPECTED_DMG}" \
     || die "uploaded DMG differs from the locally built artifact"
   cmp -s "${LOCAL_CHECKSUM}" "${VERIFY_DIR}/${EXPECTED_CHECKSUM}" \
     || die "uploaded checksum differs from the locally generated checksum"
+  cmp -s "${LOCAL_CLAIMS}" "${VERIFY_DIR}/${EXPECTED_CLAIMS}" \
+    || die "uploaded claims JSON differs from ${LOCAL_CLAIMS}"
   verify_checksum_pair "${VERIFY_DIR}" "${EXPECTED_DMG}" "${EXPECTED_CHECKSUM}"
 }
 
@@ -252,4 +258,4 @@ else
     die "public verification of ${TAG} failed and the release could not be returned to draft; delete or re-draft it by hand so clients are not offered it"
   fi
 fi
-echo "verified GitHub release ${TAG}: curated notes, ${EXPECTED_DMG}, and ${EXPECTED_CHECKSUM} match"
+echo "verified GitHub release ${TAG}: curated notes, ${EXPECTED_DMG}, ${EXPECTED_CHECKSUM}, and ${EXPECTED_CLAIMS} match"

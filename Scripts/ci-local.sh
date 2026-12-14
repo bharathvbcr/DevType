@@ -54,6 +54,7 @@ if [[ "${DEVTYPE_BENCH:-}" == "1" ]]; then
   python3 "${ROOT}/Scripts/check-benchmark-baseline.py" \
     --baseline "${ROOT}/docs/benchmarks/release-baseline.json" \
     --current "${BENCH_REPORT}"
+  python3 "${ROOT}/Scripts/emit-devtype-claims.py" --report "${BENCH_REPORT}"
 else
   echo "  SKIPPED: DEVTYPE_BENCH=1 is not set, so the release benchmark gate did NOT run."
   echo "  Always-on algorithmic checks ran in step 2; the full release gate is DEVTYPE_BENCH=1 ./Scripts/ci-local.sh."

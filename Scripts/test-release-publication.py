@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TAG = "v0.1.4"
 DMG = "DevType-0.1.4.dmg"
 CHECKSUM = f"{DMG}.sha256"
+CLAIMS = "devtype-claims.json"
 
 GH_DOUBLE = r'''
 import json, os, pathlib, sys
@@ -202,6 +203,59 @@ class PublicationTests(unittest.TestCase):
         notes = self.repo / "docs/releases"
         notes.mkdir(parents=True)
         (notes / f"{TAG}.md").write_text("# DevType v0.1.4\n\nCurated notes.\n")
+        swift_dir = self.repo / "Sources/ExpanderEngine/AI"
+        swift_dir.mkdir(parents=True)
+        (swift_dir / "AITransformKind.swift").write_text(
+            "public enum AITransformKind {\n"
+            "    public var requiresModel: Bool {\n"
+            "        switch self {\n"
+            "        case .removeMarkdown:\n"
+            "            return false\n"
+            "        case .proofread:\n"
+            "            return true\n"
+            "        }\n"
+            "    }\n"
+            "}\n"
+        )
+        claims_dir = self.repo / "docs/benchmarks"
+        claims_dir.mkdir(parents=True)
+        (claims_dir / CLAIMS).write_text(
+            json.dumps(
+                {
+                    "schemaVersion": 1,
+                    "version": TAG[1:],
+                    "tag": TAG,
+                    "commit": "0" * 40,
+                    "generatedAt": "2026-10-14T00:00:00Z",
+                    "minMacOS": "14.0",
+                    "aiModelMinMacOS": "26.0",
+                    "capabilities": {
+                        "localTransforms": ["removeMarkdown"],
+                        "modelTransforms": ["proofread"],
+                        "totalTransforms": 2,
+                        "localTransformCount": 1,
+                        "modelTransformCount": 1,
+                        "requiresModelSource": "Sources/ExpanderEngine/AI/AITransformKind.swift",
+                    },
+                    "benchmarks": {
+                        "configuration": "release",
+                        "recordedDate": "2026-10-14",
+                        "source": "Tests/ExpanderEngineTests/AuditBenchmarkTests.swift",
+                        "metrics": {
+                            "p3_matcher_20k_keystrokes": {
+                                "label": "P3 matcher x20k keystrokes (longest 61)",
+                                "measuredMs": 1.69,
+                                "ceilingMs": 40,
+                                "unit": "ms",
+                                "method": "min-of-5",
+                            }
+                        },
+                    },
+                },
+                indent=2,
+            )
+            + "\n"
+        )
         (self.repo / ".gitignore").write_text("dist/\n")
         self.git("init", "-q")
         self.git("config", "user.name", "Release Test")
@@ -276,14 +330,16 @@ class PublicationTests(unittest.TestCase):
         publish = next(i for i, c in enumerate(calls) if "--draft=false" in c)
         self.assertTrue(any(c[:2] == ["release", "download"] and DMG in c for c in calls[:publish]))
         self.assertTrue(any(c[:2] == ["release", "download"] and CHECKSUM in c for c in calls[:publish]))
+        self.assertTrue(any(c[:2] == ["release", "download"] and CLAIMS in c for c in calls[:publish]))
         self.assertTrue(any(c[:2] == ["release", "download"] and DMG in c for c in calls[publish + 1:]))
         self.assertTrue(any(c[:2] == ["release", "download"] and CHECKSUM in c for c in calls[publish + 1:]))
-        self.assertEqual(self.state["assets"], [DMG, CHECKSUM])
+        self.assertTrue(any(c[:2] == ["release", "download"] and CLAIMS in c for c in calls[publish + 1:]))
+        self.assertEqual(self.state["assets"], [DMG, CHECKSUM, CLAIMS])
         self.assertFalse(self.state["draft"])
 
     def test_publish_accepts_reversed_asset_order(self):
         self.publish("reverse_asset_order")
-        self.assertEqual(self.state["assets"], [CHECKSUM, DMG])
+        self.assertEqual(self.state["assets"], [CLAIMS, CHECKSUM, DMG])
         self.assertFalse(self.state["draft"])
 
     def test_failed_draft_can_be_retried(self):
@@ -337,28 +393,37 @@ class PublicationTests(unittest.TestCase):
         """
         stale_dmg = b"stale published DMG"
         stale_checksum = f"{hashlib.sha256(stale_dmg).hexdigest()}  {DMG}\n".encode()
+        stale_claims = b'{"stale":true}\n'
         self.state.update(
             exists=True,
             draft=False,
             body="stale notes",
-            assets=[DMG, CHECKSUM],
-            uploaded_files={DMG: stale_dmg.hex(), CHECKSUM: stale_checksum.hex()},
+            assets=[DMG, CHECKSUM, CLAIMS],
+            uploaded_files={
+                DMG: stale_dmg.hex(),
+                CHECKSUM: stale_checksum.hex(),
+                CLAIMS: stale_claims.hex(),
+            },
         )
         new_dmg = b"hot-patched fixture DMG"
         self.write_dist_artifacts(new_dmg)
         new_checksum = (self.repo / "dist" / CHECKSUM).read_bytes()
+        new_claims = (self.repo / "docs/benchmarks" / CLAIMS).read_bytes()
         output = self.publish(extra_env={"DEVTYPE_ALLOW_REPUBLISH": "1"})
         calls = self.state["calls"]
         self.assertTrue(any(c[:2] == ["release", "edit"] for c in calls), "notes must be replaced")
-        self.assertTrue(any(c[:2] == ["release", "upload"] for c in calls), "DMG and checksum must be replaced")
+        self.assertTrue(any(c[:2] == ["release", "upload"] for c in calls), "DMG, checksum, and claims must be replaced")
         self.assertTrue(any(c[:2] == ["release", "download"] and DMG in c for c in calls),
                         "the replacement DMG must be downloaded back and compared")
         self.assertTrue(any(c[:2] == ["release", "download"] and CHECKSUM in c for c in calls),
                         "the replacement checksum must be downloaded back and compared")
+        self.assertTrue(any(c[:2] == ["release", "download"] and CLAIMS in c for c in calls),
+                        "the replacement claims JSON must be downloaded back and compared")
         self.assertEqual(self.state["body"], (self.repo / f"docs/releases/{TAG}.md").read_text())
-        self.assertEqual(self.state["assets"], [DMG, CHECKSUM])
+        self.assertEqual(self.state["assets"], [DMG, CHECKSUM, CLAIMS])
         self.assertEqual(bytes.fromhex(self.state["uploaded_files"][DMG]), new_dmg)
         self.assertEqual(bytes.fromhex(self.state["uploaded_files"][CHECKSUM]), new_checksum)
+        self.assertEqual(bytes.fromhex(self.state["uploaded_files"][CLAIMS]), new_claims)
         # Never silently: the operator has to see what this did to a public release.
         self.assertIn("replacing the published", output)
         self.assertIn("different bytes under the same version", output)
@@ -421,7 +486,7 @@ class PublicationTests(unittest.TestCase):
 
     def test_transient_download_recovers(self):
         self.publish("transient_download")
-        self.assertEqual(self.state["downloads"], 6)
+        self.assertEqual(self.state["downloads"], 8)
 
     def test_transient_upload_recovers(self):
         self.publish("transient_upload")

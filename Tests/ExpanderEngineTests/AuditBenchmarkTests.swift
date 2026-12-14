@@ -18,16 +18,16 @@ import XCTest
 /// read-back, two SHA-256 passes, the atomic write, and the waited snapshot. The digest stays.
 final class AuditBenchmarkTests: XCTestCase {
 
-    /// Ceilings in milliseconds; each comment is the release min-of-N the ceiling derives from.
+    /// Ceilings in milliseconds; latest recorded release timings live in `docs/benchmarks/devtype-claims.json`.
     private enum Ceiling {
-        static let p1TriggerConflicts2000: Double = 25            // 2026-10-14 release 0.88 ms @ 2000; 2026-10-12 was 2.20; 180 ms before TriggerPrefixScan
-        static let p2PrefixIndex2000: Double = 15                 // 2026-10-14 release 0.34 ms @ 2000; 2026-10-12 was 0.51; 118 ms before TriggerPrefixScan
+        static let p1TriggerConflicts2000: Double = 25
+        static let p2PrefixIndex2000: Double = 15
         static let p2ViableExtension8000: Double = 25             // 2,000 hasViableExtension queries @ 8,000 triggers via O(log N) binary search
-        static let p3Matcher20kKeystrokes: Double = 40            // 2026-10-14 release 1.69 ms; 2026-10-12 was 3.39
-        static let p4CachedSearch1kKeystrokes2000: Double = 60    // 2026-10-14 release 0.20 ms at 1,000 and at 2,000; 2026-10-12 was 5.57 / 2.82
-        static let p6Localization200k: Double = 1_500             // 2026-10-14 release 10.74 ms; 2026-10-12 was 131.76
+        static let p3Matcher20kKeystrokes: Double = 40
+        static let p4CachedSearch1kKeystrokes2000: Double = 60
+        static let p6Localization200k: Double = 1_500
         static let r1RegexBound1kKeystrokes: Double = 5_000        // 2026-12-14 debug 1,492 ms (min of 5, loaded host) at 32 regexes; 64 measured 3,476 ms; release not measured
-        static let b1SaveToSnapshot2000: Double = 3_000           // 2026-10-14 release 29.04 ms (min of 7); 2026-10-12 was 266.12 before the off-main hop
+        static let b1SaveToSnapshot2000: Double = 3_000
     }
 
     private func library(_ count: Int) -> [SnippetGroup] {

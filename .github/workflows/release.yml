@@ -181,6 +181,42 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: ./Scripts/publish-release.sh "${GITHUB_REF_NAME}" dist
 
+      - name: Notify Portfolio-VBCR to sync devtype-claims.json
+        env:
+          PORTFOLIO_SYNC_TOKEN: ${{ secrets.PORTFOLIO_SYNC_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_COMMIT: ${{ github.sha }}
+          SOURCE_REPO: ${{ github.repository }}
+        run: |
+          if [[ -z "${PORTFOLIO_SYNC_TOKEN}" ]]; then
+            echo "::notice::PORTFOLIO_SYNC_TOKEN is not configured; Portfolio-VBCR scheduled poll will pick up ${RELEASE_TAG}."
+            exit 0
+          fi
+          RELEASE_VERSION="${RELEASE_TAG#v}"
+          CLAIMS_URL="https://github.com/${SOURCE_REPO}/releases/download/${RELEASE_TAG}/devtype-claims.json"
+          PAYLOAD="$(python3 - "${RELEASE_TAG}" "${RELEASE_VERSION}" "${RELEASE_COMMIT}" "${CLAIMS_URL}" <<'PY'
+          import json, sys
+          tag, version, commit, claims_url = sys.argv[1:]
+          print(json.dumps({
+              "event_type": "devtype-release-published",
+              "client_payload": {
+                  "tag": tag,
+                  "version": version,
+                  "commit": commit,
+                  "claims_url": claims_url,
+              },
+          }))
+          PY
+          )"
+          curl -fsSL \
+            -X POST \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${PORTFOLIO_SYNC_TOKEN}" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/bharathvbcr/Portfolio-VBCR/dispatches" \
+            -d "${PAYLOAD}"
+          echo "dispatched devtype-release-published for ${RELEASE_TAG} to bharathvbcr/Portfolio-VBCR"
+
       - name: Clean up signing keychain and credentials
         if: always()
         run: |
