@@ -130,6 +130,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Cancels active voice dictation and speech playback on system sleep, display sleep,
     /// user switch, or screen lock.
     private var voiceLifecycleObserver: VoiceSystemLifecycleObserver?
+    /// Registration tokens for `ResourceGovernor.shared`, unregistered on termination.
+    private var resourceGovernorTokens: [UUID] = []
     /// §0.3: banner/alert state for an unreadable, unwritable, or conflicted library.
     var libraryHealthToken: UUID?
     /// Continuous vault health observer token (master key ACL, quarantined archives, legacy items).
@@ -198,6 +200,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         // §9.1: start mirroring the unified log into process memory immediately, so the
         // diagnostic report can answer for incidents older than what logd retains.
         DevLogMirror.shared.start()
+        startResourceGovernance()
 
         // §7.5: no-op unless the user opted in AND a day has passed. It reports only a genuine
         // update — never a failure — so a launch without connectivity stays silent. Async and
@@ -311,6 +314,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     public func applicationWillTerminate(_ notification: Notification) {
+        stopResourceGovernance()
         voiceLifecycleObserver?.invalidate()
         voiceLifecycleObserver = nil
         VoiceDictationController.shared.cancelForTermination()
@@ -352,6 +356,30 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         DevTypeLog.app.info("[App] terminate — usage stats flushed")
         UncleanExitSentinel.noteCleanTermination()
+    }
+
+    private func startResourceGovernance() {
+        stopResourceGovernance()
+        WhisperServerController.shared.setDictationActiveProvider {
+            VoiceDictationController.shared.isDictationActive
+        }
+        let governor = ResourceGovernor.shared
+        resourceGovernorTokens = [
+            SnippetSearch.registerWithResourceGovernor(governor),
+            SnippetThumbnailCache.shared.registerWithResourceGovernor(governor),
+            DevLogMirror.shared.registerWithResourceGovernor(governor),
+            WhisperServerController.shared.registerWithResourceGovernor(governor)
+        ]
+        governor.start()
+    }
+
+    private func stopResourceGovernance() {
+        let governor = ResourceGovernor.shared
+        governor.stop()
+        for token in resourceGovernorTokens {
+            governor.unregister(token)
+        }
+        resourceGovernorTokens.removeAll()
     }
 
 }

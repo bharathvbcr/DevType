@@ -1,0 +1,59 @@
+# Scheduled & manual-dispatch XCTMetric resource benchmark workflow.
+#
+# Runs ResourceMetrics.xctestplan on macOS and uploads structured JSON trend
+# artifacts for XCTMemoryMetric (phys_footprint) and XCTCPUMetric without
+# blocking standard pull-request checks.
+name: Resource Metrics
+
+on:
+  schedule:
+    # Weekly Monday at 06:00 UTC.
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+    inputs:
+      enforce_baselines:
+        description: 'Fail the workflow if any XCTMetric average exceeds Tests/ResourceMetricsBaselines.json'
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: resource-metrics-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  resource-metrics:
+    name: XCTMetric benchmarks (macOS 14)
+    runs-on: macos-14
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Toolchain and build cache
+        uses: ./.github/actions/swift-build-cache
+        with:
+          runner: macos-14
+
+      - name: Run ResourceMetrics.xctestplan
+        env:
+          ENFORCE_BASELINES: ${{ inputs.enforce_baselines }}
+        run: |
+          args=(--result-bundle .build/ResourceMetrics.xcresult --output .build/resource-metrics-trend.json)
+          if [[ "${ENFORCE_BASELINES:-false}" == "true" ]]; then
+            args+=(--enforce-baselines)
+          fi
+          ./Scripts/run-resource-metrics.sh "${args[@]}"
+
+      - name: Upload XCTMetric trend artifact
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: resource-metrics-trend-${{ github.sha }}
+          path: .build/resource-metrics-trend.json
+          retention-days: 90
+          if-no-files-found: error

@@ -296,17 +296,18 @@ extension AppDelegate {
         sourceApp: NSRunningApplication?
     ) {
         let picked = AIActionSelection(kind: kind, customInstructions: customInstructions)
-        AITransformFlow.run(
+        AITransformFlow.resolvePromptAndRun(
             input: resolved.text,
-            kind: picked.kind,
+            picked: picked,
             sourceApp: sourceApp,
-            customInstructions: picked.customInstructions,
             forcePreview: picked.requiresPreview,
             replacing: resolved.replacement,
-            loc: loc
-        ) { [weak self] text, app, replacing in
-            self?.injectAIReplacement(text: text, sourceApp: app, replacing: replacing)
-        }
+            nestedSnippetLookup: nestedSnippetLookup(),
+            loc: loc,
+            onInject: { [weak self] text, app, replacing in
+                self?.injectAIReplacement(text: text, sourceApp: app, replacing: replacing)
+            }
+        )
     }
 
     private func presentPaletteSelectionFailure(
@@ -464,8 +465,16 @@ extension AppDelegate {
     }
 
     func presentAIPalette() {
-        AITransformFlow.presentFromHotkey { [weak self] text, sourceApp, replacing in
-            self?.injectAIReplacement(text: text, sourceApp: sourceApp, replacing: replacing)
-        }
+        AITransformFlow.presentFromHotkey(
+            nestedSnippetLookup: { [weak self] in
+                self?.nestedSnippetLookup() ?? { _ in nil }
+            },
+            onSnippetUsed: { [weak self] snippetID in
+                self?.recordAISnippetUsed(snippetID: snippetID, fallback: nil)
+            },
+            onInject: { [weak self] text, sourceApp, replacing in
+                self?.injectAIReplacement(text: text, sourceApp: sourceApp, replacing: replacing)
+            }
+        )
     }
 }

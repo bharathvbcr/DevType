@@ -54,7 +54,7 @@ final class SelectionMonitorThreadingTests: XCTestCase {
         selectedText: @escaping () -> String? = { "picked text" }
     ) -> SelectionMonitor {
         let defaults = UserDefaults(suiteName: "SelectionMonitorThreadingTests.\(UUID().uuidString)")!
-        defaults.set(enabled, forKey: SelectionMonitor.featureEnabledDefaultsKey)
+        defaults.set(enabled, forKey: SelectionMonitor.typedTriggersEnabledDefaultsKey)
         var environment = SelectionMonitor.Environment.fixed()
         environment.frontmostBundleID = { "com.example.app.\(reads.frontmost())" }
         environment.axReads = SelectionMonitor.AXReads(
@@ -158,6 +158,43 @@ final class SelectionMonitorThreadingTests: XCTestCase {
         monitor.waitForRefreshesForTesting()
         XCTAssertEqual(reads.axReadsOnMain + reads.axReadsOffMain, [])
         XCTAssertEqual(reads.frontmostReads, 0)
+    }
+
+    func testFreshDefaultsKeepPassiveMonitoringOffEvenThoughAIDefaultsOn() {
+        let suite = "SelectionMonitorThreadingTests.fresh.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let reads = Reads()
+        var environment = SelectionMonitor.Environment.fixed()
+        environment.frontmostBundleID = { "com.example.app.\(reads.frontmost())" }
+        environment.axReads = SelectionMonitor.AXReads(
+            isProcessTrusted: { reads.read("isProcessTrusted"); return true },
+            queryFocusedElement: { reads.read("queryFocusedElement"); return .available(self.element) },
+            isElementSecure: { _ in reads.read("isElementSecure"); return false },
+            ownerBundleID: { _ in reads.read("ownerBundleID"); return nil },
+            copySelectedText: { _, _ in reads.read("copySelectedText"); return "picked text" }
+        )
+
+        let monitor = SelectionMonitor(defaults: defaults, environment: environment)
+        XCTAssertFalse(monitor.isTypedTriggersEnabled)
+        XCTAssertFalse(monitor.isFeatureEnabled)
+
+        monitor.handleAXNotification()
+        monitor.waitForRefreshesForTesting()
+        XCTAssertEqual(reads.axReadsOnMain + reads.axReadsOffMain, [])
+        XCTAssertEqual(reads.frontmostReads, 0)
+
+        // Enabling typed triggers activates monitoring; disabling master AI stops it again
+        // while leaving speech triggers independent.
+        defaults.set(true, forKey: SelectionMonitor.typedTriggersEnabledDefaultsKey)
+        XCTAssertTrue(monitor.isFeatureEnabled)
+
+        defaults.set(false, forKey: SelectionMonitor.aiEnabledDefaultsKey)
+        XCTAssertFalse(monitor.isFeatureEnabled)
+
+        defaults.set(true, forKey: SelectionMonitor.speechTriggersEnabledDefaultsKey)
+        XCTAssertTrue(monitor.isFeatureEnabled)
     }
 
     /// Focusing an `AXSecureTextField` clears any cached selection and returns before reading

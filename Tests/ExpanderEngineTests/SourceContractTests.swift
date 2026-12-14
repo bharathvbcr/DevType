@@ -784,14 +784,22 @@ final class SourceContractTests: XCTestCase {
     /// The authoring boundary: the snippet editor refuses to save a Custom snippet with no
     /// instructions, so the failure surfaces while the user is writing it rather than at the
     /// moment they type the trigger.
+    ///
+    /// The save-time validation lives in the editor's form state (`SnippetEditorSheet+FormState`)
+    /// since the editor's AI mode was unified; `SnippetEditorFormStateTests` drives it.
     func testSnippetEditorRefusesACustomSnippetWithNoInstructions() throws {
-        let editor = try source("Sources/DevTypeAppCore/SnippetEditorSheet.swift")
+        let formState = try source("Sources/DevTypeAppCore/SnippetEditorSheet+FormState.swift")
+        guard let customCase = formState.range(of: "case .some(.custom):") else {
+            return XCTFail("The editor must recognise a Custom AI snippet when validating the body.")
+        }
+        let afterCustomCase = formState[customCase.upperBound...].prefix(400)
         XCTAssertTrue(
-            editor.contains("AITransformKind.named(selectedAITransform) == .custom"),
-            "The editor must recognise a Custom AI snippet when validating the body."
+            afterCustomCase.contains("AIActionSelection.normalized(replacement) == nil")
+                && afterCustomCase.contains("bodyValidation = .missingCustomInstructions"),
+            "A Custom AI snippet with a blank body must be refused at save time."
         )
         XCTAssertTrue(
-            editor.contains("editor.error.customInstructions"),
+            formState.contains("editor.error.customInstructions"),
             "A refused save must say why, in the user's language."
         )
     }
