@@ -49,6 +49,10 @@ final class AdvancedPreferencesViewController: PreferencesPaneViewController {
     var onLibraryReset: (() -> Void)?
 
     private let secretStore: SecretStore
+    private let operationCenter: AsyncOperationCenter
+    private var operationObserverToken: UUID?
+    let repairProgressRow: AsyncProgressRowView
+
     private let tapThreadSwitch = NSSwitch()
     private let vaultSyncSwitch = NSSwitch()
     private let vaultSyncStatus = DevTypeTheme.makeLabel(
@@ -63,23 +67,44 @@ final class AdvancedPreferencesViewController: PreferencesPaneViewController {
         color: DevTypeTheme.textSecondary,
         wrapping: true
     )
-    private let maintenanceStatus = DevTypeTheme.makeLabel(
+    private(set) var maintenanceStatus = DevTypeTheme.makeLabel(
         "",
         style: .caption2,
         color: DevTypeTheme.statusGreen,
         wrapping: true
     )
     private var secretCleanupButton: NSButton?
-    private var repairSecretStorageButton: NSButton?
+    private(set) var repairSecretStorageButton: NSButton?
     private var resetVaultButton: NSButton?
 
     var vaultSyncStatusTextForTesting: String { vaultSyncStatus.stringValue }
     var isVaultSyncToggleOnForTesting: Bool { vaultSyncSwitch.state == .on }
     var isVaultSyncToggleEnabledForTesting: Bool { vaultSyncSwitch.isEnabled }
 
-    init(secretStore: SecretStore = .shared) {
+    init(
+        secretStore: SecretStore = .shared,
+        operationCenter: AsyncOperationCenter = .shared
+    ) {
         self.secretStore = secretStore
+        self.operationCenter = operationCenter
+        self.repairProgressRow = AsyncProgressRowView(
+            operationCenter: operationCenter,
+            kind: .secretStorageRepair,
+            symbol: "wrench.and.screwdriver"
+        )
         super.init()
+        operationObserverToken = operationCenter.addObserver(deliverInitial: false) { [weak self] _ in
+            self?.refreshRepairButtonState()
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit {
+        if let operationObserverToken {
+            operationCenter.removeObserver(operationObserverToken)
+        }
     }
 
     override func build(into stack: NSStackView) {
@@ -174,7 +199,8 @@ final class AdvancedPreferencesViewController: PreferencesPaneViewController {
         maintenanceButtons.orientation = .horizontal
         maintenanceButtons.spacing = 8
         maintenanceButtons.translatesAutoresizingMaskIntoConstraints = false
-        stackInCard(maintenanceCard, views: [maintenanceButtons, maintenanceStatus])
+        refreshRepairButtonState()
+        stackInCard(maintenanceCard, views: [maintenanceButtons, repairProgressRow, maintenanceStatus])
 
         stack.addArrangedSubview(engineCard)
         stack.addArrangedSubview(vaultSyncCard)
@@ -308,10 +334,15 @@ final class AdvancedPreferencesViewController: PreferencesPaneViewController {
         maintenanceStatus.textColor = DevTypeTheme.statusGreen
     }
 
+    private func refreshRepairButtonState() {
+        repairSecretStorageButton?.isEnabled = !operationCenter.isRunning(.secretStorageRepair)
+    }
+
     /// Offers the one-time system password dialogs, then runs the only interactive keychain pass
     /// in the app. Explained first and never automatic: a keychain prompt the user did not ask for
     /// is exactly what `SecretMenuFlow` refuses to produce.
     @objc private func repairSecretStorage() {
+        guard !operationCenter.isRunning(.secretStorageRepair) else { return }
         let pending = secretStore.accountsNeedingAuthorizationCount()
         guard pending > 0 else {
             maintenanceStatus.stringValue = loc.s("prefs.advanced.secretRepair.none")
@@ -324,24 +355,58 @@ final class AdvancedPreferencesViewController: PreferencesPaneViewController {
             buttons: [loc.s("secret.migrate.continue"), loc.s("common.cancel")]
         ) { [weak self] index in
             guard let self, index == 0 else { return }
-            self.repairSecretStorageButton?.isEnabled = false
-            self.maintenanceStatus.stringValue = self.loc.s("prefs.advanced.secretRepair.running")
-            self.maintenanceStatus.textColor = DevTypeTheme.textSecondary
-            let summary = self.secretStore.migrateLegacy(allowInteraction: true)
-            self.repairSecretStorageButton?.isEnabled = true
-            let outstanding = summary.needsUser + summary.failed
-            if outstanding > 0 {
-                self.maintenanceStatus.stringValue = self.loc.s(
-                    "prefs.advanced.secretRepair.partial",
-                    "\(outstanding)"
-                )
-                self.maintenanceStatus.textColor = DevTypeTheme.accentBright
-            } else {
-                self.maintenanceStatus.stringValue = self.loc.s(
-                    "prefs.advanced.secretRepair.result",
-                    "\(summary.migrated)"
-                )
-                self.maintenanceStatus.textColor = DevTypeTheme.statusGreen
+            let secretStore = self.secretStore
+            self.performSecretStorageRepair(runner: {
+                secretStore.migrateLegacy(allowInteraction: true)
+            })
+        }
+    }
+
+    func performSecretStorageRepair(
+        runner: @escaping () -> SecretMigrationSummary,
+        onFinished: (@MainActor (SecretMigrationSummary) -> Void)? = nil
+    ) {
+        guard let opID = operationCenter.begin(
+            kind: .secretStorageRepair,
+            title: loc.s("prefs.advanced.secretRepair"),
+            detail: loc.s("prefs.advanced.secretRepair.running"),
+            progress: .indeterminate,
+            showsInFloatingHUD: false,
+            blocksPreferencesLocalization: true,
+            singleFlight: true
+        ) else {
+            return
+        }
+        refreshRepairButtonState()
+        maintenanceStatus.stringValue = loc.s("prefs.advanced.secretRepair.running")
+        maintenanceStatus.textColor = DevTypeTheme.textSecondary
+        let center = operationCenter
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let summary = runner()
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    center.finish(id: opID)
+                    guard let self else {
+                        onFinished?(summary)
+                        return
+                    }
+                    self.refreshRepairButtonState()
+                    let outstanding = summary.needsUser + summary.failed
+                    if outstanding > 0 {
+                        self.maintenanceStatus.stringValue = self.loc.s(
+                            "prefs.advanced.secretRepair.partial",
+                            "\(outstanding)"
+                        )
+                        self.maintenanceStatus.textColor = DevTypeTheme.accentBright
+                    } else {
+                        self.maintenanceStatus.stringValue = self.loc.s(
+                            "prefs.advanced.secretRepair.result",
+                            "\(summary.migrated)"
+                        )
+                        self.maintenanceStatus.textColor = DevTypeTheme.statusGreen
+                    }
+                    onFinished?(summary)
+                }
             }
         }
     }

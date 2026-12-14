@@ -156,6 +156,10 @@
 "editor.image.removeConfirm.title" = "この画像の添付を削除しますか？";
 "editor.image.removeConfirm.message" = "この下書きから画像を削除しますか？スニペットを保存するまで保存済み画像は削除されません。";
 "editor.image.removeConfirm.confirm" = "画像を削除";
+"editor.discardConfirm.title" = "未保存の変更を破棄しますか？";
+"editor.discardConfirm.message" = "編集内容が保存されていません。今閉じると変更は失われます。";
+"editor.discardConfirm.confirm" = "変更を破棄";
+"editor.discardConfirm.cancel" = "編集を続ける";
 "editor.preview" = "プレビュー";
 "editor.chars" = "%d 文字";
 "editor.fillins" = "%d 件の入力フィールド";
@@ -295,6 +299,15 @@
 "edit.paste" = "ペースト";
 "edit.delete" = "削除";
 "edit.selectAll" = "すべてを選択";
+"mainMenu.file" = "ファイル";
+"mainMenu.closeWindow" = "ウインドウを閉じる";
+"mainMenu.window" = "ウインドウ";
+"mainMenu.minimize" = "しまう";
+"mainMenu.zoom" = "拡大/縮小";
+"mainMenu.bringAllToFront" = "すべてを手前に移動";
+"mainMenu.hideApp" = "DevType を隠す";
+"mainMenu.hideOthers" = "ほかを隠す";
+"mainMenu.showAll" = "すべてを表示";
 "library.blocked.title" = "スニペットライブラリを読み込めません";
 "library.blocked.body" = "DevType はスニペットを置き換えていません。ディスク上のファイルを上書きしないよう保存を一時停止しています。\n\n%@";
 "library.blocked.banner" = "ライブラリを読み込めません — 保存を一時停止中です。";
