@@ -226,9 +226,11 @@ final class VaultHealthBannerView: NSView {
     )
     private let actionButton: CapsuleButton
     private var onAction: (() -> Void)?
-    private var heightConstraint: NSLayoutConstraint?
+    private var collapsedHeightConstraint: NSLayoutConstraint?
+    private var expandedConstraints: [NSLayoutConstraint] = []
     private var currentTint: NSColor?
 
+    var focusableActionButton: NSButton? { isHidden ? nil : actionButton }
     var messageTextForTesting: String { messageLabel.stringValue }
     var actionButtonForTesting: NSButton { actionButton }
 
@@ -251,8 +253,10 @@ final class VaultHealthBannerView: NSView {
         iconView.imageScaling = .scaleProportionallyUpOrDown
         iconView.setAccessibilityElement(false)
         messageLabel.translatesAutoresizingMaskIntoConstraints = false
-        messageLabel.maximumNumberOfLines = 2
+        messageLabel.maximumNumberOfLines = 0
+        messageLabel.lineBreakMode = .byWordWrapping
         messageLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        messageLabel.setContentCompressionResistancePriority(.required, for: .vertical)
 
         actionButton.target = self
         actionButton.action = #selector(actionTapped)
@@ -276,10 +280,21 @@ final class VaultHealthBannerView: NSView {
             actionButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
             actionButton.centerYAnchor.constraint(equalTo: centerYAnchor)
         ])
-        let height = heightAnchor.constraint(equalToConstant: 0)
-        height.priority = .defaultHigh
-        height.isActive = true
-        heightConstraint = height
+
+        let collapsedHeight = heightAnchor.constraint(equalToConstant: 0)
+        collapsedHeight.priority = .defaultHigh
+        collapsedHeight.isActive = true
+        collapsedHeightConstraint = collapsedHeight
+
+        expandedConstraints = [
+            heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+            iconView.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 10),
+            iconView.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -10),
+            messageLabel.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 10),
+            messageLabel.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -10),
+            actionButton.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 8),
+            actionButton.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -8)
+        ]
 
         dtApplyAccessibility(role: NSAccessibility.Role.group)
         isHidden = true
@@ -309,13 +324,16 @@ final class VaultHealthBannerView: NSView {
         guard let condition else {
             currentTint = nil
             isHidden = true
-            heightConstraint?.constant = 0
+            NSLayoutConstraint.deactivate(expandedConstraints)
+            collapsedHeightConstraint?.isActive = true
+            actionButton.nextKeyView = nil
             setAccessibilityElement(false)
             return
         }
         self.onAction = onAction
         isHidden = false
-        heightConstraint?.constant = 44
+        collapsedHeightConstraint?.isActive = false
+        NSLayoutConstraint.activate(expandedConstraints)
         setAccessibilityElement(true)
 
         let tint = condition.isBlocking ? DevTypeTheme.accent : DevTypeTheme.statusOrange

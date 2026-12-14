@@ -904,8 +904,17 @@ final class SecretManagementTests: XCTestCase {
         XCTAssertTrue(manager.bannerAddSecretButtonForTesting.isHidden)
         XCTAssertEqual(
             manager.lockStatusButtonForTesting.nextKeyView,
+            manager.vaultSyncDetailsButtonForTesting,
+            "Tab order must visit vaultSyncBar controls after the lock status pill"
+        )
+        XCTAssertEqual(
+            manager.vaultSyncDetailsButtonForTesting.nextKeyView,
+            manager.vaultSyncSwitchForTesting
+        )
+        XCTAssertEqual(
+            manager.vaultSyncSwitchForTesting.nextKeyView,
             manager.enableProtectionButtonForTesting,
-            "Visible banner action button must sit in the key view loop after the lock status pill"
+            "Visible banner action button must sit in the key view loop after vaultSyncBar"
         )
 
         manager.enableProtectionButtonForTesting.performClick(nil)
