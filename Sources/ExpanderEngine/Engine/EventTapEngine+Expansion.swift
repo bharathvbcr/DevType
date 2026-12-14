@@ -573,6 +573,17 @@ extension EventTapEngine {
             )
             return
         }
+        if resolved.hasInlineKey {
+            refuseAfterSwallow(
+                reason: TextInjectionPipeline.inlineKeyRefusalMessage,
+                drop: .inlineKeyRefused,
+                erasePlan: erasePlan,
+                swallowed: swallowed,
+                refusePath: InjectRefusalKind.inlineKeyRefusalPath,
+                trace: trace
+            )
+            return
+        }
         if case .abort = inputClock.decide(quiescence) {
             refuseAfterSwallow(
                 reason: "User input after arm — expand aborted",
@@ -688,6 +699,7 @@ extension EventTapEngine {
         erasePlan: ErasePlan,
         swallowed: SwallowedKey,
         refuseContext: PermissionCoordinator.InjectRefuseProvenance? = nil,
+        refusePath: String? = nil,
         trace: ExpansionTraceRecorder? = nil
     ) {
         trace?.cancel()
@@ -704,7 +716,7 @@ extension EventTapEngine {
         }
         let recordOutcome = expansionEnvironment.recordInjectOutcome
         DispatchQueue.main.async {
-            recordOutcome(.refused(reason), refuseContext)
+            recordOutcome(.refused(reason), refuseContext, refusePath)
         }
         endExpansion()
     }

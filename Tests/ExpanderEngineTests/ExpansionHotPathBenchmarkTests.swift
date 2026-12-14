@@ -89,7 +89,7 @@ final class ExpansionHotPathBenchmarkTests: XCTestCase {
                 scheduleOnMain: { _, work in work() }
             )
             env.telemetry = harness.telemetry
-            env.recordInjectOutcome = { _, _ in }
+            env.recordInjectOutcome = { _, _, _ in }
             engine.expansionEnvironment = env
 
             // Drain any async startup observers on main before staging frontmost context.

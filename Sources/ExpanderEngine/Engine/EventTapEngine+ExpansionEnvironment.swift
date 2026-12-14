@@ -41,9 +41,14 @@ extension EventTapEngine {
         var telemetry: InjectTelemetryLog = .shared
         var recordInjectOutcome: (
             _ outcome: PermissionCoordinator.InjectOutcome,
-            _ refuseContext: PermissionCoordinator.InjectRefuseProvenance?
-        ) -> Void = { outcome, refuseContext in
-            PermissionCoordinator.shared.recordInjectOutcome(outcome, refuseContext: refuseContext)
+            _ refuseContext: PermissionCoordinator.InjectRefuseProvenance?,
+            _ path: String?
+        ) -> Void = { outcome, refuseContext, path in
+            PermissionCoordinator.shared.recordInjectOutcome(
+                outcome,
+                refuseContext: refuseContext,
+                path: path
+            )
         }
 
         static let live = ExpansionEnvironment()

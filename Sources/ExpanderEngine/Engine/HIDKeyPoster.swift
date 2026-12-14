@@ -226,6 +226,12 @@ public final class HIDKeyPoster: BackspacePosting {
         case "tab": return CGKeyCode(kVK_Tab)
         case "escape", "esc": return CGKeyCode(kVK_Escape)
         case "space": return CGKeyCode(kVK_Space)
+        case "left", "leftarrow": return CGKeyCode(kVK_LeftArrow)
+        case "right", "rightarrow": return CGKeyCode(kVK_RightArrow)
+        case "up", "uparrow": return CGKeyCode(kVK_UpArrow)
+        case "down", "downarrow": return CGKeyCode(kVK_DownArrow)
+        case "backspace", "delete": return CGKeyCode(kVK_Delete)
+        case "forwarddelete", "fwddelete": return CGKeyCode(kVK_ForwardDelete)
         default: return nil
         }
     }
