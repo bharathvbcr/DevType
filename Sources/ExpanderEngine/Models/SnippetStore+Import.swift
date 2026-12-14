@@ -113,7 +113,10 @@ extension SnippetStore {
 
         // `rmwLock` is already held for this whole read-modify-write; the public
         // `saveGroups` would try to re-acquire it and deadlock.
-        let commit = saveGroupsSerialized(current)
+        let safetyKind: LibraryBackupStore.Kind? = (mode == .replaceGroup && !updatedGroups.isEmpty)
+            ? .preReplaceImport
+            : nil
+        let commit = commitGroupsSerialized(current, safetyKind: safetyKind, bypassLatch: false)
         let summary = ImportSummary(
             mode: mode,
             groupsCreated: created,

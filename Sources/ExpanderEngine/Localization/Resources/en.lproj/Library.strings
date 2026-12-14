@@ -407,6 +407,9 @@
 "library.save.failed" = "Writing the library failed: %@";
 "library.save.banner" = "Last change was not saved.";
 "library.save.reload" = "Reload From Disk";
+"library.backup.banner" = "Saved, but the automatic backup could not be written.";
+"library.backup.title" = "Backup Could Not Be Written";
+"library.backup.body" = "Your library changes were saved, but DevType could not write a rolling backup: %@";
 "library.conflict.title" = "iCloud Sync Conflict";
 "library.conflict.body" = "iCloud reports %d unresolved version(s) of your snippet library. Choose which one wins.";
 "library.conflict.banner" = "iCloud conflict — %d unresolved version(s).";

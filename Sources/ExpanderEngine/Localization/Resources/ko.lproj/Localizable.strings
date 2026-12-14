@@ -51,6 +51,7 @@
 "alert.import.prompt" = "가져오기";
 "alert.import.message" = "DevType 아카이브(.devtypelib), TextExpander 설정 폴더, Espanso 폴더나 .yml 파일, DevType 또는 Raycast .json 파일, .csv 파일, 또는 Alfred .alfredsnippets 아카이브를 선택하세요";
 "alert.import.summary" = "추가 %d · 갱신 %d · 변경 없음 %d";
+"alert.import.backupWarning" = "가져오기는 저장되었지만 안전 백업을 먼저 작성하지 못했습니다.";
 "alert.import.inprogress.title" = "가져오기 이미 진행 중";
 "alert.import.inprogress.message" = "다른 가져오기가 이미 진행 중입니다. 완료될 때까지 기다려 주세요.";
 "alert.import.progress.parsing.title" = "가져오기 준비 중";
