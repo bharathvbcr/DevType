@@ -270,6 +270,10 @@ public enum DiagnosticReport {
         /// Previous-process exit facts from `UncleanExitSentinel`. Empty when this launch did
         /// not find a surviving sentinel. Lines are already path-free and bounded.
         public var uncleanExitLines: [String] = []
+        /// Point-in-time Mach `task_vm_info`, thread CPU, timer cadence, and `ResourceGovernor`
+        /// cache/subprocess summary. Aggregate numbers and finite state labels only — never paths
+        /// or user text.
+        public var resourceSummaryLines: [String] = []
 
         /// Production capture fills these at the subsystem boundary. Public/test callers keep the
         /// array initializer and are projected during formatting for source compatibility.
@@ -320,7 +324,8 @@ public enum DiagnosticReport {
             voicePermissions: VoicePermissionContext? = nil,
             activityHistoryLine: String? = nil,
             debugTraceHealth: DebugTrace.Health? = nil,
-            uncleanExitLines: [String] = []
+            uncleanExitLines: [String] = [],
+            resourceSummaryLines: [String] = []
         ) {
             self.generatedAt = generatedAt
             self.bundleID = bundleID
@@ -361,6 +366,7 @@ public enum DiagnosticReport {
             self.activityHistoryLine = activityHistoryLine
             self.debugTraceHealth = debugTraceHealth
             self.uncleanExitLines = uncleanExitLines
+            self.resourceSummaryLines = resourceSummaryLines
             self.mutedAppsProjection = nil
             self.siblingPathsProjection = nil
             self.injectTelemetryProjection = nil
@@ -570,6 +576,7 @@ public enum DiagnosticReport {
         context.axWriteVerdictProjection = axWriteVerdictProjection
         context.unreachableSnippetProjection = unreachableSnippetProjection
         context.uncleanExitLines = UncleanExitSentinel.lastDiagnosticLines()
+        context.resourceSummaryLines = ProcessResourceSnapshot.capture().diagnosticLines()
         return context
     }
 
@@ -1020,6 +1027,18 @@ public enum DiagnosticReport {
         lines.append("")
         lines.append("-- Opt-in debug trace --")
         lines.append(context.debugTraceHealth?.diagnosticLine ?? "(not captured)")
+        lines.append("")
+        lines.append("-- Process resources & governance (content-free) --")
+        if context.resourceSummaryLines.isEmpty {
+            lines.append("(not captured)")
+        } else {
+            appendBoundedHeaderProjection(
+                boundedHeaderProjection(context.resourceSummaryLines),
+                label: "resource-summary",
+                emptyLine: "(not captured)",
+                to: &lines
+            )
+        }
         lines.append("")
         lines.append("-- Expand gate (live) --")
         lines.append(contentsOf: formatExpandGateLines(context.expandGate))

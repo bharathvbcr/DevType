@@ -466,6 +466,91 @@ public enum SnippetSearch {
         cacheLock.unlock()
     }
 
+    // MARK: Resource Governance
+
+    /// Registers `SnippetSearch`'s static index and query caches with `ResourceGovernor`.
+    @discardableResult
+    public static func registerWithResourceGovernor(_ governor: ResourceGovernor = .shared) -> UUID {
+        governor.register(
+            name: "SnippetSearch",
+            onPressure: { level in handleMemoryPressure(level) },
+            metrics: { resourceCacheMetrics() }
+        )
+    }
+
+    /// Drops folded search indices, query-result cache, and narrowing state on memory pressure.
+    public static func handleMemoryPressure(
+        _ level: ResourceGovernor.MemoryPressureLevel
+    ) -> ResourceGovernor.EvictionOutcome {
+        guard level != .normal else {
+            return ResourceGovernor.EvictionOutcome(
+                participantName: "SnippetSearch",
+                evictedItems: 0,
+                reclaimedBytesEstimate: 0,
+                skippedReason: "normal"
+            )
+        }
+
+        let (evictedCount, reclaimedBytes): (Int, Int) = cacheLock.withLock {
+            let indexCount = cachedIndices.count
+            let queryCount = queryCache.count
+            let narrowingCount = narrowingSlot == nil ? 0 : 1
+            let estimated = estimateCacheBytesLocked()
+            cachedIndices.removeAll(keepingCapacity: false)
+            queryCache.removeAll(keepingCapacity: false)
+            queryCacheKeys.removeAll(keepingCapacity: false)
+            queryCacheHead = 0
+            narrowingSlot = nil
+            return (indexCount + queryCount + narrowingCount, estimated)
+        }
+
+        return ResourceGovernor.EvictionOutcome(
+            participantName: "SnippetSearch",
+            evictedItems: evictedCount,
+            reclaimedBytesEstimate: reclaimedBytes,
+            skippedReason: evictedCount == 0 ? "already-empty" : nil
+        )
+    }
+
+    /// Privacy-safe aggregate metrics for `SnippetSearch` caches (counts only, zero snippet text).
+    public static func resourceCacheMetrics() -> ResourceGovernor.ParticipantMetrics {
+        cacheLock.withLock {
+            let indexCount = cachedIndices.count
+            let indexedEntries = cachedIndices.values.reduce(0) { $0 + $1.count }
+            let queryCount = queryCache.count
+            let estimatedBytes = estimateCacheBytesLocked()
+            let state = "indices=\(indexCount) entries=\(indexedEntries) queries=\(queryCount)"
+            return ResourceGovernor.ParticipantMetrics(
+                name: "SnippetSearch",
+                itemCount: indexCount + queryCount,
+                estimatedBytes: estimatedBytes,
+                state: state
+            )
+        }
+    }
+
+    /// Rough byte estimate for folded character/origin arrays and cached query hits. Caller holds `cacheLock`.
+    private static func estimateCacheBytesLocked() -> Int {
+        var bytes = 0
+        for index in cachedIndices.values {
+            for entry in index.entries {
+                let charCount = entry.trigger.characters.count
+                    + entry.bareTrigger.characters.count
+                    + entry.title.characters.count
+                    + entry.group.characters.count
+                    + entry.body.characters.count
+                    + entry.tags.reduce(0) { $0 + $1.characters.count }
+                // Each FoldedText stores [Character] (~16 B) + [Int] (8 B) per character.
+                bytes = Saturating.adding(bytes, charCount * 24)
+            }
+        }
+        bytes = Saturating.adding(bytes, queryCache.count * 256)
+        if let slot = narrowingSlot {
+            bytes = Saturating.adding(bytes, slot.entryIndices.count * MemoryLayout<Int>.stride)
+        }
+        return bytes
+    }
+
     // MARK: Entry points
 
     /// Existing entry point, unchanged signature.
