@@ -100,6 +100,16 @@ extension AppDelegate {
             OnboardingChecklistStore.shared.markLiveExpansionCompleted(
                 inSetup: self?.isOnboardingVisible == true
             )
+            self?.expansionAnnouncer.announceExpansionSucceeded(snippet)
+        }
+        EventTapEngine.shared.onExpansionRefused = { [weak self] reason in
+            self?.expansionAnnouncer.announceExpansionRefused(reason)
+        }
+        EventTapEngine.shared.onMutedContextChanged = { [weak self] isMuted in
+            self?.expansionAnnouncer.announceMutedContextChanged(isMuted: isMuted)
+        }
+        TextInjectionPipeline.shared.onUndoCompleted = { [weak self] succeeded in
+            self?.expansionAnnouncer.announceUndoCompleted(succeeded: succeeded)
         }
         EventTapEngine.shared.presentFillIn = { title, fields, preview, completion in
             _ = FillInPanel.present(
@@ -134,7 +144,10 @@ extension AppDelegate {
             ToastPanel.show(message, symbol: "exclamationmark.triangle.fill", preempt: true)
         }
         EventTapEngine.shared.onEscapeKey = {
-            VoiceDictationController.shared.cancelActiveDictationIfNeeded()
+            if VoiceDictationController.shared.cancelActiveDictationIfNeeded() {
+                return true
+            }
+            return VoiceSpeechController.shared.cancelActiveSpeechIfNeeded()
         }
     }
 
@@ -150,6 +163,9 @@ extension AppDelegate {
         }
         hotkeyManager.onSpeakSelection = { [weak self] in
             self?.toggleSpeakSelection(nil)
+        }
+        hotkeyManager.onPauseResumeSpeech = { [weak self] in
+            self?.togglePauseSpeaking(nil)
         }
         hotkeyManager.onVoiceDictationReleased = {
             VoiceDictationController.shared.handleCarbonVoiceHotkeyReleased()
@@ -182,6 +198,9 @@ extension AppDelegate {
             if let url = URL(string: urlString) {
                 NSWorkspace.shared.open(url)
             }
+        }
+        hotkeyManager.onRunAITransform = { [weak self] argument in
+            self?.runAITransformHotkey(argument: argument)
         }
         // §4.2: `RegisterEventHotKey` failure used to be a log line and nothing
         // else, so a shortcut another app had claimed just never worked.
@@ -228,18 +247,38 @@ extension AppDelegate {
             return
         }
         let generation = speechSelectionGeneration
-        SelectionReader.readSelectionForExplicitUserAction { [weak self] outcome in
+        speakSelectionReader { [weak self] outcome in
             guard let self, self.speechSelectionGeneration == generation else { return }
-            switch outcome {
-            case .selection(let resolved):
-                guard !SelectionReader.isBlankSelection(resolved.text) else { return }
-                self.speechController.speak(resolved.text)
-            case .failure(let failure):
-                ToastPanel.show(
-                    failure.message(loc: self.loc),
-                    symbol: "exclamationmark.triangle.fill"
-                )
-            }
+            self.handleSpeakSelectionOutcome(outcome)
+        }
+    }
+
+    func handleSpeakSelectionOutcome(_ outcome: SelectionReader.Outcome) {
+        switch outcome {
+        case .selection(let resolved):
+            speakAdmittedSelection(resolved)
+        case .failure(let failure):
+            speakSelectionToastPresenter(
+                failure.message(loc: loc),
+                "exclamationmark.triangle.fill"
+            )
+        }
+    }
+
+    func speakAdmittedSelection(_ resolved: SelectionReader.Result) {
+        switch speechAdmissionGate.validate(selection: resolved) {
+        case .success(let validatedText):
+            guard !SelectionReader.isBlankSelection(validatedText) else { return }
+            // This check only decides the toast. The coordinator's speak(selection:) re-validates
+            // the same result and is what actually refuses a concealed or secure-input selection.
+            speechController.speak(selection: resolved)
+        case .failure(.emptyText):
+            return
+        case .failure(let failure):
+            speakSelectionToastPresenter(
+                loc.s(failure.localizationKey),
+                "exclamationmark.triangle.fill"
+            )
         }
     }
 
@@ -272,16 +311,36 @@ extension AppDelegate {
     @objc func toggleInlineSearch(_ sender: Any?) {
         InlineSearchPanel.toggle { [weak self] pick, sourceApp, selection in
             guard let self else { return }
+            let effectiveMode = InlineSearchPanel.resolvedMode(
+                requested: .insert,
+                sourceApp: sourceApp
+            )
             switch pick {
             case .snippet(let snippet, let action):
-                self.handlePaletteSnippetAction(snippet, action: action, sourceApp: sourceApp)
-            case .command(let command, let insertText):
-                self.handlePaletteCommand(
-                    command,
-                    insertText: insertText,
+                let effectiveAction: InlineSearchPanel.SnippetAction =
+                    (effectiveMode.copiesSelection && action == .expand) ? .copy : action
+                self.handlePaletteSnippetAction(
+                    snippet,
+                    action: effectiveAction,
                     sourceApp: sourceApp,
                     selection: selection
                 )
+            case .command(let command, let insertText):
+                if effectiveMode.copiesSelection {
+                    self.handleCopyPaletteCommand(
+                        command,
+                        insertText: insertText,
+                        sourceApp: sourceApp,
+                        selection: selection
+                    )
+                } else {
+                    self.handlePaletteCommand(
+                        command,
+                        insertText: insertText,
+                        sourceApp: sourceApp,
+                        selection: selection
+                    )
+                }
             }
         }
     }
@@ -289,13 +348,16 @@ extension AppDelegate {
     func handlePaletteSnippetAction(
         _ snippet: SnippetModel,
         action: InlineSearchPanel.SnippetAction,
-        sourceApp: NSRunningApplication?
+        sourceApp: NSRunningApplication?,
+        selection: SelectionReader.Outcome? = nil
     ) {
         switch action {
         case .expand:
-            expandFromSearch(snippet, sourceApp: sourceApp)
+            expandFromSearch(snippet, sourceApp: sourceApp, selection: selection)
         case .copy:
             copyToClipboard(snippet)
+        case .togglePin:
+            togglePinSnippetFromPalette(snippet)
         case .edit:
             editSnippetFromPalette(snippet)
         case .duplicate:
@@ -303,6 +365,85 @@ extension AppDelegate {
         case .delete:
             confirmDeleteSnippetFromPalette(snippet)
         }
+    }
+
+    private func togglePinSnippetFromPalette(_ snippet: SnippetModel) {
+        guard !snippet.isSecret else { return }
+        let store = SnippetStore.shared
+        var nextPinned = !snippet.isPinned
+        let result = store.mutateGroups { latest in
+            for gi in latest.indices {
+                if let si = latest[gi].snippets.firstIndex(where: { $0.id == snippet.id }) {
+                    nextPinned = !latest[gi].snippets[si].isPinned
+                    latest[gi].snippets[si].isPinned = nextPinned
+                    return true
+                }
+            }
+            return false
+        }
+        if case .saved = result {
+            CommandPaletteCatalog.invalidateCache()
+            let key = nextPinned ? "palette.snippet.pinned.toast" : "palette.snippet.unpinned.toast"
+            ToastPanel.show(
+                loc.s(key, snippet.displayTitle),
+                symbol: nextPinned ? "pin.fill" : "pin.slash"
+            )
+        }
+    }
+
+    func runAITransformHotkey(argument: String) {
+        guard !HotkeyPreferences.shortcutsDisabled else { return }
+        let groups = SnippetStore.shared.loadGroups()
+        switch AICommandRegistry.resolveHotkeyArgument(argument, in: groups) {
+        case .builtIn(let kind):
+            AITransformFlow.presentFromDirectHotkey(
+                selection: AIActionSelection(kind: kind),
+                loc: loc,
+                nestedSnippetLookup: { [weak self] in
+                    self?.nestedSnippetLookup() ?? { _ in nil }
+                },
+                onInject: { [weak self] text, app, replacing in
+                    self?.injectAIReplacement(text: text, sourceApp: app, replacing: replacing)
+                }
+            )
+        case .snippet(let snippet, _):
+            guard let picked = AIActionSelection.forSnippet(snippet) else {
+                showMissingAIHotkeyToast()
+                return
+            }
+            AITransformFlow.presentFromDirectHotkey(
+                selection: picked,
+                loc: loc,
+                nestedSnippetLookup: { [weak self] in
+                    self?.nestedSnippetLookup() ?? { _ in nil }
+                },
+                onSnippetUsed: { [weak self] snippetID in
+                    self?.recordAISnippetUsed(snippetID: snippetID, fallback: snippet)
+                },
+                onInject: { [weak self] text, app, replacing in
+                    self?.injectAIReplacement(text: text, sourceApp: app, replacing: replacing)
+                }
+            )
+        case .missingOrDisabledSnippet, .invalidReference:
+            showMissingAIHotkeyToast()
+        }
+    }
+
+    func recordAISnippetUsed(snippetID: UUID, fallback: SnippetModel?) {
+        SnippetStore.shared.incrementUsage(for: snippetID)
+        if let snippet = fallback
+            ?? SnippetStore.shared.loadGroups().flatMap(\.snippets).first(where: { $0.id == snippetID }) {
+            recordRecent(snippet)
+        }
+    }
+
+    private func showMissingAIHotkeyToast() {
+        ToastPanel.show(
+            loc.s("ai.hotkey.missing.title"),
+            detail: loc.s("ai.hotkey.missing.message"),
+            symbol: "exclamationmark.triangle.fill",
+            preempt: true
+        )
     }
 
     private func editSnippetFromPalette(_ snippet: SnippetModel) {

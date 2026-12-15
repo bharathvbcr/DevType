@@ -1069,7 +1069,7 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
         let triggerless = SnippetModel(title: "Notes", triggerKeyword: "", replacementText: "notes")
         let store = try makeStore(snippets: [alpha, beta, triggerless])
 
-        // 1. SnippetManagerViewController (density control, snippet rows preserving enableSwitch, group rows)
+        // 1. SnippetManagerViewController (density control, snippet rows preserving enableSwitch & pinButton, sidebar rows)
         SnippetManagerViewController.libraryOverride = store
         defer { SnippetManagerViewController.libraryOverride = nil }
         let manager = SnippetManagerViewController()
@@ -1077,29 +1077,40 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
         XCTAssertEqual(manager.densityControl.accessibilityLabel(), loc.s("ax.manager.density"))
 
         var snippetRows: [NSView] = []
-        var allowedSwitches = Set<ObjectIdentifier>()
+        var allowedInteractiveChildren = Set<ObjectIdentifier>()
         for row in 0..<manager.numberOfRows(in: manager.tableView) {
             if let cell = manager.tableView(manager.tableView, viewFor: nil, row: row) {
                 snippetRows.append(cell)
                 let switches = descendants(of: cell).compactMap { $0 as? NSSwitch }
+                let buttons = descendants(of: cell).compactMap { $0 as? NSButton }
                 XCTAssertEqual(switches.count, 1)
+                XCTAssertEqual(buttons.count, 1)
                 let toggle = try XCTUnwrap(switches.first)
-                allowedSwitches.insert(ObjectIdentifier(toggle))
-                XCTAssertEqual(cell.accessibilityChildren() as? [NSView], [toggle])
+                let pinButton = try XCTUnwrap(buttons.first)
+                allowedInteractiveChildren.insert(ObjectIdentifier(toggle))
+                allowedInteractiveChildren.insert(ObjectIdentifier(pinButton))
+                XCTAssertEqual(cell.accessibilityChildren() as? [NSView], [toggle, pinButton])
             }
         }
         var groupRows: [NSView] = []
-        let groupCount = manager.outlineView(manager.groupOutline, numberOfChildrenOfItem: nil)
-        for idx in 0..<groupCount {
-            let item = manager.outlineView(manager.groupOutline, child: idx, ofItem: nil)
-            if let cell = manager.outlineView(manager.groupOutline, viewFor: nil, item: item) {
-                groupRows.append(cell)
+        let sectionCount = manager.outlineView(manager.groupOutline, numberOfChildrenOfItem: nil)
+        for idx in 0..<sectionCount {
+            let sectionItem = manager.outlineView(manager.groupOutline, child: idx, ofItem: nil)
+            if let headerCell = manager.outlineView(manager.groupOutline, viewFor: nil, item: sectionItem) {
+                groupRows.append(headerCell)
+            }
+            let childCount = manager.outlineView(manager.groupOutline, numberOfChildrenOfItem: sectionItem)
+            for childIdx in 0..<childCount {
+                let childItem = manager.outlineView(manager.groupOutline, child: childIdx, ofItem: sectionItem)
+                if let cell = manager.outlineView(manager.groupOutline, viewFor: nil, item: childItem) {
+                    groupRows.append(cell)
+                }
             }
         }
         assertAccessibilityTreeAudit(
             in: manager.view,
             extraRows: snippetRows + groupRows,
-            allowedInteractiveChildrenInRows: allowedSwitches,
+            allowedInteractiveChildrenInRows: allowedInteractiveChildren,
             context: "SnippetManagerViewController"
         )
 

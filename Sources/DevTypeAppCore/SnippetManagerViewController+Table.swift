@@ -2,15 +2,18 @@ import AppKit
 import Carbon.HIToolbox
 import ExpanderEngine
 
-/// One snippet row: enable switch, title + preview, trigger pill, usage count.
+/// One snippet row: enable switch, pin button, title + preview + tags, trigger pill, usage count.
 private final class SnippetRowView: NSView {
     /// Longest trigger the pill may show before it truncates. Past this the row's
     /// title and preview would be starved of space.
     private static let maxPillWidth: CGFloat = 150
+    private static let maxVisibleTags = 3
 
     let enableSwitch = NSSwitch()
+    let pinButton = NSButton()
     private let titleLabel = DevTypeTheme.makeLabel("", style: .body, weight: .semibold, color: DevTypeTheme.textPrimary)
     private let previewLabel = MarqueeLabel(style: .caption2, color: DevTypeTheme.textSecondary)
+    private let tagsStack = NSStackView()
     private let triggerPill = PillBadgeView(text: "", tint: DevTypeTheme.accent, style: .caption2, weight: .bold, family: .monospaced, truncates: true)
     private let usageLabel = DevTypeTheme.makeLabel("", style: .tiny, weight: .medium, family: .monospaced, color: DevTypeTheme.textTertiary)
     private let textStack = NSStackView()
@@ -33,6 +36,15 @@ private final class SnippetRowView: NSView {
         super.init(frame: frameRect)
         enableSwitch.translatesAutoresizingMaskIntoConstraints = false
         enableSwitch.controlSize = .small
+
+        pinButton.translatesAutoresizingMaskIntoConstraints = false
+        pinButton.isBordered = false
+        pinButton.title = ""
+        pinButton.imagePosition = .imageOnly
+        pinButton.imageScaling = .scaleProportionallyDown
+        pinButton.setContentHuggingPriority(.required, for: .horizontal)
+        pinButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+
         titleLabel.lineBreakMode = .byTruncatingTail
         usageLabel.alignment = .right
         triggerPill.maximumWidth = Self.maxPillWidth
@@ -43,6 +55,13 @@ private final class SnippetRowView: NSView {
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
+        tagsStack.orientation = .horizontal
+        tagsStack.alignment = .centerY
+        tagsStack.spacing = 4
+        tagsStack.translatesAutoresizingMaskIntoConstraints = false
+        tagsStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        tagsStack.isHidden = true
+
         textStack.orientation = .vertical
         textStack.alignment = .leading
         textStack.spacing = 1
@@ -50,6 +69,7 @@ private final class SnippetRowView: NSView {
         textStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         textStack.addArrangedSubview(titleLabel)
         textStack.addArrangedSubview(previewLabel)
+        textStack.addArrangedSubview(tagsStack)
 
         // Trailing metrics live in a stack so the usage counter can be *removed*
         // from layout when it is zero. The old fixed 24pt reservation meant the
@@ -82,6 +102,7 @@ private final class SnippetRowView: NSView {
         thumbnail.setAccessibilityElement(false)
         addSubview(thumbnail)
         addSubview(enableSwitch)
+        addSubview(pinButton)
         addSubview(textStack)
         addSubview(metricsStack)
         addSubview(separator)
@@ -93,6 +114,11 @@ private final class SnippetRowView: NSView {
             enableSwitch.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
             enableSwitch.centerYAnchor.constraint(equalTo: centerYAnchor, constant: centreOffset),
 
+            pinButton.leadingAnchor.constraint(equalTo: enableSwitch.trailingAnchor, constant: 6),
+            pinButton.centerYAnchor.constraint(equalTo: centerYAnchor, constant: centreOffset),
+            pinButton.widthAnchor.constraint(equalToConstant: 20),
+            pinButton.heightAnchor.constraint(equalToConstant: 20),
+
             // Both labels span the whole text column, and the column spans the
             // whole row. As a `<=`, the stack settled at whatever its widest
             // label measured — so a preview one point past its own measured
@@ -103,7 +129,7 @@ private final class SnippetRowView: NSView {
             titleLabel.widthAnchor.constraint(equalTo: textStack.widthAnchor),
             previewLabel.widthAnchor.constraint(equalTo: textStack.widthAnchor),
 
-            thumbnail.leadingAnchor.constraint(equalTo: enableSwitch.trailingAnchor, constant: 12),
+            thumbnail.leadingAnchor.constraint(equalTo: pinButton.trailingAnchor, constant: 8),
             thumbnail.centerYAnchor.constraint(equalTo: centerYAnchor, constant: centreOffset),
             thumbnail.heightAnchor.constraint(lessThanOrEqualToConstant: SnippetThumbnailCache.thumbnailEdge),
 
@@ -114,7 +140,7 @@ private final class SnippetRowView: NSView {
             metricsStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
             metricsStack.centerYAnchor.constraint(equalTo: centerYAnchor, constant: centreOffset),
 
-            separator.leadingAnchor.constraint(equalTo: enableSwitch.trailingAnchor, constant: 12),
+            separator.leadingAnchor.constraint(equalTo: pinButton.trailingAnchor, constant: 8),
             separator.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
             separator.bottomAnchor.constraint(equalTo: bottomAnchor)
         ])
@@ -199,6 +225,46 @@ private final class SnippetRowView: NSView {
         }
     }
 
+    private func configureTags(for snippet: SnippetModel, isCompact: Bool) {
+        for subview in tagsStack.arrangedSubviews {
+            tagsStack.removeArrangedSubview(subview)
+            subview.removeFromSuperview()
+        }
+        let cleaned = snippet.tags
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !isCompact, !cleaned.isEmpty else {
+            tagsStack.isHidden = true
+            return
+        }
+        tagsStack.isHidden = false
+        let visible = cleaned.prefix(Self.maxVisibleTags)
+        let overflowCount = cleaned.count - visible.count
+        for tag in visible {
+            let pill = PillBadgeView(
+                text: "#\(tag)",
+                tint: DevTypeTheme.textSecondary,
+                style: .micro,
+                weight: .medium,
+                truncates: true
+            )
+            pill.maximumWidth = 68
+            pill.setAccessibilityElement(false)
+            tagsStack.addArrangedSubview(pill)
+        }
+        if overflowCount > 0 {
+            let overflowPill = PillBadgeView(
+                text: "+\(overflowCount)",
+                tint: DevTypeTheme.textTertiary,
+                style: .micro,
+                weight: .semibold,
+                truncates: false
+            )
+            overflowPill.setAccessibilityElement(false)
+            tagsStack.addArrangedSubview(overflowPill)
+        }
+    }
+
     /// §4.5: `usageCount` is passed in rather than read from `snippet.usageCount`
     /// — usage now lives in a coalesced sidecar and the model field is legacy.
     ///
@@ -208,10 +274,25 @@ private final class SnippetRowView: NSView {
     func configure(with snippet: SnippetModel, usageCount: Int, isCompact: Bool = false) {
         let loc = LocalizationManager.shared
         enableSwitch.state = snippet.enabled ? .on : .off
+        pinButton.image = DevTypeTheme.tintedSymbol(
+            snippet.isPinned ? "pin.fill" : "pin",
+            size: 11,
+            weight: snippet.isPinned ? .semibold : .regular,
+            color: snippet.isPinned ? DevTypeTheme.accent : DevTypeTheme.textTertiary
+        )
+        pinButton.toolTip = loc.s(snippet.isPinned ? "manager.snippet.unpin" : "manager.snippet.pin")
+        pinButton.setAccessibilityElement(true)
+        pinButton.setAccessibilityRole(.button)
+        pinButton.setAccessibilityLabel(
+            loc.s(snippet.isPinned ? "ax.snippetRow.unpin" : "ax.snippetRow.pin", snippet.displayTitle)
+        )
+        pinButton.setAccessibilityValue(loc.s(snippet.isPinned ? "ax.pinned" : "ax.notPinned"))
+
         titleLabel.stringValue = snippet.displayTitle
         titleLabel.textColor = snippet.enabled ? DevTypeTheme.textPrimary : DevTypeTheme.textTertiary
         titleLabel.font = isCompact ? DevTypeTheme.font(.footnote, .semibold) : DevTypeTheme.font(.body, .semibold)
         configureThumbnail(for: snippet, isCompact: isCompact)
+        configureTags(for: snippet, isCompact: isCompact)
 
         // The filename is the least informative thing about an image, and the thumbnail beside
         // it now carries the identity. Say what the row *is*, and leave the path to the tooltip
@@ -259,8 +340,8 @@ private final class SnippetRowView: NSView {
                 // §5.2: enabled/disabled is spoken, not conveyed by dimming alone.
                 value: loc.s(snippet.enabled ? "ax.enabled" : "ax.disabled"),
                 help: loc.s("ax.snippetRow.help", usageCount),
-                // The switch stays an element in its own right so VO can flip it.
-                interactiveChildren: [enableSwitch]
+                // The switch and pin toggle stay elements in their own right so VO can activate them.
+                interactiveChildren: [enableSwitch, pinButton]
             )
         )
     }
@@ -373,21 +454,144 @@ private final class GroupRowView: NSView {
         )
     }
 }
+private final class SidebarSectionHeaderView: NSView {
+    private let titleLabel = DevTypeTheme.makeLabel("", style: .tiny, weight: .bold, color: DevTypeTheme.textTertiary)
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.lineBreakMode = .byTruncatingTail
+        addSubview(titleLabel)
+        NSLayoutConstraint.activate([
+            titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            titleLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor)
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func configure(title: String) {
+        titleLabel.stringValue = title.uppercased()
+        titleLabel.setAccessibilityElement(false)
+        dtApplyAccessibility(
+            role: NSAccessibility.Role.group,
+            label: title
+        )
+    }
+}
+
 extension SnippetManagerViewController {
-    // MARK: - Outline (groups)
+    // MARK: - Outline (Smart Views, Nested Groups, Tags)
+
+    var visibleSidebarSections: [SnippetManagerSidebarSection] {
+        sidebarTags.isEmpty ? [.smartViews, .groups] : [.smartViews, .groups, .tags]
+    }
+
+    func sidebarNode(for key: SidebarNodeKey) -> SidebarNode {
+        if let existing = sidebarNodes[key] { return existing }
+        let created = SidebarNode(key: key)
+        sidebarNodes[key] = created
+        return created
+    }
+
+    func selectSidebarRow(for selection: SnippetManagerSidebarSelection) {
+        switch selection {
+        case .allSnippets, .pinned:
+            groupOutline.expandItem(sidebarNode(for: .section(.smartViews)))
+        case .group(let id):
+            groupOutline.expandItem(sidebarNode(for: .section(.groups)))
+            for ancestorID in groupTree.ancestorIDs(of: id).reversed() {
+                groupOutline.expandItem(sidebarNode(for: .group(ancestorID)))
+            }
+        case .tag:
+            if visibleSidebarSections.contains(.tags) {
+                groupOutline.expandItem(sidebarNode(for: .section(.tags)))
+            }
+        }
+        let targetNode = sidebarNode(for: SidebarNodeKey.from(selection))
+        let row = groupOutline.row(forItem: targetNode)
+        if row >= 0 {
+            groupOutline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        }
+    }
 
     func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {
-        item == nil ? groups.count + 1 : 0
+        guard let node = item as? SidebarNode else {
+            return visibleSidebarSections.count
+        }
+        switch node.key {
+        case .section(.smartViews):
+            return 2
+        case .section(.groups):
+            return groupTree.rootGroups().count
+        case .section(.tags):
+            return sidebarTags.count
+        case .group(let id):
+            return groupTree.children(of: id).count
+        case .allSnippets, .pinned, .tag:
+            return 0
+        }
     }
 
     func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any {
-        if index == 0 { return "all" as NSString }
-        return groups[index - 1]
+        guard let node = item as? SidebarNode else {
+            return sidebarNode(for: .section(visibleSidebarSections[index]))
+        }
+        switch node.key {
+        case .section(.smartViews):
+            return sidebarNode(for: index == 0 ? .allSnippets : .pinned)
+        case .section(.groups):
+            let root = groupTree.rootGroups()[index]
+            return sidebarNode(for: .group(root.id))
+        case .section(.tags):
+            return sidebarNode(for: .tag(sidebarTags[index].name))
+        case .group(let id):
+            let child = groupTree.children(of: id)[index]
+            return sidebarNode(for: .group(child.id))
+        case .allSnippets, .pinned, .tag:
+            return sidebarNode(for: .allSnippets)
+        }
     }
 
-    func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool { false }
+    func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool {
+        guard let node = item as? SidebarNode else { return false }
+        switch node.key {
+        case .section(.smartViews):
+            return true
+        case .section(.groups):
+            return !groupTree.rootGroups().isEmpty
+        case .section(.tags):
+            return !sidebarTags.isEmpty
+        case .group(let id):
+            return groupTree.hasChildren(id)
+        case .allSnippets, .pinned, .tag:
+            return false
+        }
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, shouldSelectItem item: Any) -> Bool {
+        guard let node = item as? SidebarNode else { return false }
+        if case .section = node.key { return false }
+        return true
+    }
 
     func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
+        guard let node = item as? SidebarNode else { return nil }
+        if case .section(let section) = node.key {
+            let headerID = NSUserInterfaceItemIdentifier("sidebarSectionHeader")
+            let header: SidebarSectionHeaderView
+            if let reused = outlineView.makeView(withIdentifier: headerID, owner: self) as? SidebarSectionHeaderView {
+                header = reused
+            } else {
+                header = SidebarSectionHeaderView()
+                header.identifier = headerID
+            }
+            header.configure(title: loc.s(section.localizationKey))
+            return header
+        }
+
         let identifier = NSUserInterfaceItemIdentifier("groupRow")
         let row: GroupRowView
         if let reused = outlineView.makeView(withIdentifier: identifier, owner: self) as? GroupRowView {
@@ -396,15 +600,10 @@ extension SnippetManagerViewController {
             row = GroupRowView()
             row.identifier = identifier
         }
-        if let group = item as? SnippetGroup {
-            row.configure(
-                symbol: group.symbol,
-                name: group.name,
-                count: group.snippets.count,
-                tint: DevTypeTheme.tint(forGroupColorHex: group.colorHex),
-                enabled: group.enabled
-            )
-        } else {
+        switch node.key {
+        case .section:
+            break
+        case .allSnippets:
             row.configure(
                 symbol: "square.stack.3d.up.fill",
                 name: loc.s("manager.group.all"),
@@ -412,6 +611,38 @@ extension SnippetManagerViewController {
                 // flattened array was allocated and discarded to produce one integer.
                 count: groups.reduce(0) { $0 + $1.snippets.count },
                 tint: DevTypeTheme.accent,
+                enabled: true
+            )
+        case .pinned:
+            let pinnedCount = groups.reduce(0) { partial, group in
+                partial + group.snippets.reduce(0) { $0 + ($1.isPinned ? 1 : 0) }
+            }
+            row.configure(
+                symbol: "pin.fill",
+                name: loc.s("manager.sidebar.pinned"),
+                count: pinnedCount,
+                tint: DevTypeTheme.accent,
+                enabled: true
+            )
+        case .group(let id):
+            if let group = groupTree.group(for: id) {
+                row.configure(
+                    symbol: group.symbol,
+                    name: group.name,
+                    count: groupTree.totalSnippetCount(inSubtreeOf: group.id),
+                    tint: DevTypeTheme.tint(forGroupColorHex: group.colorHex),
+                    enabled: group.enabled
+                )
+            }
+        case .tag(let name):
+            let tagCount = sidebarTags.first {
+                $0.name.caseInsensitiveCompare(name) == .orderedSame
+            }?.count ?? 0
+            row.configure(
+                symbol: "tag.fill",
+                name: "#\(name)",
+                count: tagCount,
+                tint: DevTypeTheme.textSecondary,
                 enabled: true
             )
         }
@@ -429,25 +660,24 @@ extension SnippetManagerViewController {
         let row = groupOutline.selectedRow
         guard row >= 0 else { return }
         hasResolvedInitialGroupSelection = true
-        // `reloadGroups` set `selectedGroupID` to match and re-filters the table itself, with
+        // `reloadGroups` set `sidebarSelection` to match and re-filters the table itself, with
         // the mutation clamp; re-filtering here first would lose the selection it clamps.
         guard !isSyncingGroupOutline else { return }
         pendingMutationSelectionClamp = false
-        if row == 0 {
-            selectedGroupID = nil
-        } else if row - 1 < groups.count {
-            selectedGroupID = groups[row - 1].id
+        guard let node = groupOutline.item(atRow: row) as? SidebarNode,
+              let nextSelection = node.key.selection else {
+            return
         }
+        sidebarSelection = nextSelection
         applyFilterAndReloadTable()
     }
 
-    // MARK: Group drag-to-reorder
+    // MARK: Group drag-to-reparent / reorder & snippet drop onto sidebar
 
     func outlineView(_ outlineView: NSOutlineView, pasteboardWriterForItem item: Any) -> NSPasteboardWriting? {
-        guard let group = item as? SnippetGroup else { return nil }
-        let pasteboardItem = NSPasteboardItem()
-        pasteboardItem.setString(group.id.uuidString, forType: .string)
-        return pasteboardItem
+        guard let node = item as? SidebarNode,
+              case .group(let groupID) = node.key else { return nil }
+        return SnippetManagerDragPayload.makeGroupItem(id: groupID)
     }
 
     func outlineView(
@@ -456,10 +686,42 @@ extension SnippetManagerViewController {
         proposedItem item: Any?,
         proposedChildIndex index: Int
     ) -> NSDragOperation {
-        guard item == nil,
-              index >= 1,
-              info.draggingPasteboard.types?.contains(.string) == true else { return [] }
-        return .move
+        let pasteboard = info.draggingPasteboard
+        let snippetIDs = SnippetManagerDragPayload.snippetIDs(from: pasteboard)
+        if !snippetIDs.isEmpty {
+            guard let node = item as? SidebarNode else { return [] }
+            switch node.key {
+            case .group:
+                if index != NSOutlineViewDropOnItemIndex {
+                    outlineView.setDropItem(item, dropChildIndex: NSOutlineViewDropOnItemIndex)
+                }
+                return .move
+            case .pinned, .tag:
+                if index != NSOutlineViewDropOnItemIndex {
+                    outlineView.setDropItem(item, dropChildIndex: NSOutlineViewDropOnItemIndex)
+                }
+                return .copy
+            case .section, .allSnippets:
+                return []
+            }
+        }
+
+        if let draggedGroupID = SnippetManagerDragPayload.groupID(from: pasteboard) {
+            guard let node = item as? SidebarNode else { return [] }
+            switch node.key {
+            case .section(.groups):
+                guard index >= 0,
+                      groupTree.canReparent(groupID: draggedGroupID, toParent: nil) else { return [] }
+                return .move
+            case .group(let targetGroupID):
+                guard groupTree.canReparent(groupID: draggedGroupID, toParent: targetGroupID) else { return [] }
+                return .move
+            case .section, .allSnippets, .pinned, .tag:
+                return []
+            }
+        }
+
+        return []
     }
 
     func outlineView(
@@ -468,33 +730,106 @@ extension SnippetManagerViewController {
         item: Any?,
         childIndex index: Int
     ) -> Bool {
-        guard item == nil,
-              let raw = info.draggingPasteboard.string(forType: .string),
-              let id = UUID(uuidString: raw),
-              let from = groups.firstIndex(where: { $0.id == id }) else { return false }
-        // §4.6: undoable reorder.
-        mutate(
-            loc.s("manager.undo.reorderGroups"),
-            onCommit: { self.selectedGroupID = id }
-        ) { groups in
-            guard let source = groups.firstIndex(where: { $0.id == id }) else { return }
-            let group = groups.remove(at: source)
-            var destination = index - 1
-            if source < destination { destination -= 1 }
-            destination = max(0, min(destination, groups.count))
-            groups.insert(group, at: destination)
+        guard let node = item as? SidebarNode else { return false }
+        let pasteboard = info.draggingPasteboard
+
+        let snippetIDs = SnippetManagerDragPayload.snippetIDs(from: pasteboard)
+        if !snippetIDs.isEmpty {
+            let draggedSet = Set(snippetIDs)
+            switch node.key {
+            case .group(let destID):
+                mutate(loc.s("manager.bulk.moveToGroup")) { groups in
+                    guard let destGI = groups.firstIndex(where: { $0.id == destID }) else { return }
+                    var moved: [SnippetModel] = []
+                    for gi in groups.indices {
+                        if groups[gi].id == destID { continue }
+                        moved.append(contentsOf: groups[gi].snippets.filter { draggedSet.contains($0.id) })
+                        groups[gi].snippets.removeAll { draggedSet.contains($0.id) }
+                    }
+                    groups[destGI].snippets.append(contentsOf: moved)
+                }
+                return true
+            case .pinned:
+                mutate(loc.s("manager.bulk.pin")) { groups in
+                    for gi in groups.indices {
+                        for si in groups[gi].snippets.indices where draggedSet.contains(groups[gi].snippets[si].id) {
+                            groups[gi].snippets[si].isPinned = true
+                        }
+                    }
+                }
+                return true
+            case .tag(let tagName):
+                mutate(loc.s("manager.bulk.manageTags")) { groups in
+                    for gi in groups.indices {
+                        for si in groups[gi].snippets.indices where draggedSet.contains(groups[gi].snippets[si].id) {
+                            groups[gi].snippets[si].tags = BulkTagEditPlan.apply(
+                                to: groups[gi].snippets[si].tags,
+                                add: [tagName],
+                                remove: []
+                            )
+                        }
+                    }
+                }
+                return true
+            case .section, .allSnippets:
+                return false
+            }
         }
-        _ = from
+
+        guard let draggedID = SnippetManagerDragPayload.groupID(from: pasteboard) else { return false }
+        let targetParentID: UUID?
+        switch node.key {
+        case .section(.groups):
+            targetParentID = nil
+        case .group(let targetID):
+            targetParentID = targetID
+        case .section, .allSnippets, .pinned, .tag:
+            return false
+        }
+
+        guard groupTree.canReparent(groupID: draggedID, toParent: targetParentID) else { return false }
+
+        mutateValidated(
+            loc.s("manager.undo.reorderGroups"),
+            onCommit: {
+                self.sidebarSelection = .group(draggedID)
+            }
+        ) { groups in
+            let tree = SnippetGroupTree(groups: groups)
+            guard tree.canReparent(groupID: draggedID, toParent: targetParentID),
+                  let sourceIndex = groups.firstIndex(where: { $0.id == draggedID }) else {
+                return false
+            }
+            var movedGroup = groups.remove(at: sourceIndex)
+            movedGroup.parentID = targetParentID
+
+            if index >= 0 {
+                let remainingSiblings = SnippetGroupTree(groups: groups).children(of: targetParentID)
+                if index < remainingSiblings.count,
+                   let anchorIndex = groups.firstIndex(where: { $0.id == remainingSiblings[index].id }) {
+                    groups.insert(movedGroup, at: anchorIndex)
+                } else if let lastSibling = remainingSiblings.last,
+                          let lastIndex = groups.firstIndex(where: { $0.id == lastSibling.id }) {
+                    groups.insert(movedGroup, at: lastIndex + 1)
+                } else if let parentID = targetParentID,
+                          let parentIndex = groups.firstIndex(where: { $0.id == parentID }) {
+                    groups.insert(movedGroup, at: parentIndex + 1)
+                } else {
+                    groups.append(movedGroup)
+                }
+            } else {
+                groups.append(movedGroup)
+            }
+            return true
+        }
         return true
     }
 
-    // MARK: - §4.6 Snippet drag-to-reorder (manual sort, single group, no filter)
+    // MARK: - §4.6 Snippet drag (to sidebar from any view; intra-table reorder only when eligible)
 
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
-        guard canReorderSnippets, snippets.indices.contains(row) else { return nil }
-        let item = NSPasteboardItem()
-        item.setString(snippets[row].id.uuidString, forType: .string)
-        return item
+        guard snippets.indices.contains(row) else { return nil }
+        return SnippetManagerDragPayload.makeSnippetItem(id: snippets[row].id)
     }
 
     func tableView(
@@ -505,7 +840,7 @@ extension SnippetManagerViewController {
     ) -> NSDragOperation {
         guard canReorderSnippets,
               dropOperation == .above,
-              info.draggingPasteboard.types?.contains(.string) == true else { return [] }
+              !SnippetManagerDragPayload.snippetIDs(from: info.draggingPasteboard).isEmpty else { return [] }
         return .move
     }
 
@@ -515,28 +850,39 @@ extension SnippetManagerViewController {
         row: Int,
         dropOperation: NSTableView.DropOperation
     ) -> Bool {
+        let draggedIDs = SnippetManagerDragPayload.snippetIDs(from: info.draggingPasteboard)
         guard canReorderSnippets,
-              let raw = info.draggingPasteboard.string(forType: .string),
-              let id = UUID(uuidString: raw),
+              !draggedIDs.isEmpty,
               let groupID = selectedGroupID else { return false }
+        let draggedSet = Set(draggedIDs)
         mutate(loc.s("manager.undo.reorder")) { groups in
-            guard let gi = groups.firstIndex(where: { $0.id == groupID }),
-                  let source = groups[gi].snippets.firstIndex(where: { $0.id == id }) else { return }
-            let snippet = groups[gi].snippets.remove(at: source)
-            var destination = row
-            if source < destination { destination -= 1 }
-            destination = max(0, min(destination, groups[gi].snippets.count))
-            groups[gi].snippets.insert(snippet, at: destination)
+            guard let gi = groups.firstIndex(where: { $0.id == groupID }) else { return }
+            let existing = groups[gi].snippets
+            let moved = existing.filter { draggedSet.contains($0.id) }
+            guard !moved.isEmpty else { return }
+            let removedBeforeDestination = existing.prefix(min(row, existing.count))
+                .filter { draggedSet.contains($0.id) }
+                .count
+            var remaining = existing.filter { !draggedSet.contains($0.id) }
+            let destination = max(0, min(row - removedBeforeDestination, remaining.count))
+            remaining.insert(contentsOf: moved, at: destination)
+            groups[gi].snippets = remaining
         }
         return true
     }
 
     /// Reordering only makes sense when the visible list *is* the stored order:
-    /// one concrete group, no filter, manual sort.
+    /// one concrete leaf group, no filter, manual sort.
     private var canReorderSnippets: Bool {
-        SnippetReorderEligibility.isAllowed(
+        let isLeafGroup: Bool
+        if let groupID = selectedGroupID {
+            isLeafGroup = !groupTree.hasChildren(groupID)
+        } else {
+            isLeafGroup = false
+        }
+        return SnippetReorderEligibility.isAllowed(
             sortMode: sortMode,
-            hasConcreteGroup: selectedGroupID != nil,
+            hasConcreteGroup: isLeafGroup,
             filterText: filterField.stringValue,
             filter: activeFilter
         )
@@ -557,8 +903,11 @@ extension SnippetManagerViewController {
             cell.identifier = identifier
             cell.enableSwitch.target = self
             cell.enableSwitch.action = #selector(toggleSnippetEnabled(_:))
+            cell.pinButton.target = self
+            cell.pinButton.action = #selector(toggleSnippetPinned(_:))
         }
         cell.enableSwitch.tag = row
+        cell.pinButton.tag = row
         // §4.5: usage read from the store, not the legacy model field.
         cell.configure(
             with: snippets[row],
@@ -585,6 +934,21 @@ extension SnippetManagerViewController {
             for gi in groups.indices {
                 if let si = groups[gi].snippets.firstIndex(where: { $0.id == id }) {
                     groups[gi].snippets[si].enabled = isOn
+                    break
+                }
+            }
+        }
+    }
+
+    @objc private func toggleSnippetPinned(_ sender: NSButton) {
+        let row = sender.tag
+        guard row >= 0 && row < snippets.count else { return }
+        let id = snippets[row].id
+        let nextPinned = !snippets[row].isPinned
+        mutate(loc.s(nextPinned ? "manager.undo.pin" : "manager.undo.unpin")) { groups in
+            for gi in groups.indices {
+                if let si = groups[gi].snippets.firstIndex(where: { $0.id == id }) {
+                    groups[gi].snippets[si].isPinned = nextPinned
                     break
                 }
             }

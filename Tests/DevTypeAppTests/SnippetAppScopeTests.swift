@@ -85,6 +85,88 @@ final class SnippetAppScopeSummaryTests: XCTestCase {
         XCTAssertTrue(SnippetAppScope(includeApps: ["a"], excludeApps: []).isScoped)
         XCTAssertTrue(SnippetAppScope(includeApps: [], excludeApps: ["b"]).isScoped)
         XCTAssertTrue(SnippetAppScope(includeApps: ["a"], excludeApps: ["b"]).isScoped)
+        XCTAssertTrue(SnippetAppScope(includeWindowTitles: ["Pull Request *"]).isScoped)
+        XCTAssertTrue(SnippetAppScope(excludeWindowTitles: ["Draft*"]).isScoped)
+        XCTAssertTrue(SnippetAppScope(includeURLs: ["github.com/*/pull/*"]).isScoped)
+        XCTAssertTrue(SnippetAppScope(excludeURLs: ["github.com/settings*"]).isScoped)
     }
 
+    func testChipTitleCountsCombinedScopeRulesWhenTitlesOrURLsAreSet() {
+        let scope = SnippetAppScope(
+            includeApps: ["com.apple.Safari"],
+            includeWindowTitles: ["Pull Request *"],
+            includeURLs: ["github.com/*/pull/*"]
+        )
+        let title = SnippetAppScopeSummary.chipTitle(scope: scope, loc: loc)
+        XCTAssertTrue(title.contains("3"), "expected rule count in chip title, got \"\(title)\"")
+        XCTAssertFalse(title.hasPrefix("appscope."))
+    }
+
+    func testWindowTitleAndURLExplanationsResolveAllStates() {
+        let states = [
+            SnippetAppScope(),
+            SnippetAppScope(includeWindowTitles: ["PR*"], includeURLs: ["github.com"]),
+            SnippetAppScope(excludeWindowTitles: ["Draft*"], excludeURLs: ["github.com/settings*"]),
+            SnippetAppScope(
+                includeWindowTitles: ["PR*"],
+                excludeWindowTitles: ["Draft*"],
+                includeURLs: ["github.com"],
+                excludeURLs: ["github.com/settings*"]
+            )
+        ]
+
+        let titleExplanations = states.map {
+            SnippetAppScopeSummary.explanation(scope: $0, target: .windowTitles, loc: loc)
+        }
+        let urlExplanations = states.map {
+            SnippetAppScopeSummary.explanation(scope: $0, target: .urls, loc: loc)
+        }
+
+        XCTAssertEqual(Set(titleExplanations).count, 4)
+        XCTAssertEqual(Set(urlExplanations).count, 4)
+        for text in titleExplanations + urlExplanations {
+            XCTAssertFalse(text.hasPrefix("appscope."), "unresolved key: \(text)")
+        }
+    }
+
+    func testAutomationStatusSummaryFormatsAllSupportedBrowsersWithoutUnresolvedKeys() {
+        let summary = SnippetAppScopeSummary.automationStatusSummary(
+            statuses: [
+                (.safari, .authorized),
+                (.chrome, .denied),
+                (.arc, .notDetermined),
+                (.brave, .notRunning),
+                (.edge, .unsupported)
+            ],
+            loc: loc
+        )
+        XCTAssertFalse(summary.hasPrefix("appscope."))
+        XCTAssertTrue(summary.contains("Safari"))
+        XCTAssertTrue(summary.contains("Google Chrome"))
+        XCTAssertTrue(summary.contains("Arc"))
+        XCTAssertTrue(summary.contains("Brave Browser"))
+        XCTAssertTrue(summary.contains("Microsoft Edge"))
+    }
+
+
+    func testTheSheetOffersNoURLRulesOrAutomationProbeWithoutAppleEventsApprovalButKeepsImportedOnes() {
+        var probes = 0
+        let imported = SnippetAppScope(includeURLs: ["github.com/*/pull/*"], excludeURLs: ["github.com/settings*"])
+        let controller = AppScopeController(
+            scope: imported,
+            loc: loc,
+            announcement: { _ in },
+            feedbackSound: {},
+            automationStatusProvider: { _ in probes += 1; return .authorized },
+            onFinish: { _ in }
+        )
+        _ = controller.view
+        controller.selectTargetForTesting(.urls)
+
+        XCTAssertFalse(SnippetAppScopeSheet.offersURLRules)
+        XCTAssertEqual(controller.targetSegmentCountForTesting, 2, "no URL segment without Apple Events approval")
+        XCTAssertNotEqual(controller.currentTargetForTesting, .urls)
+        XCTAssertEqual(probes, 0, "the Automation status probe is an Apple Event check and must not run")
+        XCTAssertEqual(controller.scope, imported, "imported URL rules survive an edit of the other lists")
+    }
 }

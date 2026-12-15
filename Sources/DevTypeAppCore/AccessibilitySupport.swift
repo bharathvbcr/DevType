@@ -56,17 +56,44 @@ enum DevTypeAccessibility {
     @MainActor
     static var isVoiceCaptureActive = false
 
-    /// Pure guard deciding whether an announcement should be posted given VoiceOver and
-    /// voice capture state. Urgent (`.high`) announcements bypass the capture suppression.
+    /// Tracks active speech synthesis playback sources so non-urgent background
+    /// announcements do not interrupt spoken text-to-speech playback.
+    @MainActor
+    private static var activeSpeechPlaybackSources: Set<String> = []
+
+    /// True while any registered text-to-speech playback source is actively speaking.
+    @MainActor
+    static var isSpeechPlaybackActive: Bool {
+        !activeSpeechPlaybackSources.isEmpty
+    }
+
+    /// Marks a speech playback source active or inactive on the main actor.
+    @MainActor
+    static func setSpeechPlaybackActive(_ isActive: Bool, source: String) {
+        if isActive {
+            activeSpeechPlaybackSources.insert(source)
+        } else {
+            activeSpeechPlaybackSources.remove(source)
+        }
+    }
+
+    /// Pure guard deciding whether an announcement should be posted given VoiceOver,
+    /// voice capture, and speech playback state. Urgent (`.high`) announcements bypass
+    /// both capture and playback suppression.
     static func shouldPostAnnouncement(
         _ message: String,
         priority: NSAccessibilityPriorityLevel,
         allowDuringVoiceCapture: Bool = false,
+        allowDuringSpeechPlayback: Bool = false,
         isVoiceOverEnabled: Bool,
-        isVoiceCaptureActive: Bool
+        isVoiceCaptureActive: Bool,
+        isSpeechPlaybackActive: Bool = false
     ) -> Bool {
         guard !message.isEmpty, isVoiceOverEnabled else { return false }
         if isVoiceCaptureActive, !allowDuringVoiceCapture, priority != .high {
+            return false
+        }
+        if isSpeechPlaybackActive, !allowDuringSpeechPlayback, priority != .high {
             return false
         }
         return true
@@ -80,12 +107,13 @@ enum DevTypeAccessibility {
     /// Posts a priority-aware accessibility announcement for VoiceOver users.
     ///
     /// Checks `NSWorkspace.shared.isVoiceOverEnabled` before posting and skips non-urgent
-    /// announcements during active voice capture unless `allowDuringVoiceCapture` is `true`
+    /// announcements during active voice capture or speech playback unless explicitly allowed
     /// or `priority` is `.high`.
     static func announce(
         _ message: String,
         priority: NSAccessibilityPriorityLevel,
-        allowDuringVoiceCapture: Bool = false
+        allowDuringVoiceCapture: Bool = false,
+        allowDuringSpeechPlayback: Bool = false
     ) {
         guard !message.isEmpty else { return }
         if Thread.isMainThread {
@@ -93,7 +121,8 @@ enum DevTypeAccessibility {
                 postAnnouncement(
                     message,
                     priority: priority,
-                    allowDuringVoiceCapture: allowDuringVoiceCapture
+                    allowDuringVoiceCapture: allowDuringVoiceCapture,
+                    allowDuringSpeechPlayback: allowDuringSpeechPlayback
                 )
             }
         } else {
@@ -102,7 +131,8 @@ enum DevTypeAccessibility {
                     postAnnouncement(
                         message,
                         priority: priority,
-                        allowDuringVoiceCapture: allowDuringVoiceCapture
+                        allowDuringVoiceCapture: allowDuringVoiceCapture,
+                        allowDuringSpeechPlayback: allowDuringSpeechPlayback
                     )
                 }
             }
@@ -113,14 +143,17 @@ enum DevTypeAccessibility {
     private static func postAnnouncement(
         _ message: String,
         priority: NSAccessibilityPriorityLevel,
-        allowDuringVoiceCapture: Bool
+        allowDuringVoiceCapture: Bool,
+        allowDuringSpeechPlayback: Bool = false
     ) {
         guard shouldPostAnnouncement(
             message,
             priority: priority,
             allowDuringVoiceCapture: allowDuringVoiceCapture,
+            allowDuringSpeechPlayback: allowDuringSpeechPlayback,
             isVoiceOverEnabled: NSWorkspace.shared.isVoiceOverEnabled,
-            isVoiceCaptureActive: isVoiceCaptureActive
+            isVoiceCaptureActive: isVoiceCaptureActive,
+            isSpeechPlaybackActive: isSpeechPlaybackActive
         ) else { return }
         guard let app = NSApp else { return }
         NSAccessibility.post(

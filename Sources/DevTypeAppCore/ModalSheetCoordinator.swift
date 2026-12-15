@@ -128,6 +128,7 @@ struct ModalSheetKeyboardPolicy: Equatable {
     private enum KeyCode {
         static let returnKey = UInt16(kVK_Return)
         static let keypadEnter = UInt16(kVK_ANSI_KeypadEnter)
+        static let space = UInt16(kVK_Space)
         static let escape = UInt16(kVK_Escape)
         static let upArrow = UInt16(kVK_UpArrow)
         static let downArrow = UInt16(kVK_DownArrow)
@@ -154,6 +155,48 @@ struct ModalSheetKeyboardPolicy: Equatable {
 
     static func normalizedModifiers(_ flags: NSEvent.ModifierFlags) -> NSEvent.ModifierFlags {
         flags.intersection(significantModifiers)
+    }
+
+    /// Returns `true` when `keyCode` + `modifierFlags` represent an unmodified Escape press
+    /// (ignoring transient flags like `.capsLock`, `.numericPad`, and `.function`) or `⌘.`.
+    static func isCancelKeyEquivalent(
+        keyCode: UInt16,
+        charactersIgnoringModifiers: String?,
+        modifierFlags: NSEvent.ModifierFlags
+    ) -> Bool {
+        let flags = normalizedModifiers(modifierFlags)
+        if keyCode == KeyCode.escape, flags.isEmpty {
+            return true
+        }
+        if flags == .command, charactersIgnoringModifiers == "." {
+            return true
+        }
+        return false
+    }
+
+    static func isCancelKeyEquivalent(_ event: NSEvent) -> Bool {
+        isCancelKeyEquivalent(
+            keyCode: event.keyCode,
+            charactersIgnoringModifiers: event.charactersIgnoringModifiers,
+            modifierFlags: event.modifierFlags
+        )
+    }
+
+    /// Returns `true` when `keyCode` + `modifierFlags` represent an unmodified Space, Return,
+    /// or Keypad Enter press (ignoring transient flags like `.capsLock`, `.numericPad`, and `.function`).
+    static func isActivationKey(
+        keyCode: UInt16,
+        modifierFlags: NSEvent.ModifierFlags
+    ) -> Bool {
+        let flags = normalizedModifiers(modifierFlags)
+        guard flags.isEmpty else { return false }
+        return keyCode == KeyCode.space
+            || keyCode == KeyCode.returnKey
+            || keyCode == KeyCode.keypadEnter
+    }
+
+    static func isActivationKey(_ event: NSEvent) -> Bool {
+        isActivationKey(keyCode: event.keyCode, modifierFlags: event.modifierFlags)
     }
 
     var returnBehavior: ReturnBehavior

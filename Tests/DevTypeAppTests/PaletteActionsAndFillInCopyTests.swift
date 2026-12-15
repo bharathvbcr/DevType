@@ -10,7 +10,7 @@ final class PaletteActionsAndFillInCopyTests: XCTestCase {
         let snippet = SnippetModel(title: "Greeting", triggerKeyword: ";hi", replacementText: "Hello")
         XCTAssertEqual(
             InlineSearchPanel.availableActions(for: snippet, mode: .insert),
-            [.expand, .copy, .edit, .duplicate, .delete]
+            [.expand, .copy, .togglePin, .edit, .duplicate, .delete]
         )
     }
 
@@ -18,7 +18,7 @@ final class PaletteActionsAndFillInCopyTests: XCTestCase {
         let snippet = SnippetModel(title: "Greeting", triggerKeyword: ";hi", replacementText: "Hello")
         XCTAssertEqual(
             InlineSearchPanel.availableActions(for: snippet, mode: .copy),
-            [.copy, .edit, .duplicate, .delete]
+            [.copy, .togglePin, .edit, .duplicate, .delete]
         )
     }
 

@@ -6,34 +6,45 @@
 
 A native macOS menu bar app for reusable snippets, voice dictation, on-device writing tools, and deliberately copied secrets. Built with Swift and AppKit. Free and open source under the MIT license.
 
-[Download for macOS](https://github.com/bharathvbcr/DevType/releases/latest) · [User guide](docs/USER_GUIDE.md) · [Documentation](docs/README.md) · [Release notes](docs/releases/)
+[Download for macOS](https://github.com/bharathvbcr/DevType/releases/latest) · [User guide](docs/USER_GUIDE.md) · [Documentation](docs/README.md) · [Benchmarks](docs/BENCHMARKS.md) · [Release notes](docs/releases/)
 
 ![DevType snippet library](docs/assets/screenshots/snippet-library.png)
 
 ## What you can do
 
-- **Expand a few characters into the text you reuse.** Organize text, image, template, and AI-action snippets into groups. Import TextExpander bundles or Espanso YAML; export to JSON, YAML, an Espanso folder, or CSV.
+- **Expand a few characters into the text you reuse.** Organize text, image, template, and AI-action snippets into groups. Import TextExpander, Espanso, DevType Package (`.devtype`), DevType Archive (`.devtypelib`), DevType JSON, Raycast JSON, CSV, Alfred, or macOS Text Replacements snippets from **Preferences → Snippets**, or pick Multiple Sources at once; export to DevType JSON, Espanso YAML, an Espanso folder, or CSV.
 - **Find it with `⌘/`.** Search snippets, calculate, insert dates, change case, format JSON, generate UUIDs, or run a custom AI instruction. Structured queries such as `group:"Client Work" -tag:draft` narrow your library.
 - **Work on selected text with `⌘⌥A`.** Proofread, rewrite, condense, translate, and use code-oriented actions through Apple Foundation Models. Remove Markdown and other deterministic text operations also work without an AI model.
-- **Dictate with `⌘⌥V`.** Choose Apple Speech, Local AI, Local Whisper, or optional Gemini cloud transcription. Type progressively, preview in the floating bubble, or insert at the end.
+- **Dictate with `⌘⌥V` and speak text with `⌘⌥S`.** Choose Apple Speech, Local AI, Local Whisper, or optional Gemini cloud transcription. Type progressively, preview in the floating bubble, or insert at the end. Press `⌘⌥S` to speak selected text aloud on-device.
 - **Keep secrets separate.** Add passwords in **Copy Secret → Manage Secrets…**, then deliberately copy and paste. Secrets have no typed trigger. Values live in encrypted storage, separate from snippet exports.
 - **Control where expansion happens.** Mute apps, pause during secure input, rebind global shortcuts, and choose whether Backspace reverses a recent expansion.
 
 ## Start here
 
-1. Download `DevType-<version>.dmg` (and its companion `DevType-<version>.dmg.sha256` checksum file) from [GitHub Releases](https://github.com/bharathvbcr/DevType/releases/latest), move **DevType.app** to **Applications**, and open it.
-2. To verify download integrity before opening the disk image, place both files in the same directory and run:
+1. **Install via Homebrew Cask** (recommended for CLI upgrades):
 
    ```sh
-   shasum -a 256 -c DevType-<version>.dmg.sha256
+   brew tap bharathvbcr/devtype https://github.com/bharathvbcr/DevType
+   brew install --cask devtype
    ```
 
-   The command prints `DevType-<version>.dmg: OK` when the bytes match. Checksums verify download integrity against the GitHub Release, but they do not prove build origin independently.
-3. Follow the permission setup for **Accessibility** and **Input Monitoring**. See [permission recovery](docs/PERMISSIONS_GUIDE.md) if macOS does not recognize the grant.
-4. Open **Snippet Manager** from the menu bar. Create a text snippet with trigger `;sig` and a short signature, then try it in a regular text field.
-5. Open **Preferences → Hotkeys** to review the palette, AI, and voice shortcuts.
+   Upgrade later with `brew upgrade --cask devtype`, which fetches the SHA-256 verified DMG automatically.
+2. **Or download directly from GitHub Releases**: download `DevType-<version>.dmg` (and its companion `DevType-<version>.dmg.sha256` checksum file) from [GitHub Releases](https://github.com/bharathvbcr/DevType/releases/latest), move **DevType.app** to **Applications**, and open it. Tagged releases are signed with a `Developer ID Application` certificate, notarized and stapled by Apple for macOS Gatekeeper, and attested with GitHub build provenance.
+   - To verify download integrity, Gatekeeper notarization, and cryptographic build provenance before opening the disk image, place both files in the same directory and run:
 
-The repository's release workflow permits ad-hoc signed, unnotarized builds. Read the notes for the artifact you download; signing and Gatekeeper approval are different checks. See [installation help](docs/USER_GUIDE.md#installation).
+     ```sh
+     shasum -a 256 -c DevType-<version>.dmg.sha256
+     spctl --assess --type open --context context:primary-signature --verbose=2 DevType-<version>.dmg
+     gh attestation verify DevType-<version>.dmg --repo bharathvbcr/DevType
+     ```
+
+     `shasum` confirms the download bytes match the release checksum, `spctl --assess` confirms Apple notarization and Developer ID signing, and `gh attestation verify` proves the artifact was built from the official tagged workflow in `bharathvbcr/DevType`.
+   - **In-app updates**: DevType checks GitHub Releases once a day by default (opt-out in **Preferences → General**). When an update is available, DevType can download it, verify its SHA-256 digest against the release, and stage it in place, keeping the previous build for rollback.
+3. Follow the permission setup for **Accessibility** and **Input Monitoring**. On ad-hoc signed upgrades, DevType detects version changes on launch and opens **Permission Recovery** automatically if macOS revoked prior grants. See [permission recovery](docs/PERMISSIONS_GUIDE.md) if macOS does not recognize the grant.
+4. Open **Snippet Manager** from the menu bar. Create a text snippet with trigger `;sig` and a short signature, then try it in a regular text field.
+5. Open **Preferences → Hotkeys** to review the palette, AI, voice, and Speak Selection shortcuts.
+
+See [installation help](docs/USER_GUIDE.md#installation) for more details.
 
 ## Requirements
 
@@ -54,8 +65,9 @@ App availability and model readiness are separate. Preferences reports the selec
 | `⌘/` | Command palette |
 | `⌘⌥A` | AI action palette for selected text |
 | `⌘⌥V` | Voice dictation |
+| `⌘⌥S` | Speak Selection |
 
-These shortcuts are configurable in **Preferences → Hotkeys**. Menu commands also expose **Snippet Manager** (`⌘⇧M`), **Preferences** (`⌘,`), and **Permission Recovery** (`⌘⇧P`); they are not additional globally registered hotkeys.
+These four global shortcuts are configurable in **Preferences → Hotkeys**, which also offers a fifth, **Pause or Resume Speech**, unbound by default. Menu commands also expose **Snippet Manager** (`⌘⇧M`), **Preferences** (`⌘,`), and **Permission Recovery** (`⌘⇧P`); they are not additional globally registered hotkeys.
 
 ## Privacy, with the boundaries explained
 
@@ -64,6 +76,10 @@ Trigger matching and deterministic text tools run locally. Apple Foundation Mode
 Optional features have different data paths: Gemini uploads recorded audio and instructions to Google after consent; local servers receive audio or transcript text over loopback; model setup downloads assets; update checks contact GitHub; a library placed in a synced folder is handled by your sync provider. Voice recovery stores recordings and transcripts on disk. See the [privacy policy](SECURITY.md) and [voice guide](docs/VOICE_DICTATION.md) before choosing a route.
 
 Secret copies clear after 90 seconds only if DevType still owns the clipboard. Concealment markers request exclusion from compatible clipboard managers; they cannot prevent another app from retaining a copy. [Secrets design and limits →](SECRETS.md)
+
+## Benchmarks vs. macOS built-in Text Replacement
+
+DevType is continuously gated against macOS built-in Text Replacement (`NSUserReplacementItems`) using interleaved ABBA HID runs across AppKit, Safari WebKit, and Chromium-class fields on an isolated self-hosted macOS GUI runner (`.github/workflows/baseline-benchmark.yml`). Passing release tags attach the verified `macos-text-replacement-baseline.json` artifact (with macOS version, hardware model, commit SHA, and full sample distributions) to GitHub Releases and update the published summary in [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
 ## Build and contribute
 

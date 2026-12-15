@@ -6,6 +6,14 @@ import SourceTreeTestSupport
 
 @MainActor
 final class OnboardingSandboxHomeChecklistTests: XCTestCase {
+    private final class MarkedTextStubView: NSTextView {
+        var simulatedHasMarkedText = false
+
+        override func hasMarkedText() -> Bool {
+            simulatedHasMarkedText
+        }
+    }
+
     private func descendants(of view: NSView) -> [NSView] {
         [view] + view.subviews.flatMap { descendants(of: $0) }
     }
@@ -125,6 +133,9 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
 
     func testHomeChecklistShowsAIReadinessForMacOS14AndRunsSandboxTransform() throws {
         _ = NSApplication.shared
+        AISandboxSheet.dismiss()
+        defer { AISandboxSheet.dismiss() }
+
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("devtype-home-ai-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
@@ -147,7 +158,7 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
             aiAvailabilityProvider: { .unavailable(.unsupportedOS) },
             biometricAvailabilityProvider: { .biometry("Touch ID") },
             requireBiometryProvider: { _ in true },
-            launchAISandbox: { input, onComplete in
+            launchAISandbox: { input, _, onComplete, _ in
                 capturedInputs.append(input)
                 onComplete("DevType keeps your snippets local.")
             },
@@ -169,12 +180,31 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         )
         tryAIButton.performClick(nil)
 
+        XCTAssertTrue(AISandboxSheet.isOpen)
+        let sheet = try XCTUnwrap(AISandboxSheet.activeControllerForTesting)
+        XCTAssertEqual(sheet.editorTextView.string, loc.s("home.try.aiSample"))
+
+        let transformBtn = try XCTUnwrap(
+            descendants(of: sheet.view).compactMap { $0 as? NSButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.transform")
+            }
+        )
+        transformBtn.performClick(nil)
+
         XCTAssertEqual(capturedInputs, [loc.s("home.try.aiSample")])
+        XCTAssertEqual(sheet.editorTextView.string, "DevType keeps your snippets local.")
         XCTAssertTrue(checklistStore.isAITransformCompleted)
 
         let updatedLabels = descendants(of: controller.view).compactMap { $0 as? NSTextField }.map(\.stringValue)
-        XCTAssertTrue(updatedLabels.contains("DevType keeps your snippets local."))
         XCTAssertTrue(updatedLabels.contains(loc.s("home.checklist.progress", 1, 5)))
+        AISandboxSheet.dismiss()
+
+        // When listening is active and scratchField has user text, opening the sandbox
+        // pre-seeds the sheet editor with scratchField without modifying scratchField.
+        let scratchField = try XCTUnwrap(
+            descendants(of: controller.view).compactMap { $0 as? NSTextField }.first(where: \.isEditable)
+        )
+        scratchField.stringValue = "Draft paragraph from scratchpad"
 
         let shortcutLauncher = try XCTUnwrap(
             descendants(of: controller.view).compactMap { $0 as? HomeShortcutPillButton }.first {
@@ -182,16 +212,25 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
             }
         )
         shortcutLauncher.performClick(nil)
+
+        XCTAssertTrue(AISandboxSheet.isOpen)
+        let seededSheet = try XCTUnwrap(AISandboxSheet.activeControllerForTesting)
+        XCTAssertEqual(seededSheet.editorTextView.string, "Draft paragraph from scratchpad")
+        seededSheet.tryTransformTapped()
         XCTAssertEqual(capturedInputs.count, 2)
-        XCTAssertEqual(capturedInputs.last, "DevType keeps your snippets local.")
+        XCTAssertEqual(capturedInputs.last, "Draft paragraph from scratchpad")
+        XCTAssertEqual(scratchField.stringValue, "Draft paragraph from scratchpad")
+        AISandboxSheet.dismiss()
     }
 
-    /// The Home scratchpad only accepts input while keyboard listening is live; #124's AI
-    /// sandbox writes into it, so with listening off the AI milestone row and the shortcut
-    /// launcher must route to recovery instead of filling the disabled field or running a
-    /// transform, and must not mark the milestone complete.
-    func testHomeAISandboxRespectsScratchpadListeningGate() throws {
+    /// All three Home AI entry points open the dedicated always-editable `AISandboxSheet`
+    /// even when keyboard listening is inactive (Limited Mode, Accessibility-only, paused),
+    /// without calling `openPermissionRecovery` or touching the disabled `scratchField`.
+    func testHomeAISandboxOpensAcrossAllTriggersWhenListeningIsInactive() throws {
         _ = NSApplication.shared
+        AISandboxSheet.dismiss()
+        defer { AISandboxSheet.dismiss() }
+
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("devtype-home-ai-gate-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
@@ -215,9 +254,9 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
             engine: engine,
             resumeTap: {},
             aiAvailabilityProvider: { .available },
-            launchAISandbox: { input, onComplete in
+            launchAISandbox: { input, _, onComplete, _ in
                 capturedInputs.append(input)
-                onComplete("transformed")
+                onComplete("transformed: \(input)")
             },
             permissionSnapshotProvider: { snapshot },
             isTapRunningProvider: { tapRunning },
@@ -236,36 +275,149 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
             }
         )
         XCTAssertTrue(
-            (aiRow.accessibilityLabel() ?? "").contains(loc.s("home.try.action.enableListening")),
-            "with listening off the AI row offers recovery, like the live-expansion row"
+            (aiRow.accessibilityLabel() ?? "").contains(loc.s("home.checklist.action.tryNow")),
+            "the AI checklist row always offers Try Now when incomplete, even with listening off"
         )
+
+        // 1. Getting Started AI row opens AISandboxSheet in Accessibility-only mode.
         aiRow.performClick(nil)
+        XCTAssertTrue(AISandboxSheet.isOpen)
+        XCTAssertEqual(openRecoveryCalls, 0)
+        let firstSheet = try XCTUnwrap(AISandboxSheet.activeControllerForTesting)
+        XCTAssertTrue(firstSheet.editorTextView.isEditable)
+        XCTAssertEqual(firstSheet.editorTextView.string, loc.s("home.try.aiSample"))
+        firstSheet.editorTextView.string = "Custom Limited Mode draft"
+        firstSheet.updateActionStates()
+        firstSheet.tryTransformTapped()
+        XCTAssertEqual(capturedInputs, ["Custom Limited Mode draft"])
+        XCTAssertEqual(firstSheet.editorTextView.string, "transformed: Custom Limited Mode draft")
+        XCTAssertTrue(checklistStore.isAITransformCompleted)
+        XCTAssertEqual(scratchField.stringValue, "")
+        XCTAssertFalse(scratchField.isEnabled)
+        AISandboxSheet.dismiss()
+
+        // 2. Try AI on text button opens AISandboxSheet in Limited Mode (no permissions).
+        snapshot = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        controller.refresh()
+        let tryAIButton = try XCTUnwrap(
+            descendants(of: controller.view).compactMap { $0 as? NSButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.try.aiAction")
+            }
+        )
+        tryAIButton.performClick(nil)
+        XCTAssertTrue(AISandboxSheet.isOpen)
+        XCTAssertEqual(openRecoveryCalls, 0)
+        AISandboxSheet.dismiss()
+
+        // 3. Active Shortcuts AI launcher opens AISandboxSheet when paused.
+        snapshot = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true)
+        engine.isEnabled = false
+        tapRunning = false
+        controller.refresh()
         let launcher = try XCTUnwrap(
-            views.compactMap { $0 as? HomeShortcutPillButton }.first {
+            descendants(of: controller.view).compactMap { $0 as? HomeShortcutPillButton }.first {
                 $0.identifier == NSUserInterfaceItemIdentifier("home.hotkeys.ai.launcher")
             }
         )
         launcher.performClick(nil)
+        XCTAssertTrue(AISandboxSheet.isOpen)
+        XCTAssertEqual(openRecoveryCalls, 0)
+        AISandboxSheet.dismiss()
+    }
 
-        XCTAssertTrue(capturedInputs.isEmpty, "no transform may run into a disabled scratchpad")
-        XCTAssertEqual(scratchField.stringValue, "")
-        XCTAssertFalse(checklistStore.isAITransformCompleted)
-        XCTAssertEqual(openRecoveryCalls, 2)
+    func testAISandboxSheetControlsWhitespaceGatingResetCopyCancelAndElevatedPanelLevel() throws {
+        _ = NSApplication.shared
+        AISandboxSheet.dismiss()
+        defer { AISandboxSheet.dismiss() }
 
-        snapshot = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true)
-        tapRunning = true
-        controller.refresh()
-        XCTAssertTrue(scratchField.isEnabled)
-        let liveAIRow = try XCTUnwrap(
-            descendants(of: controller.view).compactMap { $0 as? HomeChecklistRowButton }.first {
-                $0.identifier == NSUserInterfaceItemIdentifier("home.checklist.action.aiTransform")
+        let suiteName = "com.devtype.tests.aiSandboxSheet.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let checklistStore = OnboardingChecklistStore(defaults: defaults, notificationCenter: NotificationCenter())
+
+        var copiedValues: [String] = []
+        var capturedAboveWindow: NSWindow?
+        var shouldCancelNextTransform = true
+
+        AISandboxSheet.present(
+            from: nil,
+            initialText: "Initial text",
+            readinessText: "Apple Intelligence ready on this Mac",
+            checklistStore: checklistStore,
+            clipboardWriter: { value in
+                copiedValues.append(value)
+                return true
+            },
+            launchTransform: { input, aboveWindow, onComplete, onCancel in
+                capturedAboveWindow = aboveWindow
+                if shouldCancelNextTransform {
+                    onCancel()
+                } else {
+                    onComplete("Edited: \(input)")
+                }
             }
         )
-        liveAIRow.performClick(nil)
-        XCTAssertEqual(capturedInputs, [loc.s("home.try.aiSample")])
-        XCTAssertEqual(scratchField.stringValue, "transformed")
+
+        XCTAssertTrue(AISandboxSheet.isOpen)
+        let sheet = try XCTUnwrap(AISandboxSheet.activeControllerForTesting)
+        let sheetViews = descendants(of: sheet.view)
+
+        let transformBtn = try XCTUnwrap(
+            sheetViews.compactMap { $0 as? NSButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.transform")
+            }
+        )
+        let copyBtn = try XCTUnwrap(
+            sheetViews.compactMap { $0 as? NSButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.copy")
+            }
+        )
+        let resetBtn = try XCTUnwrap(
+            sheetViews.compactMap { $0 as? NSButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.reset")
+            }
+        )
+        let doneBtn = try XCTUnwrap(
+            sheetViews.compactMap { $0 as? NSButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.done")
+            }
+        )
+
+        // Whitespace-only text disables Try AI Transform and Copy.
+        sheet.editorTextView.string = "   \n\t  "
+        sheet.updateActionStates()
+        XCTAssertFalse(transformBtn.isEnabled)
+        XCTAssertFalse(copyBtn.isEnabled)
+
+        // Reset Sample restores home.try.aiSample and re-enables actions.
+        resetBtn.performClick(nil)
+        XCTAssertEqual(sheet.editorTextView.string, LocalizationManager.shared.s("home.try.aiSample"))
+        XCTAssertTrue(transformBtn.isEnabled)
+        XCTAssertTrue(copyBtn.isEnabled)
+
+        // Canceling a transform keeps the sheet open and does not mark the milestone complete.
+        transformBtn.performClick(nil)
+        XCTAssertTrue(AISandboxSheet.isOpen)
+        XCTAssertNotNil(capturedAboveWindow)
+        XCTAssertFalse(checklistStore.isAITransformCompleted)
+
+        // Elevated floating panel level sits strictly above the modal sheet window level.
+        let elevated = FloatingPanelChrome.elevatedLevel(above: capturedAboveWindow)
+        XCTAssertGreaterThan(elevated.rawValue, NSWindow.Level.modalPanel.rawValue)
+        XCTAssertGreaterThan(elevated.rawValue, (capturedAboveWindow?.level.rawValue ?? 0))
+
+        // Completing a transform updates the editor, marks the milestone, and Copy copies the result.
+        shouldCancelNextTransform = false
+        transformBtn.performClick(nil)
         XCTAssertTrue(checklistStore.isAITransformCompleted)
-        XCTAssertEqual(openRecoveryCalls, 2)
+        XCTAssertTrue(sheet.editorTextView.string.hasPrefix("Edited: "))
+
+        copyBtn.performClick(nil)
+        XCTAssertEqual(copiedValues, [sheet.editorTextView.string])
+
+        // Done dismisses the sheet.
+        doneBtn.performClick(nil)
+        XCTAssertFalse(AISandboxSheet.isOpen)
     }
 
     func testHomeQuickActionAndVaultChecklistOpenSecretManager() throws {
@@ -595,6 +747,93 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         XCTAssertEqual(controller.sandboxHintLabelForTesting.stringValue, loc.s("onboarding.sandbox.hint"))
     }
 
+    func testOnboardingSandboxConsumesReturnWithoutFinishingAndAllowsEscapeAndIME() throws {
+        _ = NSApplication.shared
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-onboarding-return-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = SnippetStore(fileURL: tempDir.appendingPathComponent("snippets.json"))
+        let suiteName = "com.devtype.tests.onboardingSandboxReturn.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        var finishedCount = 0
+        let controller = PermissionOnboardingController(
+            store: store,
+            checklistStore: OnboardingChecklistStore(defaults: defaults, notificationCenter: NotificationCenter()),
+            permissionSnapshotProvider: {
+                PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true)
+            },
+            isTapRunningProvider: { true },
+            onFinished: { _ in finishedCount += 1 }
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.setContentSize(NSSize(width: 620, height: 640))
+        controller.setStepForTesting(.done)
+        window.contentView?.layoutSubtreeIfNeeded()
+        controller.view.layoutSubtreeIfNeeded()
+
+        let sandboxField = controller.sandboxFieldForTesting
+        XCTAssertTrue(sandboxField.delegate === controller)
+        XCTAssertEqual(controller.primaryButtonForTesting?.keyEquivalent, "\r")
+
+        let editor = MarkedTextStubView()
+        editor.simulatedHasMarkedText = false
+
+        // Return in sandboxField is consumed so Finish is not activated while verifying expansions.
+        XCTAssertTrue(
+            controller.control(
+                sandboxField,
+                textView: editor,
+                doCommandBy: #selector(NSResponder.insertNewline(_:))
+            )
+        )
+        XCTAssertEqual(finishedCount, 0)
+
+        // Escape and standard editing commands pass through.
+        XCTAssertFalse(
+            controller.control(
+                sandboxField,
+                textView: editor,
+                doCommandBy: #selector(NSResponder.cancelOperation(_:))
+            )
+        )
+        XCTAssertFalse(
+            controller.control(
+                sandboxField,
+                textView: editor,
+                doCommandBy: #selector(NSResponder.deleteBackward(_:))
+            )
+        )
+        XCTAssertEqual(finishedCount, 0)
+
+        // Active IME composition lets Return confirm the candidate text.
+        editor.simulatedHasMarkedText = true
+        XCTAssertFalse(
+            controller.control(
+                sandboxField,
+                textView: editor,
+                doCommandBy: #selector(NSResponder.insertNewline(_:))
+            )
+        )
+        XCTAssertEqual(finishedCount, 0)
+
+        // Unrelated text fields are ignored by the onboarding sandbox delegate guard.
+        editor.simulatedHasMarkedText = false
+        let otherField = NSTextField()
+        XCTAssertFalse(
+            controller.control(
+                otherField,
+                textView: editor,
+                doCommandBy: #selector(NSResponder.insertNewline(_:))
+            )
+        )
+        XCTAssertEqual(finishedCount, 0)
+    }
+
     func testDeferredOnboardingRoutesToHomeAfterEndSetupActivationAndSkipsWizardOnRelaunch() throws {
         let windowsSource = try SourceTree.text("Sources/DevTypeAppCore/AppDelegate+Windows.swift")
         let startupSource = try SourceTree.text("Sources/DevTypeAppCore/AppDelegate+Startup.swift")
@@ -604,5 +843,352 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         XCTAssertTrue(onboardingSource.contains("ProcessIdentity.markOnboardingDeferred("))
         XCTAssertTrue(startupSource.contains("ProcessIdentity.isOnboardingDeferred()"))
         XCTAssertTrue(startupSource.contains("ProcessIdentity.promoteDeferredOnboardingIfReady("))
+    }
+
+    func testExpansionLabConfirmedSuccessPersistsChecklistAndUpdatesDoneSandboxBadge() throws {
+        _ = NSApplication.shared
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-lab-checklist-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = SnippetStore(fileURL: tempDir.appendingPathComponent("snippets.json"))
+
+        let setupSuite = "com.devtype.tests.labChecklist.inSetup.\(UUID().uuidString)"
+        let setupDefaults = try XCTUnwrap(UserDefaults(suiteName: setupSuite))
+        defer { setupDefaults.removePersistentDomain(forName: setupSuite) }
+        let setupChecklist = OnboardingChecklistStore(defaults: setupDefaults, notificationCenter: .default)
+
+        let controller = PermissionOnboardingController(
+            store: store,
+            checklistStore: setupChecklist,
+            permissionSnapshotProvider: {
+                PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: false)
+            },
+            isTapRunningProvider: { false },
+            onFinished: { _ in }
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.setContentSize(NSSize(width: 620, height: 640))
+        controller.setStepForTesting(.done)
+
+        XCTAssertTrue(controller.sandboxVerifiedBadgeForTesting.isHidden)
+        XCTAssertFalse(controller.sandboxInactiveBadgeForTesting.isHidden)
+
+        // Unverified or mismatched outcomes must not mark the checklist complete.
+        XCTAssertFalse(
+            TestExpansionLab.evaluateInjectionResult(
+                actual: "hello",
+                expected: "hello",
+                outcome: .postedUnverified,
+                checklistStore: setupChecklist,
+                inSetup: true
+            )
+        )
+        XCTAssertFalse(setupChecklist.isLiveExpansionCompleted)
+        XCTAssertTrue(controller.sandboxVerifiedBadgeForTesting.isHidden)
+
+        // Confirmed success from Step 4 records inSetup: true and switches the sandbox badge to verified.
+        XCTAssertTrue(
+            TestExpansionLab.evaluateInjectionResult(
+                actual: "hello",
+                expected: "hello",
+                outcome: .degradedAXOnly,
+                checklistStore: setupChecklist,
+                inSetup: true
+            )
+        )
+        XCTAssertTrue(setupChecklist.isLiveExpansionCompleted)
+        XCTAssertTrue(setupChecklist.isLiveExpansionCompletedInSetup)
+        XCTAssertFalse(controller.sandboxVerifiedBadgeForTesting.isHidden)
+        XCTAssertTrue(controller.sandboxInactiveBadgeForTesting.isHidden)
+
+        // Non-onboarding callers record inSetup: false.
+        let standaloneSuite = "com.devtype.tests.labChecklist.standalone.\(UUID().uuidString)"
+        let standaloneDefaults = try XCTUnwrap(UserDefaults(suiteName: standaloneSuite))
+        defer { standaloneDefaults.removePersistentDomain(forName: standaloneSuite) }
+        let standaloneChecklist = OnboardingChecklistStore(
+            defaults: standaloneDefaults,
+            notificationCenter: NotificationCenter()
+        )
+        XCTAssertTrue(
+            TestExpansionLab.evaluateInjectionResult(
+                actual: "hello",
+                expected: "hello",
+                outcome: .succeeded,
+                checklistStore: standaloneChecklist,
+                inSetup: false
+            )
+        )
+        XCTAssertTrue(standaloneChecklist.isLiveExpansionCompleted)
+        XCTAssertFalse(standaloneChecklist.isLiveExpansionCompletedInSetup)
+
+        // Source contract: onboarding passes inSetup: true while TestExpansionLab defaults to false.
+        let onboardingSource = try SourceTree.text("Sources/DevTypeAppCore/PermissionOnboardingController.swift")
+        XCTAssertTrue(onboardingSource.contains("checklistStore: checklistStore"))
+        XCTAssertTrue(onboardingSource.contains("inSetup: true"))
+    }
+
+    func testHomeAISandboxCancelledRunEndsTheTransformSession() throws {
+        _ = NSApplication.shared
+        AISandboxSheet.dismiss()
+        defer { AISandboxSheet.dismiss() }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-home-ai-cancel-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = SnippetStore(fileURL: tempDir.appendingPathComponent("snippets.json"))
+
+        let suiteName = "com.devtype.tests.homeChecklist.aiCancel.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let checklistStore = OnboardingChecklistStore(defaults: defaults, notificationCenter: NotificationCenter())
+        var cancelledInputs: [String] = []
+        let controller = HomeViewController(
+            store: store,
+            checklistStore: checklistStore,
+            engine: try makeListeningEngine(),
+            resumeTap: {},
+            aiAvailabilityProvider: { .available },
+            launchAISandbox: { input, _, _, onCancel in
+                cancelledInputs.append(input)
+                onCancel()
+            },
+            permissionSnapshotProvider: { PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true) },
+            isTapRunningProvider: { true },
+            openPermissionRecovery: {}
+        )
+
+        let tryAIButton = try XCTUnwrap(
+            descendants(of: controller.view).compactMap { $0 as? NSButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.checklist.action.aiTransform")
+            }
+        )
+        tryAIButton.performClick(nil)
+        let sheet = try XCTUnwrap(AISandboxSheet.activeControllerForTesting)
+        sheet.tryTransformTapped()
+
+        XCTAssertEqual(cancelledInputs.count, 1)
+        XCTAssertFalse(
+            sheet.hasActiveTransformSessionForTesting,
+            "a cancelled injected run must end the sheet's transform session"
+        )
+        XCTAssertFalse(checklistStore.isAITransformCompleted)
+    }
+
+    func testHomeRefreshesVisibleStatusChecklistAndScratchpadOnLiveStatusNotification() throws {
+        _ = NSApplication.shared
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-home-live-status-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = SnippetStore(fileURL: tempDir.appendingPathComponent("snippets.json"))
+
+        let suiteName = "com.devtype.tests.homeLiveStatus.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let liveStatusCenter = NotificationCenter()
+        let checklistStore = OnboardingChecklistStore(defaults: defaults, notificationCenter: liveStatusCenter)
+        let engine = try makeListeningEngine()
+        var snapshot = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: true)
+        var tapRunning = false
+        var requireBiometry = false
+
+        let controller = HomeViewController(
+            store: store,
+            checklistStore: checklistStore,
+            engine: engine,
+            resumeTap: {},
+            biometricAvailabilityProvider: { .biometry("Touch ID") },
+            requireBiometryProvider: { _ in requireBiometry },
+            permissionSnapshotProvider: { snapshot },
+            isTapRunningProvider: { tapRunning },
+            openPermissionRecovery: {},
+            notificationCenter: liveStatusCenter
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.setContentSize(NSSize(width: 640, height: 680))
+        window.orderFront(nil)
+        defer { window.close() }
+        XCTAssertTrue(window.isVisible)
+
+        let loc = LocalizationManager.shared
+        let initialViews = descendants(of: controller.view)
+        let initialLabels = initialViews.compactMap { $0 as? NSTextField }.map(\.stringValue)
+        let scratchField = try XCTUnwrap(
+            initialViews.compactMap { $0 as? NSTextField }.first(where: \.isEditable)
+        )
+        XCTAssertTrue(initialLabels.contains(loc.s("home.status.needsPermissions")))
+        XCTAssertTrue(initialLabels.contains(loc.s("home.checklist.vault.status.biometryDisabled", "Touch ID")))
+        XCTAssertFalse(scratchField.isEnabled)
+
+        snapshot = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true)
+        tapRunning = true
+        requireBiometry = true
+        liveStatusCenter.post(name: .devTypeLiveStatusChanged, object: nil)
+        drainMainQueue()
+
+        let updatedLabels = descendants(of: controller.view).compactMap { $0 as? NSTextField }.map(\.stringValue)
+        XCTAssertTrue(updatedLabels.contains(loc.s("home.status.active")))
+        XCTAssertTrue(updatedLabels.contains(loc.s("home.checklist.vault.status.biometryEnabled", "Touch ID")))
+        XCTAssertTrue(scratchField.isEnabled)
+    }
+
+    func testHomeCoalescesRapidLiveStatusNotificationsAndPreservesScratchpadFocusAndText() throws {
+        _ = NSApplication.shared
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-home-coalesce-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = SnippetStore(fileURL: tempDir.appendingPathComponent("snippets.json"))
+
+        let suiteName = "com.devtype.tests.homeCoalesce.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let liveStatusCenter = NotificationCenter()
+        let checklistStore = OnboardingChecklistStore(defaults: defaults, notificationCenter: liveStatusCenter)
+        let engine = try makeListeningEngine()
+
+        let controller = HomeViewController(
+            store: store,
+            checklistStore: checklistStore,
+            engine: engine,
+            resumeTap: {},
+            permissionSnapshotProvider: { PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true) },
+            isTapRunningProvider: { true },
+            openPermissionRecovery: {},
+            notificationCenter: liveStatusCenter
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.setContentSize(NSSize(width: 640, height: 680))
+        window.makeKeyAndOrderFront(nil)
+        defer { window.close() }
+        XCTAssertTrue(window.isVisible)
+
+        let scratchField = try XCTUnwrap(
+            descendants(of: controller.view).compactMap { $0 as? NSTextField }.first(where: \.isEditable)
+        )
+        XCTAssertTrue(scratchField.isEnabled)
+        scratchField.stringValue = "draft text"
+        XCTAssertTrue(window.makeFirstResponder(scratchField))
+
+        let beforeRefreshCount = controller.refreshCount
+        for _ in 0..<5 {
+            liveStatusCenter.post(name: .devTypeLiveStatusChanged, object: nil)
+        }
+        drainMainQueue()
+
+        XCTAssertEqual(
+            controller.refreshCount,
+            beforeRefreshCount + 1,
+            "rapid live-status notifications must coalesce into a single refresh"
+        )
+        XCTAssertEqual(scratchField.stringValue, "draft text")
+        let keepsFocus = window.firstResponder === scratchField ||
+            (scratchField.currentEditor() != nil && window.firstResponder === scratchField.currentEditor())
+        XCTAssertTrue(keepsFocus, "passive refresh must preserve scratchField focus")
+    }
+
+    func testHomeSkipsLiveStatusRefreshWhenDetachedOrHidden() throws {
+        _ = NSApplication.shared
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-home-hidden-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = SnippetStore(fileURL: tempDir.appendingPathComponent("snippets.json"))
+
+        let suiteName = "com.devtype.tests.homeHidden.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let liveStatusCenter = NotificationCenter()
+        let checklistStore = OnboardingChecklistStore(defaults: defaults, notificationCenter: liveStatusCenter)
+
+        let controller = HomeViewController(
+            store: store,
+            checklistStore: checklistStore,
+            engine: EventTapEngine(),
+            resumeTap: {},
+            notificationCenter: liveStatusCenter
+        )
+        _ = controller.view
+
+        let detachedBefore = controller.refreshCount
+        liveStatusCenter.post(name: .devTypeLiveStatusChanged, object: nil)
+        drainMainQueue()
+        XCTAssertEqual(controller.refreshCount, detachedBefore, "detached Home must skip live-status refreshes")
+
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.setContentSize(NSSize(width: 640, height: 680))
+        window.orderFront(nil)
+        defer { window.close() }
+        controller.view.isHidden = true
+
+        let hiddenBefore = controller.refreshCount
+        liveStatusCenter.post(name: .devTypeLiveStatusChanged, object: nil)
+        drainMainQueue()
+        XCTAssertEqual(controller.refreshCount, hiddenBefore, "hidden Home must skip live-status refreshes")
+    }
+
+    func testHomeCatchesUpOnALiveStatusChangeMissedWhileHiddenOrOrderedOut() throws {
+        _ = NSApplication.shared
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-home-catchup-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = SnippetStore(fileURL: tempDir.appendingPathComponent("snippets.json"))
+
+        let suiteName = "com.devtype.tests.homeCatchUp.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let liveStatusCenter = NotificationCenter()
+        let checklistStore = OnboardingChecklistStore(defaults: defaults, notificationCenter: liveStatusCenter)
+        let controller = HomeViewController(
+            store: store,
+            checklistStore: checklistStore,
+            engine: EventTapEngine(),
+            resumeTap: {},
+            notificationCenter: liveStatusCenter
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.setContentSize(NSSize(width: 640, height: 680))
+        window.orderFront(nil)
+        defer { window.close() }
+        drainMainQueue()
+
+        // The live-status gate skips a change while the window is ordered out; showing the
+        // window again goes through viewWillAppear, which refreshes.
+        window.orderOut(nil)
+        liveStatusCenter.post(name: .devTypeLiveStatusChanged, object: nil)
+        drainMainQueue()
+        let orderedOut = controller.refreshCount
+        window.orderFront(nil)
+        drainMainQueue()
+        XCTAssertEqual(controller.refreshCount, orderedOut + 1, "re-showing the window must catch Home up")
+
+        // Same for a hidden Home (another Preferences tab showing) that is revealed again.
+        controller.view.isHidden = true
+        liveStatusCenter.post(name: .devTypeLiveStatusChanged, object: nil)
+        drainMainQueue()
+        let hidden = controller.refreshCount
+        controller.view.isHidden = false
+        drainMainQueue()
+        XCTAssertEqual(controller.refreshCount, hidden + 1, "revealing Home must catch it up")
+    }
+
+    private func drainMainQueue() {
+        let drained = expectation(description: "main queue drained")
+        DispatchQueue.main.async { drained.fulfill() }
+        wait(for: [drained], timeout: 2)
     }
 }

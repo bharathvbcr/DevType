@@ -200,6 +200,7 @@ extension SnippetStore {
             /// `requireWordBoundary`, and any trigger with the flag off fires immediately too.
             /// Only these can shadow a longer trigger.
             let firesWithoutTerminator: Bool
+            let scope: EffectiveAppScope
         }
 
         var empties: [Entry] = []
@@ -216,6 +217,7 @@ extension SnippetStore {
                 // matcher. Reporting either made the resolver's Disable action appear to work
                 // while the same duplicate/case/empty warning immediately returned.
                 guard snippet.enabled, snippet.isTypedTriggerExpandable else { continue }
+                guard let scope = Self.effectiveScope(of: snippet, in: group) else { continue }
                 let trigger = snippet.triggerKeyword
                 let resolvedMode = snippet.resolvedDelimiterMode(in: group)
                 let entry = Entry(
@@ -223,7 +225,8 @@ extension SnippetStore {
                     groupName: group.name,
                     trigger: trigger,
                     caseSensitive: snippet.isCaseSensitive,
-                    firesWithoutTerminator: resolvedMode == .immediate
+                    firesWithoutTerminator: resolvedMode == .immediate,
+                    scope: scope
                 )
                 if trigger.isEmpty {
                     empties.append(entry)
@@ -248,37 +251,60 @@ extension SnippetStore {
             let sensitive = entries.filter(\.caseSensitive)
             let insensitive = entries.filter { !$0.caseSensitive }
 
-            // Identical spellings among case-sensitive snippets: matcher keeps the first.
+            // Identical spellings among case-sensitive snippets with overlapping app scopes.
             var byExact: [String: [Entry]] = [:]
             for entry in sensitive { byExact[entry.trigger, default: []].append(entry) }
             for (spelling, dupes) in byExact where dupes.count > 1 {
-                out.append(TriggerConflict(
-                    kind: .duplicateTrigger,
-                    trigger: spelling,
-                    snippetIDs: dupes.map(\.id),
-                    groupNames: dupes.map(\.groupName)
-                ))
+                let conflicting = dupes.enumerated().compactMap { index, entry -> Entry? in
+                    dupes.enumerated().contains { otherIndex, other in
+                        otherIndex != index && entry.scope.overlaps(other.scope)
+                    } ? entry : nil
+                }
+                if conflicting.count > 1 {
+                    out.append(TriggerConflict(
+                        kind: .duplicateTrigger,
+                        trigger: spelling,
+                        snippetIDs: conflicting.map(\.id),
+                        groupNames: conflicting.map(\.groupName)
+                    ))
+                }
             }
 
-            // Several case-insensitive snippets fold to one key: matcher keeps the first.
+            // Several case-insensitive snippets fold to one key with overlapping app scopes.
             if insensitive.count > 1 {
-                out.append(TriggerConflict(
-                    kind: .duplicateTrigger,
-                    trigger: folded,
-                    snippetIDs: insensitive.map(\.id),
-                    groupNames: insensitive.map(\.groupName)
-                ))
+                let conflicting = insensitive.enumerated().compactMap { index, entry -> Entry? in
+                    insensitive.enumerated().contains { otherIndex, other in
+                        otherIndex != index && entry.scope.overlaps(other.scope)
+                    } ? entry : nil
+                }
+                if conflicting.count > 1 {
+                    out.append(TriggerConflict(
+                        kind: .duplicateTrigger,
+                        trigger: folded,
+                        snippetIDs: conflicting.map(\.id),
+                        groupNames: conflicting.map(\.groupName)
+                    ))
+                }
             }
 
-            // Mixed: the case-sensitive entry wins for its exact spelling, so the
-            // case-insensitive snippet is partially shadowed.
+            // Mixed: the case-sensitive entry wins for its exact spelling only where scopes overlap.
             if !insensitive.isEmpty && !sensitive.isEmpty {
-                out.append(TriggerConflict(
-                    kind: .caseShadow,
-                    trigger: folded,
-                    snippetIDs: entries.map(\.id),
-                    groupNames: entries.map(\.groupName)
-                ))
+                let overlapping = entries.filter { entry in
+                    if entry.caseSensitive {
+                        return insensitive.contains { entry.scope.overlaps($0.scope) }
+                    } else {
+                        return sensitive.contains { entry.scope.overlaps($0.scope) }
+                    }
+                }
+                if overlapping.contains(where: \.caseSensitive),
+                   overlapping.contains(where: { !$0.caseSensitive }) {
+                    out.append(TriggerConflict(
+                        kind: .caseShadow,
+                        trigger: folded,
+                        snippetIDs: overlapping.map(\.id),
+                        groupNames: overlapping.map(\.groupName)
+                    ))
+                }
             }
         }
 
@@ -310,6 +336,7 @@ extension SnippetStore {
                 // identity and this must keep doing so. The same victim can also arrive from
                 // both scans.
                 guard all[other].id != shadower.id else { return }
+                guard shadower.scope.overlaps(all[other].scope) else { return }
                 guard seen.insert(other).inserted else { return }
                 shadowed.append(all[other])
             }
@@ -399,6 +426,11 @@ extension SnippetStore {
             let trigger: String
             let lower: String
             let caseSensitive: Bool
+            let scope: EffectiveAppScope
+        }
+
+        guard let candidateScope = Self.effectiveScope(of: candidate, in: candidateGroup) else {
+            return nil
         }
 
         let candidateLower = candidateTrigger.lowercased()
@@ -418,6 +450,8 @@ extension SnippetStore {
                 if let excludingID, snippet.id == excludingID { continue }
                 guard snippet.id != candidate.id else { continue }
                 guard snippet.isRegexTrigger == candidate.isRegexTrigger else { continue }
+                guard let existingScope = Self.effectiveScope(of: snippet, in: group),
+                      candidateScope.overlaps(existingScope) else { continue }
 
                 let trigger = snippet.triggerKeyword
                 guard !trigger.isEmpty else { continue }
@@ -458,7 +492,8 @@ extension SnippetStore {
                         groupName: group.name,
                         trigger: trigger,
                         lower: lower,
-                        caseSensitive: snippet.isCaseSensitive
+                        caseSensitive: snippet.isCaseSensitive,
+                        scope: existingScope
                     ))
                 }
 
@@ -488,7 +523,8 @@ extension SnippetStore {
                             groupName: group.name,
                             trigger: trigger,
                             lower: lower,
-                            caseSensitive: snippet.isCaseSensitive
+                            caseSensitive: snippet.isCaseSensitive,
+                            scope: existingScope
                         )
                     }
                 }
@@ -547,6 +583,8 @@ extension SnippetStore {
                     guard snippet.enabled, snippet.isTypedTriggerExpandable else { continue }
                     if let excludingID, snippet.id == excludingID { continue }
                     guard snippet.id != candidate.id, snippet.id != shadower.id else { continue }
+                    guard let existingScope = Self.effectiveScope(of: snippet, in: group),
+                          shadower.scope.overlaps(existingScope) else { continue }
                     let trigger = snippet.triggerKeyword
                     guard !trigger.isEmpty else { continue }
                     let lower = trigger.lowercased()
@@ -576,6 +614,17 @@ extension SnippetStore {
         return nil
     }
 
+    /// Computes the folded effective app scope of `snippet` inside `group`, returning `nil` if
+    /// contradictory group + snippet app limits make the snippet unreachable everywhere.
+    private static func effectiveScope(of snippet: SnippetModel, in group: SnippetGroup?) -> EffectiveAppScope? {
+        var copy = snippet
+        if let group {
+            foldGroupScope(of: group, into: &copy)
+        }
+        guard copy.enabled else { return nil }
+        let scope = EffectiveAppScope(scoped: copy)
+        return scope.isEmpty ? nil : scope
+    }
 
     private static func prefixShadows(
         shadowerTrigger: String,

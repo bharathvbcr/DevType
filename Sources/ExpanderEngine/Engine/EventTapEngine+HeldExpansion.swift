@@ -81,6 +81,7 @@ extension EventTapEngine {
     struct HeldPayload {
         let match: SnippetMatch
         let armInputMark: TimeInterval?
+        let context: FrontmostContext?
     }
 
     /// Begin holding `match`. Never swallows the key: at this point we do not know which trigger
@@ -101,11 +102,12 @@ extension EventTapEngine {
     func holdExpansion(
         match: SnippetMatch,
         triggerText: String,
-        focusPID: pid_t?
+        focusPID: pid_t?,
+        context: FrontmostContext? = nil
     ) {
         // The arming keystroke marked the clock at its own tap entry, so this reading is that
         // keystroke's timestamp. Anything marked later arrived during the hold.
-        let payload = HeldPayload(match: match, armInputMark: inputClock.lastInputAt)
+        let payload = HeldPayload(match: match, armInputMark: inputClock.lastInputAt, context: context)
         let hold = heldCoordinator.arm(payload: payload, trigger: triggerText, focusPID: focusPID)
         DevTypeLog.debounce.info(
             "[Debounce] hold armed gen=\(hold.generation, privacy: .public) triggerLen=\(triggerText.count, privacy: .public) window=\(Int(Self.prefixDebounceInterval * 1000), privacy: .public)ms"
@@ -138,12 +140,14 @@ extension EventTapEngine {
     func resolveHeldExpansionOnNoMatch(
         typedNow: String,
         isDelete: Bool,
-        prefixIndex: TriggerPrefixIndex
+        prefixIndex: TriggerPrefixIndex,
+        bundleID: String? = nil
     ) {
         switch heldCoordinator.resolveKeystroke(
             typedNow: typedNow,
             isDelete: isDelete,
-            prefixIndex: prefixIndex
+            prefixIndex: prefixIndex,
+            bundleID: bundleID
         ) {
         case .noHold:
             return
@@ -245,6 +249,10 @@ extension EventTapEngine {
         let snippet = hold.payload.match.snippet
         let matchedCaptures = hold.payload.match.captures
         let focusPID = hold.focusPID
+        let pendingURLContext: FrontmostContext? = hold.payload.match.needsURLVerification
+            ? hold.payload.context
+            : nil
+        let tapMatchedAt = expansionEnvironment.monotonicNow()
         processingQueue.async { [weak self] in
             self?.performDeferredExpand(
                 snippet: snippet,
@@ -257,7 +265,9 @@ extension EventTapEngine {
                 armedFocusPID: focusPID,
                 textSuffix: suffix,
                 caseShape: TriggerCaseShape.forExpansion(of: snippet, typedTrigger: trigger),
-                captures: matchedCaptures
+                captures: matchedCaptures,
+                pendingURLContext: pendingURLContext,
+                tapMatchedAt: tapMatchedAt
             )
         }
     }

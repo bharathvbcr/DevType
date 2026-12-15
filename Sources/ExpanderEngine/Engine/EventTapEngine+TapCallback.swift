@@ -186,7 +186,7 @@ extension EventTapEngine {
         if let onEscapeKey,
            event.getIntegerValueField(.keyboardEventKeycode) == 53,
            event.getIntegerValueField(.keyboardEventAutorepeat) == 0,
-           event.flags.intersection([.maskCommand, .maskAlternate, .maskControl, .maskShift]).isEmpty,
+           event.flags.isDisjoint(with: [.maskCommand, .maskAlternate, .maskControl, .maskShift]),
            onEscapeKey() {
             noteBypassedRealKey()
             resetBuffer()
@@ -404,12 +404,21 @@ extension EventTapEngine {
 
         // §2.1: cached matcher — one reference copy, no rebuild.
         let snapshotState = matchSnapshot
+        let canVerifyPendingURL = context.browserURL == nil
+            && snapshotState.requiresBrowserURLResolution(for: context.bundleID)
+            && browserURLBridge.canResolveURL(for: context.bundleID)
+        let scopeContext = ScopeMatchContext(
+            bundleID: context.bundleID,
+            windowTitle: context.windowTitle,
+            browserURL: context.browserURL,
+            allowPendingURLVerification: canVerifyPendingURL
+        )
         let matchResult = findMatch(
             characters: bufferCharacters,
             layout: layoutSnapshot,
             allowPhysicalFallback: allowPhysical,
             snapshot: snapshotState,
-            bundleID: context.bundleID
+            scopeContext: scopeContext
         )
 
         guard let match = matchResult else {
@@ -419,7 +428,8 @@ extension EventTapEngine {
             resolveHeldExpansionOnNoMatch(
                 typedNow: length > 0 ? unicodeStr : "",
                 isDelete: keyAction == .deleteLast,
-                prefixIndex: snapshotState.prefixIndex
+                prefixIndex: snapshotState.prefixIndex,
+                bundleID: context.bundleID
             )
             return Unmanaged.passUnretained(event)
         }
@@ -439,18 +449,20 @@ extension EventTapEngine {
         if let fieldText = match.fieldText,
            snapshotState.prefixIndex.isAmbiguous(
                trigger: fieldText,
-               caseSensitive: match.snippet.isCaseSensitive
+               caseSensitive: match.snippet.isCaseSensitive,
+               bundleID: context.bundleID
            ),
            Self.canHoldMatch(bundleID: context.bundleID) {
             holdExpansion(
                 match: match,
                 triggerText: fieldText,
-                focusPID: context.processID
+                focusPID: context.processID,
+                context: context
             )
             return Unmanaged.passUnretained(event)
         }
 
-        let snapshot = PermissionCoordinator.shared.cachedSnapshot
+        let snapshot = expansionEnvironment.permissionSnapshot()
         // Dedicated terminals only on hot path (cached bundle ID); IDE shell needs AX → deferred.
         let isTerminal = context.isTerminal
         // This used to render the whole snippet first — macros, nested `{{snippet:…}}` lookups
@@ -477,6 +489,7 @@ extension EventTapEngine {
                 trigger: match.fieldText,
                 bundleID: context.bundleID
             )
+            notifyExpansionRefused(.plannerRefused)
             return Unmanaged.passUnretained(event)
         }
 
@@ -495,6 +508,7 @@ extension EventTapEngine {
                 trigger: match.fieldText,
                 bundleID: context.bundleID
             )
+            notifyExpansionRefused(.secureInputLive)
             return Unmanaged.passUnretained(event)
         }
 
@@ -563,6 +577,8 @@ extension EventTapEngine {
         }
         let matchedSnippet = match.snippet
         let matchedCaptures = match.captures
+        let pendingURLContext: FrontmostContext? = match.needsURLVerification ? context : nil
+        let tapMatchedAt = expansionEnvironment.monotonicNow()
         processingQueue.async { [weak self] in
             self?.performDeferredExpand(
                 snippet: matchedSnippet,
@@ -574,7 +590,9 @@ extension EventTapEngine {
                 erasePlan: erasePlan,
                 armedFocusPID: focusPID,
                 caseShape: match.caseShape,
-                captures: matchedCaptures
+                captures: matchedCaptures,
+                pendingURLContext: pendingURLContext,
+                tapMatchedAt: tapMatchedAt
             )
         }
         return nil // Swallow only after sync-safe planner allow

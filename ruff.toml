@@ -1,0 +1,7 @@
+# Ruff configuration for DevType Python helper and test scripts.
+# Keep required-version synchronized with RUFF_VERSION in Scripts/ruff-tool.env.
+required-version = "==0.17.6"
+target-version = "py39"
+
+[lint]
+select = ["E4", "E7", "E9", "F", "B", "I", "PIE", "UP", "W", "YTT"]

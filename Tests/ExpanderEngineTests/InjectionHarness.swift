@@ -285,6 +285,7 @@ final class InjectionHarness {
     let eraser: EraseExecutor
     let verifier: DeliveryVerifier
     let pipeline: TextInjectionPipeline
+    let telemetry: InjectTelemetryLog
     private let defaults: UserDefaults
     private let suite: String
 
@@ -300,10 +301,12 @@ final class InjectionHarness {
     init(
         selectionConfirmer: SelectionReplacementGuard.Confirmer = SelectionReplacementGuard.Confirmer(),
         trusted: Bool = true,
-        secureInput: Bool = false
+        secureInput: Bool = false,
+        telemetry: InjectTelemetryLog = InjectTelemetryLog()
     ) throws {
         self.trusted = trusted
         self.secureInput = secureInput
+        self.telemetry = telemetry
         suite = "InjectionHarness.\(UUID().uuidString)"
         defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         let box = Box()
@@ -409,7 +412,8 @@ final class InjectionHarness {
             deliveryTrust: { _, _ in true },
             environment: environment,
             hid: poster,
-            eraser: eraser
+            eraser: eraser,
+            telemetry: telemetry
         )
         keeper = { [weak self] text in
             guard let self else { return false }

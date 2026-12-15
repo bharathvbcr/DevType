@@ -125,9 +125,7 @@ extension SnippetEditorController {
             guard let self, let result else { return }
             self.appScope = result
             self.appScopeChip?.update(
-                title: SnippetAppScopeSummary.chipTitle(
-                    include: result.includeApps, exclude: result.excludeApps, loc: self.loc
-                ),
+                title: SnippetAppScopeSummary.chipTitle(scope: result, loc: self.loc),
                 isActive: result.isScoped
             )
         }

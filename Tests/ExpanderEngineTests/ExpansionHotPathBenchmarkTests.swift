@@ -1,0 +1,487 @@
+import BenchmarkTestSupport
+import Carbon.HIToolbox
+import CoreGraphics
+import XCTest
+@testable import ExpanderEngine
+
+/// Headless end-to-end benchmarks, deterministic wait-budget assertions, and stage latency
+/// telemetry tests covering the full `EventTapEngine.handleTapEvent` → `performDeferredExpand` →
+/// `TextInjectionPipeline` → `PasteboardBroker` → `InjectTelemetryLog` hot path.
+///
+/// The five `DEVTYPE_BENCH=1` scenarios drive the real engine and pipeline against an isolated
+/// `InjectionHarness` + `EventTapEngine.ExpansionEnvironment` with zero TCC prompts, zero live
+/// WindowServer focus, and zero user pasteboard side effects.
+final class ExpansionHotPathBenchmarkTests: XCTestCase {
+    /// Generous ceilings in milliseconds for the five headless end-to-end scenarios.
+    /// Each scenario includes the pipeline's real scheduled settles (`prePasteSettleDelay`,
+    /// `cmdVModifierGap` × 2, `pasteDeliverySettleDelay`, and backspace settles), plus generous
+    /// headroom so release runs pass cleanly while genuine regressions fail the gate.
+    private enum Ceiling {
+        static let plainTextExpansionMs: Double = 450
+        static let macroHeavyExpansionMs: Double = 500
+        static let markdownRTFExpansionMs: Double = 600
+        static let largeLibraryExpansionMs: Double = 550
+        static let backToBackBoardHoldOffMs: Double = 950
+    }
+
+    // MARK: - Headless end-to-end harness
+
+    private final class HeadlessExpansionDriver {
+        let harness: InjectionHarness
+        let engine: EventTapEngine
+        var clipboardText: String = "clipboard-value"
+        var artificialGateDelay: TimeInterval = 0
+
+        init(snippets: [SnippetModel], bundleID: String = "dev.devtype.headless-bench") throws {
+            harness = try InjectionHarness()
+            harness.frontmostBundleID = bundleID
+            harness.page.values[harness.page.key(harness.field)] = ""
+            harness.page.selections[harness.page.key(harness.field)] = NSRange(location: 0, length: 0)
+
+            engine = EventTapEngine()
+            engine.pipeline = harness.pipeline
+            engine.snippets = snippets
+            engine.typeAheadReplayPoster = { _ in }
+            engine.swallowedKeyPoster = { _ in }
+            engine.liveSecureInputProbe = { [weak harness] in harness?.secureInput ?? false }
+
+            var env = EventTapEngine.ExpansionEnvironment()
+            env.permissionSnapshot = { [weak harness] in
+                PermissionSnapshot(
+                    canListenTap: true,
+                    canUseAX: harness?.trusted ?? false,
+                    canPostEvents: harness?.canPostEvents ?? false
+                )
+            }
+            env.queryFocusedElement = { [weak harness, weak self] _ in
+                if let delay = self?.artificialGateDelay, delay > 0 {
+                    Thread.sleep(forTimeInterval: delay)
+                }
+                guard let focused = harness?.page.focused else { return .missing }
+                return .available(focused)
+            }
+            env.evaluateExpandGate = { [weak harness] canUseAX, _, focus in
+                let allowed = canUseAX && harness?.trusted == true
+                let reason = allowed ? "ok" : "AXIsProcessTrusted false — expand blocked (fail-closed)"
+                let snapshot = DiagnosticReport.ExpandGateSnapshot(
+                    canUseAX: canUseAX,
+                    axTrusted: harness?.trusted ?? false,
+                    focusedAvailable: focus.element != nil,
+                    isSecureField: false,
+                    hasIMEMarkedText: false,
+                    shouldBlockExpand: !allowed,
+                    blockReason: reason,
+                    focusedRole: focus.element.flatMap { harness?.page.roles[harness?.page.key($0) ?? ""] }
+                )
+                return AXContextChecker.ExpandGateDecision(
+                    shouldBlock: !allowed,
+                    reason: reason,
+                    snapshot: snapshot,
+                    focus: focus
+                )
+            }
+            env.secureInputActive = { [weak harness] in harness?.secureInput ?? false }
+            env.clipboardString = { [weak self] in self?.clipboardText }
+            env.frontmostPID = { [weak harness] in harness?.frontmostPID }
+            env.isFrontmostShellLikeContext = { _ in false }
+            env.focusRetry = AXSettleRetry(
+                isMainThread: { true },
+                sleep: { _ in },
+                scheduleOnMain: { _, work in work() }
+            )
+            env.telemetry = harness.telemetry
+            env.recordInjectOutcome = { _, _, _ in }
+            engine.expansionEnvironment = env
+
+            // Drain any async startup observers on main before staging frontmost context.
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+            engine.contextLock.lock()
+            engine._frontmostContext = EventTapEngine.FrontmostContext(
+                bundleID: bundleID,
+                processID: harness.frontmostPID,
+                isMuted: false,
+                isTerminal: false
+            )
+            engine.contextLock.unlock()
+        }
+
+        deinit {
+            engine.heldCoordinator.cancelAll(reason: .bufferReset)
+            harness.pipeline.cancelCurrentInjection()
+        }
+
+        /// Types `trigger` into the scripted field and tap callback, then pumps the main run loop
+        /// until the expansion finishes or `timeout` expires.
+        @discardableResult
+        func expand(trigger: String, resetField: Bool = true, timeout: TimeInterval = 3.0) -> Bool {
+            if resetField {
+                harness.page.values[harness.page.key(harness.field)] = ""
+                harness.page.selections[harness.page.key(harness.field)] = NSRange(location: 0, length: 0)
+            }
+            engine.resetBuffer()
+
+            var completed = false
+            let previousHandler = engine.onExpansionSucceeded
+            engine.onExpansionSucceeded = { _ in
+                completed = true
+            }
+            defer { engine.onExpansionSucceeded = previousHandler }
+
+            for character in trigger {
+                let text = String(character)
+                let source = CGEventSource(stateID: .privateState)
+                guard let event = CGEvent(
+                    keyboardEventSource: source,
+                    virtualKey: 0,
+                    keyDown: true
+                ) else {
+                    XCTFail("Failed to construct synthetic CGEvent")
+                    return false
+                }
+                let units = Array(text.utf16)
+                units.withUnsafeBufferPointer {
+                    event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: $0.baseAddress)
+                }
+                event.timestamp = CGEventTimestamp(DispatchTime.now().uptimeNanoseconds)
+                let passedThrough = engine.handleTapEvent(type: .keyDown, event: event)
+                if passedThrough != nil {
+                    harness.page.insert(text, into: harness.field)
+                }
+            }
+
+            let deadline = Date(timeIntervalSinceNow: timeout)
+            while !completed || engine.isExpanding, Date() < deadline {
+                RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.005))
+            }
+            return completed && !engine.isExpanding
+        }
+    }
+
+    private func makeSnippet(
+        title: String,
+        trigger: String,
+        replacement: String,
+        markdown: Bool = false
+    ) -> SnippetModel {
+        SnippetModel(
+            title: title,
+            triggerKeyword: trigger,
+            replacementText: replacement,
+            isCaseSensitive: false,
+            requireWordBoundary: false,
+            isPlainText: !markdown,
+            contentFormat: markdown ? .markdown : .plainText
+        )
+    }
+
+    // MARK: - Five headless DEVTYPE_BENCH=1 end-to-end scenarios
+
+    func testScenario1PlainTextExpansion() throws {
+        try BenchmarkGate.requireBenchMode()
+        let snippet = makeSnippet(
+            title: "Plain greeting",
+            trigger: ";hi",
+            replacement: "Hello from DevType!"
+        )
+        let driver = try HeadlessExpansionDriver(snippets: [snippet])
+
+        BenchmarkGate.assertWithin(
+            "E2E S1 plain text expansion",
+            ceilingMs: Ceiling.plainTextExpansionMs,
+            warmup: 1,
+            runs: 3
+        ) {
+            XCTAssertTrue(driver.expand(trigger: ";hi"))
+            XCTAssertEqual(
+                driver.harness.page.value(of: driver.harness.field),
+                "Hello from DevType!"
+            )
+        }
+        XCTAssertFalse(driver.harness.telemetry.recentStageLatencies().isEmpty)
+    }
+
+    func testScenario2MacroHeavyExpansion() throws {
+        try BenchmarkGate.requireBenchMode()
+        let nested = makeSnippet(
+            title: "Signature",
+            trigger: ";sig",
+            replacement: "Best regards, DevType Team"
+        )
+        let macro = makeSnippet(
+            title: "Macro reply",
+            trigger: ";reply",
+            replacement: "Date: %Y-%m-%d | Clip: %clipboard | {{snippet:;sig}}"
+        )
+        let driver = try HeadlessExpansionDriver(snippets: [nested, macro])
+        driver.clipboardText = "Ticket-42"
+
+        BenchmarkGate.assertWithin(
+            "E2E S2 macro-heavy expansion",
+            ceilingMs: Ceiling.macroHeavyExpansionMs,
+            warmup: 1,
+            runs: 3
+        ) {
+            XCTAssertTrue(driver.expand(trigger: ";reply"))
+            let value = driver.harness.page.value(of: driver.harness.field) ?? ""
+            XCTAssertTrue(value.contains("Clip: Ticket-42"), value)
+            XCTAssertTrue(value.contains("Best regards, DevType Team"), value)
+        }
+    }
+
+    func testScenario3MarkdownRTFExpansion() throws {
+        try BenchmarkGate.requireBenchMode()
+        let markdown = makeSnippet(
+            title: "Markdown release note",
+            trigger: ";mdnote",
+            replacement: "**Release Summary**\n\n- Fixed `AX` focus stall\n- Added _stage latency_ telemetry\n",
+            markdown: true
+        )
+        let driver = try HeadlessExpansionDriver(snippets: [markdown])
+
+        BenchmarkGate.assertWithin(
+            "E2E S3 markdown RTF expansion",
+            ceilingMs: Ceiling.markdownRTFExpansionMs,
+            warmup: 1,
+            runs: 3
+        ) {
+            XCTAssertTrue(driver.expand(trigger: ";mdnote"))
+            let value = driver.harness.page.value(of: driver.harness.field) ?? ""
+            XCTAssertTrue(value.contains("Release Summary"), value)
+        }
+        let latest = try XCTUnwrap(driver.harness.telemetry.recentStageLatencies().last)
+        XCTAssertGreaterThanOrEqual(latest.durations.rtfCompile, 0)
+    }
+
+    func testScenario4LargeLibraryTriggerMatchAndExpand() throws {
+        try BenchmarkGate.requireBenchMode()
+        var snippets = (0..<1_999).map { index in
+            makeSnippet(
+                title: "Snippet \(index)",
+                trigger: ";trig\(index)",
+                replacement: "Replacement text for snippet \(index)"
+            )
+        }
+        snippets.append(makeSnippet(
+            title: "Target",
+            trigger: ";target",
+            replacement: "Matched inside 2000-snippet library"
+        ))
+        let driver = try HeadlessExpansionDriver(snippets: snippets)
+
+        BenchmarkGate.assertWithin(
+            "E2E S4 2000-snippet library expansion",
+            ceilingMs: Ceiling.largeLibraryExpansionMs,
+            warmup: 1,
+            runs: 3
+        ) {
+            XCTAssertTrue(driver.expand(trigger: ";target"))
+            XCTAssertEqual(
+                driver.harness.page.value(of: driver.harness.field),
+                "Matched inside 2000-snippet library"
+            )
+        }
+    }
+
+    func testScenario5BackToBackExpansionWithBoardHoldOff() throws {
+        try BenchmarkGate.requireBenchMode()
+        let first = makeSnippet(title: "First", trigger: ";one", replacement: "First payload ")
+        let second = makeSnippet(title: "Second", trigger: ";two", replacement: "Second payload")
+        let driver = try HeadlessExpansionDriver(snippets: [first, second])
+
+        BenchmarkGate.assertWithin(
+            "E2E S5 back-to-back expansion",
+            ceilingMs: Ceiling.backToBackBoardHoldOffMs,
+            warmup: 1,
+            runs: 3
+        ) {
+            XCTAssertTrue(driver.expand(trigger: ";one", resetField: true))
+            XCTAssertTrue(driver.expand(trigger: ";two", resetField: false))
+            XCTAssertEqual(
+                driver.harness.page.value(of: driver.harness.field),
+                "First payload Second payload"
+            )
+        }
+    }
+
+    // MARK: - Artificial delay ceiling violation (always runs)
+
+    func testArtificialDelayViolatesBenchmarkCeiling() throws {
+        let snippet = makeSnippet(title: "Delay test", trigger: ";slow", replacement: "Delayed")
+        let driver = try HeadlessExpansionDriver(snippets: [snippet])
+        driver.artificialGateDelay = 0.08
+
+        let measuredMs = BenchmarkGate.measure(warmup: 0, runs: 1) {
+            XCTAssertTrue(driver.expand(trigger: ";slow"))
+        }
+        let tightCeilingMs = 50.0
+        let verdict = BenchmarkGate.verdict(measuredMs: measuredMs, ceilingMs: tightCeilingMs)
+        XCTAssertFalse(
+            verdict.passed,
+            "An 80 ms artificial gate delay (\(measuredMs) ms) must fail a \(tightCeilingMs) ms ceiling"
+        )
+    }
+
+    // MARK: - Deterministic wait-budget checks (always run in hosted CI)
+
+    func testDeterministicWaitBudgetsHoldWithinDocumentedCeilings() {
+        // AX focus query timeouts and settle retry
+        XCTAssertEqual(AXContextChecker.messagingTimeoutSeconds, 0.05, accuracy: 0.0_001)
+        XCTAssertEqual(AXContextChecker.retryMessagingTimeoutSeconds, 0.15, accuracy: 0.0_001)
+        XCTAssertEqual(AXSettleRetry.settleDelay, 0.03, accuracy: 0.0_001)
+        let worstCaseAXFocusBudget = Double(AXContextChecker.messagingTimeoutSeconds)
+            + AXSettleRetry.settleDelay
+            + Double(AXContextChecker.retryMessagingTimeoutSeconds)
+        XCTAssertLessThanOrEqual(worstCaseAXFocusBudget, 0.25)
+
+        // Pre-erase BoardHoldOff wait budget must leave half the type-ahead window for erase + paste
+        XCTAssertEqual(BoardHoldOff.budget, TypeAheadBuffer.defaultDeadline / 2, accuracy: 0.0_001)
+        XCTAssertLessThanOrEqual(BoardHoldOff.budget, 0.20)
+
+        // Scheduled HID + pasteboard settles for a 4-character trigger
+        let triggerBackspaces = 4
+        let eraseSettle = Double(triggerBackspaces) * InjectTiming.backspacePerKeyDelay
+            + InjectTiming.backspaceTrailingDelay
+        let cmdVSettle = InjectTiming.prePasteSettleDelay
+            + 2 * InjectTiming.cmdVModifierGap
+            + InjectTiming.pasteDeliverySettleDelay
+        let minimumPastePathWait = eraseSettle + cmdVSettle
+        XCTAssertGreaterThanOrEqual(minimumPastePathWait, 0.10)
+        XCTAssertLessThanOrEqual(minimumPastePathWait, 0.15)
+
+        // Unverified paste hold budget stays bounded below the ceiling
+        let worstCaseHoldWait = eraseSettle
+            + InjectTiming.prePasteSettleDelay
+            + 2 * InjectTiming.cmdVModifierGap
+            + InjectTiming.pasteDeliveryHoldTimeout
+        XCTAssertLessThanOrEqual(worstCaseHoldWait, 0.45)
+    }
+
+    // MARK: - Stage latency trace reconciliation, LRU bounds, and DiagnosticReport privacy
+
+    func testExpansionTraceStageDurationsReconcileWithTotalElapsed() throws {
+        // Synthetic deterministic clock reconciliation
+        var trace = ExpansionTrace(tapMatchedAt: 100.0)
+        trace.axGateCompletedAt = 100.012
+        trace.clipboardReadCompletedAt = 100.015
+        trace.macroRenderCompletedAt = 100.020
+        trace.boardHoldOffStartedAt = 100.021
+        trace.boardHoldOffCompletedAt = 100.031
+        trace.rtfCompileStartedAt = 100.032
+        trace.rtfCompileCompletedAt = 100.047
+        trace.eraseStartedAt = 100.048
+        trace.eraseCompletedAt = 100.066
+        trace.pasteHoldStartedAt = 100.068
+        trace.pasteHoldCompletedAt = 100.128
+        trace.deliveredAt = 100.130
+
+        let durations = trace.durations()
+        XCTAssertEqual(durations.axGate, 0.012, accuracy: 1e-6)
+        XCTAssertEqual(durations.clipboardRead, 0.003, accuracy: 1e-6)
+        XCTAssertEqual(durations.macroRender, 0.005, accuracy: 1e-6)
+        XCTAssertEqual(durations.boardHoldOff, 0.010, accuracy: 1e-6)
+        XCTAssertEqual(durations.rtfCompile, 0.015, accuracy: 1e-6)
+        XCTAssertEqual(durations.erase, 0.018, accuracy: 1e-6)
+        XCTAssertEqual(durations.pasteHold, 0.060, accuracy: 1e-6)
+        XCTAssertEqual(durations.total, 0.130, accuracy: 1e-6)
+        XCTAssertEqual(durations.componentSum, durations.total, accuracy: 1e-6)
+
+        // End-to-end headless expansion reconciliation in InjectTelemetryLog
+        let snippet = makeSnippet(title: "Reconcile", trigger: ";rec", replacement: "Reconciled text")
+        let driver = try HeadlessExpansionDriver(snippets: [snippet], bundleID: "com.example.reconcile")
+        XCTAssertTrue(driver.expand(trigger: ";rec"))
+
+        let recorded = try XCTUnwrap(driver.harness.telemetry.recentStageLatencies().last)
+        XCTAssertEqual(recorded.bundleID, "com.example.reconcile")
+        XCTAssertGreaterThanOrEqual(recorded.durations.axGate, 0)
+        XCTAssertGreaterThanOrEqual(recorded.durations.clipboardRead, 0)
+        XCTAssertGreaterThanOrEqual(recorded.durations.macroRender, 0)
+        XCTAssertGreaterThanOrEqual(recorded.durations.boardHoldOff, 0)
+        XCTAssertGreaterThanOrEqual(recorded.durations.rtfCompile, 0)
+        XCTAssertGreaterThanOrEqual(recorded.durations.erase, 0)
+        XCTAssertGreaterThanOrEqual(recorded.durations.pasteHold, 0)
+        XCTAssertGreaterThanOrEqual(recorded.durations.overhead, 0)
+        XCTAssertGreaterThan(recorded.durations.total, 0)
+        XCTAssertEqual(
+            recorded.durations.componentSum,
+            recorded.durations.total,
+            accuracy: 0.001,
+            "Sum of stage durations must reconcile with total trigger-to-delivery elapsed time"
+        )
+    }
+
+    func testStageLatencyTelemetryRespectsBoundedRingAndSharedLRUEviction() {
+        let telemetry = InjectTelemetryLog(capacity: 2)
+        let sample = ExpansionTrace.StageDurations(
+            axGate: 0.010,
+            clipboardRead: 0.002,
+            macroRender: 0.003,
+            boardHoldOff: 0,
+            rtfCompile: 0.005,
+            erase: 0.018,
+            pasteHold: 0.060,
+            overhead: 0.002,
+            total: 0.100
+        )
+
+        telemetry.recordStageLatency(sample, bundleID: "com.example.alpha")
+        telemetry.recordPasteRetry(bundleID: "com.example.beta")
+        telemetry.recordStageLatency(sample, bundleID: "com.example.gamma")
+
+        // Ring is capped at capacity (2).
+        XCTAssertEqual(telemetry.recentStageLatencies().count, 2)
+        // Shared LRU evicted alpha (oldest across both families) when gamma entered.
+        XCTAssertNil(telemetry.stageLatencyRollupsByBundle()["com.example.alpha"])
+        XCTAssertNotNil(telemetry.duplicateRiskByBundle()["com.example.beta"])
+        XCTAssertNotNil(telemetry.stageLatencyRollupsByBundle()["com.example.gamma"])
+    }
+
+    func testDiagnosticReportStageLatencyProjectionRespectsCapsAndLeaksZeroContent() throws {
+        let secretSnippetBody = "TOP_SECRET_SNIPPET_PAYLOAD_9911"
+        let secretTrigger = ";mysecrettrigger"
+        let secretClipboard = "PRIVATE_CLIPBOARD_TOKEN_8822"
+        let snippet = makeSnippet(
+            title: "Privacy test",
+            trigger: secretTrigger,
+            replacement: "\(secretSnippetBody) %clipboard",
+            markdown: true
+        )
+        let driver = try HeadlessExpansionDriver(snippets: [snippet], bundleID: "com.example.notes")
+        driver.clipboardText = secretClipboard
+        XCTAssertTrue(driver.expand(trigger: secretTrigger))
+
+        let projection = driver.harness.telemetry.diagnosticSummaryProjection(
+            itemLimit: DiagnosticReport.headerProjectionItemLimit,
+            byteLimit: DiagnosticReport.headerProjectionByteLimit
+        )
+        let rendered = projection.retainedLines.joined(separator: "\n")
+
+        XCTAssertTrue(rendered.contains("Expansion stage latency (p50/p90 ms; apps=1):"), rendered)
+        XCTAssertTrue(rendered.contains("com.example.notes (n=1): total="), rendered)
+        XCTAssertTrue(rendered.contains("ax="), rendered)
+        XCTAssertTrue(rendered.contains("macro="), rendered)
+        XCTAssertTrue(rendered.contains("rtf="), rendered)
+        XCTAssertTrue(rendered.contains("erase="), rendered)
+        XCTAssertTrue(rendered.contains("paste="), rendered)
+        XCTAssertLessThanOrEqual(projection.retainedLines.count, DiagnosticReport.headerProjectionItemLimit)
+        XCTAssertLessThanOrEqual(projection.retainedUTF8Bytes, DiagnosticReport.headerProjectionByteLimit)
+
+        // Zero snippet text, trigger text, or clipboard content leakage.
+        XCTAssertFalse(rendered.contains(secretSnippetBody), "Diagnostic report must never leak snippet body")
+        XCTAssertFalse(rendered.contains(secretTrigger), "Diagnostic report must never leak trigger text")
+        XCTAssertFalse(rendered.contains(secretClipboard), "Diagnostic report must never leak clipboard content")
+
+        // Verify tight HeaderProjection item and byte caps are enforced on many bundles.
+        let cappedTelemetry = InjectTelemetryLog(capacity: 128)
+        let sample = ExpansionTrace.StageDurations(
+            axGate: 0.01, clipboardRead: 0.001, macroRender: 0.002, boardHoldOff: 0,
+            rtfCompile: 0.004, erase: 0.015, pasteHold: 0.05, overhead: 0.001, total: 0.083
+        )
+        for index in 0..<100 {
+            cappedTelemetry.recordStageLatency(sample, bundleID: "com.example.app.\(index)")
+        }
+        let cappedProjection = cappedTelemetry.diagnosticSummaryProjection(itemLimit: 8, byteLimit: 512)
+        XCTAssertLessThanOrEqual(cappedProjection.retainedLines.count, 8)
+        XCTAssertLessThanOrEqual(cappedProjection.retainedUTF8Bytes, 512)
+        XCTAssertGreaterThan(cappedProjection.droppedCount, 0)
+    }
+}

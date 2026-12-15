@@ -5,7 +5,11 @@ import ExpanderEngine
 /// Proves AX (and optional HID) delivery without requiring Notes/TextEdit.
 enum TestExpansionLab {
     /// Presents a sheet (or panel) with a lab field, injects a live starter snippet from `SnippetStore`, and reports the outcome.
-    static func run(from hostWindow: NSWindow?) {
+    static func run(
+        from hostWindow: NSWindow?,
+        checklistStore: OnboardingChecklistStore = .shared,
+        inSetup: Bool = false
+    ) {
         // §6.1: this file had zero `loc.s` calls — 308 lines of English shown to
         // a user who may not have got the app working yet.
         let loc = LocalizationManager.shared
@@ -74,9 +78,31 @@ enum TestExpansionLab {
             prepared: resolved,
             plan: plan,
             planLabel: planLabel,
-            hostWindow: hostWindow
+            hostWindow: hostWindow,
+            checklistStore: checklistStore,
+            inSetup: inSetup
         )
         session.present()
+    }
+
+    /// Evaluates whether the lab text view received the exact expected expansion with a confirmed
+    /// terminal outcome, recording live expansion completion in `OnboardingChecklistStore` on success.
+    @discardableResult
+    static func evaluateInjectionResult(
+        actual: String,
+        expected: String,
+        outcome: PermissionCoordinator.InjectOutcome,
+        checklistStore: OnboardingChecklistStore,
+        inSetup: Bool
+    ) -> Bool {
+        // The lab controls the whole field, so accepting a suffix or substring could report a
+        // false positive after a partial or duplicated delivery. Require both exact text and a
+        // confirmed terminal outcome; posted-but-unverified is evidence, not proof.
+        let matched = actual == expected && outcome.isConfirmedSuccess
+        if matched {
+            checklistStore.markLiveExpansionCompleted(inSetup: inSetup)
+        }
+        return matched
     }
 
     private static func presentResult(
@@ -102,6 +128,8 @@ private final class LabSession: NSObject {
     private let plan: InjectionPlan
     private let planLabel: String
     private weak var hostWindow: NSWindow?
+    private let checklistStore: OnboardingChecklistStore
+    private let inSetup: Bool
 
     private var panel: NSPanel?
     private var textView: NSTextView?
@@ -122,13 +150,17 @@ private final class LabSession: NSObject {
         prepared: MacroExpansionResult,
         plan: InjectionPlan,
         planLabel: String,
-        hostWindow: NSWindow?
+        hostWindow: NSWindow?,
+        checklistStore: OnboardingChecklistStore = .shared,
+        inSetup: Bool = false
     ) {
         self.snippet = snippet
         self.prepared = prepared
         self.plan = plan
         self.planLabel = planLabel
         self.hostWindow = hostWindow
+        self.checklistStore = checklistStore
+        self.inSetup = inSetup
         super.init()
     }
 
@@ -441,10 +473,13 @@ private final class LabSession: NSObject {
         let outcomeLabel = outcomeString(outcome)
         refreshAuditOutcome(outcome)
 
-        // The lab controls the whole field, so accepting a suffix or substring could report a
-        // false positive after a partial or duplicated delivery. Require both exact text and a
-        // confirmed terminal outcome; posted-but-unverified is evidence, not proof.
-        let matched = actual == expected && outcome.isConfirmedSuccess
+        let matched = TestExpansionLab.evaluateInjectionResult(
+            actual: actual,
+            expected: expected,
+            outcome: outcome,
+            checklistStore: checklistStore,
+            inSetup: inSetup
+        )
 
         if matched {
             statusLabel.stringValue = loc.s("lab.ok", outcomeLabel)

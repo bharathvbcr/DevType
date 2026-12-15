@@ -32,6 +32,8 @@ final class PanelSurfaceCoordinator {
     private var lastGlassCornerRadius: CGFloat = -1
 
     var isUsingLiquidGlass: Bool { glassView != nil }
+    var usesVisualEffectBackdrop: Bool { visualEffectView != nil }
+    var hasVisualEffectMask: Bool { visualEffectView?.maskImage != nil }
 
     init(host: NSView, contentView: NSView, configuration: Configuration) {
         self.host = host
@@ -182,6 +184,8 @@ final class AdaptivePanelContainer: NSView, ThemeReactive {
     private var surfaceCoordinator: PanelSurfaceCoordinator?
 
     var isUsingLiquidGlass: Bool { surfaceCoordinator?.isUsingLiquidGlass ?? false }
+    var usesVisualEffectBackdrop: Bool { surfaceCoordinator?.usesVisualEffectBackdrop ?? false }
+    var hasVisualEffectMask: Bool { surfaceCoordinator?.hasVisualEffectMask ?? false }
 
     init(
         cornerRadius: CGFloat = DevTypeTheme.Radius.card,

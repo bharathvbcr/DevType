@@ -1,0 +1,419 @@
+import Foundation
+
+/// Portable user preferences stored in `preferences.json` inside a `.devtype` package.
+///
+/// Strictly allowlisted: device-local state (`storeLocationPath`, Accessibility/Input Monitoring
+/// permission hashes, onboarding checklist state, biometric/secret flags, cloud consents, local
+/// server URLs, and login-item registration) MUST NEVER enter this payload.
+public struct SyncedPreferencesSnapshot: Codable, Equatable {
+    public static let currentSchemaVersion = 1
+
+    public var schemaVersion: Int
+    public var updatedAt: Date
+    public var expansionUndoEnabled: Bool?
+    public var appLanguageRawValue: String?
+    public var conflictDetectionEnabled: Bool?
+    public var scriptMacrosTimeout: TimeInterval?
+    public var voiceToneRawValue: String?
+    public var voiceAutoPunctuate: Bool?
+    public var voiceRemoveDisfluencies: Bool?
+    public var voiceSoundFeedback: Bool?
+    public var voiceVerbatimMode: Bool?
+    public var voiceActivationModeRawValue: String?
+
+    public init(
+        schemaVersion: Int = SyncedPreferencesSnapshot.currentSchemaVersion,
+        updatedAt: Date = Date(),
+        expansionUndoEnabled: Bool? = nil,
+        appLanguageRawValue: String? = nil,
+        conflictDetectionEnabled: Bool? = nil,
+        scriptMacrosTimeout: TimeInterval? = nil,
+        voiceToneRawValue: String? = nil,
+        voiceAutoPunctuate: Bool? = nil,
+        voiceRemoveDisfluencies: Bool? = nil,
+        voiceSoundFeedback: Bool? = nil,
+        voiceVerbatimMode: Bool? = nil,
+        voiceActivationModeRawValue: String? = nil
+    ) {
+        self.schemaVersion = schemaVersion
+        self.updatedAt = updatedAt
+        self.expansionUndoEnabled = expansionUndoEnabled
+        self.appLanguageRawValue = appLanguageRawValue
+        self.conflictDetectionEnabled = conflictDetectionEnabled
+        self.scriptMacrosTimeout = scriptMacrosTimeout
+        self.voiceToneRawValue = voiceToneRawValue
+        self.voiceAutoPunctuate = voiceAutoPunctuate
+        self.voiceRemoveDisfluencies = voiceRemoveDisfluencies
+        self.voiceSoundFeedback = voiceSoundFeedback
+        self.voiceVerbatimMode = voiceVerbatimMode
+        self.voiceActivationModeRawValue = voiceActivationModeRawValue
+    }
+}
+
+/// Coordinates portable `preferences.json` reads and writes inside the active `.devtype` package
+/// using `NSFileCoordinator`, watches for changes synced from another Mac, and enforces a strict
+/// boundary keeping device-local keys out of synced storage.
+public final class SyncedPreferencesStore {
+    public static let shared = SyncedPreferencesStore()
+
+    /// Explicit allowlist of `UserDefaults` keys permitted to round-trip through `preferences.json`.
+    public static let portableDefaultsKeys: Set<String> = [
+        TextInjectionPipeline.expansionUndoEnabledDefaultsKey,
+        LocalizationManager.deviceKey,
+        SnippetStore.conflictDetectionDisabledDefaultsKey,
+        ScriptMacroPreferences.timeoutKey,
+        VoicePreferences.toneKey,
+        VoicePreferences.autoPunctuateKey,
+        VoicePreferences.removeDisfluenciesKey,
+        VoicePreferences.soundFeedbackKey,
+        VoicePreferences.verbatimModeKey,
+        VoicePreferences.activationModeKey
+    ]
+
+    /// Explicitly excluded device-local keys that must never enter `preferences.json`.
+    public static let excludedDeviceLocalKeys: Set<String> = [
+        SnippetStore.DeviceStateKey.storeLocationPath,
+        "devtype.permissions.accessibilityHash",
+        "devtype.permissions.inputMonitoringHash",
+        "devtype.onboarding.completed",
+        "devtype.onboarding.dismissed",
+        VoicePreferences.cloudAudioConsentKey,
+        VoicePreferences.localLLMEndpointKey,
+        VoicePreferences.whisperEndpointKey,
+        TypedRepetitionPreferences.consentKey,
+        ScriptMacroPreferences.enabledKey,
+        ScriptMacroPreferences.requireBiometryKey
+    ]
+
+    private let explicitFileURL: URL?
+    /// Where `preferences.json` resolves when the library is not a `.devtype` package. Nothing is
+    /// written there: outside a package the portable preferences stay in `UserDefaults` only, as
+    /// in every earlier build (`syncCurrentDefaultsToPackageIfActive` writes only into a package).
+    private let localDirectory: URL
+    private let defaults: UserDefaults
+    private let lock = NSLock()
+    private let persistenceQueue = DispatchQueue(label: "devtype.syncedprefs.persist", qos: .utility)
+    private var adoptedDirectory: URL?
+    private var lastAppliedSnapshot: SyncedPreferencesSnapshot?
+    private var watcher: StoreWatching?
+    private var listeners: [() -> Void] = []
+    private var preferencesObserver: NSObjectProtocol?
+
+    public init(
+        fileURL: URL? = nil,
+        defaults: UserDefaults = .standard,
+        localDirectory: URL = SupportDirectory.devType
+    ) {
+        self.explicitFileURL = fileURL
+        self.localDirectory = localDirectory
+        self.defaults = defaults
+        if let fileURL {
+            try? FileManager.default.createDirectory(
+                at: fileURL.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            if let loaded = Self.loadFromDisk(fileURL: fileURL) {
+                lastAppliedSnapshot = loaded
+            }
+        }
+        preferencesObserver = NotificationCenter.default.addObserver(
+            forName: .devTypePreferencesChanged,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            self?.syncCurrentDefaultsToPackageIfActive()
+        }
+    }
+
+    deinit {
+        if let preferencesObserver {
+            NotificationCenter.default.removeObserver(preferencesObserver)
+        }
+        watcher?.stop()
+    }
+
+    public var activeFileURL: URL {
+        resolvedFileURL()
+    }
+
+    public func addListener(_ listener: @escaping () -> Void) {
+        lock.lock()
+        listeners.append(listener)
+        lock.unlock()
+    }
+
+    private func resolvedFileURL() -> URL {
+        lock.lock()
+        let pinned = explicitFileURL
+        let adopted = adoptedDirectory
+        lock.unlock()
+
+        if let pinned { return pinned }
+        if let adopted {
+            return adopted.appendingPathComponent(LibraryPackage.preferencesFileName)
+        }
+        if let active = SnippetStore.activeLibraryDirectory, LibraryPackage.isPackageURL(active) {
+            return active.appendingPathComponent(LibraryPackage.preferencesFileName)
+        }
+        return localDirectory.appendingPathComponent(LibraryPackage.preferencesFileName)
+    }
+
+    /// True while portable preferences are synced through a `.devtype` package.
+    public var isFollowingLibraryPackage: Bool {
+        explicitFileURL == nil && LibraryPackage.isPackageURL(resolvedFileURL().deletingLastPathComponent())
+    }
+
+    /// The library left its `.devtype` package. Preferences stop syncing: the store points back
+    /// at `localDirectory` and stops watching, and `UserDefaults` keeps the values already applied.
+    public func releaseLibraryPackage() {
+        lock.lock()
+        guard explicitFileURL == nil else {
+            lock.unlock()
+            return
+        }
+        adoptedDirectory = localDirectory
+        lock.unlock()
+        restartWatcherIfNeeded(for: localDirectory)
+    }
+
+    /// Captures only allowlisted portable preferences from `defaults`.
+    public func currentSnapshot(now: Date = Date()) -> SyncedPreferencesSnapshot {
+        let expansionUndo: Bool?
+        if defaults.object(forKey: TextInjectionPipeline.expansionUndoEnabledDefaultsKey) != nil {
+            expansionUndo = defaults.bool(forKey: TextInjectionPipeline.expansionUndoEnabledDefaultsKey)
+        } else {
+            expansionUndo = nil
+        }
+
+        let conflictEnabled: Bool?
+        if defaults.object(forKey: SnippetStore.conflictDetectionDisabledDefaultsKey) != nil {
+            conflictEnabled = !defaults.bool(forKey: SnippetStore.conflictDetectionDisabledDefaultsKey)
+        } else {
+            conflictEnabled = nil
+        }
+
+        let scriptTimeout: TimeInterval?
+        if defaults.object(forKey: ScriptMacroPreferences.timeoutKey) != nil {
+            scriptTimeout = ScriptMacroPreferences.clampTimeout(
+                defaults.double(forKey: ScriptMacroPreferences.timeoutKey)
+            )
+        } else {
+            scriptTimeout = nil
+        }
+
+        let autoPunctuate: Bool? = defaults.object(forKey: VoicePreferences.autoPunctuateKey) != nil
+            ? defaults.bool(forKey: VoicePreferences.autoPunctuateKey) : nil
+        let removeDisfluencies: Bool? = defaults.object(forKey: VoicePreferences.removeDisfluenciesKey) != nil
+            ? defaults.bool(forKey: VoicePreferences.removeDisfluenciesKey) : nil
+        let soundFeedback: Bool? = defaults.object(forKey: VoicePreferences.soundFeedbackKey) != nil
+            ? defaults.bool(forKey: VoicePreferences.soundFeedbackKey) : nil
+        let verbatimMode: Bool? = defaults.object(forKey: VoicePreferences.verbatimModeKey) != nil
+            ? defaults.bool(forKey: VoicePreferences.verbatimModeKey) : nil
+
+        return SyncedPreferencesSnapshot(
+            schemaVersion: SyncedPreferencesSnapshot.currentSchemaVersion,
+            updatedAt: now,
+            expansionUndoEnabled: expansionUndo,
+            appLanguageRawValue: defaults.string(forKey: LocalizationManager.deviceKey),
+            conflictDetectionEnabled: conflictEnabled,
+            scriptMacrosTimeout: scriptTimeout,
+            voiceToneRawValue: defaults.string(forKey: VoicePreferences.toneKey),
+            voiceAutoPunctuate: autoPunctuate,
+            voiceRemoveDisfluencies: removeDisfluencies,
+            voiceSoundFeedback: soundFeedback,
+            voiceVerbatimMode: verbatimMode,
+            voiceActivationModeRawValue: defaults.string(forKey: VoicePreferences.activationModeKey)
+        )
+    }
+
+    /// Applies an allowlisted portable snapshot to `defaults`, leaving all device-local keys untouched.
+    public func applySnapshot(_ snapshot: SyncedPreferencesSnapshot, persistToDisk: Bool = false) {
+        if let expansionUndo = snapshot.expansionUndoEnabled {
+            defaults.set(expansionUndo, forKey: TextInjectionPipeline.expansionUndoEnabledDefaultsKey)
+        }
+        if let lang = snapshot.appLanguageRawValue, AppLanguage(rawValue: lang) != nil {
+            defaults.set(lang, forKey: LocalizationManager.deviceKey)
+        }
+        if let conflictEnabled = snapshot.conflictDetectionEnabled {
+            defaults.set(!conflictEnabled, forKey: SnippetStore.conflictDetectionDisabledDefaultsKey)
+        }
+        if let timeout = snapshot.scriptMacrosTimeout {
+            ScriptMacroPreferences.setTimeout(timeout, defaults: defaults)
+        }
+        if let tone = snapshot.voiceToneRawValue {
+            defaults.set(tone, forKey: VoicePreferences.toneKey)
+        }
+        if let autoPunctuate = snapshot.voiceAutoPunctuate {
+            defaults.set(autoPunctuate, forKey: VoicePreferences.autoPunctuateKey)
+        }
+        if let removeDisfluencies = snapshot.voiceRemoveDisfluencies {
+            defaults.set(removeDisfluencies, forKey: VoicePreferences.removeDisfluenciesKey)
+        }
+        if let soundFeedback = snapshot.voiceSoundFeedback {
+            defaults.set(soundFeedback, forKey: VoicePreferences.soundFeedbackKey)
+        }
+        if let verbatimMode = snapshot.voiceVerbatimMode {
+            defaults.set(verbatimMode, forKey: VoicePreferences.verbatimModeKey)
+        }
+        if let mode = snapshot.voiceActivationModeRawValue, VoicePreferences.ActivationMode(rawValue: mode) != nil {
+            defaults.set(mode, forKey: VoicePreferences.activationModeKey)
+        }
+
+        lock.lock()
+        lastAppliedSnapshot = snapshot
+        let currentListeners = listeners
+        lock.unlock()
+
+        if persistToDisk {
+            saveSnapshot(snapshot)
+        }
+
+        if Thread.isMainThread {
+            currentListeners.forEach { $0() }
+        } else {
+            DispatchQueue.main.async {
+                currentListeners.forEach { $0() }
+            }
+        }
+    }
+
+    /// Writes `snapshot` to the active `preferences.json` via `NSFileCoordinator`.
+    public func saveSnapshot(_ snapshot: SyncedPreferencesSnapshot) {
+        let url = resolvedFileURL()
+        let written = DispatchSemaphore(value: 0)
+        lock.lock()
+        lastAppliedSnapshot = snapshot
+        lock.unlock()
+        persistenceQueue.async {
+            Self.saveToDisk(snapshot, fileURL: url)
+            written.signal()
+        }
+        _ = written.wait(timeout: .now() + 2.0)
+    }
+
+    /// Points the store at `directory` (a `.devtype` package or local support directory).
+    /// When `migrateExisting` is true, writes the current portable preferences to disk;
+    /// when false (linking an existing package), loads and applies `preferences.json` from disk.
+    public func adoptLibraryDirectory(_ directory: URL, migrateExisting: Bool = true) {
+        lock.lock()
+        guard explicitFileURL == nil else {
+            lock.unlock()
+            return
+        }
+        adoptedDirectory = directory
+        lock.unlock()
+
+        let targetURL = directory.appendingPathComponent(LibraryPackage.preferencesFileName)
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        if migrateExisting {
+            let snapshot = currentSnapshot()
+            saveSnapshot(snapshot)
+        } else if let loaded = Self.loadFromDisk(fileURL: targetURL) {
+            applySnapshot(loaded, persistToDisk: false)
+        }
+
+        restartWatcherIfNeeded(for: directory)
+    }
+
+    /// Reloads `preferences.json` from disk via `NSFileCoordinator` and applies any portable changes.
+    public func reloadFromDisk() {
+        let url = resolvedFileURL()
+        guard FileManager.default.fileExists(atPath: url.path),
+              let loaded = Self.loadFromDisk(fileURL: url) else {
+            return
+        }
+        lock.lock()
+        let previous = lastAppliedSnapshot
+        lock.unlock()
+        guard loaded != previous else { return }
+        applySnapshot(loaded, persistToDisk: false)
+    }
+
+    private func syncCurrentDefaultsToPackageIfActive() {
+        let url = resolvedFileURL()
+        guard LibraryPackage.isPackageURL(url.deletingLastPathComponent()) || explicitFileURL != nil else {
+            return
+        }
+        let snapshot = currentSnapshot()
+        lock.lock()
+        let previous = lastAppliedSnapshot
+        lock.unlock()
+        if let previous, Self.samePortableValues(previous, snapshot) {
+            return
+        }
+        saveSnapshot(snapshot)
+    }
+
+    private static func samePortableValues(
+        _ lhs: SyncedPreferencesSnapshot,
+        _ rhs: SyncedPreferencesSnapshot
+    ) -> Bool {
+        lhs.expansionUndoEnabled == rhs.expansionUndoEnabled
+            && lhs.appLanguageRawValue == rhs.appLanguageRawValue
+            && lhs.conflictDetectionEnabled == rhs.conflictDetectionEnabled
+            && lhs.scriptMacrosTimeout == rhs.scriptMacrosTimeout
+            && lhs.voiceToneRawValue == rhs.voiceToneRawValue
+            && lhs.voiceAutoPunctuate == rhs.voiceAutoPunctuate
+            && lhs.voiceRemoveDisfluencies == rhs.voiceRemoveDisfluencies
+            && lhs.voiceSoundFeedback == rhs.voiceSoundFeedback
+            && lhs.voiceVerbatimMode == rhs.voiceVerbatimMode
+            && lhs.voiceActivationModeRawValue == rhs.voiceActivationModeRawValue
+    }
+
+    private func restartWatcherIfNeeded(for directory: URL) {
+        lock.lock()
+        watcher?.stop()
+        if LibraryPackage.isPackageURL(directory) {
+            let newWatcher = DirectoryWatcher(directoryURL: directory)
+            newWatcher.onChange = { [weak self] in
+                self?.reloadFromDisk()
+            }
+            newWatcher.start()
+            watcher = newWatcher
+        } else {
+            watcher = nil
+        }
+        lock.unlock()
+    }
+
+    public static func encodeSnapshot(_ snapshot: SyncedPreferencesSnapshot) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        return try encoder.encode(snapshot)
+    }
+
+    public static func decodeSnapshot(from data: Data) throws -> SyncedPreferencesSnapshot {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return try decoder.decode(SyncedPreferencesSnapshot.self, from: data)
+    }
+
+    private static func loadFromDisk(fileURL: URL) -> SyncedPreferencesSnapshot? {
+        guard FileManager.default.fileExists(atPath: fileURL.path) else { return nil }
+        do {
+            let data = try LibraryPackage.coordinatedReadMember(
+                at: fileURL,
+                maxBytes: LibraryPackage.maxSidecarBytes
+            )
+            return try decodeSnapshot(from: data)
+        } catch {
+            DevTypeLog.store.error(
+                "[Store] Failed to read synced preferences \(DevTypeLog.errorMetadata(error), privacy: .public)"
+            )
+            return nil
+        }
+    }
+
+    private static func saveToDisk(_ snapshot: SyncedPreferencesSnapshot, fileURL: URL) {
+        do {
+            let data = try encodeSnapshot(snapshot)
+            try LibraryPackage.coordinatedWriteMember(data, to: fileURL)
+        } catch {
+            DevTypeLog.store.error(
+                "[Store] Failed to save synced preferences \(DevTypeLog.errorMetadata(error), privacy: .public)"
+            )
+        }
+    }
+}
