@@ -234,12 +234,14 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     var lastTestRunOutput: String?
     var isTestRunningScript = false
     var isApprovingScript = false
-    var scriptApprovalHandler: (
+    typealias ScriptApprovalHandler = (
         _ snippetID: UUID?,
         _ content: String,
         _ snippetTitle: String,
         _ completion: @escaping (Result<String, ScriptApprovalError>) -> Void
-    ) -> Void = { snippetID, content, snippetTitle, completion in
+    ) -> Void
+    /// Production approval: `ScriptTrustLedger` runs the biometric gate before it trusts a hash.
+    static let gatedScriptApproval: ScriptApprovalHandler = { snippetID, content, snippetTitle, completion in
         ScriptTrustLedger.shared.approveWithGate(
             snippetID: snippetID,
             content: content,
@@ -248,6 +250,9 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             completion: completion
         )
     }
+    /// Fixed at construction. A mutable handler would let any module code swap in a closure
+    /// that approves a script hash without the biometric gate.
+    let scriptApprovalHandler: ScriptApprovalHandler
     /// The option-chip row, held so suggestion chips can be appended to and removed from it.
     weak var chipsRow: NSStackView?
     private var chipsRowHeightConstraint: NSLayoutConstraint?
@@ -357,6 +362,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         speechController: SpeechPlaybackControlling = VoiceSpeechController.shared,
         speechSnippetLookup: ((String) -> String?)? = nil,
         announcement: @escaping (String) -> Void = DevTypeAccessibility.announce,
+        scriptApprovalHandler: @escaping ScriptApprovalHandler = SnippetEditorController.gatedScriptApproval,
         persist: @escaping (SnippetModel, UUID?) -> SnippetEditorPersistenceReceipt,
         onDismiss: @escaping () -> Void
     ) {
@@ -367,6 +373,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         self.speechController = speechController
         self.speechSnippetLookup = speechSnippetLookup
         self.announcement = announcement
+        self.scriptApprovalHandler = scriptApprovalHandler
         self.persist = persist
         self.onDismiss = onDismiss
         self.initialGroupID = currentGroupID ?? groups.first?.id

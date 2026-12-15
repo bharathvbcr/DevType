@@ -427,6 +427,25 @@ final class SourceContractTests: XCTestCase {
         XCTAssertFalse(body.contains("refreshCacheFromFocus"))
     }
 
+    /// The snippet editor's script approval handler replaces `ScriptTrustLedger.approveWithGate` in
+    /// tests. If it were mutable after construction, any module code could swap in a closure that
+    /// trusts a script hash without the biometric gate, so it is a `let` set only through init.
+    func testScriptApprovalHandlerIsFixedAtConstruction() throws {
+        let editor = try source("Sources/DevTypeAppCore/SnippetEditorSheet.swift")
+        XCTAssertTrue(
+            editor.contains("let scriptApprovalHandler: ScriptApprovalHandler"),
+            "scriptApprovalHandler must be an immutable stored property"
+        )
+        XCTAssertFalse(
+            editor.contains("var scriptApprovalHandler"),
+            "a mutable scriptApprovalHandler lets module code bypass the biometric gate"
+        )
+        XCTAssertTrue(
+            editor.contains("scriptApprovalHandler: @escaping ScriptApprovalHandler = SnippetEditorController.gatedScriptApproval"),
+            "production construction must default to the gated ledger approval"
+        )
+    }
+
     private func source(_ relativePath: String) throws -> String {
         guard let text = try? SourceTree.text(relativePath) else {
             XCTFail("Could not read \(relativePath) at \(SourceTree.root.appendingPathComponent(relativePath).path)")

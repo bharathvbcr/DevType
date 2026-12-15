@@ -157,6 +157,7 @@ final class ModalSheetScalingAndFocusTests: XCTestCase {
         applyTextScale(1.5)
 
         var announcements: [String] = []
+        var pendingCompletion: ((Result<String, ScriptApprovalError>) -> Void)?
         let group = SnippetGroup(name: "General")
         let panel = FormKeyablePanel(
             contentRect: NSRect(x: 0, y: 0, width: SnippetEditorSheet.panelWidth, height: SnippetEditorSheet.panelHeight),
@@ -174,6 +175,13 @@ final class ModalSheetScalingAndFocusTests: XCTestCase {
             currentGroupID: group.id,
             loc: .shared,
             announcement: { announcements.append($0) },
+            // The approval handler is injected at construction; it cannot be reassigned later.
+            scriptApprovalHandler: { _, content, _, completion in
+                pendingCompletion = { result in
+                    completion(result)
+                }
+                _ = content
+            },
             persist: { _, _ in .refused(.failed("test host")) },
             onDismiss: {}
         )
@@ -205,14 +213,6 @@ final class ModalSheetScalingAndFocusTests: XCTestCase {
         XCTAssertTrue(rootBounds.contains(saveButton.frame))
 
         // In-flight biometric approval disables the button and removes it from the key-view loop.
-        var pendingCompletion: ((Result<String, ScriptApprovalError>) -> Void)?
-        controller.scriptApprovalHandler = { _, content, _, completion in
-            pendingCompletion = { result in
-                completion(result)
-            }
-            _ = content
-        }
-
         controller.scriptTrustActionTapped()
         XCTAssertTrue(controller.isApprovingScript)
         XCTAssertFalse(actionButton.isEnabled)
