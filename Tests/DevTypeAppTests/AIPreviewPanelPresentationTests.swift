@@ -809,4 +809,90 @@ final class AIPreviewPanelPresentationTests: XCTestCase {
         XCTAssertEqual(menuKinds, expectedLocalKinds.map(\.rawValue))
         XCTAssertFalse(tonePopup.isEnabled)
     }
+
+    /// When `AIPreviewPanel` opens before warm-up completes (cold cache), an async availability
+    /// probe resolving `.available` must expand `kindPopup` to include model-backed kinds while
+    /// keeping the current kind selected.
+    func testPreviewPanelRefreshesKindMenuWhenAsyncAvailabilityProbeSucceeds() async throws {
+        LocalizationManager.shared.language = .en
+        let expectedLocalKinds = AITransformKind.palette(modelAvailable: false)
+        let expectedAllKinds = AITransformKind.palette(modelAvailable: true)
+
+        AIPreviewPanel.present(
+            input: "# Heading\n\n**bold** body",
+            kind: .removeMarkdown,
+            sourceApp: nil,
+            modelAvailable: false,
+            clipboardWriter: { _ in true },
+            onReplace: { _, _ in XCTFail("Presenting a preview must never replace on its own") },
+            availabilityProbe: {
+                try? await Task.sleep(nanoseconds: 20_000_000)
+                return .available
+            }
+        )
+
+        let panel = try openPanel()
+        let (_, kindPopup) = try popups(in: panel)
+        XCTAssertEqual(
+            kindPopup.itemArray.compactMap { $0.representedObject as? String },
+            expectedLocalKinds.map(\.rawValue)
+        )
+
+        let deadline = Date().addingTimeInterval(3.0)
+        while kindPopup.itemArray.count != expectedAllKinds.count, Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+
+        XCTAssertEqual(
+            kindPopup.itemArray.compactMap { $0.representedObject as? String },
+            expectedAllKinds.map(\.rawValue),
+            "kindPopup must refresh to include model-backed kinds once live availability resolves"
+        )
+        XCTAssertEqual(kindPopup.selectedItem?.representedObject as? String, AITransformKind.removeMarkdown.rawValue)
+        XCTAssertTrue(kindPopup.isEnabled)
+    }
+
+    /// When `AIPreviewPanel` starts with `modelAvailable == false` (cold cache) and a
+    /// model-backed transform succeeds, `kindPopup` must refresh to offer all model-backed kinds.
+    func testPreviewPanelRefreshesKindMenuWhenModelBackedTransformSucceeds() async throws {
+        LocalizationManager.shared.language = .en
+        let expectedAllKinds = AITransformKind.palette(modelAvailable: true)
+        var capturedCompletion: (@Sendable (Result<String, AITransformError>) -> Void)?
+
+        AIPreviewPanel.present(
+            input: "Teh quick brown fox",
+            kind: .proofread,
+            sourceApp: nil,
+            modelAvailable: false,
+            clipboardWriter: { _ in true },
+            onReplace: { _, _ in XCTFail("Presenting a preview must never replace on its own") },
+            generationRunner: { _, _, _, _, _, _, completion in
+                capturedCompletion = completion
+                return AITransformDiscardHandle.unattached()
+            }
+        )
+
+        let panel = try openPanel()
+        let (_, kindPopup) = try popups(in: panel)
+        let initialKinds = kindPopup.itemArray.compactMap { $0.representedObject as? String }
+        XCTAssertFalse(
+            initialKinds.contains(AITransformKind.rewrite.rawValue),
+            "Precondition: model-backed siblings start hidden when modelAvailable is false"
+        )
+
+        capturedCompletion?(.success("The quick brown fox"))
+
+        let deadline = Date().addingTimeInterval(3.0)
+        while kindPopup.itemArray.count != expectedAllKinds.count, Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+
+        XCTAssertEqual(
+            kindPopup.itemArray.compactMap { $0.representedObject as? String },
+            expectedAllKinds.map(\.rawValue),
+            "Successful model-backed transform must unlock all model-backed kinds in kindPopup"
+        )
+        XCTAssertEqual(kindPopup.selectedItem?.representedObject as? String, AITransformKind.proofread.rawValue)
+        XCTAssertTrue(kindPopup.isEnabled)
+    }
 }

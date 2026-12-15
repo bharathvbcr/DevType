@@ -219,6 +219,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         startSecureInputMonitoring()
         LastExternalAppTracker.shared.start()
         syncSelectionMonitorWithAIPreferences()
+        AITransformRouter.shared.warmUpLocalAvailabilityInBackground()
         wireTapHealth()
         // §9.1: start mirroring the unified log into process memory immediately, so the
         // diagnostic report can answer for incidents older than what logd retains.
