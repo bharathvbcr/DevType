@@ -196,22 +196,60 @@ final class AuditFollowUpTests: XCTestCase {
     /// `reloadData()` clears selection, so refining a search after selecting rows for a bulk
     /// operation used to silently drop the selection.
     ///
-    /// #126 added the mutation clamp, so both the declaration and the call now carry more
-    /// arguments after `ids:`; the guard still requires that the filter pass captures the
-    /// selected IDs and hands them back after the reload.
+    /// #126 added the mutation clamp; #215 then moved the capture/restore pair out of the
+    /// manager into `ManagerListErgonomics`, the one owner the secret manager shares. The guard
+    /// still requires that the filter pass captures the selected IDs before it replaces
+    /// `snippets` and hands them back right after `reloadData()`.
     func testSelectionSurvivesAFilterReload() throws {
         let manager = try SnippetManagerSource.read()
-        XCTAssertNotNil(
-            manager.range(of: #"func restoreSelection\(\s*ids: Set<UUID>"#, options: .regularExpression),
-            "the manager must declare a restoreSelection(ids:) that takes the selected snippet IDs"
-        )
         let body = try SourceTree.functionBody(
             "func applyFilterAndReloadTable(clampSelectionOnRemoval: Bool = false)", in: manager)
-        XCTAssertNotNil(
-            body.range(of: #"tableView\.reloadData\(\)\s*restoreSelection\(\s*ids: selectedIDs"#,
+        let capture = try XCTUnwrap(
+            body.range(of: #"let selectionSnapshot = listErgonomics\.captureSelection\(in: tableView\)"#,
                        options: .regularExpression),
+            "the filter pass must capture the selected snippet IDs"
+        )
+        let replace = try XCTUnwrap(
+            body.range(of: "snippets = trimmedFilter.isEmpty ? sorted(filtered) : filtered"),
+            "the filter pass must replace the visible snippets"
+        )
+        XCTAssertLessThan(capture.lowerBound, replace.lowerBound,
+                          "the selection must be captured against the rows it was made on")
+        XCTAssertNotNil(
+            body.range(
+                of: #"tableView\.reloadData\(\)\s*listErgonomics\.restoreSelection\(\s*in: tableView,\s*snapshot: selectionSnapshot,\s*newIDs: snippets\.map\(\\\.id\),\s*clampWhenRemoved: clampSelectionOnRemoval"#,
+                options: .regularExpression),
             "the filter pass must restore the captured selection right after reloadData()"
         )
+    }
+
+    /// The behaviour the source guard above protects: rows selected before a reload that
+    /// reorders and filters the list are selected again by ID afterwards.
+    func testListErgonomicsRestoresSelectionByIDAcrossAReorderingReload() {
+        final class Rows: NSObject, NSTableViewDataSource {
+            var ids: [String]
+            init(_ ids: [String]) { self.ids = ids }
+            func numberOfRows(in tableView: NSTableView) -> Int { ids.count }
+        }
+        let tableView = NSTableView()
+        tableView.addTableColumn(NSTableColumn(identifier: NSUserInterfaceItemIdentifier("c")))
+        tableView.allowsMultipleSelection = true
+        let rows = Rows(["a", "b", "c", "d"])
+        tableView.dataSource = rows
+        tableView.reloadData()
+        tableView.selectRowIndexes(IndexSet([1, 3]), byExtendingSelection: false)
+
+        let ergonomics = ManagerListErgonomics()
+        let snapshot = ergonomics.captureSelection(in: tableView) { row in
+            rows.ids.indices.contains(row) ? rows.ids[row] : nil
+        }
+        rows.ids = ["d", "c", "b"]
+        tableView.reloadData()
+        // By row index the old selection now names the wrong snippets (or rows that are gone).
+        XCTAssertNotEqual(tableView.selectedRowIndexes, IndexSet([0, 2]))
+
+        ergonomics.restoreSelection(in: tableView, snapshot: snapshot, newIDs: rows.ids, clampWhenRemoved: false)
+        XCTAssertEqual(tableView.selectedRowIndexes, IndexSet([0, 2]))
     }
 
     /// The stats pill used to build a second full copy of the library immediately after the
