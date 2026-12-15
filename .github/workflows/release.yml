@@ -35,6 +35,18 @@ jobs:
     permissions:
       contents: read
 
+  # Release-mode resource soak and live whisper-server profiling needs a registered
+  # [self-hosted, macOS, ARM64, devtype-gui-bench] runner. Until RESOURCE_SOAK_RUNNER is
+  # 'true' it is skipped and the release publishes without resource-soak-report.json
+  # (publish-release.sh treats that asset as optional). A failure when enabled blocks release.
+  resource-soak:
+    if: github.ref_type == 'tag' && vars.RESOURCE_SOAK_RUNNER == 'true'
+    uses: ./.github/workflows/resource-soak.yml
+    with:
+      release_tag: ${{ github.ref_name }}
+    permissions:
+      contents: read
+
   # Live Apple Intelligence eval runs on the self-hosted Apple Silicon macOS 26 runner
   # and is a mandatory release gate. Its scorecard JSON is attested and published as a
   # release asset.
@@ -49,7 +61,7 @@ jobs:
 
   release:
     name: Build & Publish Release
-    needs: [ci, baseline-benchmark, ai-eval]
+    needs: [ci, baseline-benchmark, resource-soak, ai-eval]
     # Protected GitHub environment restricted to v*.*.* tag refs holding:
     #   APPLE_DEVELOPER_ID_CERT_P12_BASE64, APPLE_DEVELOPER_ID_CERT_PASSWORD,
     #   APPLE_KEYCHAIN_PASSWORD, APPLE_NOTARY_KEY_ID, APPLE_NOTARY_ISSUER_ID,
@@ -57,18 +69,20 @@ jobs:
     environment: release
     permissions:
       contents: write
+      pull-requests: write
       id-token: write
       attestations: write
     # Every step below assumes a strict tag ref (release name, notes file,
     # version assertion); a manual dispatch from a branch must skip instead of
-    # publishing a garbage-named release. always() lets a skipped (runner not
-    # registered) baseline-benchmark through; ci and ai-eval must both succeed.
+    # publishing a garbage-named release. always() lets skipped (runner not
+    # registered) baseline-benchmark or resource-soak through; ci and ai-eval must both succeed.
     if: >-
       always() &&
       github.ref_type == 'tag' &&
       needs.ci.result == 'success' &&
       needs.ai-eval.result == 'success' &&
-      (needs.baseline-benchmark.result == 'success' || needs.baseline-benchmark.result == 'skipped')
+      (needs.baseline-benchmark.result == 'success' || needs.baseline-benchmark.result == 'skipped') &&
+      (needs.resource-soak.result == 'success' || needs.resource-soak.result == 'skipped')
     runs-on: macos-26
     timeout-minutes: 45
     steps:
@@ -89,6 +103,13 @@ jobs:
         with:
           name: ai-eval-scorecard
           path: ai-eval-artifacts
+
+      - name: Download verified resource soak report artifact
+        if: needs.resource-soak.result == 'success'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: resource-soak-report
+          path: soak-artifacts
 
       - name: Check release notes exist
         # Fail before the cache restore and the multi-minute build.
@@ -198,17 +219,21 @@ jobs:
           DEVTYPE_RELEASE_TAG: ${{ github.ref_name }}
           DEVTYPE_REQUIRE_FOUNDATION_MODELS: '1'
           BASELINE_BENCH_RESULT: ${{ needs.baseline-benchmark.result }}
+          RESOURCE_SOAK_RESULT: ${{ needs.resource-soak.result }}
         run: |
           ./Scripts/release.sh
           if [[ "${BASELINE_BENCH_RESULT}" == "success" ]]; then
             cp benchmark-artifacts/macos-text-replacement-baseline.json dist/macos-text-replacement-baseline.json
           fi
           cp ai-eval-artifacts/ai-eval-scorecard.json dist/ai-eval-scorecard.json
+          if [[ "${RESOURCE_SOAK_RESULT}" == "success" ]]; then
+            cp soak-artifacts/resource-soak-report.json dist/resource-soak-report.json
+          fi
 
       - name: Collect provenance subjects
         id: provenance-subjects
-        # Every published asset is attested. The baseline JSON exists only when the
-        # self-hosted benchmark ran, so the list is built from what is on disk.
+        # Every published asset is attested. The baseline JSON and soak report exist only
+        # when their self-hosted jobs ran, so the list is built from what is on disk.
         run: |
           {
             echo "paths<<DEVTYPE_SUBJECTS"
@@ -218,6 +243,9 @@ jobs:
             echo "dist/ai-eval-scorecard.json"
             if [[ -f dist/macos-text-replacement-baseline.json ]]; then
               echo "dist/macos-text-replacement-baseline.json"
+            fi
+            if [[ -f dist/resource-soak-report.json ]]; then
+              echo "dist/resource-soak-report.json"
             fi
             echo "DEVTYPE_SUBJECTS"
           } >> "${GITHUB_OUTPUT}"
@@ -271,8 +299,13 @@ jobs:
 
       - name: Update Homebrew Cask
         # Advisory: the release is already public when this runs. A refused write to main
-        # (branch protection, a concurrent cask edit answering 409) must not turn a published
-        # release red; rerun Scripts/update-homebrew-cask.sh against main's cask instead.
+        # (branch protection, a concurrent cask edit answering 409) falls back to a pull
+        # request on chore/cask-<tag> and must not turn a published release red.
+        # That fallback PR is opened with GITHUB_TOKEN, so GitHub does not trigger CI
+        # workflows on it (push a commit or close/reopen it to run checks), and
+        # `gh pr create` only succeeds when the repository setting "Allow GitHub Actions
+        # to create and approve pull requests" is on. continue-on-error keeps either
+        # refusal from blocking the release.
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -293,17 +326,52 @@ jobs:
           fi
           ./Scripts/update-homebrew-cask.sh "${GITHUB_REF_NAME}" dist "${CASK}"
           ENCODED="$(base64 < "${CASK}" | tr -d '\n')"
+          COMMIT_MSG="chore(cask): update devtype to ${GITHUB_REF_NAME}"
           PUT_ARGS=(
-            -f message="chore(cask): update devtype to ${GITHUB_REF_NAME}"
+            -f message="${COMMIT_MSG}"
             -f content="${ENCODED}"
             -f branch="main"
           )
           if [[ -n "${CURRENT_SHA}" ]]; then
             PUT_ARGS+=(-f sha="${CURRENT_SHA}")
           fi
-          if ! gh api --method PUT "repos/${GH_REPO}/contents/Casks/devtype.rb" "${PUT_ARGS[@]}" > /dev/null; then
-            echo "::warning::could not update Casks/devtype.rb on main; the published release is unaffected"
-            exit 1
+          if gh api --method PUT "repos/${GH_REPO}/contents/Casks/devtype.rb" "${PUT_ARGS[@]}" > /dev/null; then
+            exit 0
+          fi
+
+          PR_BRANCH="chore/cask-${GITHUB_REF_NAME}"
+          echo "::warning::could not update Casks/devtype.rb directly on main; falling back to pull request branch ${PR_BRANCH}"
+          if ! gh api "repos/${GH_REPO}/git/ref/heads/${PR_BRANCH}" > /dev/null 2>&1; then
+            MAIN_SHA="$(gh api "repos/${GH_REPO}/git/ref/heads/main" --jq '.object.sha')"
+            gh api --method POST "repos/${GH_REPO}/git/refs" \
+              -f ref="refs/heads/${PR_BRANCH}" \
+              -f sha="${MAIN_SHA}" > /dev/null
+          fi
+
+          BRANCH_SHA=""
+          if BRANCH_JSON="$(gh api "repos/${GH_REPO}/contents/Casks/devtype.rb?ref=${PR_BRANCH}" 2>/dev/null)"; then
+            BRANCH_SHA="$(jq -r '.sha // empty' <<<"${BRANCH_JSON}")"
+          fi
+          BRANCH_PUT_ARGS=(
+            -f message="${COMMIT_MSG}"
+            -f content="${ENCODED}"
+            -f branch="${PR_BRANCH}"
+          )
+          if [[ -n "${BRANCH_SHA}" ]]; then
+            BRANCH_PUT_ARGS+=(-f sha="${BRANCH_SHA}")
+          fi
+          gh api --method PUT "repos/${GH_REPO}/contents/Casks/devtype.rb" "${BRANCH_PUT_ARGS[@]}" > /dev/null
+
+          EXISTING_PR="$(gh pr list --repo "${GH_REPO}" --head "${PR_BRANCH}" --base main --state open --json url --jq '.[0].url // empty')"
+          if [[ -n "${EXISTING_PR}" ]]; then
+            echo "updated existing Homebrew Cask pull request: ${EXISTING_PR}"
+          else
+            gh pr create \
+              --repo "${GH_REPO}" \
+              --base main \
+              --head "${PR_BRANCH}" \
+              --title "${COMMIT_MSG}" \
+              --body "Automated Homebrew Cask update for published release \`${GITHUB_REF_NAME}\` after direct write to \`main\` was rejected."
           fi
 
       - name: Clean up signing keychain and credentials

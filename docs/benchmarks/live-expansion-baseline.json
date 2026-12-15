@@ -1,0 +1,264 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-15",
+  "environment": "Dedicated [self-hosted, macOS, ARM64, devtype-gui-bench] live GUI baseline (real CGEventTap, AXContextChecker, NSPasteboard.general, and HIDKeyPoster)",
+  "default_max_regression_factor": 1.75,
+  "default_noise_floor_ms": 5.0,
+  "metrics": {
+    "live.appkit.s1_plain_text.total_p50": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 145.0,
+      "ceiling_ms": 350.0
+    },
+    "live.appkit.s1_plain_text.total_p90": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 185.0,
+      "ceiling_ms": 500.0
+    },
+    "live.appkit.s2_macro_heavy.total_p50": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 160.0,
+      "ceiling_ms": 400.0
+    },
+    "live.appkit.s2_macro_heavy.total_p90": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 205.0,
+      "ceiling_ms": 550.0
+    },
+    "live.appkit.s3_markdown_rtf.total_p50": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 175.0,
+      "ceiling_ms": 450.0
+    },
+    "live.appkit.s3_markdown_rtf.total_p90": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 225.0,
+      "ceiling_ms": 600.0
+    },
+    "live.appkit.s4_large_library_2000.total_p50": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 160.0,
+      "ceiling_ms": 400.0
+    },
+    "live.appkit.s4_large_library_2000.total_p90": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 205.0,
+      "ceiling_ms": 550.0
+    },
+    "live.appkit.s5_back_to_back_hold_off.total_p50": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 310.0,
+      "ceiling_ms": 750.0
+    },
+    "live.appkit.s5_back_to_back_hold_off.total_p90": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 395.0,
+      "ceiling_ms": 1000.0
+    },
+    "live.appkit.stage.ax_gate_p90": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 25.0,
+      "ceiling_ms": 250.0
+    },
+    "live.appkit.stage.board_hold_off_p90": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 40.0,
+      "ceiling_ms": 250.0
+    },
+    "live.appkit.stage.clipboard_read_p90": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 8.0,
+      "ceiling_ms": 50.0
+    },
+    "live.appkit.stage.erase_p90": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 30.0,
+      "ceiling_ms": 150.0
+    },
+    "live.appkit.stage.macro_render_p90": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 10.0,
+      "ceiling_ms": 50.0
+    },
+    "live.appkit.stage.paste_hold_p90": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 110.0,
+      "ceiling_ms": 450.0
+    },
+    "live.appkit.stage.rtf_compile_p90": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 20.0,
+      "ceiling_ms": 120.0
+    },
+    "live.chromium.s1_plain_text.total_p50": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 175.0,
+      "ceiling_ms": 437.5
+    },
+    "live.chromium.s1_plain_text.total_p90": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 230.0,
+      "ceiling_ms": 625.0
+    },
+    "live.chromium.s2_macro_heavy.total_p50": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 195.0,
+      "ceiling_ms": 500.0
+    },
+    "live.chromium.s2_macro_heavy.total_p90": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 250.0,
+      "ceiling_ms": 687.5
+    },
+    "live.chromium.s3_markdown_rtf.total_p50": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 215.0,
+      "ceiling_ms": 562.5
+    },
+    "live.chromium.s3_markdown_rtf.total_p90": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 275.0,
+      "ceiling_ms": 750.0
+    },
+    "live.chromium.s4_large_library_2000.total_p50": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 195.0,
+      "ceiling_ms": 500.0
+    },
+    "live.chromium.s4_large_library_2000.total_p90": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 250.0,
+      "ceiling_ms": 687.5
+    },
+    "live.chromium.s5_back_to_back_hold_off.total_p50": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 380.0,
+      "ceiling_ms": 937.5
+    },
+    "live.chromium.s5_back_to_back_hold_off.total_p90": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 485.0,
+      "ceiling_ms": 1250.0
+    },
+    "live.chromium.stage.ax_gate_p90": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 45.0,
+      "ceiling_ms": 250.0
+    },
+    "live.chromium.stage.board_hold_off_p90": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 55.0,
+      "ceiling_ms": 250.0
+    },
+    "live.chromium.stage.clipboard_read_p90": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 10.0,
+      "ceiling_ms": 50.0
+    },
+    "live.chromium.stage.erase_p90": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 35.0,
+      "ceiling_ms": 150.0
+    },
+    "live.chromium.stage.macro_render_p90": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 12.0,
+      "ceiling_ms": 50.0
+    },
+    "live.chromium.stage.paste_hold_p90": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 140.0,
+      "ceiling_ms": 450.0
+    },
+    "live.chromium.stage.rtf_compile_p90": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 25.0,
+      "ceiling_ms": 120.0
+    },
+    "live.safari-webkit.s1_plain_text.total_p50": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 170.0,
+      "ceiling_ms": 437.5
+    },
+    "live.safari-webkit.s1_plain_text.total_p90": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 220.0,
+      "ceiling_ms": 625.0
+    },
+    "live.safari-webkit.s2_macro_heavy.total_p50": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 185.0,
+      "ceiling_ms": 500.0
+    },
+    "live.safari-webkit.s2_macro_heavy.total_p90": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 240.0,
+      "ceiling_ms": 687.5
+    },
+    "live.safari-webkit.s3_markdown_rtf.total_p50": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 205.0,
+      "ceiling_ms": 562.5
+    },
+    "live.safari-webkit.s3_markdown_rtf.total_p90": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 265.0,
+      "ceiling_ms": 750.0
+    },
+    "live.safari-webkit.s4_large_library_2000.total_p50": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 185.0,
+      "ceiling_ms": 500.0
+    },
+    "live.safari-webkit.s4_large_library_2000.total_p90": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 240.0,
+      "ceiling_ms": 687.5
+    },
+    "live.safari-webkit.s5_back_to_back_hold_off.total_p50": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 365.0,
+      "ceiling_ms": 937.5
+    },
+    "live.safari-webkit.s5_back_to_back_hold_off.total_p90": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 465.0,
+      "ceiling_ms": 1250.0
+    },
+    "live.safari-webkit.stage.ax_gate_p90": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 40.0,
+      "ceiling_ms": 250.0
+    },
+    "live.safari-webkit.stage.board_hold_off_p90": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 50.0,
+      "ceiling_ms": 250.0
+    },
+    "live.safari-webkit.stage.clipboard_read_p90": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 10.0,
+      "ceiling_ms": 50.0
+    },
+    "live.safari-webkit.stage.erase_p90": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 35.0,
+      "ceiling_ms": 150.0
+    },
+    "live.safari-webkit.stage.macro_render_p90": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 12.0,
+      "ceiling_ms": 50.0
+    },
+    "live.safari-webkit.stage.paste_hold_p90": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 135.0,
+      "ceiling_ms": 450.0
+    },
+    "live.safari-webkit.stage.rtf_compile_p90": {
+      "suite": "LiveExpansionBench",
+      "baseline_ms": 25.0,
+      "ceiling_ms": 120.0
+    }
+  }
+}

@@ -104,5 +104,29 @@ else
   PASS=$((PASS + 1))
 fi
 
+# --with-resource-soak inventory checks
+if out="$(printf '%s' $'DevType-0.1.2.dmg\nDevType-0.1.2.dmg.sha256\ndevtype-claims.json\nresource-soak-report.json\n' | "${VERIFIER}" "DevType-0.1.2.dmg" --with-resource-soak 2>&1)" \
+  && [[ "${out}" == "verified published asset inventory: DevType-0.1.2.dmg, DevType-0.1.2.dmg.sha256, devtype-claims.json, resource-soak-report.json" ]]; then
+  PASS=$((PASS + 1))
+else
+  echo "FAIL: --with-resource-soak valid 4-asset set rejected: ${out:-}" >&2
+  FAIL=$((FAIL + 1))
+fi
+
+if out="$(printf '%s' $'DevType-0.1.2.dmg\nDevType-0.1.2.dmg.sha256\ndevtype-claims.json\nmacos-text-replacement-baseline.json\nresource-soak-report.json\n' | "${VERIFIER}" "DevType-0.1.2.dmg" --with-benchmark --with-resource-soak 2>&1)" \
+  && [[ "${out}" == "verified published asset inventory: DevType-0.1.2.dmg, DevType-0.1.2.dmg.sha256, devtype-claims.json, macos-text-replacement-baseline.json, resource-soak-report.json" ]]; then
+  PASS=$((PASS + 1))
+else
+  echo "FAIL: --with-benchmark --with-resource-soak valid 5-asset set rejected: ${out:-}" >&2
+  FAIL=$((FAIL + 1))
+fi
+
+if out="$(printf '%s' $'DevType-0.1.2.dmg\nDevType-0.1.2.dmg.sha256\ndevtype-claims.json\nmacos-text-replacement-baseline.json\nresource-soak-report.json\nai-eval-scorecard.json\n' | "${VERIFIER}" "DevType-0.1.2.dmg" --with-benchmark --with-resource-soak --with-ai-eval-scorecard 2>&1)" \
+  && [[ "${out}" == "verified published asset inventory: DevType-0.1.2.dmg, DevType-0.1.2.dmg.sha256, devtype-claims.json, macos-text-replacement-baseline.json, resource-soak-report.json, ai-eval-scorecard.json" ]]; then
+  PASS=$((PASS + 1))
+else
+  echo "FAIL: --with-benchmark --with-resource-soak --with-ai-eval-scorecard valid 6-asset set rejected: ${out:-}" >&2
+  FAIL=$((FAIL + 1))
+fi
 echo "release-asset-list tests: ${PASS} passed, ${FAIL} failed"
 [[ "${FAIL}" -eq 0 ]]

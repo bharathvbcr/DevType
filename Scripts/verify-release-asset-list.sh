@@ -2,26 +2,31 @@
 # Verify that a published GitHub release contains exactly the intended DMG,
 # its companion SHA-256 checksum file, devtype-claims.json, and any optional
 # verified release artifacts (--with-benchmark for macos-text-replacement-baseline.json,
+# --with-resource-soak for resource-soak-report.json,
 # --with-ai-eval-scorecard for ai-eval-scorecard.json).
 # Asset names are read one per line from stdin (the shape emitted by gh --jq).
 set -euo pipefail
 
 die() { echo "error: $*" >&2; exit 1; }
 
+WITH_BENCHMARK=0
+WITH_RESOURCE_SOAK=0
+WITH_AI_EVAL_SCORECARD=0
 if [[ $# -lt 1 ]]; then
-  echo "usage: $0 DevType-MAJOR.MINOR.PATCH.dmg [--with-benchmark] [--with-ai-eval-scorecard]" >&2
+  echo "usage: $0 DevType-MAJOR.MINOR.PATCH.dmg [--with-benchmark] [--with-resource-soak] [--with-ai-eval-scorecard]" >&2
   exit 64
 fi
 
 EXPECTED="$1"
 shift
-
-WITH_BENCHMARK=0
-WITH_AI_EVAL_SCORECARD=0
-while [[ $# -gt 0 ]]; do
+while (( $# > 0 )); do
   case "$1" in
     --with-benchmark)
       WITH_BENCHMARK=1
+      shift
+      ;;
+    --with-resource-soak)
+      WITH_RESOURCE_SOAK=1
       shift
       ;;
     --with-ai-eval-scorecard)
@@ -29,7 +34,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     *)
-      echo "usage: $0 DevType-MAJOR.MINOR.PATCH.dmg [--with-benchmark] [--with-ai-eval-scorecard]" >&2
+      echo "usage: $0 DevType-MAJOR.MINOR.PATCH.dmg [--with-benchmark] [--with-resource-soak] [--with-ai-eval-scorecard]" >&2
       exit 64
       ;;
   esac
@@ -40,6 +45,7 @@ done
 EXPECTED_CHECKSUM="${EXPECTED}.sha256"
 EXPECTED_CLAIMS="devtype-claims.json"
 EXPECTED_BENCHMARK="macos-text-replacement-baseline.json"
+EXPECTED_RESOURCE_SOAK="resource-soak-report.json"
 EXPECTED_AI_EVAL_SCORECARD="ai-eval-scorecard.json"
 
 # bash 3.2 (system /bin/bash) has no mapfile — collect via read loop.
@@ -51,6 +57,9 @@ done
 EXPECTED_LIST=("${EXPECTED}" "${EXPECTED_CHECKSUM}" "${EXPECTED_CLAIMS}")
 if [[ "${WITH_BENCHMARK}" -eq 1 ]]; then
   EXPECTED_LIST+=("${EXPECTED_BENCHMARK}")
+fi
+if [[ "${WITH_RESOURCE_SOAK}" -eq 1 ]]; then
+  EXPECTED_LIST+=("${EXPECTED_RESOURCE_SOAK}")
 fi
 if [[ "${WITH_AI_EVAL_SCORECARD}" -eq 1 ]]; then
   EXPECTED_LIST+=("${EXPECTED_AI_EVAL_SCORECARD}")
@@ -84,8 +93,12 @@ for required in "${EXPECTED_LIST[@]}"; do
   fi
 done
 
-INVENTORY_TEXT="${EXPECTED_LIST[0]}"
-for item in "${EXPECTED_LIST[@]:1}"; do
-  INVENTORY_TEXT="${INVENTORY_TEXT}, ${item}"
+JOINED_EXPECTED=""
+for item in "${EXPECTED_LIST[@]}"; do
+  if [[ -n "${JOINED_EXPECTED}" ]]; then
+    JOINED_EXPECTED+=", ${item}"
+  else
+    JOINED_EXPECTED="${item}"
+  fi
 done
-echo "verified published asset inventory: ${INVENTORY_TEXT}"
+echo "verified published asset inventory: ${JOINED_EXPECTED}"

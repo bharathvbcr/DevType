@@ -1,0 +1,174 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-15",
+  "environment": "GitHub-hosted macos-26 ARM64 release build baseline (headless gate, calibrated for shared runner variance)",
+  "default_max_regression_factor": 2.5,
+  "default_noise_floor_ms": 2.5,
+  "metrics": {
+    "ai_markdown.precomputed_constructs_30x": {
+      "suite": "AIMarkdownStripperTests",
+      "baseline_ms": 12.0,
+      "ceiling_ms": 60.0
+    },
+    "audit.b11_lock_and_ring_1000": {
+      "suite": "AuditBenchmarkTests",
+      "baseline_ms": 0.30,
+      "ceiling_ms": 20.0
+    },
+    "audit.b1_save_to_snapshot_2000": {
+      "suite": "AuditBenchmarkTests",
+      "baseline_ms": 45.0,
+      "ceiling_ms": 3000.0
+    },
+    "audit.b5_usage_sort_hoisted": {
+      "suite": "AuditBenchmarkTests",
+      "baseline_ms": 0.40,
+      "ceiling_ms": 50.0
+    },
+    "audit.b6_clip_window": {
+      "suite": "AuditBenchmarkTests",
+      "baseline_ms": 0.05,
+      "ceiling_ms": 15.0
+    },
+    "audit.b8_conflict_scan_once": {
+      "suite": "AuditBenchmarkTests",
+      "baseline_ms": 0.40,
+      "ceiling_ms": 50.0
+    },
+    "audit.p1_trigger_conflicts_1000": {
+      "suite": "AuditBenchmarkTests",
+      "baseline_ms": 1.0,
+      "ceiling_ms": 25.0
+    },
+    "audit.p1_trigger_conflicts_2000": {
+      "suite": "AuditBenchmarkTests",
+      "baseline_ms": 1.8,
+      "ceiling_ms": 25.0
+    },
+    "audit.p1_trigger_conflicts_500": {
+      "suite": "AuditBenchmarkTests",
+      "baseline_ms": 0.6,
+      "ceiling_ms": 25.0
+    },
+    "audit.p2_prefix_index_1000": {
+      "suite": "AuditBenchmarkTests",
+      "baseline_ms": 0.4,
+      "ceiling_ms": 15.0
+    },
+    "audit.p2_prefix_index_2000": {
+      "suite": "AuditBenchmarkTests",
+      "baseline_ms": 0.7,
+      "ceiling_ms": 15.0
+    },
+    "audit.p2_prefix_index_500": {
+      "suite": "AuditBenchmarkTests",
+      "baseline_ms": 0.25,
+      "ceiling_ms": 15.0
+    },
+    "audit.p3_matcher_20k": {
+      "suite": "AuditBenchmarkTests",
+      "baseline_ms": 3.0,
+      "ceiling_ms": 40.0
+    },
+    "audit.p4_cached_search_1000": {
+      "suite": "AuditBenchmarkTests",
+      "baseline_ms": 0.4,
+      "ceiling_ms": 60.0
+    },
+    "audit.p4_cached_search_2000": {
+      "suite": "AuditBenchmarkTests",
+      "baseline_ms": 0.4,
+      "ceiling_ms": 60.0
+    },
+    "audit.p6_localization_200k": {
+      "suite": "AuditBenchmarkTests",
+      "baseline_ms": 20.0,
+      "ceiling_ms": 1500.0
+    },
+    "expansion.s1_plain_text": {
+      "suite": "ExpansionHotPathBenchmarkTests",
+      "baseline_ms": 135.0,
+      "ceiling_ms": 250.0
+    },
+    "expansion.s2_macro_heavy": {
+      "suite": "ExpansionHotPathBenchmarkTests",
+      "baseline_ms": 145.0,
+      "ceiling_ms": 280.0
+    },
+    "expansion.s3_markdown_rtf": {
+      "suite": "ExpansionHotPathBenchmarkTests",
+      "baseline_ms": 165.0,
+      "ceiling_ms": 320.0
+    },
+    "expansion.s4_large_library_2000": {
+      "suite": "ExpansionHotPathBenchmarkTests",
+      "baseline_ms": 155.0,
+      "ceiling_ms": 300.0
+    },
+    "expansion.s5_back_to_back_hold_off": {
+      "suite": "ExpansionHotPathBenchmarkTests",
+      "baseline_ms": 285.0,
+      "ceiling_ms": 550.0
+    },
+    "follow_through.b4_folded_macro_rank_40": {
+      "suite": "FollowThroughBenchmarkTests",
+      "baseline_ms": 35.0,
+      "ceiling_ms": 80.0
+    },
+    "follow_through.b9_cached_formatter_80": {
+      "suite": "FollowThroughBenchmarkTests",
+      "baseline_ms": 0.05,
+      "ceiling_ms": 30.0
+    },
+    "palette.q1_narrowing_2000": {
+      "suite": "PaletteSearchBenchmarkTests",
+      "baseline_ms": 35.0,
+      "ceiling_ms": 2000.0
+    },
+    "palette.q2_boost_revision_2000": {
+      "suite": "PaletteSearchBenchmarkTests",
+      "baseline_ms": 8.0,
+      "ceiling_ms": 500.0
+    },
+    "palette.q3_revision_filter_2000": {
+      "suite": "PaletteSearchBenchmarkTests",
+      "baseline_ms": 80.0,
+      "ceiling_ms": 2000.0
+    },
+    "palette.q4_palette_rows_2000": {
+      "suite": "PaletteSearchBenchmarkTests",
+      "baseline_ms": 15.0,
+      "ceiling_ms": 500.0
+    },
+    "palette.q5_tied_ranking_2000": {
+      "suite": "PaletteSearchBenchmarkTests",
+      "baseline_ms": 30.0,
+      "ceiling_ms": 1000.0
+    },
+    "palette.q6_digest_hex_20k": {
+      "suite": "PaletteSearchBenchmarkTests",
+      "baseline_ms": 35.0,
+      "ceiling_ms": 500.0
+    },
+    "selection_monitor.hop_ms": {
+      "suite": "SelectionMonitorBenchmarkTests",
+      "baseline_ms": 0.10,
+      "ceiling_ms": 5.0
+    },
+    "snippet_store.async_dispatch_2000": {
+      "suite": "SnippetStoreAsyncMutationTests",
+      "baseline_ms": 0.15,
+      "ceiling_ms": 1.0
+    },
+    "trigger_conflict.single_candidate_2000": {
+      "suite": "TriggerConflictTests",
+      "baseline_ms": 0.80,
+      "ceiling_ms": 25.0
+    },
+    "voice_streaming.reconciler_500x3": {
+      "suite": "VoiceStreamingBenchmarkTests",
+      "baseline_ms": 120.0,
+      "ceiling_ms": 3000.0
+    }
+  }
+}

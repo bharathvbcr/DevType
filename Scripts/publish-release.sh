@@ -27,15 +27,22 @@ EXPECTED_DMG="DevType-${TAG#v}.dmg"
 EXPECTED_CHECKSUM="${EXPECTED_DMG}.sha256"
 EXPECTED_CLAIMS="devtype-claims.json"
 EXPECTED_BENCHMARK="macos-text-replacement-baseline.json"
+EXPECTED_RESOURCE_SOAK="resource-soak-report.json"
 EXPECTED_AI_EVAL_SCORECARD="ai-eval-scorecard.json"
 LOCAL_CHECKSUM="$(dirname "${LOCAL_DMG}")/${EXPECTED_CHECKSUM}"
 LOCAL_CLAIMS="${ROOT}/docs/benchmarks/${EXPECTED_CLAIMS}"
 LOCAL_BENCHMARK="$(dirname "${LOCAL_DMG}")/${EXPECTED_BENCHMARK}"
+LOCAL_RESOURCE_SOAK="$(dirname "${LOCAL_DMG}")/${EXPECTED_RESOURCE_SOAK}"
 LOCAL_AI_EVAL_SCORECARD="$(dirname "${LOCAL_DMG}")/${EXPECTED_AI_EVAL_SCORECARD}"
 HAS_BENCHMARK=0
 if [[ -f "${LOCAL_BENCHMARK}" ]]; then
   [[ -s "${LOCAL_BENCHMARK}" ]] || die "benchmark file is empty: ${LOCAL_BENCHMARK}"
   HAS_BENCHMARK=1
+fi
+HAS_RESOURCE_SOAK=0
+if [[ -f "${LOCAL_RESOURCE_SOAK}" ]]; then
+  [[ -s "${LOCAL_RESOURCE_SOAK}" ]] || die "resource soak report is empty: ${LOCAL_RESOURCE_SOAK}"
+  HAS_RESOURCE_SOAK=1
 fi
 HAS_AI_EVAL_SCORECARD=0
 if [[ -f "${LOCAL_AI_EVAL_SCORECARD}" ]]; then
@@ -158,6 +165,9 @@ UPLOAD_FILES=("${LOCAL_DMG}" "${LOCAL_CHECKSUM}" "${LOCAL_CLAIMS}")
 if [[ "${HAS_BENCHMARK}" -eq 1 ]]; then
   UPLOAD_FILES+=("${LOCAL_BENCHMARK}")
 fi
+if [[ "${HAS_RESOURCE_SOAK}" -eq 1 ]]; then
+  UPLOAD_FILES+=("${LOCAL_RESOURCE_SOAK}")
+fi
 if [[ "${HAS_AI_EVAL_SCORECARD}" -eq 1 ]]; then
   UPLOAD_FILES+=("${LOCAL_AI_EVAL_SCORECARD}")
 fi
@@ -225,20 +235,23 @@ for asset in assets:
     require(isinstance(asset, dict) and isinstance(asset.get("name"), str), "invalid asset metadata")
     print(asset["name"])
 PY
-  VERIFY_FLAGS=()
+  ASSET_VERIFY_FLAGS=()
   if [[ "${HAS_BENCHMARK}" -eq 1 ]]; then
-    VERIFY_FLAGS+=(--with-benchmark)
+    ASSET_VERIFY_FLAGS+=(--with-benchmark)
+  fi
+  if [[ "${HAS_RESOURCE_SOAK}" -eq 1 ]]; then
+    ASSET_VERIFY_FLAGS+=(--with-resource-soak)
   fi
   if [[ "${HAS_AI_EVAL_SCORECARD}" -eq 1 ]]; then
-    VERIFY_FLAGS+=(--with-ai-eval-scorecard)
+    ASSET_VERIFY_FLAGS+=(--with-ai-eval-scorecard)
   fi
-  if [[ ${#VERIFY_FLAGS[@]} -gt 0 ]]; then
-    "${ROOT}/Scripts/verify-release-asset-list.sh" "${EXPECTED_DMG}" "${VERIFY_FLAGS[@]}" < "${VERIFY_DIR}/asset-names.txt"
+  if [[ ${#ASSET_VERIFY_FLAGS[@]} -gt 0 ]]; then
+    "${ROOT}/Scripts/verify-release-asset-list.sh" "${EXPECTED_DMG}" "${ASSET_VERIFY_FLAGS[@]}" < "${VERIFY_DIR}/asset-names.txt"
   else
     "${ROOT}/Scripts/verify-release-asset-list.sh" "${EXPECTED_DMG}" < "${VERIFY_DIR}/asset-names.txt"
   fi
 
-  rm -f "${VERIFY_DIR}/${EXPECTED_DMG}" "${VERIFY_DIR}/${EXPECTED_CHECKSUM}" "${VERIFY_DIR}/${EXPECTED_CLAIMS}" "${VERIFY_DIR}/${EXPECTED_BENCHMARK}" "${VERIFY_DIR}/${EXPECTED_AI_EVAL_SCORECARD}"
+  rm -f "${VERIFY_DIR}/${EXPECTED_DMG}" "${VERIFY_DIR}/${EXPECTED_CHECKSUM}" "${VERIFY_DIR}/${EXPECTED_CLAIMS}" "${VERIFY_DIR}/${EXPECTED_BENCHMARK}" "${VERIFY_DIR}/${EXPECTED_RESOURCE_SOAK}" "${VERIFY_DIR}/${EXPECTED_AI_EVAL_SCORECARD}"
   download_release_asset "${EXPECTED_DMG}"
   download_release_asset "${EXPECTED_CHECKSUM}"
   download_release_asset "${EXPECTED_CLAIMS}"
@@ -246,6 +259,11 @@ PY
     download_release_asset "${EXPECTED_BENCHMARK}"
     cmp -s "${LOCAL_BENCHMARK}" "${VERIFY_DIR}/${EXPECTED_BENCHMARK}" \
       || die "uploaded benchmark JSON differs from the locally verified artifact"
+  fi
+  if [[ "${HAS_RESOURCE_SOAK}" -eq 1 ]]; then
+    download_release_asset "${EXPECTED_RESOURCE_SOAK}"
+    cmp -s "${LOCAL_RESOURCE_SOAK}" "${VERIFY_DIR}/${EXPECTED_RESOURCE_SOAK}" \
+      || die "uploaded resource soak report differs from the locally verified artifact"
   fi
   if [[ "${HAS_AI_EVAL_SCORECARD}" -eq 1 ]]; then
     download_release_asset "${EXPECTED_AI_EVAL_SCORECARD}"

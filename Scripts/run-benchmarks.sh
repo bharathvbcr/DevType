@@ -2,8 +2,8 @@
 # Shared release benchmark runner for local CI (`DEVTYPE_BENCH=1 ./Scripts/ci-local.sh`)
 # and hosted CI release/main benchmark jobs.
 #
-# Runs all seven DEVTYPE_BENCH-gated suites (plus BenchmarkGateSelfTests) in release mode,
-# fails closed if any test is skipped or no tests ran, verifies all seven suites emitted
+# Runs all eight DEVTYPE_BENCH-gated suites (plus BenchmarkGateSelfTests) in release mode,
+# fails closed if any test is skipped or no tests ran, verifies all eight suites emitted
 # metrics, and writes a machine-readable JSON report.
 set -euo pipefail
 
@@ -23,7 +23,7 @@ Usage: ./Scripts/run-benchmarks.sh [--output <path>] [--filter <regex>] [--inclu
 
 Options:
   --output <path>          Destination JSON report path (default: .build/benchmark-report.json).
-  --filter <regex>         Override the SwiftPM --filter regex (disables suite completeness check).
+  --filter <regex>         Override the SwiftPM --filter regex (disables 8-suite completeness check).
   --include-ai-benchmarks  Include live Apple Intelligence AITransformBenchmarkTests (requires macOS 26+).
   -h, --help               Show this help message.
 EOF
@@ -200,6 +200,7 @@ if not metrics:
 
 expected_suites = {
     "AuditBenchmarkTests",
+    "ExpansionHotPathBenchmarkTests",
     "FollowThroughBenchmarkTests",
     "PaletteSearchBenchmarkTests",
     "SelectionMonitorBenchmarkTests",

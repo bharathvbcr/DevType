@@ -118,9 +118,10 @@ class ReleaseWorkflowTests(unittest.TestCase):
     def test_publication_depends_on_full_ci(self):
         workflow = (ROOT / ".github/workflows/release.yml").read_text()
         release_job = workflow.split("\n  release:\n", 1)[1]
-        self.assertIn("needs: [ci, baseline-benchmark, ai-eval]", release_job)
+        self.assertIn("needs: [ci, baseline-benchmark, resource-soak, ai-eval]", release_job)
         self.assertIn("uses: ./.github/workflows/ci.yml", workflow)
         self.assertIn("uses: ./.github/workflows/baseline-benchmark.yml", workflow)
+        self.assertIn("uses: ./.github/workflows/resource-soak.yml", workflow)
         self.assertIn("uses: ./.github/workflows/ai-eval.yml", workflow)
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
         self.assertIn("workflow_call:", ci)
@@ -184,16 +185,25 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
     def test_homebrew_cask_update_is_advisory_and_starts_from_main(self):
         """The cask write runs after the release is public. A refused write to main (branch
-        protection, a concurrent edit) must not turn a published release red, and the edit must
-        start from main's cask: the tag checkout's copy would revert anything main changed since."""
+        protection, a concurrent edit) falls back to a chore/cask-<tag> PR without using git push,
+        must not turn a published release red, and must start from main's cask: the tag checkout's
+        copy would revert anything main changed since."""
         workflow = (ROOT / ".github/workflows/release.yml").read_text()
         release_job = workflow.split("\n  release:\n", 1)[1]
+        perms = release_job.split("\n    permissions:\n", 1)[1].split("\n    if:", 1)[0]
+        self.assertIn("pull-requests: write", perms)
         step = release_job.split("- name: Update Homebrew Cask", 1)[1].split("\n      - name:", 1)[0]
         self.assertIn("continue-on-error: true", step)
         self.assertIn("contents/Casks/devtype.rb?ref=main", step)
         self.assertNotIn("dist Casks/devtype.rb", step)
+        self.assertNotIn("git push", step)
         fetch = step.index("contents/Casks/devtype.rb?ref=main")
         self.assertLess(fetch, step.index("./Scripts/update-homebrew-cask.sh"))
+        self.assertIn('PR_BRANCH="chore/cask-${GITHUB_REF_NAME}"', step)
+        self.assertIn('gh api --method POST "repos/${GH_REPO}/git/refs"', step)
+        self.assertIn('contents/Casks/devtype.rb?ref=${PR_BRANCH}', step)
+        self.assertIn('gh pr list --repo "${GH_REPO}"', step)
+        self.assertIn("gh pr create", step)
         self.assertLess(release_job.index("- name: Verify draft and publish release"),
                         release_job.index("- name: Update Homebrew Cask"))
 

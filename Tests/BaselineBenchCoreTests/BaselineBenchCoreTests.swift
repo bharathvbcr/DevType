@@ -178,4 +178,112 @@ final class BaselineBenchCoreTests: XCTestCase {
         XCTAssertTrue(markdown.contains("Mac16,1"))
         XCTAssertTrue(markdown.contains("PASS"))
     }
+
+    func testLiveExpansionPlannerCoversAllSurfacesAndFiveScenarios() {
+        let schedule = LiveExpansionPlanner.schedule(
+            surfaces: BenchmarkSurfaceID.allCases,
+            warmupRounds: 1,
+            measuredRounds: 2
+        )
+        // 3 surfaces * 5 scenarios * (1 warmup + 2 measured) = 45 trials
+        XCTAssertEqual(schedule.count, 45)
+        XCTAssertEqual(schedule.filter(\.isWarmup).count, 15)
+        XCTAssertEqual(schedule.filter { !$0.isWarmup }.count, 30)
+        XCTAssertEqual(Set(schedule.map(\.scenario)), Set(LiveExpansionScenarioID.allCases))
+    }
+
+    func testLiveExpansionMetricsBuilderEmitsBaselineCompatibleMetricsAndPrivacySafeOutput() throws {
+        let sampleA = StageLatencySampleMs(
+            axGate: 12.0,
+            clipboardRead: 2.0,
+            macroRender: 3.0,
+            boardHoldOff: 10.0,
+            rtfCompile: 8.0,
+            erase: 18.0,
+            pasteHold: 62.0,
+            overhead: 5.0,
+            total: 120.0
+        )
+        let sampleB = StageLatencySampleMs(
+            axGate: 18.0,
+            clipboardRead: 4.0,
+            macroRender: 5.0,
+            boardHoldOff: 20.0,
+            rtfCompile: 12.0,
+            erase: 24.0,
+            pasteHold: 78.0,
+            overhead: 9.0,
+            total: 170.0
+        )
+        let percentiles = StageLatencyPercentiles.from(samples: [sampleA, sampleB])
+        XCTAssertEqual(percentiles.p50.total, 145.0, accuracy: 0.01)
+        XCTAssertGreaterThanOrEqual(percentiles.p90.total, percentiles.p50.total)
+
+        var results: [LiveExpansionScenarioResult] = []
+        for surface in BenchmarkSurfaceID.allCases {
+            for scenario in LiveExpansionScenarioID.allCases {
+                results.append(LiveExpansionScenarioResult(
+                    surface: surface,
+                    scenario: scenario,
+                    delivered: 5,
+                    attempted: 5,
+                    stageLatenciesMs: percentiles
+                ))
+            }
+        }
+
+        let metrics = LiveExpansionMetricsBuilder.buildMetrics(from: results)
+        // 3 surfaces * (5 scenarios * 2 + 7 stage p90s) = 51 metrics
+        XCTAssertEqual(metrics.count, 51)
+        XCTAssertNotNil(metrics["live.appkit.s1_plain_text.total_p50"])
+        XCTAssertNotNil(metrics["live.appkit.s1_plain_text.total_p90"])
+        XCTAssertNotNil(metrics["live.chromium.stage.ax_gate_p90"])
+        XCTAssertNotNil(metrics["live.safari-webkit.stage.paste_hold_p90"])
+
+        let metricLine = try XCTUnwrap(metrics["live.appkit.s1_plain_text.total_p50"])
+            .formatBenchResultLine(id: "live.appkit.s1_plain_text.total_p50")
+        XCTAssertTrue(metricLine.hasPrefix("DEVTYPE_BENCH_RESULT "))
+        XCTAssertTrue(metricLine.contains("\"measured_ms\":145"))
+        XCTAssertTrue(metricLine.contains("\"suite\":\"LiveExpansionBench\""))
+
+        // Privacy invariant: serialized report & markdown contain zero snippet, trigger, or clipboard text.
+        let secretBody = "TOP_SECRET_SNIPPET_PAYLOAD_9911"
+        let secretTrigger = ";mysecrettrigger"
+        let secretClipboard = "PRIVATE_CLIPBOARD_TOKEN_8822"
+        let surfaces = [makeSurface(id: .appkit)]
+        let memory = MemoryMetrics(devTypeRssMB: 48.0, macOSBaselineDaemonRssMB: 18.0)
+        let (scored, summary) = RegressionGate.summarize(surfaces: surfaces, memory: memory, thresholds: .default)
+        let report = BaselineBenchmarkReport(
+            generatedAt: "2026-12-15T00:00:00Z",
+            commitSha: String(repeating: "b", count: 40),
+            environment: EnvironmentMetadata(
+                macOSVersion: "macOS 26.0",
+                hardwareModel: "Mac16,1",
+                chip: "Apple M4 Pro",
+                keyboardLayout: "com.apple.keylayout.US",
+                runnerIsolation: "dedicated-self-hosted-gui-account"
+            ),
+            methodology: MethodologyMetadata(
+                rounds: 5,
+                warmupRounds: 1,
+                seed: 7,
+                trigger: ";dtbench",
+                expansion: "[[DT-BENCH-OK-9M2K]]"
+            ),
+            thresholds: .default,
+            surfaces: scored,
+            memory: memory,
+            summary: summary,
+            liveExpansions: results,
+            metrics: metrics
+        )
+        let encoded = try XCTUnwrap(String(bytes: try report.encodedJSON(), encoding: .utf8))
+        let markdown = BenchmarkMarkdownRenderer.render(report)
+        for output in [encoded, markdown, metricLine] {
+            XCTAssertFalse(output.contains(secretBody))
+            XCTAssertFalse(output.contains(secretTrigger))
+            XCTAssertFalse(output.contains(secretClipboard))
+        }
+        XCTAssertTrue(markdown.contains("## Live Expansion Stage Latencies (p50 / p90 ms)"))
+    }
 }
