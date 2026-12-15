@@ -346,7 +346,7 @@ public enum UncleanExitSentinel {
         return string(triggered?["queue"])
     }
 
-    private static func decodeJSONObjects(_ data: Data) -> [[String: Any]]? {
+    static func decodeJSONObjects(_ data: Data) -> [[String: Any]]? {
         guard let slices = topLevelJSONObjects(in: data) else { return nil }
         var objects: [[String: Any]] = []
         objects.reserveCapacity(slices.count)

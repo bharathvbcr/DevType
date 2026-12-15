@@ -568,16 +568,44 @@ final class CrashReporterWindowController: NSWindowController {
     }
 
     private func loadPreview() {
+        let initialOptions = options
         CrashBundleExporter.loadPreviewAsync(
             for: incident,
-            options: options,
+            options: initialOptions,
             diagnosticReportsDirectory: diagnosticReportsDirectory
         ) { [weak self] context, logLines, preview in
             guard let self else { return }
             self.cachedContext = context
             self.cachedLogLines = logLines
-            self.previewTextView?.string = preview.renderedPreview
+            if self.options == initialOptions {
+                self.previewTextView?.string = preview.renderedPreview
+            } else {
+                let updated = CrashBundleExporter.buildPreview(
+                    for: self.incident,
+                    options: self.options,
+                    context: context,
+                    logLines: logLines,
+                    diagnosticReportsDirectory: self.diagnosticReportsDirectory
+                )
+                self.previewTextView?.string = updated.renderedPreview
+            }
         }
+    }
+
+    func applyLoadedPreviewForTesting(
+        context: DiagnosticReport.Context,
+        logLines: [String] = []
+    ) {
+        cachedContext = context
+        cachedLogLines = logLines
+        let preview = CrashBundleExporter.buildPreview(
+            for: incident,
+            options: options,
+            context: context,
+            logLines: logLines,
+            diagnosticReportsDirectory: diagnosticReportsDirectory
+        )
+        previewTextView?.string = preview.renderedPreview
     }
 
     /// Recomputes `options` from the checkboxes and updates the preview text immediately.

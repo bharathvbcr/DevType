@@ -394,10 +394,10 @@
 "crash.sections.title" = "포함할 진단 섹션";
 "crash.toggle.identity" = "바이너리 식별 정보 및 권한 상태 포함";
 "crash.toggle.logs" = "최근 진단 로그(OSLog 및 미러) 포함";
-"crash.toggle.ips" = "검증된 .ips 충돌 리포트 포함";
-"crash.toggle.ips.named" = "검증된 .ips 충돌 리포트 포함 (%@)";
+"crash.toggle.ips" = "검증된 .ips 충돌 리포트 포함(바이너리 식별 정보를 켜지 않으면 홈 경로 가림)";
+"crash.toggle.ips.named" = "검증된 .ips 충돌 리포트 포함 (%@ — 바이너리 식별 정보를 켜지 않으면 홈 경로 가림)";
 "crash.toggle.ips.unavailable" = "검증된 .ips 충돌 리포트 포함 (사용 불가)";
-"crash.privacy.note" = "데이터는 자동으로 전송되지 않습니다. 내보낸 .zip 번들을 GitHub 이슈에 직접 첨부하지 않는 한 모든 기록은 이 Mac에만 남습니다.";
+"crash.privacy.note" = "데이터는 자동으로 전송되지 않습니다. 바이너리 식별 정보를 켜지 않으면 .ips 리포트의 홈 경로와 호스트 식별자는 기본적으로 가려집니다. 내보낸 .zip 번들을 GitHub 이슈에 직접 첨부하지 않는 한 모든 기록은 이 Mac에만 남습니다.";
 "crash.preview.title" = "번들 내용 미리보기";
 "crash.preview.loading" = "진단 미리보기를 불러오는 중…";
 "crash.status.ready" = "포함할 섹션을 선택한 뒤 .zip 번들을 내보내거나 창을 닫으세요.";

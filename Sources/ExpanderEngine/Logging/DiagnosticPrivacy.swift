@@ -68,4 +68,168 @@ enum DiagnosticPrivacy {
             + " \(label)Format=\(formatCount)"
             + " \(label)Hash=\(fingerprint(value, domain: domain))"
     }
+
+    private static let ipsRedactedKeys: Set<String> = [
+        "userid",
+        "username",
+        "user",
+        "hostname",
+        "machinename",
+        "computername",
+        "devicename",
+        "device_name",
+        "udid",
+        "deviceid",
+        "device_id",
+        "hardwareuuid",
+        "hardware_uuid",
+        "bootsessionuuid",
+        "serialnumber",
+        "serial_number",
+        "macaddress",
+        "mac_address",
+        "ipaddress",
+        "ip_address",
+        "homedirectory",
+        "home_directory"
+    ]
+
+    private static let usersHomePathRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: #"(?:/private)?/Users/[^/\s"':,;)}\]]+"#,
+        options: []
+    )
+
+    /// Redacts macOS user home directory prefixes and host/user-identifying fields from a one-
+    /// or two-object `.ips` JSON report while keeping stack frames, exception metadata, and
+    /// binary names intact.
+    ///
+    /// Re-encodes a two-object report as a one-line JSON header followed by a pretty-printed
+    /// JSON body with sorted keys. Returns `nil` if decoding or re-encoding fails so callers
+    /// fail closed instead of attaching raw bytes.
+    static func redactIPSReportData(
+        _ data: Data,
+        homeDirectoryPath: String = FileManager.default.homeDirectoryForCurrentUser.path
+    ) -> Data? {
+        guard let objects = UncleanExitSentinel.decodeJSONObjects(data), !objects.isEmpty else {
+            return nil
+        }
+
+        let homePaths = normalizedHomePaths(from: homeDirectoryPath)
+        let redactedObjects = objects.map { redactIPSDictionary($0, homePaths: homePaths) }
+
+        do {
+            if redactedObjects.count == 1 {
+                guard JSONSerialization.isValidJSONObject(redactedObjects[0]) else { return nil }
+                return try JSONSerialization.data(
+                    withJSONObject: redactedObjects[0],
+                    options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+                )
+            }
+
+            let header = redactedObjects[0]
+            let body = redactedObjects[1]
+            guard JSONSerialization.isValidJSONObject(header),
+                  JSONSerialization.isValidJSONObject(body)
+            else {
+                return nil
+            }
+            let headerData = try JSONSerialization.data(
+                withJSONObject: header,
+                options: [.sortedKeys, .withoutEscapingSlashes]
+            )
+            let bodyData = try JSONSerialization.data(
+                withJSONObject: body,
+                options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+            )
+            var output = Data()
+            output.reserveCapacity(headerData.count + 1 + bodyData.count)
+            output.append(headerData)
+            output.append(0x0A)
+            output.append(bodyData)
+            return output
+        } catch {
+            return nil
+        }
+    }
+
+    private static func normalizedHomePaths(from rawPath: String) -> [String] {
+        let candidates = [
+            rawPath,
+            URL(fileURLWithPath: rawPath).standardizedFileURL.path
+        ]
+        var unique: [String] = []
+        for candidate in candidates {
+            var trimmed = candidate
+            while trimmed.count > 1 && trimmed.hasSuffix("/") {
+                trimmed.removeLast()
+            }
+            guard trimmed.count > 1, !unique.contains(trimmed) else { continue }
+            unique.append(trimmed)
+        }
+        return unique.sorted { $0.count > $1.count }
+    }
+
+    private static func redactIPSDictionary(
+        _ dictionary: [String: Any],
+        homePaths: [String]
+    ) -> [String: Any] {
+        var result: [String: Any] = [:]
+        result.reserveCapacity(dictionary.count)
+        for (key, value) in dictionary {
+            if ipsRedactedKeys.contains(key.lowercased()) {
+                result[key] = "<redacted>"
+            } else {
+                result[key] = redactIPSValue(value, homePaths: homePaths)
+            }
+        }
+        return result
+    }
+
+    private static func redactIPSValue(_ value: Any, homePaths: [String]) -> Any {
+        if let dict = value as? [String: Any] {
+            return redactIPSDictionary(dict, homePaths: homePaths)
+        }
+        if let array = value as? [Any] {
+            return array.map { redactIPSValue($0, homePaths: homePaths) }
+        }
+        if let string = value as? String {
+            return redactHomePaths(in: string, homePaths: homePaths)
+        }
+        return value
+    }
+
+    private static func redactHomePaths(in value: String, homePaths: [String]) -> String {
+        var result = value
+        for homePath in homePaths {
+            let prefix = homePath + "/"
+            if result.contains(prefix) {
+                result = result.replacingOccurrences(of: prefix, with: "/Users/<redacted>/")
+            }
+            if result.contains(homePath) {
+                let escaped = NSRegularExpression.escapedPattern(for: homePath)
+                if let regex = try? NSRegularExpression(
+                    pattern: escaped + #"(?=$|[^A-Za-z0-9._-])"#,
+                    options: []
+                ) {
+                    let range = NSRange(result.startIndex..<result.endIndex, in: result)
+                    result = regex.stringByReplacingMatches(
+                        in: result,
+                        options: [],
+                        range: range,
+                        withTemplate: "/Users/<redacted>"
+                    )
+                }
+            }
+        }
+        if let usersHomePathRegex {
+            let range = NSRange(result.startIndex..<result.endIndex, in: result)
+            result = usersHomePathRegex.stringByReplacingMatches(
+                in: result,
+                options: [],
+                range: range,
+                withTemplate: "/Users/<redacted>"
+            )
+        }
+        return result
+    }
 }
