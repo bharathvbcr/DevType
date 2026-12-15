@@ -66,7 +66,7 @@ enum SnippetInspectorPolicy {
         if snippet.isParameterizedTrigger {
             return .readOnly(.parameterizedTrigger)
         }
-        if ScriptTrustLedger.containsExecutableMacros(snippet.replacementText) {
+        if ScriptMacroExtractor.containsExecutableMacros(snippet.replacementText) {
             return .readOnly(.executableScript)
         }
         let tokens = MacroParser.parse(snippet.replacementText)
@@ -207,7 +207,7 @@ enum SnippetInspectorValidator {
         if bodyIssue == nil {
             if draft.replacementText.isEmpty {
                 bodyIssue = .emptyReplacement
-            } else if ScriptTrustLedger.containsExecutableMacros(draft.replacementText) {
+            } else if ScriptMacroExtractor.containsExecutableMacros(draft.replacementText) {
                 bodyIssue = .requiresAdvancedEditorForScripts
             } else if MacroParser.hasFillIns(MacroParser.parse(draft.replacementText)) {
                 bodyIssue = .requiresAdvancedEditorForFillIns
@@ -241,8 +241,8 @@ enum SnippetInspectorLayoutPolicy {
         defaults.set(visible, forKey: defaultsKey)
     }
 
-    static func shouldShowInspector(userPreference: Bool, availableWidth: CGFloat) -> Bool {
-        userPreference && availableWidth >= autoCollapseThreshold
+    static func shouldShowInspector(userWantsVisible: Bool, windowWidth: CGFloat) -> Bool {
+        userWantsVisible && windowWidth >= autoCollapseThreshold
     }
 
     static func defaultWindowWidth(visibleScreenWidth: CGFloat?) -> CGFloat {

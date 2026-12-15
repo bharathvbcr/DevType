@@ -76,7 +76,7 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
 
         var toggledCount = 0
         let handlers = ModalSheetKeyboardHandlers(
-            shortcut: { shortcut in
+            shortcut: { shortcut, _ in
                 if shortcut == .togglePreview {
                     toggledCount += 1
                     return true
@@ -85,12 +85,12 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
             }
         )
 
-        let handled = ModalSheetKeyboardPolicy.inlineSearchPalette.handleKeyDown(
+        let resolution = ModalSheetKeyboardPolicy.inlineSearchPalette.resolveKeyEquivalent(
             event,
             in: panel,
             handlers: handlers
         )
-        XCTAssertTrue(handled)
+        XCTAssertEqual(resolution, .handled)
         XCTAssertEqual(toggledCount, 1)
     }
 
@@ -127,8 +127,8 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
     }
 
     func testInlineSearchControllerTogglesPreviewWidthAndUpdatesSelection() throws {
-        let first = SnippetModel(title: "Alpha", triggerKeyword: ":alpha", replacementText: "Alpha body text")
-        let second = SnippetModel(title: "Beta", triggerKeyword: ":beta", replacementText: "Beta body text")
+        let first = SnippetModel(title: "Zqxj Alpha", triggerKeyword: ":alpha", replacementText: "Alpha body text")
+        let second = SnippetModel(title: "Zqxj Beta", triggerKeyword: ":beta", replacementText: "Beta body text")
         let store = try makeStore(snippets: [first, second])
         let loc = LocalizationManager.shared
         let controller = InlineSearchController(
@@ -150,6 +150,11 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
         )
         panel.contentViewController = controller
         _ = controller.view
+        // Results load on appearance; the panel is never put on screen here.
+        controller.viewDidAppear()
+        // An empty query lists palette commands (date tools) above snippets; narrow to the two.
+        controller.searchField.stringValue = "zqxj"
+        controller.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
         controller.view.layoutSubtreeIfNeeded()
 
         XCTAssertFalse(controller.isPreviewVisible)
@@ -158,10 +163,13 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
         controller.togglePreviewPane()
         XCTAssertTrue(controller.isPreviewVisible)
         XCTAssertEqual(panel.frame.width, InlineSearchPanel.expandedPanelWidth, accuracy: 1.0)
-        XCTAssertEqual(controller.previewPane.bodyTextView.string, "Alpha body text")
+        // The two titles tie on the query, so either may rank first; the pane must follow.
+        let bodies: Set<String> = ["Alpha body text", "Beta body text"]
+        let firstBody = controller.previewPane.bodyTextView.string
+        XCTAssertTrue(bodies.contains(firstBody), firstBody)
 
         _ = controller.moveSelection(by: 1)
-        XCTAssertEqual(controller.previewPane.bodyTextView.string, "Beta body text")
+        XCTAssertEqual(controller.previewPane.bodyTextView.string, bodies.subtracting([firstBody]).first)
 
         controller.togglePreviewPane()
         XCTAssertFalse(controller.isPreviewVisible)
@@ -183,6 +191,7 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
 
         var markdown = SnippetModel(title: "Rich", triggerKeyword: ":rich", replacementText: "**bold**")
         markdown.isPlainText = false
+        markdown.contentFormat = .markdown
         XCTAssertEqual(SnippetInspectorPolicy.editability(for: markdown), .readOnly(.markdown))
 
         let fillIn = SnippetModel(
@@ -196,14 +205,19 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
         regex.isRegexTrigger = true
         XCTAssertEqual(SnippetInspectorPolicy.editability(for: regex), .readOnly(.regexTrigger))
 
-        let param = SnippetModel(title: "Issue", triggerKeyword: ":iss{num:digits}", replacementText: "#{{num}}")
+        let param = SnippetModel(
+            title: "Issue",
+            triggerKeyword: ":iss{num:digits}",
+            replacementText: "#{{num}}",
+            isParameterizedTrigger: true
+        )
         XCTAssertEqual(SnippetInspectorPolicy.editability(for: param), .readOnly(.parameterizedTrigger))
 
         let script = SnippetModel(title: "Date", triggerKeyword: ":sh", replacementText: "{{shell:date}}")
         XCTAssertEqual(SnippetInspectorPolicy.editability(for: script), .readOnly(.executableScript))
 
         var ai = SnippetModel(title: "Polish", triggerKeyword: ":pol", replacementText: "Polish")
-        ai.aiAction = .fixGrammar
+        ai.aiTransform = "proofread"
         XCTAssertEqual(SnippetInspectorPolicy.editability(for: ai), .readOnly(.aiTransform))
     }
 
@@ -275,11 +289,11 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
 
         XCTAssertEqual(
             SnippetInspectorLayoutPolicy.defaultWindowWidth(visibleScreenWidth: 1440),
-            SnippetInspectorLayoutPolicy.wideDefaultWindowWidth
+            SnippetInspectorLayoutPolicy.expandedWindowDefaultWidth
         )
         XCTAssertEqual(
             SnippetInspectorLayoutPolicy.defaultWindowWidth(visibleScreenWidth: 1024),
-            SnippetInspectorLayoutPolicy.compactDefaultWindowWidth
+            SnippetInspectorLayoutPolicy.compactWindowDefaultWidth
         )
     }
 
