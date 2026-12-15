@@ -234,7 +234,6 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
             toolbarBar.topAnchor.constraint(equalTo: topDivider.bottomAnchor),
             toolbarBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             toolbarBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            toolbarBar.heightAnchor.constraint(equalToConstant: 44),
 
             filterStack.leadingAnchor.constraint(equalTo: toolbarBar.leadingAnchor, constant: 20),
             filterStack.centerYAnchor.constraint(equalTo: toolbarBar.centerYAnchor),
@@ -254,11 +253,13 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
             footerBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             footerBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             footerBar.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-            footerBar.heightAnchor.constraint(equalToConstant: 52),
 
             footerRow.trailingAnchor.constraint(equalTo: footerBar.trailingAnchor, constant: -20),
             footerRow.centerYAnchor.constraint(equalTo: footerBar.centerYAnchor)
         ])
+        // Bars grow with the text-size setting, like every other sheet's chrome.
+        _ = toolbarBar.dtBindHeight(base: 44)
+        _ = footerBar.dtBindHeight(base: 52)
 
         view = root
         syncFilterUI()
