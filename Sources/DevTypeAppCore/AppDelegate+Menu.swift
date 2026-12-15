@@ -115,7 +115,6 @@ extension AppDelegate {
 
     private func buildMenu() -> NSMenu {
         let menu = NSMenu()
-        menu.autoenablesItems = false
         let headerItem = NSMenuItem()
         headerItem.view = makeMenuHeaderView()
         menu.addItem(headerItem)
@@ -756,6 +755,9 @@ extension AppDelegate {
         updateSpeakSelectionMenuItemState()
     }
 
+    /// Mirrors the Read Aloud setting into Speak Selection's `isEnabled` between menu openings.
+    /// The status menu keeps auto-validation on, so `validateMenuItem(_:)` is what decides the
+    /// item's state whenever the menu opens or a key equivalent is matched.
     func updateSpeakSelectionMenuItemState() {
         guard Thread.isMainThread else {
             DispatchQueue.main.async { [weak self] in self?.updateSpeakSelectionMenuItemState() }
@@ -1129,4 +1131,15 @@ final class MenuBarOperationRowView: NSView {
     }
 
     var cancelButtonForTesting: NSButton { cancelButton }
+}
+
+extension AppDelegate: NSMenuItemValidation {
+    /// Status-menu validation. Speak Selection is unavailable while Read Aloud is off; every other
+    /// item keeps AppKit's default (enabled when its target responds to its action).
+    public func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(toggleSpeakSelection(_:)) {
+            return speechController.isSpeechSynthesisEnabled
+        }
+        return true
+    }
 }

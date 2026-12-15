@@ -1057,6 +1057,30 @@ final class SpeechTriggersAppTests: XCTestCase {
         XCTAssertTrue(speakItem.isEnabled)
     }
 
+    func testStatusMenuKeepsAutoValidationAndValidatesSpeakSelectionAgainstReadAloud() throws {
+        let speech = MockSpeechPlaybackController()
+        let delegate = AppDelegate()
+        delegate.speechController = speech
+        delegate.rebuildMenuForTesting()
+
+        let speakItem = try XCTUnwrap(delegate.speakSelectionMenuItem)
+        let menu = try XCTUnwrap(speakItem.menu)
+        XCTAssertTrue(
+            menu.autoenablesItems,
+            "Gating one item must not switch off AppKit validation for every status-menu item"
+        )
+
+        speech.isSpeechSynthesisEnabledOverride = false
+        XCTAssertFalse(delegate.validateMenuItem(speakItem))
+        menu.update()
+        XCTAssertFalse(speakItem.isEnabled, "Opening the menu while Read Aloud is off must leave Speak Selection disabled")
+
+        speech.isSpeechSynthesisEnabledOverride = true
+        XCTAssertTrue(delegate.validateMenuItem(speakItem))
+        menu.update()
+        XCTAssertTrue(speakItem.isEnabled)
+    }
+
     func testSnippetEditorListenButtonTracksReadAloudSettingAndRefusesAuditionWhenDisabled() throws {
         let speech = MockSpeechPlaybackController()
         let controller = SnippetEditorController(
