@@ -408,7 +408,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
          secretAccessCoordinator: SecretAccessCoordinator = .shared,
          vaultAccessibilityCoordinator: SecretVaultAccessibilityCoordinator? = nil,
          listErgonomics: ManagerListErgonomics? = nil,
-         vaultMonitor: VaultHealthMonitor = .shared,
+         vaultMonitor: VaultHealthMonitor? = nil,
          vaultCoordinator: SecretVaultOperationCoordinator? = nil,
          clock: @escaping () -> Date = Date.init,
          highlightSetup: Bool = false,
@@ -446,13 +446,20 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
                 announcementCoordinator: SecretVaultAccessibilityCoordinator.shared.announcementCoordinator
             )
         }
-        self.vaultMonitor = vaultMonitor
+        // The banner must describe the vault this manager edits. A manager over another secret
+        // store (a scratch library, a test) gets its own monitor instead of inheriting the
+        // process-wide one, whose condition reflects the shared vault and would otherwise take
+        // the single banner slot from this store's setup and key-epoch banners.
+        let resolvedVaultMonitor = vaultMonitor ?? (resolvedSecretStore === SecretStore.shared
+            ? .shared
+            : VaultHealthMonitor(store: resolvedSecretStore))
+        self.vaultMonitor = resolvedVaultMonitor
         self.vaultCoordinator = vaultCoordinator ?? SecretVaultOperationCoordinator(
             store: store,
             secretStore: resolvedSecretStore,
             biometricGate: biometricGate,
             defaults: defaults,
-            vaultMonitor: vaultMonitor,
+            vaultMonitor: resolvedVaultMonitor,
             loc: loc
         )
         self.clock = clock
