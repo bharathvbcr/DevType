@@ -669,7 +669,7 @@ final class ModalSheetScalingAndFocusTests: XCTestCase {
             groups: [group],
             currentGroupID: group.id,
             loc: loc
-        ) { _, _ in .saved }
+        ) { _, _ in .refused(.failed("test host never persists")) }
         let addEditorPanel = try XCTUnwrap(
             NSApp.windows.compactMap { $0 as? EditorKeyablePanel }.first
         )
@@ -686,7 +686,7 @@ final class ModalSheetScalingAndFocusTests: XCTestCase {
             groups: [group],
             currentGroupID: group.id,
             loc: loc
-        ) { _, _ in .saved }
+        ) { _, _ in .refused(.failed("test host never persists")) }
         let editEditorPanel = try XCTUnwrap(
             NSApp.windows.compactMap { $0 as? EditorKeyablePanel }.first
         )
