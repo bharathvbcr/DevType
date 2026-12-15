@@ -356,6 +356,7 @@
 "activity.ops.runningCount" = "%d件実行中";
 "activity.ops.continuesInMenuBar" = "閉じてもメニューバーで継続します";
 "activity.ops.cancelled" = "%@をキャンセルしました";
+"activity.ops.completed" = "%@が完了しました";
 "activity.op.ai.running" = "%@を実行中…";
 "activity.op.whisper.title" = "ローカルWhisperモデル";
 "activity.op.whisper.downloading" = "ダウンロード中…";
