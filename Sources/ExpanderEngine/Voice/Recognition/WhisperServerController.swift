@@ -127,6 +127,15 @@ public final class WhisperServerController: ResourceGovernorParticipant, @unchec
         lock.withLock { process?.isRunning == true }
     }
 
+    /// Process identifier of the running child started by DevType, if any.
+    /// Used by resource profiling to sample child memory with `proc_pid_rusage`.
+    public var managedProcessIdentifier: pid_t? {
+        lock.withLock {
+            guard let process, process.isRunning else { return nil }
+            return process.processIdentifier
+        }
+    }
+
     /// Where to send inference for the child this controller spawned.
     ///
     /// Nil unless that child is still running, so a saved `localhost` or `[::1]` endpoint

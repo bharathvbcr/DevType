@@ -13,8 +13,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 BASELINE_PATH = ROOT / "docs" / "benchmarks" / "release-baseline.json"
+HOSTED_BASELINE_PATH = ROOT / "docs" / "benchmarks" / "hosted-macos-26-baseline.json"
+LIVE_BASELINE_PATH = ROOT / "docs" / "benchmarks" / "live-expansion-baseline.json"
 CHECK_SCRIPT = ROOT / "Scripts" / "check-benchmark-baseline.py"
 RUN_SCRIPT = ROOT / "Scripts" / "run-benchmarks.sh"
+LIVE_BENCH_SCRIPT = ROOT / "Scripts" / "baseline-bench.sh"
 
 
 class BenchmarkBaselineCheckerTests(unittest.TestCase):
@@ -127,19 +130,114 @@ class BenchmarkBaselineCheckerTests(unittest.TestCase):
             self.assertIn("`audit.b1_save_to_snapshot_2000`", summary)
 
 
+    def test_committed_hosted_and_live_baselines_pass_strict_new_against_themselves(self) -> None:
+        for baseline_path in (BASELINE_PATH, HOSTED_BASELINE_PATH, LIVE_BASELINE_PATH):
+            baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+            metrics = {
+                metric_id: {
+                    "suite": entry["suite"],
+                    "measured_ms": entry["baseline_ms"],
+                    "ceiling_ms": entry["ceiling_ms"],
+                }
+                for metric_id, entry in baseline["metrics"].items()
+            }
+            current_doc = {
+                "schema_version": 1,
+                "configuration": "release",
+                "executed_tests": len(metrics),
+                "suites": sorted({m["suite"] for m in metrics.values()}),
+                "metrics": metrics,
+            }
+            with tempfile.TemporaryDirectory(prefix="devtype-bench-strict-") as directory:
+                current_path = Path(directory) / "current.json"
+                current_path.write_text(json.dumps(current_doc), encoding="utf-8")
+                result = subprocess.run(
+                    [
+                        "python3",
+                        str(CHECK_SCRIPT),
+                        "--baseline",
+                        str(baseline_path),
+                        "--current",
+                        str(current_path),
+                        "--strict-new",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=10,
+                )
+                self.assertEqual(result.returncode, 0, f"{baseline_path.name}: {result.stdout}{result.stderr}")
+
+                # Adding an unbaselined metric must fail closed under --strict-new.
+                current_doc["metrics"]["unbaselined.extra_metric"] = {
+                    "suite": "ExtraSuite",
+                    "measured_ms": 1.0,
+                    "ceiling_ms": 10.0,
+                }
+                current_path.write_text(json.dumps(current_doc), encoding="utf-8")
+                strict_fail = subprocess.run(
+                    [
+                        "python3",
+                        str(CHECK_SCRIPT),
+                        "--baseline",
+                        str(baseline_path),
+                        "--current",
+                        str(current_path),
+                        "--strict-new",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=10,
+                )
+                self.assertEqual(strict_fail.returncode, 1, strict_fail.stdout + strict_fail.stderr)
+                self.assertIn("--strict-new", strict_fail.stdout)
+
+
 class HostedBenchmarkJobTests(unittest.TestCase):
-    def test_hosted_job_is_advisory_against_a_local_baseline(self) -> None:
-        """The committed baseline is local Apple Silicon timings. A hosted macos-26 job that
-        compares against it must not block main or (through workflow_call) releases."""
+    def test_hosted_job_is_advisory_against_hosted_baseline_with_strict_new(self) -> None:
+        """The hosted macos-26 job compares against docs/benchmarks/hosted-macos-26-baseline.json
+        with --strict-new, but stays advisory (and label-gated on pull requests) until that
+        baseline holds recorded hosted runs: release.yml calls ci.yml, so a blocking job would
+        hold releases on unmeasured ceilings."""
         ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-        job = ci.split("\n  benchmark:\n", 1)[1].split("\n    steps:\n", 1)[0]
-        self.assertIn("runs-on: macos-26", job)
-        self.assertIn("continue-on-error: true", job)
+        job_body = ci.split("\n  benchmark:\n", 1)[1]
+        job_header = job_body.split("\n    steps:\n", 1)[0]
+        self.assertIn("runs-on: macos-26", job_header)
+        self.assertIn("continue-on-error: true", job_header)
+        self.assertIn(
+            "(github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-benchmarks'))",
+            job_header,
+        )
+        self.assertIn("--baseline docs/benchmarks/hosted-macos-26-baseline.json", job_body)
+        self.assertIn("--strict-new", job_body)
+
+    def test_live_baseline_workflow_enforces_live_expansion_baseline_and_isolation(self) -> None:
+        workflow = (ROOT / ".github/workflows/baseline-benchmark.yml").read_text(encoding="utf-8")
+        self.assertIn("runs-on: [self-hosted, macOS, ARM64, devtype-gui-bench]", workflow)
+        self.assertIn("DEVTYPE_ISOLATED_BENCH_RUNNER", workflow)
+        self.assertIn("--baseline docs/benchmarks/live-expansion-baseline.json", workflow)
+        self.assertIn("--strict-new", workflow)
+        self.assertIn('--markdown-summary "${GITHUB_STEP_SUMMARY}"', workflow)
+
+    def test_baseline_bench_script_refuses_live_without_isolated_runner_env(self) -> None:
+        env = {k: v for k, v in os.environ.items() if k != "DEVTYPE_ISOLATED_BENCH_RUNNER"}
+        result = subprocess.run(
+            ["bash", str(LIVE_BENCH_SCRIPT), "--live"],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+            timeout=10,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("DEVTYPE_ISOLATED_BENCH_RUNNER=1", result.stderr)
 
 
 class BenchmarkRunnerTests(unittest.TestCase):
     REQUIRED_SUITES: tuple[str, ...] = (
         "AuditBenchmarkTests",
+        "ExpansionHotPathBenchmarkTests",
         "FollowThroughBenchmarkTests",
         "MarkdownCompilerBenchmarkTests",
         "PaletteSearchBenchmarkTests",

@@ -22,7 +22,7 @@ Usage: ./Scripts/run-benchmarks.sh [--output <path>] [--filter <regex>]
 
 Options:
   --output <path>   Destination JSON report path (default: .build/benchmark-report.json).
-  --filter <regex>  Override the SwiftPM --filter regex (disables 7-suite completeness check).
+  --filter <regex>  Override the SwiftPM --filter regex (disables 8-suite completeness check).
   -h, --help        Show this help message.
 EOF
 }
@@ -189,6 +189,7 @@ if not metrics:
 
 expected_suites = {
     "AuditBenchmarkTests",
+    "ExpansionHotPathBenchmarkTests",
     "FollowThroughBenchmarkTests",
     "MarkdownCompilerBenchmarkTests",
     "PaletteSearchBenchmarkTests",
