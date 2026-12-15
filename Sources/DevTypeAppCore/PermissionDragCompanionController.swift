@@ -15,11 +15,7 @@ final class PermissionDragCompanionController {
     static let defaultPollInterval: TimeInterval = 1.0
     static let defaultAutoDismissDelay: TimeInterval = 1.2
 
-    enum BundleState: Equatable {
-        case installedAtPreferredPath
-        case relocatedAppBundle
-        case unpackaged
-    }
+    typealias BundleState = BundleInstallState
 
     private final class CompanionPanel: NSPanel {
         var cancelHandler: (() -> Void)?
@@ -134,11 +130,11 @@ final class PermissionDragCompanionController {
     /// Classifies the running bundle into an installed `.app` under `/Applications` or
     /// `~/Applications` (including subfolders), a packaged `.app` running from another path
     /// (DMG, Downloads, `.build`, etc.), or an unpackaged binary.
-    static func classifyBundleState(isPackaged: Bool, bundlePath: String) -> BundleState {
-        guard isPackaged else { return .unpackaged }
-        return ProcessIdentity.isInstalledAtPreferredPath(bundlePath: bundlePath)
-            ? .installedAtPreferredPath
-            : .relocatedAppBundle
+    static func classifyBundleState(isPackaged: Bool, bundlePath: String) -> BundleInstallState {
+        ProcessIdentity.classifyBundleInstallState(
+            isPackaged: isPackaged,
+            bundlePath: bundlePath
+        )
     }
 
     /// True only for Accessibility or Input Monitoring when that permission is still missing.

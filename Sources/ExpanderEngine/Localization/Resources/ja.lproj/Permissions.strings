@@ -154,6 +154,18 @@
 "onboarding.welcome.title" = "ようこそ";
 "onboarding.welcome.body" = "DevType がスニペットを確実に展開するには 3 つの macOS 権限を使用します。キーボード監視（入力監視）、テキスト置換（アクセシビリティ）、および任意のターミナル・カーソル対応（イベント送信）です。\n\n「リクエスト」を押すと macOS の許可ダイアログが表示されます。「設定を開く」はシステム設定の該当ページを開きます。";
 "onboarding.welcome.ok" = "DevType のセットアップ準備が整いました。「続ける」を押して始めてください。";
+"onboarding.welcome.relocated" = "DevType がアプリケーションフォルダの外から実行されています。権限を安定させるためアプリケーションフォルダへ移動して再起動するか、「続ける」を押してセットアップを進めてください。";
+"onboarding.welcome.moveToApplications" = "アプリケーションに移動して再起動";
+"onboarding.welcome.movingToApplications" = "アプリケーションに移動中…";
+"onboarding.welcome.replaceAlert.title" = "既存の DevType を置き換えますか？";
+"onboarding.welcome.replaceAlert.message" = "%@ にはすでに DevType が存在します。このコピーで置き換えて再起動しますか？";
+"onboarding.welcome.replaceAlert.confirm" = "置き換えて再起動";
+"onboarding.welcome.replaceAlert.cancel" = "キャンセル";
+"onboarding.welcome.relocateCancelled" = "移動をキャンセルしました。Finder で表示して手動で移動するか、「続ける」を押してください。";
+"onboarding.welcome.relocateFailed.runningDestination" = "%@ は現在実行中のため置き換えられませんでした。先に終了するか、Finder でこのコピーを表示してください。";
+"onboarding.welcome.relocateFailed.noWritableDestination" = "/Applications と ~/Applications のどちらにも書き込めませんでした。Finder で表示して手動で移動するか、「続ける」を押してください。";
+"onboarding.welcome.relocateFailed.generic" = "DevType をアプリケーションフォルダへ移動できませんでした（%@）。Finder で表示して手動で移動するか、「続ける」を押してください。";
+"onboarding.welcome.relocateRelaunchFailed" = "DevType を %@ にインストールしましたが、自動再起動に失敗しました。このコピーを終了し、Finder からインストール済みのアプリを開いてください。";
 "onboarding.welcome.unpackaged" = "DevType が /Applications/DevType.app 以外から実行されています。権限を安定させるため Applications に移動してください。続行は可能です。";
 "onboarding.welcome.siblings" = "別の DevType が実行中です。macOS の権限がこのアプリに適用されるよう、他のコピーを終了してください。続行は可能です。";
 "onboarding.im.title" = "キーボード監視";
@@ -262,6 +274,7 @@
 "permission.identity.appPath" = "アプリのパス: %@";
 "permission.identity.cdHash" = "CDHash: %@";
 "permission.identity.unpackaged" = "このプロセスはパッケージ済みの .app ではありません（%@）。終了して %@ を開いてください（または package + ./Scripts/install-app.sh を実行）。これにより TCC に %@ が表示されます。";
+"permission.identity.relocated" = "DevType は %@ から実行されています（推奨: %@）。macOS の権限が有効に保たれるよう、DevType.app を /Applications または ~/Applications に移動して再起動してください。";
 "permission.identity.duplicate" = "別の DevType コピーが実行中です。設定のトグルがこの識別情報に適用されるよう、そのコピーを終了してください：\n• %@";
 "permission.identity.settingsMismatch.intro" = "設定で DevType が有効なのに下の Listen/AX/Post が拒否なら、別の DevType コピーを有効にしています。";
 "permission.identity.settingsMismatch.action" = "別の DevType 項目（表示されていれば %@ を含む）を削除し、このパスでリクエストを押して正確な項目を有効にし、再起動してください。";

@@ -67,6 +67,7 @@ final class PermissionRecoveryController: NSViewController {
     }
 
     private let permissionSnapshotProvider: () -> PermissionSnapshot
+    private let bundlePathProvider: () -> String
     private let requestHandler: ((PermissionKind) -> Void)?
     private let workspaceNotificationCenter: NotificationCenter
     private let requestSettleInterval: TimeInterval
@@ -139,6 +140,7 @@ final class PermissionRecoveryController: NSViewController {
 
     init(
         permissionSnapshotProvider: @escaping () -> PermissionSnapshot = { PermissionProbe().snapshot() },
+        bundlePathProvider: @escaping () -> String = { ProcessIdentity.shared.bundlePath },
         requestHandler: ((PermissionKind) -> Void)? = nil,
         dragCompanion: PermissionDragCompanionController? = nil,
         workspaceNotificationCenter: NotificationCenter = NSWorkspace.shared.notificationCenter,
@@ -155,6 +157,7 @@ final class PermissionRecoveryController: NSViewController {
         }
     ) {
         self.permissionSnapshotProvider = permissionSnapshotProvider
+        self.bundlePathProvider = bundlePathProvider
         self.requestHandler = requestHandler
         // The default helper reads the same snapshot seam as this window, not live TCC.
         self.dragCompanion = dragCompanion ?? PermissionDragCompanionController(probe: permissionSnapshotProvider)
@@ -692,7 +695,8 @@ final class PermissionRecoveryController: NSViewController {
 
         let identity = ProcessIdentity.shared
         let bundleID = identity.bundleIdentifier
-        let appPath = identity.bundlePath
+        let appPath = bundlePathProvider()
+        let bundleInstallState = ProcessIdentity.classifyBundleInstallState(bundlePath: appPath)
         let resolvedCDHash = cdHash ?? identity.cachedCodeDirectoryHash
         let designatedRequirement = identity.cachedDesignatedRequirementString
 
@@ -705,8 +709,17 @@ final class PermissionRecoveryController: NSViewController {
         let buildPresent = identity.cachedDevelopmentBundlePresent
         let runningIDs = NSWorkspace.shared.runningApplications.map(\.bundleIdentifier)
         var warningBits: [String] = []
-        if let unpackaged = permissionCopy.unpackagedBinaryWarning(bundlePath: appPath) {
-            warningBits.append(unpackaged)
+        switch bundleInstallState {
+        case .unpackaged:
+            if let unpackaged = permissionCopy.unpackagedBinaryWarning(bundlePath: appPath) {
+                warningBits.append(unpackaged)
+            }
+        case .relocatedAppBundle:
+            if let relocated = permissionCopy.relocatedAppBundleWarning(bundlePath: appPath) {
+                warningBits.append(relocated)
+            }
+        case .installedAtPreferredPath:
+            break
         }
         if let dual = permissionCopy.dualInstallWarning(
             runningPath: appPath,
@@ -1426,6 +1439,8 @@ final class PermissionRecoveryController: NSViewController {
     var relaunchButtonForTesting: CapsuleButton? { relaunchButton }
     var summaryTextForTesting: String { summaryLabel.stringValue }
     var guidanceTextForTesting: String { guidanceLabel.stringValue }
+    var duplicateWarningTextForTesting: String { duplicateWarningLabel.stringValue }
+    var isDuplicateWarningHiddenForTesting: Bool { duplicateWarningLabel.isHidden }
     var settingsFallbackLabelForTesting: NSTextField { settingsFallbackLabel }
     var dragCompanionForTesting: PermissionDragCompanionController { dragCompanion }
     var isObservingSystemSettingsActivationForTesting: Bool { systemSettingsActivationObserver != nil }
