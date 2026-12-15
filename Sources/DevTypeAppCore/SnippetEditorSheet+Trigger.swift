@@ -124,7 +124,7 @@ extension SnippetEditorController {
         cancelButton?.isEnabled = state.isCancelEnabled
         hintStack?.isHidden = state.isSaving
         savingStatusStack?.isHidden = !state.isSaving
-        if state.isSaving {
+        if state.isSaving && !DevTypeAccessibility.reduceMotion {
             savingSpinner?.startAnimation(nil)
         } else {
             savingSpinner?.stopAnimation(nil)
@@ -264,7 +264,7 @@ extension SnippetEditorController {
         for chip in suggestionChips { chip.isEnabled = editable }
         helpButton?.isEnabled = editable
         markdownPreviewToggle?.isEnabled = editable
-        scriptTrustActionButton?.isEnabled = editable
+        scriptTrustActionButton?.isEnabled = editable && !isApprovingScript
         if !editable {
             stage.testRunButton.isEnabled = false
         } else {

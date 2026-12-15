@@ -69,9 +69,15 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
     private let completion: (() -> Void)?
     private let onDismiss: (() -> Void)?
     private let loc = LocalizationManager.shared
-    private let tableView = NSTableView()
+    let announcementCoordinator: VoiceOverAnnouncementCoordinator
+    let tableView = NSTableView()
     private var closeButton: CapsuleButton?
+    private let resolvingSpinner = NSProgressIndicator()
     private let keyViewLoopCoordinator = KeyViewLoopCoordinator()
+    private var keyViewLoopRebuildScheduled = false
+    private var rowViewsRemovedSinceLastRebuild: [NSView] = []
+    /// Number of key-view-loop rebuilds so far; tests read it to prove row callbacks coalesce.
+    private(set) var keyViewLoopRebuildCount = 0
     private let summaryLabel = DevTypeTheme.makeLabel(
         "",
         style: .caption, weight: .medium,
@@ -85,13 +91,16 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
 
     private var snapshot = ConflictResolverSnapshot(groups: [], detectionEnabled: true)
     private var activeInlineRename: InlineRenameSelection?
+    private(set) var isResolving = false
 
     init(
         store: SnippetStore = .shared,
+        announcementCoordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator(),
         completion: (() -> Void)? = nil,
         onDismiss: (() -> Void)? = nil
     ) {
         self.store = store
+        self.announcementCoordinator = announcementCoordinator
         self.completion = completion
         self.onDismiss = onDismiss
         super.init(nibName: nil, bundle: nil)
@@ -122,6 +131,13 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
         closeButton.translatesAutoresizingMaskIntoConstraints = false
         self.closeButton = closeButton
 
+        resolvingSpinner.style = .spinning
+        resolvingSpinner.controlSize = .small
+        resolvingSpinner.isIndeterminate = true
+        resolvingSpinner.isDisplayedWhenStopped = false
+        resolvingSpinner.translatesAutoresizingMaskIntoConstraints = false
+        resolvingSpinner.setAccessibilityLabel(loc.s("conflict.resolver.resolving"))
+
         let scrollView = NSScrollView()
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         scrollView.hasVerticalScroller = true
@@ -142,6 +158,7 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
         scrollView.documentView = tableView
 
         root.addSubview(header)
+        root.addSubview(resolvingSpinner)
         root.addSubview(summaryLabel)
         root.addSubview(closeButton)
         root.addSubview(scrollView)
@@ -149,7 +166,10 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
         NSLayoutConstraint.activate([
             header.topAnchor.constraint(equalTo: root.topAnchor, constant: 16),
             header.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
-            header.trailingAnchor.constraint(lessThanOrEqualTo: closeButton.leadingAnchor, constant: -12),
+            header.trailingAnchor.constraint(lessThanOrEqualTo: resolvingSpinner.leadingAnchor, constant: -8),
+
+            resolvingSpinner.trailingAnchor.constraint(equalTo: closeButton.leadingAnchor, constant: -10),
+            resolvingSpinner.centerYAnchor.constraint(equalTo: closeButton.centerYAnchor),
 
             closeButton.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
             closeButton.centerYAnchor.constraint(equalTo: header.centerYAnchor),
@@ -161,7 +181,7 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
             scrollView.topAnchor.constraint(equalTo: summaryLabel.bottomAnchor, constant: 10),
             scrollView.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
             scrollView.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
-            scrollView.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14),
+            scrollView.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14)
         ])
 
         view = root
@@ -182,20 +202,60 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
     }
 
     @discardableResult
-    func rebuildKeyViewLoop(in window: NSWindow? = nil) -> [NSView] {
+    func rebuildKeyViewLoop(in window: NSWindow? = nil, excluding excludedView: NSView? = nil) -> [NSView] {
+        // Any rebuild satisfies a pending coalesced one; rows removed since the last rebuild stay out.
+        keyViewLoopRebuildScheduled = false
+        keyViewLoopRebuildCount += 1
+        var excludedRowViews = rowViewsRemovedSinceLastRebuild
+        rowViewsRemovedSinceLastRebuild.removeAll()
+        if let excludedView {
+            excludedRowViews.append(excludedView)
+        }
         let headerSection: [NSView] = [closeButton].compactMap { $0 }
+        var rowControls: [NSView] = []
+        if !snapshot.rows.isEmpty {
+            for rowIndex in 0..<tableView.numberOfRows {
+                if let rowView = tableView.view(atColumn: 0, row: rowIndex, makeIfNecessary: false) as? ConflictRowView,
+                   !excludedRowViews.contains(where: { $0 === rowView }) {
+                    rowControls.append(contentsOf: rowView.focusableControls)
+                }
+            }
+        }
         let targetWindow = window ?? (isViewLoaded ? view.window : nil)
         return keyViewLoopCoordinator.update(
             sections: [
                 headerSection,
-                [tableView]
+                [tableView],
+                rowControls
             ],
             in: targetWindow,
             preferredInitialFirstResponder: tableView
         )
     }
 
-    private func reloadConflicts() {
+    func setResolving(_ resolving: Bool) {
+        guard isResolving != resolving else { return }
+        isResolving = resolving
+        if resolving {
+            resolvingSpinner.startAnimation(nil)
+        } else {
+            resolvingSpinner.stopAnimation(nil)
+        }
+        if !snapshot.rows.isEmpty {
+            for rowIndex in 0..<tableView.numberOfRows {
+                if let rowView = tableView.view(atColumn: 0, row: rowIndex, makeIfNecessary: false) as? ConflictRowView {
+                    rowView.setControlsEnabled(!resolving)
+                }
+            }
+        }
+        rebuildKeyViewLoop()
+    }
+
+    private func reloadConflicts(
+        announceUpdate: Bool = false,
+        restoreFocusAfterReload: Bool = false,
+        preferredRowIndex: Int? = nil
+    ) {
         activeInlineRename = nil
         // Exactly one store read: detector output, item details, group names, and counts cannot
         // straddle watcher updates or a concurrent editor save.
@@ -214,7 +274,49 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
             )
         }
         tableView.reloadData()
+        if restoreFocusAfterReload {
+            restoreFocusAfterReloadState(preferredRowIndex: preferredRowIndex)
+        } else {
+            rebuildKeyViewLoop()
+        }
+        if announceUpdate {
+            let announcement: String
+            if snapshot.rows.isEmpty {
+                switch snapshot.emptyState {
+                case .detectionDisabled:
+                    announcement = loc.s("conflict.resolver.disabled")
+                case .noConflicts, .none:
+                    announcement = loc.s("library.health.conflictsNone")
+                }
+            } else {
+                announcement = loc.p(
+                    "conflict.resolver.ax.updated",
+                    count: snapshot.conflictCount,
+                    snapshot.conflictCount,
+                    snapshot.affectedSnippetCount
+                )
+            }
+            announcementCoordinator.announceImmediate(announcement, deduplicate: false)
+        }
+    }
+
+    private func restoreFocusAfterReloadState(preferredRowIndex: Int?) {
+        tableView.layoutSubtreeIfNeeded()
         rebuildKeyViewLoop()
+        guard let window = view.window else { return }
+        if !snapshot.rows.isEmpty {
+            let targetRow = min(max(0, preferredRowIndex ?? 0), snapshot.rows.count - 1)
+            if let rowView = tableView.view(atColumn: 0, row: targetRow, makeIfNecessary: true) as? ConflictRowView,
+               let firstControl = rowView.focusableControls.first(where: KeyViewLoopCoordinator.isEligible),
+               window.makeFirstResponder(firstControl) {
+                rebuildKeyViewLoop()
+                return
+            }
+        }
+        if let closeButton, KeyViewLoopCoordinator.isEligible(closeButton), window.makeFirstResponder(closeButton) {
+            return
+        }
+        window.makeFirstResponder(tableView)
     }
 
     @objc func closeTapped() {
@@ -272,15 +374,46 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
             allGroups: snapshot.groups,
             detectionEnabled: snapshot.detectionEnabled,
             expandedRenameTarget: expandedTarget,
+            announcementCoordinator: announcementCoordinator,
+            isBusy: isResolving,
             onBeginRename: { [weak self] target in self?.toggleInlineRename(row: row, target: target) },
             onCommitRename: { [weak self] target, newTrigger in
                 self?.resolve(target: target, action: .renameTrigger(newTrigger))
             },
             onCancelRename: { [weak self] in self?.cancelInlineRename() },
+            onValidationStateChange: { [weak self] in self?.rebuildKeyViewLoop() },
             onEdit: { [weak self] item in self?.editSnippet(item) },
             onDisable: { [weak self] target in self?.resolve(target: target, action: .disable) },
             onDelete: { [weak self] item in self?.confirmDelete(item) }
         )
+    }
+
+    func tableView(_ tableView: NSTableView, didAdd rowView: NSTableRowView, forRow row: Int) {
+        if isResolving,
+           rowView.numberOfColumns > 0,
+           let conflictRowView = rowView.view(atColumn: 0) as? ConflictRowView {
+            conflictRowView.setControlsEnabled(false)
+        }
+        scheduleKeyViewLoopRebuild()
+    }
+
+    func tableView(_ tableView: NSTableView, didRemove rowView: NSTableRowView, forRow row: Int) {
+        if rowView.numberOfColumns > 0, let removedView = rowView.view(atColumn: 0) as? NSView {
+            rowViewsRemovedSinceLastRebuild.append(removedView)
+        }
+        scheduleKeyViewLoopRebuild()
+    }
+
+    /// `reloadData` adds and removes every visible row in one pass, and each rebuild walks every
+    /// row, so rebuilding per callback is O(n^2). Row callbacks coalesce into one rebuild on the
+    /// next main-queue turn; an explicit `rebuildKeyViewLoop` before then satisfies it.
+    private func scheduleKeyViewLoopRebuild() {
+        guard !keyViewLoopRebuildScheduled else { return }
+        keyViewLoopRebuildScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.keyViewLoopRebuildScheduled else { return }
+            self.rebuildKeyViewLoop()
+        }
     }
 
     private func makeEmptyState() -> NSView {
@@ -308,10 +441,12 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
             label.leadingAnchor.constraint(greaterThanOrEqualTo: empty.leadingAnchor, constant: 24),
             label.trailingAnchor.constraint(lessThanOrEqualTo: empty.trailingAnchor, constant: -24),
         ])
+        empty.dtApplyRowAccessibility(RowAccessibilityDescriptor(role: .row, label: text))
         return empty
     }
 
     private func toggleInlineRename(row: Int, target: SnippetStore.TriggerConflictTarget) {
+        guard !isResolving else { return }
         let selection = InlineRenameSelection(rowIndex: row, target: target)
         let previousRow = activeInlineRename?.rowIndex
         let isCollapsing = activeInlineRename == selection
@@ -322,23 +457,30 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
         }
         tableView.noteHeightOfRows(withIndexesChanged: affected)
         tableView.reloadData(forRowIndexes: affected, columnIndexes: IndexSet(integer: 0))
+        tableView.layoutSubtreeIfNeeded()
         if isCollapsing {
             restoreRowFocus(row: row, target: target)
         }
+        rebuildKeyViewLoop()
     }
 
     private func cancelInlineRename() {
+        guard !isResolving else { return }
         guard let active = activeInlineRename else { return }
         activeInlineRename = nil
         guard snapshot.rows.indices.contains(active.rowIndex) else {
             tableView.reloadData()
+            tableView.layoutSubtreeIfNeeded()
+            rebuildKeyViewLoop()
             view.window?.makeFirstResponder(tableView)
             return
         }
         let affected = IndexSet(integer: active.rowIndex)
         tableView.noteHeightOfRows(withIndexesChanged: affected)
         tableView.reloadData(forRowIndexes: affected, columnIndexes: IndexSet(integer: 0))
+        tableView.layoutSubtreeIfNeeded()
         restoreRowFocus(row: active.rowIndex, target: active.target)
+        rebuildKeyViewLoop()
     }
 
     private func restoreRowFocus(row: Int, target: SnippetStore.TriggerConflictTarget) {
@@ -355,6 +497,10 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
     }
 
     private func editSnippet(_ item: ConflictResolverSnapshot.Item) {
+        guard !isResolving else { return }
+        let preferredRowIndex = snapshot.rows.firstIndex { row in
+            row.items.contains { $0.target == item.target }
+        }
         let existing = item.snippet
         SnippetEditorSheet.present(
             from: view.window,
@@ -384,7 +530,11 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
                         return true
                     },
                     finalize: { [weak self] _, _ in
-                        self?.reloadConflicts()
+                        self?.reloadConflicts(
+                            announceUpdate: true,
+                            restoreFocusAfterReload: true,
+                            preferredRowIndex: preferredRowIndex
+                        )
                     }
                 )
             }
@@ -392,6 +542,7 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
     }
 
     private func confirmDelete(_ item: ConflictResolverSnapshot.Item) {
+        guard !isResolving else { return }
         DevTypeAlert.confirm(
             title: loc.s("manager.delete.confirm.title"),
             message: loc.s("manager.delete.confirm.message", conflictSnippetTitle(item.snippet, loc: loc)),
@@ -407,26 +558,54 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
         target: SnippetStore.TriggerConflictTarget,
         action: SnippetStore.TriggerConflictResolutionAction
     ) {
+        guard !isResolving else { return }
+        let preferredRowIndex = snapshot.rows.firstIndex { row in
+            row.items.contains { $0.target == target }
+        }
+        setResolving(true)
         store.resolveTriggerConflictAsync(target: target, action: action) { [weak self] outcome in
             guard let self else { return }
+            self.setResolving(false)
             switch outcome {
             case .persisted:
-                self.reloadConflicts()
+                self.reloadConflicts(
+                    announceUpdate: true,
+                    restoreFocusAfterReload: true,
+                    preferredRowIndex: preferredRowIndex
+                )
             case .targetUnavailable:
-                self.reloadConflicts()
+                self.reloadConflicts(
+                    restoreFocusAfterReload: true,
+                    preferredRowIndex: preferredRowIndex
+                )
+                let message = self.loc.s("conflict.resolver.stale.message")
+                self.announcementCoordinator.announceImmediate(
+                    message,
+                    priority: .high,
+                    deduplicate: false
+                )
                 DevTypeAlert.warn(
                     title: self.loc.s("conflict.resolver.stale.title"),
-                    message: self.loc.s("conflict.resolver.stale.message"),
+                    message: message,
                     window: self.view.window
                 )
             case .refused(let outcome):
                 // `saveGroupsSerialized` leaves the cache untouched on refusal. Re-render that
                 // unchanged state, refresh the persistent health banner, and explain why it remains.
-                self.reloadConflicts()
+                self.reloadConflicts(
+                    restoreFocusAfterReload: true,
+                    preferredRowIndex: preferredRowIndex
+                )
                 LibraryHealthMonitor.shared.refresh()
+                let message = self.saveFailureMessage(for: outcome)
+                self.announcementCoordinator.announceImmediate(
+                    message,
+                    priority: .high,
+                    deduplicate: false
+                )
                 DevTypeAlert.warn(
                     title: self.loc.s("library.save.title"),
-                    message: self.saveFailureMessage(for: outcome),
+                    message: message,
                     window: self.view.window
                 )
             }
@@ -473,19 +652,42 @@ private final class ConflictRowView: NSView, ThemeReactive {
     private let allGroups: [SnippetGroup]
     private let detectionEnabled: Bool
     private let expandedRenameTarget: SnippetStore.TriggerConflictTarget?
+    private let announcementCoordinator: VoiceOverAnnouncementCoordinator
+    private let isBusy: Bool
     private let onBeginRename: (SnippetStore.TriggerConflictTarget) -> Void
     private let onCommitRename: (SnippetStore.TriggerConflictTarget, String) -> Void
     private let onCancelRename: () -> Void
+    private let onValidationStateChange: () -> Void
     private let onEdit: (ConflictResolverSnapshot.Item) -> Void
     private let onDisable: (SnippetStore.TriggerConflictTarget) -> Void
     private let onDelete: (ConflictResolverSnapshot.Item) -> Void
     private let loc = LocalizationManager.shared
     private var actionTargets: [ConflictSnippetActionTarget] = []
     private var renameButtons: [(target: SnippetStore.TriggerConflictTarget, button: NSButton)] = []
+    private var itemControlGroups: [(buttons: [NSButton], inlineEditor: InlineTriggerRenameView?)] = []
     private var winnerBadgeHeightConstraint: NSLayoutConstraint?
     private var snippetsStackRef: NSStackView?
     private var itemHeightConstraints: [(constraint: NSLayoutConstraint, isRenaming: Bool)] = []
     private var summaryBandHeightConstraints: [NSLayoutConstraint] = []
+
+    var focusableControls: [NSView] {
+        itemControlGroups.flatMap { group -> [NSView] in
+            var controls: [NSView] = group.buttons
+            if let inlineEditor = group.inlineEditor {
+                controls.append(contentsOf: inlineEditor.focusableControls)
+            }
+            return controls
+        }
+    }
+
+    func setControlsEnabled(_ enabled: Bool) {
+        for group in itemControlGroups {
+            for button in group.buttons {
+                button.isEnabled = enabled
+            }
+            group.inlineEditor?.setControlsEnabled(enabled)
+        }
+    }
 
     func renameButton(for target: SnippetStore.TriggerConflictTarget) -> NSButton? {
         renameButtons.first { $0.target == target }?.button
@@ -496,9 +698,12 @@ private final class ConflictRowView: NSView, ThemeReactive {
         allGroups: [SnippetGroup],
         detectionEnabled: Bool,
         expandedRenameTarget: SnippetStore.TriggerConflictTarget?,
+        announcementCoordinator: VoiceOverAnnouncementCoordinator,
+        isBusy: Bool,
         onBeginRename: @escaping (SnippetStore.TriggerConflictTarget) -> Void,
         onCommitRename: @escaping (SnippetStore.TriggerConflictTarget, String) -> Void,
         onCancelRename: @escaping () -> Void,
+        onValidationStateChange: @escaping () -> Void,
         onEdit: @escaping (ConflictResolverSnapshot.Item) -> Void,
         onDisable: @escaping (SnippetStore.TriggerConflictTarget) -> Void,
         onDelete: @escaping (ConflictResolverSnapshot.Item) -> Void
@@ -507,9 +712,12 @@ private final class ConflictRowView: NSView, ThemeReactive {
         self.allGroups = allGroups
         self.detectionEnabled = detectionEnabled
         self.expandedRenameTarget = expandedRenameTarget
+        self.announcementCoordinator = announcementCoordinator
+        self.isBusy = isBusy
         self.onBeginRename = onBeginRename
         self.onCommitRename = onCommitRename
         self.onCancelRename = onCancelRename
+        self.onValidationStateChange = onValidationStateChange
         self.onEdit = onEdit
         self.onDisable = onDisable
         self.onDelete = onDelete
@@ -596,6 +804,9 @@ private final class ConflictRowView: NSView, ThemeReactive {
             snippetsStack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -12),
             snippetsStack.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -10),
         ])
+        if isBusy {
+            setControlsEnabled(false)
+        }
         ThemeEngine.shared.register(self, applyImmediately: false)
     }
 
@@ -627,6 +838,19 @@ private final class ConflictRowView: NSView, ThemeReactive {
             : snippet.triggerKeyword
 
         let isWinner = item.isWinner
+        let statusBadgeText: String
+        let statusBadgeTint: NSColor
+        if row.conflict.kind == .emptyTrigger {
+            statusBadgeText = loc.s("conflict.resolver.badge.unusable")
+            statusBadgeTint = DevTypeTheme.statusOrange
+        } else if isWinner {
+            statusBadgeText = loc.s("conflict.resolver.badge.winner")
+            statusBadgeTint = DevTypeTheme.statusGreen
+        } else {
+            statusBadgeText = loc.s("conflict.resolver.badge.shadowed")
+            statusBadgeTint = DevTypeTheme.statusOrange
+        }
+
         let container = ThemedSurfaceView(
             background: { DevTypeTheme.subtleControlFill },
             border: {
@@ -638,9 +862,11 @@ private final class ConflictRowView: NSView, ThemeReactive {
             cornerRadius: 6
         )
         container.translatesAutoresizingMaskIntoConstraints = false
-        container.setAccessibilityElement(true)
-        container.setAccessibilityRole(NSAccessibility.Role.group)
-        container.setAccessibilityLabel(loc.s("conflict.resolver.ax.item", title, trigger, item.groupName))
+        container.dtApplyAccessibility(
+            role: .group,
+            label: loc.s("conflict.resolver.ax.item", title, statusBadgeText, trigger, item.groupName),
+            value: isWinner ? loc.s("conflict.resolver.ax.winner") : nil
+        )
 
         let summaryBand = NSView()
         summaryBand.translatesAutoresizingMaskIntoConstraints = false
@@ -652,6 +878,21 @@ private final class ConflictRowView: NSView, ThemeReactive {
         )
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.toolTip = title
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let statusBadge = PillBadgeView(
+            text: statusBadgeText,
+            tint: statusBadgeTint,
+            showsDot: false,
+            style: .micro,
+            weight: .semibold
+        )
+        statusBadge.translatesAutoresizingMaskIntoConstraints = false
+
+        let titleRow = NSStackView(views: [titleLabel, statusBadge])
+        titleRow.orientation = .horizontal
+        titleRow.alignment = .centerY
+        titleRow.spacing = 6
 
         let groupText = loc.s("conflict.resolver.group", item.groupName)
         let groupLabel = DevTypeTheme.makeLabel(
@@ -681,11 +922,13 @@ private final class ConflictRowView: NSView, ThemeReactive {
         previewLabel.lineBreakMode = .byTruncatingTail
         previewLabel.toolTip = previewText
 
-        let infoStack = NSStackView(views: [titleLabel, groupLabel, triggerLabel, previewLabel])
+        let infoStack = NSStackView(views: [titleRow, groupLabel, triggerLabel, previewLabel])
         infoStack.orientation = .vertical
         infoStack.alignment = .leading
         infoStack.spacing = 2
         infoStack.translatesAutoresizingMaskIntoConstraints = false
+        infoStack.setAccessibilityElement(false)
+        infoStack.dtHideSubviewsFromAccessibility()
 
         let renameTarget = ConflictSnippetActionTarget(target: item.target, handler: onBeginRename)
         actionTargets.append(renameTarget)
@@ -775,29 +1018,39 @@ private final class ConflictRowView: NSView, ThemeReactive {
             buttonStack.centerYAnchor.constraint(equalTo: summaryBand.centerYAnchor),
         ]
 
+        var createdInlineEditor: InlineTriggerRenameView?
         if isRenaming {
             let inlineEditor = InlineTriggerRenameView(
                 item: item,
                 title: title,
                 allGroups: allGroups,
                 detectionEnabled: detectionEnabled,
+                isBusy: isBusy,
                 loc: loc,
+                announcementCoordinator: announcementCoordinator,
                 onSave: { [onCommitRename, target = item.target] newTrigger in
                     onCommitRename(target, newTrigger)
                 },
-                onCancel: onCancelRename
+                onCancel: onCancelRename,
+                onValidationStateChange: onValidationStateChange
             )
             inlineEditor.translatesAutoresizingMaskIntoConstraints = false
             container.addSubview(inlineEditor)
+            createdInlineEditor = inlineEditor
             constraints.append(contentsOf: [
                 inlineEditor.topAnchor.constraint(equalTo: summaryBand.bottomAnchor, constant: 4),
                 inlineEditor.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 8),
                 inlineEditor.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -8),
-                inlineEditor.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -6),
+                inlineEditor.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -6)
             ])
         } else {
             constraints.append(summaryBand.bottomAnchor.constraint(equalTo: container.bottomAnchor))
         }
+
+        itemControlGroups.append((
+            buttons: [renameButton, editButton, disableButton, deleteButton],
+            inlineEditor: createdInlineEditor
+        ))
 
         NSLayoutConstraint.activate(constraints)
         return container
@@ -810,8 +1063,10 @@ private final class InlineTriggerRenameView: NSView, NSTextFieldDelegate {
     private let allGroups: [SnippetGroup]
     private let detectionEnabled: Bool
     private let loc: LocalizationManager
+    private let announcementCoordinator: VoiceOverAnnouncementCoordinator
     private let onSave: (String) -> Void
     private let onCancel: () -> Void
+    private let onValidationStateChange: () -> Void
     private let triggerField = GlassTextField(
         style: .footnote,
         weight: .medium,
@@ -826,23 +1081,47 @@ private final class InlineTriggerRenameView: NSView, NSTextFieldDelegate {
         color: DevTypeTheme.textSecondary,
         wrapping: true
     )
+    private lazy var validationFeedback = InlineValidationFeedback(
+        label: statusLabel,
+        coordinator: announcementCoordinator,
+        hidesWhenCleared: false
+    )
     private var didRequestInitialFocus = false
+    private var isBusy: Bool
+    private var lastValidationIsValid = false
+
+    var focusableControls: [NSView] {
+        [triggerField, saveButton, cancelButton]
+    }
+
+    func setControlsEnabled(_ enabled: Bool) {
+        isBusy = !enabled
+        triggerField.isEnabled = enabled
+        cancelButton.isEnabled = enabled
+        saveButton.isEnabled = enabled && lastValidationIsValid
+    }
 
     init(
         item: ConflictResolverSnapshot.Item,
         title: String,
         allGroups: [SnippetGroup],
         detectionEnabled: Bool,
+        isBusy: Bool,
         loc: LocalizationManager,
+        announcementCoordinator: VoiceOverAnnouncementCoordinator,
         onSave: @escaping (String) -> Void,
-        onCancel: @escaping () -> Void
+        onCancel: @escaping () -> Void,
+        onValidationStateChange: @escaping () -> Void
     ) {
         self.item = item
         self.allGroups = allGroups
         self.detectionEnabled = detectionEnabled
+        self.isBusy = isBusy
         self.loc = loc
+        self.announcementCoordinator = announcementCoordinator
         self.onSave = onSave
         self.onCancel = onCancel
+        self.onValidationStateChange = onValidationStateChange
         self.saveButton = CapsuleButton(title: loc.s("conflict.action.save"), style: .primary)
         self.cancelButton = CapsuleButton(title: loc.s("common.cancel"), style: .secondary)
         super.init(frame: .zero)
@@ -883,10 +1162,13 @@ private final class InlineTriggerRenameView: NSView, NSTextFieldDelegate {
             statusLabel.topAnchor.constraint(equalTo: inputRow.bottomAnchor, constant: 4),
             statusLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
             statusLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
-            statusLabel.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor),
+            statusLabel.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor)
         ])
 
-        validateLive()
+        validateLive(announce: false)
+        if isBusy {
+            setControlsEnabled(false)
+        }
     }
 
     @available(*, unavailable)
@@ -897,13 +1179,13 @@ private final class InlineTriggerRenameView: NSView, NSTextFieldDelegate {
         guard window != nil, !didRequestInitialFocus else { return }
         didRequestInitialFocus = true
         DispatchQueue.main.async { [weak self] in
-            guard let self, let window = self.window else { return }
+            guard let self, !self.isBusy, let window = self.window else { return }
             window.makeFirstResponder(self.triggerField)
         }
     }
 
     func controlTextDidChange(_ obj: Notification) {
-        validateLive()
+        validateLive(announce: true)
     }
 
     func control(
@@ -923,7 +1205,8 @@ private final class InlineTriggerRenameView: NSView, NSTextFieldDelegate {
         return false
     }
 
-    private func validateLive() {
+    private func validateLive(announce: Bool = true) {
+        let previousSaveEnabled = saveButton.isEnabled
         let validation = ConflictInlineRenameValidator.validate(
             rawTrigger: triggerField.stringValue,
             for: item.snippet,
@@ -932,34 +1215,41 @@ private final class InlineTriggerRenameView: NSView, NSTextFieldDelegate {
         )
         switch validation {
         case .valid:
-            saveButton.isEnabled = true
+            lastValidationIsValid = true
+            saveButton.isEnabled = !isBusy
             let available = loc.s("editor.trigger.available")
-            statusLabel.stringValue = "✓ " + available
-            statusLabel.textColor = DevTypeTheme.statusGreen
-            statusLabel.toolTip = available
-            statusLabel.setAccessibilityValue(available)
+            validationFeedback.showStatus(
+                "✓ " + available,
+                spokenText: available,
+                textColor: DevTypeTheme.statusGreen
+            )
         case .empty:
+            lastValidationIsValid = false
             saveButton.isEnabled = false
-            let message = loc.s("editor.error.emptyTrigger")
-            statusLabel.stringValue = message
-            statusLabel.textColor = DevTypeTheme.accentBright
-            statusLabel.toolTip = message
-            statusLabel.setAccessibilityValue(message)
+            showValidationError(loc.s("editor.error.emptyTrigger"), announce: announce)
         case .tooLong(let limit):
+            lastValidationIsValid = false
             saveButton.isEnabled = false
-            let message = loc.s("editor.error.tooLong", limit)
-            statusLabel.stringValue = message
-            statusLabel.textColor = DevTypeTheme.accentBright
-            statusLabel.toolTip = message
-            statusLabel.setAccessibilityValue(message)
+            showValidationError(loc.s("editor.error.tooLong", limit), announce: announce)
         case .conflict(let conflict):
+            lastValidationIsValid = false
             saveButton.isEnabled = false
-            let message = conflictMessage(for: conflict)
-            statusLabel.stringValue = message
-            statusLabel.textColor = DevTypeTheme.accentBright
-            statusLabel.toolTip = message
-            statusLabel.setAccessibilityValue(message)
+            showValidationError(conflictMessage(for: conflict), announce: announce)
         }
+        // Save joins or leaves the key-view loop as it becomes enabled or disabled.
+        if announce, saveButton.isEnabled != previousSaveEnabled {
+            onValidationStateChange()
+        }
+    }
+
+    private func showValidationError(_ message: String, announce: Bool) {
+        validationFeedback.showError(
+            message,
+            textColor: DevTypeTheme.accentBright,
+            priority: .high,
+            deduplicate: true,
+            announce: announce
+        )
     }
 
     private func conflictMessage(for conflict: SnippetStore.TriggerConflict) -> String {
@@ -980,6 +1270,7 @@ private final class InlineTriggerRenameView: NSView, NSTextFieldDelegate {
     }
 
     @objc private func saveTapped() {
+        guard !isBusy else { return }
         let validation = ConflictInlineRenameValidator.validate(
             rawTrigger: triggerField.stringValue,
             for: item.snippet,
@@ -987,13 +1278,15 @@ private final class InlineTriggerRenameView: NSView, NSTextFieldDelegate {
             detectionEnabled: detectionEnabled
         )
         guard case .valid(let trimmed) = validation else {
-            validateLive()
+            validationFeedback.coordinator.reset(clearHistory: true)
+            validateLive(announce: true)
             return
         }
         onSave(trimmed)
     }
 
     @objc private func cancelTapped() {
+        guard !isBusy else { return }
         onCancel()
     }
 }

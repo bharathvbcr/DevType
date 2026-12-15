@@ -70,6 +70,8 @@ final class PermissionDragCompanionController {
     private var instructionLabel: NSTextField?
     private var statusPill: PillBadgeView?
     private var revealButton: CapsuleButton?
+    private var copyPathButton: CapsuleButton?
+    private var copyFeedbackWorkItem: DispatchWorkItem?
 
     private var targetKind: PermissionKind?
     private var isGranted = false
@@ -83,10 +85,11 @@ final class PermissionDragCompanionController {
         bundleState == .installedAtPreferredPath && !isGranted
     }
 
+    /// A user-requested copy of the app's path: it goes through the broker like every other
+    /// user-clipboard write, so the write is checked and recoverable rather than a raw
+    /// `clearContents` on the general pasteboard.
     private static func defaultCopyPath(_ url: URL) {
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(url.path, forType: .string)
+        _ = PasteboardBroker.shared.writeUserClipboardString(url.path)
     }
 
     private static func defaultVisibleFrame() -> NSRect? {
@@ -125,11 +128,12 @@ final class PermissionDragCompanionController {
     deinit {
         pollTimer?.invalidate()
         autoDismissWorkItem?.cancel()
+        copyFeedbackWorkItem?.cancel()
     }
 
-    /// Classifies the running bundle into canonical `/Applications/DevType.app`,
-    /// a packaged `.app` running from another path (DMG, Downloads, `.build`, etc.),
-    /// or an unpackaged binary.
+    /// Classifies the running bundle into an installed `.app` under `/Applications` or
+    /// `~/Applications` (including subfolders), a packaged `.app` running from another path
+    /// (DMG, Downloads, `.build`, etc.), or an unpackaged binary.
     static func classifyBundleState(isPackaged: Bool, bundlePath: String) -> BundleState {
         guard isPackaged else { return .unpackaged }
         return ProcessIdentity.isInstalledAtPreferredPath(bundlePath: bundlePath)
@@ -195,6 +199,7 @@ final class PermissionDragCompanionController {
         }
 
         cancelAutoDismiss()
+        cancelCopyFeedback()
         targetKind = kind
         isGranted = false
         bundleState = Self.classifyBundleState(
@@ -228,6 +233,7 @@ final class PermissionDragCompanionController {
     func dismiss() {
         stopPolling()
         cancelAutoDismiss()
+        cancelCopyFeedback()
         announcementCoordinator.reset(clearHistory: true)
         targetKind = nil
         isGranted = false
@@ -245,6 +251,7 @@ final class PermissionDragCompanionController {
         instructionLabel = nil
         statusPill = nil
         revealButton = nil
+        copyPathButton = nil
         activePanel.close()
     }
 
@@ -394,8 +401,8 @@ final class PermissionDragCompanionController {
         draggable.onActivate = { [weak self] url in
             self?.revealInFinder(url)
         }
-        draggable.onCopyPath = { [weak self] url in
-            self?.copyPath(url)
+        draggable.onCopyPath = { [weak self] _ in
+            self?.copyAppPathClicked()
         }
         draggableView = draggable
         dragWell.addSubview(draggable)
@@ -444,11 +451,23 @@ final class PermissionDragCompanionController {
         )
         revealButton = reveal
 
+        // 6. Copy App Path, for users who paste the path into the System Settings "+" sheet
+        // (Shift-Command-G) instead of dragging.
+        let copy = CapsuleButton(
+            title: loc.s("permission.dragCompanion.copyAppPath"),
+            symbol: "doc.on.doc",
+            style: .secondary,
+            target: self,
+            action: #selector(copyAppPathClicked)
+        )
+        copyPathButton = copy
+
         stack.addArrangedSubview(headerRow)
         stack.addArrangedSubview(dragWell)
         stack.addArrangedSubview(helper)
         stack.addArrangedSubview(pill)
         stack.addArrangedSubview(reveal)
+        stack.addArrangedSubview(copy)
 
         NSLayoutConstraint.activate([
             stack.topAnchor.constraint(equalTo: container.topAnchor, constant: 16),
@@ -462,7 +481,8 @@ final class PermissionDragCompanionController {
 
             dragWell.widthAnchor.constraint(equalTo: stack.widthAnchor),
             helper.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            reveal.widthAnchor.constraint(equalTo: stack.widthAnchor)
+            reveal.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            copy.widthAnchor.constraint(equalTo: stack.widthAnchor)
         ])
     }
 
@@ -481,6 +501,9 @@ final class PermissionDragCompanionController {
         let revealTitle = loc.s("permission.dragCompanion.revealInFinder")
         let copyPathTitle = loc.s("permission.dragCompanion.copyAppPath")
         revealButton?.title = revealTitle
+        if copyFeedbackWorkItem == nil {
+            copyPathButton?.title = copyPathTitle
+        }
 
         let dragHelp: String
         switch bundleState {
@@ -574,7 +597,7 @@ final class PermissionDragCompanionController {
     }
 
     private func updateKeyViewLoop() {
-        let controls: [NSView] = [draggableView, revealButton, closeButton].compactMap { $0 }
+        let controls: [NSView] = [draggableView, revealButton, copyPathButton, closeButton].compactMap { $0 }
         let preferredInitial: NSView? = isDraggingAllowed
             ? draggableView
             : revealButton
@@ -655,6 +678,11 @@ final class PermissionDragCompanionController {
         DispatchQueue.main.asyncAfter(deadline: .now() + autoDismissDelay, execute: work)
     }
 
+    private func cancelCopyFeedback() {
+        copyFeedbackWorkItem?.cancel()
+        copyFeedbackWorkItem = nil
+    }
+
     private func cancelAutoDismiss() {
         autoDismissWorkItem?.cancel()
         autoDismissWorkItem = nil
@@ -670,12 +698,33 @@ final class PermissionDragCompanionController {
         revealInFinder(bundleURLProvider())
     }
 
+    /// Copies the app's path, confirms it on the button for two seconds, and announces it, since
+    /// the panel never takes focus and a screen-reader user would otherwise hear nothing.
+    @objc private func copyAppPathClicked() {
+        copyPath(bundleURLProvider())
+        let copiedMessage = loc.s("permission.dragCompanion.copiedAppPath")
+        copyPathButton?.title = copiedMessage
+        announcementCoordinator.announceImmediate(copiedMessage)
+
+        copyFeedbackWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.copyFeedbackWorkItem = nil
+                self.copyPathButton?.title = self.loc.s("permission.dragCompanion.copyAppPath")
+            }
+        }
+        copyFeedbackWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: work)
+    }
+
     // MARK: - Testing Hooks
 
     var panelForTesting: NSPanel? { panel }
     var draggableViewForTesting: DraggableAppBundleView? { draggableView }
     var closeButtonForTesting: NSButton? { closeButton }
     var revealButtonForTesting: NSButton? { revealButton }
+    var copyPathButtonForTesting: NSButton? { copyPathButton }
     var titleTextForTesting: String { titleLabel?.stringValue ?? "" }
     var instructionTextForTesting: String { instructionLabel?.stringValue ?? "" }
     var statusTextForTesting: String { statusPill?.accessibilityValue() as? String ?? "" }

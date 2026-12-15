@@ -1,6 +1,156 @@
 import AppKit
 import ExpanderEngine
 
+final class VaultRecoveryKeyablePanel: FormKeyablePanel {
+    override var canBecomeMain: Bool { false }
+}
+
+/// Auto-Layout-friendly horizontal action container that wraps controls onto additional rows
+/// whenever their combined width exceeds the available width (such as 540pt at 1.5x text scale).
+final class WrappingActionRowView: NSView, ThemeReactive {
+    private(set) var arrangedSubviews: [NSView]
+    private let horizontalSpacing: CGFloat
+    private let verticalSpacing: CGFloat
+    private let fallbackWidth: CGFloat
+    private var lastLayoutWidth: CGFloat = 0
+    private(set) var rowCountForTesting = 1
+
+    override var isFlipped: Bool { true }
+
+    init(
+        arrangedSubviews: [NSView],
+        horizontalSpacing: CGFloat = 8,
+        verticalSpacing: CGFloat = 8,
+        fallbackWidth: CGFloat = 468
+    ) {
+        self.arrangedSubviews = arrangedSubviews
+        self.horizontalSpacing = horizontalSpacing
+        self.verticalSpacing = verticalSpacing
+        self.fallbackWidth = fallbackWidth
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        for subview in arrangedSubviews {
+            subview.translatesAutoresizingMaskIntoConstraints = true
+            addSubview(subview)
+        }
+        ThemeEngine.shared.register(self)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        invalidateWrappedLayout()
+    }
+
+    func invalidateWrappedLayout() {
+        invalidateIntrinsicContentSize()
+        needsLayout = true
+    }
+
+    private func computeLayout(for availableWidth: CGFloat) -> (frames: [ObjectIdentifier: NSRect], totalHeight: CGFloat, rows: Int) {
+        let maxWidth = max(1, availableWidth)
+        let visible = arrangedSubviews.filter { !$0.isHidden }
+        guard !visible.isEmpty else {
+            return ([:], 0, 0)
+        }
+
+        var rows: [[(view: NSView, size: NSSize)]] = []
+        var currentRow: [(view: NSView, size: NSSize)] = []
+        var currentX: CGFloat = 0
+
+        for subview in visible {
+            let rawSize = subview.fittingSize
+            let intrinsic = subview.intrinsicContentSize
+            let measuredWidth = rawSize.width > 0 ? rawSize.width : max(0, intrinsic.width)
+            let measuredHeight = rawSize.height > 0 ? rawSize.height : max(0, intrinsic.height)
+            let size = NSSize(width: min(ceil(measuredWidth), maxWidth), height: ceil(measuredHeight))
+
+            if !currentRow.isEmpty && currentX + horizontalSpacing + size.width > maxWidth {
+                rows.append(currentRow)
+                currentRow = [(subview, size)]
+                currentX = size.width
+            } else {
+                if !currentRow.isEmpty {
+                    currentX += horizontalSpacing
+                }
+                currentRow.append((subview, size))
+                currentX += size.width
+            }
+        }
+        if !currentRow.isEmpty {
+            rows.append(currentRow)
+        }
+
+        var frames: [ObjectIdentifier: NSRect] = [:]
+        var y: CGFloat = 0
+        for (rowIndex, row) in rows.enumerated() {
+            let rowHeight = row.map(\.size.height).max() ?? 0
+            var x: CGFloat = 0
+            for item in row {
+                let itemY = y + floor((rowHeight - item.size.height) / 2)
+                frames[ObjectIdentifier(item.view)] = NSRect(
+                    x: x,
+                    y: itemY,
+                    width: item.size.width,
+                    height: item.size.height
+                )
+                x += item.size.width + horizontalSpacing
+            }
+            y += rowHeight
+            if rowIndex < rows.count - 1 {
+                y += verticalSpacing
+            }
+        }
+        return (frames, ceil(y), rows.count)
+    }
+
+    override var intrinsicContentSize: NSSize {
+        let width = lastLayoutWidth > 0 ? lastLayoutWidth : fallbackWidth
+        let measured = computeLayout(for: width)
+        return NSSize(width: NSView.noIntrinsicMetric, height: measured.totalHeight)
+    }
+
+    override func layout() {
+        super.layout()
+        let width = bounds.width > 0 ? bounds.width : fallbackWidth
+        let measured = computeLayout(for: width)
+        rowCountForTesting = max(1, measured.rows)
+        for subview in arrangedSubviews where !subview.isHidden {
+            if let frame = measured.frames[ObjectIdentifier(subview)] {
+                subview.frame = frame
+            }
+        }
+        if bounds.width > 0 && abs(bounds.width - lastLayoutWidth) > 0.5 {
+            lastLayoutWidth = bounds.width
+            invalidateIntrinsicContentSize()
+        }
+    }
+}
+
+/// Keyboard-aware table for quarantined archive copies: unmodified Return reveals the selected
+/// archive in Finder, and unmodified Delete / Forward Delete opens the confirmation-gated removal.
+private final class QuarantinedArchiveTableView: NSTableView {
+    var onReturn: () -> Void = {}
+    var onDelete: () -> Void = {}
+
+    override func keyDown(with event: NSEvent) {
+        guard KeyboardNavigation.hasNoChordModifiers(event) else {
+            super.keyDown(with: event)
+            return
+        }
+        if KeyboardNavigation.isConfirmKey(event) {
+            onReturn()
+            return
+        }
+        if KeyboardNavigation.isDeleteKey(event) {
+            onDelete()
+            return
+        }
+        super.keyDown(with: event)
+    }
+}
+
 // MARK: - Quarantined archive row view
 
 /// Renders value-free metadata (filename, modification date, byte size) for one quarantined
@@ -69,6 +219,8 @@ final class VaultRecoveryViewController: NSViewController, NSTableViewDataSource
     private let monitor: VaultHealthMonitor
     private let store: SecretStore
     private let loc: LocalizationManager
+    let keyViewLoopCoordinator = KeyViewLoopCoordinator()
+    let announcementCoordinator: VoiceOverAnnouncementCoordinator
     private let onDismiss: () -> Void
     private let revealInFinder: (URL) -> Void
     private let copyToPasteboard: (String) -> Bool
@@ -87,7 +239,7 @@ final class VaultRecoveryViewController: NSViewController, NSTableViewDataSource
         color: DevTypeTheme.textSecondary,
         wrapping: true
     )
-    private let archiveTable = NSTableView()
+    private let archiveTable = QuarantinedArchiveTableView()
     private let emptyArchivesLabel = DevTypeTheme.makeLabel(
         "",
         style: .caption2,
@@ -107,6 +259,8 @@ final class VaultRecoveryViewController: NSViewController, NSTableViewDataSource
     private var revealButton: CapsuleButton?
     private var removeButton: CapsuleButton?
     private var doneButton: CapsuleButton?
+    private var repairRowView: WrappingActionRowView?
+    private var archiveActionsRowView: WrappingActionRowView?
 
     private var observerToken: UUID?
     private var archives: [QuarantinedVaultArchive] = []
@@ -116,11 +270,16 @@ final class VaultRecoveryViewController: NSViewController, NSTableViewDataSource
     var isRepairInFlightForTesting: Bool { isRepairRunning }
     var activeIssuesTextForTesting: String { issuesLabel.stringValue }
     var feedbackTextForTesting: String { feedbackLabel.stringValue }
+    var archiveTableForTesting: NSTableView { archiveTable }
+    var repairActionRowForTesting: WrappingActionRowView? { repairRowView }
+    var repairButtonForTesting: NSButton? { repairButton }
+    var doneButtonForTesting: NSButton? { doneButton }
 
     init(
         monitor: VaultHealthMonitor = .shared,
         store: SecretStore = .shared,
         loc: LocalizationManager = .shared,
+        announcementCoordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator(),
         revealInFinder: @escaping (URL) -> Void = { url in
             NSWorkspace.shared.activateFileViewerSelecting([url])
         },
@@ -130,6 +289,7 @@ final class VaultRecoveryViewController: NSViewController, NSTableViewDataSource
         self.monitor = monitor
         self.store = store
         self.loc = loc
+        self.announcementCoordinator = announcementCoordinator
         self.revealInFinder = revealInFinder
         self.copyToPasteboard = copyToPasteboard
         self.onDismiss = onDismiss
@@ -140,6 +300,7 @@ final class VaultRecoveryViewController: NSViewController, NSTableViewDataSource
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     deinit {
+        announcementCoordinator.reset()
         if let observerToken {
             monitor.removeObserver(observerToken)
         }
@@ -165,6 +326,9 @@ final class VaultRecoveryViewController: NSViewController, NSTableViewDataSource
             color: DevTypeTheme.textTertiary,
             wrapping: true
         )
+        // A wrapping label still resists compression at its one-line width; at 1.5x text that
+        // width alone pushed the whole sheet past 540pt, so the action rows below could not wrap.
+        subtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let headingStack = NSStackView(views: [titleLabel, subtitleLabel])
         headingStack.orientation = .vertical
         headingStack.alignment = .leading
@@ -221,11 +385,18 @@ final class VaultRecoveryViewController: NSViewController, NSTableViewDataSource
         )
         copyDiagnosticsButton = copyDiagBtn
 
-        let repairRow = NSStackView(views: [repairBtn, refreshBtn, copyDiagBtn, repairSpinner])
-        repairRow.orientation = .horizontal
-        repairRow.alignment = .centerY
-        repairRow.spacing = 8
+        let repairRow = WrappingActionRowView(
+            arrangedSubviews: [repairBtn, refreshBtn, copyDiagBtn, repairSpinner],
+            horizontalSpacing: 8,
+            verticalSpacing: 8
+        )
+        repairRow.identifier = .init("vault.recovery.repairRow")
+        repairRowView = repairRow
 
+        issuesLabel.maximumNumberOfLines = 0
+        issuesLabel.lineBreakMode = .byWordWrapping
+        feedbackLabel.maximumNumberOfLines = 0
+        feedbackLabel.lineBreakMode = .byWordWrapping
         feedbackLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         feedbackLabel.isHidden = true
 
@@ -252,6 +423,8 @@ final class VaultRecoveryViewController: NSViewController, NSTableViewDataSource
             color: DevTypeTheme.textTertiary,
             wrapping: true
         )
+        archiveSubtitle.maximumNumberOfLines = 0
+        archiveSubtitle.lineBreakMode = .byWordWrapping
         archiveSubtitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let column = NSTableColumn(identifier: .init("quarantinedArchive"))
@@ -263,6 +436,10 @@ final class VaultRecoveryViewController: NSViewController, NSTableViewDataSource
         archiveTable.backgroundColor = .clear
         archiveTable.dataSource = self
         archiveTable.delegate = self
+        archiveTable.target = self
+        archiveTable.doubleAction = #selector(revealSelectedArchiveTapped)
+        archiveTable.onReturn = { [weak self] in self?.revealSelectedArchiveTapped() }
+        archiveTable.onDelete = { [weak self] in self?.removeSelectedArchiveTapped() }
         archiveTable.setAccessibilityLabel(loc.s("vault.recovery.quarantined.title"))
 
         let scroll = NSScrollView()
@@ -299,10 +476,12 @@ final class VaultRecoveryViewController: NSViewController, NSTableViewDataSource
         )
         removeButton = removeBtn
 
-        let archiveActions = NSStackView(views: [revealBtn, removeBtn])
-        archiveActions.orientation = .horizontal
-        archiveActions.alignment = .centerY
-        archiveActions.spacing = 8
+        let archiveActions = WrappingActionRowView(
+            arrangedSubviews: [revealBtn, removeBtn],
+            horizontalSpacing: 8,
+            verticalSpacing: 8
+        )
+        archiveActionsRowView = archiveActions
 
         let archiveStack = NSStackView(views: [archiveTitle, archiveSubtitle, tableContainer, archiveActions])
         archiveStack.orientation = .vertical
@@ -349,11 +528,16 @@ final class VaultRecoveryViewController: NSViewController, NSTableViewDataSource
             issuesStack.trailingAnchor.constraint(equalTo: issuesCard.contentView.trailingAnchor, constant: -14),
             issuesStack.topAnchor.constraint(equalTo: issuesCard.contentView.topAnchor, constant: 12),
             issuesStack.bottomAnchor.constraint(equalTo: issuesCard.contentView.bottomAnchor, constant: -12),
+            issuesLabel.widthAnchor.constraint(equalTo: issuesStack.widthAnchor),
+            repairRow.widthAnchor.constraint(equalTo: issuesStack.widthAnchor),
+            feedbackLabel.widthAnchor.constraint(equalTo: issuesStack.widthAnchor),
 
             archiveStack.leadingAnchor.constraint(equalTo: archiveCard.contentView.leadingAnchor, constant: 14),
             archiveStack.trailingAnchor.constraint(equalTo: archiveCard.contentView.trailingAnchor, constant: -14),
             archiveStack.topAnchor.constraint(equalTo: archiveCard.contentView.topAnchor, constant: 12),
             archiveStack.bottomAnchor.constraint(equalTo: archiveCard.contentView.bottomAnchor, constant: -12),
+            archiveSubtitle.widthAnchor.constraint(equalTo: archiveStack.widthAnchor),
+            archiveActions.widthAnchor.constraint(equalTo: archiveStack.widthAnchor),
 
             tableContainer.widthAnchor.constraint(equalTo: archiveStack.widthAnchor),
             tableContainer.heightAnchor.constraint(greaterThanOrEqualToConstant: 120),
@@ -366,6 +550,8 @@ final class VaultRecoveryViewController: NSViewController, NSTableViewDataSource
             emptyArchivesLabel.leadingAnchor.constraint(greaterThanOrEqualTo: tableContainer.leadingAnchor, constant: 12),
             emptyArchivesLabel.trailingAnchor.constraint(lessThanOrEqualTo: tableContainer.trailingAnchor, constant: -12)
         ])
+
+        rebuildKeyViewLoop()
     }
 
     override func viewDidLoad() {
@@ -374,6 +560,29 @@ final class VaultRecoveryViewController: NSViewController, NSTableViewDataSource
             self?.renderSnapshot()
         }
         monitor.refresh()
+    }
+
+    override func viewDidAppear() {
+        super.viewDidAppear()
+        rebuildKeyViewLoop()
+        if let preferred = repairButton, preferred.isEnabled {
+            view.window?.makeFirstResponder(preferred)
+        } else if let first = keyViewLoopCoordinator.activeViews.first {
+            view.window?.makeFirstResponder(first)
+        }
+    }
+
+    @discardableResult
+    func rebuildKeyViewLoop(in window: NSWindow? = nil) -> [NSView] {
+        let issuesSection: [NSView] = [repairButton, refreshButton, copyDiagnosticsButton].compactMap { $0 }
+        let archiveSection: [NSView] = [archiveTable] + [revealButton, removeButton].compactMap { $0 }
+        let footerSection: [NSView] = [doneButton].compactMap { $0 }
+        let targetWindow = window ?? (isViewLoaded ? view.window : nil)
+        return keyViewLoopCoordinator.update(
+            sections: [issuesSection, archiveSection, footerSection],
+            in: targetWindow,
+            preferredInitialFirstResponder: repairButton
+        )
     }
 
     private func renderSnapshot() {
@@ -436,12 +645,20 @@ final class VaultRecoveryViewController: NSViewController, NSTableViewDataSource
         let hasSelection = selectedArchive != nil
         revealButton?.isEnabled = hasSelection
         removeButton?.isEnabled = hasSelection && !isRepairRunning
+        rebuildKeyViewLoop()
     }
 
     private func showFeedback(_ message: String, isError: Bool = false) {
         feedbackLabel.stringValue = message
         feedbackLabel.textColor = isError ? DevTypeTheme.accentBright : DevTypeTheme.statusGreen
         feedbackLabel.isHidden = message.isEmpty
+        if !message.isEmpty {
+            announcementCoordinator.announceImmediate(
+                message,
+                priority: isError ? .high : .medium,
+                deduplicate: false
+            )
+        }
     }
 
     // MARK: - Actions
@@ -472,9 +689,12 @@ final class VaultRecoveryViewController: NSViewController, NSTableViewDataSource
     private func runInteractiveRepair() {
         isRepairRunning = true
         repairSpinner.startAnimation(nil)
-        feedbackLabel.stringValue = loc.s("prefs.advanced.secretRepair.running")
+        repairRowView?.invalidateWrappedLayout()
+        let runningMessage = loc.s("prefs.advanced.secretRepair.running")
+        feedbackLabel.stringValue = runningMessage
         feedbackLabel.textColor = DevTypeTheme.textSecondary
         feedbackLabel.isHidden = false
+        announcementCoordinator.announceImmediate(runningMessage, priority: .medium, deduplicate: false)
         refreshActionButtons()
 
         let store = self.store
@@ -484,6 +704,7 @@ final class VaultRecoveryViewController: NSViewController, NSTableViewDataSource
                 guard let self else { return }
                 self.isRepairRunning = false
                 self.repairSpinner.stopAnimation(nil)
+                self.repairRowView?.invalidateWrappedLayout()
                 let outstanding = summary.needsUser + summary.failed
                 if outstanding > 0 {
                     self.showFeedback(
@@ -520,7 +741,7 @@ final class VaultRecoveryViewController: NSViewController, NSTableViewDataSource
     }
 
     @objc func removeSelectedArchiveTapped() {
-        guard let archive = selectedArchive else { return }
+        guard !isRepairRunning, let archive = selectedArchive else { return }
         DevTypeAlert.confirm(
             title: loc.s("vault.recovery.quarantined.remove.confirm.title"),
             message: loc.s("vault.recovery.quarantined.remove.confirm.message", archive.fileName),
@@ -550,7 +771,7 @@ final class VaultRecoveryViewController: NSViewController, NSTableViewDataSource
         }
     }
 
-    @objc private func doneTapped() {
+    @objc func doneTapped() {
         onDismiss()
     }
 
@@ -582,6 +803,16 @@ final class VaultRecoveryViewController: NSViewController, NSTableViewDataSource
 // MARK: - Sheet / Window presenter
 
 enum VaultRecoverySheet {
+    private static let recoveryKeyboardPolicy = ModalSheetKeyboardPolicy(
+        returnBehavior: .controlDefault,
+        multilineReturnInsertsNewline: false,
+        plainReturnRoutesToInlineActionFields: false,
+        commandReturnSubmits: false,
+        escapeCancelsInlineEditBeforeDismiss: false,
+        escapeDismissesSheet: true,
+        respectsIMEMarkedText: true
+    )
+
     /// Presents `VaultRecoveryViewController` as a sheet on `host` when a host window is available
     /// and not already presenting a sheet, or returns a standalone `NSWindowController` when
     /// invoked from the menu bar without a host window.
@@ -593,12 +824,13 @@ enum VaultRecoverySheet {
         loc: LocalizationManager = .shared
     ) -> NSWindowController? {
         if let host, host.attachedSheet == nil {
-            let panel = NSPanel(
+            let panel = VaultRecoveryKeyablePanel(
                 contentRect: NSRect(x: 0, y: 0, width: 580, height: 520),
                 styleMask: [.titled, .resizable],
                 backing: .buffered,
                 defer: false
             )
+            panel.keyboardPolicy = recoveryKeyboardPolicy
             panel.minSize = NSSize(width: 540, height: 460)
             let controller = VaultRecoveryViewController(
                 monitor: monitor,
@@ -610,29 +842,39 @@ enum VaultRecoverySheet {
                 panel.close()
             }
             panel.contentViewController = controller
+            panel.cancelHandler = { [weak controller] in
+                controller?.doneTapped()
+            }
+            _ = controller.rebuildKeyViewLoop(in: panel)
             host.beginSheet(panel)
             return nil
         }
 
-        let window = NSWindow(
+        let panel = FormKeyablePanel(
             contentRect: NSRect(x: 0, y: 0, width: 580, height: 520),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
-        window.title = loc.s("vault.recovery.title")
-        window.minSize = NSSize(width: 540, height: 460)
+        panel.takesMainWindowStatus = true
+        panel.keyboardPolicy = recoveryKeyboardPolicy
+        panel.title = loc.s("vault.recovery.title")
+        panel.minSize = NSSize(width: 540, height: 460)
         let controller = VaultRecoveryViewController(
             monitor: monitor,
             store: store,
             loc: loc
-        ) { [weak window] in
-            window?.close()
+        ) { [weak panel] in
+            panel?.close()
         }
-        window.contentViewController = controller
-        let windowController = NSWindowController(window: window)
+        panel.contentViewController = controller
+        panel.cancelHandler = { [weak controller] in
+            controller?.doneTapped()
+        }
+        _ = controller.rebuildKeyViewLoop(in: panel)
+        let windowController = NSWindowController(window: panel)
         NSApp.activate(ignoringOtherApps: true)
-        WindowOrdering.makeKeyAndOrderFront(window, context: "VaultRecovery")
+        WindowOrdering.makeKeyAndOrderFront(panel, context: "VaultRecovery")
         return windowController
     }
 }

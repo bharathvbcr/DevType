@@ -67,6 +67,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     private let isTapRunningProvider: () -> Bool
     private let runTestExpansionHandler: ((NSWindow?) -> Void)?
     private let openSettingsHandler: ((PermissionKind) -> Void)?
+    private let settingsDeepLinker: SettingsDeepLinker
     private let relaunchHandler: (() -> Bool)?
     private let requestPermissionHandler: ((PermissionKind) -> Void)?
     private let requestSettleInterval: TimeInterval
@@ -199,6 +200,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     private var lastStatusSummaryForVoiceOver = ""
     private var lastAnnouncedStatus: String?
     private let dragCompanion: PermissionDragCompanionController
+    let focusManager = WindowFocusManager()
     private var systemSettingsActivationObserver: NSObjectProtocol?
     private var activeDragCompanionKind: PermissionKind?
 
@@ -210,6 +212,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         isTapRunningProvider: @escaping () -> Bool = { EventTapEngine.shared.isTapRunning },
         runTestExpansionHandler: ((NSWindow?) -> Void)? = nil,
         openSettingsHandler: ((PermissionKind) -> Void)? = nil,
+        settingsDeepLinker: SettingsDeepLinker = .shared,
         relaunchHandler: (() -> Bool)? = nil,
         requestPermissionHandler: ((PermissionKind) -> Void)? = nil,
         dragCompanion: PermissionDragCompanionController? = nil,
@@ -226,6 +229,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         self.isTapRunningProvider = isTapRunningProvider
         self.runTestExpansionHandler = runTestExpansionHandler
         self.openSettingsHandler = openSettingsHandler
+        self.settingsDeepLinker = settingsDeepLinker
         self.relaunchHandler = relaunchHandler
         self.requestPermissionHandler = requestPermissionHandler
         self.requestSettleInterval = requestSettleInterval
@@ -565,7 +569,23 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
             rightStack.bottomAnchor.constraint(equalTo: mainView.bottomAnchor, constant: -16)
         ])
 
+        mainView.onDidMoveToWindow = { [weak self] window in
+            guard let self else { return }
+            if let window {
+                self.attachFocusManager(to: window)
+            } else {
+                self.focusManager.detach()
+            }
+        }
         self.view = mainView
+    }
+
+    private func attachFocusManager(to window: NSWindow) {
+        focusManager.attach(
+            to: window,
+            rootView: view,
+            preferredInitialFirstResponder: { [weak self] in self?.primaryButton }
+        )
     }
 
     override func viewDidLoad() {
@@ -605,6 +625,9 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
 
     override func viewDidAppear() {
         super.viewDidAppear()
+        if let window = view.window {
+            attachFocusManager(to: window)
+        }
         // Return should fire Continue the moment the window opens.
         view.window?.makeFirstResponder(primaryButton)
         PermissionCoordinator.shared.refresh(presentTapFailureAlert: false)
@@ -615,7 +638,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     override func viewDidDisappear() {
         super.viewDidDisappear()
         clearDragCompanionTracking()
-        SettingsDeepLinker.shared.cancelPendingOpen()
+        settingsDeepLinker.cancelPendingOpen()
         stopLiveRefresh()
         pendingRequestSettle?.cancel()
         pendingRequestSettle = nil
@@ -1345,7 +1368,9 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
             )
             ProcessIdentity.markOnboardingCompleted(
                 cdHash: hash,
-                path: ProcessIdentity.shared.bundlePath
+                path: ProcessIdentity.shared.bundlePath,
+                posture: latest.canListenTap ? .completedFull : .completedAccessibilityOnly,
+                defaults: defaults
             )
             onFinished(true)
             closeWindowProgrammatically()
@@ -1399,10 +1424,17 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     }
 
     private func openSettings(for kind: PermissionKind) {
-        if let openSettingsHandler {
-            openSettingsHandler(kind)
-        } else {
-            presentOpenSettings(for: kind)
+        presentOpenSettings(for: kind)
+    }
+
+    private func recordPermissionReviewAttempt(for kind: PermissionKind) {
+        switch kind {
+        case .inputMonitoring:
+            didAttemptInputMonitoringRequest = true
+        case .accessibility:
+            didAttemptAccessibilityRequest = true
+        case .postEvent, .microphone, .speechRecognition:
+            break
         }
     }
 
@@ -1697,6 +1729,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         }
         sandboxChipsStack.isHidden = sandboxStarterSnippets.isEmpty
         updateSandboxPlaceholder()
+        focusManager.syncObservers()
     }
 
     private func refreshSandboxState(
@@ -1848,13 +1881,23 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         DevTypeLog.permission.info(
             "[Permission] onboarding Open Settings kind=\(DevTypeLog.kindName(kind), privacy: .public)"
         )
-        SettingsDeepLinker.shared.open(for: kind) { [weak self] result in
+        if let openSettingsHandler {
+            // Injected opener (tests): treat the hand-off as an opened pane.
+            recordPermissionReviewAttempt(for: kind)
+            render()
+            openSettingsHandler(kind)
+            return
+        }
+        settingsDeepLinker.open(for: kind) { [weak self] result in
             guard let self else { return }
             if !result.didOpen {
                 DevTypeLog.permission.error(
                     "[Permission] onboarding Open Settings failed kind=\(DevTypeLog.kindName(kind), privacy: .public)"
                 )
             } else {
+                // Only a pane the user could actually reach counts as an attempt: a failed open
+                // must not unlock the step-2 bypass or Limited Mode.
+                self.recordPermissionReviewAttempt(for: kind)
                 self.dragCompanion.show(for: kind, anchorScreen: self.view.window?.screen)
             }
             let hint = self.openSettingsHint(
@@ -1886,6 +1929,8 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     var isAutoAdvancePausedForTesting: Bool { autoAdvancePausedStep == step }
     var cancelButtonForTesting: NSButton { cancelButton }
     var utilityButtonForTesting: NSButton? { utilityButton }
+    var dragCompanionForTesting: PermissionDragCompanionController { dragCompanion }
+    var focusManagerForTesting: WindowFocusManager { focusManager }
     var secondaryButtonForTesting: NSButton? { secondaryButton }
     var primaryButtonForTesting: NSButton? { primaryButton }
     var backButtonForTesting: NSButton? { backButton }
@@ -1910,8 +1955,8 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     var limitedModeBannerForTesting: NSView { limitedModeBanner }
     var limitedModeActionButtonForTesting: NSButton { limitedModeActionButton }
     var limitedModeTextForTesting: String { limitedModeLabel.stringValue }
+    var didAttemptInputMonitoringRequestForTesting: Bool { didAttemptInputMonitoringRequest }
     var didAttemptAccessibilityRequestForTesting: Bool { didAttemptAccessibilityRequest }
-    var dragCompanionForTesting: PermissionDragCompanionController { dragCompanion }
     var isObservingSystemSettingsActivationForTesting: Bool { systemSettingsActivationObserver != nil }
 
     func openSettingsHintForTesting(

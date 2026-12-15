@@ -17,6 +17,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var clipboardCopyRouter: ClipboardCopyRouter = .shared
     var secretClipboardObserverToken: UUID?
     var secretAccessCoordinator: SecretAccessCoordinator = .shared
+    var secretVaultAccessibilityCoordinator: SecretVaultAccessibilityCoordinator = .shared
     var nestedResolverCache: (revision: UInt64, resolver: NestedSnippetResolver)?
     var snippetWindowController: NSWindowController?
     var snippetManagerRenderedLanguage: AppLanguage?
@@ -31,6 +32,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var pauseResumeSpeakingMenuItem: NSMenuItem?
     /// Shown only while speech playback is active. See `refreshStatusItemUI`.
     var stopSpeakingMenuItem: NSMenuItem?
+    /// Status-menu entry that gives the Voice HUD explicit keyboard focus; shown only while the HUD is visible.
+    var focusVoiceHUDMenuItem: NSMenuItem?
     /// True while DevType is actively speaking playback audio. Main-thread only.
     var isSpeaking = false
     /// True while active speech playback is paused. Main-thread only.
@@ -86,6 +89,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Selection reader closure used by Speak Selection triggers (injectable for tests).
     var speakSelectionReader: (@escaping (SelectionReader.Outcome) -> Void) -> Void = { completion in
         SelectionReader.readSelectionForExplicitUserAction(completion: completion)
+    }
+    /// Whether the Voice HUD is on screen (injectable for tests); gates the Focus Voice HUD menu item.
+    var voiceHUDIsVisible: () -> Bool = { VoiceHUDPanel.shared.isVisible }
+    /// Gives the Voice HUD explicit keyboard focus (injectable for tests).
+    var voiceHUDKeyboardFocuser: () -> Bool = {
+        MainActor.assumeIsolated { VoiceHUDPanel.shared.focusForKeyboardInteraction() }
     }
     /// Error toast presenter used by Speak Selection triggers (injectable for tests).
     var speakSelectionToastPresenter: (_ message: String, _ symbol: String) -> Void = { message, symbol in
@@ -200,6 +209,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         bindSecretClipboard()
         bindSpeechController()
         bindSecretAccessCoordinator()
+        _ = secretVaultAccessibilityCoordinator
         wireExpansionUsage()
         wireRepetitionSuggestions()
         registerHotkeys()
@@ -209,6 +219,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         startSecureInputMonitoring()
         LastExternalAppTracker.shared.start()
         syncSelectionMonitorWithAIPreferences()
+        AITransformRouter.shared.warmUpLocalAvailabilityInBackground()
         wireTapHealth()
         // §9.1: start mirroring the unified log into process memory immediately, so the
         // diagnostic report can answer for incidents older than what logd retains.
@@ -385,6 +396,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             secretClipboard.removeObserver(secretClipboardObserverToken)
             self.secretClipboardObserverToken = nil
         }
+        secretVaultAccessibilityCoordinator.reset()
         secretClipboard.clearIfStillOurs()
         // Likewise an expansion's payload still on the board: AppKit would materialise it at exit
         // and leave the snippet there in place of the user's clipboard.
@@ -458,6 +470,7 @@ extension AppDelegate {
     var diagnosticsMenuItemForTesting: NSMenuItem? { diagnosticsMenuItem }
     var pauseResumeSpeakingMenuItemForTesting: NSMenuItem? { pauseResumeSpeakingMenuItem }
     var stopSpeakingMenuItemForTesting: NSMenuItem? { stopSpeakingMenuItem }
+    var focusVoiceHUDMenuItemForTesting: NSMenuItem? { focusVoiceHUDMenuItem }
     var menuHeaderStatusPillForTesting: PillBadgeView? { menuHeaderStatusPill }
     var checkForUpdatesMenuItemForTesting: NSMenuItem? { checkForUpdatesMenuItem }
     var undoAIMenuItemForTesting: NSMenuItem? { undoAIMenuItem }

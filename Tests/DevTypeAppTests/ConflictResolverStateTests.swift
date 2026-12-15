@@ -181,7 +181,14 @@ final class ConflictResolverStateTests: XCTestCase {
             "conflict.resolver.group",
             "conflict.resolver.stale.title",
             "conflict.resolver.stale.message",
+            "conflict.resolver.resolving",
+            "conflict.resolver.badge.winner",
+            "conflict.resolver.badge.shadowed",
+            "conflict.resolver.badge.unusable",
             "conflict.resolver.ax.table",
+            "conflict.resolver.ax.item",
+            "conflict.resolver.ax.updated.other",
+            "conflict.resolver.ax.resolvedAll",
             "conflict.resolver.ax.rename",
             "conflict.resolver.ax.edit",
             "conflict.resolver.ax.renameField",
@@ -191,7 +198,7 @@ final class ConflictResolverStateTests: XCTestCase {
             "conflict.resolver.ax.delete",
             "conflict.action.rename",
             "conflict.action.edit",
-            "conflict.action.save",
+            "conflict.action.save"
         ]
 
         for language in AppLanguage.concreteCases {
@@ -203,6 +210,7 @@ final class ConflictResolverStateTests: XCTestCase {
         let english = LocalizationManager.stringTable(for: .en)
         XCTAssertNotNil(english["conflict.resolver.summary.one"])
         XCTAssertNotNil(english["conflict.resolver.affected.one"])
+        XCTAssertNotNil(english["conflict.resolver.ax.updated.one"])
     }
 
     func testActionTargetForwardsTheCompleteOccurrenceIdentityWithoutNarrowing() {

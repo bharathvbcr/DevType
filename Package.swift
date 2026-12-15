@@ -124,7 +124,9 @@ let package = Package(
         // the app bundle and never executed on GitHub-hosted headless runners.
         .executableTarget(
             name: "BaselineBench",
-            dependencies: ["BaselineBenchCore", "SafariHarnessCore"],
+            // DevTypeSafety: its AppKit surface orders its window through the ObjC catch, like
+            // every other window in Sources (DevTypeSafetyTests scans them all).
+            dependencies: ["BaselineBenchCore", "SafariHarnessCore", "DevTypeSafety"],
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("ApplicationServices"),

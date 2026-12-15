@@ -164,3 +164,12 @@
 "ai.palette.saveCommand" = "명령으로 저장…";
 "ai.hotkey.missing.title" = "AI 명령을 사용할 수 없음";
 "ai.hotkey.missing.message" = "이 단축키에 연결된 AI 스니펫이 삭제되었거나 비활성화되었습니다. 환경설정 → 단축키에서 삭제하거나 다시 지정하세요.";
+"ai.preview.copied" = "복사됨";
+"ai.preview.diff.hunk.badge" = "변경 %d / %d";
+"ai.preview.diff.hunk.axInsertion" = "변경 %d / %d. 추가됨: %@";
+"ai.preview.diff.hunk.axDeletion" = "변경 %d / %d. 삭제됨: %@";
+"ai.preview.diff.hunk.axReplacement" = "변경 %d / %d. 삭제됨: %@. 추가됨: %@";
+"ai.panel.searchLabel" = "AI 작업 검색";
+"ai.panel.customPromptLabel" = "사용자 지정 AI 지침";
+"ai.undo.restored" = "원본 텍스트를 복원했습니다";
+"ai.undo.empty" = "실행 취소할 항목이 없습니다";

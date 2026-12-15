@@ -214,7 +214,7 @@ extension AppDelegate {
             }
             let generation = paletteAIGeneration
             Task { @MainActor [weak self] in
-                let availability = await AITransformRouter.shared.availability()
+                let availability = await AITransformRouter.shared.refreshedAvailability()
                 guard let self, generation == self.paletteAIGeneration else { return }
                 switch availability {
                 case .available:
@@ -501,10 +501,19 @@ extension AppDelegate {
     func performUndoLastAI(sourceApp: NSRunningApplication?) {
         guard let original = AIUndoStore.consume() else {
             refreshStatusItemUI()
+            ToastPanel.show(
+                LocalizationManager.shared.s("ai.undo.empty"),
+                symbol: "arrow.uturn.backward.circle",
+                preempt: true
+            )
             sourceApp?.activate()
             return
         }
         refreshStatusItemUI()
+        ToastPanel.show(
+            LocalizationManager.shared.s("ai.undo.restored"),
+            symbol: "arrow.uturn.backward.circle"
+        )
         injectPaletteText(original, sourceApp: sourceApp)
     }
 

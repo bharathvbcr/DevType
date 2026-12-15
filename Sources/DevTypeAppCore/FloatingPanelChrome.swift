@@ -143,7 +143,9 @@ final class KeyViewLoopCoordinator {
 
     private var registeredSections: [[WeakView]] = []
     private var previousLoop: [WeakView] = []
-    private(set) var activeViews: [NSView] = []
+    /// The controls currently linked into the loop. Held weakly, like the registered sections, so
+    /// a loop owner (and a WindowFocusManager that outlives its window) never keeps views alive.
+    var activeViews: [NSView] { previousLoop.compactMap(\.view) }
 
     /// Returns `true` when `view` is visible and interactive enough to participate
     /// in keyboard traversal.
@@ -222,8 +224,145 @@ final class KeyViewLoopCoordinator {
         }
 
         previousLoop = active.map { WeakView(view: $0) }
-        activeViews = active
         return active
+    }
+}
+
+/// Coordinates floating-panel accessibility lifecycle alongside `KeyViewLoopCoordinator`
+/// and `VoiceOverAnnouncementCoordinator`:
+/// - assigns and updates `accessibilityTitle` on the panel,
+/// - hands first responder from a temporary fallback control (such as `tonePopup`) to a
+///   preferred content view once async loading reveals it, without overriding manual user
+///   navigation performed while loading, and
+/// - routes panel announcements through `VoiceOverAnnouncementCoordinator`.
+final class FloatingPanelAccessibilityCoordinator {
+    let keyViewLoopCoordinator: KeyViewLoopCoordinator
+    let announcementCoordinator: VoiceOverAnnouncementCoordinator
+
+    private weak var pendingPreferredResponder: NSView?
+    private weak var fallbackResponderAtDeferral: NSView?
+    private(set) var currentTitle = ""
+
+    init(
+        keyViewLoopCoordinator: KeyViewLoopCoordinator = KeyViewLoopCoordinator(),
+        announcementCoordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator()
+    ) {
+        self.keyViewLoopCoordinator = keyViewLoopCoordinator
+        self.announcementCoordinator = announcementCoordinator
+    }
+
+    var activeViews: [NSView] {
+        keyViewLoopCoordinator.activeViews
+    }
+
+    func updateTitle(_ title: String, on window: NSWindow?) {
+        currentTitle = title
+        window?.setAccessibilityTitle(title)
+    }
+
+    @discardableResult
+    func updateKeyViewLoop(
+        sections: [[NSView]],
+        in window: NSWindow? = nil,
+        preferredInitialFirstResponder: NSView? = nil,
+        allowAsyncFocusHandoff: Bool = true
+    ) -> [NSView] {
+        let active = keyViewLoopCoordinator.update(
+            sections: sections,
+            in: window,
+            preferredInitialFirstResponder: preferredInitialFirstResponder
+        )
+        if !currentTitle.isEmpty {
+            window?.setAccessibilityTitle(currentTitle)
+        }
+
+        if let preferred = preferredInitialFirstResponder {
+            let preferredEligible = active.contains { $0 === preferred }
+            if preferredEligible {
+                if let pending = pendingPreferredResponder, pending === preferred {
+                    pendingPreferredResponder = nil
+                    let fallback = fallbackResponderAtDeferral
+                    fallbackResponderAtDeferral = nil
+                    if let window, shouldHandOffFocus(in: window, fallback: fallback) {
+                        window.makeFirstResponder(preferred)
+                    }
+                }
+            } else if allowAsyncFocusHandoff {
+                pendingPreferredResponder = preferred
+                if fallbackResponderAtDeferral == nil {
+                    fallbackResponderAtDeferral = active.first
+                }
+            }
+        }
+
+        // Hiding a focused view makes AppKit resign it, leaving the window itself as first
+        // responder; while a preferred view is pending that is the same lost focus.
+        if let window,
+           let fallback = active.first,
+           (window.firstResponder as? NSView)?.isHiddenOrHasHiddenAncestor == true
+            || (window.firstResponder === window && pendingPreferredResponder != nil) {
+            window.makeFirstResponder(fallback)
+            if pendingPreferredResponder != nil {
+                fallbackResponderAtDeferral = fallback
+            }
+        }
+
+        return active
+    }
+
+    func applyInitialFocus(in window: NSWindow) {
+        if !currentTitle.isEmpty {
+            window.setAccessibilityTitle(currentTitle)
+        }
+        let target = window.initialFirstResponder ?? keyViewLoopCoordinator.activeViews.first
+        if let target {
+            window.makeFirstResponder(target)
+        }
+        if pendingPreferredResponder != nil {
+            fallbackResponderAtDeferral = target
+        }
+    }
+
+    func announceImmediate(
+        _ message: String,
+        priority: NSAccessibilityPriorityLevel = .medium,
+        allowDuringVoiceCapture: Bool = false,
+        deduplicate: Bool = true
+    ) {
+        announcementCoordinator.announceImmediate(
+            message,
+            priority: priority,
+            allowDuringVoiceCapture: allowDuringVoiceCapture,
+            deduplicate: deduplicate
+        )
+    }
+
+    func announceCoalesced(
+        _ message: String,
+        priority: NSAccessibilityPriorityLevel = .medium,
+        allowDuringVoiceCapture: Bool = false,
+        deduplicate: Bool = true
+    ) {
+        announcementCoordinator.announceCoalesced(
+            message,
+            priority: priority,
+            allowDuringVoiceCapture: allowDuringVoiceCapture,
+            deduplicate: deduplicate
+        )
+    }
+
+    func resetAnnouncements(clearHistory: Bool = false) {
+        announcementCoordinator.reset(clearHistory: clearHistory)
+    }
+
+    private func shouldHandOffFocus(in window: NSWindow, fallback: NSView?) -> Bool {
+        guard let current = window.firstResponder else { return true }
+        if current === window { return true }
+        if let fallback, current === fallback { return true }
+        if let currentView = current as? NSView, currentView.isHiddenOrHasHiddenAncestor {
+            return true
+        }
+        return false
     }
 }
 
@@ -350,24 +489,72 @@ final class WindowContentSizeLock: ThemeReactive {
     /// Internal test hook to simulate compact displays without depending on host screen size.
     static var visibleFrameOverride: NSRect?
 
+    /// Content-fitting mode: the width is theme-scaled from `baseWidth`, and the height follows the
+    /// content's Auto Layout fitting height between `minHeight` and `maxHeight` (both scaled),
+    /// clamped to the visible screen frame. Overflow scrolls inside a `ThemedSheetScrollContainer`.
+    struct FittingPolicy: Equatable {
+        var baseWidth: CGFloat
+        var minHeight: CGFloat
+        var maxHeight: CGFloat
+        var screenInset: CGFloat = 32
+        var minimumClampedHeight: CGFloat = 240
+        var scalesWidthWithTextScale: Bool = true
+        var scalesMaxHeightWithTextScale: Bool = true
+    }
+
+    struct FittedBounds: Equatable {
+        let size: NSSize
+        let isHeightClamped: Bool
+        let isWidthClamped: Bool
+    }
+
     private weak var window: NSWindow?
     private let baseSize: NSSize
     private let widthConstraint: NSLayoutConstraint
     private let heightConstraint: NSLayoutConstraint
+    private let fitting: FittingPolicy?
+    private weak var scrollContainer: ThemedSheetScrollContainer?
+    private let preferredBodyHeightProvider: (() -> CGFloat)?
+    /// Bounds of the last content-fitting pass (`nil` for a fixed-size lock).
+    private(set) var lastFittedBounds: FittedBounds?
 
     init(
         window: NSWindow,
         baseSize: NSSize,
         widthConstraint: NSLayoutConstraint,
-        heightConstraint: NSLayoutConstraint
+        heightConstraint: NSLayoutConstraint,
+        fitting: FittingPolicy? = nil,
+        scrollContainer: ThemedSheetScrollContainer? = nil,
+        preferredBodyHeightProvider: (() -> CGFloat)? = nil
     ) {
         self.window = window
         self.baseSize = baseSize
         self.widthConstraint = widthConstraint
         self.heightConstraint = heightConstraint
+        self.fitting = fitting
+        self.scrollContainer = scrollContainer
+        self.preferredBodyHeightProvider = preferredBodyHeightProvider
     }
 
     func applyTheme(_ snapshot: ThemeSnapshot) {
+        if let fitting {
+            recalculateFittingSize(fitting, textScale: snapshot.textScale)
+        } else {
+            applyFixedSize(snapshot)
+        }
+    }
+
+    /// Re-measures after content changed (a banner hid, a field was added). A fixed-size lock
+    /// re-applies its scaled size; a content-fitting lock re-fits.
+    func recalculateSize() {
+        applyTheme(ThemeEngine.shared.snapshot)
+    }
+
+    private var visibleFrame: NSRect? {
+        Self.visibleFrameOverride ?? (window?.screen ?? NSScreen.main)?.visibleFrame
+    }
+
+    private func applyFixedSize(_ snapshot: ThemeSnapshot) {
         guard let window else { return }
         let scaled = NSSize(
             width: snapshot.scaled(baseSize.width),
@@ -375,7 +562,7 @@ final class WindowContentSizeLock: ThemeReactive {
         )
         var target = scaled
         let scrollContainer = window.contentView.flatMap(Self.findSheetScrollContainer(in:))
-        if let visible = Self.visibleFrameOverride ?? (window.screen ?? NSScreen.main)?.visibleFrame {
+        if let visible = visibleFrame {
             let maxWidth = max(baseSize.width, visible.width - 32)
             let maxHeight = scrollContainer != nil
                 ? max(240, visible.height - 32)
@@ -383,12 +570,110 @@ final class WindowContentSizeLock: ThemeReactive {
             target.width = min(target.width, maxWidth)
             target.height = min(target.height, maxHeight)
         }
+        apply(target, to: window)
+        scrollContainer?.setClamped(target.height < scaled.height - 0.5)
+    }
+
+    /// Pure bounds calculation for content-fitting mode, verifiable across text scales and
+    /// compact displays without a window.
+    static func computeFittingBounds(
+        fittingSize: NSSize,
+        policy: FittingPolicy,
+        textScale: CGFloat,
+        visibleFrame: NSRect?
+    ) -> FittedBounds {
+        let scale = max(0.85, textScale)
+        let targetBaseWidth = policy.scalesWidthWithTextScale
+            ? ceil(policy.baseWidth * scale)
+            : policy.baseWidth
+
+        let width: CGFloat
+        let isWidthClamped: Bool
+        if let visibleFrame {
+            let maxVisibleWidth = max(240, floor(visibleFrame.width - policy.screenInset))
+            width = min(targetBaseWidth, maxVisibleWidth)
+            isWidthClamped = width < targetBaseWidth - 0.5
+        } else {
+            width = targetBaseWidth
+            isWidthClamped = false
+        }
+
+        let scaledMinHeight = ceil(policy.minHeight * scale)
+        let scaledMaxHeight = policy.scalesMaxHeightWithTextScale
+            ? ceil(policy.maxHeight * scale)
+            : policy.maxHeight
+        let measuredHeight = fittingSize.height.isFinite && fittingSize.height > 0
+            ? ceil(fittingSize.height)
+            : scaledMinHeight
+        let unclampedHeight = min(max(measuredHeight, scaledMinHeight), max(scaledMinHeight, scaledMaxHeight))
+
+        let height: CGFloat
+        let isHeightClamped: Bool
+        if let visibleFrame {
+            let maxVisibleHeight = max(policy.minimumClampedHeight, floor(visibleFrame.height - policy.screenInset))
+            height = min(unclampedHeight, maxVisibleHeight)
+            isHeightClamped = (height < unclampedHeight - 0.5) || (measuredHeight > height + 0.5)
+        } else {
+            height = unclampedHeight
+            isHeightClamped = measuredHeight > height + 0.5
+        }
+
+        return FittedBounds(
+            size: NSSize(width: width, height: height),
+            isHeightClamped: isHeightClamped,
+            isWidthClamped: isWidthClamped
+        )
+    }
+
+    private func recalculateFittingSize(_ policy: FittingPolicy, textScale: CGFloat) {
+        guard let window, let contentView = window.contentView else { return }
+        let visibleFrame = self.visibleFrame
+        let container = scrollContainer ?? Self.findSheetScrollContainer(in: contentView)
+        scrollContainer = container
+
+        // Apply the target width first so wrapped labels measure at the width they will occupy.
+        let widthPass = Self.computeFittingBounds(
+            fittingSize: NSSize(width: policy.baseWidth, height: policy.minHeight),
+            policy: policy,
+            textScale: textScale,
+            visibleFrame: visibleFrame
+        )
+        widthConstraint.constant = widthPass.size.width
+        contentView.layoutSubtreeIfNeeded()
+
+        let provided = preferredBodyHeightProvider?() ?? 0
+        let fittingHeight: CGFloat
+        if let container {
+            container.layoutSubtreeIfNeeded()
+            let body = container.bodyView.fittingSize.height
+            let footer = container.footerView.fittingSize.height
+            fittingHeight = max(Self.finite(body), Self.finite(provided)) + Self.finite(footer)
+        } else {
+            fittingHeight = max(Self.finite(contentView.fittingSize.height), Self.finite(provided))
+        }
+
+        let bounds = Self.computeFittingBounds(
+            fittingSize: NSSize(width: widthPass.size.width, height: fittingHeight),
+            policy: policy,
+            textScale: textScale,
+            visibleFrame: visibleFrame
+        )
+        apply(bounds.size, to: window)
+        container?.setClamped(bounds.isHeightClamped)
+        contentView.layoutSubtreeIfNeeded()
+        lastFittedBounds = bounds
+    }
+
+    private func apply(_ target: NSSize, to window: NSWindow) {
         widthConstraint.constant = target.width
         heightConstraint.constant = target.height
         window.contentMinSize = target
         window.contentMaxSize = target
         window.setContentSize(target)
-        scrollContainer?.setClamped(target.height < scaled.height - 0.5)
+    }
+
+    private static func finite(_ value: CGFloat) -> CGFloat {
+        value.isFinite ? value : 0
     }
 
     private static func findSheetScrollContainer(in view: NSView) -> ThemedSheetScrollContainer? {
@@ -419,14 +704,42 @@ extension NSWindow {
     /// every optional intrinsic size, so overflowing text is compressed and truncated where it
     /// sits and the footer never leaves the panel. The lock registers weakly with `ThemeEngine`
     /// so panel bounds recompute live when macOS Text Size changes. Call once the content view is installed.
-    func dtLockContentSize(_ size: NSSize) {
+    @discardableResult
+    func dtLockContentSize(_ size: NSSize) -> WindowContentSizeLock? {
+        installContentSizeLock(baseSize: size, fitting: nil, scrollContainer: nil, preferredBodyHeightProvider: nil)
+    }
+
+    /// The same lock in content-fitting mode: width scales from `fitting.baseWidth`, height follows
+    /// the content between `fitting.minHeight` and `fitting.maxHeight` (see
+    /// `WindowContentSizeLock.FittingPolicy`). Call `recalculateSize()` on the returned lock after
+    /// content changes height.
+    @discardableResult
+    func dtLockContentSize(
+        fitting: WindowContentSizeLock.FittingPolicy,
+        scrollContainer: ThemedSheetScrollContainer? = nil,
+        preferredBodyHeightProvider: (() -> CGFloat)? = nil
+    ) -> WindowContentSizeLock? {
+        installContentSizeLock(
+            baseSize: NSSize(width: fitting.baseWidth, height: fitting.minHeight),
+            fitting: fitting,
+            scrollContainer: scrollContainer,
+            preferredBodyHeightProvider: preferredBodyHeightProvider
+        )
+    }
+
+    private func installContentSizeLock(
+        baseSize size: NSSize,
+        fitting: WindowContentSizeLock.FittingPolicy?,
+        scrollContainer: ThemedSheetScrollContainer?,
+        preferredBodyHeightProvider: (() -> CGFloat)?
+    ) -> WindowContentSizeLock? {
         guard let contentView else {
             contentMinSize = size
             contentMaxSize = size
-            assertionFailure("dtLockContentSize(_:) must run after the content view is installed")
-            return
+            assertionFailure("dtLockContentSize must run after the content view is installed")
+            return nil
         }
-        MainActor.assumeIsolated {
+        return MainActor.assumeIsolated {
             let widthConstraint = contentView.widthAnchor.constraint(equalToConstant: size.width)
             let heightConstraint = contentView.heightAnchor.constraint(equalToConstant: size.height)
             NSLayoutConstraint.activate([widthConstraint, heightConstraint])
@@ -435,7 +748,10 @@ extension NSWindow {
                 window: self,
                 baseSize: size,
                 widthConstraint: widthConstraint,
-                heightConstraint: heightConstraint
+                heightConstraint: heightConstraint,
+                fitting: fitting,
+                scrollContainer: scrollContainer,
+                preferredBodyHeightProvider: preferredBodyHeightProvider
             )
             objc_setAssociatedObject(
                 self,
@@ -444,6 +760,7 @@ extension NSWindow {
                 .OBJC_ASSOCIATION_RETAIN_NONATOMIC
             )
             ThemeEngine.shared.register(lock)
+            return lock
         }
     }
 }

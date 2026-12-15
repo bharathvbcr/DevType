@@ -132,6 +132,7 @@
 
 /* §6.1: test expansion lab. */
 "lab.refused.title" = "Test Expansion — Refused";
+"lab.refused.fillIn" = "Fill in this snippet before using the expansion lab.";
 "lab.refused.body" = "Inject was not attempted — the planner refused.\n\nTrigger: %@\nPlan: %@\nReason: %@\n\nListen=%@ AX=%@ Post=%@ Tap=%@\n\nGrant Accessibility (and Post Events if needed), then retry. Live typing in another app is separate from this lab.";
 "lab.caption" = "Controlled text view — inject runs into this field, not into another app. Plan: %@";
 "lab.focusing" = "Focusing lab field…";
@@ -156,6 +157,9 @@
 "home.setupIncomplete.message" = "DevType is running in Limited Mode until macOS permissions are granted.";
 "home.setupIncomplete.resume" = "Resume Setup";
 "home.setupIncomplete.recovery" = "Permission Recovery";
+"home.axOnlyBanner.title" = "Live Listening Is Off";
+"home.axOnlyBanner.message" = "DevType completed setup with Accessibility only. Grant Input Monitoring to expand snippets automatically as you type.";
+"home.axOnlyBanner.action" = "Fix Permissions";
 "home.status.title" = "Engine Status";
 "home.status.active" = "DevType is Active & Expanding";
 "home.status.paused" = "Expansion Paused";
@@ -254,6 +258,8 @@
 "support.bugReport.diagnosticsNote" = "If relevant, export redacted logs from Diagnostics (⌘⇧D) and attach the .txt file here.";
 "activity.clear.failed.title" = "Could Not Clear History";
 "activity.clear.failed.message" = "The activity history file could not be updated. Nothing was removed.";
+"activity.remove.failed.title" = "Could Not Remove Activity Entry";
+"activity.remove.failed.message" = "The activity history file could not be updated. The selected entry was not removed.";
 "activity.clear.confirm.message" = "Are you sure you want to clear your recent activity history? This cannot be undone.";
 "diagnostics.copy.failed.title" = "Could Not Copy Diagnostics";
 "diagnostics.copy.failed.message" = "The pasteboard refused the diagnostic report. Try again or open Permission Recovery to select the report manually.";
@@ -331,6 +337,7 @@
 "activity.recovery.deleteFailed.message" = "The retained voice session could not be removed. It remains available for review.";
 "activity.recovery.unavailable.title" = "Dictation No Longer Available";
 "activity.recovery.unavailable.message" = "The retained voice session was already removed, so this activity item was cleared.";
+"activity.recovery.announced.deleted" = "Recovered dictation deleted";
 "menu.recentActivity" = "Recent Activity…";
 
 /* AX Diagnostic Checklist */
@@ -399,10 +406,10 @@
 "crash.sections.title" = "Included Diagnostic Sections";
 "crash.toggle.identity" = "Include binary identity & capabilities";
 "crash.toggle.logs" = "Include recent diagnostic logs (OSLog & mirror)";
-"crash.toggle.ips" = "Include validated .ips crash report";
-"crash.toggle.ips.named" = "Include validated .ips crash report (%@)";
+"crash.toggle.ips" = "Include validated .ips crash report (home paths redacted unless binary identity is enabled)";
+"crash.toggle.ips.named" = "Include validated .ips crash report (%@ — home paths redacted unless binary identity is enabled)";
 "crash.toggle.ips.unavailable" = "Include validated .ips crash report (not available)";
-"crash.privacy.note" = "Nothing is sent automatically. All crash records stay on your Mac unless you attach the exported .zip bundle to a GitHub issue.";
+"crash.privacy.note" = "Nothing is sent automatically. Home paths and host identifiers in .ips reports are redacted by default unless you enable binary identity. All crash records stay on your Mac unless you attach the exported .zip bundle to a GitHub issue.";
 "crash.preview.title" = "Bundle Contents Preview";
 "crash.preview.loading" = "Loading diagnostic preview…";
 "crash.status.ready" = "Choose which sections to include, then export a .zip bundle or dismiss.";
@@ -423,3 +430,4 @@
 "diagnostics.crashes.item" = "%@ — %@ (%@)";
 "diagnostics.crashes.export" = "Export Bundle…";
 "diagnostics.crashes.inspect" = "Inspect & Report…";
+"menu.focusVoiceHUD" = "Focus Voice HUD";

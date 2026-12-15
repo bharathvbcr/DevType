@@ -161,8 +161,13 @@ final class PermissionPresentationLocalizationTests: XCTestCase {
         XCTAssertTrue(recovery.contains("EngineDisplayPresentation.statusName"))
         XCTAssertTrue(recovery.contains("permissionCopy.settingsToggleMismatchGuidance"))
         XCTAssertTrue(onboarding.contains("permissionCopy.settingsToggleMismatchGuidance"))
-        XCTAssertTrue(
-            appDelegate.contains("diagnosticsMenuItem?.title = \"\\(loc.s(\"menu.diagnostics\")) ⚠\""),
+        // PR #243 folded the assignment into the vault-health branch as
+        // `diagnosticsMenuItem?.title = needsAttention ? "… ⚠" : …`; either form puts the glyph there.
+        XCTAssertNotNil(
+            appDelegate.range(
+                of: #"diagnosticsMenuItem\?\.title = (needsAttention\s*\?\s*)?"\\\(loc\.s\("menu\.diagnostics"\)\) ⚠""#,
+                options: .regularExpression
+            ),
             "The status-item attention glyph belongs on Diagnostics"
         )
         XCTAssertFalse(

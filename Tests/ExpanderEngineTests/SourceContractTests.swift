@@ -427,6 +427,25 @@ final class SourceContractTests: XCTestCase {
         XCTAssertFalse(body.contains("refreshCacheFromFocus"))
     }
 
+    /// The snippet editor's script approval handler replaces `ScriptTrustLedger.approveWithGate` in
+    /// tests. If it were mutable after construction, any module code could swap in a closure that
+    /// trusts a script hash without the biometric gate, so it is a `let` set only through init.
+    func testScriptApprovalHandlerIsFixedAtConstruction() throws {
+        let editor = try source("Sources/DevTypeAppCore/SnippetEditorSheet.swift")
+        XCTAssertTrue(
+            editor.contains("let scriptApprovalHandler: ScriptApprovalHandler"),
+            "scriptApprovalHandler must be an immutable stored property"
+        )
+        XCTAssertFalse(
+            editor.contains("var scriptApprovalHandler"),
+            "a mutable scriptApprovalHandler lets module code bypass the biometric gate"
+        )
+        XCTAssertTrue(
+            editor.contains("scriptApprovalHandler: @escaping ScriptApprovalHandler = SnippetEditorController.gatedScriptApproval"),
+            "production construction must default to the gated ledger approval"
+        )
+    }
+
     private func source(_ relativePath: String) throws -> String {
         guard let text = try? SourceTree.text(relativePath) else {
             XCTFail("Could not read \(relativePath) at \(SourceTree.root.appendingPathComponent(relativePath).path)")
@@ -1308,9 +1327,11 @@ final class SourceContractTests: XCTestCase {
         ] {
             let text = try source(path)
             XCTAssertTrue(text.contains("dtLockContentSize("), "\(path) is a fixed-size panel without the size lock.")
-            // The lock reads `contentView`, so it has to follow the assignment.
-            let assignment = text.range(of: "panel.contentView = ")
-            let lock = text.range(of: "dtLockContentSize(")
+            // The lock reads `contentView`, so it has to follow the assignment on the same window
+            // (whatever the local is called: #287 moved TestExpansionLab to `window`).
+            let lock = text.range(of: #"\b\w+\.dtLockContentSize\("#, options: .regularExpression)
+            let receiver = lock.map { String(text[$0].prefix { $0 != "." }) }
+            let assignment = receiver.flatMap { text.range(of: "\($0).contentView = ") }
             if let assignment, let lock {
                 XCTAssertLessThan(assignment.lowerBound, lock.lowerBound, "\(path): lock before the content view is installed")
             } else {
@@ -1509,13 +1530,14 @@ final class SourceContractTests: XCTestCase {
         )
     }
 
-    /// The voice HUD sits over the field receiving dictation. Becoming key or
-    /// activating DevType would steal that field, same as the toast.
+    /// The voice HUD sits over the field receiving dictation. Automatic presentation
+    /// must remain non-activating and non-key during live dictation, only allowing
+    /// key focus when explicitly focused or in focus-eligible terminal states.
     func testVoiceHUDNeverTakesFocus() throws {
         let hud = try source("Sources/DevTypeAppCore/VoiceHUDPanel.swift")
         XCTAssertTrue(
-            hud.contains("override var canBecomeKey: Bool { false }"),
-            "The HUD override must refuse key, or dictation loses the target field."
+            hud.contains("override var canBecomeKey: Bool { isExplicitFocusActive || isTerminalState }"),
+            "The HUD override must gate key focus so live dictation never loses the target field."
         )
         XCTAssertTrue(
             hud.contains("override var canBecomeMain: Bool { false }"),

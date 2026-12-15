@@ -629,4 +629,199 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
         XCTAssertTrue(chip.isActive)
         XCTAssertGreaterThan(chip.intrinsicContentSize.width, initialWidth)
     }
+
+    func testConflictResolverKeyLoopIncludesRowActionsInlineRenameAndBusyGuard() throws {
+        let previousDetection = SnippetStore.isConflictDetectionEnabled
+        SnippetStore.isConflictDetectionEnabled = true
+        defer { SnippetStore.isConflictDetectionEnabled = previousDetection }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-conflict-populated-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = SnippetStore(fileURL: tempDir.appendingPathComponent("snippets.json"))
+        let winnerSnippet = SnippetModel(title: "Winner Snippet", triggerKeyword: ":dup", replacementText: "One")
+        let shadowedSnippet = SnippetModel(title: "Shadowed Snippet", triggerKeyword: ":dup", replacementText: "Two")
+        let emptySnippet = SnippetModel(title: "Empty Trigger Snippet", triggerKeyword: "", replacementText: "Three")
+        XCTAssertTrue(store.saveGroups([
+            SnippetGroup(name: "General", snippets: [winnerSnippet, shadowedSnippet, emptySnippet])
+        ]).didSave)
+
+        SnippetConflictResolverSheet.present(from: nil, store: store)
+        defer { SnippetConflictResolverSheet.dismiss() }
+
+        let conflictWindow = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? ModalSheetWindow }.first {
+                $0.contentViewController is SnippetConflictResolverSheet
+            }
+        )
+        let controller = try XCTUnwrap(conflictWindow.contentViewController as? SnippetConflictResolverSheet)
+        let contentView = try XCTUnwrap(conflictWindow.contentView)
+        contentView.layoutSubtreeIfNeeded()
+        conflictWindow.layoutIfNeeded()
+        controller.rebuildKeyViewLoop(in: conflictWindow)
+
+        let conflictStart = try XCTUnwrap(conflictWindow.initialFirstResponder)
+        let initialViews = descendants(of: contentView)
+        let renameButton = try XCTUnwrap(
+            initialViews.compactMap { $0 as? NSButton }.first {
+                $0.accessibilityLabel() == loc.s("conflict.resolver.ax.rename", "Winner Snippet")
+            }
+        )
+        let editButton = try XCTUnwrap(
+            initialViews.compactMap { $0 as? NSButton }.first {
+                $0.accessibilityLabel() == loc.s("conflict.resolver.ax.edit", "Winner Snippet")
+            }
+        )
+        let disableButton = try XCTUnwrap(
+            initialViews.compactMap { $0 as? NSButton }.first {
+                $0.accessibilityLabel() == loc.s("conflict.resolver.ax.disable", "Winner Snippet")
+            }
+        )
+        let deleteButton = try XCTUnwrap(
+            initialViews.compactMap { $0 as? NSButton }.first {
+                $0.accessibilityLabel() == loc.s("conflict.resolver.ax.delete", "Winner Snippet")
+            }
+        )
+
+        let populatedLoop = walkLoop(from: conflictStart)
+        assertClosedLoop(populatedLoop)
+        XCTAssertFalse(conflictWindow.autorecalculatesKeyViewLoop)
+        XCTAssertTrue(populatedLoop.contains(where: { $0 === renameButton }))
+        XCTAssertTrue(populatedLoop.contains(where: { $0 === editButton }))
+        XCTAssertTrue(populatedLoop.contains(where: { $0 === disableButton }))
+        XCTAssertTrue(populatedLoop.contains(where: { $0 === deleteButton }))
+
+        // Winner, shadowed, and unusable status badges and container accessibility labels are surfaced.
+        let badgeTexts = Set(initialViews.compactMap { ($0 as? NSTextField)?.stringValue })
+        XCTAssertTrue(badgeTexts.contains(loc.s("conflict.resolver.badge.winner")))
+        XCTAssertTrue(badgeTexts.contains(loc.s("conflict.resolver.badge.shadowed")))
+        XCTAssertTrue(badgeTexts.contains(loc.s("conflict.resolver.badge.unusable")))
+
+        let groupLabels = initialViews
+            .filter { $0.accessibilityRole() == .group }
+            .compactMap { $0.accessibilityLabel() }
+        XCTAssertTrue(groupLabels.contains { $0.contains(loc.s("conflict.resolver.badge.winner")) })
+        XCTAssertTrue(groupLabels.contains { $0.contains(loc.s("conflict.resolver.badge.shadowed")) })
+        XCTAssertTrue(groupLabels.contains { $0.contains(loc.s("conflict.resolver.badge.unusable")) })
+
+        // Expanding inline rename adds triggerField and cancelButton; saveButton joins once valid.
+        _ = renameButton.sendAction(renameButton.action, to: renameButton.target)
+        contentView.layoutSubtreeIfNeeded()
+        conflictWindow.layoutIfNeeded()
+
+        let expandedViews = descendants(of: contentView)
+        let triggerField = try XCTUnwrap(
+            expandedViews.compactMap { $0 as? NSTextField }.first {
+                $0.accessibilityLabel() == loc.s("conflict.resolver.ax.renameField", "Winner Snippet")
+            }
+        )
+        let saveButton = try XCTUnwrap(
+            expandedViews.compactMap { $0 as? NSButton }.first {
+                $0.accessibilityLabel() == loc.s("conflict.resolver.ax.saveRename", "Winner Snippet")
+            }
+        )
+        let cancelButton = try XCTUnwrap(
+            expandedViews.compactMap { $0 as? NSButton }.first {
+                $0.accessibilityLabel() == loc.s("conflict.resolver.ax.cancelRename", "Winner Snippet")
+            }
+        )
+        let activeEditButton = try XCTUnwrap(
+            expandedViews.compactMap { $0 as? NSButton }.first {
+                $0.accessibilityLabel() == loc.s("conflict.resolver.ax.edit", "Winner Snippet")
+            }
+        )
+
+        let expandedLoop = walkLoop(from: conflictStart)
+        assertClosedLoop(expandedLoop)
+        XCTAssertTrue(expandedLoop.contains(where: { $0 === triggerField }))
+        XCTAssertTrue(expandedLoop.contains(where: { $0 === cancelButton }))
+        XCTAssertFalse(saveButton.isEnabled)
+        XCTAssertFalse(expandedLoop.contains(where: { $0 === saveButton }))
+
+        triggerField.stringValue = ":unique"
+        triggerField.delegate?.controlTextDidChange?(
+            Notification(name: NSControl.textDidChangeNotification, object: triggerField)
+        )
+        let validRenameLoop = walkLoop(from: conflictStart)
+        assertClosedLoop(validRenameLoop)
+        XCTAssertTrue(saveButton.isEnabled)
+        XCTAssertTrue(validRenameLoop.contains(where: { $0 === saveButton }))
+
+        // Busy state disables row and inline rename controls and removes them from the key-view loop.
+        controller.setResolving(true)
+        XCTAssertTrue(controller.isResolving)
+        XCTAssertFalse(activeEditButton.isEnabled)
+        XCTAssertFalse(triggerField.isEnabled)
+        XCTAssertFalse(saveButton.isEnabled)
+        XCTAssertFalse(cancelButton.isEnabled)
+
+        let busyLoop = walkLoop(from: conflictStart)
+        assertClosedLoop(busyLoop)
+        XCTAssertEqual(busyLoop.count, 2)
+        XCTAssertFalse(busyLoop.contains(where: { $0 === activeEditButton }))
+        XCTAssertFalse(busyLoop.contains(where: { $0 === triggerField }))
+        XCTAssertNil(triggerField.nextKeyView)
+
+        controller.setResolving(false)
+        XCTAssertFalse(controller.isResolving)
+        XCTAssertTrue(activeEditButton.isEnabled)
+        XCTAssertTrue(triggerField.isEnabled)
+        XCTAssertTrue(saveButton.isEnabled)
+        XCTAssertTrue(cancelButton.isEnabled)
+
+        let resumedLoop = walkLoop(from: conflictStart)
+        assertClosedLoop(resumedLoop)
+        XCTAssertTrue(resumedLoop.contains(where: { $0 === activeEditButton }))
+        XCTAssertTrue(resumedLoop.contains(where: { $0 === triggerField }))
+        XCTAssertTrue(resumedLoop.contains(where: { $0 === saveButton }))
+    }
+
+    func testConflictResolverRowCallbacksCoalesceIntoOneKeyViewLoopRebuild() throws {
+        let previousDetection = SnippetStore.isConflictDetectionEnabled
+        SnippetStore.isConflictDetectionEnabled = true
+        defer { SnippetStore.isConflictDetectionEnabled = previousDetection }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-conflict-coalesce-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = SnippetStore(fileURL: tempDir.appendingPathComponent("snippets.json"))
+        var snippets: [SnippetModel] = []
+        for index in 0..<40 {
+            snippets.append(SnippetModel(title: "A\(index)", triggerKeyword: ":dup\(index)", replacementText: "one"))
+            snippets.append(SnippetModel(title: "B\(index)", triggerKeyword: ":dup\(index)", replacementText: "two"))
+        }
+        XCTAssertTrue(store.saveGroups([SnippetGroup(name: "General", snippets: snippets)]).didSave)
+
+        let controller = SnippetConflictResolverSheet(store: store)
+        _ = controller.view
+        let rowCount = controller.numberOfRows(in: controller.tableView)
+        XCTAssertGreaterThanOrEqual(rowCount, 40)
+
+        // A reloadData pass delivers one didAdd/didRemove per visible row; each used to rebuild
+        // the whole loop (O(n^2)). They must coalesce into a single rebuild per runloop pass.
+        let before = controller.keyViewLoopRebuildCount
+        for row in 0..<rowCount {
+            controller.tableView(controller.tableView, didRemove: NSTableRowView(), forRow: row)
+            controller.tableView(controller.tableView, didAdd: NSTableRowView(), forRow: row)
+        }
+        XCTAssertEqual(controller.keyViewLoopRebuildCount, before, "row callbacks must not rebuild synchronously")
+
+        let deadline = Date().addingTimeInterval(5)
+        while controller.keyViewLoopRebuildCount == before, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertEqual(controller.keyViewLoopRebuildCount, before + 1)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(controller.keyViewLoopRebuildCount, before + 1, "exactly one coalesced rebuild")
+
+        // An explicit rebuild before the deferred one runs satisfies it.
+        controller.tableView(controller.tableView, didAdd: NSTableRowView(), forRow: 0)
+        _ = controller.rebuildKeyViewLoop()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(controller.keyViewLoopRebuildCount, before + 2)
+    }
 }

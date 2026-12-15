@@ -61,7 +61,8 @@ extension SnippetEditorController {
         detailLabel.translatesAutoresizingMaskIntoConstraints = false
         detailLabel.maximumNumberOfLines = 2
         detailLabel.lineBreakMode = .byTruncatingTail
-        detailLabel.preferredMaxLayoutWidth = SnippetEditorSheet.panelWidth - 64
+        detailLabel.setContentHuggingPriority(.required, for: .vertical)
+        detailLabel.setContentCompressionResistancePriority(.required, for: .vertical)
         scriptTrustDetailLabel = detailLabel
 
         let commandLabel = DevTypeTheme.makeLabel(
@@ -74,6 +75,8 @@ extension SnippetEditorController {
         commandLabel.translatesAutoresizingMaskIntoConstraints = false
         commandLabel.lineBreakMode = .byTruncatingTail
         commandLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        commandLabel.setContentHuggingPriority(.required, for: .vertical)
+        commandLabel.setContentCompressionResistancePriority(.required, for: .vertical)
         scriptTrustCommandLabel = commandLabel
 
         card.addSubview(icon)
@@ -81,6 +84,9 @@ extension SnippetEditorController {
         card.addSubview(approveButton)
         card.addSubview(detailLabel)
         card.addSubview(commandLabel)
+
+        let commandBottom = commandLabel.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -8)
+        commandBottom.priority = NSLayoutConstraint.Priority(999)
 
         NSLayoutConstraint.activate([
             icon.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
@@ -96,13 +102,14 @@ extension SnippetEditorController {
             approveButton.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
 
             detailLabel.topAnchor.constraint(equalTo: approveButton.bottomAnchor, constant: 5),
+            detailLabel.topAnchor.constraint(greaterThanOrEqualTo: titleLabel.bottomAnchor, constant: 5),
             detailLabel.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
             detailLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
 
             commandLabel.topAnchor.constraint(equalTo: detailLabel.bottomAnchor, constant: 4),
             commandLabel.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
             commandLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
-            commandLabel.bottomAnchor.constraint(lessThanOrEqualTo: card.bottomAnchor, constant: -8)
+            commandBottom
         ])
 
         return card
@@ -122,6 +129,7 @@ extension SnippetEditorController {
             scriptStatusBadge.isHidden = true
             scriptTrustCard?.isHidden = true
             scriptTrustHeightConstraint?.constant = 0
+            scriptTrustHeightConstraint?.isActive = true
             scriptTrustTopConstraint?.constant = 0
             stage.updateScriptState(
                 hasExecutable: false,
@@ -169,7 +177,7 @@ extension SnippetEditorController {
                 card.borderColorProvider = { DevTypeTheme.statusOrange.withAlphaComponent(0.38) }
             }
         }
-        scriptTrustHeightConstraint?.constant = 84
+        scriptTrustHeightConstraint?.isActive = false
         scriptTrustTopConstraint?.constant = 6
 
         if isApproved {
@@ -184,9 +192,11 @@ extension SnippetEditorController {
                 ? loc.s("editor.script.trust.approved.detail")
                 : loc.s("editor.script.trust.disabledGlobally")
             scriptTrustActionButton?.title = loc.s("editor.script.revoke")
+            scriptTrustActionButton?.symbol = nil
             scriptTrustActionButton?.buttonStyle = .secondary
             scriptTrustActionButton?.setAccessibilityLabel(loc.s("ax.editor.script.revoke"))
         } else {
+            let approveSymbol = BiometricGate.shared.availability().canGate ? "touchid" : "checkmark.shield"
             scriptTrustIconView?.image = DevTypeTheme.tintedSymbol(
                 "lock.shield.fill",
                 size: 13,
@@ -198,9 +208,11 @@ extension SnippetEditorController {
                 ? loc.s("editor.script.trust.unapproved.detail")
                 : loc.s("editor.script.trust.disabledGlobally")
             scriptTrustActionButton?.title = loc.s("editor.script.approve")
+            scriptTrustActionButton?.symbol = approveSymbol
             scriptTrustActionButton?.buttonStyle = .primary
             scriptTrustActionButton?.setAccessibilityLabel(loc.s("ax.editor.script.approve"))
         }
+        scriptTrustActionButton?.isEnabled = !isSaving && !isApprovingScript
 
         let summaryCommands = commands.map { "\($0.kind.rawValue): \($0.command)" }.joined(separator: "  •  ")
         scriptTrustCommandLabel?.stringValue = summaryCommands
@@ -218,7 +230,7 @@ extension SnippetEditorController {
     }
 
     @objc func scriptTrustActionTapped() {
-        guard !isSaving else { return }
+        guard !isSaving, !isApprovingScript else { return }
         let content = replacementView.string
         guard let hash = ScriptMacroExtractor.contentHash(for: content) else {
             refreshScriptTrustState()
@@ -252,26 +264,32 @@ extension SnippetEditorController {
             lastTestRunOutput = nil
             lastTestedScriptHash = nil
             refreshScriptTrustState()
+            announcement(loc.s("editor.script.trust.unapproved.title"))
             return
         }
 
         // One approval path for saved and unsaved snippets: the ledger owns the biometric gate and
         // persists the hash when there is a snippet ID, or hands it back for the save to bind.
+        isApprovingScript = true
+        scriptTrustActionButton?.isEnabled = false
+        rebuildKeyViewLoop()
         let title = titleField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        ScriptTrustLedger.shared.approveWithGate(
-            snippetID: existing?.id,
-            content: content,
-            snippetTitle: title.isEmpty ? triggerField.stringValue : title,
-            isSecret: false
+        scriptApprovalHandler(
+            existing?.id,
+            content,
+            title.isEmpty ? triggerField.stringValue : title
         ) { [weak self] (result: Result<String, ScriptApprovalError>) in
             guard let self else { return }
+            self.isApprovingScript = false
             switch result {
             case .success(let approvedHash):
                 self.pendingApprovedScriptHash = approvedHash
                 self.refreshScriptTrustState()
+                self.announcement(self.loc.s("editor.script.trust.approved.title"))
             case .failure(.biometricCancelled):
-                break
+                self.refreshScriptTrustState()
             case .failure:
+                self.refreshScriptTrustState()
                 ToastPanel.show(
                     self.loc.s("script.approval.failed"),
                     symbol: "exclamationmark.triangle.fill",

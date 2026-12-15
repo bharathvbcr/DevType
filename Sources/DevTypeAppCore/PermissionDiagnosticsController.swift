@@ -130,6 +130,7 @@ final class PermissionDiagnosticsController: NSViewController {
 
     // §6.1: this file had zero `loc.s` calls.
     private let loc = LocalizationManager.shared
+    let focusManager = WindowFocusManager()
 
     init(crashHistoryStore: CrashHistoryStore = .shared) {
         self.crashHistoryStore = crashHistoryStore
@@ -144,8 +145,20 @@ final class PermissionDiagnosticsController: NSViewController {
     // MARK: - Layout
 
     override func loadView() {
-        let root = NSView()
+        let root = ThemedSurfaceView()
         root.translatesAutoresizingMaskIntoConstraints = false
+        root.onDidMoveToWindow = { [weak self] window in
+            guard let self else { return }
+            if let window, self.parent == nil {
+                self.focusManager.attach(
+                    to: window,
+                    rootView: self.view,
+                    preferredInitialFirstResponder: { [weak self] in self?.logFilterField }
+                )
+            } else if window == nil {
+                self.focusManager.detach()
+            }
+        }
 
         let scrollView = NSScrollView()
         scrollView.translatesAutoresizingMaskIntoConstraints = false
@@ -491,6 +504,14 @@ final class PermissionDiagnosticsController: NSViewController {
             action: #selector(refreshDiagnosticLogs)
         )
         refreshLogsButton = refreshButton
+
+        // CapsuleButton hugs its title at required priority. These rows are stretched to the
+        // card's width (fillEqually + the width constraints below), so required hugging would
+        // instead pin the card — and through it the whole Recovery window content — to the sum
+        // of the button titles, squeezing every wrapping label above into a narrow column.
+        for button in [copyButton, exportButton, reportButton, refreshButton] {
+            button.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        }
 
         let primaryRow = NSStackView(views: [copyButton, exportButton])
         primaryRow.orientation = .horizontal
@@ -912,4 +933,11 @@ final class PermissionDiagnosticsController: NSViewController {
             panel.begin(completionHandler: finish)
         }
     }
+
+    // MARK: - Testing Hooks
+
+    var logFilterFieldForTesting: NSSearchField? { logFilterField }
+    var copyLogsButtonForTesting: CapsuleButton? { copyLogsButton }
+    var refreshLogsButtonForTesting: CapsuleButton? { refreshLogsButton }
+    var focusManagerForTesting: WindowFocusManager { focusManager }
 }

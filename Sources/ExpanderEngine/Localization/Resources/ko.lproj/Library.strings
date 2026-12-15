@@ -28,6 +28,8 @@
 "secrets.lockStatus.disabled" = "인증 꺼짐";
 "secrets.lockStatus.unavailable" = "인증 사용 불가";
 "secrets.lockStatus.axLabel" = "인증 상태";
+"secrets.ax.vaultUnlocked" = "비밀 보관함이 %@초 동안 잠금 해제되었습니다.";
+"secrets.ax.vaultLocked" = "비밀 보관함이 잠겼습니다.";
 "secrets.protection.title" = "보관함 보호";
 "secrets.protection.openPreferences" = "환경설정 열기…";
 "secrets.setup.title" = "보관함 설정 완료";
@@ -60,6 +62,8 @@
 "secrets.value.revealed" = "값이 화면에 표시되고 있습니다.";
 "secrets.value.concealed" = "비밀 값이 숨겨져 있습니다.";
 "secrets.value.keep" = "비워 두면 저장된 값이 유지됩니다.";
+"secrets.value.reveal.biometryHelp" = "저장된 비밀 값을 표시하려면 %@ 인증이 필요합니다.";
+"secrets.value.reveal.passwordHelp" = "저장된 비밀 값을 표시하려면 로그인 암호가 필요합니다.";
 "secrets.empty.title" = "아직 비밀이 없습니다";
 "secrets.empty.subtitle" = "비밀번호나 토큰을 여기에 보관하고 이 창이나 메뉴 막대에서 복사하세요.";
 "secrets.empty.noMatch.title" = "일치하는 비밀이 없습니다";
@@ -534,8 +538,15 @@
 "conflict.resolver.group" = "그룹: %@";
 "conflict.resolver.stale.title" = "다른 곳에서 스니펫이 변경됨";
 "conflict.resolver.stale.message" = "해당 스니펫이 더 이상 라이브러리에 없습니다. 충돌 목록을 새로 고쳤습니다.";
+"conflict.resolver.resolving" = "충돌 업데이트 중…";
+"conflict.resolver.badge.winner" = "우선";
+"conflict.resolver.badge.shadowed" = "가려짐";
+"conflict.resolver.badge.unusable" = "사용 불가";
 "conflict.resolver.ax.table" = "트리거 충돌";
-"conflict.resolver.ax.item" = "%@, 트리거 %@, 그룹 %@";
+"conflict.resolver.ax.item" = "%@, %@, 트리거 %@, 그룹 %@";
+"conflict.resolver.ax.winner" = "우선 적용 항목";
+"conflict.resolver.ax.updated.other" = "충돌 목록이 업데이트되었습니다. 남은 충돌 %1$d건(영향을 받는 스니펫 %2$d개).";
+"conflict.resolver.ax.resolvedAll" = "모든 트리거 충돌이 해결되었습니다.";
 "conflict.resolver.ax.rename" = "%@ 트리거 이름 변경";
 "conflict.resolver.ax.edit" = "%@ 편집";
 "conflict.resolver.ax.renameField" = "%@의 새 트리거";

@@ -35,6 +35,8 @@ final class HomeViewController: NSViewController {
     private var setupIncompleteBanner: NSView?
     private var resumeSetupBtn: CapsuleButton?
     private var setupBannerRecoveryBtn: CapsuleButton?
+    private var accessibilityOnlyBanner: NSView?
+    private var accessibilityOnlyFixPermissionsBtn: CapsuleButton?
     private var gettingStartedCard: NSView?
     private let checklistProgressPill = PillBadgeView(text: "", tint: DevTypeTheme.accent)
     private let checklistRowsStack = NSStackView()
@@ -49,6 +51,7 @@ final class HomeViewController: NSViewController {
     private var currentTapRunning: Bool {
         isTapRunningProvider?() ?? engine.isTapRunning
     }
+
     private let topStack = NSStackView()
     private let recentStack = NSStackView()
     private lazy var warningBanner = HomeConflictBannerView(
@@ -194,6 +197,11 @@ final class HomeViewController: NSViewController {
         setupIncompleteBanner = setupBanner
         mainStack.addArrangedSubview(setupBanner)
 
+        // Accessibility-Only Banner Card (shown when onboarding completed without Input Monitoring)
+        let axOnlyBanner = makeAccessibilityOnlyBanner()
+        accessibilityOnlyBanner = axOnlyBanner
+        mainStack.addArrangedSubview(axOnlyBanner)
+
         // 0. Getting Started Checklist Card (dismissible)
         let checklistCard = makeGettingStartedCard()
         gettingStartedCard = checklistCard
@@ -234,6 +242,7 @@ final class HomeViewController: NSViewController {
             root.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
 
             setupBanner.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
+            axOnlyBanner.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             checklistCard.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             statusCard.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             warningBanner.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
@@ -397,6 +406,91 @@ final class HomeViewController: NSViewController {
 
         card.setAccessibilityRole(.group)
         card.setAccessibilityLabel(loc.s("home.setupIncomplete.title"))
+        return card
+    }
+
+    private func makeAccessibilityOnlyBanner() -> NSView {
+        let card = GlassCardView(tint: DevTypeTheme.statusOrange.withAlphaComponent(0.12))
+        card.identifier = NSUserInterfaceItemIdentifier("home.accessibilityOnlyBanner")
+        card.translatesAutoresizingMaskIntoConstraints = false
+        card.isHidden = true
+        let content = card.contentView
+
+        let iconBadge = ThemedSurfaceView(
+            background: { DevTypeTheme.statusOrange.withAlphaComponent(0.18) },
+            border: { DevTypeTheme.statusOrange.withAlphaComponent(0.36) },
+            borderWidth: 1,
+            cornerRadius: 10,
+            observesDisplayOptions: true
+        )
+        iconBadge.translatesAutoresizingMaskIntoConstraints = false
+        iconBadge.setAccessibilityElement(false)
+
+        let icon = NSImageView(
+            image: DevTypeTheme.tintedSymbol(
+                "keyboard.badge.ellipsis",
+                size: 18,
+                weight: .semibold,
+                color: DevTypeTheme.statusOrange
+            ) ?? NSImage()
+        )
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        icon.setAccessibilityElement(false)
+        iconBadge.addSubview(icon)
+
+        let title = DevTypeTheme.makeLabel(
+            loc.s("home.axOnlyBanner.title"),
+            style: .body, weight: .semibold,
+            color: DevTypeTheme.textPrimary
+        )
+        title.translatesAutoresizingMaskIntoConstraints = false
+
+        let message = DevTypeTheme.makeLabel(
+            loc.s("home.axOnlyBanner.message"),
+            style: .footnote,
+            color: DevTypeTheme.textSecondary,
+            wrapping: true
+        )
+        message.translatesAutoresizingMaskIntoConstraints = false
+
+        let fixBtn = CapsuleButton(
+            title: loc.s("home.axOnlyBanner.action"),
+            style: .primary,
+            target: self,
+            action: #selector(setupBannerRecoveryTapped)
+        )
+        fixBtn.identifier = NSUserInterfaceItemIdentifier("home.accessibilityOnlyBanner.fixPermissions")
+        accessibilityOnlyFixPermissionsBtn = fixBtn
+
+        let textColumn = NSStackView(views: [title, message, fixBtn])
+        textColumn.orientation = .vertical
+        textColumn.alignment = .leading
+        textColumn.spacing = 4
+        textColumn.setCustomSpacing(10, after: message)
+        textColumn.translatesAutoresizingMaskIntoConstraints = false
+
+        content.addSubview(iconBadge)
+        content.addSubview(textColumn)
+
+        NSLayoutConstraint.activate([
+            iconBadge.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
+            iconBadge.topAnchor.constraint(equalTo: content.topAnchor, constant: 14),
+            iconBadge.widthAnchor.constraint(equalToConstant: 36),
+            iconBadge.heightAnchor.constraint(equalToConstant: 36),
+
+            icon.centerXAnchor.constraint(equalTo: iconBadge.centerXAnchor),
+            icon.centerYAnchor.constraint(equalTo: iconBadge.centerYAnchor),
+
+            textColumn.leadingAnchor.constraint(equalTo: iconBadge.trailingAnchor, constant: 12),
+            textColumn.topAnchor.constraint(equalTo: content.topAnchor, constant: 14),
+            textColumn.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
+            textColumn.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -14),
+
+            message.widthAnchor.constraint(equalTo: textColumn.widthAnchor)
+        ])
+
+        card.setAccessibilityRole(.group)
+        card.setAccessibilityLabel(loc.s("home.axOnlyBanner.title"))
         return card
     }
 
@@ -1031,9 +1125,14 @@ final class HomeViewController: NSViewController {
         let liveExpansionReady = snapshot.canListenTap && tapRunning && engine.isEnabled
         isLiveExpansionReady = liveExpansionReady
 
-        let showSetupIncompleteBanner = ProcessIdentity.isOnboardingDeferred(defaults: defaults)
-            && !ProcessIdentity.isOnboardingCompleted(defaults: defaults)
+        let posture = ProcessIdentity.onboardingPosture(defaults: defaults)
+        let showSetupIncompleteBanner = posture == .deferred
         setupIncompleteBanner?.isHidden = !showSetupIncompleteBanner
+
+        let showAccessibilityOnlyBanner = posture == .completedAccessibilityOnly
+            && snapshot.canUseAX
+            && !snapshot.canListenTap
+        accessibilityOnlyBanner?.isHidden = !showAccessibilityOnlyBanner
 
         refreshChecklist(liveListeningActive: liveExpansionReady)
         refreshStarterTriggerChips(liveListeningActive: liveExpansionReady)
@@ -1092,6 +1191,8 @@ final class HomeViewController: NSViewController {
     var setupIncompleteBannerForTesting: NSView? { setupIncompleteBanner }
     var resumeSetupButtonForTesting: NSButton? { resumeSetupBtn }
     var setupBannerRecoveryButtonForTesting: NSButton? { setupBannerRecoveryBtn }
+    var accessibilityOnlyBannerForTesting: NSView? { accessibilityOnlyBanner }
+    var accessibilityOnlyFixPermissionsButtonForTesting: NSButton? { accessibilityOnlyFixPermissionsBtn }
 
     private func refreshChecklist(liveListeningActive: Bool? = nil) {
         guard !isRefreshingChecklist else { return }
@@ -1463,7 +1564,7 @@ final class HomeConflictBannerPrimaryButton: NSButton {
     var onHoverChanged: ((Bool) -> Void)?
     private let messageLabel = DevTypeTheme.makeLabel(
         "",
-        font: DevTypeTheme.font(.caption),
+        style: .caption,
         color: DevTypeTheme.statusOrange,
         wrapping: true
     )
@@ -1541,14 +1642,25 @@ final class HomeConflictBannerPrimaryButton: NSButton {
     override func mouseEntered(with event: NSEvent) { onHoverChanged?(true) }
     override func mouseExited(with event: NSEvent) { onHoverChanged?(false) }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        dtAttachFocusRing()
+    }
+
     override func becomeFirstResponder() -> Bool {
-        needsDisplay = true
-        return super.becomeFirstResponder()
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            dtFocusRingDidBecomeFirstResponder()
+        }
+        return accepted
     }
 
     override func resignFirstResponder() -> Bool {
-        needsDisplay = true
-        return super.resignFirstResponder()
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            dtFocusRingDidResignFirstResponder()
+        }
+        return resigned
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -1558,8 +1670,11 @@ final class HomeConflictBannerPrimaryButton: NSButton {
 
 /// Single focusable checklist row control so clicking anywhere on the row or pressing
 /// Space/Return activates the step with one Tab stop and zero nested buttons.
-final class HomeChecklistRowButton: NSButton {
+final class HomeChecklistRowButton: NSButton, ThemeReactive {
     private var hovering = false { didSet { updateAppearance() } }
+    private let checklistTitle: String
+    private let isCompleted: Bool
+    private let titleLabel: NSTextField
 
     init(
         title: String,
@@ -1572,6 +1687,14 @@ final class HomeChecklistRowButton: NSButton {
         target: AnyObject?,
         action: Selector
     ) {
+        self.checklistTitle = title
+        self.isCompleted = completed
+        self.titleLabel = DevTypeTheme.makeLabel(
+            completed ? "" : title,
+            style: .callout,
+            weight: completed ? .regular : .medium,
+            color: completed ? DevTypeTheme.textSecondary : DevTypeTheme.textPrimary
+        )
         super.init(frame: .zero)
         isBordered = false
         self.title = ""
@@ -1590,20 +1713,6 @@ final class HomeChecklistRowButton: NSButton {
         icon.translatesAutoresizingMaskIntoConstraints = false
         icon.setAccessibilityElement(false)
 
-        let titleLabel = DevTypeTheme.makeLabel(
-            "",
-            font: DevTypeTheme.font(.callout, completed ? .regular : .medium),
-            color: completed ? DevTypeTheme.textSecondary : DevTypeTheme.textPrimary
-        )
-        var attrs: [NSAttributedString.Key: Any] = [
-            .font: DevTypeTheme.font(.callout, completed ? .regular : .medium),
-            .foregroundColor: completed ? DevTypeTheme.textSecondary : DevTypeTheme.textPrimary
-        ]
-        if completed {
-            attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
-            attrs[.strikethroughColor] = DevTypeTheme.textSecondary
-        }
-        titleLabel.attributedStringValue = NSAttributedString(string: title, attributes: attrs)
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         titleLabel.setAccessibilityElement(false)
 
@@ -1616,7 +1725,7 @@ final class HomeChecklistRowButton: NSButton {
         if let subtitle, !subtitle.isEmpty {
             let subLabel = DevTypeTheme.makeLabel(
                 subtitle,
-                font: DevTypeTheme.font(.caption),
+                style: .caption,
                 color: DevTypeTheme.textTertiary
             )
             subLabel.setAccessibilityElement(false)
@@ -1629,7 +1738,7 @@ final class HomeChecklistRowButton: NSButton {
         if let detailSubtitle, !detailSubtitle.isEmpty {
             let detailLabel = DevTypeTheme.makeLabel(
                 detailSubtitle,
-                font: DevTypeTheme.font(.caption2),
+                style: .caption2,
                 color: DevTypeTheme.textSecondary,
                 wrapping: true
             )
@@ -1691,7 +1800,23 @@ final class HomeChecklistRowButton: NSButton {
             labelParts.append(actionBadgeTitle)
         }
         setAccessibilityLabel(labelParts.joined(separator: ", "))
+        ThemeEngine.shared.register(self)
         updateAppearance()
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        if isCompleted {
+            titleLabel.attributedStringValue = NSAttributedString(
+                string: checklistTitle,
+                attributes: [
+                    .font: snapshot.font(for: .callout, weight: .regular),
+                    .foregroundColor: DevTypeTheme.textSecondary,
+                    .strikethroughStyle: NSUnderlineStyle.single.rawValue,
+                    .strikethroughColor: DevTypeTheme.textSecondary
+                ]
+            )
+            titleLabel.invalidateIntrinsicContentSize()
+        }
     }
 
     @available(*, unavailable)
@@ -1718,14 +1843,25 @@ final class HomeChecklistRowButton: NSButton {
     override func mouseEntered(with event: NSEvent) { hovering = true }
     override func mouseExited(with event: NSEvent) { hovering = false }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        dtAttachFocusRing()
+    }
+
     override func becomeFirstResponder() -> Bool {
-        needsDisplay = true
-        return super.becomeFirstResponder()
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            dtFocusRingDidBecomeFirstResponder()
+        }
+        return accepted
     }
 
     override func resignFirstResponder() -> Bool {
-        needsDisplay = true
-        return super.resignFirstResponder()
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            dtFocusRingDidResignFirstResponder()
+        }
+        return resigned
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -1830,14 +1966,25 @@ final class HomeSnippetRowButton: NSButton {
     override func mouseEntered(with event: NSEvent) { hovering = true }
     override func mouseExited(with event: NSEvent) { hovering = false }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        dtAttachFocusRing()
+    }
+
     override func becomeFirstResponder() -> Bool {
-        needsDisplay = true
-        return super.becomeFirstResponder()
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            dtFocusRingDidBecomeFirstResponder()
+        }
+        return accepted
     }
 
     override func resignFirstResponder() -> Bool {
-        needsDisplay = true
-        return super.resignFirstResponder()
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            dtFocusRingDidResignFirstResponder()
+        }
+        return resigned
     }
 
     override func draw(_ dirtyRect: NSRect) {

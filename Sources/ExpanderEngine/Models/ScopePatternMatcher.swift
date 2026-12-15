@@ -89,7 +89,13 @@ public enum ScopePatternMatcher {
     /// - A rule naming a host browser (e.g. `com.google.Chrome`) matches both Chrome and Chrome PWAs
     ///   (`com.google.Chrome.app.<32>`), and `com.apple.Safari` matches Safari Web Apps.
     /// - A rule naming a specific PWA bundle ID matches only that exact PWA (case-insensitively).
+    /// - A rule equal to the bundle ID (case-insensitively) always matches, before any trimming:
+    ///   a frontmost bundle of only spaces is a real bundle, and a rule naming it literally still
+    ///   matches it (as `AppScoped.appliesTo` did before rules were trimmed).
     public static func matchesBundleID(_ bundleID: String, rule: String) -> Bool {
+        if !rule.isEmpty, bundleID.caseInsensitiveCompare(rule) == .orderedSame {
+            return true
+        }
         let trimmedRule = rule.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedRule.isEmpty else { return false }
         if bundleID.caseInsensitiveCompare(trimmedRule) == .orderedSame {

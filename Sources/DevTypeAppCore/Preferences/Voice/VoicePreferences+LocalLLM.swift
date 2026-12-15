@@ -98,6 +98,7 @@ extension VoicePreferencesViewController {
     @objc private func localLLMEndpointChanged() {
         invalidateLocalModelScan(resetPresentation: true)
         if commitLocalLLMEndpointField() {
+            AITransformRouter.shared.invalidateLocalAvailabilityCache(warmUp: true)
             refreshLocalAIReadinessAfterConfigurationChange()
         }
     }
