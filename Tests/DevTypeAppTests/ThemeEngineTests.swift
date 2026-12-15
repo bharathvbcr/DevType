@@ -192,8 +192,31 @@ final class ThemeEngineTests: XCTestCase {
         let row = RoundedSelectionRowView()
         row.isSelected = true
         let recorder = ShortcutRecorderView(shortcut: .inlineSearchDefault, accessibilityLabel: "Inline search shortcut")
+        let starterChip = StarterTriggerChipButton(
+            snippet: SnippetModel(title: "Signature", triggerKeyword: ";sig", replacementText: "Best"),
+            target: nil,
+            action: nil
+        )
+        let surface = ThemedSurfaceView(
+            background: { DevTypeTheme.editorWellBackground },
+            border: { DevTypeTheme.subtleControlBorder },
+            borderWidth: 1
+        )
+        let imageView = ThemedImageView(
+            border: { DevTypeTheme.subtleControlBorder },
+            borderWidth: 1
+        )
+        let button = ThemedButton(
+            background: { DevTypeTheme.subtleControlFill },
+            border: { DevTypeTheme.subtleControlBorder },
+            borderWidth: 1
+        )
+        let scrollView = ThemedScrollView(
+            border: { DevTypeTheme.hairline },
+            borderWidth: 1
+        )
 
-        let stack = NSStackView(views: [capsule, iconButton, splitButton, pill, keyCap, row, recorder])
+        let stack = NSStackView(views: [capsule, iconButton, splitButton, pill, keyCap, row, recorder, starterChip, surface, imageView, button, scrollView])
         let window = hostInWindow(stack)
         window.appearance = NSAppearance(named: .darkAqua)
 
@@ -208,9 +231,15 @@ final class ThemeEngineTests: XCTestCase {
         )
         let normalKeyCapBorder = keyCap.layer?.borderWidth ?? 0
         let normalRecorderHeight = recorder.intrinsicContentSize.height
+        XCTAssertEqual(starterChip.layer?.borderWidth ?? 0, 1.0, accuracy: 0.001)
+        XCTAssertEqual(surface.layer?.borderWidth ?? 0, 1.0, accuracy: 0.001)
+        XCTAssertEqual(imageView.layer?.borderWidth ?? 0, 1.0, accuracy: 0.001)
+        XCTAssertEqual(button.layer?.borderWidth ?? 0, 1.0, accuracy: 0.001)
+        XCTAssertEqual(scrollView.layer?.borderWidth ?? 0, 1.0, accuracy: 0.001)
         XCTAssertFalse(pill.isShowingNonColorGlyph)
         XCTAssertFalse(row.isShowingSelectionIndicatorBar)
 
+        window.appearance = NSAppearance(named: .accessibilityHighContrastDarkAqua)
         ThemeEngine.shared.applySimulatedSnapshot(
             ThemeSnapshot(
                 textScale: 1.25,
@@ -230,6 +259,11 @@ final class ThemeEngineTests: XCTestCase {
             "RoundedSelectionRowView must show its selection indicator bar under high contrast / differentiateWithoutColor"
         )
         XCTAssertGreaterThan(keyCap.layer?.borderWidth ?? 0, normalKeyCapBorder)
+        XCTAssertEqual(starterChip.layer?.borderWidth ?? 0, 1.5, accuracy: 0.001)
+        XCTAssertEqual(surface.layer?.borderWidth ?? 0, 1.5, accuracy: 0.001)
+        XCTAssertEqual(imageView.layer?.borderWidth ?? 0, 1.5, accuracy: 0.001)
+        XCTAssertEqual(button.layer?.borderWidth ?? 0, 1.5, accuracy: 0.001)
+        XCTAssertEqual(scrollView.layer?.borderWidth ?? 0, 1.5, accuracy: 0.001)
         XCTAssertGreaterThan(recorder.intrinsicContentSize.height, normalRecorderHeight)
         XCTAssertGreaterThan(capsule.intrinsicContentSize.height, 28)
         XCTAssertGreaterThan(iconButton.intrinsicContentSize.height, 26)
@@ -1018,6 +1052,7 @@ final class ThemeEngineTests: XCTestCase {
             reduceMotion: false,
             differentiateWithoutColor: true
         )
+        window.appearance = NSAppearance(named: .accessibilityHighContrastDarkAqua)
         ThemeEngine.shared.applySimulatedSnapshot(maximumSnapshot)
 
         XCTAssertGreaterThan(toggleChip.intrinsicContentSize.height, baseToggleHeight)
