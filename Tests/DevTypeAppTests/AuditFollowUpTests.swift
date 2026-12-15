@@ -318,8 +318,11 @@ final class AuditFollowUpTests: XCTestCase {
         let hud = try source("Sources/DevTypeAppCore/VoiceHUDPanel.swift")
         let accessibility = try source("Sources/DevTypeAppCore/AccessibilitySupport.swift")
 
-        XCTAssertTrue(
-            hud.contains("DevTypeAccessibility.announce(message, priority: priority)"),
+        XCTAssertNotNil(
+            hud.range(
+                of: #"DevTypeAccessibility\.announce\(\s*message,\s*priority: priority"#,
+                options: .regularExpression
+            ),
             "VoiceHUDPanel must wire priority-aware VoiceOver announcements"
         )
         XCTAssertTrue(
