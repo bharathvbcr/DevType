@@ -173,7 +173,10 @@ final class ClipboardResidencyTests: XCTestCase {
         var posters: Set<String> = []
         for case let url as URL in files where url.pathExtension == "swift" {
             guard let raw = try? String(contentsOf: url, encoding: .utf8) else { continue }
-            guard SourceContractTests.strippingComments(raw).contains("postCmdVKeyEvents") else { continue }
+            // PR #271 routes the broker's paste through `postPasteChordAsync` so a per-app paste
+            // shortcut can replace ⌘V; both entry points post a paste chord.
+            let code = SourceContractTests.strippingComments(raw)
+            guard code.contains("postCmdVKeyEvents") || code.contains("postPasteChord") else { continue }
             // A `Type+Role.swift` hit is attributed to its `Type.swift` owner.
             let relative = String(url.path.dropFirst(SourceTree.root.path.count + 1))
             posters.insert((SourceTree.familyPrimary(of: relative) as NSString).lastPathComponent)
