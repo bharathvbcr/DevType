@@ -209,6 +209,15 @@ class DocClaimsTests(unittest.TestCase):
         self.assertTrue(any("docs/index.html" in e and "off by default" in e for e in errors), errors)
         self.assertTrue(any("docs/USER_GUIDE.md" in e and "opt-in update check" in e for e in errors), errors)
 
+    def test_retired_updater_claims_in_development_guide_are_rejected(self):
+        self.emit_fixture("v1.2.0")
+        (self.repo / "docs/DEVELOPMENT.md").write_text(
+            "- **Automatic update checks are off by default.** Enable them in Preferences.\n",
+            encoding="utf-8",
+        )
+        errors = VERIFY.verify_repo(self.repo)
+        self.assertTrue(any("docs/DEVELOPMENT.md" in e and "off by default" in e for e in errors), errors)
+
     def write_manifest(self, version: str, extra: dict | None = None) -> None:
         payload = {"version": version}
         if extra:

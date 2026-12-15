@@ -204,7 +204,13 @@ def verify_capabilities_agreement(repo_root: Path, claims: dict) -> list[str]:
 def verify_docs(repo_root: Path) -> list[str]:
     errors: list[str] = []
     doc_paths: list[Path] = []
-    for rel_doc in ("docs/ARCHITECTURE.md", "SECURITY.md", "docs/index.html", "docs/USER_GUIDE.md"):
+    for rel_doc in (
+        "docs/ARCHITECTURE.md",
+        "docs/DEVELOPMENT.md",
+        "SECURITY.md",
+        "docs/index.html",
+        "docs/USER_GUIDE.md",
+    ):
         doc_path = repo_root / rel_doc
         if doc_path.is_file():
             doc_paths.append(doc_path)
