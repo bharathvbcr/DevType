@@ -9,12 +9,12 @@ final class StatusItemPresentationTests: XCTestCase {
     private func presentation(
         display: EngineDisplayStatus = .secure,
         secure: Bool = true,
-        speaking: Bool = false,
+        speechState: SpeechPlaybackState = .idle,
         highlighted: Bool = false
     ) -> StatusItemPresentation {
         StatusItemPresentation(
             display: display, snapshot: snapshot, isSecureInputActive: secure,
-            isSpeaking: speaking,
+            speechState: speechState,
             urgentInject: false, libraryUnhealthy: false,
             differentiateWithoutColor: false, highlighted: highlighted
         )
@@ -79,14 +79,22 @@ final class StatusItemPresentationTests: XCTestCase {
 
     func testReusingButtonClearsSecretTitleAndHelpWhenFocusLeaves() {
         let button = NSButton()
+        let pausedHelp = LocalizationManager.shared.s(
+            "status.speaking.pausedStopHelp",
+            LocalizationManager.shared.s("menu.stopSpeaking")
+        )
         for _ in 0..<100 {
             presentation().apply(to: button)
             XCTAssertFalse(button.title.isEmpty)
-            presentation(display: .active, secure: false).apply(to: button)
+            presentation(display: .active, secure: false, speechState: .paused).apply(to: button)
+            XCTAssertEqual(button.toolTip, pausedHelp)
+            presentation(display: .active, secure: false, speechState: .idle).apply(to: button)
             XCTAssertEqual(button.title, "")
             XCTAssertEqual(button.imagePosition, .imageOnly)
+            XCTAssertEqual(button.accessibilityRole(), .menuButton)
             XCTAssertEqual(button.accessibilityValue() as? String, LocalizationManager.shared.s("status.active"))
             XCTAssertFalse(button.accessibilityHelp()?.contains("⌘V") == true)
+            XCTAssertNotEqual(button.toolTip, pausedHelp)
             presentation(display: .paused, secure: false).apply(to: button)
             XCTAssertEqual(button.accessibilityValue() as? String, LocalizationManager.shared.s("status.paused"))
         }
@@ -143,15 +151,26 @@ final class StatusItemPresentationTests: XCTestCase {
         let copy = LocalizationManager.shared.s("menu.copySecret")
         let stop = LocalizationManager.shared.s("menu.stopSpeaking")
         let speakingStatus = LocalizationManager.shared.s("status.speaking")
+        let pausedStatus = LocalizationManager.shared.s("status.paused")
+        let speakingHelp = LocalizationManager.shared.s("status.speaking.stopHelp", stop)
+        let pausedHelp = LocalizationManager.shared.s("status.speaking.pausedStopHelp", stop)
+
+        let speakingPresentation = presentation(display: .active, secure: false, speechState: .speaking)
+        let pausedPresentation = presentation(display: .active, secure: false, speechState: .paused)
+        XCTAssertNotEqual(
+            speakingPresentation.image.tiffRepresentation,
+            pausedPresentation.image.tiffRepresentation,
+            "Paused playback must render a distinct pause.circle symbol instead of speaker.wave.2.fill"
+        )
 
         for secure in [false, true] {
-            for speaking in [false, true] {
+            for speechState in [SpeechPlaybackState.idle, .speaking, .paused] {
                 for display in [EngineDisplayStatus.active, .paused, .needsPermissions, .tapFailed, .secure] {
                     let subject = StatusItemPresentation(
                         display: display,
                         snapshot: snapshot,
                         isSecureInputActive: secure,
-                        isSpeaking: speaking,
+                        speechState: speechState,
                         urgentInject: false,
                         libraryUnhealthy: false,
                         differentiateWithoutColor: false,
@@ -165,24 +184,35 @@ final class StatusItemPresentationTests: XCTestCase {
                     subject.apply(to: button)
 
                     XCTAssertEqual(subject.offersCopySecret, secure)
-                    XCTAssertEqual(subject.offersStopSpeaking, !secure && speaking)
+                    XCTAssertEqual(subject.offersStopSpeaking, !secure && speechState.isActive)
                     XCTAssertEqual(
                         button.accessibilityRole(),
-                        (secure || speaking) ? .button : .menuButton
+                        (secure || speechState.isActive) ? .button : .menuButton
                     )
-                    XCTAssertEqual(subject.headerStatusName, speaking ? speakingStatus : subject.statusName)
-                    XCTAssertEqual(subject.headerStatusColor, speaking ? DevTypeTheme.statusBlue : subject.statusColor)
+
+                    switch speechState {
+                    case .idle:
+                        XCTAssertEqual(subject.headerStatusName, subject.statusName)
+                        XCTAssertEqual(subject.headerStatusColor, subject.statusColor)
+                    case .speaking:
+                        XCTAssertEqual(subject.headerStatusName, speakingStatus)
+                        XCTAssertEqual(subject.headerStatusColor, DevTypeTheme.statusBlue)
+                    case .paused:
+                        XCTAssertEqual(subject.headerStatusName, pausedStatus)
+                        XCTAssertEqual(subject.headerStatusColor, DevTypeTheme.statusGray)
+                    }
 
                     if secure {
                         XCTAssertEqual(button.title, " \(copy)")
                         XCTAssertEqual(button.accessibilityValue() as? String, copy)
-                    } else if speaking {
+                    } else if speechState.isActive {
+                        let expectedHelp = speechState == .paused ? pausedHelp : speakingHelp
                         XCTAssertEqual(button.title, " \(stop)")
                         XCTAssertEqual(button.imagePosition, .imageLeading)
                         XCTAssertTrue(button.image?.isTemplate == true)
                         XCTAssertEqual(button.accessibilityValue() as? String, stop)
-                        XCTAssertTrue(button.toolTip?.contains(stop) == true)
-                        XCTAssertTrue(button.accessibilityHelp()?.contains(stop) == true)
+                        XCTAssertTrue(button.toolTip?.contains(expectedHelp) == true)
+                        XCTAssertTrue(button.accessibilityHelp()?.contains(expectedHelp) == true)
                         if display.requiresAction {
                             XCTAssertTrue(button.accessibilityHelp()?.contains(subject.statusName) == true)
                             XCTAssertTrue(button.toolTip?.contains(enginePresentation.toolTip) == true)
@@ -202,7 +232,7 @@ final class StatusItemPresentationTests: XCTestCase {
         let active = LocalizationManager.shared.s("status.active")
         let paused = LocalizationManager.shared.s("status.paused")
         for _ in 0..<100 {
-            let speaking = presentation(display: .active, secure: false, speaking: true)
+            let speaking = presentation(display: .active, secure: false, speechState: .speaking)
             speaking.apply(to: button)
             XCTAssertTrue(speaking.offersStopSpeaking)
             XCTAssertEqual(button.title, " \(stop)")
@@ -210,7 +240,16 @@ final class StatusItemPresentationTests: XCTestCase {
             XCTAssertEqual(button.accessibilityRole(), .button)
             XCTAssertEqual(button.accessibilityValue() as? String, stop)
 
-            let restoredActive = presentation(display: .active, secure: false, speaking: false)
+            let speechPaused = presentation(display: .active, secure: false, speechState: .paused)
+            speechPaused.apply(to: button)
+            XCTAssertTrue(speechPaused.offersStopSpeaking)
+            XCTAssertEqual(speechPaused.headerStatusName, paused)
+            XCTAssertEqual(speechPaused.headerStatusColor, DevTypeTheme.statusGray)
+            XCTAssertEqual(button.title, " \(stop)")
+            XCTAssertEqual(button.accessibilityRole(), .button)
+            XCTAssertEqual(button.toolTip, LocalizationManager.shared.s("status.speaking.pausedStopHelp", stop))
+
+            let restoredActive = presentation(display: .active, secure: false, speechState: .idle)
             restoredActive.apply(to: button)
             XCTAssertFalse(restoredActive.offersStopSpeaking)
             XCTAssertEqual(button.title, "")
@@ -219,7 +258,7 @@ final class StatusItemPresentationTests: XCTestCase {
             XCTAssertEqual(button.accessibilityValue() as? String, active)
             XCTAssertEqual(button.toolTip, LocalizationManager.shared.s("status.tooltip.active"))
 
-            let restoredPaused = presentation(display: .paused, secure: false, speaking: false)
+            let restoredPaused = presentation(display: .paused, secure: false, speechState: .idle)
             restoredPaused.apply(to: button)
             XCTAssertEqual(button.accessibilityRole(), .menuButton)
             XCTAssertEqual(button.accessibilityValue() as? String, paused)
@@ -229,39 +268,49 @@ final class StatusItemPresentationTests: XCTestCase {
     func testStatusItemContextSpeakingTransitionsAndSecureInputPrecedence() {
         var context = StatusItemContext()
         for _ in 0..<1_000 {
-            context.refresh(secureInputActive: false, isSpeaking: true)
-            XCTAssertTrue(context.isSpeaking)
+            context.refresh(secureInputActive: false, speechState: .speaking)
+            XCTAssertEqual(context.speechState, .speaking)
             XCTAssertTrue(context.offersStopSpeaking)
             XCTAssertFalse(context.offersCopySecret)
 
-            context.refresh(secureInputActive: true, isSpeaking: true)
-            XCTAssertTrue(context.isSpeaking)
+            context.refresh(secureInputActive: false, speechState: .paused)
+            XCTAssertEqual(context.speechState, .paused)
+            XCTAssertTrue(context.offersStopSpeaking)
+            XCTAssertFalse(context.offersCopySecret)
+
+            context.refresh(secureInputActive: true, speechState: .paused)
+            XCTAssertEqual(context.speechState, .paused)
             XCTAssertTrue(context.offersCopySecret)
             XCTAssertFalse(context.offersStopSpeaking)
 
-            context.refresh(secureInputActive: false, isSpeaking: true)
-            XCTAssertTrue(context.isSpeaking)
+            context.refresh(secureInputActive: true, speechState: .speaking)
+            XCTAssertEqual(context.speechState, .speaking)
+            XCTAssertTrue(context.offersCopySecret)
+            XCTAssertFalse(context.offersStopSpeaking)
+
+            context.refresh(secureInputActive: false, speechState: .speaking)
+            XCTAssertEqual(context.speechState, .speaking)
             XCTAssertTrue(context.offersStopSpeaking)
             XCTAssertFalse(context.offersCopySecret)
 
-            context.refresh(secureInputActive: false, isSpeaking: false)
-            XCTAssertFalse(context.isSpeaking)
+            context.refresh(secureInputActive: false, speechState: .idle)
+            XCTAssertEqual(context.speechState, .idle)
             XCTAssertFalse(context.offersStopSpeaking)
             XCTAssertFalse(context.offersCopySecret)
         }
 
-        context.refresh(secureInputActive: true, isSpeaking: true)
-        context.openMenu(secureInputActive: false, isSpeaking: true)
+        context.refresh(secureInputActive: true, speechState: .speaking)
+        context.openMenu(secureInputActive: false, speechState: .paused)
         XCTAssertTrue(context.offersCopySecret)
         XCTAssertFalse(context.offersStopSpeaking)
-        XCTAssertTrue(context.isSpeaking)
-        context.refresh(secureInputActive: false, isSpeaking: false)
+        XCTAssertEqual(context.speechState, .paused)
+        context.refresh(secureInputActive: false, speechState: .idle)
         XCTAssertTrue(context.offersCopySecret)
-        XCTAssertFalse(context.isSpeaking)
+        XCTAssertEqual(context.speechState, .idle)
         XCTAssertFalse(context.offersStopSpeaking)
-        context.closeMenu(secureInputActive: false, isSpeaking: false)
+        context.closeMenu(secureInputActive: false, speechState: .idle)
         XCTAssertFalse(context.offersCopySecret)
-        XCTAssertFalse(context.isSpeaking)
+        XCTAssertEqual(context.speechState, .idle)
         XCTAssertFalse(context.offersStopSpeaking)
     }
 
@@ -269,10 +318,13 @@ final class StatusItemPresentationTests: XCTestCase {
         let button = NSButton()
         let openMenuTitle = LocalizationManager.shared.s("ax.status.item.openMenu")
 
-        presentation(display: .secure, secure: true, speaking: false).apply(to: button)
+        presentation(display: .secure, secure: true, speechState: .idle).apply(to: button)
         XCTAssertTrue(button.accessibilityHelp()?.contains(openMenuTitle) == true)
 
-        presentation(display: .active, secure: false, speaking: true).apply(to: button)
+        presentation(display: .active, secure: false, speechState: .speaking).apply(to: button)
+        XCTAssertTrue(button.accessibilityHelp()?.contains(openMenuTitle) == true)
+
+        presentation(display: .active, secure: false, speechState: .paused).apply(to: button)
         XCTAssertTrue(button.accessibilityHelp()?.contains(openMenuTitle) == true)
     }
 

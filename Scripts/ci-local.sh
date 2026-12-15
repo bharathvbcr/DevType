@@ -45,7 +45,7 @@ echo "==> 2. Running SwiftPM Unit Tests"
 env -u DEVTYPE_BENCH -u DEVTYPE_AI_EVAL "${ROOT}/Scripts/test.sh" -v
 
 echo "==> 2b. Benchmark regression gate (release)"
-# Tier 1 always-on algorithmic checks ran in step 2. Step 2b runs all seven DEVTYPE_BENCH=1
+# Tier 1 always-on algorithmic checks ran in step 2. Step 2b runs all eight DEVTYPE_BENCH=1
 # release suites via Scripts/run-benchmarks.sh, emits a JSON report, and compares against
 # docs/benchmarks/release-baseline.json (see docs/DEVELOPMENT.md "Benchmark regression gate").
 if [[ "${DEVTYPE_BENCH:-}" == "1" ]]; then
@@ -53,7 +53,8 @@ if [[ "${DEVTYPE_BENCH:-}" == "1" ]]; then
   "${ROOT}/Scripts/run-benchmarks.sh" --output "${BENCH_REPORT}"
   python3 "${ROOT}/Scripts/check-benchmark-baseline.py" \
     --baseline "${ROOT}/docs/benchmarks/release-baseline.json" \
-    --current "${BENCH_REPORT}"
+    --current "${BENCH_REPORT}" \
+    --strict-new
   python3 "${ROOT}/Scripts/emit-devtype-claims.py" --report "${BENCH_REPORT}"
 else
   echo "  SKIPPED: DEVTYPE_BENCH=1 is not set, so the release benchmark gate did NOT run."

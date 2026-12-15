@@ -9,19 +9,22 @@ public struct SynthesisVoiceCandidate: Equatable, Hashable, Sendable {
     public let language: String
     public let quality: Int
     public let isThirdPartyAudioUnitExtension: Bool
+    public let isNoveltyVoice: Bool
 
     public init(
         identifier: String,
         name: String,
         language: String,
         quality: Int = 1,
-        isThirdPartyAudioUnitExtension: Bool = false
+        isThirdPartyAudioUnitExtension: Bool = false,
+        isNoveltyVoice: Bool = false
     ) {
         self.identifier = identifier
         self.name = name
         self.language = language
         self.quality = quality
         self.isThirdPartyAudioUnitExtension = isThirdPartyAudioUnitExtension
+        self.isNoveltyVoice = isNoveltyVoice
     }
 
     public init(voice: AVSpeechSynthesisVoice) {
@@ -33,6 +36,7 @@ public struct SynthesisVoiceCandidate: Equatable, Hashable, Sendable {
         // Built-in Apple system voices use the `com.apple.` identifier namespace;
         // third-party `AVSpeechSynthesisProviderAudioUnit` extensions use their own bundle prefix.
         self.isThirdPartyAudioUnitExtension = !id.hasPrefix(OnDeviceVoiceFilter.appleVoicePrefix)
+        self.isNoveltyVoice = voice.voiceTraits.contains(.isNoveltyVoice)
     }
 }
 
