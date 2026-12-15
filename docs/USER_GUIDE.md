@@ -128,7 +128,13 @@ Alex
 ```
 Typing the trigger opens a dialog for the field values before expansion. Multi-line (`%fillarea%`), drop-down (`%fillpopup%`), and optional sections (`%fillpart%…%fillpartend%`) are supported too.
 
-For the full list of tags and modifiers, see the [Macro Reference Guide](MACRO_REFERENCE.md).
+### Parameterized Triggers
+You can embed typed wildcard slots directly in a trigger — such as `:pr{num:digits}` with a body of `https://github.com/org/repo/pull/{{num}}` — so typing `:pr42` followed by a delimiter expands to `https://github.com/org/repo/pull/42`. Parameterized triggers require at least a 2-character literal prefix, support up to 2 slots (`digits`, `word`, `alnum`, `any`) separated by a literal, and are capped at **128** compiled parameterized triggers per library (triggers past 128 do not fire and are reported in diagnostics).
+
+### Trailing Keystroke Macros (`%key:`)
+Keystroke macros such as `%key:enter%` and `%key:tab%` work **only as trailing keys** at the very end of a snippet after all text and other macros. Inline `%key:` tokens placed before text, a caret, or another macro are refused rather than typed out of order.
+
+For the full list of tags, modifiers, and parameterized trigger rules, see the [Macro Reference Guide](MACRO_REFERENCE.md).
 
 ---
 

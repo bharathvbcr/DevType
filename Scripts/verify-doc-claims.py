@@ -44,6 +44,14 @@ RETIRED_DOC_CLAIMS: list[tuple[re.Pattern[str], str]] = [
         re.compile(r"\(1\.57 s measured\)", re.IGNORECASE),
         "Unqualified synthetic test figure; specify the 1.5 s blocked-main test context",
     ),
+    (
+        re.compile(r"\bPermission Diagnostics\b", re.IGNORECASE),
+        "Retired menu item; use Status Menu -> Troubleshooting -> Diagnostics… or Permission Recovery…",
+    ),
+    (
+        re.compile(r"(?:→|->)\s*Verify\s*(?:→|->)", re.IGNORECASE),
+        "Retired 5-step onboarding flow; PermissionOnboardingController.Step has 4 steps without Verify",
+    ),
 ]
 
 
@@ -174,6 +182,9 @@ def verify_docs(repo_root: Path) -> list[str]:
     arch = repo_root / "docs/ARCHITECTURE.md"
     if arch.is_file():
         doc_paths.append(arch)
+    permissions = repo_root / "docs/PERMISSIONS_GUIDE.md"
+    if permissions.is_file():
+        doc_paths.append(permissions)
     releases_dir = repo_root / "docs/releases"
     if releases_dir.is_dir():
         doc_paths.extend(sorted(releases_dir.glob("*.md")))

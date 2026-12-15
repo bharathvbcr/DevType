@@ -136,6 +136,29 @@ importer_count = importers_cfg.get("count")
 if importer_count != len(importer_formats):
     fail(f"docs/capabilities.json: importers.count ({importer_count}) != len(formats) ({len(importer_formats)})")
 
+onboarding_cfg = manifest.get("onboardingSteps", {})
+onboarding_steps = onboarding_cfg.get("steps", [])
+onboarding_count = onboarding_cfg.get("count")
+if onboarding_count != len(onboarding_steps):
+    fail(
+        f"docs/capabilities.json: onboardingSteps.count ({onboarding_count}) != "
+        f"len(steps) ({len(onboarding_steps)})"
+    )
+
+param_cfg = manifest.get("parameterizedTriggers", {})
+param_max_compiled = param_cfg.get("maxCompiled")
+param_max_slots = param_cfg.get("maxSlots")
+param_min_prefix = param_cfg.get("minPrefixLength")
+param_slot_kinds = param_cfg.get("slotKinds", [])
+if not isinstance(param_max_compiled, int) or isinstance(param_max_compiled, bool) or param_max_compiled <= 0:
+    fail(f"docs/capabilities.json: invalid parameterizedTriggers.maxCompiled ({param_max_compiled!r})")
+if not isinstance(param_max_slots, int) or isinstance(param_max_slots, bool) or param_max_slots <= 0:
+    fail(f"docs/capabilities.json: invalid parameterizedTriggers.maxSlots ({param_max_slots!r})")
+if not isinstance(param_min_prefix, int) or isinstance(param_min_prefix, bool) or param_min_prefix <= 0:
+    fail(f"docs/capabilities.json: invalid parameterizedTriggers.minPrefixLength ({param_min_prefix!r})")
+if not isinstance(param_slot_kinds, list) or not param_slot_kinds or not all(isinstance(k, str) for k in param_slot_kinds):
+    fail(f"docs/capabilities.json: invalid parameterizedTriggers.slotKinds ({param_slot_kinds!r})")
+
 # 2. Validate Swift source enums against manifest
 prefs_src = read_text("Sources/DevTypeAppCore/PreferencesWindowController.swift")
 if prefs_src is not None:
@@ -195,6 +218,70 @@ if importer_src is not None:
                 f"{src_importers} ({len(src_importers)}), docs/capabilities.json has {manifest_importers} ({len(manifest_importers)})"
             )
 
+onboarding_src = read_text("Sources/DevTypeAppCore/PermissionOnboardingController.swift")
+if onboarding_src is not None:
+    body = extract_enum_body(onboarding_src, "Step")
+    if body is not None:
+        src_steps: list[str] = []
+        for line in top_level_lines(body):
+            m = re.match(r"^\s*case\s+([A-Za-z_][A-Za-z0-9_]*)\b", line)
+            if m:
+                src_steps.append(m.group(1))
+        manifest_steps = [s["id"] for s in onboarding_steps]
+        if src_steps != manifest_steps:
+            fail(
+                "PermissionOnboardingController.Step mismatch: Swift source has "
+                f"{src_steps} ({len(src_steps)}), docs/capabilities.json has {manifest_steps} ({len(manifest_steps)})"
+            )
+
+param_src = read_text("Sources/ExpanderEngine/Matching/ParameterizedTrigger.swift")
+if param_src is not None:
+    max_compiled_match = re.search(r"\bstatic\s+let\s+maxCompiledParameterizedTriggers\s*=\s*(\d+)", param_src)
+    if not max_compiled_match:
+        fail("could not locate 'static let maxCompiledParameterizedTriggers' in ParameterizedTrigger.swift")
+    else:
+        src_max_compiled = int(max_compiled_match.group(1))
+        if src_max_compiled != param_max_compiled:
+            fail(
+                "ParameterizedTriggerMatcher.maxCompiledParameterizedTriggers mismatch: "
+                f"Swift source has {src_max_compiled}, docs/capabilities.json has {param_max_compiled}"
+            )
+
+    max_slots_match = re.search(r"\bstatic\s+let\s+maximumSlotCount\s*=\s*(\d+)", param_src)
+    if not max_slots_match:
+        fail("could not locate 'static let maximumSlotCount' in ParameterizedTrigger.swift")
+    else:
+        src_max_slots = int(max_slots_match.group(1))
+        if src_max_slots != param_max_slots:
+            fail(
+                "ParameterizedTriggerTemplate.maximumSlotCount mismatch: "
+                f"Swift source has {src_max_slots}, docs/capabilities.json has {param_max_slots}"
+            )
+
+    min_prefix_match = re.search(r"\bstatic\s+let\s+minimumPrefixLength\s*=\s*(\d+)", param_src)
+    if not min_prefix_match:
+        fail("could not locate 'static let minimumPrefixLength' in ParameterizedTrigger.swift")
+    else:
+        src_min_prefix = int(min_prefix_match.group(1))
+        if src_min_prefix != param_min_prefix:
+            fail(
+                "ParameterizedTriggerTemplate.minimumPrefixLength mismatch: "
+                f"Swift source has {src_min_prefix}, docs/capabilities.json has {param_min_prefix}"
+            )
+
+    slot_body = extract_enum_body(param_src, "ParameterizedSlotKind")
+    if slot_body is not None:
+        src_slot_kinds: list[str] = []
+        for line in top_level_lines(slot_body):
+            m = re.match(r"^\s*case\s+([A-Za-z_][A-Za-z0-9_]*)\b", line)
+            if m:
+                src_slot_kinds.append(m.group(1))
+        if src_slot_kinds != param_slot_kinds:
+            fail(
+                "ParameterizedSlotKind mismatch: Swift source has "
+                f"{src_slot_kinds} ({len(src_slot_kinds)}), docs/capabilities.json has {param_slot_kinds} ({len(param_slot_kinds)})"
+            )
+
 # 3. Validate documentation files against manifest
 importer_names = [f["name"] for f in importer_formats]
 tab_titles = [c["title"] for c in tab_cases]
@@ -228,6 +315,51 @@ if user_guide is not None:
             fail(f"docs/USER_GUIDE.md omits declared global hotkey '{shortcut}'")
     if "Preferences → Snippets" not in user_guide:
         fail("docs/USER_GUIDE.md omits 'Preferences → Snippets' import/export path")
+    if "parameterized trigger" not in user_guide.lower():
+        fail("docs/USER_GUIDE.md omits parameterized trigger guidance")
+    if isinstance(param_max_compiled, int) and not re.search(rf"\b{param_max_compiled}\b", user_guide):
+        fail(f"docs/USER_GUIDE.md omits parameterized trigger cap '{param_max_compiled}'")
+    if "%key:" not in user_guide or "trailing" not in user_guide.lower():
+        fail("docs/USER_GUIDE.md omits trailing-only '%key:' macro guidance")
+
+permissions_guide = read_text("docs/PERMISSIONS_GUIDE.md")
+if permissions_guide is not None:
+    expected_flow = " → ".join(s["title"] for s in onboarding_steps)
+    if expected_flow and expected_flow not in permissions_guide:
+        fail(f"docs/PERMISSIONS_GUIDE.md omits onboarding step flow '{expected_flow}'")
+    for menu_label in ("Troubleshooting", "Diagnostics…", "Permission Recovery…"):
+        if menu_label not in permissions_guide:
+            fail(f"docs/PERMISSIONS_GUIDE.md omits menu item '{menu_label}'")
+
+macro_ref = read_text("docs/MACRO_REFERENCE.md")
+if macro_ref is not None:
+    if isinstance(param_max_compiled, int) and not re.search(rf"\b{param_max_compiled}\b", macro_ref):
+        fail(f"docs/MACRO_REFERENCE.md omits parameterized trigger cap '{param_max_compiled}'")
+    if isinstance(param_max_slots, int) and not re.search(
+        rf"\b{param_max_slots}(?:-slot|\s+slots?)\b", macro_ref, re.IGNORECASE
+    ):
+        fail(f"docs/MACRO_REFERENCE.md omits parameterized trigger slot limit '{param_max_slots}'")
+    if isinstance(param_min_prefix, int) and not re.search(
+        rf"\b{param_min_prefix}(?:-character|\s+characters?)\b", macro_ref, re.IGNORECASE
+    ):
+        fail(f"docs/MACRO_REFERENCE.md omits parameterized trigger minimum prefix '{param_min_prefix}'")
+    for kind in param_slot_kinds:
+        if f"`{kind}`" not in macro_ref:
+            fail(f"docs/MACRO_REFERENCE.md omits parameterized slot kind '`{kind}`'")
+    if "silentNoExpandDiagnostics" not in macro_ref:
+        fail("docs/MACRO_REFERENCE.md omits 'silentNoExpandDiagnostics' over-budget reporting")
+    if (
+        "%key:" not in macro_ref
+        or "trailing" not in macro_ref.lower()
+        or "inject.refused.inlineKey" not in macro_ref
+    ):
+        fail("docs/MACRO_REFERENCE.md must document trailing-only '%key:' refusal ('inject.refused.inlineKey')")
+
+docs_readme = read_text("docs/README.md")
+if docs_readme is not None and isinstance(version, str):
+    expected_release_link = f"releases/v{version}.md"
+    if expected_release_link not in docs_readme:
+        fail(f"docs/README.md omits release notes link '{expected_release_link}'")
 
 support = read_text("SUPPORT.md")
 if support is not None:
@@ -269,6 +401,7 @@ if errors:
 
 print(
     f"ok: release docs verified against docs/capabilities.json "
-    f"(v{version}, {tab_count} tabs, {hotkey_count} global hotkeys, {importer_count} importers)"
+    f"(v{version}, {tab_count} tabs, {hotkey_count} global hotkeys, {importer_count} importers, "
+    f"{onboarding_count} onboarding steps, {param_max_compiled} max parameterized triggers)"
 )
 PY
