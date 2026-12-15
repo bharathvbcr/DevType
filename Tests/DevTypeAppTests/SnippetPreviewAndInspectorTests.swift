@@ -126,6 +126,28 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
         XCTAssertEqual(pane.secretMaskLabel.stringValue, secret.maskedReplacement)
     }
 
+    func testPalettePreviewPaneBadgesOutOfScopeHitsAndShowsTheComposedTrigger() {
+        let loc = LocalizationManager.shared
+        let pane = PalettePreviewPaneView()
+        let snippet = SnippetModel(title: "Select", triggerKeyword: "sel", replacementText: "SELECT ")
+        pane.configure(
+            for: .snippet(SearchHit(
+                snippet: snippet, groupID: UUID(), groupName: "SQL", score: 100,
+                highlights: [], isOutOfScope: true, effectiveTrigger: ":w.sel"
+            )),
+            loc: loc
+        )
+        XCTAssertFalse(pane.outOfScopeBadge.isHidden)
+        XCTAssertEqual(pane.triggerPill.accessibilityValue() as? String, ":w.sel")
+
+        pane.configure(
+            for: .snippet(SearchHit(snippet: snippet, groupID: UUID(), groupName: "SQL", score: 100)),
+            loc: loc
+        )
+        XCTAssertTrue(pane.outOfScopeBadge.isHidden)
+        XCTAssertEqual(pane.triggerPill.accessibilityValue() as? String, "sel")
+    }
+
     func testInlineSearchControllerTogglesPreviewWidthAndUpdatesSelection() throws {
         let first = SnippetModel(title: "Zqxj Alpha", triggerKeyword: ":alpha", replacementText: "Alpha body text")
         let second = SnippetModel(title: "Zqxj Beta", triggerKeyword: ":beta", replacementText: "Beta body text")

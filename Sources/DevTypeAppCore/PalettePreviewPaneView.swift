@@ -12,6 +12,9 @@ final class PalettePreviewPaneView: NSView {
     let titleLabel = DevTypeTheme.makeLabel("", style: .body, weight: .semibold, color: DevTypeTheme.textPrimary)
     let triggerPill = PillBadgeView(text: "", tint: DevTypeTheme.accent, style: .micro, weight: .bold, family: .monospaced, truncates: true)
     let groupLabel = DevTypeTheme.makeLabel("", style: .tiny, weight: .medium, color: DevTypeTheme.textTertiary)
+    /// Shown for a snippet scoped away from the frontmost app: the list dims that row and picks it
+    /// as a copy, so the pane names why.
+    let outOfScopeBadge = PillBadgeView(text: "", tint: DevTypeTheme.statusOrange, style: .micro, weight: .semibold, truncates: true)
     let metadataLabel = DevTypeTheme.makeLabel("", style: .tiny, weight: .medium, color: DevTypeTheme.textTertiary)
 
     private let headerStack = NSStackView()
@@ -71,6 +74,10 @@ final class PalettePreviewPaneView: NSView {
         metaRow.translatesAutoresizingMaskIntoConstraints = false
         metaRow.addArrangedSubview(triggerPill)
         metaRow.addArrangedSubview(groupLabel)
+        outOfScopeBadge.maximumWidth = 110
+        outOfScopeBadge.setContentHuggingPriority(.required, for: .horizontal)
+        outOfScopeBadge.isHidden = true
+        metaRow.addArrangedSubview(outOfScopeBadge)
 
         headerStack.orientation = .vertical
         headerStack.alignment = .leading
@@ -259,11 +266,17 @@ final class PalettePreviewPaneView: NSView {
         bodyDivider.isHidden = false
 
         titleLabel.stringValue = snippet.displayTitle
-        let hasTrigger = !snippet.triggerKeyword.isEmpty
-        let tint = hasTrigger && snippet.enabled ? DevTypeTheme.accent : DevTypeTheme.statusGray
-        triggerPill.update(text: hasTrigger ? snippet.triggerKeyword : "—", tint: tint)
+        // The trigger the user types: group affixes composed in, as the result row shows it.
+        let trigger = hit.effectiveTrigger ?? snippet.triggerKeyword
+        let hasTrigger = !trigger.isEmpty
+        let tint = hasTrigger && snippet.enabled && !hit.isOutOfScope ? DevTypeTheme.accent : DevTypeTheme.statusGray
+        triggerPill.update(text: hasTrigger ? trigger : "—", tint: tint)
         groupLabel.stringValue = hit.groupName
         groupLabel.toolTip = hit.groupName
+        outOfScopeBadge.isHidden = !hit.isOutOfScope
+        if hit.isOutOfScope {
+            outOfScopeBadge.update(text: loc.s("palette.section.otherApps"), tint: DevTypeTheme.statusOrange)
+        }
 
         let cleanedTags = snippet.tags
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -311,6 +324,7 @@ final class PalettePreviewPaneView: NSView {
         bodyScrollView.isHidden = false
         metadataLabel.stringValue = ""
         metadataLabel.isHidden = true
+        outOfScopeBadge.isHidden = true
 
         titleLabel.stringValue = loc.s(hit.command.titleKey)
         let triggerText = hit.command.trigger.isEmpty ? "·" : hit.command.trigger
