@@ -20,7 +20,7 @@ extension Notification.Name {
 /// undelivered), with built-in `AVAudioPlayer` playback, non-destructive offline
 /// re-transcription, and audio/session deletion.
 @MainActor
-final class DictationHistoryWindowController: NSWindowController,
+final class DictationHistoryWindowController: AccessibleWindowController,
     NSTableViewDataSource,
     NSTableViewDelegate,
     NSSearchFieldDelegate {
@@ -38,6 +38,8 @@ final class DictationHistoryWindowController: NSWindowController,
             controller.reloadHistory(preservingSelection: sessionID)
         }
         WindowOrdering.makeKeyAndOrderFront(controller.window, context: "DictationHistory")
+        controller.rebuildKeyViewLoop()
+        controller.focusInitialControl()
         NSApp.activate(ignoringOtherApps: true)
     }
 
@@ -128,7 +130,7 @@ final class DictationHistoryWindowController: NSWindowController,
     // Re-transcribe bar
     let enginePopup = DevTypeTheme.makePopUpButton()
     let tonePopup = DevTypeTheme.makePopUpButton()
-    private var retranscribeButton: CapsuleButton?
+    private(set) var retranscribeButton: CapsuleButton?
     private let retranscribeSpinner = NSProgressIndicator()
     private let retranscribeStatusLabel = DevTypeTheme.makeLabel(
         "",
@@ -141,10 +143,24 @@ final class DictationHistoryWindowController: NSWindowController,
     let transcriptTextView = NSTextView()
 
     // Footer actions
-    private var deleteAudioButton: CapsuleButton?
-    private var deleteSessionButton: CapsuleButton?
-    private var copyButton: CapsuleButton?
-    private var insertButton: CapsuleButton?
+    private(set) var deleteAudioButton: CapsuleButton?
+    private(set) var deleteSessionButton: CapsuleButton?
+    private(set) var copyButton: CapsuleButton?
+    private(set) var insertButton: CapsuleButton?
+
+    override var keyViewLoopSections: [[NSView]] {
+        [
+            [searchField, tableView],
+            [playPauseButton, scrubSlider],
+            ([enginePopup, tonePopup, retranscribeButton] as [NSView?]).compactMap { $0 },
+            [transcriptTextView],
+            ([deleteAudioButton, deleteSessionButton, copyButton, insertButton] as [NSView?]).compactMap { $0 }
+        ]
+    }
+
+    override var preferredInitialFocusView: NSView? {
+        searchField
+    }
 
     // MARK: - Init
 
@@ -201,6 +217,7 @@ final class DictationHistoryWindowController: NSWindowController,
         bindAudioPlayer()
         installObservers(for: window)
         reloadHistory()
+        rebuildKeyViewLoop()
     }
 
     @available(*, unavailable)
@@ -283,16 +300,16 @@ final class DictationHistoryWindowController: NSWindowController,
         splitView.dividerStyle = .thin
         splitView.translatesAutoresizingMaskIntoConstraints = false
 
-        let masterPane = buildMasterPane()
+        let listPane = buildListPane()
         let detailPane = buildDetailPane()
-        splitView.addArrangedSubview(masterPane)
+        splitView.addArrangedSubview(listPane)
         splitView.addArrangedSubview(detailPane)
         splitView.setHoldingPriority(.defaultLow, forSubviewAt: 0)
         splitView.setHoldingPriority(.defaultLow, forSubviewAt: 1)
 
         root.addSubview(splitView)
         NSLayoutConstraint.activate([
-            masterPane.widthAnchor.constraint(greaterThanOrEqualToConstant: 240),
+            listPane.widthAnchor.constraint(greaterThanOrEqualToConstant: 240),
             detailPane.widthAnchor.constraint(greaterThanOrEqualToConstant: 420),
 
             splitView.topAnchor.constraint(equalTo: root.topAnchor, constant: 34),
@@ -304,7 +321,7 @@ final class DictationHistoryWindowController: NSWindowController,
         return root
     }
 
-    private func buildMasterPane() -> NSView {
+    private func buildListPane() -> NSView {
         let pane = NSView()
         pane.translatesAutoresizingMaskIntoConstraints = false
 

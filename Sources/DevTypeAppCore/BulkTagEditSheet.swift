@@ -138,6 +138,8 @@ enum BulkTagEditSheet {
             },
             onSubmit: { $0.submitFromKeyboard() },
             onCancel: { $0.cancelFromKeyboard() },
+            // The controller's AccessiblePanelController/WindowFocusManager is the single owner of
+            // this sheet's nextKeyView chain; FormModalSheetScaffold.updateKeyViewLoop is not used.
             configureKeyViewLoop: { controller, panel in
                 controller.rebuildKeyViewLoop(in: panel)
             },
@@ -153,7 +155,7 @@ enum BulkTagEditSheet {
 
 // MARK: - Controller
 
-final class BulkTagEditController: NSViewController, NSTextFieldDelegate, ModalSheetDirtyStateChecking {
+final class BulkTagEditController: AccessiblePanelController, NSTextFieldDelegate, ModalSheetDirtyStateChecking {
     private let snippets: [SnippetModel]
     private let loc: LocalizationManager
     private let onFinish: (BulkTagEditOptions?) -> Void
@@ -182,6 +184,17 @@ final class BulkTagEditController: NSViewController, NSTextFieldDelegate, ModalS
             !removeTagsField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    override var keyViewLoopSections: [[NSView]] {
+        [
+            [addTagsField, removeTagsField],
+            [cancelButton, applyButton]
+        ]
+    }
+
+    override var preferredInitialFocusView: NSView? {
+        addTagsField
+    }
+
     init(
         snippets: [SnippetModel],
         loc: LocalizationManager,
@@ -193,7 +206,7 @@ final class BulkTagEditController: NSViewController, NSTextFieldDelegate, ModalS
         self.cancelButton = CapsuleButton(title: loc.s("common.cancel"), style: .secondary)
         self.applyButton = CapsuleButton(title: loc.s("manager.bulk.tags.applyDisabled"), style: .primary)
         self.currentPlan = BulkTagEditPlan.make(snippets: snippets, addInput: "", removeInput: "")
-        super.init(nibName: nil, bundle: nil)
+        super.init()
     }
 
     @available(*, unavailable)
@@ -285,25 +298,8 @@ final class BulkTagEditController: NSViewController, NSTextFieldDelegate, ModalS
     }
 
     func focusAddField() {
-        if let window = view.window {
-            window.makeFirstResponder(addTagsField)
-            return
-        }
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.view.window?.makeFirstResponder(self.addTagsField)
-        }
-    }
-
-    @discardableResult
-    func rebuildKeyViewLoop(in window: NSWindow? = nil) -> [NSView] {
-        scaffold?.updateKeyViewLoop(
-            bodySections: [
-                [addTagsField, removeTagsField]
-            ],
-            in: window ?? (isViewLoaded ? view.window : nil),
-            preferredInitialFirstResponder: addTagsField
-        ) ?? []
+        rebuildKeyViewLoop()
+        _ = focusInitialControl()
     }
 
     func controlTextDidChange(_ obj: Notification) {
@@ -325,7 +321,7 @@ final class BulkTagEditController: NSViewController, NSTextFieldDelegate, ModalS
             addInput: addTagsField.stringValue,
             removeInput: removeTagsField.stringValue
         )
-        applyButton.isEnabled = currentPlan.canApply
+        setControlEnabled(applyButton, isEnabled: currentPlan.canApply)
         if currentPlan.canApply {
             applyButton.title = loc.p("manager.bulk.tags.apply", count: currentPlan.changedCount, currentPlan.changedCount)
             summaryLabel.stringValue = loc.p("manager.bulk.tags.summary", count: currentPlan.changedCount, currentPlan.changedCount)

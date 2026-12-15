@@ -56,8 +56,11 @@ final class TranscriptionDropZoneView: ThemedSurfaceView {
         }
     }
 
+    private let focusRing = DevTypeFocusRing()
     private let iconView: NSImageView
     private let promptLabel: NSTextField
+
+    var isShowingFocusRing: Bool { focusRing.shouldDraw(for: self) }
 
     init(prompt: String) {
         self.iconView = NSImageView()
@@ -69,22 +72,25 @@ final class TranscriptionDropZoneView: ThemedSurfaceView {
             wrapping: true
         )
         super.init(frame: .zero)
+        focusRingType = .none
         iconView.image = NSImage(
             systemSymbolName: "arrow.up.doc",
             accessibilityDescription: nil
         )?.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 18, weight: .medium))
         iconView.contentTintColor = DevTypeTheme.textTertiary
         iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconView.setAccessibilityElement(false)
         backgroundColorProvider = { DevTypeTheme.editorWellBackground }
         layer?.cornerRadius = DevTypeTheme.Radius.control
         layer?.masksToBounds = true
         translatesAutoresizingMaskIntoConstraints = false
         registerForDraggedTypes([.fileURL])
         setAccessibilityElement(true)
-        setAccessibilityRole(.group)
+        setAccessibilityRole(.button)
         setAccessibilityLabel(prompt)
 
         promptLabel.alignment = .center
+        promptLabel.setAccessibilityElement(false)
         let stack = NSStackView(views: [iconView, promptLabel])
         stack.orientation = .vertical
         stack.alignment = .centerX
@@ -101,6 +107,30 @@ final class TranscriptionDropZoneView: ThemedSurfaceView {
         startObservingDisplayOptions()
     }
 
+    override var acceptsFirstResponder: Bool { true }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        focusRing.attach(to: self)
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        guard acceptsFirstResponder else { return false }
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            focusRing.didBecomeFirstResponder(in: self)
+        }
+        return accepted
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            focusRing.didResignFirstResponder(in: self)
+        }
+        return resigned
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         let insetRect = bounds.insetBy(dx: 1, dy: 1)
@@ -115,6 +145,29 @@ final class TranscriptionDropZoneView: ThemedSurfaceView {
         let strokeColor = isDragHighlighted ? DevTypeTheme.accent : DevTypeTheme.subtleControlBorder
         strokeColor.setStroke()
         path.stroke()
+        DevTypeTheme.drawFocusRing(
+            for: self,
+            cornerRadius: DevTypeTheme.Radius.control,
+            policy: focusRing
+        )
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if ModalSheetKeyboardPolicy.isActivationKey(event), activateFromKeyboardOrAccessibility() {
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        activateFromKeyboardOrAccessibility()
+    }
+
+    @discardableResult
+    private func activateFromKeyboardOrAccessibility() -> Bool {
+        guard let onClicked else { return false }
+        onClicked()
+        return true
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -412,7 +465,7 @@ private final class TranscriptSegmentCellView: NSTableCellView, NSTextFieldDeleg
 
 /// Two-pane drag-and-drop batch audio and video transcription window styled with `DevTypeTheme`.
 /// Never requires microphone permission to open or process media files.
-final class TranscriptionStudioWindowController: NSWindowController {
+final class TranscriptionStudioWindowController: AccessibleWindowController {
     let queue: BatchTranscriptionQueue
     private let loc = LocalizationManager.shared
 
@@ -421,6 +474,7 @@ final class TranscriptionStudioWindowController: NSWindowController {
     private var providerOptions: [StudioProviderOption] = []
     var selectedExportFormat: TranscriptExportFormat = .md
 
+    let addFilesButton: CapsuleButton
     let dropZoneView: TranscriptionDropZoneView
     let queueTableView: NSTableView
     let transcriptTableView: NSTableView
@@ -433,14 +487,32 @@ final class TranscriptionStudioWindowController: NSWindowController {
     private let placeholderStack: NSStackView
     private let transcriptScrollView: ThemedScrollView
     private let footerStatusLabel: NSTextField
-    private let footerCopyButton: CapsuleButton
-    private let footerExportButton: CapsuleButton
-    private let footerTranscribeButton: CapsuleButton
+    let footerCopyButton: CapsuleButton
+    let footerExportButton: CapsuleButton
+    let footerTranscribeButton: CapsuleButton
+
+    override var keyViewLoopSections: [[NSView]] {
+        [
+            [addFilesButton, providerPopup],
+            [dropZoneView, queueTableView],
+            [exportSegmentedControl, transcriptTableView],
+            [footerCopyButton, footerExportButton, footerTranscribeButton]
+        ]
+    }
+
+    override var preferredInitialFocusView: NSView? {
+        addFilesButton
+    }
 
     init(queue: BatchTranscriptionQueue = BatchTranscriptionQueue()) {
         self.queue = queue
         let loc = LocalizationManager.shared
 
+        self.addFilesButton = CapsuleButton(
+            title: loc.s("voice.studio.addFiles"),
+            symbol: "plus",
+            style: .secondary
+        )
         self.dropZoneView = TranscriptionDropZoneView(prompt: loc.s("voice.studio.dropPrompt"))
         self.queueTableView = NSTableView()
         self.transcriptTableView = NSTableView()
@@ -524,11 +596,6 @@ final class TranscriptionStudioWindowController: NSWindowController {
         )
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        let addFilesButton = CapsuleButton(
-            title: loc.s("voice.studio.addFiles"),
-            symbol: "plus",
-            style: .secondary
-        )
         addFilesButton.identifier = NSUserInterfaceItemIdentifier("studio.addFilesButton")
 
         providerPopup.translatesAutoresizingMaskIntoConstraints = false
@@ -785,6 +852,7 @@ final class TranscriptionStudioWindowController: NSWindowController {
         populateProviderSelector()
         bindQueueUpdates()
         updateDetailPane()
+        rebuildKeyViewLoop()
 
         NotificationCenter.default.addObserver(
             self,
@@ -806,7 +874,9 @@ final class TranscriptionStudioWindowController: NSWindowController {
     func showAndActivate() {
         guard let window else { return }
         populateProviderSelector()
+        rebuildKeyViewLoop()
         WindowOrdering.makeKeyAndOrderFront(window, context: "TranscriptionStudio")
+        focusInitialControl()
         NSApp.activate(ignoringOtherApps: true)
     }
 
