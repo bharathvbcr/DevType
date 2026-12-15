@@ -184,8 +184,9 @@ enum SnippetImportFlow {
         }
     }
 
-    /// Directly imports live macOS Text Replacements from the local global preferences domain
-    /// and routes them through the standard preview sheet and commit flow.
+    /// Directly imports live macOS Text Replacements from the local KeyboardServices
+    /// database (falling back to global preferences) and routes them through the standard
+    /// preview sheet and commit flow.
     static func presentLiveMacOSTextReplacements(
         from window: NSWindow?,
         store: SnippetStore = .shared,
@@ -567,8 +568,8 @@ enum SnippetImportFlow {
             case .unrecognizedSource: return loc.s("alert.import.failed.unsupported")
             case .noImportableSnippets(let source)
                 where source == MacOSTextReplacementImporter.liveSourceIdentifier:
-                // Recent macOS keeps Text Replacements in a KeyboardServices database rather than
-                // the global preferences domain, so the live read can come back empty.
+                // KeyboardServices TextReplacements.db, global preferences domain, and
+                // .GlobalPreferences.plist all had no importable text replacements.
                 return loc.s("alert.import.failed.liveMacOSEmpty")
             case .noImportableSnippets: return loc.s("alert.import.failed.empty")
             case .resourceLimitExceeded(.fileCount):

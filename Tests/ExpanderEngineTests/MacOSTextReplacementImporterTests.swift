@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 import XCTest
 @testable import ExpanderEngine
 
@@ -28,6 +29,73 @@ final class MacOSTextReplacementImporterTests: XCTestCase {
             options: 0
         )
         try data.write(to: url)
+    }
+
+    private func writeKeyboardServicesDatabase(
+        rows: [(shortcut: String?, phrase: String?, wasDeleted: Int?)],
+        to url: URL
+    ) throws {
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        var db: OpaquePointer?
+        XCTAssertEqual(
+            sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil),
+            SQLITE_OK
+        )
+        defer {
+            if let db {
+                _ = sqlite3_close(db)
+            }
+        }
+        let handle = try XCTUnwrap(db)
+
+        let createSQL = """
+        CREATE TABLE ZTEXTREPLACEMENTENTRY (
+            Z_PK INTEGER PRIMARY KEY,
+            ZSHORTCUT VARCHAR,
+            ZPHRASE VARCHAR,
+            ZWASDELETED INTEGER
+        );
+        """
+        XCTAssertEqual(sqlite3_exec(handle, createSQL, nil, nil, nil), SQLITE_OK)
+
+        let insertSQL = "INSERT INTO ZTEXTREPLACEMENTENTRY (ZSHORTCUT, ZPHRASE, ZWASDELETED) VALUES (?, ?, ?);"
+        var statement: OpaquePointer?
+        XCTAssertEqual(sqlite3_prepare_v2(handle, insertSQL, -1, &statement, nil), SQLITE_OK)
+        defer {
+            if let statement {
+                _ = sqlite3_finalize(statement)
+            }
+        }
+        let prepared = try XCTUnwrap(statement)
+        let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+
+        for row in rows {
+            _ = sqlite3_reset(prepared)
+            _ = sqlite3_clear_bindings(prepared)
+
+            if let shortcut = row.shortcut {
+                XCTAssertEqual(sqlite3_bind_text(prepared, 1, shortcut, -1, sqliteTransient), SQLITE_OK)
+            } else {
+                XCTAssertEqual(sqlite3_bind_null(prepared, 1), SQLITE_OK)
+            }
+
+            if let phrase = row.phrase {
+                XCTAssertEqual(sqlite3_bind_text(prepared, 2, phrase, -1, sqliteTransient), SQLITE_OK)
+            } else {
+                XCTAssertEqual(sqlite3_bind_null(prepared, 2), SQLITE_OK)
+            }
+
+            if let wasDeleted = row.wasDeleted {
+                XCTAssertEqual(sqlite3_bind_int(prepared, 3, Int32(wasDeleted)), SQLITE_OK)
+            } else {
+                XCTAssertEqual(sqlite3_bind_null(prepared, 3), SQLITE_OK)
+            }
+
+            XCTAssertEqual(sqlite3_step(prepared), SQLITE_DONE)
+        }
     }
 
     // MARK: - XML and Binary Export Arrays
@@ -235,9 +303,184 @@ final class MacOSTextReplacementImporterTests: XCTestCase {
 
     // MARK: - Live Import and Store Commit Modes
 
+    func testLiveImportReadsActiveKeyboardServicesSQLiteRowsAndFiltersDeleted() throws {
+        let dir = try makeTempDir("live-sqlite")
+        defer { removeTempDir(dir) }
+
+        let dbURL = MacOSTextReplacementImporter.keyboardServicesDatabaseURL(homeDirectory: dir)
+        try writeKeyboardServicesDatabase(
+            rows: [
+                (shortcut: "omw", phrase: "On my way!", wasDeleted: 0),
+                (shortcut: ";sig", phrase: "Best regards,\nAlex", wasDeleted: nil),
+                (shortcut: ";deleted", phrase: "Should not import", wasDeleted: 1)
+            ],
+            to: dbURL
+        )
+
+        let detected = MacOSTextReplacementImporter.detectKeyboardServicesDatabaseURL(homeDirectory: dir)
+        XCTAssertEqual(detected, dbURL)
+
+        let fallbackDomain: [String: Any] = [
+            "NSUserDictionaryReplacementItems": [
+                ["replace": "legacy", "with": "From NSGlobalDomain", "on": 1]
+            ]
+        ]
+
+        let plan = try SnippetImporter.prepareLiveMacOSTextReplacementImport(
+            keyboardServicesDatabaseURL: dbURL,
+            domainProvider: { fallbackDomain }
+        )
+        XCTAssertEqual(plan.kind, .macOSTextReplacement)
+        XCTAssertEqual(plan.snippetCount, 2)
+        XCTAssertEqual(plan.sourcePath, MacOSTextReplacementImporter.liveSourceIdentifier)
+
+        let group = try XCTUnwrap(plan.groups.first)
+        XCTAssertEqual(group.name, MacOSTextReplacementImporter.defaultGroupName)
+        XCTAssertEqual(group.snippets.first { $0.triggerKeyword == "omw" }?.replacementText, "On my way!")
+        XCTAssertEqual(group.snippets.first { $0.triggerKeyword == ";sig" }?.replacementText, "Best regards,\nAlex")
+        XCTAssertNil(group.snippets.first { $0.triggerKeyword == ";deleted" })
+        XCTAssertNil(group.snippets.first { $0.triggerKeyword == "legacy" })
+        XCTAssertTrue(group.snippets.allSatisfy(\.enabled))
+    }
+
+    func testLiveImportFallsBackToGlobalDomainWhenKeyboardServicesDatabaseIsUnavailable() throws {
+        let dir = try makeTempDir("live-sqlite-fallback")
+        defer { removeTempDir(dir) }
+
+        let fallbackDomain: [String: Any] = [
+            "NSUserDictionaryReplacementItems": [
+                ["replace": "omw", "with": "On my way!", "on": 1]
+            ]
+        ]
+
+        // 1. Missing database file.
+        let missingDBURL = dir.appendingPathComponent("missing/TextReplacements.db")
+        let missingPlan = try SnippetImporter.prepareLiveMacOSTextReplacementImport(
+            keyboardServicesDatabaseURL: missingDBURL,
+            domainProvider: { fallbackDomain }
+        )
+        XCTAssertEqual(missingPlan.snippetCount, 1)
+        XCTAssertEqual(missingPlan.groups.first?.snippets.first?.triggerKeyword, "omw")
+
+        // 2. Database with only soft-deleted rows.
+        let deletedHome = dir.appendingPathComponent("deleted-home", isDirectory: true)
+        let deletedDBURL = MacOSTextReplacementImporter.keyboardServicesDatabaseURL(homeDirectory: deletedHome)
+        try writeKeyboardServicesDatabase(
+            rows: [
+                (shortcut: ";gone", phrase: "Deleted", wasDeleted: 1)
+            ],
+            to: deletedDBURL
+        )
+        XCTAssertNil(MacOSTextReplacementImporter.detectKeyboardServicesDatabaseURL(homeDirectory: deletedHome))
+        let deletedFallbackPlan = try SnippetImporter.prepareLiveMacOSTextReplacementImport(
+            keyboardServicesDatabaseURL: deletedDBURL,
+            domainProvider: { fallbackDomain }
+        )
+        XCTAssertEqual(deletedFallbackPlan.snippetCount, 1)
+        XCTAssertEqual(deletedFallbackPlan.groups.first?.snippets.first?.triggerKeyword, "omw")
+
+        // 3. Corrupt (non-SQLite) database file.
+        let corruptHome = dir.appendingPathComponent("corrupt-home", isDirectory: true)
+        let corruptDBURL = MacOSTextReplacementImporter.keyboardServicesDatabaseURL(homeDirectory: corruptHome)
+        try FileManager.default.createDirectory(
+            at: corruptDBURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try Data("not a sqlite database".utf8).write(to: corruptDBURL)
+        XCTAssertNil(MacOSTextReplacementImporter.detectKeyboardServicesDatabaseURL(homeDirectory: corruptHome))
+        let corruptFallbackPlan = try SnippetImporter.prepareLiveMacOSTextReplacementImport(
+            keyboardServicesDatabaseURL: corruptDBURL,
+            domainProvider: { fallbackDomain }
+        )
+        XCTAssertEqual(corruptFallbackPlan.snippetCount, 1)
+        XCTAssertEqual(corruptFallbackPlan.groups.first?.snippets.first?.triggerKeyword, "omw")
+
+        // 4. Valid SQLite database with unexpected schema.
+        let unexpectedHome = dir.appendingPathComponent("unexpected-home", isDirectory: true)
+        let unexpectedDBURL = MacOSTextReplacementImporter.keyboardServicesDatabaseURL(homeDirectory: unexpectedHome)
+        try FileManager.default.createDirectory(
+            at: unexpectedDBURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        var unexpectedDB: OpaquePointer?
+        XCTAssertEqual(
+            sqlite3_open_v2(unexpectedDBURL.path, &unexpectedDB, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil),
+            SQLITE_OK
+        )
+        if let unexpectedDB {
+            XCTAssertEqual(sqlite3_exec(unexpectedDB, "CREATE TABLE OTHER (ID INTEGER PRIMARY KEY);", nil, nil, nil), SQLITE_OK)
+            _ = sqlite3_close(unexpectedDB)
+        }
+        XCTAssertNil(MacOSTextReplacementImporter.detectKeyboardServicesDatabaseURL(homeDirectory: unexpectedHome))
+        let unexpectedFallbackPlan = try SnippetImporter.prepareLiveMacOSTextReplacementImport(
+            keyboardServicesDatabaseURL: unexpectedDBURL,
+            domainProvider: { fallbackDomain }
+        )
+        XCTAssertEqual(unexpectedFallbackPlan.snippetCount, 1)
+        XCTAssertEqual(unexpectedFallbackPlan.groups.first?.snippets.first?.triggerKeyword, "omw")
+    }
+
+    func testLiveImportKeyboardServicesEnforcesDiagnosticsAndResourceLimits() throws {
+        let dir = try makeTempDir("live-sqlite-limits")
+        defer { removeTempDir(dir) }
+
+        let hugePhrase = String(
+            repeating: "x",
+            count: SnippetImporter.SnippetImportLimits.maxReplacementCharacters + 10
+        )
+        let dbURL = dir.appendingPathComponent("TextReplacements.db")
+        try writeKeyboardServicesDatabase(
+            rows: [
+                (shortcut: "ok1", phrase: "First valid", wasDeleted: 0),
+                (shortcut: "ok2", phrase: "Second valid", wasDeleted: 0),
+                (shortcut: "   ", phrase: "Blank trigger", wasDeleted: 0),
+                (shortcut: "nophrase", phrase: nil, wasDeleted: 0),
+                (shortcut: "huge", phrase: hugePhrase, wasDeleted: 0)
+            ],
+            to: dbURL
+        )
+
+        let plan = try SnippetImporter.prepareLiveMacOSTextReplacementImport(
+            keyboardServicesDatabaseURL: dbURL,
+            domainProvider: { nil }
+        )
+        XCTAssertEqual(plan.snippetCount, 2)
+        XCTAssertEqual(plan.skippedOversized, 1)
+        XCTAssertTrue(plan.notes.contains(.missingAbbreviationSkipped(1)))
+        XCTAssertTrue(plan.notes.contains(.unsupportedMatchSkipped(1)))
+        XCTAssertTrue(plan.notes.contains(.oversizedItemSkipped(1)))
+
+        let snippetCap = SnippetImporter.ResourceLimits(
+            maxFileCount: 10,
+            maxAggregateBytes: 1_000_000,
+            maxSnippetCount: 1
+        )
+        XCTAssertThrowsError(try SnippetImporter.prepareLiveMacOSTextReplacementImport(
+            keyboardServicesDatabaseURL: dbURL,
+            domainProvider: { nil },
+            limits: snippetCap
+        )) { error in
+            XCTAssertEqual(error as? SnippetImporter.ImportError, .resourceLimitExceeded(.snippetCount))
+        }
+
+        let byteCap = SnippetImporter.ResourceLimits(
+            maxFileCount: 10,
+            maxAggregateBytes: 8,
+            maxSnippetCount: 100
+        )
+        XCTAssertThrowsError(try SnippetImporter.prepareLiveMacOSTextReplacementImport(
+            keyboardServicesDatabaseURL: dbURL,
+            domainProvider: { nil },
+            limits: byteCap
+        )) { error in
+            XCTAssertEqual(error as? SnippetImporter.ImportError, .resourceLimitExceeded(.aggregateBytes))
+        }
+    }
+
     func testLiveImportReadsGlobalDomainAndFallsBackToGlobalPreferencesFile() throws {
         let dir = try makeTempDir("live")
         defer { removeTempDir(dir) }
+        let missingDBURL = dir.appendingPathComponent("missing-TextReplacements.db")
 
         let domain: [String: Any] = [
             "NSUserDictionaryReplacementItems": [
@@ -253,6 +496,7 @@ final class MacOSTextReplacementImporterTests: XCTestCase {
         XCTAssertEqual(detected, MacOSTextReplacementImporter.globalPreferencesURL(homeDirectory: dir))
 
         let livePlan = try SnippetImporter.prepareLiveMacOSTextReplacementImport(
+            keyboardServicesDatabaseURL: missingDBURL,
             domainProvider: { domain }
         )
         XCTAssertEqual(livePlan.kind, .macOSTextReplacement)
@@ -268,6 +512,7 @@ final class MacOSTextReplacementImporterTests: XCTestCase {
         try writePlist(domain, format: .binary, to: fallbackURL)
 
         let fallbackPlan = try SnippetImporter.prepareLiveMacOSTextReplacementImport(
+            keyboardServicesDatabaseURL: missingDBURL,
             domainProvider: { nil },
             globalPreferencesURL: fallbackURL
         )
@@ -277,6 +522,10 @@ final class MacOSTextReplacementImporterTests: XCTestCase {
     }
 
     func testLiveImportValidatesNestedSnippetReferencesAgainstTheExistingLibrary() throws {
+        let dir = try makeTempDir("live-nested")
+        defer { removeTempDir(dir) }
+        let missingDBURL = dir.appendingPathComponent("missing-TextReplacements.db")
+
         let domain: [String: Any] = [
             "NSUserDictionaryReplacementItems": [
                 ["replace": ";hi", "with": "Hello {{snippet:;sig}}", "on": 1]
@@ -290,6 +539,7 @@ final class MacOSTextReplacementImporterTests: XCTestCase {
             ])
         ]
         let resolved = try SnippetImporter.prepareLiveMacOSTextReplacementImport(
+            keyboardServicesDatabaseURL: missingDBURL,
             domainProvider: { domain },
             existingGroups: library
         )
@@ -299,6 +549,7 @@ final class MacOSTextReplacementImporterTests: XCTestCase {
         )
 
         let unresolved = try SnippetImporter.prepareLiveMacOSTextReplacementImport(
+            keyboardServicesDatabaseURL: missingDBURL,
             domainProvider: { domain },
             existingGroups: []
         )
@@ -309,6 +560,10 @@ final class MacOSTextReplacementImporterTests: XCTestCase {
     }
 
     func testNotesAreDerivedFromDiagnostics() throws {
+        let dir = try makeTempDir("live-notes")
+        defer { removeTempDir(dir) }
+        let missingDBURL = dir.appendingPathComponent("missing-TextReplacements.db")
+
         let domain: [String: Any] = [
             "NSUserDictionaryReplacementItems": [
                 ["replace": "", "with": "no trigger"],
@@ -317,7 +572,10 @@ final class MacOSTextReplacementImporterTests: XCTestCase {
                 ["replace": ";ok", "with": "fine"]
             ] as [Any]
         ]
-        let plan = try SnippetImporter.prepareLiveMacOSTextReplacementImport(domainProvider: { domain })
+        let plan = try SnippetImporter.prepareLiveMacOSTextReplacementImport(
+            keyboardServicesDatabaseURL: missingDBURL,
+            domainProvider: { domain }
+        )
         XCTAssertEqual(plan.snippetCount, 1)
         XCTAssertEqual(plan.notes, SnippetImporter.warningNotes(from: plan.diagnostics))
         XCTAssertTrue(plan.notes.contains(.missingAbbreviationSkipped(1)))
@@ -331,12 +589,14 @@ final class MacOSTextReplacementImporterTests: XCTestCase {
     func testLiveImportWithNoReplacementsReportsTheLiveEmptyState() throws {
         let dir = try makeTempDir("live-empty")
         defer { removeTempDir(dir) }
+        let missingDBURL = dir.appendingPathComponent("missing-TextReplacements.db")
         // A global-preferences file that exists but carries no replacements array.
         let prefsURL = dir.appendingPathComponent(".GlobalPreferences.plist")
         try writePlist(["AppleLanguages": ["en"]], format: .binary, to: prefsURL)
 
         for provider in [{ nil }, { [:] }] as [() -> [String: Any]?] {
             XCTAssertThrowsError(try SnippetImporter.prepareLiveMacOSTextReplacementImport(
+                keyboardServicesDatabaseURL: missingDBURL,
                 domainProvider: provider,
                 globalPreferencesURL: prefsURL
             )) { error in

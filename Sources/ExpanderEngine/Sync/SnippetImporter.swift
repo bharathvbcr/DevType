@@ -719,8 +719,9 @@ public enum SnippetImporter {
             .map { DetectedSource(kind: .textExpander, url: $0) }
         sources.append(contentsOf: EspansoImporter.detectConfigRoots()
             .map { DetectedSource(kind: .espanso, url: $0) })
-        if let macOSPrefsURL = MacOSTextReplacementImporter.detectGlobalPreferencesURL() {
-            sources.append(DetectedSource(kind: .macOSTextReplacement, url: macOSPrefsURL))
+        if let macOSSourceURL = MacOSTextReplacementImporter.detectKeyboardServicesDatabaseURL()
+            ?? MacOSTextReplacementImporter.detectGlobalPreferencesURL() {
+            sources.append(DetectedSource(kind: .macOSTextReplacement, url: macOSSourceURL))
         }
         return sources
     }
@@ -860,8 +861,10 @@ public enum SnippetImporter {
     // MARK: - Import
 
     /// Prepares an immutable import plan directly from live macOS Text Replacements
-    /// in the local global preferences domain (falling back to `.GlobalPreferences.plist`).
+    /// in `~/Library/KeyboardServices/TextReplacements.db` (falling back to the local
+    /// global preferences domain and `.GlobalPreferences.plist`).
     public static func prepareLiveMacOSTextReplacementImport(
+        keyboardServicesDatabaseURL: URL? = nil,
         domainProvider: () -> [String: Any]? = {
             UserDefaults.standard.persistentDomain(forName: UserDefaults.globalDomain)
         },
@@ -872,6 +875,7 @@ public enum SnippetImporter {
     ) throws -> ImportPlan {
         let budget = ResourceBudget(limits: limits)
         let rawResult = try MacOSTextReplacementImporter.importLive(
+            keyboardServicesDatabaseURL: keyboardServicesDatabaseURL,
             domainProvider: domainProvider,
             globalPreferencesURL: globalPreferencesURL,
             budget: budget

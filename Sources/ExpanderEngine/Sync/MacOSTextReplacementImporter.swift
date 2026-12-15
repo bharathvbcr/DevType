@@ -1,7 +1,9 @@
 import Foundation
+import SQLite3
 
 /// Imports macOS Text Replacements and aText `.plist` exports (both XML and binary)
-/// as well as live replacements from the local global preferences domain.
+/// as well as live replacements from the local KeyboardServices SQLite database
+/// (`~/Library/KeyboardServices/TextReplacements.db`) and global preferences domain.
 ///
 /// Supported property list shapes:
 /// 1. Exported top-level array of dictionaries (`shortcut` + `phrase`, optional `on` flag).
@@ -16,6 +18,8 @@ public enum MacOSTextReplacementImporter {
         "NSUserDictionaryReplacementItems",
         "NSUserReplacementItems"
     ]
+
+    private static let sqliteBusyTimeoutMilliseconds: Int32 = 250
 
     public struct ImportResult: Equatable {
         public var groups: [SnippetGroup]
@@ -46,6 +50,28 @@ public enum MacOSTextReplacementImporter {
     }
 
     // MARK: - Detection
+
+    /// Default path to the local user's KeyboardServices Text Replacements SQLite database.
+    public static func keyboardServicesDatabaseURL(
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> URL {
+        homeDirectory
+            .appendingPathComponent("Library", isDirectory: true)
+            .appendingPathComponent("KeyboardServices", isDirectory: true)
+            .appendingPathComponent("TextReplacements.db", isDirectory: false)
+    }
+
+    /// Returns the KeyboardServices SQLite database URL if it exists and contains at least
+    /// one active (non-deleted) macOS Text Replacement row.
+    public static func detectKeyboardServicesDatabaseURL(
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> URL? {
+        let dbURL = keyboardServicesDatabaseURL(homeDirectory: homeDirectory)
+        guard let items = readKeyboardServicesItems(at: dbURL, limit: 1), !items.isEmpty else {
+            return nil
+        }
+        return dbURL
+    }
 
     /// Default path to the local user's global preferences property list.
     public static func globalPreferencesURL(
@@ -149,9 +175,11 @@ public enum MacOSTextReplacementImporter {
 
     // MARK: - Live Import
 
-    /// Reads live macOS Text Replacements from the local global preferences domain,
-    /// falling back to `~/Library/Preferences/.GlobalPreferences.plist`.
+    /// Reads live macOS Text Replacements from `~/Library/KeyboardServices/TextReplacements.db`,
+    /// falling back to the local global preferences domain and
+    /// `~/Library/Preferences/.GlobalPreferences.plist`.
     public static func importLive(
+        keyboardServicesDatabaseURL: URL? = nil,
         domainProvider: () -> [String: Any]? = {
             UserDefaults.standard.persistentDomain(forName: UserDefaults.globalDomain)
         },
@@ -159,6 +187,7 @@ public enum MacOSTextReplacementImporter {
         limits: SnippetImporter.ResourceLimits = .production
     ) throws -> ImportResult {
         try importLive(
+            keyboardServicesDatabaseURL: keyboardServicesDatabaseURL,
             domainProvider: domainProvider,
             globalPreferencesURL: globalPreferencesURL,
             budget: SnippetImporter.ResourceBudget(limits: limits)
@@ -166,12 +195,28 @@ public enum MacOSTextReplacementImporter {
     }
 
     internal static func importLive(
+        keyboardServicesDatabaseURL: URL? = nil,
         domainProvider: () -> [String: Any]? = {
             UserDefaults.standard.persistentDomain(forName: UserDefaults.globalDomain)
         },
         globalPreferencesURL: URL? = nil,
         budget: SnippetImporter.ResourceBudget
     ) throws -> ImportResult {
+        let dbURL = keyboardServicesDatabaseURL ?? Self.keyboardServicesDatabaseURL()
+        if let rows = readKeyboardServicesItems(at: dbURL), !rows.isEmpty {
+            try budget.registerVirtualEntry("macos-text-replacements:keyboard-services")
+            let sqliteResult = try parseItems(
+                rows,
+                groupName: defaultGroupName,
+                sourcePath: liveSourceIdentifier,
+                budget: budget,
+                chargeItemBytes: true
+            )
+            if sqliteResult.snippetCount > 0 {
+                return sqliteResult
+            }
+        }
+
         if let domain = domainProvider(),
            let items = extractGlobalDomainItems(from: domain),
            !items.isEmpty {
@@ -207,6 +252,75 @@ public enum MacOSTextReplacementImporter {
             skippedOversized: fileResult.skippedOversized,
             diagnostics: fileResult.diagnostics
         )
+    }
+
+    // MARK: - KeyboardServices SQLite Reader
+
+    private static func readKeyboardServicesItems(
+        at url: URL,
+        limit: Int? = nil
+    ) -> [[String: Any]]? {
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory),
+              !isDirectory.boolValue else {
+            return nil
+        }
+
+        var db: OpaquePointer?
+        let openResult = sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READONLY, nil)
+        defer {
+            if let db {
+                _ = sqlite3_close(db)
+            }
+        }
+        guard openResult == SQLITE_OK, let db else {
+            return nil
+        }
+
+        _ = sqlite3_busy_timeout(db, sqliteBusyTimeoutMilliseconds)
+
+        let baseSQL = "SELECT ZSHORTCUT, ZPHRASE FROM ZTEXTREPLACEMENTENTRY WHERE COALESCE(ZWASDELETED, 0) = 0"
+        let sql = limit.map { "\(baseSQL) LIMIT \($0)" } ?? baseSQL
+
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK,
+              let statement else {
+            return nil
+        }
+        defer {
+            _ = sqlite3_finalize(statement)
+        }
+
+        var rows: [[String: Any]] = []
+        while true {
+            let stepResult = sqlite3_step(statement)
+            if stepResult == SQLITE_ROW {
+                var entry: [String: Any] = [:]
+                if let shortcut = sqliteColumnText(statement, column: 0) {
+                    entry["shortcut"] = shortcut
+                }
+                if let phrase = sqliteColumnText(statement, column: 1) {
+                    entry["phrase"] = phrase
+                }
+                rows.append(entry)
+            } else if stepResult == SQLITE_DONE {
+                break
+            } else {
+                return nil
+            }
+        }
+        return rows
+    }
+
+    private static func sqliteColumnText(
+        _ statement: OpaquePointer,
+        column: Int32
+    ) -> String? {
+        guard sqlite3_column_type(statement, column) != SQLITE_NULL,
+              let cString = sqlite3_column_text(statement, column) else {
+            return nil
+        }
+        return String(cString: cString)
     }
 
     // MARK: - Parsing Helpers
