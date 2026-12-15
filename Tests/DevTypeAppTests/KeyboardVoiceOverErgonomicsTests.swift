@@ -1047,10 +1047,11 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
         XCTAssertEqual(recorder.announced().last?.0, "Trigger is required")
         XCTAssertEqual(recorder.announced().last?.1, .high)
 
-        // Deduplicated repeat does not spam VoiceOver; forceAnnounce re-announces on explicit submit.
+        // Deduplicated repeat does not spam VoiceOver; an explicit submit (deduplicate: false)
+        // re-announces.
         feedback.showError("Trigger is required", deduplicate: true)
         XCTAssertEqual(recorder.announced().count, 1)
-        feedback.showError("Trigger is required", forceAnnounce: true)
+        feedback.showError("Trigger is required", deduplicate: false)
         XCTAssertEqual(recorder.announced().count, 2)
 
         feedback.clear()
