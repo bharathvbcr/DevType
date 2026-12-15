@@ -419,6 +419,16 @@ final class AIHunkDiffAndAccessibilityTests: XCTestCase {
         DevTypeAccessibility.announcementObserverForTesting = { message, _ in
             announcements.append(message)
         }
+        // Restoring with no source app refuses delivery and records that refusal process-wide,
+        // which turns every later AppDelegate's status menu to "needs attention". Leave the
+        // shared coordinator and the announcement hook as this test found them.
+        let priorOutcome = PermissionCoordinator.shared.lastRecordedInjectOutcome
+        addTeardownBlock {
+            DevTypeAccessibility.announcementObserverForTesting = nil
+            if priorOutcome == nil {
+                PermissionCoordinator.shared.clearLastInjectOutcome()
+            }
+        }
 
         let appDelegate = AppDelegate()
 
