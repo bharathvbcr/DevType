@@ -637,7 +637,9 @@ struct ModalSheetKeyboardPolicy: Equatable {
     /// Shared Tab / Shift-Tab / Option-Tab handler for multi-line form `NSTextView` editors.
     ///
     /// - Tab runs `FormMultilineTextView.beforeTabTraversal` when present; if unhandled, it
-    ///   advances focus along the window's key-view loop without inserting a tab character.
+    ///   advances focus along the window's key-view loop without inserting a tab character,
+    ///   unless the view opts into `plainTabInsertsLiteralTab` (then plain Tab inserts a tab and
+    ///   Control-Tab still advances focus).
     /// - Shift-Tab reverses focus along the window's key-view loop.
     /// - Option-Tab (`insertTabIgnoringFieldEditor(_:)`, or `insertTab(_:)` with `.option`)
     ///   inserts a literal tab character when `textView.isEditable` is `true`.
@@ -666,9 +668,16 @@ struct ModalSheetKeyboardPolicy: Equatable {
                 }
                 return true
             }
-            if let formTextView = textView as? FormMultilineTextView,
-               formTextView.beforeTabTraversal?(formTextView) == true {
-                return true
+            if let formTextView = textView as? FormMultilineTextView {
+                if formTextView.beforeTabTraversal?(formTextView) == true {
+                    return true
+                }
+                if formTextView.plainTabInsertsLiteralTab, significant.isEmpty {
+                    if textView.isEditable {
+                        textView.insertText("\t", replacementRange: textView.selectedRange())
+                    }
+                    return true
+                }
             }
             textView.window?.selectNextKeyView(textView)
             return true
@@ -688,6 +697,11 @@ class FormMultilineTextView: NSTextView {
     /// focus along the key-view loop. Return `true` to consume Tab (e.g. stepping through macro
     /// placeholders); return `false` to advance focus to the next key view.
     var beforeTabTraversal: ((FormMultilineTextView) -> Bool)?
+
+    /// When `true`, an unmodified Tab not consumed by `beforeTabTraversal` inserts a literal tab
+    /// instead of advancing focus. For editors whose content legitimately needs tab characters
+    /// (snippet bodies); Shift-Tab, Control-Tab and Option-Tab keep their form behaviour.
+    var plainTabInsertsLiteralTab = false
 
     /// Configures a borderless, transparent `NSScrollView` paired with an existing
     /// `FormMultilineTextView` (or subclass such as `FocusObservableTextView`), enforcing

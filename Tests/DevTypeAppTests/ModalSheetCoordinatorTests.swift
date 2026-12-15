@@ -856,14 +856,38 @@ final class ModalSheetCoordinatorTests: XCTestCase {
         let nextAfterReplacement = try XCTUnwrap(replacement.nextKeyView)
         let previousBeforeReplacement = try XCTUnwrap(replacement.previousKeyView)
 
-        // Plain Tab / Shift-Tab / Option-Tab with no active macro placeholders.
+        // Plain Tab / Control-Tab / Shift-Tab / Option-Tab with no active macro placeholders.
+        // Owner decision: plain Tab in the snippet body inserts a literal tab (bodies need them);
+        // Control-Tab is the keyboard way out of the editor.
         replacement.string = "Hello"
         XCTAssertTrue(panel.makeFirstResponder(replacement))
         replacement.setSelectedRange(NSRange(location: 5, length: 0))
-        replacement.doCommand(by: #selector(NSResponder.insertTab(_:)))
+        XCTAssertTrue(
+            ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(
+                #selector(NSResponder.insertTab(_:)),
+                in: replacement,
+                modifierFlags: []
+            )
+        )
+        XCTAssertTrue(
+            ModalSheetKeyboardPolicy.focusedControl(in: panel) === replacement,
+            "Plain Tab inside replacementView with no active placeholders must keep focus in the editor"
+        )
+        XCTAssertEqual(replacement.string, "Hello\t", "Plain Tab inside replacementView must insert a literal tab")
+
+        replacement.string = "Hello"
+        XCTAssertTrue(panel.makeFirstResponder(replacement))
+        replacement.setSelectedRange(NSRange(location: 5, length: 0))
+        XCTAssertTrue(
+            ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(
+                #selector(NSResponder.insertTab(_:)),
+                in: replacement,
+                modifierFlags: [.control]
+            )
+        )
         XCTAssertTrue(
             ModalSheetKeyboardPolicy.focusedControl(in: panel) === nextAfterReplacement,
-            "Tab inside replacementView with no active placeholders must advance focus"
+            "Control-Tab inside replacementView must advance focus"
         )
         XCTAssertEqual(replacement.string, "Hello")
 
@@ -879,7 +903,7 @@ final class ModalSheetCoordinatorTests: XCTestCase {
         replacement.doCommand(by: #selector(NSResponder.insertTabIgnoringFieldEditor(_:)))
         XCTAssertEqual(replacement.string, "Hello\t", "Option-Tab in replacementView must insert a literal tab")
 
-        // Pending macro placeholders: Tab steps through each placeholder, then escapes focus.
+        // Pending macro placeholders: Tab steps through each placeholder, then inserts a literal tab.
         replacement.string = "%filltext:name=Name:default=Value%"
         controller.placeholderRanges = [NSRange(location: 15, length: 4), NSRange(location: 28, length: 5)]
         controller.placeholderCursor = 0
@@ -893,11 +917,20 @@ final class ModalSheetCoordinatorTests: XCTestCase {
         XCTAssertTrue(ModalSheetKeyboardPolicy.focusedControl(in: panel) === replacement)
         XCTAssertEqual(replacement.selectedRange(), NSRange(location: 28, length: 5))
 
-        replacement.doCommand(by: #selector(NSResponder.insertTab(_:)))
+        let afterPlaceholders = replacement.string
+        replacement.setSelectedRange(NSRange(location: (afterPlaceholders as NSString).length, length: 0))
         XCTAssertTrue(
-            ModalSheetKeyboardPolicy.focusedControl(in: panel) === nextAfterReplacement,
-            "Tab after final macro placeholder must exit replacementView to the next control"
+            ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(
+                #selector(NSResponder.insertTab(_:)),
+                in: replacement,
+                modifierFlags: []
+            )
         )
+        XCTAssertTrue(
+            ModalSheetKeyboardPolicy.focusedControl(in: panel) === replacement,
+            "Tab after final macro placeholder must stay in replacementView"
+        )
+        XCTAssertEqual(replacement.string, afterPlaceholders + "\t")
         XCTAssertTrue(controller.placeholderRanges.isEmpty)
 
         // Option-Tab inserts a literal tab even when placeholders are pending.

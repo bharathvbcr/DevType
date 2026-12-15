@@ -440,6 +440,9 @@ extension SnippetEditorController {
                 self?.advanceToNextPlaceholder() ?? false
             }
         )
+        // Snippet bodies legitimately need tab characters: plain Tab inserts one (after
+        // stepping through any pending macro placeholders); Control-Tab / Shift-Tab move focus.
+        replacementView.plainTabInsertsLiteralTab = true
         replacementScroll = scroll
 
         let toolbarRule = DevTypeTheme.makeHairline()

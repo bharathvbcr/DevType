@@ -1112,6 +1112,9 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
 
     /// Delegates Tab / Shift-Tab / Option-Tab handling (including `beforeTabTraversal`
     /// placeholder stepping and IME marked-text precedence) to `ModalSheetKeyboardPolicy`.
+    /// In `replacementView`, plain Tab hops to the next pending macro placeholder and otherwise
+    /// inserts a literal tab (snippet bodies legitimately need one, via
+    /// `plainTabInsertsLiteralTab`); Control-Tab and Shift-Tab move focus out of the editor.
     func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
         ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(commandSelector, in: textView)
     }
