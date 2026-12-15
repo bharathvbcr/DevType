@@ -70,9 +70,10 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
     private let transaction: SnippetEditTransaction
     private let loc: LocalizationManager
     private let revealStoredValue: GatedSecretRead
-    private let announce: AccessibilityAnnouncer
+    private let customAnnounce: AccessibilityAnnouncer?
     private let notificationCenter: NotificationCenter
     private let secretAccessCoordinator: SecretAccessCoordinator
+    private let vaultAccessibilityCoordinator: SecretVaultAccessibilityCoordinator
     private let onDismiss: () -> Void
     var onRequestCancel: (() -> Void)?
     private var initialMetadataSnapshot: MetadataSnapshot?
@@ -96,15 +97,18 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
     private var cancelButton: CapsuleButton?
     private var saveButton: CapsuleButton?
 
+    var revealButtonForTesting: NSButton { revealButton }
+
     init(existing: SecretModel?, store: SnippetStore = .shared,
          resources: SnippetEditResourceAccess = .live, loc: LocalizationManager = .shared,
          revealStoredValue: @escaping GatedSecretRead = { SecretMenuFlow.resolve($0, completion: $1) },
          checklistStore: OnboardingChecklistStore = .shared,
          biometricGate: BiometricGate = .shared,
          defaults: UserDefaults = .standard,
-         announce: @escaping AccessibilityAnnouncer = { DevTypeAccessibility.announce($0, priority: $1) },
+         announce: AccessibilityAnnouncer? = nil,
          notificationCenter: NotificationCenter = .default,
          secretAccessCoordinator: SecretAccessCoordinator = .shared,
+         vaultAccessibilityCoordinator: SecretVaultAccessibilityCoordinator = .shared,
          onDismiss: @escaping () -> Void) {
         self.existing = existing
         self.draft = existing ?? SecretModel(title: "")
@@ -115,9 +119,10 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
         self.transaction = SnippetEditTransaction(resources: resources)
         self.loc = loc
         self.revealStoredValue = revealStoredValue
-        self.announce = announce
+        self.customAnnounce = announce
         self.notificationCenter = notificationCenter
         self.secretAccessCoordinator = secretAccessCoordinator
+        self.vaultAccessibilityCoordinator = vaultAccessibilityCoordinator
         self.onDismiss = onDismiss
         super.init(nibName: nil, bundle: nil)
     }
@@ -179,6 +184,7 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
         authSpinner.isHidden = true
         authSpinner.setAccessibilityLabel(loc.s("secrets.value.authenticating"))
 
+        revealButton.identifier = .init("secret.reveal")
         revealButton.target = self
         revealButton.action = #selector(toggleReveal)
         applyRevealState()
@@ -365,7 +371,15 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
     private func setError(_ message: String) {
         errorLabel.stringValue = message
         if !message.isEmpty {
-            announce(message, .high)
+            if let customAnnounce {
+                customAnnounce(message, .high)
+            } else {
+                vaultAccessibilityCoordinator.announceErrorMessage(
+                    message,
+                    priority: .high,
+                    deduplicate: false
+                )
+            }
         }
     }
 
@@ -395,6 +409,11 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
         setError("")
         clearRecoveryAction()
         applyRevealState()
+        if let customAnnounce {
+            customAnnounce(loc.s("secrets.value.authenticating"), .medium)
+        } else {
+            vaultAccessibilityCoordinator.announceAuthStarted()
+        }
         revealStoredValue(existing.snippetAdapter) { [weak self] result in
             guard let self else { return }
             self.isAuthenticating = false
@@ -409,12 +428,17 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
             case .success(.plainText):
                 self.applyRevealState()
                 self.setError(self.loc.s("editor.transaction.secretReadFailed"))
+                self.vaultAccessibilityCoordinator.restoreFocus(to: self.revealButton)
             case .failure(let failure):
                 self.applyRevealState()
                 // A dismissed prompt is the user's own decision, already visible to them.
-                guard !failure.isSilent else { return }
+                if failure.isSilent {
+                    self.vaultAccessibilityCoordinator.restoreFocus(to: self.revealButton)
+                    return
+                }
                 self.setError(self.revealFailureMessage(failure))
                 self.configureRecoveryAction(for: failure)
+                self.vaultAccessibilityCoordinator.restoreFocus(to: self.revealButton)
             }
         }
     }
@@ -458,10 +482,16 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
         valueRow.insertArrangedSubview(incoming, at: 0)
         applyRevealState()
         rebuildKeyViewLoop()
-        announce(
-            loc.s(isRevealed ? "secrets.value.revealed" : "secrets.value.concealed"),
-            .medium
-        )
+        let transitionKey = isRevealed ? "secrets.value.revealed" : "secrets.value.concealed"
+        if let customAnnounce {
+            customAnnounce(loc.s(transitionKey), .medium)
+        } else {
+            vaultAccessibilityCoordinator.announceLocalized(
+                key: transitionKey,
+                priority: .medium,
+                deduplicate: false
+            )
+        }
         view.window?.makeFirstResponder(incoming)
         if let editor = incoming.currentEditor() {
             editor.selectedRange = NSRange(location: carried.count, length: 0)
@@ -478,7 +508,11 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
     private func applyRevealState() {
         if isAuthenticating {
             authSpinner.isHidden = false
-            authSpinner.startAnimation(nil)
+            if DevTypeAccessibility.reduceMotion {
+                authSpinner.stopAnimation(nil)
+            } else {
+                authSpinner.startAnimation(nil)
+            }
             revealButton.isEnabled = false
             revealButton.title = loc.s("secrets.value.authenticating")
             revealButton.setSymbol(nil)
@@ -492,6 +526,32 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
         revealNotice.isHidden = !isRevealed
         let showUnchanged = existing != nil && !isRevealed && !hasLoadedStoredValue && secretValue.isEmpty
         unchangedHint.isHidden = !showUnchanged
+        valueField.setAccessibilityHelp(showUnchanged ? unchangedHint.stringValue : nil)
+        if !isAuthenticating && !isRevealed && needsStoredValue {
+            let availability = biometricGate.availability()
+            let requiresAuth = BiometricGate.shouldGate(
+                isSecret: true,
+                preferenceEnabled: SecretPreferences.requireBiometry(
+                    defaults: defaults,
+                    availability: availability
+                ),
+                availability: availability
+            )
+            if requiresAuth {
+                switch availability {
+                case .biometry(let name):
+                    revealButton.setAccessibilityHelp(loc.s("secrets.value.reveal.biometryHelp", name))
+                case .passwordOnly:
+                    revealButton.setAccessibilityHelp(loc.s("secrets.value.reveal.passwordHelp"))
+                case .unavailable:
+                    revealButton.setAccessibilityHelp(nil)
+                }
+            } else {
+                revealButton.setAccessibilityHelp(nil)
+            }
+        } else {
+            revealButton.setAccessibilityHelp(nil)
+        }
     }
 
     @objc func saveTapped() {
@@ -640,16 +700,20 @@ enum SecretEditorSheet {
         biometricGate: BiometricGate = .shared,
         defaults: UserDefaults = .standard,
         secretAccessCoordinator: SecretAccessCoordinator = .shared,
+        vaultAccessibilityCoordinator: SecretVaultAccessibilityCoordinator = .shared,
         revealStoredValue: @escaping SecretEditorController.GatedSecretRead = { SecretMenuFlow.resolve($0, completion: $1) }
     ) {
         if presenter.isOpen { return }
         if let host, host.attachedSheet != nil { return }
+        let panelTitle = loc.s(existing == nil ? "secrets.add" : "secrets.edit")
         let panel = SecretEditorKeyablePanel(
             contentRect: NSRect(x: 0, y: 0, width: 480, height: 410),
             styleMask: [.titled],
             backing: .buffered,
             defer: false
         )
+        panel.title = panelTitle
+        panel.setAccessibilityTitle(panelTitle)
         panel.keyboardPolicy = .form
         let controller = SecretEditorController(
             existing: existing,
@@ -661,6 +725,7 @@ enum SecretEditorSheet {
             biometricGate: biometricGate,
             defaults: defaults,
             secretAccessCoordinator: secretAccessCoordinator,
+            vaultAccessibilityCoordinator: vaultAccessibilityCoordinator,
             onDismiss: {
                 presenter.dismiss()
             }

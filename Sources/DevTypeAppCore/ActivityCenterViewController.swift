@@ -186,6 +186,7 @@ final class ActivityCenterViewController: AccessiblePanelController,
         if let existing = windowController?.window,
            let vc = existing.contentViewController as? ActivityCenterViewController {
             vc.attachObserversIfNeeded()
+            vc.attachFocusManager(to: existing)
             vc.refreshLocalization()
             vc.reload()
             AppActivationPolicyCoordinator.shared.trackWindow(existing)
@@ -205,6 +206,7 @@ final class ActivityCenterViewController: AccessiblePanelController,
         window.dtRestoreFrame(named: "DevTypeActivityCenterWindow")
         window.isReleasedWhenClosed = false
         window.delegate = vc
+        vc.attachFocusManager(to: window)
 
         let wc = NSWindowController(window: window)
         windowController = wc
@@ -219,6 +221,7 @@ final class ActivityCenterViewController: AccessiblePanelController,
     private let warnPresenter: (String, String, NSWindow?) -> Void
     private let loc = LocalizationManager.shared
     private let tableView = ActivityTableView()
+    let focusManager = WindowFocusManager()
     private let headerLabel = DevTypeTheme.makeLabel(
         "",
         style: .title3, weight: .bold,
@@ -374,11 +377,30 @@ final class ActivityCenterViewController: AccessiblePanelController,
             emptyStateView.trailingAnchor.constraint(lessThanOrEqualTo: scroll.trailingAnchor, constant: -20)
         ])
 
+        root.onDidMoveToWindow = { [weak self] window in
+            guard let self else { return }
+            if let window {
+                self.attachFocusManager(to: window)
+            } else {
+                self.focusManager.detach()
+            }
+        }
         view = root
+    }
+
+    func attachFocusManager(to window: NSWindow) {
+        focusManager.attach(
+            to: window,
+            rootView: view,
+            preferredInitialFirstResponder: { [weak self] in self?.tableView }
+        )
     }
 
     override func viewWillAppear() {
         super.viewWillAppear()
+        if let window = view.window {
+            attachFocusManager(to: window)
+        }
         applyLocalizedChrome()
         attachObserversIfNeeded()
         reload()
@@ -425,6 +447,7 @@ final class ActivityCenterViewController: AccessiblePanelController,
 
     func windowWillClose(_ notification: Notification) {
         detachObservers()
+        focusManager.detach()
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
@@ -657,6 +680,12 @@ final class ActivityCenterViewController: AccessiblePanelController,
             )
         }
     }
+
+    // MARK: - Testing hooks
+
+    var tableViewForTesting: ActivityTableView { tableView }
+    var clearButtonForTesting: CapsuleButton? { clearButton }
+    var focusManagerForTesting: WindowFocusManager { focusManager }
 }
 
 /// Internal so accessibility regressions can exercise the rendered AppKit row rather than only

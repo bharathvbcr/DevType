@@ -324,6 +324,7 @@
 "activity.recovery.deleteFailed.message" = "보관된 음성 세션을 제거할 수 없습니다. 계속 검토할 수 있습니다.";
 "activity.recovery.unavailable.title" = "받아쓰기를 더 이상 사용할 수 없음";
 "activity.recovery.unavailable.message" = "보관된 음성 세션이 이미 제거되어 이 활동 항목을 지웠습니다.";
+"activity.recovery.announced.deleted" = "복구된 받아쓰기를 삭제함";
 "menu.recentActivity" = "최근 활동 내역…";
 
 /* AX Diagnostic Checklist */
@@ -416,3 +417,4 @@
 "diagnostics.crashes.item" = "%@ — %@ (%@)";
 "diagnostics.crashes.export" = "번들 내보내기…";
 "diagnostics.crashes.inspect" = "검토 및 보고…";
+"menu.focusVoiceHUD" = "음성 HUD에 포커스";

@@ -275,8 +275,8 @@ final class FillInFormController: AccessiblePanelController,
         fields: [FillField],
         restoredDraft: [Int: String]?,
         loc: LocalizationManager,
-        preview: (([Int: String]) -> FillInPreview)?,
         announcementCoordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator(),
+        preview: (([Int: String]) -> FillInPreview)?,
         onSubmit: @escaping ([Int: String]) -> Void,
         onCancel: @escaping () -> Void,
         onClearDraft: @escaping () -> Void
@@ -687,7 +687,7 @@ final class FillInFormController: AccessiblePanelController,
         pinButton?.state = isPinned ? .on : .off
     }
 
-    @objc private func clearDraftTapped() {
+    @objc func clearDraftTapped() {
         onClearDraft()
         for field in fields {
             let baseline = defaultValues[field.id] ?? canonicalDefaultValue(for: field)
@@ -717,8 +717,8 @@ final class FillInFormController: AccessiblePanelController,
             view.needsLayout = true
             sizingEngine?.recalculateSize()
         }
-        announceImmediate(loc.s("ax.announce.fillin.draftCleared"), deduplicate: false)
         refreshPreview()
+        announceImmediate(loc.s("ax.announce.fillin.draftCleared"), deduplicate: false)
     }
 
     @objc private func popupChanged(_ sender: NSPopUpButton) {
@@ -807,15 +807,16 @@ final class FillInFormController: AccessiblePanelController,
                 previewBox?.borderColorProvider = { DevTypeTheme.statusOrange.withAlphaComponent(0.65) }
                 previewBox?.applyTheme(ThemeEngine.shared.snapshot)
                 announceImmediate(
-                    loc.s("ax.announce.fillin.previewError", failure.message),
+                    failure.message,
                     priority: .high,
-                    deduplicate: false
+                    deduplicate: true
                 )
             }
         } else if lastPreviewErrorMessage != nil {
             lastPreviewErrorMessage = nil
             previewBox?.borderColorProvider = { DevTypeTheme.hairline }
             previewBox?.applyTheme(ThemeEngine.shared.snapshot)
+            announcementCoordinator.reset(clearHistory: true)
         }
     }
 
@@ -883,14 +884,14 @@ final class FillInFormController: AccessiblePanelController,
             icon.leadingAnchor.constraint(equalTo: banner.leadingAnchor, constant: 10),
             icon.centerYAnchor.constraint(equalTo: banner.centerYAnchor),
             label.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 6),
+            label.centerYAnchor.constraint(equalTo: banner.centerYAnchor),
             label.topAnchor.constraint(greaterThanOrEqualTo: banner.topAnchor, constant: 6),
             label.bottomAnchor.constraint(lessThanOrEqualTo: banner.bottomAnchor, constant: -6),
-            label.centerYAnchor.constraint(equalTo: banner.centerYAnchor),
             label.trailingAnchor.constraint(lessThanOrEqualTo: clear.leadingAnchor, constant: -8),
             clear.trailingAnchor.constraint(equalTo: banner.trailingAnchor, constant: -8),
+            clear.centerYAnchor.constraint(equalTo: banner.centerYAnchor),
             clear.topAnchor.constraint(greaterThanOrEqualTo: banner.topAnchor, constant: 4),
-            clear.bottomAnchor.constraint(lessThanOrEqualTo: banner.bottomAnchor, constant: -4),
-            clear.centerYAnchor.constraint(equalTo: banner.centerYAnchor)
+            clear.bottomAnchor.constraint(lessThanOrEqualTo: banner.bottomAnchor, constant: -4)
         ])
         return banner
     }

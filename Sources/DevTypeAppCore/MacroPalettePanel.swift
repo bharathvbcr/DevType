@@ -70,6 +70,7 @@ enum MacroPalettePanel {
             onCancel: { presenter.dismiss() }
         )
         panel.contentView = controller.view
+        controller.attachFocusManager(to: panel)
         let sizingPolicy = DynamicPanelSizingEngine.SizingPolicy(
             baseWidth: panelSize.width,
             minHeight: 360,
@@ -137,8 +138,7 @@ private final class MacroCategoryHeaderView: NSView {
         label.stringValue = title
         // §4: the header is real structure, not decoration — name it, but keep
         // its children out of the tree so it speaks once.
-        dtHideSubviewsFromAccessibility()
-        dtApplyAccessibility(role: NSAccessibility.Role.staticText, label: title)
+        dtApplyRowAccessibility(RowAccessibilityDescriptor(role: .staticText, label: title))
     }
 }
 
@@ -224,12 +224,13 @@ private final class MacroPaletteCellView: NSView {
 
         // §4: four bare NSTextFields in a plain NSView announce nothing. Collapse
         // the row into a single labelled element carrying the token and example.
-        dtHideSubviewsFromAccessibility()
-        dtApplyAccessibility(
-            role: NSAccessibility.Role.row,
-            label: loc.s("ax.macroRow", name, flatToken),
-            value: example.isEmpty ? detail : loc.s("ax.macroRow.example", example),
-            help: loc.s("ax.macroRow.help")
+        dtApplyRowAccessibility(
+            RowAccessibilityDescriptor(
+                role: .row,
+                label: loc.s("ax.macroRow", name, flatToken),
+                value: example.isEmpty ? detail : loc.s("ax.macroRow.example", example),
+                help: loc.s("ax.macroRow.help")
+            )
         )
     }
 }
@@ -246,11 +247,13 @@ final class MacroPaletteController: AccessiblePanelController,
 
     private var rows: [MacroPaletteRow] = []
     private var selection = 0
+    private var hasLoadedInitialRows = false
 
     let sheetScrollContainer = ThemedSheetScrollContainer()
     let searchField = ThemedTextField(style: .headline, weight: .light, minimumHeight: 24)
     let tableView = NSTableView()
     let scrollView = NSScrollView()
+    private let focusManager = WindowFocusManager()
     let countLabel = DevTypeTheme.makeLabel(
         "",
         style: .micro, weight: .medium,
@@ -494,7 +497,20 @@ final class MacroPaletteController: AccessiblePanelController,
 
     override func viewDidAppear() {
         super.viewDidAppear()
+        if let window = view.window {
+            attachFocusManager(to: window)
+        }
+        announcementCoordinator.reset(clearHistory: true)
         rebuild(announce: false)
+        hasLoadedInitialRows = true
+    }
+
+    func attachFocusManager(to window: NSWindow) {
+        focusManager.attach(
+            to: window,
+            rootView: view,
+            preferredInitialFirstResponder: { [weak self] in self?.searchField }
+        )
     }
 
     func focusSearch() {
@@ -536,9 +552,10 @@ final class MacroPaletteController: AccessiblePanelController,
         // The denominator is the unified catalogue the ranking just walked.
         countLabel.stringValue = loc.s("macro.palette.count", matchCount, unifiedMacroCount())
 
-        if announce {
+        if announce || hasLoadedInitialRows {
             if matchCount == 0 {
-                announceCoalesced(loc.s("macro.palette.empty"))
+                let emptyAnnouncement = "\(loc.s("macro.palette.empty")). \(loc.s("macro.palette.emptyHint"))"
+                announceCoalesced(emptyAnnouncement)
             } else {
                 announceCoalesced(
                     VoiceOverAnnouncementCoordinator.resultsCountMessage(matchCount, localization: loc)
@@ -590,10 +607,14 @@ final class MacroPaletteController: AccessiblePanelController,
         ) {
             selection = next
             PaletteSelection.apply(next, to: tableView, count: rows.count, scroll: true)
-            if next != previousSelection, let descriptor = selectedDescriptor {
-                let name = descriptor.name(using: loc)
-                let detail = descriptor.detail(using: loc)
-                announceImmediate(detail.isEmpty ? name : "\(name), \(detail)", deduplicate: false)
+            if next != previousSelection, case .macro(let descriptor) = rows[next] {
+                let flatToken = descriptor.token
+                    .replacingOccurrences(of: "\n", with: "⏎")
+                    .replacingOccurrences(of: "\t", with: "⇥")
+                announceImmediate(
+                    loc.s("ax.macroRow", descriptor.name(using: loc), flatToken),
+                    deduplicate: false
+                )
             }
         }
     }

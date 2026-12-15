@@ -365,7 +365,7 @@ final class UnifiedAccessiblePanelArchitectureTests: XCTestCase {
         recorder.flushPending()
         XCTAssertEqual(
             recorder.entries.last?.message,
-            LocalizationManager.shared.s("macro.palette.empty")
+            "\(LocalizationManager.shared.s("macro.palette.empty")). \(LocalizationManager.shared.s("macro.palette.emptyHint"))"
         )
 
         // Clear filter: scrollView returns, coalesced match count announces, and selection moves announce immediately.
@@ -460,10 +460,10 @@ final class UnifiedAccessiblePanelArchitectureTests: XCTestCase {
             fields: fields,
             restoredDraft: nil,
             loc: .shared,
+            announcementCoordinator: recorder.makeCoordinator(),
             preview: { _ in
                 FillInPreview(text: "", failure: .sizeLimit)
             },
-            announcementCoordinator: recorder.makeCoordinator(),
             onSubmit: { _ in },
             onCancel: {},
             onClearDraft: {}
@@ -482,11 +482,7 @@ final class UnifiedAccessiblePanelArchitectureTests: XCTestCase {
         )
         XCTAssertFalse(errorIcon.isHidden)
 
-        let expectedAnnouncement = LocalizationManager.shared.s(
-            "ax.announce.fillin.previewError",
-            MacroRenderFailure.sizeLimit.message
-        )
-        XCTAssertEqual(recorder.entries.last?.message, expectedAnnouncement)
+        XCTAssertEqual(recorder.entries.last?.message, MacroRenderFailure.sizeLimit.message)
         XCTAssertEqual(recorder.entries.last?.priority, .high)
     }
 
@@ -501,8 +497,8 @@ final class UnifiedAccessiblePanelArchitectureTests: XCTestCase {
             fields: fields,
             restoredDraft: [1: "Saved"],
             loc: .shared,
-            preview: nil,
             announcementCoordinator: recorder.makeCoordinator(),
+            preview: nil,
             onSubmit: { _ in },
             onCancel: {},
             onClearDraft: { cleared = true }

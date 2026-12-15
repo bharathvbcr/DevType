@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import XCTest
 import ExpanderEngine
 import SourceTreeTestSupport
@@ -168,12 +169,27 @@ final class AccessibleControlPrimitivesTests: XCTestCase {
                     "\(decl.name) in \(decl.file) must draw its focus ring through DevTypeTheme.drawFocusRing"
                 )
                 XCTAssertTrue(
+                    decl.body.contains("func viewDidMoveToWindow()"),
+                    "\(decl.name) in \(decl.file) must override viewDidMoveToWindow() to attach its DevTypeFocusRing"
+                )
+                XCTAssertTrue(
                     decl.body.contains("func becomeFirstResponder()"),
                     "\(decl.name) in \(decl.file) must override becomeFirstResponder() to redraw its focus ring"
                 )
                 XCTAssertTrue(
                     decl.body.contains("func resignFirstResponder()"),
                     "\(decl.name) in \(decl.file) must override resignFirstResponder() to clear its focus ring"
+                )
+                let usesExplicitFocusRing = decl.body.contains("DevTypeFocusRing(")
+                    && decl.body.contains("focusRing.attach(")
+                    && decl.body.contains("focusRing.didBecomeFirstResponder(")
+                    && decl.body.contains("focusRing.didResignFirstResponder(")
+                let usesExtensionFocusRing = decl.body.contains("dtAttachFocusRing(")
+                    && decl.body.contains("dtFocusRingDidBecomeFirstResponder()")
+                    && decl.body.contains("dtFocusRingDidResignFirstResponder()")
+                XCTAssertTrue(
+                    usesExplicitFocusRing || usesExtensionFocusRing,
+                    "\(decl.name) in \(decl.file) must manage its focus ring via an explicit DevTypeFocusRing or NSView dt* focus-ring lifecycle helpers"
                 )
             }
         }
@@ -182,12 +198,40 @@ final class AccessibleControlPrimitivesTests: XCTestCase {
             checkedControls.isEmpty,
             "Expected to verify at least one custom interactive control in Sources/DevTypeAppCore"
         )
-        for expected in ["GlassTextField ", "ThemedButton ", "IconChoiceButton ", "ColorSwatchButton ", "HomeShortcutPillButton "] {
+        for expected in [
+            "GlassTextField ",
+            "ThemedButton ",
+            "IconChoiceButton ",
+            "ColorSwatchButton ",
+            "HomeShortcutPillButton ",
+            "CapsuleButton ",
+            "GlassIconButton ",
+            "SplitCapsuleSegmentButton ",
+            "SidebarNavRow ",
+            "HomeConflictBannerPrimaryButton ",
+            "HomeChecklistRowButton ",
+            "HomeSnippetRowButton ",
+            "HUDActionPillButton ",
+            "ShortcutRecorderView ",
+            "SecretLockStatusButton "
+        ] {
             XCTAssertTrue(
                 checkedControls.contains { $0.hasPrefix(expected) },
                 "Expected \(expected.trimmingCharacters(in: .whitespaces)) to be verified by the interactive focus-ring contract: \(checkedControls)"
             )
         }
+    }
+
+    func testDrawFocusRingResolvesAssociatedPolicyWithoutRawFirstResponderFallback() throws {
+        let themeSource = try SourceTree.text("Sources/DevTypeAppCore/DevTypeTheme.swift")
+        XCTAssertTrue(
+            themeSource.contains("let resolvedPolicy = policy ?? view.dtFocusRing()"),
+            "DevTypeTheme.drawFocusRing must resolve an omitted policy through view.dtFocusRing()"
+        )
+        XCTAssertFalse(
+            themeSource.contains("guard view.window?.firstResponder === view else { return }"),
+            "DevTypeTheme.drawFocusRing must not fall back to an unchecked firstResponder comparison"
+        )
     }
 
     /// One focus-ring primitive: a control that keeps a `DevTypeFocusRing` policy (key window,
@@ -526,5 +570,271 @@ final class AccessibleControlPrimitivesTests: XCTestCase {
             source.contains("let btn = ThemedButton("),
             "SnippetImportPreviewSheet must construct diagnostic filter chips with ThemedButton"
         )
+    }
+
+    @MainActor
+    func testExtensionManagedControlsRespectKeyWindowFullKeyboardAccessAndDeallocation() throws {
+        _ = NSApplication.shared
+        let panel = makeKeyPanel()
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 640, height: 320))
+        panel.contentView = root
+        defer { panel.close() }
+
+        let spy = ActionSpy()
+        let capsule = CapsuleButton(title: "All", style: .secondary, target: nil, action: nil)
+        let iconButton = GlassIconButton(symbol: "plus", accessibilityLabel: "Add", target: nil, action: nil)
+        let split = SplitCapsuleButton(
+            title: "New Snippet",
+            symbol: "plus",
+            disclosureTooltip: "Add from Template",
+            target: spy,
+            primaryAction: #selector(ActionSpy.primaryTapped),
+            disclosureAction: #selector(ActionSpy.disclosureTapped)
+        )
+        let sidebarRow = SidebarNavRow(tab: .general, index: 0, target: nil, action: nil)
+        let conflictPrimary = HomeConflictBannerPrimaryButton(
+            tooltip: "View conflicts",
+            target: spy,
+            action: #selector(ActionSpy.primaryTapped)
+        )
+        let checklistRow = HomeChecklistRowButton(
+            title: "Create snippet",
+            subtitle: nil,
+            completed: false,
+            actionBadgeTitle: "Try",
+            actionBadgeTint: DevTypeTheme.accent,
+            actionBadgeFont: DevTypeTheme.font(.micro, .semibold),
+            target: spy,
+            action: #selector(ActionSpy.primaryTapped)
+        )
+        let snippetRow = HomeSnippetRowButton(
+            snippet: SnippetModel(title: "Greeting", triggerKeyword: ";hi", replacementText: "Hello"),
+            tooltip: "Open snippet",
+            target: nil,
+            action: nil
+        )
+        let recorder = ShortcutRecorderView(shortcut: nil, accessibilityLabel: "Inline search")
+        let fallback = NSTextField(frame: NSRect(x: 16, y: 260, width: 120, height: 24))
+
+        let topLevelControls: [NSView] = [
+            capsule,
+            iconButton,
+            split,
+            sidebarRow,
+            conflictPrimary,
+            checklistRow,
+            snippetRow,
+            recorder
+        ]
+        for (index, view) in topLevelControls.enumerated() {
+            view.frame = NSRect(x: 16, y: CGFloat(index) * 30, width: 180, height: 26)
+            root.addSubview(view)
+        }
+        root.addSubview(fallback)
+        root.layoutSubtreeIfNeeded()
+
+        let focusTargets: [(String, NSView)] = [
+            ("CapsuleButton", capsule),
+            ("GlassIconButton", iconButton),
+            ("SplitCapsuleSegmentButton.primary", split.primaryButton),
+            ("SplitCapsuleSegmentButton.disclosure", split.disclosureButton),
+            ("SidebarNavRow", sidebarRow),
+            ("HomeConflictBannerPrimaryButton", conflictPrimary),
+            ("HomeChecklistRowButton", checklistRow),
+            ("HomeSnippetRowButton", snippetRow),
+            ("ShortcutRecorderView", recorder)
+        ]
+
+        DevTypeFocusRing.fullKeyboardAccessOverride = true
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: panel)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+
+        for (name, control) in focusTargets {
+            XCTAssertEqual(control.focusRingType, .none, "\(name) must suppress AppKit default focus ring")
+            XCTAssertTrue(panel.makeFirstResponder(control), "\(name) must accept first responder")
+            XCTAssertTrue(control.dtIsShowingFocusRing, "\(name) must show focus ring while first responder in key window")
+            try renderIntoBitmap(control)
+
+            NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: panel)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            XCTAssertFalse(control.dtIsShowingFocusRing, "\(name) must clear focus ring when window resigns key")
+
+            NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: panel)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            XCTAssertTrue(control.dtIsShowingFocusRing, "\(name) must restore focus ring when window becomes key")
+
+            DevTypeFocusRing.fullKeyboardAccessOverride = false
+            if control === recorder {
+                // ShortcutRecorderView is a click-to-record field: its ring must not depend on
+                // Full Keyboard Access, like FocusRingTextField.
+                XCTAssertTrue(control.dtIsShowingFocusRing, "\(name) must keep its focus ring when Full Keyboard Access is off")
+            } else {
+                XCTAssertFalse(control.dtIsShowingFocusRing, "\(name) must hide focus ring when Full Keyboard Access is off")
+            }
+            DevTypeFocusRing.fullKeyboardAccessOverride = true
+
+            XCTAssertTrue(panel.makeFirstResponder(fallback))
+            XCTAssertFalse(control.dtIsShowingFocusRing, "\(name) must clear focus ring after resigning first responder")
+        }
+
+        // Associated DevTypeFocusRing instances must deallocate with their host view and detach observers cleanly.
+        weak var weakButton: CapsuleButton?
+        weak var weakRing: DevTypeFocusRing?
+        autoreleasepool {
+            let transient = CapsuleButton(title: "Transient", style: .secondary, target: nil, action: nil)
+            transient.frame = NSRect(x: 240, y: 16, width: 96, height: 28)
+            root.addSubview(transient)
+            weakButton = transient
+            weakRing = transient.dtFocusRing()
+            XCTAssertNotNil(weakRing)
+            transient.removeFromSuperview()
+        }
+        XCTAssertNil(weakButton, "Extension-managed control must deallocate cleanly")
+        XCTAssertNil(weakRing, "Associated DevTypeFocusRing must deallocate with its host view")
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: panel)
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: panel)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+    }
+
+    @MainActor
+    func testShortcutRecorderShowsFocusRingForClickFocusWithoutFullKeyboardAccess() throws {
+        _ = NSApplication.shared
+        let panel = makeKeyPanel()
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 120))
+        panel.contentView = root
+        defer { panel.close() }
+
+        DevTypeFocusRing.fullKeyboardAccessOverride = false
+        let recorder = ShortcutRecorderView(shortcut: nil, accessibilityLabel: "Inline search")
+        recorder.frame = NSRect(x: 16, y: 16, width: 200, height: 28)
+        root.addSubview(recorder)
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: panel)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+
+        XCTAssertFalse(recorder.dtFocusRing().requiresFullKeyboardAccess)
+        XCTAssertTrue(panel.makeFirstResponder(recorder))
+        XCTAssertTrue(
+            recorder.dtIsShowingFocusRing,
+            "A click-to-record field must show its focus ring without Full Keyboard Access"
+        )
+    }
+
+    @MainActor
+    func testExplicitFocusRingPolicyReplacesALazilyCreatedDefault() {
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: 40, height: 20))
+        XCTAssertTrue(view.dtFocusRing().requiresFullKeyboardAccess)
+        view.dtAttachFocusRing(requiresFullKeyboardAccess: false)
+        XCTAssertFalse(
+            view.dtFocusRing().requiresFullKeyboardAccess,
+            "An explicit attach policy must win over a ring created lazily with the default"
+        )
+    }
+
+    @MainActor
+    func testExtensionManagedControlsScrollIntoViewOnBecomeFirstResponder() {
+        _ = NSApplication.shared
+        let panel = makeKeyPanel()
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 520, height: 220))
+        panel.contentView = root
+        defer { panel.close() }
+
+        let horizontalScroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 160, height: 48))
+        horizontalScroll.hasHorizontalScroller = true
+        let horizontalDoc = NSView(frame: NSRect(x: 0, y: 0, width: 640, height: 48))
+        let overflowChip = CapsuleButton(title: "Disabled", style: .secondary, target: nil, action: nil)
+        overflowChip.frame = NSRect(x: 480, y: 8, width: 96, height: 28)
+        horizontalDoc.addSubview(overflowChip)
+        horizontalScroll.documentView = horizontalDoc
+        root.addSubview(horizontalScroll)
+
+        let verticalScroll = NSScrollView(frame: NSRect(x: 0, y: 60, width: 320, height: 120))
+        verticalScroll.hasVerticalScroller = true
+        let verticalDoc = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 520))
+        let overflowRow = HomeSnippetRowButton(
+            snippet: SnippetModel(title: "Overflow", triggerKeyword: ";ovf", replacementText: "Overflow"),
+            tooltip: "Open snippet",
+            target: nil,
+            action: nil
+        )
+        overflowRow.frame = NSRect(x: 8, y: 420, width: 280, height: 28)
+        verticalDoc.addSubview(overflowRow)
+        verticalScroll.documentView = verticalDoc
+        root.addSubview(verticalScroll)
+        root.layoutSubtreeIfNeeded()
+
+        XCTAssertFalse(
+            horizontalScroll.documentVisibleRect.intersects(overflowChip.frame),
+            "Overflow filter chip should start outside the horizontal scroll viewport"
+        )
+        XCTAssertTrue(panel.makeFirstResponder(overflowChip))
+        XCTAssertTrue(
+            horizontalScroll.documentVisibleRect.intersects(overflowChip.frame),
+            "Focusing an overflow CapsuleButton must scroll it into view"
+        )
+
+        XCTAssertFalse(
+            verticalScroll.documentVisibleRect.intersects(overflowRow.frame),
+            "Overflow Home row should start outside the vertical scroll viewport"
+        )
+        XCTAssertTrue(panel.makeFirstResponder(overflowRow))
+        XCTAssertTrue(
+            verticalScroll.documentVisibleRect.intersects(overflowRow.frame),
+            "Focusing an overflow HomeSnippetRowButton must scroll it into view"
+        )
+    }
+
+    @MainActor
+    func testShortcutRecorderArmsOnSpaceReturnAndKeypadEnter() throws {
+        _ = NSApplication.shared
+        let panel = makeKeyPanel()
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 120))
+        panel.contentView = root
+        defer { panel.close() }
+
+        let recorder = ShortcutRecorderView(shortcut: nil, accessibilityLabel: "Inline search")
+        recorder.frame = NSRect(x: 16, y: 24, width: 180, height: 28)
+        root.addSubview(recorder)
+        XCTAssertTrue(panel.makeFirstResponder(recorder))
+
+        func makeKeyEvent(
+            keyCode: Int,
+            characters: String,
+            modifiers: NSEvent.ModifierFlags = []
+        ) throws -> NSEvent {
+            try XCTUnwrap(
+                NSEvent.keyEvent(
+                    with: .keyDown,
+                    location: .zero,
+                    modifierFlags: modifiers,
+                    timestamp: 0,
+                    windowNumber: panel.windowNumber,
+                    context: nil,
+                    characters: characters,
+                    charactersIgnoringModifiers: characters,
+                    isARepeat: false,
+                    keyCode: UInt16(keyCode)
+                )
+            )
+        }
+
+        let escapeEvent = try makeKeyEvent(keyCode: kVK_Escape, characters: "\u{1B}")
+
+        let armingEvents: [(String, NSEvent)] = [
+            ("Space", try makeKeyEvent(keyCode: kVK_Space, characters: " ")),
+            ("Return", try makeKeyEvent(keyCode: kVK_Return, characters: "\r")),
+            ("Keypad Enter", try makeKeyEvent(keyCode: kVK_ANSI_KeypadEnter, characters: "\u{03}", modifiers: [.numericPad]))
+        ]
+
+        for (label, event) in armingEvents {
+            XCTAssertFalse(recorder.isRecording)
+            recorder.keyDown(with: event)
+            XCTAssertTrue(recorder.isRecording, "ShortcutRecorderView must arm recording on \(label)")
+            recorder.keyDown(with: escapeEvent)
+            XCTAssertFalse(recorder.isRecording, "Escape must disarm ShortcutRecorderView after \(label)")
+        }
+
+        let commandReturn = try makeKeyEvent(keyCode: kVK_Return, characters: "\r", modifiers: [.command])
+        recorder.keyDown(with: commandReturn)
+        XCTAssertFalse(recorder.isRecording, "Chord-modified Return must not arm ShortcutRecorderView")
     }
 }

@@ -311,6 +311,89 @@ final class VoiceOverAnnouncementCoordinator {
     }
 }
 
+/// Couples an inline validation `NSTextField` with `VoiceOverAnnouncementCoordinator` so visual
+/// validation messages and VoiceOver announcements stay in lockstep while preserving
+/// `DevTypeAccessibility.isVoiceCaptureActive` suppression and `NSWorkspace.shared.isVoiceOverEnabled`.
+final class InlineValidationFeedback {
+    let label: NSTextField
+    let coordinator: VoiceOverAnnouncementCoordinator
+    private let hidesWhenCleared: Bool
+
+    init(
+        label: NSTextField,
+        coordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator(),
+        hidesWhenCleared: Bool = true
+    ) {
+        self.label = label
+        self.coordinator = coordinator
+        self.hidesWhenCleared = hidesWhenCleared
+        label.setAccessibilityRole(.staticText)
+    }
+
+    /// Displays an inline error message and optionally posts a VoiceOver announcement through the
+    /// shared coordinator.
+    func showError(
+        _ message: String,
+        textColor: NSColor? = nil,
+        priority: NSAccessibilityPriorityLevel = .high,
+        allowDuringVoiceCapture: Bool = false,
+        deduplicate: Bool = false,
+        announce: Bool = true
+    ) {
+        label.stringValue = message
+        if let textColor {
+            label.textColor = textColor
+        }
+        label.toolTip = message
+        label.isHidden = false
+        label.setAccessibilityRole(.staticText)
+        label.setAccessibilityValue(message)
+        if announce {
+            coordinator.announceImmediate(
+                message,
+                priority: priority,
+                allowDuringVoiceCapture: allowDuringVoiceCapture,
+                deduplicate: deduplicate
+            )
+        }
+    }
+
+    /// Displays a non-error inline status (such as "Available") and clears error deduplication
+    /// history so a subsequent error is always announced.
+    func showStatus(
+        _ displayText: String,
+        spokenText: String? = nil,
+        textColor: NSColor? = nil,
+        announce: Bool = false,
+        priority: NSAccessibilityPriorityLevel = .medium
+    ) {
+        let spoken = spokenText ?? displayText
+        label.stringValue = displayText
+        if let textColor {
+            label.textColor = textColor
+        }
+        label.toolTip = spoken
+        label.isHidden = false
+        label.setAccessibilityRole(.staticText)
+        label.setAccessibilityValue(spoken)
+        coordinator.reset(clearHistory: true)
+        if announce {
+            coordinator.announceImmediate(spoken, priority: priority, deduplicate: true)
+        }
+    }
+
+    /// Clears the inline validation message and resets announcement deduplication history.
+    func clear() {
+        label.stringValue = ""
+        label.toolTip = nil
+        label.setAccessibilityValue("")
+        if hidesWhenCleared {
+            label.isHidden = true
+        }
+        coordinator.reset(clearHistory: true)
+    }
+}
+
 /// Shared keyboard, selection, and VoiceOver ergonomics helper for manager list windows
 /// (`SnippetManagerViewController` and `SecretManagerViewController`).
 final class ManagerListErgonomics {

@@ -42,7 +42,8 @@ extension VoicePreferencesViewController {
         let micRow = makeLabeledControlRow(
             title: loc.s("prefs.voice.permission.microphone"),
             control: micActions,
-            font: DevTypeTheme.font(.caption, .medium)
+            style: .caption,
+            weight: .medium
         )
 
         let speechPill = PillBadgeView(
@@ -74,7 +75,8 @@ extension VoicePreferencesViewController {
         let speechRow = makeLabeledControlRow(
             title: loc.s("prefs.voice.permission.speechRecognition"),
             control: speechActions,
-            font: DevTypeTheme.font(.caption, .medium)
+            style: .caption,
+            weight: .medium
         )
 
         stackInCard(permCard, views: [permHint, micRow, speechRow])

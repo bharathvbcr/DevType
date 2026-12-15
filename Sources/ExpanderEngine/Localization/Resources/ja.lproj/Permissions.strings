@@ -104,8 +104,6 @@
 "ax.announce.bulkModeExited" = "一括操作バーを非表示にしました";
 "ax.announce.actionsOpened" = "アクションメニューを開きました、%d件の項目。%@";
 "ax.announce.actionsClosed" = "アクションメニューを閉じました";
-"ax.announce.fillin.draftCleared" = "下書きを消去し、フィールドを初期値に戻しました";
-"ax.announce.fillin.previewError" = "プレビューエラー: %@";
 "ax.announce.activity.removed" = "アクティビティ項目を削除しました";
 "ax.announce.expansion.succeeded" = "スニペットを展開しました";
 "ax.announce.expansion.succeededWithTitle" = "%@ を展開しました";
@@ -125,6 +123,9 @@
 "ax.announce.expansion.secureInputResumed" = "展開を再開しました";
 "ax.announce.expansion.mutedAppPaused" = "このアプリでは展開がミュートされています";
 "ax.announce.expansion.mutedAppResumed" = "このアプリで展開が有効になりました";
+"ax.manager.density" = "行の間隔";
+"ax.announce.fillin.draftCleared" = "下書きをクリアしました。デフォルト値を復元しました。";
+"ax.announce.editor.tagRejected" = "タグを追加できませんでした。カンマを含まない一意のタグを入力してください。";
 "onboarding.title" = "DevType セットアップ";
 "onboarding.subtitle" = "アクセスを許可して即時展開を有効にします";
 "onboarding.step" = "ステップ %d / %d";
@@ -368,6 +369,7 @@
 "permission.dragCompanion.granted.instruction" = "権限が有効になりました。補助パネルを閉じています…";
 "permission.dragCompanion.revealInFinder" = "Finder で表示";
 "permission.dragCompanion.copyAppPath" = "アプリのパスをコピー";
+"permission.dragCompanion.copiedAppPath" = "アプリのパスをコピーしました";
 "permission.dragCompanion.close" = "閉じる";
 "permission.dragCompanion.dragHelp" = "DevType.app をシステム設定の一覧にドラッグするか、Space キーまたは Return キーで Finder に表示します。";
 "permission.dragCompanion.relocated.dragHelp" = "ドラッグを有効にするには、DevType.app を /Applications に移動して再起動してください";

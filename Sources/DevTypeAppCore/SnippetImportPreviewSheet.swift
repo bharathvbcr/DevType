@@ -173,7 +173,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
     private let tabControl = NSSegmentedControl()
     private let filterStack = NSStackView()
     private var filterButtons: [(filter: DiagnosticFilter, button: ThemedButton)] = []
-    private let tableView = NSTableView()
+    let tableView = NSTableView()
     private var exportButton: CapsuleButton?
     private var restoreExcludedButton: ThemedButton?
     private var cancelButton: CapsuleButton?
@@ -1089,9 +1089,12 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
             trailingStack.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
         ])
 
-        cell.setAccessibilityElement(true)
-        cell.setAccessibilityRole(.row)
-        cell.setAccessibilityLabel("\(item.snippet.triggerKeyword), \(item.snippet.displayTitle), \(item.groupName), \(accessibilitySuffix)")
+        cell.dtApplyRowAccessibility(
+            RowAccessibilityDescriptor(
+                role: .row,
+                label: "\(item.snippet.triggerKeyword), \(item.snippet.displayTitle), \(item.groupName), \(accessibilitySuffix)"
+            )
+        )
         rebuildKeyViewLoop()
         return cell
     }
@@ -1243,9 +1246,12 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
             ])
         }
 
-        cell.setAccessibilityElement(true)
-        cell.setAccessibilityRole(.row)
-        cell.setAccessibilityLabel("\(triggerText), \(diagnostic.displayTitle), \(diagnostic.groupName), \(reasonText)")
+        cell.dtApplyRowAccessibility(
+            RowAccessibilityDescriptor(
+                role: .row,
+                label: "\(triggerText), \(diagnostic.displayTitle), \(diagnostic.groupName), \(reasonText)"
+            )
+        )
         return cell
     }
 
