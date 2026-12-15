@@ -27,13 +27,20 @@ EXPECTED_DMG="DevType-${TAG#v}.dmg"
 EXPECTED_CHECKSUM="${EXPECTED_DMG}.sha256"
 EXPECTED_CLAIMS="devtype-claims.json"
 EXPECTED_BENCHMARK="macos-text-replacement-baseline.json"
+EXPECTED_AI_EVAL_SCORECARD="ai-eval-scorecard.json"
 LOCAL_CHECKSUM="$(dirname "${LOCAL_DMG}")/${EXPECTED_CHECKSUM}"
 LOCAL_CLAIMS="${ROOT}/docs/benchmarks/${EXPECTED_CLAIMS}"
 LOCAL_BENCHMARK="$(dirname "${LOCAL_DMG}")/${EXPECTED_BENCHMARK}"
+LOCAL_AI_EVAL_SCORECARD="$(dirname "${LOCAL_DMG}")/${EXPECTED_AI_EVAL_SCORECARD}"
 HAS_BENCHMARK=0
 if [[ -f "${LOCAL_BENCHMARK}" ]]; then
   [[ -s "${LOCAL_BENCHMARK}" ]] || die "benchmark file is empty: ${LOCAL_BENCHMARK}"
   HAS_BENCHMARK=1
+fi
+HAS_AI_EVAL_SCORECARD=0
+if [[ -f "${LOCAL_AI_EVAL_SCORECARD}" ]]; then
+  [[ -s "${LOCAL_AI_EVAL_SCORECARD}" ]] || die "AI eval scorecard file is empty: ${LOCAL_AI_EVAL_SCORECARD}"
+  HAS_AI_EVAL_SCORECARD=1
 fi
 NOTES="${ROOT}/docs/releases/${TAG}.md"
 HEAD_COMMIT="$(git -C "${ROOT}" rev-parse HEAD)"
@@ -151,6 +158,9 @@ UPLOAD_FILES=("${LOCAL_DMG}" "${LOCAL_CHECKSUM}" "${LOCAL_CLAIMS}")
 if [[ "${HAS_BENCHMARK}" -eq 1 ]]; then
   UPLOAD_FILES+=("${LOCAL_BENCHMARK}")
 fi
+if [[ "${HAS_AI_EVAL_SCORECARD}" -eq 1 ]]; then
+  UPLOAD_FILES+=("${LOCAL_AI_EVAL_SCORECARD}")
+fi
 
 uploaded=0
 for attempt in 1 2 3 4 5; do
@@ -215,13 +225,20 @@ for asset in assets:
     require(isinstance(asset, dict) and isinstance(asset.get("name"), str), "invalid asset metadata")
     print(asset["name"])
 PY
+  VERIFY_FLAGS=()
   if [[ "${HAS_BENCHMARK}" -eq 1 ]]; then
-    "${ROOT}/Scripts/verify-release-asset-list.sh" "${EXPECTED_DMG}" --with-benchmark < "${VERIFY_DIR}/asset-names.txt"
+    VERIFY_FLAGS+=(--with-benchmark)
+  fi
+  if [[ "${HAS_AI_EVAL_SCORECARD}" -eq 1 ]]; then
+    VERIFY_FLAGS+=(--with-ai-eval-scorecard)
+  fi
+  if [[ ${#VERIFY_FLAGS[@]} -gt 0 ]]; then
+    "${ROOT}/Scripts/verify-release-asset-list.sh" "${EXPECTED_DMG}" "${VERIFY_FLAGS[@]}" < "${VERIFY_DIR}/asset-names.txt"
   else
     "${ROOT}/Scripts/verify-release-asset-list.sh" "${EXPECTED_DMG}" < "${VERIFY_DIR}/asset-names.txt"
   fi
 
-  rm -f "${VERIFY_DIR}/${EXPECTED_DMG}" "${VERIFY_DIR}/${EXPECTED_CHECKSUM}" "${VERIFY_DIR}/${EXPECTED_CLAIMS}" "${VERIFY_DIR}/${EXPECTED_BENCHMARK}"
+  rm -f "${VERIFY_DIR}/${EXPECTED_DMG}" "${VERIFY_DIR}/${EXPECTED_CHECKSUM}" "${VERIFY_DIR}/${EXPECTED_CLAIMS}" "${VERIFY_DIR}/${EXPECTED_BENCHMARK}" "${VERIFY_DIR}/${EXPECTED_AI_EVAL_SCORECARD}"
   download_release_asset "${EXPECTED_DMG}"
   download_release_asset "${EXPECTED_CHECKSUM}"
   download_release_asset "${EXPECTED_CLAIMS}"
@@ -229,6 +246,11 @@ PY
     download_release_asset "${EXPECTED_BENCHMARK}"
     cmp -s "${LOCAL_BENCHMARK}" "${VERIFY_DIR}/${EXPECTED_BENCHMARK}" \
       || die "uploaded benchmark JSON differs from the locally verified artifact"
+  fi
+  if [[ "${HAS_AI_EVAL_SCORECARD}" -eq 1 ]]; then
+    download_release_asset "${EXPECTED_AI_EVAL_SCORECARD}"
+    cmp -s "${LOCAL_AI_EVAL_SCORECARD}" "${VERIFY_DIR}/${EXPECTED_AI_EVAL_SCORECARD}" \
+      || die "uploaded AI eval scorecard JSON differs from the locally verified artifact"
   fi
   "${ROOT}/Scripts/select-release-dmg.sh" "${VERIFY_DIR}" "${TAG#v}" >/dev/null
   cmp -s "${LOCAL_DMG}" "${VERIFY_DIR}/${EXPECTED_DMG}" \

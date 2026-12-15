@@ -35,21 +35,21 @@ jobs:
     permissions:
       contents: read
 
-  # Live Apple Intelligence eval needs a registered [self-hosted, macOS, ARM64, macos-26]
-  # runner. Until the repository variable AI_EVAL_RUNNER is 'true' it is skipped, and it is
-  # not in `release.needs`: a job queued for a runner that does not exist would hold every
-  # tagged release forever. Add it back to `needs` once the runner is registered.
+  # Live Apple Intelligence eval runs on the self-hosted Apple Silicon macOS 26 runner
+  # and is a mandatory release gate. Its scorecard JSON is attested and published as a
+  # release asset.
   ai-eval:
-    if: github.ref_type == 'tag' && vars.AI_EVAL_RUNNER == 'true'
+    if: github.ref_type == 'tag'
     uses: ./.github/workflows/ai-eval.yml
     with:
       trials: 3
     permissions:
       contents: read
+      issues: write
 
   release:
     name: Build & Publish Release
-    needs: [ci, baseline-benchmark]
+    needs: [ci, baseline-benchmark, ai-eval]
     # Protected GitHub environment restricted to v*.*.* tag refs holding:
     #   APPLE_DEVELOPER_ID_CERT_P12_BASE64, APPLE_DEVELOPER_ID_CERT_PASSWORD,
     #   APPLE_KEYCHAIN_PASSWORD, APPLE_NOTARY_KEY_ID, APPLE_NOTARY_ISSUER_ID,
@@ -62,11 +62,12 @@ jobs:
     # Every step below assumes a strict tag ref (release name, notes file,
     # version assertion); a manual dispatch from a branch must skip instead of
     # publishing a garbage-named release. always() lets a skipped (runner not
-    # registered) baseline-benchmark through; a failed or cancelled one still blocks.
+    # registered) baseline-benchmark through; ci and ai-eval must both succeed.
     if: >-
       always() &&
       github.ref_type == 'tag' &&
       needs.ci.result == 'success' &&
+      needs.ai-eval.result == 'success' &&
       (needs.baseline-benchmark.result == 'success' || needs.baseline-benchmark.result == 'skipped')
     runs-on: macos-26
     timeout-minutes: 45
@@ -82,6 +83,12 @@ jobs:
         with:
           name: macos-text-replacement-baseline
           path: benchmark-artifacts
+
+      - name: Download verified AI eval scorecard artifact
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: ai-eval-scorecard
+          path: ai-eval-artifacts
 
       - name: Check release notes exist
         # Fail before the cache restore and the multi-minute build.
@@ -196,6 +203,7 @@ jobs:
           if [[ "${BASELINE_BENCH_RESULT}" == "success" ]]; then
             cp benchmark-artifacts/macos-text-replacement-baseline.json dist/macos-text-replacement-baseline.json
           fi
+          cp ai-eval-artifacts/ai-eval-scorecard.json dist/ai-eval-scorecard.json
 
       - name: Collect provenance subjects
         id: provenance-subjects
@@ -207,6 +215,7 @@ jobs:
             echo "dist/DevType-*.dmg"
             echo "dist/DevType-*.dmg.sha256"
             echo "docs/benchmarks/devtype-claims.json"
+            echo "dist/ai-eval-scorecard.json"
             if [[ -f dist/macos-text-replacement-baseline.json ]]; then
               echo "dist/macos-text-replacement-baseline.json"
             fi

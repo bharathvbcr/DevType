@@ -80,5 +80,29 @@ expect_fail_with_benchmark "--with-benchmark missing claims" $'DevType-0.1.2.dmg
 expect_fail_with_benchmark "--with-benchmark duplicate benchmark JSON" $'DevType-0.1.2.dmg\nDevType-0.1.2.dmg.sha256\nmacos-text-replacement-baseline.json\nmacos-text-replacement-baseline.json\n'
 expect_fail_with_benchmark "--with-benchmark side asset beside the full set" $'DevType-0.1.2.dmg\nDevType-0.1.2.dmg.sha256\ndevtype-claims.json\nmacos-text-replacement-baseline.json\nchecksums.txt\n'
 
+# --with-ai-eval-scorecard inventory checks
+if out="$(printf '%s' $'DevType-0.1.2.dmg\nDevType-0.1.2.dmg.sha256\ndevtype-claims.json\nai-eval-scorecard.json\n' | "${VERIFIER}" "DevType-0.1.2.dmg" --with-ai-eval-scorecard 2>&1)" \
+  && [[ "${out}" == "verified published asset inventory: DevType-0.1.2.dmg, DevType-0.1.2.dmg.sha256, devtype-claims.json, ai-eval-scorecard.json" ]]; then
+  PASS=$((PASS + 1))
+else
+  echo "FAIL: --with-ai-eval-scorecard valid 4-asset set rejected: ${out:-}" >&2
+  FAIL=$((FAIL + 1))
+fi
+
+if out="$(printf '%s' $'DevType-0.1.2.dmg\nDevType-0.1.2.dmg.sha256\ndevtype-claims.json\nmacos-text-replacement-baseline.json\nai-eval-scorecard.json\n' | "${VERIFIER}" "DevType-0.1.2.dmg" --with-benchmark --with-ai-eval-scorecard 2>&1)" \
+  && [[ "${out}" == "verified published asset inventory: DevType-0.1.2.dmg, DevType-0.1.2.dmg.sha256, devtype-claims.json, macos-text-replacement-baseline.json, ai-eval-scorecard.json" ]]; then
+  PASS=$((PASS + 1))
+else
+  echo "FAIL: --with-benchmark --with-ai-eval-scorecard valid 5-asset set rejected: ${out:-}" >&2
+  FAIL=$((FAIL + 1))
+fi
+
+if printf '%s' $'DevType-0.1.2.dmg\nDevType-0.1.2.dmg.sha256\ndevtype-claims.json\n' | "${VERIFIER}" "DevType-0.1.2.dmg" --with-ai-eval-scorecard >/dev/null 2>&1; then
+  echo "FAIL: --with-ai-eval-scorecard missing scorecard JSON accepted" >&2
+  FAIL=$((FAIL + 1))
+else
+  PASS=$((PASS + 1))
+fi
+
 echo "release-asset-list tests: ${PASS} passed, ${FAIL} failed"
 [[ "${FAIL}" -eq 0 ]]
