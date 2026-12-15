@@ -1462,7 +1462,7 @@ private final class AIPreviewController: NSViewController {
     private func refreshModelAvailabilityIfNeeded() {
         guard shouldProbeModelAvailability, !modelAvailable else { return }
         availabilityProbeTask?.cancel()
-        let probe = availabilityProbe ?? { await AITransformRouter.shared.availability() }
+        let probe = availabilityProbe ?? { await AITransformRouter.shared.refreshedAvailability() }
         availabilityProbeTask = Task { [weak self] in
             let availability = await probe()
             guard !Task.isCancelled else { return }

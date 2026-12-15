@@ -1,5 +1,6 @@
 import AppKit
 import ExpanderEngine
+import SourceTreeTestSupport
 import XCTest
 @testable import DevTypeAppCore
 
@@ -842,4 +843,25 @@ final class AITransformFlowTests: XCTestCase {
         XCTAssertFalse(ranWhenOffline)
         XCTAssertNotNil(visibleToast(message: loc.s("ai.alert.unavailable.title")))
     }
+
+    /// Every user-initiated availability fallback asks the router for a fresh probe. The plain
+    /// `availability()` honours a recent `.unavailable` for five seconds, so a server the user
+    /// just started would still read as unreachable.
+    func testUserInitiatedAvailabilityFallbacksBypassTheUnavailableCache() throws {
+        let files = [
+            "Sources/DevTypeAppCore/AITransformFlow.swift",
+            "Sources/DevTypeAppCore/AIPreviewPanel.swift",
+            "Sources/DevTypeAppCore/AppDelegate+Palette.swift",
+            "Sources/DevTypeAppCore/Preferences/AIPreferencesViewController.swift"
+        ]
+        for path in files {
+            let source = try SourceTree.text(path)
+            XCTAssertFalse(
+                source.contains("AITransformRouter.shared.availability()"),
+                "\(path) must use refreshedAvailability() for a user-initiated probe"
+            )
+            XCTAssertTrue(source.contains("AITransformRouter.shared.refreshedAvailability()"), path)
+        }
+    }
 }
+

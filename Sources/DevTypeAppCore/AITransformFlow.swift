@@ -119,7 +119,7 @@ enum AITransformFlow {
                 return
             }
             Task { @MainActor in
-                let liveAvailability = await AITransformRouter.shared.availability()
+                let liveAvailability = await AITransformRouter.shared.refreshedAvailability()
                 presentPicker(liveAvailability)
             }
         }
@@ -146,7 +146,7 @@ enum AITransformFlow {
         nestedSnippetLookup: @escaping () -> (String) -> String? = { defaultNestedSnippetLookup() },
         modelAvailability: () -> AIModelAvailability = { AITextTransformSupport.availability },
         probeModelAvailability: @escaping @Sendable () async -> AIModelAvailability = {
-            await AITransformRouter.shared.availability()
+            await AITransformRouter.shared.refreshedAvailability()
         },
         onSnippetUsed: ((UUID) -> Void)? = nil,
         runStep: PromptRunStep? = nil,
@@ -438,7 +438,7 @@ enum AITransformFlow {
         nestedSnippetLookup: @escaping () -> (String) -> String? = { defaultNestedSnippetLookup() },
         modelAvailability: () -> AIModelAvailability = { AITextTransformSupport.availability },
         probeModelAvailability: @escaping @Sendable () async -> AIModelAvailability = {
-            await AITransformRouter.shared.availability()
+            await AITransformRouter.shared.refreshedAvailability()
         },
         runStep: PromptRunStep? = nil,
         onInject: @escaping Inject
@@ -753,7 +753,7 @@ enum AITransformFlow {
             return
         }
         Task { @MainActor in
-            let liveAvailability = await AITransformRouter.shared.availability()
+            let liveAvailability = await AITransformRouter.shared.refreshedAvailability()
             presentPicker(liveAvailability)
         }
     }

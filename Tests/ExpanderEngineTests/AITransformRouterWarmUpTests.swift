@@ -148,6 +148,37 @@ final class AITransformRouterWarmUpTests: XCTestCase {
         )
     }
 
+    func testRefreshedAvailabilityProbesPastACachedUnavailableWithinTheTTL() async throws {
+        let endpoint = try XCTUnwrap(URL(string: "http://127.0.0.1:11434/api/chat"))
+        let start = Date(timeIntervalSince1970: 1_000)
+        let clock = MutableSendableBox(start)
+        let nextResult = MutableSendableBox<AIModelAvailability>(.unavailable(.localServerUnreachable))
+        let backend = CountingProbeBackend(result: .unavailable(.localServerUnreachable)) {
+            nextResult.get()
+        }
+        let router = AITransformRouter(
+            appleBackend: nil,
+            localBackend: backend,
+            providerModeProvider: { .localLLM },
+            endpointProvider: { endpoint },
+            isEnabledProvider: { true },
+            unavailableCacheTTL: 5.0,
+            nowProvider: { clock.get() }
+        )
+
+        await router.warmUpLocalAvailability()
+        XCTAssertEqual(backend.probeCount, 1)
+        XCTAssertEqual(router.synchronousAvailability(), .unavailable(.localServerUnreachable))
+
+        // The user starts the server and presses Refresh (or the hotkey) one second later.
+        nextResult.set(.available)
+        clock.set(start.addingTimeInterval(1.0))
+        let refreshed = await router.refreshedAvailability()
+        XCTAssertEqual(refreshed, .available)
+        XCTAssertEqual(backend.probeCount, 2, "An explicit refresh must not be answered by the .unavailable cache")
+        XCTAssertEqual(router.synchronousAvailability(), .available)
+    }
+
     func testRouterUnavailableCacheExpiresAfterTTLAndReprobes() async throws {
         let endpoint = try XCTUnwrap(URL(string: "http://127.0.0.1:11434/api/chat"))
         let start = Date(timeIntervalSince1970: 1_000)

@@ -140,7 +140,20 @@ public actor AITransformRouter: AITransformBackend {
         }
     }
 
+    /// Availability that honours a recent `.unavailable` local result for
+    /// `defaultUnavailableCacheTTL`, so repeated passive checks do not re-probe an offline server.
     public func availability() async -> AIModelAvailability {
+        await resolveAvailability(honorUnavailableCache: true)
+    }
+
+    /// Availability for an explicit user action (a hotkey, a saved AI snippet, a picker, the
+    /// Preferences refresh): always probes the local server (joining any in-flight probe), so a
+    /// server the user just started is seen at once instead of after the `.unavailable` TTL.
+    public func refreshedAvailability() async -> AIModelAvailability {
+        await resolveAvailability(honorUnavailableCache: false)
+    }
+
+    private func resolveAvailability(honorUnavailableCache: Bool) async -> AIModelAvailability {
         switch providerModeProvider() {
         case .appleIntelligence:
             if let appleBackend {
@@ -148,7 +161,7 @@ public actor AITransformRouter: AITransformBackend {
             }
             return AITextTransformSupport.appleAvailability
         case .localLLM:
-            return await probeLocalAvailability()
+            return await probeLocalAvailability(honorUnavailableCache: honorUnavailableCache)
         case .automatic:
             if let appleBackend {
                 let apple = await appleBackend.availability()
@@ -156,17 +169,18 @@ public actor AITransformRouter: AITransformBackend {
                     return .available
                 }
             }
-            return await probeLocalAvailability()
+            return await probeLocalAvailability(honorUnavailableCache: honorUnavailableCache)
         }
     }
 
-    private func probeLocalAvailability() async -> AIModelAvailability {
+    private func probeLocalAvailability(honorUnavailableCache: Bool = true) async -> AIModelAvailability {
         for _ in 0..<3 {
             let endpoint = endpointProvider()
             let endpointKey = endpoint.absoluteString
             let generation = availabilityCache.currentGeneration()
 
-            if let cached = availabilityCache.get(for: endpoint),
+            if honorUnavailableCache,
+               let cached = availabilityCache.get(for: endpoint),
                case .unavailable = cached {
                 return cached
             }

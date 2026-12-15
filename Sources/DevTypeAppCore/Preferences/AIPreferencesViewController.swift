@@ -747,7 +747,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         let generation = availabilityRefreshGeneration
         availabilityRefreshTask?.cancel()
         availabilityRefreshTask = Task { [weak self] in
-            let availability = await AITransformRouter.shared.availability()
+            let availability = await AITransformRouter.shared.refreshedAvailability()
             guard !Task.isCancelled else { return }
             await MainActor.run { [weak self] in
                 guard let self, generation == self.availabilityRefreshGeneration else { return }
