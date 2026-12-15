@@ -19,6 +19,14 @@ final class MarkdownPreviewContainerView: NSView {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
+
+    override func insertTab(_ sender: Any?) {
+        window?.selectNextKeyView(self)
+    }
+
+    override func insertBacktab(_ sender: Any?) {
+        window?.selectPreviousKeyView(self)
+    }
 }
 
 /// Serves only the bundled offline preview assets (`index.html`, `purify.min.js`, `mermaid.min.js`,

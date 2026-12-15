@@ -561,14 +561,20 @@ final class AccessibleControlPrimitivesTests: XCTestCase {
     }
 
     func testImportPreviewDiagnosticFilterChipsUseThemedButton() throws {
-        let source = try SourceTree.text("Sources/DevTypeAppCore/SnippetImportPreviewSheet.swift")
+        let chipBarSource = try SourceTree.text("Sources/DevTypeAppCore/AccessibleFilterChipBar.swift")
         XCTAssertTrue(
-            source.contains("private var filterButtons: [(filter: DiagnosticFilter, button: ThemedButton)]"),
-            "SnippetImportPreviewSheet diagnostic filter chips must use ThemedButton to inherit DevTypeFocusRing"
+            chipBarSource.contains("let btn = ThemedButton("),
+            "AccessibleFilterChipBar must construct filter chips with ThemedButton to inherit DevTypeFocusRing"
         )
+        let importSource = try SourceTree.text("Sources/DevTypeAppCore/SnippetImportPreviewSheet.swift")
         XCTAssertTrue(
-            source.contains("let btn = ThemedButton("),
-            "SnippetImportPreviewSheet must construct diagnostic filter chips with ThemedButton"
+            importSource.contains("AccessibleFilterChipBar<DiagnosticFilter>"),
+            "SnippetImportPreviewSheet diagnostic filter chips must use AccessibleFilterChipBar"
+        )
+        let diffSource = try SourceTree.text("Sources/DevTypeAppCore/LibraryDiffReviewSheet.swift")
+        XCTAssertTrue(
+            diffSource.contains("AccessibleFilterChipBar<ChangeFilter>"),
+            "LibraryDiffReviewSheet change filter chips must use AccessibleFilterChipBar"
         )
     }
 
@@ -603,7 +609,7 @@ final class AccessibleControlPrimitivesTests: XCTestCase {
             completed: false,
             actionBadgeTitle: "Try",
             actionBadgeTint: DevTypeTheme.accent,
-            actionBadgeFont: DevTypeTheme.font(.micro, .semibold),
+            actionBadgeStyle: .micro,
             target: spy,
             action: #selector(ActionSpy.primaryTapped)
         )
@@ -836,5 +842,368 @@ final class AccessibleControlPrimitivesTests: XCTestCase {
         let commandReturn = try makeKeyEvent(keyCode: kVK_Return, characters: "\r", modifiers: [.command])
         recorder.keyDown(with: commandReturn)
         XCTAssertFalse(recorder.isRecording, "Chord-modified Return must not arm ShortcutRecorderView")
+    }
+
+    // MARK: - Shared Preferences accessibility primitives
+
+    @MainActor
+    func testAccessibleSliderRowSynchronizesValueLabelAndVoiceOverDescription() throws {
+        _ = NSApplication.shared
+        LocalizationManager.shared.language = .en
+
+        var observedValues: [Double] = []
+        let row = AccessibleSliderRow(
+            title: "Volume",
+            range: 0.0...1.0,
+            value: 0.5,
+            onValueChanged: { observedValues.append($0) },
+            formatValue: { "\(Int(($0 * 100).rounded()))%" }
+        )
+
+        XCTAssertEqual(row.slider.accessibilityLabel(), "Volume")
+        XCTAssertEqual(row.valueLabel.stringValue, "50%")
+        XCTAssertEqual(row.slider.accessibilityValueDescription(), "50%")
+
+        row.setValue(0.8)
+        XCTAssertEqual(row.valueLabel.stringValue, "80%")
+        XCTAssertEqual(row.slider.accessibilityValueDescription(), "80%")
+
+        // Simulate interactive slider drag action.
+        row.slider.doubleValue = 0.25
+        _ = row.slider.sendAction(row.slider.action, to: row.slider.target)
+        XCTAssertEqual(row.valueLabel.stringValue, "25%")
+        XCTAssertEqual(row.slider.accessibilityValueDescription(), "25%")
+        XCTAssertEqual(observedValues.count, 1)
+        XCTAssertEqual(try XCTUnwrap(observedValues.first), 0.25, accuracy: 0.001)
+
+        // Verify Voice Preferences speech sliders expose formatted value descriptions on load and update.
+        let savedRate = VoicePreferences.speechRate
+        let savedPitch = VoicePreferences.speechPitch
+        let savedVolume = VoicePreferences.speechVolume
+        defer {
+            VoicePreferences.speechRate = savedRate
+            VoicePreferences.speechPitch = savedPitch
+            VoicePreferences.speechVolume = savedVolume
+        }
+
+        let voice = VoicePreferencesViewController()
+        _ = voice.view
+        voice.reload()
+
+        XCTAssertEqual(
+            voice.voiceSpeechRateSlider.accessibilityValueDescription(),
+            voice.voiceSpeechRateValueLabel.stringValue
+        )
+        XCTAssertEqual(
+            voice.voiceSpeechPitchSlider.accessibilityValueDescription(),
+            voice.voiceSpeechPitchValueLabel.stringValue
+        )
+        XCTAssertEqual(
+            voice.voiceSpeechVolumeSlider.accessibilityValueDescription(),
+            voice.voiceSpeechVolumeValueLabel.stringValue
+        )
+
+        voice.voiceSpeechPitchSlider.doubleValue = 1.25
+        voice.voiceSpeechPitchSliderChanged(voice.voiceSpeechPitchSlider)
+        XCTAssertEqual(voice.voiceSpeechPitchValueLabel.stringValue, "1.25x")
+        XCTAssertEqual(voice.voiceSpeechPitchSlider.accessibilityValueDescription(), "1.25x")
+
+        voice.voiceSpeechVolumeSlider.doubleValue = 0.4
+        voice.voiceSpeechVolumeSliderChanged(voice.voiceSpeechVolumeSlider)
+        XCTAssertEqual(voice.voiceSpeechVolumeValueLabel.stringValue, "40%")
+        XCTAssertEqual(voice.voiceSpeechVolumeSlider.accessibilityValueDescription(), "40%")
+    }
+
+    @MainActor
+    func testAccessibleChipRadioGroupManagesRadioSemanticsAndStyles() throws {
+        _ = NSApplication.shared
+        LocalizationManager.shared.language = .en
+
+        // Non-radio CapsuleButton must stay a push button for backward compatibility.
+        let plainButton = CapsuleButton(title: "Save", style: .secondary, target: nil, action: nil)
+        XCTAssertEqual(plainButton.accessibilityRole(), .button)
+
+        var selectedHistory: [String] = []
+        let group = AccessibleChipRadioGroup(
+            items: [
+                .init(id: "fn", title: "Fn"),
+                .init(id: "rightOption", title: "Right Option"),
+                .init(id: "rightCommand", title: "Right Command")
+            ],
+            accessibilityLabel: "Trigger Key",
+            selectedID: "fn",
+            onSelect: { selectedHistory.append($0) }
+        )
+
+        XCTAssertEqual(group.accessibilityRole(), .radioGroup)
+        XCTAssertEqual(group.accessibilityLabel(), "Trigger Key")
+
+        let fnButton = try XCTUnwrap(group.buttonsByID["fn"])
+        let optButton = try XCTUnwrap(group.buttonsByID["rightOption"])
+        XCTAssertEqual(fnButton.accessibilityRole(), .radioButton)
+        XCTAssertEqual(optButton.accessibilityRole(), .radioButton)
+        XCTAssertEqual(fnButton.style, .primary)
+        XCTAssertEqual(optButton.style, .secondary)
+        XCTAssertEqual(fnButton.accessibilityValue() as? Int, 1)
+        XCTAssertEqual(optButton.accessibilityValue() as? Int, 0)
+
+        // Clicking a chip updates style, radio accessibilityValue, and notifies onSelect.
+        optButton.performClick(nil)
+        XCTAssertEqual(group.selectedID, "rightOption")
+        XCTAssertEqual(fnButton.style, .secondary)
+        XCTAssertEqual(optButton.style, .primary)
+        XCTAssertEqual(fnButton.accessibilityValue() as? Int, 0)
+        XCTAssertEqual(optButton.accessibilityValue() as? Int, 1)
+        XCTAssertEqual(selectedHistory, ["rightOption"])
+
+        // Verify Voice Preferences quick-pick chips use AccessibleChipRadioGroup.
+        let voice = VoicePreferencesViewController()
+        _ = voice.view
+        voice.reload()
+        let quickPick = try XCTUnwrap(voice.voiceQuickPickGroup)
+        XCTAssertEqual(quickPick.accessibilityRole(), .radioGroup)
+        for button in quickPick.buttons {
+            XCTAssertEqual(button.accessibilityRole(), .radioButton)
+        }
+        quickPick.select(VoiceModifierKey.rightCommand.rawValue)
+        XCTAssertEqual(quickPick.buttonsByID[VoiceModifierKey.rightCommand.rawValue]?.accessibilityValue() as? Int, 1)
+        XCTAssertEqual(quickPick.buttonsByID[VoiceModifierKey.fn.rawValue]?.accessibilityValue() as? Int, 0)
+    }
+
+    @MainActor
+    func testAccessibleInventoryRowAtomicallyRefreshesRowLabelAndHelp() throws {
+        _ = NSApplication.shared
+        LocalizationManager.shared.language = .en
+
+        let row = AccessibleInventoryRow(
+            name: "Whisper (Local)",
+            source: "Local",
+            statusText: "Checking...",
+            statusColor: DevTypeTheme.statusGray,
+            detail: "base.en"
+        )
+
+        XCTAssertTrue(row.isAccessibilityElement())
+        XCTAssertEqual(row.accessibilityRole(), .row)
+        XCTAssertEqual(row.accessibilityLabel(), "Whisper (Local), Local, Checking...")
+        XCTAssertEqual(row.accessibilityHelp(), "base.en")
+        XCTAssertFalse(row.nameLabel.isAccessibilityElement())
+        XCTAssertFalse(row.sourceLabel.isAccessibilityElement())
+        XCTAssertFalse(row.statusLabel.isAccessibilityElement())
+
+        row.updateStatus(text: "Ready", color: DevTypeTheme.statusGreen, detail: "small.en")
+        XCTAssertEqual(row.statusLabel.stringValue, "Ready")
+        XCTAssertEqual(row.accessibilityLabel(), "Whisper (Local), Local, Ready")
+        XCTAssertEqual(row.accessibilityHelp(), "small.en")
+
+        // Verify Voice Preferences engine inventory rows update parent row accessibilityLabel live.
+        let voice = VoicePreferencesViewController()
+        _ = voice.view
+        voice.reload()
+        let whisperRow = try XCTUnwrap(voice.voiceEngineInventoryRows[.whisperLocal])
+        whisperRow.updateStatus(text: "Ready", color: DevTypeTheme.statusGreen, detail: "medium")
+        XCTAssertTrue(
+            whisperRow.accessibilityLabel()?.contains("Ready") == true,
+            "Engine inventory row must refresh its composite accessibilityLabel when status changes"
+        )
+        XCTAssertEqual(whisperRow.accessibilityHelp(), "medium")
+    }
+
+    @MainActor
+    func testAccessibleDisclosureButtonCouplesTitleSymbolContainerAndExpandedState() throws {
+        _ = NSApplication.shared
+        LocalizationManager.shared.language = .en
+
+        let container = NSView()
+        var toggledStates: [Bool] = []
+        let disclosure = AccessibleDisclosureButton(
+            collapsedTitle: "Show all",
+            expandedTitle: "Hide all",
+            targetContainer: container,
+            isExpanded: false,
+            onExpandedChanged: { toggledStates.append($0) }
+        )
+
+        XCTAssertFalse(disclosure.isExpanded)
+        XCTAssertEqual(disclosure.title, "Show all")
+        XCTAssertEqual(disclosure.symbol, "chevron.right")
+        XCTAssertTrue(container.isHidden)
+        XCTAssertFalse(disclosure.isAccessibilityExpanded())
+
+        disclosure.performClick(nil)
+        XCTAssertTrue(disclosure.isExpanded)
+        XCTAssertEqual(disclosure.title, "Hide all")
+        XCTAssertEqual(disclosure.symbol, "chevron.down")
+        XCTAssertFalse(container.isHidden)
+        XCTAssertTrue(disclosure.isAccessibilityExpanded())
+        XCTAssertEqual(toggledStates, [true])
+
+        // Verify AI Preferences Output Modes disclosure exposes live isAccessibilityExpanded().
+        let ai = AIPreferencesViewController(featureAvailable: true, showExperimentalLappi: false)
+        _ = ai.view
+        ai.reload()
+        let aiDisclosure = try XCTUnwrap(ai.outputModesDisclosureButton)
+        XCTAssertFalse(aiDisclosure.isAccessibilityExpanded())
+        aiDisclosure.performClick(nil)
+        XCTAssertTrue(ai.isOutputModesExpanded)
+        XCTAssertTrue(aiDisclosure.isAccessibilityExpanded())
+        aiDisclosure.performClick(nil)
+        XCTAssertFalse(ai.isOutputModesExpanded)
+        XCTAssertFalse(aiDisclosure.isAccessibilityExpanded())
+    }
+
+    @MainActor
+    func testPreferencesStatusAnnouncerDeduplicatesAndRoutesAsyncOutcomesWithoutAnnouncingInitialLoad() {
+        _ = NSApplication.shared
+        LocalizationManager.shared.language = .en
+        let loc = LocalizationManager.shared
+
+        // 1. Deduplication, reset(), and delegation to DevTypeAccessibility.announce.
+        var directAnnouncements: [(String, NSAccessibilityPriorityLevel)] = []
+        let announcer = PreferencesStatusAnnouncer { message, priority in
+            directAnnouncements.append((message, priority))
+        }
+        announcer.announce("  ")
+        XCTAssertTrue(directAnnouncements.isEmpty)
+
+        announcer.announce("Scan complete", priority: .medium)
+        announcer.announce("Scan complete", priority: .medium)
+        XCTAssertEqual(directAnnouncements.count, 1)
+
+        announcer.announce("Scan complete", priority: .medium, deduplicate: false)
+        XCTAssertEqual(directAnnouncements.count, 2)
+
+        announcer.reset()
+        announcer.announce("Scan complete", priority: .high)
+        XCTAssertEqual(directAnnouncements.count, 3)
+        XCTAssertEqual(directAnnouncements.last?.1, .high)
+
+        var centralAnnouncements: [(String, NSAccessibilityPriorityLevel)] = []
+        let previousObserver = DevTypeAccessibility.announcementObserverForTesting
+        DevTypeAccessibility.announcementObserverForTesting = { message, priority in
+            centralAnnouncements.append((message, priority))
+        }
+        defer { DevTypeAccessibility.announcementObserverForTesting = previousObserver }
+
+        let defaultAnnouncer = PreferencesStatusAnnouncer()
+        defaultAnnouncer.announce("Delegated", priority: .high)
+        XCTAssertEqual(centralAnnouncements.count, 1)
+        XCTAssertEqual(centralAnnouncements.first?.0, "Delegated")
+        XCTAssertEqual(centralAnnouncements.first?.1, .high)
+
+        // 2. AI Preferences: silent on initial load, announces Local LLM scan outcomes.
+        var aiAnnouncements: [(String, NSAccessibilityPriorityLevel)] = []
+        let ai = AIPreferencesViewController(featureAvailable: true, showExperimentalLappi: false)
+        ai.statusAnnouncer = PreferencesStatusAnnouncer { aiAnnouncements.append(($0, $1)) }
+        _ = ai.view
+        ai.reload()
+        XCTAssertTrue(aiAnnouncements.isEmpty, "Initial AI pane load must not emit announcements")
+
+        ai.applyLocalModelScanResult([])
+        XCTAssertEqual(aiAnnouncements.last?.0, loc.s("prefs.voice.cleanupModels.none"))
+        XCTAssertEqual(aiAnnouncements.last?.1, .medium)
+
+        ai.applyLocalModelScanResult(["llama3.2", "mistral"])
+        XCTAssertEqual(aiAnnouncements.last?.0, loc.s("prefs.voice.cleanupModels.found", 2))
+        XCTAssertEqual(aiAnnouncements.last?.1, .medium)
+
+        // 3. Voice Preferences: silent on initial load, announces Local LLM scan outcomes.
+        var voiceAnnouncements: [(String, NSAccessibilityPriorityLevel)] = []
+        let voice = VoicePreferencesViewController()
+        voice.statusAnnouncer = PreferencesStatusAnnouncer { voiceAnnouncements.append(($0, $1)) }
+        _ = voice.view
+        voice.reload()
+        XCTAssertTrue(voiceAnnouncements.isEmpty, "Initial Voice pane load must not emit announcements")
+
+        voice.applyLocalModelScanResult(["llama3.2"])
+        XCTAssertEqual(voiceAnnouncements.last?.0, loc.s("prefs.voice.cleanupModels.found", 1))
+        XCTAssertEqual(voiceAnnouncements.last?.1, .medium)
+
+        // 4. Advanced Preferences: silent on initial load, announces maintenance outcomes with appropriate priorities.
+        var advancedAnnouncements: [(String, NSAccessibilityPriorityLevel)] = []
+        let center = AsyncOperationCenter()
+        let advanced = AdvancedPreferencesViewController(operationCenter: center)
+        advanced.statusAnnouncer = PreferencesStatusAnnouncer { advancedAnnouncements.append(($0, $1)) }
+        _ = advanced.view
+        advanced.reload()
+        XCTAssertTrue(advancedAnnouncements.isEmpty, "Initial Advanced pane load must not emit announcements")
+
+        advanced.applyOrphanCleanupResult(.completed(ImageAttachmentStore.OrphanCollectionReport()))
+        XCTAssertEqual(advancedAnnouncements.last?.0, loc.s("prefs.advanced.orphans.none"))
+        XCTAssertEqual(advancedAnnouncements.last?.1, .medium)
+
+        advanced.applyOrphanCleanupResult(.refusedUnhealthy)
+        XCTAssertEqual(advancedAnnouncements.last?.0, loc.s("prefs.advanced.orphans.blocked"))
+        XCTAssertEqual(advancedAnnouncements.last?.1, .high)
+
+        let repairSuccessExpectation = expectation(description: "Secret repair success announcement")
+        advanced.performSecretStorageRepair(
+            runner: { SecretMigrationSummary(migrated: 2, needsUser: 0, failed: 0) },
+            onFinished: { _ in repairSuccessExpectation.fulfill() }
+        )
+        wait(for: [repairSuccessExpectation], timeout: 2.0)
+        XCTAssertEqual(advancedAnnouncements.last?.0, loc.s("prefs.advanced.secretRepair.result", "2"))
+        XCTAssertEqual(advancedAnnouncements.last?.1, .medium)
+
+        let repairPartialExpectation = expectation(description: "Secret repair partial announcement")
+        advanced.performSecretStorageRepair(
+            runner: { SecretMigrationSummary(migrated: 0, needsUser: 1, failed: 1) },
+            onFinished: { _ in repairPartialExpectation.fulfill() }
+        )
+        wait(for: [repairPartialExpectation], timeout: 2.0)
+        XCTAssertEqual(advancedAnnouncements.last?.0, loc.s("prefs.advanced.secretRepair.partial", "2"))
+        XCTAssertEqual(advancedAnnouncements.last?.1, .high)
+    }
+
+    func testPreferencesControllersUseSharedAccessibilityPrimitives() throws {
+        let prefsRoot = SourceTree.root.appendingPathComponent("Sources/DevTypeAppCore/Preferences", isDirectory: true)
+        guard let enumerator = FileManager.default.enumerator(at: prefsRoot, includingPropertiesForKeys: nil) else {
+            XCTFail("Failed to enumerate Sources/DevTypeAppCore/Preferences")
+            return
+        }
+        var preferenceFiles: [URL] = []
+        for case let url as URL in enumerator where url.pathExtension == "swift" {
+            preferenceFiles.append(url)
+        }
+        XCTAssertFalse(preferenceFiles.isEmpty)
+
+        for url in preferenceFiles where url.lastPathComponent != "PreferencesAccessibilityPrimitives.swift" {
+            let source = try String(contentsOf: url, encoding: .utf8)
+            let name = url.lastPathComponent
+            XCTAssertFalse(
+                source.contains(".minValue =") || source.contains(".maxValue ="),
+                "\(name) must configure sliders through AccessibleSliderRow instead of raw NSSlider bounds"
+            )
+            XCTAssertFalse(
+                source.contains("\"chevron.right\"") || source.contains("\"chevron.down\""),
+                "\(name) must use AccessibleDisclosureButton instead of manual disclosure chevrons"
+            )
+        }
+
+        let speechOutput = try SourceTree.text("Sources/DevTypeAppCore/Preferences/Voice/VoicePreferences+SpeechOutput.swift")
+        XCTAssertTrue(speechOutput.contains("AccessibleSliderRow("))
+
+        let vocabulary = try SourceTree.text("Sources/DevTypeAppCore/Preferences/Voice/VoicePreferences+Vocabulary.swift")
+        XCTAssertTrue(vocabulary.contains("AccessibleChipRadioGroup("))
+
+        let engines = try SourceTree.text("Sources/DevTypeAppCore/Preferences/Voice/VoicePreferences+Engines.swift")
+        XCTAssertTrue(engines.contains("AccessibleInventoryRow("))
+
+        let ai = try SourceTree.text("Sources/DevTypeAppCore/Preferences/AIPreferencesViewController.swift")
+        XCTAssertTrue(ai.contains("AccessibleDisclosureButton("))
+        XCTAssertTrue(ai.contains("statusAnnouncer.announce("))
+
+        let localLLM = try SourceTree.text("Sources/DevTypeAppCore/Preferences/Voice/VoicePreferences+LocalLLM.swift")
+        XCTAssertTrue(localLLM.contains("statusAnnouncer.announce("))
+
+        let advanced = try SourceTree.text("Sources/DevTypeAppCore/Preferences/AdvancedPreferencesViewController.swift")
+        XCTAssertTrue(advanced.contains("statusAnnouncer.announce("))
+
+        let primitives = try SourceTree.text("Sources/DevTypeAppCore/Preferences/PreferencesAccessibilityPrimitives.swift")
+        XCTAssertTrue(primitives.contains("DevTypeAccessibility.announce("))
+        XCTAssertFalse(
+            primitives.contains("isVoiceCaptureActive") || primitives.contains("isSpeechPlaybackActive"),
+            "PreferencesStatusAnnouncer must delegate suppression to DevTypeAccessibility.announce without duplicating it"
+        )
     }
 }

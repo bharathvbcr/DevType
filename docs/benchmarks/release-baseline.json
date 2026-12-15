@@ -1,10 +1,15 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-10-14",
-  "environment": "Release build baseline derived from 2026-10-14 Apple Silicon measurements and documented release ceilings",
+  "updated_at": "2026-12-15",
+  "environment": "Release build baseline derived from Apple Silicon measurements and documented release ceilings",
   "default_max_regression_factor": 2.0,
   "default_noise_floor_ms": 1.0,
   "metrics": {
+    "ai_markdown.precomputed_constructs_30x": {
+      "suite": "AIMarkdownStripperTests",
+      "baseline_ms": 7.75,
+      "ceiling_ms": 50.0
+    },
     "audit.b11_lock_and_ring_1000": {
       "suite": "AuditBenchmarkTests",
       "baseline_ms": 0.14,
@@ -79,6 +84,31 @@
       "suite": "AuditBenchmarkTests",
       "baseline_ms": 10.74,
       "ceiling_ms": 1500.0
+    },
+    "expansion.s1_plain_text": {
+      "suite": "ExpansionHotPathBenchmarkTests",
+      "baseline_ms": 120.0,
+      "ceiling_ms": 250.0
+    },
+    "expansion.s2_macro_heavy": {
+      "suite": "ExpansionHotPathBenchmarkTests",
+      "baseline_ms": 130.0,
+      "ceiling_ms": 280.0
+    },
+    "expansion.s3_markdown_rtf": {
+      "suite": "ExpansionHotPathBenchmarkTests",
+      "baseline_ms": 145.0,
+      "ceiling_ms": 320.0
+    },
+    "expansion.s4_large_library_2000": {
+      "suite": "ExpansionHotPathBenchmarkTests",
+      "baseline_ms": 135.0,
+      "ceiling_ms": 300.0
+    },
+    "expansion.s5_back_to_back_hold_off": {
+      "suite": "ExpansionHotPathBenchmarkTests",
+      "baseline_ms": 255.0,
+      "ceiling_ms": 550.0
     },
     "follow_through.b4_folded_macro_rank_40": {
       "suite": "FollowThroughBenchmarkTests",

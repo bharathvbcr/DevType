@@ -313,7 +313,9 @@ if [[ ! -d "${ENGINE_RESOURCES_SRC}" ]]; then
   exit 1
 fi
 
-# Offline Markdown/Mermaid preview assets are DevTypeAppCore's SwiftPM resource bundle.
+# Semantic color assets (Colors.xcassets) and offline Markdown/Mermaid preview assets live in
+# DevTypeAppCore's SwiftPM resource bundle, built next to the binary.
+# DevTypeTheme and MarkdownPreviewWebController load them from Contents/Resources.
 APPCORE_RESOURCES_NAME="DevType_DevTypeAppCore.bundle"
 APPCORE_RESOURCES_SRC="$(dirname "${BINARY}")/${APPCORE_RESOURCES_NAME}"
 APPCORE_RESOURCES_DST="${RESOURCES_DIR}/${APPCORE_RESOURCES_NAME}"
@@ -561,7 +563,6 @@ else
   # Replace, not merge: a table removed from the source must not survive in the bundle.
   rm -rf "${ENGINE_RESOURCES_DST}"
   cp -R "${ENGINE_RESOURCES_SRC}" "${ENGINE_RESOURCES_DST}"
-
   rm -rf "${APPCORE_RESOURCES_DST}"
   cp -R "${APPCORE_RESOURCES_SRC}" "${APPCORE_RESOURCES_DST}"
 
@@ -675,10 +676,6 @@ if ! engine_resources_match; then
   echo "error: packaged ${ENGINE_RESOURCES_NAME} does not match the built one" >&2
   exit 1
 fi
-if ! appcore_resources_match; then
-  echo "error: packaged ${APPCORE_RESOURCES_NAME} does not match the built one" >&2
-  exit 1
-fi
 ENGINE_TABLE_COUNT=0
 while IFS= read -r PACKAGED_TABLE; do
   ENGINE_TABLE_COUNT=$((ENGINE_TABLE_COUNT + 1))
@@ -686,6 +683,18 @@ while IFS= read -r PACKAGED_TABLE; do
 done < <(find "${ENGINE_RESOURCES_DST}" -path '*.lproj/*.strings' -type f | sort)
 if [[ "${ENGINE_TABLE_COUNT}" -eq 0 ]]; then
   echo "error: ${ENGINE_RESOURCES_NAME} carries no .lproj string tables" >&2
+  exit 1
+fi
+if ! appcore_resources_match; then
+  echo "error: packaged ${APPCORE_RESOURCES_NAME} does not match the built one" >&2
+  exit 1
+fi
+if [[ -z "$(find "${APPCORE_RESOURCES_DST}" -name 'Assets.car' -type f 2>/dev/null)" ]]; then
+  echo "error: ${APPCORE_RESOURCES_NAME} carries no compiled Assets.car" >&2
+  exit 1
+fi
+if [[ -z "$(find "${APPCORE_RESOURCES_DST}" -path '*/MarkdownPreview/index.html' -type f 2>/dev/null)" ]]; then
+  echo "error: ${APPCORE_RESOURCES_NAME} carries no MarkdownPreview/index.html" >&2
   exit 1
 fi
 PACKAGED_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "${CONTENTS}/Info.plist")"

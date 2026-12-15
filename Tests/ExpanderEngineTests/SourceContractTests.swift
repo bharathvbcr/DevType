@@ -361,6 +361,94 @@ final class SourceContractTests: XCTestCase {
         }
     }
 
+    /// Modal form sheets (`FormKeyablePanel` and `ModalSheetWindow`) must construct editable
+    /// multiline text views through `FormMultilineTextView` rather than a plain `NSTextView`,
+    /// or Tab and Shift-Tab trap keyboard focus and violate Full Keyboard Access.
+    ///
+    /// Read-only log viewers, crash reporters, and field editors outside modal form sheets are
+    /// excluded. The only permitted plain `NSTextView` instances inside modal panels are
+    /// explicitly non-editable (`isEditable = false`) preview surfaces.
+    static func modalFormSheetPlainEditableTextViewOffenders(in files: [String: String]) -> [String] {
+        let frameworkDefinitions: Set<String> = [
+            "Sources/DevTypeAppCore/FloatingPanelChrome.swift",
+            "Sources/DevTypeAppCore/ModalSheetCoordinator.swift"
+        ]
+        let readOnlyPreviewAllowlist: [String: Int] = [
+            "Sources/DevTypeAppCore/AIPreviewPanel.swift": 3,
+            "Sources/DevTypeAppCore/FillInPanel.swift": 1
+        ]
+
+        var offenders: [String] = []
+        for path in files.keys.sorted() {
+            guard !frameworkDefinitions.contains(path), let code = files[path] else { continue }
+            guard code.contains("FormKeyablePanel") || code.contains("ModalSheetWindow") else { continue }
+            let plainTextViewCount = code.components(separatedBy: "NSTextView(").count - 1
+            guard plainTextViewCount > 0 else { continue }
+
+            if let allowedCount = readOnlyPreviewAllowlist[path],
+               plainTextViewCount <= allowedCount,
+               code.contains(".isEditable = false"),
+               !code.contains(".isEditable = true") {
+                continue
+            }
+            offenders.append(path)
+        }
+        return offenders
+    }
+
+    func testModalFormSheetsUseFormMultilineTextViewForEditableEditors() throws {
+        let modalFamilies = try sourceFilesContaining("FormKeyablePanel")
+            .union(try sourceFilesContaining("ModalSheetWindow"))
+        XCTAssertFalse(modalFamilies.isEmpty, "expected to find modal form sheet families")
+
+        var sources: [String: String] = [:]
+        for path in modalFamilies.sorted() {
+            sources[path] = try source(path)
+        }
+
+        let offenders = Self.modalFormSheetPlainEditableTextViewOffenders(in: sources)
+        XCTAssertTrue(
+            offenders.isEmpty,
+            "Modal form sheets must use FormMultilineTextView (via FormMultilineTextView.makeScrollableEditor) "
+                + "for editable multiline editors instead of plain NSTextView: \(offenders)"
+        )
+
+        let migratedSheets = [
+            "Sources/DevTypeAppCore/AISandboxSheet.swift",
+            "Sources/DevTypeAppCore/SnippetEditorSheet.swift",
+            "Sources/DevTypeAppCore/FillInBuilderSheet.swift",
+            "Sources/DevTypeAppCore/TestExpansionLab.swift"
+        ]
+        for path in migratedSheets {
+            let text = try source(path)
+            XCTAssertTrue(
+                text.contains("FormMultilineTextView.makeScrollableEditor("),
+                "\(path) must construct its multiline editor via FormMultilineTextView.makeScrollableEditor"
+            )
+        }
+
+        // Verify the contract fails when a plain editable NSTextView is added to a modal form sheet,
+        // while excluding non-modal read-only viewers.
+        let syntheticSamples: [String: String] = [
+            "Sources/DevTypeAppCore/NewModalFormSheet.swift": """
+            final class NewModalFormPanel: FormKeyablePanel {}
+            final class NewModalFormSheet: NSViewController {
+                let editor = NSTextView()
+            }
+            """,
+            "Sources/DevTypeAppCore/ReadOnlyLogViewer.swift": """
+            final class ReadOnlyLogViewer: NSWindowController {
+                let logView = NSTextView()
+            }
+            """
+        ]
+        XCTAssertEqual(
+            Self.modalFormSheetPlainEditableTextViewOffenders(in: syntheticSamples),
+            ["Sources/DevTypeAppCore/NewModalFormSheet.swift"],
+            "Contract must flag a plain editable NSTextView in a modal form sheet and ignore non-modal viewers"
+        )
+    }
+
     /// HIToolbox's Text Input Source APIs trap off the main queue on macOS 27 (1.2.1 crash). One
     /// main-asserting owner calls them; everything else reads its snapshot.
     func testTextInputSourceAPIsLiveOnlyInTheKeyboardLayoutOwner() throws {

@@ -68,8 +68,14 @@ enum UpdateFlow {
         }
 
         Task { @MainActor in
-            defer { operationCenter.finish(id: opID) }
             let outcome = await runCheck()
+            let terminalOutcome: AsyncOperationTerminalOutcome
+            if case .failed = outcome {
+                terminalOutcome = .failed
+            } else {
+                terminalOutcome = .completed
+            }
+            operationCenter.finish(id: opID, outcome: terminalOutcome)
             present(outcome, window: window, silentWhenNothingToReport: false)
         }
     }
@@ -253,7 +259,7 @@ enum UpdateFlow {
                     )
                 }
             } catch let error as UpdateInstallError {
-                operationCenter.finish(id: opID)
+                operationCenter.finish(id: opID, outcome: error == .cancelled ? .cancelled : .failed)
                 if error == .cancelled {
                     DevTypeLog.updates.info("in-app update cancelled by user")
                     return
@@ -263,7 +269,7 @@ enum UpdateFlow {
                 )
                 presentInstallFailure(error.userMessage, release: release, window: window)
             } catch {
-                operationCenter.finish(id: opID)
+                operationCenter.finish(id: opID, outcome: .failed)
                 DevTypeLog.updates.error(
                     "in-app update failed \(DevTypeLog.errorMetadata(error), privacy: .public)"
                 )
@@ -358,13 +364,13 @@ enum UpdateFlow {
             case 1:
                 Task { @MainActor in
                     await installer.cleanup(staged)
-                    operationCenter.finish(id: opID)
+                    operationCenter.finish(id: opID, outcome: .cancelled)
                     NSWorkspace.shared.open(staged.release.releaseURL)
                 }
             default:
                 Task { @MainActor in
                     await installer.cleanup(staged)
-                    operationCenter.finish(id: opID)
+                    operationCenter.finish(id: opID, outcome: .cancelled)
                 }
             }
         }
@@ -378,8 +384,9 @@ enum UpdateFlow {
         installer: UpdateInstaller,
         window: NSWindow?
     ) async {
+        var terminalOutcome: AsyncOperationTerminalOutcome = .completed
         defer {
-            operationCenter.finish(id: opID)
+            operationCenter.finish(id: opID, outcome: terminalOutcome)
         }
 
         do {
@@ -402,12 +409,14 @@ enum UpdateFlow {
             )
             NSApp.terminate(nil)
         } catch let error as UpdateInstallError {
+            terminalOutcome = error == .cancelled ? .cancelled : .failed
             await installer.cleanup(staged)
             DevTypeLog.updates.error(
                 "staged install failed \(DevTypeLog.errorMetadata(error), privacy: .public)"
             )
             presentInstallFailure(error.userMessage, release: staged.release, window: window)
         } catch {
+            terminalOutcome = .failed
             await installer.cleanup(staged)
             DevTypeLog.updates.error(
                 "staged install failed \(DevTypeLog.errorMetadata(error), privacy: .public)"

@@ -122,7 +122,7 @@ enum ShortcutReferenceCatalog {
 final class ShortcutReferenceViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
 
     private let loc: LocalizationManager
-    let searchField = NSSearchField()
+    let searchField = DevTypeTheme.makeSearchField()
     let tableView = NSTableView()
     var searchFieldHandoff: SearchFieldTableHandoffDelegate?
     private let headerLabel = DevTypeTheme.makeLabel(
@@ -293,7 +293,7 @@ final class ShortcutReferenceViewController: NSViewController, NSTableViewDataSo
             color: DevTypeTheme.accent.withAlphaComponent(0.7)
         )
         icon.imageScaling = .scaleProportionallyUpOrDown
-        icon.setAccessibilityElement(false)
+        icon.dtSetAccessibilityElement(false)
 
         emptyTitleLabel.translatesAutoresizingMaskIntoConstraints = false
         emptyHintLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -303,7 +303,7 @@ final class ShortcutReferenceViewController: NSViewController, NSTableViewDataSo
         stack.spacing = 8
         stack.translatesAutoresizingMaskIntoConstraints = false
         emptyState.addSubview(stack)
-        emptyState.setAccessibilityElement(true)
+        emptyState.dtSetAccessibilityElement(true)
         emptyState.setAccessibilityRole(.group)
         root.addSubview(emptyState)
 
