@@ -1,0 +1,351 @@
+import Foundation
+import XCTest
+@testable import ExpanderEngine
+
+final class AITransformRouterWarmUpTests: XCTestCase {
+    func testRouterWarmUpGatingRespectsEnabledAndProviderMode() async throws {
+        let endpoint = try XCTUnwrap(URL(string: "http://127.0.0.1:11434/api/chat"))
+
+        // 1. .localLLM + enabled -> probes local backend and warms synchronous cache
+        let local1 = CountingProbeBackend(result: .available)
+        let router1 = AITransformRouter(
+            appleBackend: nil,
+            localBackend: local1,
+            providerModeProvider: { .localLLM },
+            endpointProvider: { endpoint },
+            isEnabledProvider: { true }
+        )
+        XCTAssertEqual(router1.synchronousAvailability(), .unavailable(.localServerUnreachable))
+        await router1.warmUpLocalAvailability()
+        XCTAssertEqual(local1.probeCount, 1)
+        XCTAssertEqual(router1.synchronousAvailability(), .available)
+
+        // 2. .automatic + Apple unavailable + enabled -> probes local backend
+        let appleUnavailable = StaticProbeBackend(
+            backendID: "stub.apple",
+            availabilityResult: .unavailable(.unsupportedOS)
+        )
+        let local2 = CountingProbeBackend(result: .available)
+        let router2 = AITransformRouter(
+            appleBackend: appleUnavailable,
+            localBackend: local2,
+            providerModeProvider: { .automatic },
+            endpointProvider: { endpoint },
+            isEnabledProvider: { true }
+        )
+        await router2.warmUpLocalAvailability()
+        XCTAssertEqual(local2.probeCount, 1)
+        XCTAssertEqual(router2.synchronousAvailability(), .available)
+
+        // 3. .automatic + Apple available + enabled -> skips local backend probe
+        let appleAvailable = StaticProbeBackend(
+            backendID: "stub.apple",
+            availabilityResult: .available
+        )
+        let local3 = CountingProbeBackend(result: .available)
+        let router3 = AITransformRouter(
+            appleBackend: appleAvailable,
+            localBackend: local3,
+            providerModeProvider: { .automatic },
+            endpointProvider: { endpoint },
+            isEnabledProvider: { true }
+        )
+        await router3.warmUpLocalAvailability()
+        XCTAssertEqual(local3.probeCount, 0)
+
+        // 4. .appleIntelligence + enabled -> skips local backend probe
+        let local4 = CountingProbeBackend(result: .available)
+        let router4 = AITransformRouter(
+            appleBackend: appleUnavailable,
+            localBackend: local4,
+            providerModeProvider: { .appleIntelligence },
+            endpointProvider: { endpoint },
+            isEnabledProvider: { true }
+        )
+        await router4.warmUpLocalAvailability()
+        XCTAssertEqual(local4.probeCount, 0)
+
+        // 5. .localLLM + AI disabled -> skips local backend probe
+        let local5 = CountingProbeBackend(result: .available)
+        let router5 = AITransformRouter(
+            appleBackend: nil,
+            localBackend: local5,
+            providerModeProvider: { .localLLM },
+            endpointProvider: { endpoint },
+            isEnabledProvider: { false }
+        )
+        await router5.warmUpLocalAvailability()
+        XCTAssertEqual(local5.probeCount, 0)
+    }
+
+    func testRouterAvailabilityCoalescesInFlightProbes() async throws {
+        let endpoint = try XCTUnwrap(URL(string: "http://127.0.0.1:11434/api/chat"))
+        let gate = AsyncProbeGate()
+        let backend = CountingProbeBackend(result: .available) {
+            await gate.wait()
+            return .available
+        }
+        let router = AITransformRouter(
+            appleBackend: nil,
+            localBackend: backend,
+            providerModeProvider: { .localLLM },
+            endpointProvider: { endpoint },
+            isEnabledProvider: { true }
+        )
+
+        async let first = router.availability()
+        async let second = router.availability()
+        async let third = router.availability()
+
+        await gate.waitUntilEntered()
+        await gate.release()
+
+        let results = await [first, second, third]
+        XCTAssertEqual(results, [.available, .available, .available])
+        XCTAssertEqual(backend.probeCount, 1, "Concurrent probes for the same endpoint must coalesce")
+        XCTAssertEqual(router.synchronousAvailability(), .available)
+    }
+
+    func testRouterInvalidationDiscardsStaleEndpointProbe() async throws {
+        let endpointA = try XCTUnwrap(URL(string: "http://127.0.0.1:11434/api/chat"))
+        let endpointB = try XCTUnwrap(URL(string: "http://127.0.0.1:11435/api/chat"))
+        let endpointBox = MutableSendableBox(endpointA)
+        let gate = AsyncProbeGate()
+        let cancellationSeen = MutableSendableBox(false)
+
+        let backend = CountingProbeBackend(result: .available) {
+            await gate.wait()
+            if Task.isCancelled {
+                cancellationSeen.set(true)
+            }
+            return .available
+        }
+        let router = AITransformRouter(
+            appleBackend: nil,
+            localBackend: backend,
+            providerModeProvider: { .localLLM },
+            endpointProvider: { endpointBox.get() },
+            isEnabledProvider: { true }
+        )
+
+        let staleTask = Task {
+            await router.warmUpLocalAvailability()
+        }
+        await gate.waitUntilEntered()
+
+        // Switch endpoint and invalidate while the probe for endpointA is still in flight.
+        endpointBox.set(endpointB)
+        router.invalidateLocalAvailabilityCache()
+
+        await gate.release()
+        await staleTask.value
+
+        XCTAssertTrue(cancellationSeen.get(), "Invalidation must cancel an in-flight probe for the old endpoint")
+        XCTAssertEqual(
+            router.synchronousAvailability(),
+            .unavailable(.localServerUnreachable),
+            "Stale probe result for endpointA must not overwrite cache state for endpointB"
+        )
+    }
+
+    func testRouterUnavailableCacheExpiresAfterTTLAndReprobes() async throws {
+        let endpoint = try XCTUnwrap(URL(string: "http://127.0.0.1:11434/api/chat"))
+        let start = Date(timeIntervalSince1970: 1_000)
+        let clock = MutableSendableBox(start)
+        let nextResult = MutableSendableBox<AIModelAvailability>(.unavailable(.localServerUnreachable))
+
+        let backend = CountingProbeBackend(result: .unavailable(.localServerUnreachable)) {
+            nextResult.get()
+        }
+        let router = AITransformRouter(
+            appleBackend: nil,
+            localBackend: backend,
+            providerModeProvider: { .localLLM },
+            endpointProvider: { endpoint },
+            isEnabledProvider: { true },
+            unavailableCacheTTL: 5.0,
+            nowProvider: { clock.get() }
+        )
+
+        let first = await router.availability()
+        XCTAssertEqual(first, .unavailable(.localServerUnreachable))
+        XCTAssertEqual(backend.probeCount, 1)
+
+        // Server starts, but cached .unavailable is still within TTL.
+        nextResult.set(.available)
+        clock.set(start.addingTimeInterval(2.0))
+        let duringTTL = await router.availability()
+        XCTAssertEqual(duringTTL, .unavailable(.localServerUnreachable))
+        XCTAssertEqual(backend.probeCount, 1, "Cached .unavailable within TTL should not re-probe")
+
+        // Advance past TTL: cache expires and triggers a fresh live probe.
+        clock.set(start.addingTimeInterval(5.5))
+        let afterTTL = await router.availability()
+        XCTAssertEqual(afterTTL, .available)
+        XCTAssertEqual(backend.probeCount, 2, "Expired .unavailable snapshot must trigger a fresh probe")
+        XCTAssertEqual(router.synchronousAvailability(), .available)
+    }
+}
+
+// MARK: - Test Support
+
+private final class StaticProbeBackend: AITransformBackend, @unchecked Sendable {
+    let backendID: String
+    private let availabilityResult: AIModelAvailability
+
+    init(backendID: String, availabilityResult: AIModelAvailability) {
+        self.backendID = backendID
+        self.availabilityResult = availabilityResult
+    }
+
+    func availability() async -> AIModelAvailability {
+        availabilityResult
+    }
+
+    func prewarm(kind _: AITransformKind, customInstructions _: String?) async {}
+
+    func transform(
+        kind _: AITransformKind,
+        input: String,
+        customInstructions _: String?
+    ) async -> Result<String, AITransformError> {
+        .success(input)
+    }
+
+    func transformStreaming(
+        kind _: AITransformKind,
+        input: String,
+        customInstructions _: String?,
+        after previous: AITransformDiscardHandle?,
+        onPartial _: (@Sendable (String?) -> Void)?,
+        completionQueue: DispatchQueue,
+        completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle {
+        let once = AITransformOnceCompletion(queue: completionQueue, handler: completion)
+        let handle = AITransformDiscardHandle(once: once)
+        let task = Task {
+            await previous?.settled()
+            once.complete(.success(input))
+        }
+        handle.attach(task)
+        return handle
+    }
+}
+
+private final class CountingProbeBackend: AITransformBackend, @unchecked Sendable {
+    let backendID = "stub.local.counting"
+    private let lock = NSLock()
+    private var probes = 0
+    private let defaultResult: AIModelAvailability
+    private let handler: (@Sendable () async -> AIModelAvailability)?
+
+    var probeCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return probes
+    }
+
+    init(
+        result: AIModelAvailability,
+        handler: (@Sendable () async -> AIModelAvailability)? = nil
+    ) {
+        self.defaultResult = result
+        self.handler = handler
+    }
+
+    func availability() async -> AIModelAvailability {
+        lock.lock()
+        probes += 1
+        lock.unlock()
+        if let handler {
+            return await handler()
+        }
+        return defaultResult
+    }
+
+    func prewarm(kind _: AITransformKind, customInstructions _: String?) async {}
+
+    func transform(
+        kind _: AITransformKind,
+        input: String,
+        customInstructions _: String?
+    ) async -> Result<String, AITransformError> {
+        .success(input)
+    }
+
+    func transformStreaming(
+        kind _: AITransformKind,
+        input: String,
+        customInstructions _: String?,
+        after previous: AITransformDiscardHandle?,
+        onPartial _: (@Sendable (String?) -> Void)?,
+        completionQueue: DispatchQueue,
+        completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle {
+        let once = AITransformOnceCompletion(queue: completionQueue, handler: completion)
+        let handle = AITransformDiscardHandle(once: once)
+        let task = Task {
+            await previous?.settled()
+            once.complete(.success(input))
+        }
+        handle.attach(task)
+        return handle
+    }
+}
+
+private actor AsyncProbeGate {
+    private var entered = false
+    private var released = false
+    private var enterWaiters: [CheckedContinuation<Void, Never>] = []
+    private var releaseWaiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        entered = true
+        let waiters = enterWaiters
+        enterWaiters.removeAll()
+        for waiter in waiters {
+            waiter.resume()
+        }
+        if released { return }
+        await withCheckedContinuation { continuation in
+            releaseWaiters.append(continuation)
+        }
+    }
+
+    func waitUntilEntered() async {
+        if entered { return }
+        await withCheckedContinuation { continuation in
+            enterWaiters.append(continuation)
+        }
+    }
+
+    func release() {
+        released = true
+        let waiters = releaseWaiters
+        releaseWaiters.removeAll()
+        for waiter in waiters {
+            waiter.resume()
+        }
+    }
+}
+
+private final class MutableSendableBox<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Value
+
+    init(_ value: Value) {
+        self.value = value
+    }
+
+    func get() -> Value {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+
+    func set(_ newValue: Value) {
+        lock.lock()
+        value = newValue
+        lock.unlock()
+    }
+}

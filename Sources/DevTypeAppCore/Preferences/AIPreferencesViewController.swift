@@ -760,6 +760,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         guard let raw = sender.selectedItem?.representedObject as? String,
               let mode = AIProviderMode(rawValue: raw) else { return }
         AIPreferences.providerMode = mode
+        AITransformRouter.shared.invalidateLocalAvailabilityCache(warmUp: true)
         updateProviderPill(for: mode)
         localLLMConfigContainer.isHidden = mode == .appleIntelligence
         applyAvailabilityPresentation(AITextTransformSupport.availability)
@@ -769,7 +770,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
     @objc private func localLLMEndpointChanged() {
         invalidateLocalModelScan(resetPresentation: true)
         if commitLocalLLMEndpointField() {
-            AITransformRouter.shared.invalidateLocalAvailabilityCache()
+            AITransformRouter.shared.invalidateLocalAvailabilityCache(warmUp: true)
             refreshLiveAvailability()
         }
     }

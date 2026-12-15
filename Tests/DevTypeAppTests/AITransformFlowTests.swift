@@ -718,4 +718,128 @@ final class AITransformFlowTests: XCTestCase {
         )
         XCTAssertEqual(sentInstructions, .some("Rewrite and end with Best, Sam"))
     }
+
+    func testPresentFromDirectHotkeyFallsBackToAsyncProbeOnColdCache() async throws {
+        let originalEnabled = AIPreferences.isEnabled
+        AIPreferences.isEnabled = true
+        defer { AIPreferences.isEnabled = originalEnabled }
+
+        let loc = LocalizationManager.shared
+        let liveSelection = SelectionReader.Result(
+            text: "Hello world",
+            bundleID: "com.apple.TextEdit",
+            isWeakAX: false,
+            source: .live
+        )
+
+        var ranTransform = false
+        AITransformFlow.presentFromDirectHotkey(
+            selection: AIActionSelection(kind: .proofread),
+            loc: loc,
+            isOwnProcess: { _ in false },
+            readLiveSelection: { completion in
+                completion(.selection(liveSelection))
+            },
+            modelAvailability: { .unavailable(.localServerUnreachable) },
+            probeModelAvailability: { .available },
+            runStep: { _, _ in ranTransform = true },
+            onInject: { _, _, _ in }
+        )
+
+        let deadline = Date().addingTimeInterval(3.0)
+        while !ranTransform, Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(
+            ranTransform,
+            "Direct hotkey must await live async availability probe instead of failing on cold cache"
+        )
+        XCTAssertNil(visibleToast(message: loc.s("ai.alert.unavailable.title")))
+
+        // When the live async probe confirms unavailability, show the unavailable toast.
+        ToastPanel.dismiss()
+        var ranWhenOffline = false
+        AITransformFlow.presentFromDirectHotkey(
+            selection: AIActionSelection(kind: .proofread),
+            loc: loc,
+            isOwnProcess: { _ in false },
+            readLiveSelection: { completion in
+                completion(.selection(liveSelection))
+            },
+            modelAvailability: { .unavailable(.localServerUnreachable) },
+            probeModelAvailability: { .unavailable(.localServerUnreachable) },
+            runStep: { _, _ in ranWhenOffline = true },
+            onInject: { _, _, _ in }
+        )
+
+        let offlineDeadline = Date().addingTimeInterval(3.0)
+        while visibleToast(message: loc.s("ai.alert.unavailable.title")) == nil, Date() < offlineDeadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertFalse(ranWhenOffline)
+        XCTAssertNotNil(visibleToast(message: loc.s("ai.alert.unavailable.title")))
+    }
+
+    func testPresentFromSnippetFallsBackToAsyncProbeOnColdCache() async throws {
+        let originalEnabled = AIPreferences.isEnabled
+        AIPreferences.isEnabled = true
+        defer { AIPreferences.isEnabled = originalEnabled }
+
+        let loc = LocalizationManager.shared
+        let snippet = SnippetModel(
+            title: "Proofread",
+            triggerKeyword: ":fix",
+            replacementText: "",
+            aiTransform: AITransformKind.proofread.rawValue
+        )
+        let captured = SelectionReader.Result(
+            text: "Teh quick brown fox",
+            bundleID: "com.apple.TextEdit",
+            isWeakAX: false,
+            source: .live
+        )
+
+        var ranTransform = false
+        AITransformFlow.presentFromSnippet(
+            snippet,
+            sourceApp: nil,
+            selectionSource: .captured(.selection(captured)),
+            loc: loc,
+            modelAvailability: { .unavailable(.localServerUnreachable) },
+            probeModelAvailability: { .available },
+            runStep: { _, _ in ranTransform = true },
+            onInject: { _, _, _ in }
+        )
+
+        let deadline = Date().addingTimeInterval(3.0)
+        while !ranTransform, Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(
+            ranTransform,
+            "Saved AI snippet must await live async availability probe instead of failing on cold cache"
+        )
+        XCTAssertNil(visibleToast(message: loc.s("ai.alert.unavailable.title")))
+
+        // When the live async probe confirms unavailability, show the unavailable toast.
+        ToastPanel.dismiss()
+        var ranWhenOffline = false
+        AITransformFlow.presentFromSnippet(
+            snippet,
+            sourceApp: nil,
+            selectionSource: .captured(.selection(captured)),
+            loc: loc,
+            modelAvailability: { .unavailable(.localServerUnreachable) },
+            probeModelAvailability: { .unavailable(.localServerUnreachable) },
+            runStep: { _, _ in ranWhenOffline = true },
+            onInject: { _, _, _ in }
+        )
+
+        let offlineDeadline = Date().addingTimeInterval(3.0)
+        while visibleToast(message: loc.s("ai.alert.unavailable.title")) == nil, Date() < offlineDeadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertFalse(ranWhenOffline)
+        XCTAssertNotNil(visibleToast(message: loc.s("ai.alert.unavailable.title")))
+    }
 }
