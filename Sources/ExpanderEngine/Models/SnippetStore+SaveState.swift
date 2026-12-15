@@ -40,6 +40,59 @@ extension SnippetStore {
         })
     }
 
+    /// Count of deleted secret values currently retained in `SecretStore` solely because a
+    /// retained rolling or safety backup still references their UUID. Respects `SecretCleanupHold`
+    /// so hold-protected secrets are not counted as erasable, and never holds `rmwLock`.
+    public func backupRetainedDeletedSecretCount() -> Int {
+        guard secretPurgeEnabled, let liveIDs = committedLiveSecretIDs() else { return 0 }
+        guard case .scanned(let referencedByBackups) = backups.referencedSecretIDs() else { return 0 }
+        let storedIDs = secretStore.storedSecretIDs()
+        return storedIDs
+            .subtracting(liveIDs)
+            .intersection(referencedByBackups)
+            .filter { mayPurgeOrphanSecret($0) }
+            .count
+    }
+
+    /// Asynchronous counterpart to `backupRetainedDeletedSecretCount()`. Scans backups off the
+    /// main thread and delivers the count on the main queue.
+    public func backupRetainedDeletedSecretCountAsync(completion: @escaping (Int) -> Void) {
+        backups.runOnPruneQueue { [weak self] in
+            let count = self?.backupRetainedDeletedSecretCount() ?? 0
+            DispatchQueue.main.async {
+                completion(count)
+            }
+        }
+    }
+
+    /// Permanently erases deleted secret values immediately, overriding backup retention while
+    /// still honoring `SecretCleanupHold` and live library references.
+    @discardableResult
+    public func eraseBackupRetainedDeletedSecrets() -> SecretStore.PurgeSummary {
+        secretCleanupExecutionLock.lock()
+        defer { secretCleanupExecutionLock.unlock() }
+        return purgeOrphanSecrets(
+            keepingLatest: { [weak self] in self?.committedLiveSecretIDs() },
+            ignoreBackupRetention: true
+        )
+    }
+
+    /// Asynchronous counterpart to `eraseBackupRetainedDeletedSecrets()`. Runs on the serial
+    /// secret cleanup queue and delivers the summary on the main queue.
+    public func eraseBackupRetainedDeletedSecretsAsync(
+        completion: ((SecretStore.PurgeSummary) -> Void)? = nil
+    ) {
+        secretCleanupRetryQueue.async { [weak self] in
+            guard let self else { return }
+            let summary = self.eraseBackupRetainedDeletedSecrets()
+            if let completion {
+                DispatchQueue.main.async {
+                    completion(summary)
+                }
+            }
+        }
+    }
+
     /// Nil is intentionally distinct from an empty library. If canonical cache state is unavailable,
     /// cleanup retains every value and a later request retries after state recovery.
     func committedLiveSecretIDs() -> Set<UUID>? {

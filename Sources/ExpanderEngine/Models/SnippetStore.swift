@@ -178,11 +178,24 @@ public final class SnippetStore {
     }
 
     /// Result of `restoreLibrary(fromBackup:)`. `preRestoreBackupURL` holds the library the
-    /// restore replaced (`nil` when there was none on disk).
+    /// restore replaced (`nil` when there was none on disk). `omittedMissingSecretCount` reports
+    /// how many secrets in the backup were omitted because their stored values were previously
+    /// purged or permanently erased.
     public struct RestoreResult: Equatable {
         public let outcome: SaveOutcome
         public let preRestoreBackupURL: URL?
+        public let omittedMissingSecretCount: Int
         public var didRestore: Bool { outcome.didSave }
+
+        public init(
+            outcome: SaveOutcome,
+            preRestoreBackupURL: URL?,
+            omittedMissingSecretCount: Int = 0
+        ) {
+            self.outcome = outcome
+            self.preRestoreBackupURL = preRestoreBackupURL
+            self.omittedMissingSecretCount = omittedMissingSecretCount
+        }
     }
 
     /// One restorable backup, as "Restore from Backup…" lists it. `snippetCount` comes from the
@@ -978,11 +991,15 @@ public final class SnippetStore {
         if loaded.decodeSucceeded, LibraryPackage.isPackageURL(fileURL.deletingLastPathComponent()) {
             ImageAttachmentStore.shared.prefetchReferencedImages(in: loaded.groups)
         }
-        // Deferred, backup-aware image GC: once pruning drops the last backup that references an
-        // attachment, the attachment is collected — through the same health gates as the manual
-        // cleanup, and never for a file young enough to be an in-flight edit's staged image.
+        // Deferred, backup-aware image and secret GC: once pruning drops the last backup that
+        // references an attachment or deleted secret, the orphaned asset is collected — through
+        // the same health and hold gates as manual cleanup.
         backups.onDidPrune = { [weak self] _ in
-            _ = self?.collectDeferredOrphanedImages()
+            guard let self else { return }
+            _ = self.collectDeferredOrphanedImages()
+            if self.secretPurgeEnabled {
+                self.requestOrphanSecretCleanupRetry()
+            }
         }
 
         // §0.3: an evicted iCloud library materializes in the background; pick it

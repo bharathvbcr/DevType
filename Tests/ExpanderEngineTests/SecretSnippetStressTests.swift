@@ -132,8 +132,8 @@ final class SecretSnippetStressTests: XCTestCase {
 
     // MARK: - Orphan purge, end to end
 
-    /// Deleting the snippet must delete the password. A user who removes it from every surface
-    /// they can see has to be right about that.
+    /// Deleting a secret retains its value while a rolling backup still references it, and purges
+    /// it once no retained backup references it (or the user confirms permanent erasure).
     func testDeletingASecretSnippetPurgesTheKeychain() {
         let secrets = SecretStore(backing: InMemorySecretBackingStore())
         let (store, url) = temporaryStore(secrets: secrets)
@@ -148,6 +148,19 @@ final class SecretSnippetStressTests: XCTestCase {
 
         store.saveSnippets([keep])
 
+        let retainedFinished = expectation(description: "retained cleanup pass finished")
+        store.requestOrphanSecretCleanupRetry { _ in retainedFinished.fulfill() }
+        wait(for: [retainedFinished], timeout: 5)
+        XCTAssertEqual(secrets.secret(for: keep.id), "keep-me")
+        XCTAssertEqual(
+            secrets.secret(for: drop.id),
+            "delete-me",
+            "The rolling backup still references the deleted secret, so its value is retained until pruned or erased."
+        )
+
+        for entry in store.backups.entries() {
+            try? FileManager.default.removeItem(at: entry.url)
+        }
         let cleanupFinished = expectation(description: "orphan cleanup finished")
         store.requestOrphanSecretCleanupRetry { _ in cleanupFinished.fulfill() }
         wait(for: [cleanupFinished], timeout: 5)
@@ -155,8 +168,7 @@ final class SecretSnippetStressTests: XCTestCase {
         XCTAssertEqual(secrets.secret(for: keep.id), "keep-me")
         XCTAssertNil(
             secrets.secret(for: drop.id),
-            "The snippet is gone from every surface the user can see; the password must not "
-                + "outlive it on the machine."
+            "Once no retained backup references the deleted secret, its value must be purged."
         )
     }
 

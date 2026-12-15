@@ -525,6 +525,12 @@ final class BlankLibrarySecretPurgeTests: XCTestCase {
         XCTAssertTrue(fixture.store.saveGroups([SnippetGroup(name: "General", snippets: [keep, drop])]).didSave)
         XCTAssertTrue(fixture.store.saveGroups([SnippetGroup(name: "General", snippets: [keep])]).didSave)
 
+        XCTAssertEqual(fixture.store.retryOrphanSecretCleanup().removed, 0)
+        XCTAssertEqual(secrets.secret(for: drop.id), "delete-me")
+
+        for entry in fixture.store.backups.entries() {
+            try FileManager.default.removeItem(at: entry.url)
+        }
         let summary = fixture.store.retryOrphanSecretCleanup()
         XCTAssertNil(secrets.secret(for: drop.id))
         XCTAssertEqual(secrets.secret(for: keep.id), "keep-me")
@@ -1000,8 +1006,14 @@ final class MissingLibrarySecretPurgeTests: XCTestCase {
         XCTAssertTrue(start.store.saveGroups([SnippetGroup(name: "General", snippets: [keep, drop])]).didSave)
         XCTAssertTrue(start.store.saveGroups([SnippetGroup(name: "General", snippets: [keep])]).didSave)
 
+        XCTAssertEqual(start.store.retryOrphanSecretCleanup().removed, 0)
+        XCTAssertEqual(secrets.secret(for: drop.id), "delete-me")
+
+        for entry in start.store.backups.entries() {
+            try FileManager.default.removeItem(at: entry.url)
+        }
         let summary = start.store.retryOrphanSecretCleanup()
-        XCTAssertNil(secrets.secret(for: drop.id), "the snippet this session deleted takes its value with it")
+        XCTAssertNil(secrets.secret(for: drop.id), "the snippet this session deleted takes its value with it once no backup references it")
         XCTAssertEqual(secrets.secret(for: keep.id), "keep-me")
         XCTAssertTrue(start.probe.accounts().contains(start.secretID.uuidString), "the pre-existing secret stays")
         XCTAssertEqual(summary.deferred, 0)

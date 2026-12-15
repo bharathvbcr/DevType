@@ -264,6 +264,32 @@ final class LibraryRecoveryUITests: XCTestCase {
         XCTAssertTrue(restore.target === pane)
     }
 
+    func testSnippetsPreferencesOfferPermanentErasureOfBackupRetainedSecrets() throws {
+        let pane = SnippetsPreferencesViewController()
+        _ = pane.view
+        let eraseButton = try XCTUnwrap(
+            pane.eraseDeletedSecretsButton,
+            "Preferences ▸ Snippets has no Permanently Erase Deleted Secrets button"
+        )
+        XCTAssertEqual(eraseButton.title, loc.s("prefs.secrets.eraseDeleted.button"))
+        XCTAssertEqual(eraseButton.action, NSSelectorFromString("eraseDeletedSecretsClicked"))
+        XCTAssertTrue(eraseButton.target === pane)
+
+        pane.applyRetainedDeletedSecretsCount(0)
+        XCTAssertFalse(eraseButton.isEnabled)
+        XCTAssertEqual(
+            pane.retainedDeletedSecretsLabel.stringValue,
+            loc.s("prefs.secrets.eraseDeleted.none")
+        )
+
+        pane.applyRetainedDeletedSecretsCount(3)
+        XCTAssertTrue(eraseButton.isEnabled)
+        XCTAssertEqual(
+            pane.retainedDeletedSecretsLabel.stringValue,
+            loc.s("prefs.secrets.eraseDeleted.count", 3)
+        )
+    }
+
     func testRestoreChooserRowsNameDateCountAndReason() {
         let pane = SnippetsPreferencesViewController()
         let date = Date(timeIntervalSince1970: 1_791_547_200)

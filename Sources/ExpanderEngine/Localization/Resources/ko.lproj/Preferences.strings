@@ -8,6 +8,15 @@
 "prefs.secrets.note.password" = "이 Mac에는 사용할 수 있는 생체 인식이 없으므로 로그인 암호를 대신 요청합니다.";
 "prefs.secrets.note.unavailable" = "사용할 수 없음: 이 Mac에 로그인 암호나 생체 인식이 설정되어 있지 않아 확인할 대상이 없습니다.";
 "prefs.secrets.note.scope" = "이는 DevType이 값을 읽기 전에 수행하는 확인입니다. 잠금 해제된 Mac 앞에 있는 사람이 비밀을 복사하는 것은 막지만, 이미 사용자 권한으로 실행 중인 소프트웨어가 키체인을 읽는 것은 막지 못합니다.";
+"prefs.secrets.eraseDeleted.button" = "삭제된 비밀 영구 지우기";
+"prefs.secrets.eraseDeleted.none" = "백업 복구용으로 보관된 삭제된 비밀이 없습니다.";
+"prefs.secrets.eraseDeleted.count" = "최근 백업 복구용으로 삭제된 비밀 %d개가 보관되어 있습니다.";
+"prefs.secrets.eraseDeleted.confirm.title" = "삭제된 비밀을 영구적으로 지울까요?";
+"prefs.secrets.eraseDeleted.confirm.message" = "이 Mac에서 삭제된 비밀 값 %d개를 영구적으로 지울까요? 이전 백업은 계속 복원할 수 있지만 해당 비밀은 제외됩니다.";
+"prefs.secrets.eraseDeleted.confirm.action" = "영구 지우기";
+"prefs.secrets.eraseDeleted.done.title" = "삭제된 비밀 지워짐";
+"prefs.secrets.eraseDeleted.done.body" = "이 Mac에서 삭제된 비밀 값 %d개를 영구적으로 지웠습니다.";
+"prefs.secrets.eraseDeleted.done.partial" = "삭제된 비밀 값 %d개를 지웠으며, %d개는 정리 대기 중입니다.";
 "prefs.general.updates" = "업데이트";
 "prefs.general.updates.auto" = "자동으로 업데이트 확인";
 "prefs.general.updates.note" = "기본적으로 켜져 있습니다. 켜져 있는 동안 DevType이 하루에 한 번 GitHub에 새 릴리스가 있는지 확인합니다. 버전, 기기, 사용 데이터는 전송하지 않으며 사용자 확인 없이 설치하지 않습니다.";
@@ -119,6 +128,7 @@
 "prefs.snippets.restore.reveal" = "백업 보기";
 "prefs.snippets.restore.done.title" = "라이브러리 복원됨";
 "prefs.snippets.restore.done.body" = "%@에 만든 백업에서 복원했습니다.";
+"prefs.snippets.restore.done.omittedSecrets" = "저장된 값이 이미 지워진 비밀 %d개는 복원할 수 없어 제외되었습니다.";
 "prefs.snippets.restore.failed.title" = "라이브러리를 복원할 수 없음";
 "prefs.snippets.restore.kind.save" = "편집 전";
 "prefs.snippets.restore.kind.pre-overwrite" = "기본값으로 대체 전";

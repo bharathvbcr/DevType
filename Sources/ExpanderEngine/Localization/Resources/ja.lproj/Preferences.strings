@@ -8,6 +8,15 @@
 "prefs.secrets.note.password" = "この Mac では生体認証を利用できないため、代わりにログインパスワードを求めます。";
 "prefs.secrets.note.unavailable" = "利用できません: この Mac にはログインパスワードも生体認証も設定されていないため、確認する対象がありません。";
 "prefs.secrets.note.scope" = "これは DevType が値を読み取る前に行う確認です。ロック解除された Mac の前にいる 人がシークレットをコピーするのは防げますが、すでにユーザー権限で動作している ソフトウェアがキーチェーンを読むことは防げません。";
+"prefs.secrets.eraseDeleted.button" = "削除済みシークレットを完全に消去";
+"prefs.secrets.eraseDeleted.none" = "バックアップ復元用に保持されている削除済みシークレットはありません。";
+"prefs.secrets.eraseDeleted.count" = "最近のバックアップ復元用に %d 件の削除済みシークレットが保持されています。";
+"prefs.secrets.eraseDeleted.confirm.title" = "削除済みシークレットを完全に消去しますか？";
+"prefs.secrets.eraseDeleted.confirm.message" = "この Mac から %d 件の削除済みシークレットの値を完全に消去しますか？古いバックアップは引き続き復元できますが、これらのシークレットは除外されます。";
+"prefs.secrets.eraseDeleted.confirm.action" = "完全に消去";
+"prefs.secrets.eraseDeleted.done.title" = "削除済みシークレットを消去しました";
+"prefs.secrets.eraseDeleted.done.body" = "この Mac から %d 件の削除済みシークレットの値を完全に消去しました。";
+"prefs.secrets.eraseDeleted.done.partial" = "%d 件の削除済みシークレットの値を消去しました（%d 件はクリーンアップ保留中です）。";
 "prefs.general.updates" = "アップデート";
 "prefs.general.updates.auto" = "自動的にアップデートを確認";
 "prefs.general.updates.note" = "既定ではオンです。オンの間、DevType は 1 日 1 回 GitHub に新しいリリースがあるかを問い合わせます。バージョン・端末・使用状況のデータは送信せず、確認なしにインストールを行うこともありません。";
@@ -119,6 +128,7 @@
 "prefs.snippets.restore.reveal" = "バックアップを表示";
 "prefs.snippets.restore.done.title" = "ライブラリを復元しました";
 "prefs.snippets.restore.done.body" = "%@ に作成したバックアップから復元しました。";
+"prefs.snippets.restore.done.omittedSecrets" = "保存された値がすでに消去されている %d 件のシークレットは復元できなかったため除外されました。";
 "prefs.snippets.restore.failed.title" = "ライブラリを復元できませんでした";
 "prefs.snippets.restore.kind.save" = "編集前";
 "prefs.snippets.restore.kind.pre-overwrite" = "デフォルトで置き換える前";
