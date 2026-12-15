@@ -236,7 +236,7 @@ enum LiveExpansionDriver {
 
         for (index, trigger) in spec.triggers.enumerated() {
             let targetCount = index + 1
-            let seed = rng.next()
+            let seed = rng.nextUInt64()
             var typingFinished = false
             typingQueue.async {
                 var localRNG = JitterRNG(seed: seed)
