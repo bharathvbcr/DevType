@@ -84,6 +84,9 @@ final class HomeViewController: NSViewController {
     private var liveStatusRefreshScheduled = false
     /// Counting seam for tests verifying live-status coalescing and hidden-view skipping.
     private(set) var refreshCount = 0
+    /// Invoked after dynamic stacks (checklist rows, starter trigger chips, top/recent snippet
+    /// rows) are rebuilt so a hosting `WindowFocusManager` can coalesce a key-view loop rebuild.
+    var onViewHierarchyDidChange: (() -> Void)?
 
     init(
         store: SnippetStore = .shared,
@@ -334,7 +337,7 @@ final class HomeViewController: NSViewController {
             observesDisplayOptions: true
         )
         iconBadge.translatesAutoresizingMaskIntoConstraints = false
-        iconBadge.setAccessibilityElement(false)
+        iconBadge.dtSetAccessibilityElement(false)
 
         let icon = NSImageView(
             image: DevTypeTheme.tintedSymbol(
@@ -345,7 +348,7 @@ final class HomeViewController: NSViewController {
             ) ?? NSImage()
         )
         icon.translatesAutoresizingMaskIntoConstraints = false
-        icon.setAccessibilityElement(false)
+        icon.dtSetAccessibilityElement(false)
         iconBadge.addSubview(icon)
 
         let title = DevTypeTheme.makeLabel(
@@ -434,7 +437,7 @@ final class HomeViewController: NSViewController {
             observesDisplayOptions: true
         )
         iconBadge.translatesAutoresizingMaskIntoConstraints = false
-        iconBadge.setAccessibilityElement(false)
+        iconBadge.dtSetAccessibilityElement(false)
 
         let icon = NSImageView(
             image: DevTypeTheme.tintedSymbol(
@@ -445,7 +448,7 @@ final class HomeViewController: NSViewController {
             ) ?? NSImage()
         )
         icon.translatesAutoresizingMaskIntoConstraints = false
-        icon.setAccessibilityElement(false)
+        icon.dtSetAccessibilityElement(false)
         iconBadge.addSubview(icon)
 
         let title = DevTypeTheme.makeLabel(
@@ -515,13 +518,14 @@ final class HomeViewController: NSViewController {
             color: DevTypeTheme.textPrimary
         )
 
-        let dismissBtn = NSButton(
+        let dismissBtn = DevTypeTheme.makeButton(
             title: loc.s("home.checklist.dismiss"),
             target: self,
-            action: #selector(dismissChecklistTapped)
+            action: #selector(dismissChecklistTapped),
+            style: .caption,
+            weight: .medium
         )
         dismissBtn.isBordered = false
-        dismissBtn.dtBindFont(style: .caption, weight: .medium)
         dismissBtn.contentTintColor = DevTypeTheme.textSecondary
         dismissBtn.translatesAutoresizingMaskIntoConstraints = false
         dismissBtn.setAccessibilityRole(.button)
@@ -1254,7 +1258,8 @@ final class HomeViewController: NSViewController {
                     ? loc.s("home.checklist.action.tryNow")
                     : loc.s("home.try.action.enableListening")),
             actionBadgeTint: DevTypeTheme.textSecondary,
-            actionBadgeFont: DevTypeTheme.font(.caption, .medium),
+            actionBadgeStyle: .caption,
+            actionBadgeWeight: .medium,
             rowAction: #selector(focusScratchpadMilestoneTapped)
         )
 
@@ -1265,7 +1270,8 @@ final class HomeViewController: NSViewController {
             completed: snippetDone,
             actionBadgeTitle: snippetDone ? nil : loc.s("home.quickActions.newSnippet"),
             actionBadgeTint: DevTypeTheme.accent,
-            actionBadgeFont: DevTypeTheme.font(.caption, .semibold),
+            actionBadgeStyle: .caption,
+            actionBadgeWeight: .semibold,
             rowAction: #selector(newSnippetTapped)
         )
 
@@ -1278,7 +1284,9 @@ final class HomeViewController: NSViewController {
             completed: paletteDone,
             actionBadgeTitle: paletteDone ? nil : shortcutText,
             actionBadgeTint: DevTypeTheme.textSecondary,
-            actionBadgeFont: DevTypeTheme.mono(.caption2, .medium),
+            actionBadgeStyle: .caption2,
+            actionBadgeWeight: .medium,
+            actionBadgeFamily: .monospaced,
             rowAction: #selector(openSearchPaletteTapped)
         )
         paletteRow.identifier = NSUserInterfaceItemIdentifier("home.checklist.action.searchPalette")
@@ -1299,7 +1307,8 @@ final class HomeViewController: NSViewController {
             completed: aiDone,
             actionBadgeTitle: aiActionBadgeTitle,
             actionBadgeTint: aiEnabled ? DevTypeTheme.textSecondary : DevTypeTheme.accent,
-            actionBadgeFont: aiEnabled ? DevTypeTheme.font(.caption, .medium) : DevTypeTheme.font(.caption, .semibold),
+            actionBadgeStyle: .caption,
+            actionBadgeWeight: aiEnabled ? .medium : .semibold,
             rowAction: (!aiDone && !aiEnabled)
                 ? #selector(openAIPreferencesTapped)
                 : #selector(tryAISandboxTapped)
@@ -1314,7 +1323,8 @@ final class HomeViewController: NSViewController {
             completed: vaultDone,
             actionBadgeTitle: vaultDone ? nil : loc.s("home.checklist.action.setUp"),
             actionBadgeTint: DevTypeTheme.accent,
-            actionBadgeFont: DevTypeTheme.font(.caption, .semibold),
+            actionBadgeStyle: .caption,
+            actionBadgeWeight: .semibold,
             rowAction: #selector(openSecretVaultMilestoneTapped)
         )
         vaultRow.identifier = NSUserInterfaceItemIdentifier("home.checklist.action.secretVault")
@@ -1331,6 +1341,7 @@ final class HomeViewController: NSViewController {
             checklistRowsStack.addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: checklistRowsStack.widthAnchor).isActive = true
         }
+        onViewHierarchyDidChange?()
     }
 
     private func aiReadinessSubtitle() -> String {
@@ -1376,7 +1387,9 @@ final class HomeViewController: NSViewController {
         completed: Bool,
         actionBadgeTitle: String?,
         actionBadgeTint: NSColor,
-        actionBadgeFont: NSFont,
+        actionBadgeStyle: DevTypeTextStyle = .caption,
+        actionBadgeWeight: NSFont.Weight = .medium,
+        actionBadgeFamily: DevTypeFontFamily = .system,
         rowAction: Selector
     ) -> HomeChecklistRowButton {
         HomeChecklistRowButton(
@@ -1386,11 +1399,12 @@ final class HomeViewController: NSViewController {
             completed: completed,
             actionBadgeTitle: actionBadgeTitle,
             actionBadgeTint: actionBadgeTint,
-            actionBadgeFont: actionBadgeFont,
+            actionBadgeStyle: actionBadgeStyle,
+            actionBadgeWeight: actionBadgeWeight,
+            actionBadgeFamily: actionBadgeFamily,
             target: self,
             action: rowAction
         )
-
     }
 
     private func refreshStarterTriggerChips(liveListeningActive: Bool) {
@@ -1438,6 +1452,7 @@ final class HomeViewController: NSViewController {
                 scratchField.placeholderString = loc.s("home.try.placeholder.triggers", triggerList)
             }
         }
+        onViewHierarchyDidChange?()
     }
 
     private static func shortcutBadgeText(
@@ -1485,6 +1500,7 @@ final class HomeViewController: NSViewController {
             empty.translatesAutoresizingMaskIntoConstraints = false
             stack.addArrangedSubview(empty)
             empty.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+            onViewHierarchyDidChange?()
             return
         }
 
@@ -1499,6 +1515,7 @@ final class HomeViewController: NSViewController {
             stack.addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
+        onViewHierarchyDidChange?()
     }
 }
 
@@ -1535,7 +1552,7 @@ final class HomeConflictBannerView: NSView {
         layer?.cornerRadius = 8
         layer?.borderWidth = 1
 
-        setAccessibilityElement(true)
+        dtSetAccessibilityElement(true)
         setAccessibilityRole(.group)
 
         primaryButton.onHoverChanged = { [weak self] hovering in
@@ -1613,16 +1630,16 @@ final class HomeConflictBannerPrimaryButton: NSButton {
             image: DevTypeTheme.tintedSymbol("exclamationmark.triangle.fill", size: 14, color: DevTypeTheme.statusOrange) ?? NSImage()
         )
         icon.translatesAutoresizingMaskIntoConstraints = false
-        icon.setAccessibilityElement(false)
+        icon.dtSetAccessibilityElement(false)
 
         messageLabel.translatesAutoresizingMaskIntoConstraints = false
-        messageLabel.setAccessibilityElement(false)
+        messageLabel.dtSetAccessibilityElement(false)
 
         let chevron = NSImageView(
             image: DevTypeTheme.tintedSymbol("chevron.right", size: 11, weight: .semibold, color: DevTypeTheme.statusOrange) ?? NSImage()
         )
         chevron.translatesAutoresizingMaskIntoConstraints = false
-        chevron.setAccessibilityElement(false)
+        chevron.dtSetAccessibilityElement(false)
 
         addSubview(icon)
         addSubview(messageLabel)
@@ -1711,7 +1728,9 @@ final class HomeChecklistRowButton: NSButton, ThemeReactive {
         completed: Bool,
         actionBadgeTitle: String?,
         actionBadgeTint: NSColor,
-        actionBadgeFont: NSFont,
+        actionBadgeStyle: DevTypeTextStyle = .caption,
+        actionBadgeWeight: NSFont.Weight = .medium,
+        actionBadgeFamily: DevTypeFontFamily = .system,
         target: AnyObject?,
         action: Selector
     ) {
@@ -1739,10 +1758,10 @@ final class HomeChecklistRowButton: NSButton, ThemeReactive {
             image: DevTypeTheme.tintedSymbol(symbolName, size: 16, weight: .medium, color: symbolColor) ?? NSImage()
         )
         icon.translatesAutoresizingMaskIntoConstraints = false
-        icon.setAccessibilityElement(false)
+        icon.dtSetAccessibilityElement(false)
 
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        titleLabel.setAccessibilityElement(false)
+        titleLabel.dtSetAccessibilityElement(false)
 
         let titleLine = NSStackView(views: [titleLabel])
         titleLine.orientation = .horizontal
@@ -1756,7 +1775,7 @@ final class HomeChecklistRowButton: NSButton, ThemeReactive {
                 style: .caption,
                 color: DevTypeTheme.textTertiary
             )
-            subLabel.setAccessibilityElement(false)
+            subLabel.dtSetAccessibilityElement(false)
             titleLine.addArrangedSubview(subLabel)
         }
 
@@ -1771,7 +1790,7 @@ final class HomeChecklistRowButton: NSButton, ThemeReactive {
                 wrapping: true
             )
             detailLabel.translatesAutoresizingMaskIntoConstraints = false
-            detailLabel.setAccessibilityElement(false)
+            detailLabel.dtSetAccessibilityElement(false)
             let textStack = NSStackView(views: [titleLine, detailLabel])
             textStack.orientation = .vertical
             textStack.alignment = .leading
@@ -1799,9 +1818,15 @@ final class HomeChecklistRowButton: NSButton, ThemeReactive {
         ]
 
         if let actionBadgeTitle, !actionBadgeTitle.isEmpty {
-            let badge = PillBadgeView(text: actionBadgeTitle, tint: actionBadgeTint, font: actionBadgeFont)
+            let badge = PillBadgeView(
+                text: actionBadgeTitle,
+                tint: actionBadgeTint,
+                style: actionBadgeStyle,
+                weight: actionBadgeWeight,
+                family: actionBadgeFamily
+            )
             badge.translatesAutoresizingMaskIntoConstraints = false
-            badge.setAccessibilityElement(false)
+            badge.dtSetAccessibilityElement(false)
             addSubview(badge)
             constraints.append(contentsOf: [
                 badge.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
@@ -1930,7 +1955,7 @@ final class HomeSnippetRowButton: NSButton {
         let pillText = snippet.triggerKeyword.isEmpty ? snippet.displayTitle : snippet.triggerKeyword
         let pill = PillBadgeView(text: pillText, tint: DevTypeTheme.accent, style: .micro, weight: .bold, family: .monospaced)
         pill.translatesAutoresizingMaskIntoConstraints = false
-        pill.setAccessibilityElement(false)
+        pill.dtSetAccessibilityElement(false)
 
         let titleLabel = DevTypeTheme.makeLabel(
             snippet.displayTitle,
@@ -1940,13 +1965,13 @@ final class HomeSnippetRowButton: NSButton {
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        titleLabel.setAccessibilityElement(false)
+        titleLabel.dtSetAccessibilityElement(false)
 
         let chevron = NSImageView(
             image: DevTypeTheme.tintedSymbol("chevron.right", size: 10, weight: .semibold, color: DevTypeTheme.textTertiary) ?? NSImage()
         )
         chevron.translatesAutoresizingMaskIntoConstraints = false
-        chevron.setAccessibilityElement(false)
+        chevron.dtSetAccessibilityElement(false)
 
         addSubview(pill)
         addSubview(titleLabel)
@@ -2038,7 +2063,7 @@ final class HomeShortcutPillButton: NSButton {
             super.init(frame: .zero)
             wantsLayer = true
             translatesAutoresizingMaskIntoConstraints = false
-            setAccessibilityElement(false)
+            dtSetAccessibilityElement(false)
         }
 
         @available(*, unavailable)
@@ -2091,7 +2116,7 @@ final class HomeShortcutPillButton: NSButton {
         updateAppearance()
 
         pill.translatesAutoresizingMaskIntoConstraints = false
-        pill.setAccessibilityElement(false)
+        pill.dtSetAccessibilityElement(false)
         addSubview(pill)
         addSubview(focusRingOverlay)
 

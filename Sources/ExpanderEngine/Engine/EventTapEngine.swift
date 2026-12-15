@@ -24,6 +24,10 @@ public enum ExpansionRefusalReason: String, CaseIterable, Equatable, Sendable {
     case userInputAfterArm
     /// Fill-in panel was cancelled or could not be presented.
     case fillInAborted
+    /// TextInjectionPipeline refused delivery (for example target changed or unsafe paste).
+    case pipelineRefused
+    /// TextInjectionPipeline failed silently without delivering text.
+    case pipelineFailedSilent
 }
 
 public final class EventTapEngine {

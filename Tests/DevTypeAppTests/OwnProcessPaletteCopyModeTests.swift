@@ -114,6 +114,19 @@ final class OwnProcessPaletteCopyModeTests: XCTestCase {
         }
     }
 
+    func testCopyModeCommandDispatchRoutesSpeechPlaybackControls() {
+        let pauseCommand = makeCommand(id: "speech.togglePause", action: .togglePauseSpeaking)
+        let stopCommand = makeCommand(id: "speech.stop", action: .stopSpeaking)
+        XCTAssertEqual(
+            InlineSearchPanel.copyCommandDispatch(for: pauseCommand, insertText: ""),
+            .togglePauseSpeaking
+        )
+        XCTAssertEqual(
+            InlineSearchPanel.copyCommandDispatch(for: stopCommand, insertText: ""),
+            .stopSpeaking
+        )
+    }
+
     func testCopyModeCommandDispatchIgnoresNonClipboardSelectionCommands() {
         let ignoredActions: [PaletteCommandAction] = [
             .ai(.proofread),
@@ -123,7 +136,7 @@ final class OwnProcessPaletteCopyModeTests: XCTestCase {
             .undoAI,
             .voiceDictation,
             .speakSelection,
-            .stopSpeaking
+            .openTranscriptionStudio
         ]
         for action in ignoredActions {
             let command = makeCommand(action: action)
@@ -132,6 +145,103 @@ final class OwnProcessPaletteCopyModeTests: XCTestCase {
                 .ignore
             )
         }
+    }
+
+    func testHandleCopyPaletteCommandExecutesTogglePauseAndStopSpeakingThroughSharedPath() throws {
+        final class CopyModeMockSpeechController: SpeechPlaybackControlling {
+            var isSpeechSynthesisEnabled: Bool { true }
+            private(set) var playbackState: SpeechPlaybackState = .idle
+            private(set) var togglePauseCount = 0
+            private(set) var stopCount = 0
+            private var observers: [UUID: (SpeechPlaybackState) -> Void] = [:]
+
+            func speak(_ text: String) {
+                setPlaybackState(.speaking)
+            }
+
+            func speak(selection: SelectionReader.Result) {
+                setPlaybackState(.speaking)
+            }
+
+            func togglePause() {
+                guard playbackState.isActive else { return }
+                togglePauseCount += 1
+                setPlaybackState(playbackState == .paused ? .speaking : .paused)
+            }
+
+            func stop() {
+                stopCount += 1
+                setPlaybackState(.idle)
+            }
+
+            @discardableResult
+            func addStateObserver(_ observer: @escaping (SpeechPlaybackState) -> Void) -> UUID {
+                let token = UUID()
+                observers[token] = observer
+                return token
+            }
+
+            func removeStateObserver(_ token: UUID) {
+                observers.removeValue(forKey: token)
+            }
+
+            private func setPlaybackState(_ newState: SpeechPlaybackState) {
+                guard playbackState != newState else { return }
+                playbackState = newState
+                for observer in observers.values {
+                    observer(newState)
+                }
+            }
+        }
+
+        LocalizationManager.shared.language = .en
+        let loc = LocalizationManager.shared
+        let speech = CopyModeMockSpeechController()
+        let delegate = AppDelegate()
+        delegate.speechController = speech
+        delegate.rebuildMenuForTesting()
+        delegate.bindSpeechController()
+        speech.speak("Playback controlled from copy mode palette")
+
+        let pauseCommand = try XCTUnwrap(
+            CommandPaletteCatalog.commands.first { $0.id == "speech.togglePause" }
+        )
+        let stopCommand = try XCTUnwrap(
+            CommandPaletteCatalog.commands.first { $0.id == "speech.stop" }
+        )
+
+        delegate.handleCopyPaletteCommand(
+            pauseCommand,
+            insertText: "",
+            sourceApp: nil,
+            selection: .failure(.noFocusedElement)
+        )
+        XCTAssertEqual(speech.togglePauseCount, 1)
+        XCTAssertEqual(speech.playbackState, .paused)
+        XCTAssertEqual(delegate.speechPlaybackState, .paused)
+        XCTAssertEqual(delegate.pauseResumeSpeakingMenuItemForTesting?.title, loc.s("menu.resumeSpeaking"))
+
+        delegate.handleCopyPaletteCommand(
+            pauseCommand,
+            insertText: "",
+            sourceApp: nil,
+            selection: .failure(.noFocusedElement)
+        )
+        XCTAssertEqual(speech.togglePauseCount, 2)
+        XCTAssertEqual(speech.playbackState, .speaking)
+        XCTAssertEqual(delegate.speechPlaybackState, .speaking)
+        XCTAssertEqual(delegate.pauseResumeSpeakingMenuItemForTesting?.title, loc.s("menu.pauseSpeaking"))
+
+        delegate.handleCopyPaletteCommand(
+            stopCommand,
+            insertText: "",
+            sourceApp: nil,
+            selection: .failure(.noFocusedElement)
+        )
+        XCTAssertEqual(speech.stopCount, 1)
+        XCTAssertEqual(speech.playbackState, .idle)
+        XCTAssertEqual(delegate.speechPlaybackState, .idle)
+        XCTAssertTrue(delegate.pauseResumeSpeakingMenuItemForTesting?.isHidden == true)
     }
 
     // MARK: - HomeViewController search palette launch injection

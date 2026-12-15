@@ -251,7 +251,7 @@ final class VaultHealthBannerView: NSView {
 
         iconView.translatesAutoresizingMaskIntoConstraints = false
         iconView.imageScaling = .scaleProportionallyUpOrDown
-        iconView.setAccessibilityElement(false)
+        iconView.dtSetAccessibilityElement(false)
         messageLabel.translatesAutoresizingMaskIntoConstraints = false
         messageLabel.maximumNumberOfLines = 0
         messageLabel.lineBreakMode = .byWordWrapping
@@ -327,14 +327,14 @@ final class VaultHealthBannerView: NSView {
             NSLayoutConstraint.deactivate(expandedConstraints)
             collapsedHeightConstraint?.isActive = true
             actionButton.nextKeyView = nil
-            setAccessibilityElement(false)
+            dtSetAccessibilityElement(false)
             return
         }
         self.onAction = onAction
         isHidden = false
         collapsedHeightConstraint?.isActive = false
         NSLayoutConstraint.activate(expandedConstraints)
-        setAccessibilityElement(true)
+        dtSetAccessibilityElement(true)
 
         let tint = condition.isBlocking ? DevTypeTheme.accent : DevTypeTheme.statusOrange
         currentTint = tint

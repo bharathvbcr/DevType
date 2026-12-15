@@ -113,7 +113,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         observesDisplayOptions: true
     )
     private let anomalyLabel = NSTextField(wrappingLabelWithString: "")
-    private let troubleshootingDisclosureButton = NSButton(
+    private let troubleshootingDisclosureButton = DevTypeTheme.makeButton(
         title: LocalizationManager.shared.s("onboarding.troubleshooting.title"),
         target: nil,
         action: nil
@@ -156,7 +156,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     private var primaryButton: CapsuleButton?
     private var secondaryButton: CapsuleButton?
     private var utilityButton: CapsuleButton?
-    private let cancelButton = NSButton(
+    private let cancelButton = DevTypeTheme.makeButton(
         title: LocalizationManager.shared.s("onboarding.skip"),
         target: nil,
         action: nil
