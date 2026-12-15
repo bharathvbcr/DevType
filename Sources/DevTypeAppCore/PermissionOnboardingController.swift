@@ -1365,7 +1365,9 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
             )
             ProcessIdentity.markOnboardingCompleted(
                 cdHash: hash,
-                path: ProcessIdentity.shared.bundlePath
+                path: ProcessIdentity.shared.bundlePath,
+                posture: latest.canListenTap ? .completedFull : .completedAccessibilityOnly,
+                defaults: defaults
             )
             onFinished(true)
             closeWindowProgrammatically()
@@ -1419,10 +1421,17 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     }
 
     private func openSettings(for kind: PermissionKind) {
-        if let openSettingsHandler {
-            openSettingsHandler(kind)
-        } else {
-            presentOpenSettings(for: kind)
+        presentOpenSettings(for: kind)
+    }
+
+    private func recordPermissionReviewAttempt(for kind: PermissionKind) {
+        switch kind {
+        case .inputMonitoring:
+            didAttemptInputMonitoringRequest = true
+        case .accessibility:
+            didAttemptAccessibilityRequest = true
+        case .postEvent, .microphone, .speechRecognition:
+            break
         }
     }
 
@@ -1866,9 +1875,15 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     }
 
     private func presentOpenSettings(for kind: PermissionKind) {
+        recordPermissionReviewAttempt(for: kind)
+        render()
         DevTypeLog.permission.info(
             "[Permission] onboarding Open Settings kind=\(DevTypeLog.kindName(kind), privacy: .public)"
         )
+        if let openSettingsHandler {
+            openSettingsHandler(kind)
+            return
+        }
         SettingsDeepLinker.shared.open(for: kind) { [weak self] result in
             guard let self else { return }
             if !result.didOpen {
@@ -1933,6 +1948,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     var limitedModeBannerForTesting: NSView { limitedModeBanner }
     var limitedModeActionButtonForTesting: NSButton { limitedModeActionButton }
     var limitedModeTextForTesting: String { limitedModeLabel.stringValue }
+    var didAttemptInputMonitoringRequestForTesting: Bool { didAttemptInputMonitoringRequest }
     var didAttemptAccessibilityRequestForTesting: Bool { didAttemptAccessibilityRequest }
     var isObservingSystemSettingsActivationForTesting: Bool { systemSettingsActivationObserver != nil }
 
