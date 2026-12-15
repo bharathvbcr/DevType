@@ -411,6 +411,7 @@ extension EventTapEngine {
             bundleID: context.bundleID,
             windowTitle: context.windowTitle,
             browserURL: context.browserURL,
+            executablePath: context.executablePath,
             allowPendingURLVerification: canVerifyPendingURL
         )
         let matchResult = findMatch(
