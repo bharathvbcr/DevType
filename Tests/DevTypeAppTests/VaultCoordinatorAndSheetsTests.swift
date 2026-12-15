@@ -79,6 +79,8 @@ final class VaultCoordinatorAndSheetsTests: XCTestCase {
 
     override func tearDown() {
         DevTypeAlert.presenterOverride = nil
+        ToastPanel.showObserverForTesting = nil
+        ToastPanel.dismiss()
         MainActor.assumeIsolated { ThemeEngine.shared.resetSimulation() }
         if let defaultsSuiteName {
             defaults?.removePersistentDomain(forName: defaultsSuiteName)
@@ -206,6 +208,223 @@ final class VaultCoordinatorAndSheetsTests: XCTestCase {
         )
         XCTAssertEqual(biometryCallbackCount, 1)
         XCTAssertEqual(preferenceNotifications, 1)
+    }
+
+    func testClosingProtectionPopoverDuringFailedTouchIDStillPresentsToastAndVoiceOverFeedback() throws {
+        let testDefaults = try XCTUnwrap(defaults)
+        let center = NotificationCenter()
+        let checklistStore = OnboardingChecklistStore(defaults: testDefaults, notificationCenter: center)
+        let deferredAuth = DeferredBiometricAuthenticator(availability: .biometry("Touch ID"))
+        let gate = BiometricGate(authenticator: deferredAuth, defaults: testDefaults)
+
+        var announced: [(String, NSAccessibilityPriorityLevel)] = []
+        let voCoordinator = VoiceOverAnnouncementCoordinator(
+            coalesceInterval: 0.25,
+            post: { message, priority, _ in
+                announced.append((message, priority))
+            },
+            schedule: { _, block in
+                block()
+                return {}
+            }
+        )
+        let a11yCoordinator = SecretVaultAccessibilityCoordinator(
+            gate: gate,
+            announcementCoordinator: voCoordinator
+        )
+        var shownToasts: [(message: String, detail: String?, symbol: String, announce: Bool)] = []
+        ToastPanel.showObserverForTesting = { message, detail, symbol, announce in
+            shownToasts.append((message, detail, symbol, announce))
+        }
+
+        let manager = SecretManagerViewController(
+            store: try makeStore(secrets: [SecretModel(title: "Deploy Token")]),
+            checklistStore: checklistStore,
+            biometricGate: gate,
+            defaults: testDefaults,
+            notificationCenter: center,
+            secretClipboard: SecretClipboard(),
+            vaultAccessibilityCoordinator: a11yCoordinator,
+            onCopy: { _ in },
+            onRepair: {}
+        )
+        _ = manager.view
+
+        // Open popover and trigger Touch ID downgrade.
+        manager.lockStatusButtonForTesting.performClick(nil)
+        let popover = try XCTUnwrap(manager.protectionPopoverControllerForTesting)
+        _ = popover.view
+        popover.toggleSwitchForTesting.state = .off
+        popover.toggleSwitchForTesting.sendAction(
+            popover.toggleSwitchForTesting.action,
+            to: popover.toggleSwitchForTesting.target
+        )
+        XCTAssertEqual(deferredAuth.evaluateCount, 1)
+
+        // Close and deallocate the popover BEFORE Touch ID fails.
+        manager.closeProtectionPopover()
+        XCTAssertNil(manager.protectionPopoverControllerForTesting)
+
+        let reason = "Biometry is locked out."
+        deferredAuth.resolveNext(with: .failed(reason))
+
+        XCTAssertEqual(manager.vaultCoordinatorForTesting.state, .idle)
+        XCTAssertTrue(
+            SecretPreferences.requireBiometry(defaults: testDefaults, availability: .biometry("Touch ID"))
+        )
+        XCTAssertEqual(shownToasts.count, 1)
+        XCTAssertEqual(shownToasts.first?.message, LocalizationManager.shared.s("secret.auth.failed"))
+        XCTAssertEqual(shownToasts.first?.detail, reason)
+        XCTAssertEqual(shownToasts.first?.symbol, "exclamationmark.lock.fill")
+        XCTAssertEqual(shownToasts.first?.announce, false)
+        XCTAssertEqual(announced.count, 1)
+        XCTAssertEqual(
+            announced.first?.0,
+            SecretVaultAccessibilityCoordinator.composeMessage(
+                LocalizationManager.shared.s("secret.auth.failed"),
+                detail: reason
+            )
+        )
+        XCTAssertEqual(announced.first?.1, .high)
+    }
+
+    func testAppDelegateToggleRequireBiometrySurfacesFailureAndStaysSilentOnCancel() throws {
+        let testDefaults = try XCTUnwrap(defaults)
+        let deferredAuth = DeferredBiometricAuthenticator(availability: .biometry("Touch ID"))
+        let gate = BiometricGate(authenticator: deferredAuth, defaults: testDefaults)
+
+        var announced: [(String, NSAccessibilityPriorityLevel)] = []
+        let voCoordinator = VoiceOverAnnouncementCoordinator(
+            coalesceInterval: 0.25,
+            post: { message, priority, _ in
+                announced.append((message, priority))
+            },
+            schedule: { _, block in
+                block()
+                return {}
+            }
+        )
+        let a11yCoordinator = SecretVaultAccessibilityCoordinator(
+            gate: gate,
+            announcementCoordinator: voCoordinator
+        )
+        var shownToasts: [(message: String, detail: String?, symbol: String, announce: Bool)] = []
+        ToastPanel.showObserverForTesting = { message, detail, symbol, announce in
+            shownToasts.append((message, detail, symbol, announce))
+        }
+
+        let delegate = AppDelegate()
+        delegate.secretsSubmenu = NSMenu()
+        delegate.secretVaultOperationCoordinator = SecretVaultOperationCoordinator(
+            biometricGate: gate,
+            defaults: testDefaults,
+            accessibilityCoordinator: a11yCoordinator
+        )
+        delegate.rebuildSecretsMenu()
+        let toggleItem = try XCTUnwrap(
+            delegate.secretsSubmenu?.items.first { $0.action == #selector(AppDelegate.toggleRequireBiometry(_:)) }
+        )
+        XCTAssertEqual(toggleItem.state, .on)
+
+        // Cancelled downgrade stays silent and keeps the menu item checked.
+        delegate.toggleRequireBiometry(toggleItem)
+        deferredAuth.resolveNext(with: .cancelled)
+
+        let itemAfterCancel = try XCTUnwrap(
+            delegate.secretsSubmenu?.items.first { $0.action == #selector(AppDelegate.toggleRequireBiometry(_:)) }
+        )
+        XCTAssertEqual(itemAfterCancel.state, .on)
+        XCTAssertTrue(shownToasts.isEmpty)
+        XCTAssertTrue(announced.isEmpty)
+
+        // Failed downgrade resets menu item state and presents toast + VoiceOver failure.
+        let reason = "Biometry is locked out."
+        delegate.toggleRequireBiometry(itemAfterCancel)
+        deferredAuth.resolveNext(with: .failed(reason))
+
+        let itemAfterFailure = try XCTUnwrap(
+            delegate.secretsSubmenu?.items.first { $0.action == #selector(AppDelegate.toggleRequireBiometry(_:)) }
+        )
+        XCTAssertEqual(itemAfterFailure.state, .on)
+        XCTAssertEqual(shownToasts.count, 1)
+        XCTAssertEqual(shownToasts.first?.message, LocalizationManager.shared.s("secret.auth.failed"))
+        XCTAssertEqual(shownToasts.first?.detail, reason)
+        XCTAssertEqual(shownToasts.first?.announce, false)
+        XCTAssertEqual(announced.count, 1)
+        XCTAssertEqual(announced.first?.1, .high)
+    }
+
+    func testSnippetsPreferencesRequireBiometryChangedSurfacesFailureAndStaysSilentOnCancel() throws {
+        let testDefaults = try XCTUnwrap(defaults)
+        let center = NotificationCenter()
+        let deferredAuth = DeferredBiometricAuthenticator(availability: .biometry("Touch ID"))
+        let gate = BiometricGate(authenticator: deferredAuth, defaults: testDefaults)
+
+        var announced: [(String, NSAccessibilityPriorityLevel)] = []
+        let voCoordinator = VoiceOverAnnouncementCoordinator(
+            coalesceInterval: 0.25,
+            post: { message, priority, _ in
+                announced.append((message, priority))
+            },
+            schedule: { _, block in
+                block()
+                return {}
+            }
+        )
+        let a11yCoordinator = SecretVaultAccessibilityCoordinator(
+            gate: gate,
+            announcementCoordinator: voCoordinator
+        )
+        let coordinator = SecretVaultOperationCoordinator(
+            biometricGate: gate,
+            defaults: testDefaults,
+            accessibilityCoordinator: a11yCoordinator
+        )
+        var shownToasts: [(message: String, detail: String?, symbol: String, announce: Bool)] = []
+        ToastPanel.showObserverForTesting = { message, detail, symbol, announce in
+            shownToasts.append((message, detail, symbol, announce))
+        }
+
+        let pane = SnippetsPreferencesViewController(
+            vaultCoordinator: coordinator,
+            biometricGate: gate,
+            defaults: testDefaults,
+            notificationCenter: center
+        )
+        _ = pane.view
+        XCTAssertEqual(pane.requireBiometrySwitchForTesting.state, .on)
+
+        // Cancelled downgrade resets switch silently.
+        pane.requireBiometrySwitchForTesting.state = .off
+        pane.requireBiometrySwitchForTesting.sendAction(
+            pane.requireBiometrySwitchForTesting.action,
+            to: pane.requireBiometrySwitchForTesting.target
+        )
+        XCTAssertFalse(pane.requireBiometrySwitchForTesting.isEnabled)
+        deferredAuth.resolveNext(with: .cancelled)
+
+        XCTAssertEqual(pane.requireBiometrySwitchForTesting.state, .on)
+        XCTAssertTrue(pane.requireBiometrySwitchForTesting.isEnabled)
+        XCTAssertTrue(shownToasts.isEmpty)
+        XCTAssertTrue(announced.isEmpty)
+
+        // Failed downgrade resets switch and surfaces toast + VoiceOver failure.
+        let reason = "Touch ID unavailable."
+        pane.requireBiometrySwitchForTesting.state = .off
+        pane.requireBiometrySwitchForTesting.sendAction(
+            pane.requireBiometrySwitchForTesting.action,
+            to: pane.requireBiometrySwitchForTesting.target
+        )
+        deferredAuth.resolveNext(with: .failed(reason))
+
+        XCTAssertEqual(pane.requireBiometrySwitchForTesting.state, .on)
+        XCTAssertTrue(pane.requireBiometrySwitchForTesting.isEnabled)
+        XCTAssertEqual(shownToasts.count, 1)
+        XCTAssertEqual(shownToasts.first?.message, LocalizationManager.shared.s("secret.auth.failed"))
+        XCTAssertEqual(shownToasts.first?.detail, reason)
+        XCTAssertEqual(shownToasts.first?.announce, false)
+        XCTAssertEqual(announced.count, 1)
+        XCTAssertEqual(announced.first?.1, .high)
     }
 
     // MARK: - 2. Single-flight coordinator and automatic VaultHealthMonitor refresh

@@ -460,6 +460,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
             biometricGate: biometricGate,
             defaults: defaults,
             vaultMonitor: resolvedVaultMonitor,
+            accessibilityCoordinator: self.vaultAccessibilityCoordinator,
             loc: loc
         )
         self.clock = clock
