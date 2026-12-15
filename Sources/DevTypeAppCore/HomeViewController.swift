@@ -20,6 +20,7 @@ final class HomeViewController: NSViewController {
     private let openSecretManager: () -> Void
     private let openSecretManagerForSetup: () -> Void
     private let aiAvailabilityProvider: () -> AIModelAvailability
+    private let aiEnabledProvider: () -> Bool
     private let biometricAvailabilityProvider: () -> BiometricGate.Availability
     private let requireBiometryProvider: (BiometricGate.Availability) -> Bool
     private let launchAISandbox: AISandboxSheet.SandboxTransformRunner?
@@ -28,6 +29,7 @@ final class HomeViewController: NSViewController {
     private let openOnboarding: () -> Void
     private let openPermissionRecovery: () -> Void
     private let openSearchPalette: () -> Void
+    private let openAIPreferences: () -> Void
     private let notificationCenter: NotificationCenter
     private weak var hotkeyManager: HotkeyManager?
 
@@ -106,6 +108,9 @@ final class HomeViewController: NSViewController {
         aiAvailabilityProvider: @escaping () -> AIModelAvailability = {
             AITextTransformSupport.availability
         },
+        aiEnabledProvider: @escaping () -> Bool = {
+            AIPreferences.isEnabled
+        },
         biometricAvailabilityProvider: @escaping () -> BiometricGate.Availability = {
             BiometricGate.shared.availability()
         },
@@ -126,6 +131,9 @@ final class HomeViewController: NSViewController {
         openSearchPalette: @escaping () -> Void = {
             (NSApp.delegate as? AppDelegate)?.openCopyPalette(nil)
         },
+        openAIPreferences: @escaping () -> Void = {
+            (NSApp.delegate as? AppDelegate)?.openPreferences(nil, tab: .ai)
+        },
         notificationCenter: NotificationCenter = .default
     ) {
         self.store = store
@@ -144,6 +152,7 @@ final class HomeViewController: NSViewController {
             (NSApp.delegate as? AppDelegate)?.openSecretManager(highlightSetup: true)
         }
         self.aiAvailabilityProvider = aiAvailabilityProvider
+        self.aiEnabledProvider = aiEnabledProvider
         self.biometricAvailabilityProvider = biometricAvailabilityProvider
         self.requireBiometryProvider = requireBiometryProvider
         self.launchAISandbox = launchAISandbox
@@ -152,6 +161,7 @@ final class HomeViewController: NSViewController {
         self.openOnboarding = openOnboarding
         self.openPermissionRecovery = openPermissionRecovery
         self.openSearchPalette = openSearchPalette
+        self.openAIPreferences = openAIPreferences
         self.notificationCenter = notificationCenter
         super.init(nibName: nil, bundle: nil)
     }
@@ -982,6 +992,10 @@ final class HomeViewController: NSViewController {
         openSearchPalette()
     }
 
+    @objc private func openAIPreferencesTapped() {
+        openAIPreferences()
+    }
+
     @objc private func tryAISandboxTapped() {
         let scratchTrimmed = scratchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let initialText = (isLiveExpansionReady && !scratchTrimmed.isEmpty)
@@ -992,9 +1006,11 @@ final class HomeViewController: NSViewController {
             from: view.window,
             initialText: initialText,
             readinessText: aiReadinessSubtitle(),
+            isAIEnabled: aiEnabledProvider(),
             loc: loc,
             checklistStore: checklistStore,
             launchTransform: launchAISandbox,
+            onOpenAIPreferences: openAIPreferences,
             onTransformCompleted: { [weak self] in
                 self?.refreshChecklist()
             }
@@ -1270,15 +1286,23 @@ final class HomeViewController: NSViewController {
         // #124's AI and vault milestones use #128's single-control checklist row: the whole row
         // is the action (one Tab stop, no nested buttons), and the badge names what it does.
         let aiDone = checklistStore.isAITransformCompleted
+        let aiEnabled = aiEnabledProvider()
+        let aiActionBadgeTitle: String? = aiDone
+            ? nil
+            : (aiEnabled
+                ? loc.s("home.checklist.action.tryNow")
+                : loc.s("home.checklist.action.openAIPreferences"))
         let aiRow = makeChecklistRow(
             title: loc.s("home.checklist.step.aiTransform"),
             subtitle: nil,
             detailSubtitle: aiReadinessSubtitle(),
             completed: aiDone,
-            actionBadgeTitle: aiDone ? nil : loc.s("home.checklist.action.tryNow"),
-            actionBadgeTint: DevTypeTheme.textSecondary,
-            actionBadgeFont: DevTypeTheme.font(.caption, .medium),
-            rowAction: #selector(tryAISandboxTapped)
+            actionBadgeTitle: aiActionBadgeTitle,
+            actionBadgeTint: aiEnabled ? DevTypeTheme.textSecondary : DevTypeTheme.accent,
+            actionBadgeFont: aiEnabled ? DevTypeTheme.font(.caption, .medium) : DevTypeTheme.font(.caption, .semibold),
+            rowAction: (!aiDone && !aiEnabled)
+                ? #selector(openAIPreferencesTapped)
+                : #selector(tryAISandboxTapped)
         )
         aiRow.identifier = NSUserInterfaceItemIdentifier("home.checklist.action.aiTransform")
 
@@ -1310,6 +1334,9 @@ final class HomeViewController: NSViewController {
     }
 
     private func aiReadinessSubtitle() -> String {
+        guard aiEnabledProvider() else {
+            return loc.s("home.checklist.ai.status.disabled")
+        }
         switch aiAvailabilityProvider() {
         case .available:
             return loc.s("home.checklist.ai.status.ready")
@@ -1429,9 +1456,10 @@ final class HomeViewController: NSViewController {
         )
         let aiShortcut = HotkeyPreferences.aiPaletteShortcut
         let aiShortcutText = Self.shortcutBadgeText(aiShortcut, loc: loc)
+        let aiEnabled = aiEnabledProvider()
         aiShortcutPill.update(
             text: aiShortcutText,
-            tint: (disabled || aiShortcut == nil) ? DevTypeTheme.textTertiary : DevTypeTheme.accent
+            tint: (disabled || !aiEnabled || aiShortcut == nil) ? DevTypeTheme.textTertiary : DevTypeTheme.accent
         )
         aiShortcutButton?.setAccessibilityLabel("\(loc.s("home.hotkeys.ai")) (\(aiShortcutText))")
         let voiceShortcut = HotkeyPreferences.voiceShortcut

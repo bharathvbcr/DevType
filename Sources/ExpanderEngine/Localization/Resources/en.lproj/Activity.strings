@@ -197,6 +197,7 @@
 "home.aiSandbox.action.resetSample" = "Reset Sample";
 "home.aiSandbox.action.copy" = "Copy";
 "home.aiSandbox.action.done" = "Done";
+"home.aiSandbox.action.openPreferences" = "Open AI Preferences";
 "home.aiSandbox.status.transformed" = "Transformed locally in sandbox";
 "home.aiSandbox.status.copied" = "Copied to clipboard";
 "home.aiSandbox.editor.axLabel" = "AI Transform Sandbox text editor";
@@ -207,6 +208,7 @@
 "home.checklist.completedInSetup" = "(completed in Setup)";
 "home.checklist.action.tryNow" = "Try Now";
 "home.checklist.action.setUp" = "Set Up";
+"home.checklist.action.openAIPreferences" = "AI Preferences";
 "home.checklist.step.createSnippet" = "Create your first custom snippet";
 "home.checklist.step.searchPalette" = "Open the Search Palette";
 "home.checklist.step.aiTransform" = "Try an on-device AI transform";
@@ -214,6 +216,7 @@
 "home.checklist.ai.status.ready" = "Apple Intelligence ready on this Mac";
 "home.checklist.ai.status.requiresMacOS26" = "Requires macOS 26 for Apple Intelligence · Local actions ready now";
 "home.checklist.ai.status.localOnly" = "%@ · Local actions ready now";
+"home.checklist.ai.status.disabled" = "On-device AI is turned off in Preferences";
 "home.checklist.vault.status.biometryEnabled" = "%@ protection enabled";
 "home.checklist.vault.status.biometryDisabled" = "%@ available (protection off)";
 "home.checklist.vault.status.passwordEnabled" = "Login password protection enabled";

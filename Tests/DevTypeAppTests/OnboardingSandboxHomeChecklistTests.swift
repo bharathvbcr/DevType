@@ -420,6 +420,200 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         XCTAssertFalse(AISandboxSheet.isOpen)
     }
 
+    func testHomeAndAISandboxGateOnAIEnabledAndOfferPreferencesRecovery() throws {
+        _ = NSApplication.shared
+        AISandboxSheet.dismiss()
+        defer { AISandboxSheet.dismiss() }
+
+        let standardDefaults = UserDefaults.standard
+        let previousShortcutsDisabled = standardDefaults.object(forKey: HotkeyPreferences.shortcutsDisabledKey)
+        let previousAIPaletteShortcut = standardDefaults.object(forKey: HotkeyPreferences.aiPaletteKey)
+        defer {
+            if let previousShortcutsDisabled {
+                standardDefaults.set(previousShortcutsDisabled, forKey: HotkeyPreferences.shortcutsDisabledKey)
+            } else {
+                standardDefaults.removeObject(forKey: HotkeyPreferences.shortcutsDisabledKey)
+            }
+            if let previousAIPaletteShortcut {
+                standardDefaults.set(previousAIPaletteShortcut, forKey: HotkeyPreferences.aiPaletteKey)
+            } else {
+                standardDefaults.removeObject(forKey: HotkeyPreferences.aiPaletteKey)
+            }
+        }
+        HotkeyPreferences.shortcutsDisabled = false
+        HotkeyPreferences.aiPaletteShortcut = DevTypeShortcut.aiPaletteDefault
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-home-ai-disabled-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = SnippetStore(fileURL: tempDir.appendingPathComponent("snippets.json"))
+
+        let suiteName = "com.devtype.tests.homeChecklist.aiDisabled.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let notificationCenter = NotificationCenter()
+        let checklistStore = OnboardingChecklistStore(defaults: defaults, notificationCenter: notificationCenter)
+        var isAIEnabled = false
+        var openAIPreferencesCalls = 0
+        var launchTransformCalls = 0
+
+        let controller = HomeViewController(
+            store: store,
+            checklistStore: checklistStore,
+            engine: EventTapEngine(),
+            resumeTap: {},
+            aiAvailabilityProvider: { .available },
+            aiEnabledProvider: { isAIEnabled },
+            launchAISandbox: { _, _, onComplete, _ in
+                launchTransformCalls += 1
+                onComplete("should not run")
+            },
+            openAIPreferences: { openAIPreferencesCalls += 1 },
+            notificationCenter: notificationCenter
+        )
+
+        let loc = LocalizationManager.shared
+        let initialViews = descendants(of: controller.view)
+        let initialLabels = initialViews.compactMap { $0 as? NSTextField }.map(\.stringValue)
+
+        XCTAssertTrue(initialLabels.contains(loc.s("home.checklist.ai.status.disabled")))
+        XCTAssertFalse(initialLabels.contains(loc.s("home.checklist.ai.status.ready")))
+
+        let aiRow = try XCTUnwrap(
+            initialViews.compactMap { $0 as? HomeChecklistRowButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.checklist.action.aiTransform")
+            }
+        )
+        let aiRowAXLabel = aiRow.accessibilityLabel() ?? ""
+        XCTAssertTrue(aiRowAXLabel.contains(loc.s("home.checklist.action.openAIPreferences")))
+        XCTAssertFalse(aiRowAXLabel.contains(loc.s("home.checklist.action.tryNow")))
+
+        // Incomplete disabled-AI checklist row routes to Preferences -> AI instead of opening the sandbox.
+        aiRow.performClick(nil)
+        XCTAssertEqual(openAIPreferencesCalls, 1)
+        XCTAssertFalse(AISandboxSheet.isOpen)
+
+        // Active Shortcuts AI pill is muted with textTertiary while AI is disabled.
+        let shortcutLauncher = try XCTUnwrap(
+            initialViews.compactMap { $0 as? HomeShortcutPillButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.hotkeys.ai.launcher")
+            }
+        )
+        let aiPillLabel = try XCTUnwrap(
+            descendants(of: shortcutLauncher).compactMap { $0 as? NSTextField }.first
+        )
+        XCTAssertTrue(aiPillLabel.textColor === DevTypeTheme.textTertiary)
+
+        // Opening AISandboxSheet while AI is off disables Try AI Transform and offers Preferences recovery.
+        shortcutLauncher.performClick(nil)
+        XCTAssertTrue(AISandboxSheet.isOpen)
+        let sheet = try XCTUnwrap(AISandboxSheet.activeControllerForTesting)
+        XCTAssertEqual(sheet.statusSymbolNameForTesting, "exclamationmark.triangle.fill")
+
+        let sheetViews = descendants(of: sheet.view)
+        let transformBtn = try XCTUnwrap(
+            sheetViews.compactMap { $0 as? NSButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.transform")
+            }
+        )
+        let copyBtn = try XCTUnwrap(
+            sheetViews.compactMap { $0 as? NSButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.copy")
+            }
+        )
+        let resetBtn = try XCTUnwrap(
+            sheetViews.compactMap { $0 as? NSButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.reset")
+            }
+        )
+        let doneBtn = try XCTUnwrap(
+            sheetViews.compactMap { $0 as? NSButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.done")
+            }
+        )
+        let openPrefsBtn = try XCTUnwrap(
+            sheetViews.compactMap { $0 as? NSButton }.first {
+                $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.openPreferences")
+            }
+        )
+
+        XCTAssertFalse(transformBtn.isEnabled)
+        XCTAssertTrue(sheet.editorTextView.isEditable)
+        XCTAssertTrue(copyBtn.isEnabled)
+        XCTAssertTrue(resetBtn.isEnabled)
+        XCTAssertTrue(doneBtn.isEnabled)
+        XCTAssertFalse(openPrefsBtn.isHidden)
+        XCTAssertTrue(openPrefsBtn.isEnabled)
+        XCTAssertNotNil(openPrefsBtn.nextKeyView)
+
+        resetBtn.performClick(nil)
+        XCTAssertFalse(transformBtn.isEnabled)
+
+        sheet.tryTransformTapped()
+        XCTAssertEqual(launchTransformCalls, 0)
+
+        openPrefsBtn.performClick(nil)
+        XCTAssertFalse(AISandboxSheet.isOpen)
+        XCTAssertEqual(openAIPreferencesCalls, 2)
+
+        // Completed AI milestone stays checked when AI is disabled while still showing the disabled subtitle.
+        checklistStore.markAITransformCompleted()
+        controller.refresh()
+        let completedLabels = descendants(of: controller.view).compactMap { $0 as? NSTextField }.map(\.stringValue)
+        XCTAssertTrue(checklistStore.isAITransformCompleted)
+        XCTAssertTrue(completedLabels.contains(loc.s("home.checklist.progress", 1, 5)))
+        XCTAssertTrue(completedLabels.contains(loc.s("home.checklist.ai.status.disabled")))
+
+        // Preference change notification immediately refreshes Home when AI is re-enabled.
+        isAIEnabled = true
+        notificationCenter.post(name: .devTypePreferencesChanged, object: nil)
+        let reenabledLabels = descendants(of: controller.view).compactMap { $0 as? NSTextField }.map(\.stringValue)
+        XCTAssertTrue(reenabledLabels.contains(loc.s("home.checklist.ai.status.ready")))
+        XCTAssertFalse(reenabledLabels.contains(loc.s("home.checklist.ai.status.disabled")))
+        XCTAssertTrue(aiPillLabel.textColor === DevTypeTheme.accent)
+    }
+
+    func testAIPreferencesTogglePostsPreferencesChangedNotification() throws {
+        _ = NSApplication.shared
+        let defaults = UserDefaults.standard
+        let previousAIEnabled = defaults.object(forKey: AIPreferences.enabledKey)
+        defer {
+            if let previousAIEnabled {
+                defaults.set(previousAIEnabled, forKey: AIPreferences.enabledKey)
+            } else {
+                defaults.removeObject(forKey: AIPreferences.enabledKey)
+            }
+        }
+        AIPreferences.isEnabled = true
+
+        let pane = AIPreferencesViewController(featureAvailable: true, showExperimentalLappi: false)
+        _ = pane.view
+        pane.reload()
+
+        let loc = LocalizationManager.shared
+        let aiSwitch = try XCTUnwrap(
+            descendants(of: pane.view).compactMap { $0 as? NSSwitch }.first {
+                $0.accessibilityLabel() == loc.s("prefs.ai.enable")
+            }
+        )
+
+        var notificationCount = 0
+        let observer = NotificationCenter.default.addObserver(
+            forName: .devTypePreferencesChanged,
+            object: nil,
+            queue: nil
+        ) { _ in
+            notificationCount += 1
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        aiSwitch.performClick(nil)
+        XCTAssertFalse(AIPreferences.isEnabled)
+        XCTAssertEqual(notificationCount, 1)
+    }
+
     func testHomeQuickActionAndVaultChecklistOpenSecretManager() throws {
         _ = NSApplication.shared
         let tempDir = FileManager.default.temporaryDirectory
