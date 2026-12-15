@@ -80,7 +80,19 @@ final class ModalSheetScalingAndFocusTests: XCTestCase {
         XCTAssertTrue(row.isAccessibilityElement(), "Row must be an accessibility element", file: file, line: line)
         XCTAssertEqual(row.accessibilityRole(), .row, "Row must expose .row accessibility role", file: file, line: line)
         XCTAssertFalse((row.accessibilityLabel() ?? "").isEmpty, "Row must expose a non-empty label", file: file, line: line)
+        let allowedInteractiveIDs = Set(
+            ((row.accessibilityChildren() as? [NSView]) ?? []).map(ObjectIdentifier.init)
+        )
         for child in descendants(of: row).dropFirst() {
+            if allowedInteractiveIDs.contains(ObjectIdentifier(child)) {
+                XCTAssertTrue(
+                    child.isAccessibilityElement(),
+                    "Interactive child \(Swift.type(of: child)) listed in accessibilityChildren must remain an accessibility element",
+                    file: file,
+                    line: line
+                )
+                continue
+            }
             XCTAssertFalse(
                 child.isAccessibilityElement(),
                 "Row descendant \(Swift.type(of: child)) must be hidden from accessibility",

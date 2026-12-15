@@ -454,6 +454,9 @@
 "library.diff.filter.added" = "追加";
 "library.diff.filter.modified" = "変更";
 "library.diff.filter.removed" = "削除";
+"library.diff.filter.accessibility" = "変更フィルター";
+"library.diff.filter.announcement.other" = "%@、%d件の変更を表示中";
+"library.diff.row.groupHeader.other" = "%@、%d件の変更";
 "library.banner.details" = "詳細…";
 "library.banner.dismiss" = "閉じる";
 "export.title" = "スニペットを書き出す";
@@ -596,6 +599,8 @@
 "import.preview.filter.downgraded" = "ダウングレード";
 "import.preview.filter.translated" = "変換済み";
 "import.preview.filter.count" = "%@ (%d)";
+"import.preview.filter.accessibility" = "診断フィルター";
+"import.preview.filter.announcement.other" = "%@、%d件の診断を表示中";
 "import.preview.diagnostics.empty" = "警告またはスキップされた項目はありません。";
 "import.preview.exportReport" = "レポートを書き出す…";
 "import.preview.exportReport.title" = "移行レポートを書き出す";

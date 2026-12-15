@@ -470,6 +470,11 @@
 "library.diff.filter.added" = "Added";
 "library.diff.filter.modified" = "Modified";
 "library.diff.filter.removed" = "Removed";
+"library.diff.filter.accessibility" = "Change filter";
+"library.diff.filter.announcement.one" = "%@, %d change shown";
+"library.diff.filter.announcement.other" = "%@, %d changes shown";
+"library.diff.row.groupHeader.one" = "%@, %d change";
+"library.diff.row.groupHeader.other" = "%@, %d changes";
 "library.banner.details" = "Details…";
 "library.banner.dismiss" = "Dismiss";
 
@@ -625,6 +630,9 @@
 "import.preview.filter.downgraded" = "Downgraded";
 "import.preview.filter.translated" = "Translated";
 "import.preview.filter.count" = "%@ (%d)";
+"import.preview.filter.accessibility" = "Diagnostic filter";
+"import.preview.filter.announcement.one" = "%@, %d diagnostic shown";
+"import.preview.filter.announcement.other" = "%@, %d diagnostics shown";
 "import.preview.diagnostics.empty" = "No warnings or skipped items.";
 "import.preview.exportReport" = "Export Report…";
 "import.preview.exportReport.title" = "Export Migration Report";
