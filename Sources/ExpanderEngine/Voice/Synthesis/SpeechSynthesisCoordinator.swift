@@ -1,4 +1,5 @@
 import Foundation
+import NaturalLanguage
 
 /// On-device text-to-speech playback actor wrapping `AVSpeechSynthesizer`.
 ///
@@ -30,6 +31,7 @@ public actor SpeechSynthesisCoordinator {
         var segmentUTF16Offset: Int
         var latestUTF16Location: Int
         var routeRecoveryAttempts: Int
+        var deferredRouteRecovery: AudioDeviceRoute?
     }
 
     public let providerDescriptor: SynthesisProviderDescriptor
@@ -356,7 +358,8 @@ public actor SpeechSynthesisCoordinator {
             volume: effectiveVolume,
             segmentUTF16Offset: 0,
             latestUTF16Location: 0,
-            routeRecoveryAttempts: 0
+            routeRecoveryAttempts: 0,
+            deferredRouteRecovery: nil
         )
 
         let started = backend.speak(
@@ -404,11 +407,76 @@ public actor SpeechSynthesisCoordinator {
     }
 
     @discardableResult
-    public func resume() -> Bool {
+    public func resume() async -> Bool {
         guard case .paused(let activeGen, let progress) = state,
               activeGen == generation else {
             return false
         }
+
+        if var utterance = activeUtterance,
+           let deferredRoute = utterance.deferredRouteRecovery {
+            guard activeOutputLease != nil else {
+                return false
+            }
+
+            guard utterance.routeRecoveryAttempts < maximumRouteRecoveryAttempts else {
+                diagnosticsRecorder.record(
+                    "synthesis.routeRecoveryExhausted",
+                    note: "attempts=\(utterance.routeRecoveryAttempts) transport=\(deferredRoute.transportLabel)"
+                )
+                await abortForRouteFailure(.routeRecoveryExhausted)
+                return false
+            }
+
+            guard let slice = Self.resumptionSlice(
+                in: utterance.fullText,
+                fromUTF16Location: utterance.latestUTF16Location
+            ) else {
+                let leaseToRelease = activeOutputLease
+                activeOutputLease = nil
+                _ = backend.stopImmediately()
+                generation = generation.next()
+                clearVolatileState()
+                transition(to: .idle)
+                if let leaseToRelease {
+                    await audioArbitrator.releaseOutputLease(leaseToRelease)
+                }
+                return false
+            }
+
+            utterance.deferredRouteRecovery = nil
+            utterance.routeRecoveryAttempts += 1
+            utterance.segmentUTF16Offset = slice.utf16Offset
+            utterance.latestUTF16Location = slice.utf16Offset
+            activeUtterance = utterance
+
+            let started = backend.speak(
+                text: slice.remainingText,
+                voiceIdentifier: utterance.voiceIdentifier,
+                rate: utterance.rate,
+                pitchMultiplier: utterance.pitchMultiplier,
+                volume: utterance.volume,
+                generation: activeGen
+            )
+            guard started else {
+                await abortForRouteFailure(.synthesizerUnavailable)
+                return false
+            }
+
+            diagnosticsRecorder.record(
+                "synthesis.routeRecovered",
+                note: "attempt=\(utterance.routeRecoveryAttempts) transport=\(deferredRoute.transportLabel) offsetUTF16=\(slice.utf16Offset)"
+            )
+
+            let resumedProgress = SpeechSynthesisProgress(
+                utf16Location: slice.utf16Offset,
+                utf16Length: 0,
+                totalUTF16Length: activeTotalUTF16Length
+            )
+            transition(to: .speaking(generation: activeGen, progress: resumedProgress))
+            return true
+        }
+
         guard backend.resume() else {
             return false
         }
@@ -580,6 +648,19 @@ public actor SpeechSynthesisCoordinator {
             return
         }
 
+        if case .paused(_, let progress) = state {
+            utterance.deferredRouteRecovery = route
+            activeUtterance = utterance
+
+            // Advance generation before resetting the backend so late `didCancel` callbacks
+            // from the paused utterance cannot transition the session to `.idle`.
+            generation = generation.next()
+            let deferredGen = generation
+            backend.resetForRouteChange()
+            transition(to: .paused(generation: deferredGen, progress: progress))
+            return
+        }
+
         guard utterance.routeRecoveryAttempts < maximumRouteRecoveryAttempts else {
             diagnosticsRecorder.record(
                 "synthesis.routeRecoveryExhausted",
@@ -603,13 +684,6 @@ public actor SpeechSynthesisCoordinator {
                 await audioArbitrator.releaseOutputLease(leaseToRelease)
             }
             return
-        }
-
-        let wasPaused: Bool
-        if case .paused = state {
-            wasPaused = true
-        } else {
-            wasPaused = false
         }
 
         utterance.routeRecoveryAttempts += 1
@@ -646,12 +720,7 @@ public actor SpeechSynthesisCoordinator {
             utf16Length: 0,
             totalUTF16Length: activeTotalUTF16Length
         )
-        if wasPaused {
-            _ = backend.pause()
-            transition(to: .paused(generation: recoveryGen, progress: resumedProgress))
-        } else {
-            transition(to: .speaking(generation: recoveryGen, progress: resumedProgress))
-        }
+        transition(to: .speaking(generation: recoveryGen, progress: resumedProgress))
     }
 
     private func abortForRouteFailure(_ failure: SpeechSynthesisFailure) async {
@@ -682,20 +751,28 @@ public actor SpeechSynthesisCoordinator {
         var startIndex: String.Index
         if let exact = rawIndex.samePosition(in: text) {
             startIndex = exact
-        } else if clamped > 0 {
-            let previous = utf16.index(utf16.startIndex, offsetBy: clamped - 1)
-            startIndex = previous.samePosition(in: text) ?? text.startIndex
         } else {
-            startIndex = text.startIndex
+            var fallbackOffset = clamped
+            var resolved: String.Index?
+            while fallbackOffset > 0 {
+                fallbackOffset -= 1
+                let candidate = utf16.index(utf16.startIndex, offsetBy: fallbackOffset)
+                if let aligned = candidate.samePosition(in: text) {
+                    resolved = aligned
+                    break
+                }
+            }
+            startIndex = resolved ?? text.startIndex
         }
 
         if startIndex < text.endIndex && !text[startIndex].isWhitespace && !text[startIndex].isNewline {
-            while startIndex > text.startIndex {
-                let previous = text.index(before: startIndex)
-                if text[previous].isWhitespace || text[previous].isNewline {
-                    break
-                }
-                startIndex = previous
+            let tokenizer = NLTokenizer(unit: .word)
+            tokenizer.string = text
+            let tokenRange = tokenizer.tokenRange(at: startIndex)
+            if !tokenRange.isEmpty,
+               tokenRange.lowerBound <= startIndex,
+               startIndex < tokenRange.upperBound {
+                startIndex = tokenRange.lowerBound
             }
         }
 
