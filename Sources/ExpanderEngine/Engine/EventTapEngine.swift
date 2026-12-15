@@ -138,6 +138,9 @@ public final class EventTapEngine {
         /// PWA-canonicalized bundle ID (`AXWriteCapabilityStore.canonicalBundleID(_:)`).
         public var canonicalBundleID: String?
         public var processID: pid_t?
+        /// Frontmost application's executable path, cached on the main thread during app activation
+        /// so `filter_exec` rules evaluate safely off-main with zero AppKit calls.
+        public var executablePath: String?
         /// Active window title tracked via `AXObserver` (`kAXTitleAttribute`, 50 ms timeout).
         public var windowTitle: String?
         /// Cached active browser tab URL resolved via `BrowserURLBridge`, if applicable.
@@ -157,6 +160,7 @@ public final class EventTapEngine {
             bundleID: String? = nil,
             canonicalBundleID: String? = nil,
             processID: pid_t? = nil,
+            executablePath: String? = nil,
             windowTitle: String? = nil,
             browserURL: String? = nil,
             isMuted: Bool = false,
@@ -166,6 +170,7 @@ public final class EventTapEngine {
             self.canonicalBundleID = canonicalBundleID
                 ?? bundleID.map { AXWriteCapabilityStore.canonicalBundleID($0) }
             self.processID = processID
+            self.executablePath = executablePath
             self.windowTitle = windowTitle
             self.browserURL = browserURL
             self.isMuted = isMuted
