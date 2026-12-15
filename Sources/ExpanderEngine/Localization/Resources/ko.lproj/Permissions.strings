@@ -33,6 +33,8 @@
 "ax.groupeditor.expansionMode" = "기본 확장 모드";
 "ax.groupeditor.delimiterSet" = "구분자 문자";
 "ax.groupeditor.customDelimiters" = "사용자 지정 구분자 문자";
+"ax.groupeditor.triggerPrefix" = "그룹 트리거 접두사";
+"ax.groupeditor.triggerSuffix" = "그룹 트리거 접미사";
 "ax.editor.delimiterMode" = "구분자 모드";
 "ax.fillin.form" = "입력 필드";
 "ax.fillin.preview" = "실시간 입력 미리보기";

@@ -93,12 +93,22 @@ extension SnippetStore {
     /// is the only rule anyone has to know. The group flag may only ever subtract: a snippet the
     /// user switched off by hand stays off in an enabled group.
     public static func expandableSnippets(in groups: [SnippetGroup]) -> [SnippetModel] {
-        groups.flatMap { group -> [SnippetModel] in
-            group.snippets.map { snippet in
+        let tree = SnippetGroupTree(groups: groups)
+        return groups.flatMap { group -> [SnippetModel] in
+            let affixes = tree.resolvedAffixes(for: group.id)
+            let hasAffixes = !affixes.prefix.isEmpty || !affixes.suffix.isEmpty
+            return group.snippets.map { snippet in
                 var copy = snippet
                 if !group.enabled { copy.enabled = false }
                 foldGroupScope(of: group, into: &copy)
                 foldGroupPolicy(of: group, into: &copy)
+                if hasAffixes,
+                   !copy.triggerKeyword.isEmpty,
+                   copy.isTypedTriggerExpandable,
+                   !copy.isRegexTrigger,
+                   !copy.ignoreGroupAffixes {
+                    copy.triggerKeyword = affixes.prefix + copy.triggerKeyword + affixes.suffix
+                }
                 return copy
             }
         }

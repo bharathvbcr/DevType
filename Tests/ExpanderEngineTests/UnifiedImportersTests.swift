@@ -578,16 +578,24 @@ final class UnifiedImportersTests: XCTestCase {
             SnippetImporter.warningNoteDiagnosticCount(in: plan.diagnostics)
         )
 
+        let group = try XCTUnwrap(plan.groups.first)
+        XCTAssertEqual(group.triggerPrefix, "!")
+        XCTAssertEqual(group.triggerSuffix, ";")
+
         let snippets = plan.groups.flatMap(\.snippets)
         let greeting = try XCTUnwrap(snippets.first { $0.title == "Greeting" })
-        XCTAssertEqual(greeting.triggerKeyword, "!hi;")
+        XCTAssertEqual(greeting.triggerKeyword, "hi")
         XCTAssertEqual(greeting.replacementText, "Hello {{clipboard}}, {{cursor}}")
         XCTAssertTrue(greeting.enabled)
 
         let dateNote = try XCTUnwrap(snippets.first { $0.title == "Date Note" })
-        XCTAssertEqual(dateNote.triggerKeyword, "!today;")
+        XCTAssertEqual(dateNote.triggerKeyword, "today")
         XCTAssertEqual(dateNote.replacementText, "Today is {{date:short}} ({selection})")
         XCTAssertFalse(dateNote.enabled)
+
+        let expandable = SnippetStore.expandableSnippets(in: plan.groups)
+        XCTAssertEqual(expandable.first { $0.id == greeting.id }?.triggerKeyword, "!hi;")
+        XCTAssertEqual(expandable.first { $0.id == dateNote.id }?.triggerKeyword, "!today;")
     }
 
     func testAlfredArchiveRejectsPathTraversalEntries() throws {

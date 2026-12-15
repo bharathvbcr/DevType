@@ -161,6 +161,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         let isCaseSensitive: Bool
         let propagateCase: Bool
         let isRegexTrigger: Bool
+        let ignoreGroupAffixes: Bool
         let isPlainText: Bool
         let aiTransform: String
         let delimiterModeOverride: ExpansionDelimiterMode?
@@ -202,6 +203,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     /// matches one spelling, so how it was typed carries no request for the output.
     var propagateCaseChip: ToggleChip!
     var regexChip: ToggleChip!
+    var ignoreGroupAffixesChip: ToggleChip!
     var plainChip: ToggleChip!
     /// The replacement text view's scroller, hidden while the secure field or Markdown preview has the slot.
     weak var replacementScroll: NSScrollView?
@@ -626,6 +628,12 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             help: loc.s("editor.regex.help"),
             target: self, action: #selector(chipTapped(_:))
         )
+        ignoreGroupAffixesChip = ToggleChip(
+            title: loc.s("editor.ignoreGroupAffixes"), symbol: "slash.circle",
+            isOn: seed?.ignoreGroupAffixes ?? false,
+            help: loc.s("editor.ignoreGroupAffixes.help"),
+            target: self, action: #selector(chipTapped(_:))
+        )
         plainChip = ToggleChip(
             title: loc.s("editor.plainText"), symbol: "doc.plaintext",
             // Seeded from the format the snippet actually expands with, so a pre-Markdown snippet
@@ -635,7 +643,9 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             help: loc.s("editor.plainText.help"),
             target: self, action: #selector(chipTapped(_:))
         )
-        let chipsRow = NSStackView(views: [enabledChip, caseChip, propagateCaseChip, regexChip, plainChip])
+        let chipsRow = NSStackView(views: [
+            enabledChip, caseChip, propagateCaseChip, regexChip, ignoreGroupAffixesChip, plainChip
+        ])
         // Suggestion chips are appended to this same row rather than given a row of their own:
         // the panel is a fixed 690pt and this one already scrolls horizontally when it overflows.
         self.chipsRow = chipsRow
@@ -1043,7 +1053,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
 
         let delimiterSection: [NSView] = [delimiterModePopup]
         let chipsSection: [NSView] = chipsRow?.arrangedSubviews ?? [
-            enabledChip, caseChip, propagateCaseChip, regexChip, plainChip
+            enabledChip, caseChip, propagateCaseChip, regexChip, ignoreGroupAffixesChip, plainChip
         ].compactMap { $0 }
         let footerSection: [NSView] = [cancelButton, saveButton].compactMap { $0 }
 
@@ -1218,9 +1228,9 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             updateMarkdownBarVisibility()
             refreshPreview()
         }
-        // Case sensitivity, regex mode, and enabled state change validation and conflicts — re-run live.
-        // The delimiter mode popup re-runs it through its own action.
-        if sender === caseChip || sender === enabledChip || sender === regexChip {
+        // Case sensitivity, regex mode, group affix opt-out, and enabled state change validation
+        // and conflicts — re-run live. The delimiter mode popup re-runs it through its own action.
+        if sender === caseChip || sender === enabledChip || sender === regexChip || sender === ignoreGroupAffixesChip {
             triggerDidChange()
         }
         rebuildKeyViewLoop()
@@ -1244,6 +1254,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             isCaseSensitive: caseChip.isOn,
             propagateCase: !caseChip.isOn && propagateCaseChip.isOn,
             isRegexTrigger: regexChip.isOn,
+            ignoreGroupAffixes: ignoreGroupAffixesChip.isOn,
             isPlainText: plainChip.isOn,
             aiTransform: selectedAITransform,
             delimiterModeOverride: selectedDelimiterModeOverride,

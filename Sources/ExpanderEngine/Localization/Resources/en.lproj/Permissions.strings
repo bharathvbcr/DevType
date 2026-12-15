@@ -33,6 +33,8 @@
 "ax.groupeditor.expansionMode" = "Default expansion mode";
 "ax.groupeditor.delimiterSet" = "Delimiter characters";
 "ax.groupeditor.customDelimiters" = "Custom delimiter characters";
+"ax.groupeditor.triggerPrefix" = "Group trigger prefix";
+"ax.groupeditor.triggerSuffix" = "Group trigger suffix";
 "ax.editor.delimiterMode" = "Delimiter mode";
 "ax.fillin.form" = "Fill-in fields";
 "ax.fillin.preview" = "Live fill-in preview";

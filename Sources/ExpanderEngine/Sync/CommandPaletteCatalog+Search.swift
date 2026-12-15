@@ -523,7 +523,8 @@ extension CommandPaletteCatalog {
                             groupName: hit.groupName,
                             score: hit.score,
                             highlights: hit.highlights,
-                            isOutOfScope: true
+                            isOutOfScope: true,
+                            effectiveTrigger: hit.effectiveTrigger
                         ))
                     }
                 }

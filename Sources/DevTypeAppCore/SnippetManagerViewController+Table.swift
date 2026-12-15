@@ -271,7 +271,12 @@ final class SnippetRowView: NSView {
     /// No row here is ever a secret: the manager's `groups` come from
     /// `SnippetStore.loadSnippetGroups()`, which lifts every secret out into the independent
     /// `secrets` collection the Secrets manager owns. There is nothing to mask.
-    func configure(with snippet: SnippetModel, usageCount: Int, isCompact: Bool = false) {
+    func configure(
+        with snippet: SnippetModel,
+        effectiveTrigger: String? = nil,
+        usageCount: Int,
+        isCompact: Bool = false
+    ) {
         let loc = LocalizationManager.shared
         enableSwitch.state = snippet.enabled ? .on : .off
         pinButton.image = DevTypeTheme.tintedSymbol(
@@ -318,12 +323,13 @@ final class SnippetRowView: NSView {
         // An empty trigger used to render as "·", which the pill drew as a lone
         // dot in a circle and read as a rendering glitch. An em dash in the muted
         // tint reads as "nothing set here", which is what it means.
-        let hasTrigger = !snippet.triggerKeyword.isEmpty
+        let displayTrigger = effectiveTrigger ?? snippet.triggerKeyword
+        let hasTrigger = !displayTrigger.isEmpty
         triggerPill.update(
-            text: hasTrigger ? snippet.triggerKeyword : "—",
+            text: hasTrigger ? displayTrigger : "—",
             tint: hasTrigger && snippet.enabled ? DevTypeTheme.accent : DevTypeTheme.statusGray
         )
-        triggerPill.toolTip = hasTrigger ? snippet.triggerKeyword : loc.s("ax.noTrigger")
+        triggerPill.toolTip = hasTrigger ? displayTrigger : loc.s("ax.noTrigger")
 
         usageLabel.stringValue = usageCount > 0 ? "×\(usageCount)" : ""
         usageLabel.isHidden = usageCount == 0
@@ -332,9 +338,9 @@ final class SnippetRowView: NSView {
         // §5.1: the NSSwitch had no label at all, so VoiceOver said "switch, on"
         // with no indication of *which* snippet it toggles. The row itself was
         // four unlabeled text fields in a plain NSView.
-        let spokenTrigger = snippet.triggerKeyword.isEmpty
+        let spokenTrigger = displayTrigger.isEmpty
             ? loc.s("ax.noTrigger")
-            : snippet.triggerKeyword
+            : displayTrigger
         enableSwitch.setAccessibilityLabel(loc.s("ax.snippetRow.toggle", snippet.displayTitle))
         enableSwitch.setAccessibilityValue(loc.s(snippet.enabled ? "ax.enabled" : "ax.disabled"))
         dtApplyRowAccessibility(
@@ -793,6 +799,26 @@ extension SnippetManagerViewController {
 
         guard groupTree.canReparent(groupID: draggedID, toParent: targetParentID) else { return false }
 
+        // Validate that reparenting does not push any descendant snippet's composed effective
+        // trigger past `AbbreviationMatcher.matchableTriggerLimit` (64 characters).
+        var simulatedGroups = groups
+        if SnippetGroupTree.reparenting(draggedID, toParent: targetParentID, in: &simulatedGroups) {
+            let simulatedTree = SnippetGroupTree(groups: simulatedGroups)
+            let oversized = simulatedTree.triggersExceedingMatchableLimit(inSubtreeOf: draggedID)
+            if let first = oversized.first {
+                DevTypeAlert.warn(
+                    title: loc.s("manager.group.reparent.tooLong.title"),
+                    message: loc.s(
+                        "manager.group.reparent.tooLong.message",
+                        first.effectiveTrigger,
+                        AbbreviationMatcher.matchableTriggerLimit
+                    ),
+                    window: view.window
+                )
+                return false
+            }
+        }
+
         mutateValidated(
             loc.s("manager.undo.reorderGroups"),
             onCommit: {
@@ -823,6 +849,10 @@ extension SnippetManagerViewController {
                 }
             } else {
                 groups.append(movedGroup)
+            }
+            let updatedTree = SnippetGroupTree(groups: groups)
+            guard updatedTree.triggersExceedingMatchableLimit(inSubtreeOf: draggedID).isEmpty else {
+                return false
             }
             return true
         }
@@ -913,9 +943,14 @@ extension SnippetManagerViewController {
         cell.enableSwitch.tag = row
         cell.pinButton.tag = row
         // §4.5: usage read from the store, not the legacy model field.
+        let snippet = snippets[row]
+        let effectiveTrigger = groupTree.groupID(forSnippetID: snippet.id).map {
+            groupTree.effectiveTrigger(for: snippet, in: $0)
+        } ?? snippet.triggerKeyword
         cell.configure(
-            with: snippets[row],
-            usageCount: library.usageCount(for: snippets[row]),
+            with: snippet,
+            effectiveTrigger: effectiveTrigger,
+            usageCount: library.usageCount(for: snippet),
             isCompact: isCompactDensity
         )
         return cell

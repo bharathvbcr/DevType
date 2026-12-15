@@ -182,6 +182,8 @@
 "manager.group.delete.message.other" = "「%@」には %d 件のスニペットがあります。別のグループへ移動するか、すべて削除できます。";
 "manager.group.delete.move" = "スニペットを移動";
 "manager.group.delete.last" = "ライブラリには少なくとも 1 つのグループが必要です。";
+"manager.group.reparent.tooLong.title" = "グループを移動できません";
+"manager.group.reparent.tooLong.message" = "このグループを移動すると「%1$@」が %2$d 文字のトリガー上限を超えます。";
 "manager.group.delete.all" = "すべて削除";
 "manager.duplicate" = "複製";
 "manager.moveToGroup" = "グループへ移動";
@@ -269,6 +271,13 @@
 "groupeditor.save" = "グループを保存";
 "groupeditor.error.emptyName" = "グループ名を入力してください。";
 "groupeditor.error.duplicate" = "「%@」というグループは既に存在します。";
+"groupeditor.triggerPrefix" = "トリガー接頭辞";
+"groupeditor.triggerPrefix.placeholder" = "例: :w.";
+"groupeditor.triggerSuffix" = "トリガー接尾辞";
+"groupeditor.triggerSuffix.placeholder" = "例: ;";
+"groupeditor.affixes.inheritedPreview" = "継承: %1$@  →  有効: %2$@";
+"groupeditor.affixes.effectivePreview" = "有効: %@";
+"groupeditor.error.affixTooLong" = "合成トリガー「%1$@」が %2$d 文字の上限を超えています。";
 "editor.delimiterMode" = "区切りモード";
 "editor.delimiterMode.inherit" = "グループのデフォルト (%@)";
 "editor.delimiterMode.inherited" = "継承";
@@ -287,6 +296,8 @@
 "editor.propagateCase" = "トリガーの大文字小文字に合わせる";
 "editor.regex" = "正規表現";
 "editor.regex.help" = "線形時間の正規表現でこのトリガーを照合します。(?P<name>...) と (?<name>...) キャプチャに対応し、安定した低遅延のため先読み・後読みと後方参照は無効です。";
+"editor.ignoreGroupAffixes" = "グループ接辞を無視";
+"editor.ignoreGroupAffixes.help" = "グループの接頭辞・接尾辞を継承せず、このスニペット固有のトリガーで展開します。";
 "editor.wordBoundary" = "単語境界";
 "editor.wordBoundary.inert" = "このトリガーでは使用されません — 「%@」で始まるため、入力した瞬間に実行されます。接頭辞がすでに境界として機能します。";
 "editor.trigger.regexRule" = "線形時間の正規表現トリガーです。(?P<id>\\d+) のような名前付きグループは {{id}} として展開されます。";

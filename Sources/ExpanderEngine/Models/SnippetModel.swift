@@ -263,6 +263,11 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         didSet { if isRegexTrigger, isParameterizedTrigger { isParameterizedTrigger = false } }
     }
 
+    /// When `true`, this snippet opts out of inherited group `triggerPrefix` and `triggerSuffix`
+    /// affixes and expands on its literal `triggerKeyword`. Backward-compatible via `decodeIfPresent`
+    /// (defaults to `false`).
+    public var ignoreGroupAffixes: Bool
+
     /// The trigger is a literal key: neither a regex nor a parameterized template. Only literal
     /// triggers can duplicate, case-shadow or prefix-shadow one another, or be nested by name.
     public var isLiteralTrigger: Bool { !isRegexTrigger && !isParameterizedTrigger }
@@ -370,7 +375,8 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         isRegexTrigger: Bool = false,
         isSecret: Bool = false,
         isParameterizedTrigger: Bool = false,
-        isPinned: Bool = false
+        isPinned: Bool = false,
+        ignoreGroupAffixes: Bool = false
     ) {
         self.id = id
         self.title = title
@@ -410,6 +416,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         self.foldedGroupIncludeExecPatterns = nil
         self.aiTransform = aiTransform
         self.isRegexTrigger = isRegexTrigger
+        self.ignoreGroupAffixes = isSecret ? false : ignoreGroupAffixes
         self.isSecret = isSecret
         // A secret's value never lives in the struct, not even transiently: an initialiser that
         // accepted one would put it in every copy, every listener callback, and every `Recent`
@@ -460,6 +467,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
             && lhs.excludeExecPatterns == rhs.excludeExecPatterns
             && lhs.aiTransform == rhs.aiTransform
             && lhs.isRegexTrigger == rhs.isRegexTrigger
+            && lhs.ignoreGroupAffixes == rhs.ignoreGroupAffixes
             && lhs.isSecret == rhs.isSecret
     }
 
@@ -495,6 +503,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         hasher.combine(excludeExecPatterns)
         hasher.combine(aiTransform)
         hasher.combine(isRegexTrigger)
+        hasher.combine(ignoreGroupAffixes)
         hasher.combine(isSecret)
     }
 
@@ -528,6 +537,8 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         case isParameterizedTrigger
         // Pinned favorites — absent in every library written before them.
         case isPinned
+        // Per-snippet group affix opt-out — absent in every library written before it.
+        case ignoreGroupAffixes
     }
 
     /// Encoding is where the guarantee is enforced, not at the call sites.
@@ -590,6 +601,9 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         try c.encode(isSecret, forKey: .isSecret)
         try c.encode(isSecret ? false : isParameterizedTrigger, forKey: .isParameterizedTrigger)
         try c.encode(isPinned, forKey: .isPinned)
+        if !isSecret, ignoreGroupAffixes {
+            try c.encode(ignoreGroupAffixes, forKey: .ignoreGroupAffixes)
+        }
     }
 
     public init(from decoder: Decoder) throws {
@@ -634,6 +648,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         isSecret = try c.decodeIfPresent(Bool.self, forKey: .isSecret) ?? false
         isParameterizedTrigger = try c.decodeIfPresent(Bool.self, forKey: .isParameterizedTrigger) ?? false
         isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
+        ignoreGroupAffixes = try c.decodeIfPresent(Bool.self, forKey: .ignoreGroupAffixes) ?? false
         // A hand-edited or merged library can carry both flags; regex wins, as in `init`.
         if isRegexTrigger { isParameterizedTrigger = false }
         // Belt and braces against a library written by a build that did not redact, or edited by
@@ -645,6 +660,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
             aiTransform = ""
             isRegexTrigger = false
             isParameterizedTrigger = false
+            ignoreGroupAffixes = false
         }
     }
 }
@@ -749,6 +765,12 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
     /// Affects only Inline Search; typed expansion is unaffected. Defaults to `true` for
     /// backward compatibility with existing library files and sync payloads.
     public var includeInQuickSearch: Bool
+    /// Dynamic trigger prefix inherited by snippets in this group and its descendant subgroups.
+    /// Composed outer-to-inner along the `SnippetGroupTree` ancestor chain.
+    public var triggerPrefix: String
+    /// Dynamic trigger suffix inherited by snippets in this group and its descendant subgroups.
+    /// Composed inner-to-outer along the `SnippetGroupTree` ancestor chain.
+    public var triggerSuffix: String
 
     /// Effective policy shown in editors when `expansionPolicy` has not been customized yet.
     public var effectiveExpansionPolicy: ExpansionPolicy {
@@ -774,7 +796,9 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
         expansionPolicy: ExpansionPolicy? = nil,
         snippets: [SnippetModel] = [],
         parentID: UUID? = nil,
-        includeInQuickSearch: Bool = true
+        includeInQuickSearch: Bool = true,
+        triggerPrefix: String = "",
+        triggerSuffix: String = ""
     ) {
         self.id = id
         self.name = name
@@ -795,6 +819,8 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
         self.snippets = snippets
         self.parentID = parentID
         self.includeInQuickSearch = includeInQuickSearch
+        self.triggerPrefix = triggerPrefix
+        self.triggerSuffix = triggerSuffix
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -802,7 +828,7 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
         case includeWindowTitles, excludeWindowTitles, includeURLs, excludeURLs
         case includeWindowTitleRegexes, excludeWindowTitleRegexes
         case includeExecPatterns, excludeExecPatterns
-        case expansionPolicy, snippets, parentID, includeInQuickSearch
+        case expansionPolicy, snippets, parentID, includeInQuickSearch, triggerPrefix, triggerSuffix
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -842,6 +868,12 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
         try c.encode(snippets, forKey: .snippets)
         try c.encodeIfPresent(parentID, forKey: .parentID)
         try c.encode(includeInQuickSearch, forKey: .includeInQuickSearch)
+        if !triggerPrefix.isEmpty {
+            try c.encode(triggerPrefix, forKey: .triggerPrefix)
+        }
+        if !triggerSuffix.isEmpty {
+            try c.encode(triggerSuffix, forKey: .triggerSuffix)
+        }
     }
 
     public init(from decoder: Decoder) throws {
@@ -865,6 +897,8 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
         snippets = try c.decodeIfPresent([SnippetModel].self, forKey: .snippets) ?? []
         parentID = try c.decodeIfPresent(UUID.self, forKey: .parentID)
         includeInQuickSearch = try c.decodeIfPresent(Bool.self, forKey: .includeInQuickSearch) ?? true
+        triggerPrefix = try c.decodeIfPresent(String.self, forKey: .triggerPrefix) ?? ""
+        triggerSuffix = try c.decodeIfPresent(String.self, forKey: .triggerSuffix) ?? ""
     }
 }
 
