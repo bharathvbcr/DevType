@@ -108,17 +108,24 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
     private var areaSection: NSView!
     private var popupSection: NSView!
     private var partSection: NSView!
+    let announcementCoordinator: VoiceOverAnnouncementCoordinator
+    private lazy var validationFeedback = InlineValidationFeedback(
+        label: warningLabel,
+        coordinator: announcementCoordinator
+    )
 
     init(
         initial: FillInSpec = FillInSpec(),
         isEditing: Bool = false,
         loc: LocalizationManager = .shared,
+        announcementCoordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator(),
         onSave: @escaping (String) -> Void,
         onCancel: @escaping () -> Void
     ) {
         self.initialSpec = initial
         self.isEditing = isEditing
         self.loc = loc
+        self.announcementCoordinator = announcementCoordinator
         self.onSave = onSave
         self.onCancel = onCancel
         self.selectedKind = initial.kind
@@ -578,8 +585,7 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
                 "fillin.builder.partWarning",
                 FillInBuilder.reservedContentMarkers.joined(separator: ", ")
             )
-            warningLabel.stringValue = warning
-            warningLabel.isHidden = false
+            validationFeedback.showError(warning, priority: .high, deduplicate: true)
             saveButton.isEnabled = false
             tokenPreviewLabel.stringValue = warning
             tokenPreviewLabel.textColor = DevTypeTheme.accentBright
@@ -587,8 +593,7 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
             return
         }
 
-        warningLabel.stringValue = ""
-        warningLabel.isHidden = true
+        validationFeedback.clear()
         saveButton.isEnabled = true
         updateKeyViewLoop()
 
@@ -615,6 +620,7 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
     @objc func saveTapped() {
         let spec = currentSpec
         guard let token = try? spec.buildToken() else {
+            validationFeedback.coordinator.reset(clearHistory: true)
             refreshState()
             return
         }

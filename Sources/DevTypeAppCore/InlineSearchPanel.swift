@@ -472,13 +472,18 @@ final class SearchHitCellView: NSView {
 
         installJumpCap(hit.isEnabled ? jumpNumber : nil)
 
-        dtHideSubviewsFromAccessibility()
-        dtApplyAccessibility(
-            role: NSAccessibility.Role.row,
-            label: loc.s("ax.paletteRow.command", triggerText, loc.s(hit.command.titleKey), loc.s(hit.command.section.titleKey)),
-            value: hit.preview,
-            help: jumpNumber.map { loc.s("ax.searchRow.help", $0) }
-                ?? loc.s("ax.searchRow.helpNoJump")
+        let spokenValue: String? = (hit.disabledReason?.isEmpty == false) ? hit.disabledReason : hit.preview
+        let spokenHelp: String? = hit.isEnabled
+            ? (jumpNumber.map { loc.s("ax.searchRow.help", $0) } ?? loc.s("ax.searchRow.helpNoJump"))
+            : nil
+        dtApplyRowAccessibility(
+            RowAccessibilityDescriptor(
+                role: .row,
+                label: loc.s("ax.paletteRow.command", triggerText, loc.s(hit.command.titleKey), loc.s(hit.command.section.titleKey)),
+                value: spokenValue,
+                help: spokenHelp,
+                isEnabled: hit.isEnabled
+            )
         )
     }
 
@@ -556,18 +561,20 @@ final class SearchHitCellView: NSView {
 
         installJumpCap(jumpNumber)
 
-        dtHideSubviewsFromAccessibility()
         let spokenTrigger = hit.snippet.triggerKeyword.isEmpty
             ? loc.s("ax.noTrigger")
             : hit.snippet.triggerKeyword
         let spokenDetail = hit.snippet.isImageSnippet ? loc.s("ax.searchRow.image") : previewText
         let labelKey = hit.snippet.enabled ? "ax.searchRow" : "ax.searchRow.disabled"
-        dtApplyAccessibility(
-            role: NSAccessibility.Role.row,
-            label: loc.s(labelKey, spokenTrigger, hit.snippet.displayTitle, hit.groupName),
-            value: spokenDetail,
-            help: jumpNumber.map { loc.s("ax.searchRow.help", $0) }
-                ?? loc.s("ax.searchRow.helpNoJump")
+        dtApplyRowAccessibility(
+            RowAccessibilityDescriptor(
+                role: .row,
+                label: loc.s(labelKey, spokenTrigger, hit.snippet.displayTitle, hit.groupName),
+                value: spokenDetail,
+                help: jumpNumber.map { loc.s("ax.searchRow.help", $0) }
+                    ?? loc.s("ax.searchRow.helpNoJump"),
+                isEnabled: true
+            )
         )
     }
 
@@ -620,7 +627,7 @@ final class SearchHitCellView: NSView {
 
 // MARK: - Controller
 
-private final class InlineSearchController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate {
+final class InlineSearchController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate {
     private let store: SnippetStore
     private let loc: LocalizationManager
     private let mode: InlineSearchPanel.Mode
@@ -653,8 +660,8 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
     private var semanticWorkItem: DispatchWorkItem?
     private var aiDisabledReason: String?
 
-    private let searchField = ThemedTextField(style: .largeTitle, weight: .light, minimumHeight: 30)
-    private let tableView = NSTableView()
+    let searchField = ThemedTextField(style: .largeTitle, weight: .light, minimumHeight: 30)
+    let tableView = NSTableView()
     private let countLabel = DevTypeTheme.makeLabel("", style: .micro, weight: .medium, color: DevTypeTheme.textTertiary)
     private lazy var actionsButton = PaletteFooterActionsButton(
         title: loc.s("search.hint.actions"),
@@ -672,6 +679,7 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
         loc: LocalizationManager,
         mode: InlineSearchPanel.Mode = .insert,
         context: CommandPaletteCatalog.PaletteContext = .none,
+        announcementCoordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator(),
         onPick: @escaping (InlineSearchPanel.Pick) -> Void,
         onCancel: @escaping () -> Void
     ) {
@@ -679,6 +687,7 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
         self.loc = loc
         self.mode = mode
         self.context = context
+        self.announcementCoordinator = announcementCoordinator
         self.onPick = onPick
         self.onCancel = onCancel
         super.init(nibName: nil, bundle: nil)
@@ -745,7 +754,7 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
         tableView.doubleAction = #selector(commitClickedRow)
         tableView.addTableColumn(NSTableColumn(identifier: NSUserInterfaceItemIdentifier("row")))
         tableView.setAccessibilityLabel(loc.s("ax.searchResults"))
-        searchField.setAccessibilityLabel(loc.s("search.placeholder"))
+        searchField.setAccessibilityLabel(loc.s(mode.placeholderKey))
         searchField.toolTip = loc.s("search.syntax.hint")
         magnifier.setAccessibilityElement(false)
         scrollView.documentView = tableView
@@ -1039,7 +1048,7 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
 
     private var emptyTitleLabel: NSTextField?
     private var emptySubtitleLabel: NSTextField?
-    private let announcementCoordinator = VoiceOverAnnouncementCoordinator()
+    let announcementCoordinator: VoiceOverAnnouncementCoordinator
     private var hasLoadedInitialHits = false
 
     private func refreshHits() {
@@ -1222,8 +1231,36 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
             selection = next
             PaletteSelection.apply(next, to: tableView, count: rows.count, scroll: true)
             updateFooterActionsVisibility()
+            if let summary = spokenSelectionSummary(for: rows[next]) {
+                announcementCoordinator.announceImmediate(summary)
+            }
         }
         return true
+    }
+
+    private func spokenSelectionSummary(for row: PaletteListRow) -> String? {
+        switch row {
+        case .header:
+            return nil
+        case .command(let hit):
+            let triggerText = hit.command.trigger.isEmpty ? "·" : hit.command.trigger
+            let base = loc.s(
+                "ax.paletteRow.command",
+                triggerText,
+                loc.s(hit.command.titleKey),
+                loc.s(hit.command.section.titleKey)
+            )
+            if !hit.isEnabled, let reason = hit.disabledReason, !reason.isEmpty {
+                return "\(base), \(reason)"
+            }
+            return base
+        case .snippet(let hit):
+            let spokenTrigger = hit.snippet.triggerKeyword.isEmpty
+                ? loc.s("ax.noTrigger")
+                : hit.snippet.triggerKeyword
+            let labelKey = hit.snippet.enabled ? "ax.searchRow" : "ax.searchRow.disabled"
+            return loc.s(labelKey, spokenTrigger, hit.snippet.displayTitle, hit.groupName)
+        }
     }
 
     func handleKeyboardShortcut(_ shortcut: ModalSheetShortcut) -> Bool {

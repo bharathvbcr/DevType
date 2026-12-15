@@ -127,6 +127,9 @@
 "ax.announce.expansion.secureInputResumed" = "Expansion resumed";
 "ax.announce.expansion.mutedAppPaused" = "Expansion muted for this app";
 "ax.announce.expansion.mutedAppResumed" = "Expansion active for this app";
+"ax.manager.density" = "Row density";
+"ax.announce.fillin.draftCleared" = "Draft cleared. Restored default values.";
+"ax.announce.editor.tagRejected" = "Tag not added. Enter a unique tag without commas.";
 
 /* §6.1: onboarding. */
 "onboarding.title" = "DevType Setup";

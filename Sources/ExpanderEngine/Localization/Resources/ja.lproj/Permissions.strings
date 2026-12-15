@@ -122,6 +122,9 @@
 "ax.announce.expansion.secureInputResumed" = "展開を再開しました";
 "ax.announce.expansion.mutedAppPaused" = "このアプリでは展開がミュートされています";
 "ax.announce.expansion.mutedAppResumed" = "このアプリで展開が有効になりました";
+"ax.manager.density" = "行の間隔";
+"ax.announce.fillin.draftCleared" = "下書きをクリアしました。デフォルト値を復元しました。";
+"ax.announce.editor.tagRejected" = "タグを追加できませんでした。カンマを含まない一意のタグを入力してください。";
 "onboarding.title" = "DevType セットアップ";
 "onboarding.subtitle" = "アクセスを許可して即時展開を有効にします";
 "onboarding.step" = "ステップ %d / %d";

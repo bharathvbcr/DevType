@@ -122,6 +122,9 @@
 "ax.announce.expansion.secureInputResumed" = "확장이 다시 시작되었습니다";
 "ax.announce.expansion.mutedAppPaused" = "이 앱에서는 확장이 음소거되었습니다";
 "ax.announce.expansion.mutedAppResumed" = "이 앱에서 확장이 활성화되었습니다";
+"ax.manager.density" = "행 간격";
+"ax.announce.fillin.draftCleared" = "초안을 지웠습니다. 기본값을 복원했습니다.";
+"ax.announce.editor.tagRejected" = "태그를 추가할 수 없습니다. 쉼표 없이 고유한 태그를 입력하세요.";
 "onboarding.title" = "DevType 설정";
 "onboarding.subtitle" = "권한을 허용하여 즉시 확장을 사용하세요";
 "onboarding.step" = "%d / %d 단계";
