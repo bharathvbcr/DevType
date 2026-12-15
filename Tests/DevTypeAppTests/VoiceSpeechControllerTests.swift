@@ -1134,7 +1134,10 @@ final class VoiceSpeechControllerTests: XCTestCase {
         XCTAssertFalse(DevTypeAccessibility.isSpeechPlaybackActive)
         XCTAssertEqual(observedStates, [true, false])
         XCTAssertTrue(hud.isVisible, "VoiceHUDPanel must stay visible with an error banner after route abort")
-        XCTAssertFalse(hud.canBecomeKey, "Error banner must not steal key focus")
+        // Main's state-gated focus contract (VoiceHUDAccessibilityTests) lets a terminal error HUD
+        // accept key when the user explicitly focuses it, so canBecomeKey is true here; what must
+        // not happen is the banner taking key on its own.
+        XCTAssertFalse(hud.isKeyWindow, "Error banner must not steal key focus")
         XCTAssertFalse(hud.canBecomeMain, "Error banner must not steal main window focus")
         XCTAssertEqual(hud.accessibilityValue() as? String, expectedMessage)
         XCTAssertTrue(
