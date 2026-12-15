@@ -373,7 +373,8 @@ public enum SnippetExporter {
         options: Options = .default
     ) throws -> String {
         var images = ImageExportPlan()
-        return try renderEspansoYAML(from: groups, options: options, images: &images)
+        let tree = SnippetGroupTree(groups: groups)
+        return try renderEspansoYAML(from: groups, tree: tree, options: options, images: &images)
     }
 
     /// Match files plus the image bytes those files reference. Paths are relative to the
@@ -398,11 +399,12 @@ public enum SnippetExporter {
         options: Options = .default
     ) throws -> EspansoDirectoryDocument {
         var images = ImageExportPlan()
+        let tree = SnippetGroupTree(groups: groups)
         var files: [EspansoDirectoryDocument.MatchFile] = []
         var usedNames: Set<String> = []
         for group in groups {
             if !options.includeDisabled && !group.enabled { continue }
-            let contents = try renderEspansoYAML(from: [group], options: options, images: &images)
+            let contents = try renderEspansoYAML(from: [group], tree: tree, options: options, images: &images)
             var name = safeFileName(group.name)
             var suffix = 2
             while usedNames.contains(name) {
@@ -453,6 +455,7 @@ public enum SnippetExporter {
 
     private static func renderEspansoYAML(
         from groups: [SnippetGroup],
+        tree: SnippetGroupTree,
         options: Options,
         images: inout ImageExportPlan
     ) throws -> String {
@@ -461,8 +464,15 @@ public enum SnippetExporter {
             if !options.includeDisabled && !group.enabled { continue }
             for snippet in group.snippets {
                 if !options.includeDisabled && !snippet.enabled { continue }
-                guard !snippet.triggerKeyword.isEmpty else { continue }
-                matches.append(try matchNode(for: snippet, groupName: group.name, options: options, images: &images))
+                let effectiveTrigger = tree.effectiveTrigger(for: snippet, in: group.id)
+                guard !effectiveTrigger.isEmpty else { continue }
+                matches.append(try matchNode(
+                    for: snippet,
+                    effectiveTrigger: effectiveTrigger,
+                    groupName: group.name,
+                    options: options,
+                    images: &images
+                ))
             }
         }
 
@@ -477,12 +487,13 @@ public enum SnippetExporter {
 
     private static func matchNode(
         for snippet: SnippetModel,
+        effectiveTrigger: String,
         groupName: String,
         options: Options,
         images: inout ImageExportPlan
     ) throws -> Node {
         var pairs: [(Node, Node)] = [
-            (Node("trigger"), Node(snippet.triggerKeyword)),
+            (Node("trigger"), Node(effectiveTrigger)),
         ]
 
         // `{{cursor}}` is DevType's marker; Espanso spells it `$|$`.
@@ -494,7 +505,7 @@ public enum SnippetExporter {
         }
 
         let label = snippet.label.isEmpty ? snippet.title : snippet.label
-        if !label.isEmpty, label != snippet.triggerKeyword {
+        if !label.isEmpty, label != effectiveTrigger {
             pairs.append((Node("label"), Node(label)))
         }
         if snippet.requireWordBoundary {
@@ -515,7 +526,7 @@ public enum SnippetExporter {
         if snippet.isImageSnippet {
             let path = try images.relativePath(for: snippet, store: options.imageStore)
             guard isSafeImageRelativePath(path) else {
-                throw ExportError.imageUnavailable(snippet.triggerKeyword)
+                throw ExportError.imageUnavailable(effectiveTrigger)
             }
             pairs.append((Node("image_path"), Node(path)))
         }
@@ -653,14 +664,16 @@ public enum SnippetExporter {
     /// RFC 4180 CSV: CRLF line endings, `"` doubled inside quoted fields.
     public static func csv(from groups: [SnippetGroup], options: Options = .default) -> String {
         let formatter = ISO8601DateFormatter()
+        let tree = SnippetGroupTree(groups: groups)
         var rows: [String] = [csvRow(csvColumns)]
         for group in groups {
             if !options.includeDisabled && !group.enabled { continue }
             for snippet in group.snippets {
                 if !options.includeDisabled && !snippet.enabled { continue }
+                let effectiveTrigger = tree.effectiveTrigger(for: snippet, in: group.id)
                 rows.append(csvRow([
                     group.name,
-                    snippet.triggerKeyword,
+                    effectiveTrigger,
                     snippet.title,
                     snippet.label,
                     snippet.replacementText,

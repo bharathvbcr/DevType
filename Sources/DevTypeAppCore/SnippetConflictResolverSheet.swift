@@ -833,9 +833,9 @@ private final class ConflictRowView: NSView, ThemeReactive {
     ) -> NSView {
         let snippet = item.snippet
         let title = conflictSnippetTitle(snippet, loc: loc)
-        let trigger = snippet.triggerKeyword.isEmpty
+        let trigger = item.effectiveTrigger.isEmpty
             ? loc.s("conflict.resolver.noTrigger")
-            : snippet.triggerKeyword
+            : item.effectiveTrigger
 
         let isWinner = item.isWinner
         let statusBadgeText: String

@@ -54,11 +54,20 @@ public struct SearchHit: Identifiable, Equatable {
     public let score: Int
     /// §4.7: match ranges for highlighting. Empty when built through the legacy initializer.
     public let highlights: [SearchHighlight]
+    /// Composed effective trigger resolved through `SnippetGroupTree` (matches `.trigger` highlight offsets).
+    public let effectiveTrigger: String
 
     public var id: UUID { snippet.id }
 
     public init(snippet: SnippetModel, groupID: UUID, groupName: String, score: Int) {
-        self.init(snippet: snippet, groupID: groupID, groupName: groupName, score: score, highlights: [])
+        self.init(
+            snippet: snippet,
+            groupID: groupID,
+            groupName: groupName,
+            score: score,
+            highlights: [],
+            effectiveTrigger: snippet.triggerKeyword
+        )
     }
 
     public init(
@@ -66,13 +75,15 @@ public struct SearchHit: Identifiable, Equatable {
         groupID: UUID,
         groupName: String,
         score: Int,
-        highlights: [SearchHighlight]
+        highlights: [SearchHighlight],
+        effectiveTrigger: String? = nil
     ) {
         self.snippet = snippet
         self.groupID = groupID
         self.groupName = groupName
         self.score = score
         self.highlights = highlights
+        self.effectiveTrigger = effectiveTrigger ?? snippet.triggerKeyword
     }
 }
 
@@ -164,6 +175,7 @@ public struct SnippetSearchIndex {
         let groupID: UUID
         let groupName: String
         let groupEnabled: Bool
+        let effectiveTrigger: String
 
         let trigger: FoldedText
         /// Trigger with leading sigils (`:`, `~`, `;`) removed, so `sig` finds `:sig`.
@@ -307,13 +319,14 @@ public enum SnippetSearch {
         locale: Locale?,
         stamp: SearchLibraryStamp
     ) -> SnippetSearchIndex {
+        let tree = SnippetGroupTree(groups: groups)
         var entries: [SnippetSearchIndex.Entry] = []
         for group in groups {
             let groupFolded = FoldedText.fold(group.name, locale: locale)
             for snippet in group.snippets {
                 if !includeDisabled && !(snippet.enabled && group.enabled) { continue }
 
-                let trigger = snippet.triggerKeyword
+                let trigger = tree.effectiveTrigger(for: snippet, in: group.id)
                 let sigilCount = leadingSigilCount(of: trigger)
                 let bare = String(trigger.dropFirst(sigilCount))
                 let title = snippet.displayTitle
@@ -326,6 +339,7 @@ public enum SnippetSearch {
                     groupID: group.id,
                     groupName: group.name,
                     groupEnabled: group.enabled,
+                    effectiveTrigger: trigger,
                     trigger: FoldedText.fold(trigger, locale: locale),
                     bareTrigger: FoldedText.fold(bare, locale: locale),
                     bareTriggerOffset: sigilCount,
@@ -634,7 +648,8 @@ public enum SnippetSearch {
             let base = run(query: trimmed, index: index, limit: nil)
             let result = ranked(base.map { hit in
                 SearchHit(snippet: hit.snippet, groupID: hit.groupID, groupName: hit.groupName,
-                          score: Saturating.adding(hit.score, max(0, boost(hit.id))), highlights: hit.highlights)
+                          score: Saturating.adding(hit.score, max(0, boost(hit.id))),
+                          highlights: hit.highlights, effectiveTrigger: hit.effectiveTrigger)
             }, limit: limit)
             if let boostedKey { storeResult(result, for: boostedKey) }
             return result
@@ -672,7 +687,8 @@ public enum SnippetSearch {
                 groupID: entry.groupID,
                 groupName: entry.groupName,
                 score: evaluation.score,
-                highlights: evaluation.highlights
+                highlights: evaluation.highlights,
+                effectiveTrigger: entry.effectiveTrigger
             ))
         }
         if let candidates {

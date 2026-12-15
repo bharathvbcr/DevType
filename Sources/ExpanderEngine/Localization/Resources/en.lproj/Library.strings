@@ -173,6 +173,8 @@
 "manager.group.delete.message.other" = "“%@” contains %d snippets. Move them to another group, or delete everything.";
 "manager.group.delete.move" = "Move Snippets";
 "manager.group.delete.last" = "Keep at least one group in your library.";
+"manager.group.reparent.tooLong.title" = "Cannot Move Group";
+"manager.group.reparent.tooLong.message" = "Moving this group makes “%1$@” exceed the %2$d-character trigger limit.";
 "manager.group.delete.all" = "Delete All";
 "manager.duplicate" = "Duplicate";
 "manager.moveToGroup" = "Move to Group";
@@ -259,6 +261,13 @@
 "groupeditor.save" = "Save Group";
 "groupeditor.error.emptyName" = "Enter a name for this group.";
 "groupeditor.error.duplicate" = "A group named “%@” already exists.";
+"groupeditor.triggerPrefix" = "Trigger Prefix";
+"groupeditor.triggerPrefix.placeholder" = "e.g. :w.";
+"groupeditor.triggerSuffix" = "Trigger Suffix";
+"groupeditor.triggerSuffix.placeholder" = "e.g. ;";
+"groupeditor.affixes.inheritedPreview" = "Inherited: %1$@  →  Effective: %2$@";
+"groupeditor.affixes.effectivePreview" = "Effective: %@";
+"groupeditor.error.affixTooLong" = "Composed trigger “%1$@” exceeds the %2$d-character limit.";
 "editor.delimiterMode" = "Delimiter Mode";
 "editor.delimiterMode.inherit" = "Group Default (%@)";
 "editor.delimiterMode.inherited" = "Inherited";
@@ -277,6 +286,8 @@
 "editor.propagateCase" = "Match Trigger Case";
 "editor.regex" = "Regex";
 "editor.regex.help" = "Match this trigger with a linear-time regular expression. Supports (?P<name>...) and (?<name>...) captures; lookarounds and backreferences are disabled for guaranteed low latency.";
+"editor.ignoreGroupAffixes" = "Ignore group affixes";
+"editor.ignoreGroupAffixes.help" = "Expand this snippet on its exact trigger keyword without inheriting its group's prefix or suffix.";
 "editor.wordBoundary" = "Word Boundary";
 "editor.wordBoundary.inert" = "Not used for this trigger — it starts with “%@”, so it fires the moment you type it. The prefix already acts as the boundary.";
 "editor.trigger.regexRule" = "Linear-time regex trigger. Named groups like (?P<id>\\d+) expand as {{id}}.";

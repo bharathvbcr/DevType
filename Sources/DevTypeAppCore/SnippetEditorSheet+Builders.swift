@@ -130,11 +130,26 @@ extension SnippetEditorController {
         return groups.first { $0.id == id } ?? groups.first
     }
 
+    func effectiveTriggerForDraft(rawTrigger: String) -> String {
+        let trimmed = rawTrigger.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty,
+              !(regexChip?.isOn ?? false),
+              !(ignoreGroupAffixesChip?.isOn ?? false),
+              let groupID = selectedGroup?.id else {
+            return trimmed
+        }
+        let affixes = SnippetGroupTree(groups: groups).resolvedAffixes(for: groupID)
+        guard !affixes.prefix.isEmpty || !affixes.suffix.isEmpty else {
+            return trimmed
+        }
+        return affixes.prefix + trimmed + affixes.suffix
+    }
+
     func inheritedGroupDelimiterMode() -> ExpansionDelimiterMode {
         if let group = selectedGroup, let policy = group.expansionPolicy {
             return policy.delimiterMode
         }
-        let trigger = triggerField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trigger = effectiveTriggerForDraft(rawTrigger: triggerField.stringValue)
         if ParameterizedTriggerParser.containsPlaceholderSyntax(trigger) {
             return .keepDelimiter
         }

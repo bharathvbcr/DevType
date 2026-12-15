@@ -172,6 +172,8 @@
 "manager.group.delete.message.other" = "“%@”에 스니펫 %d개가 있습니다. 다른 그룹으로 옮기거나 모두 삭제할 수 있습니다.";
 "manager.group.delete.move" = "스니펫 이동";
 "manager.group.delete.last" = "라이브러리에 그룹을 하나 이상 유지해야 합니다.";
+"manager.group.reparent.tooLong.title" = "그룹을 이동할 수 없음";
+"manager.group.reparent.tooLong.message" = "이 그룹을 이동하면 “%1$@” 트리거가 %2$d자 제한을 초과합니다.";
 "manager.group.delete.all" = "모두 삭제";
 "manager.duplicate" = "복제";
 "manager.moveToGroup" = "그룹으로 이동";
@@ -258,6 +260,13 @@
 "groupeditor.save" = "그룹 저장";
 "groupeditor.error.emptyName" = "그룹 이름을 입력하세요.";
 "groupeditor.error.duplicate" = "“%@” 그룹이 이미 있습니다.";
+"groupeditor.triggerPrefix" = "트리거 접두사";
+"groupeditor.triggerPrefix.placeholder" = "예: :w.";
+"groupeditor.triggerSuffix" = "트리거 접미사";
+"groupeditor.triggerSuffix.placeholder" = "예: ;";
+"groupeditor.affixes.inheritedPreview" = "상속: %1$@  →  적용: %2$@";
+"groupeditor.affixes.effectivePreview" = "적용: %@";
+"groupeditor.error.affixTooLong" = "조합된 트리거 “%1$@”이(가) %2$d자 제한을 초과합니다.";
 "editor.delimiterMode" = "구분자 모드";
 "editor.delimiterMode.inherit" = "그룹 기본값 (%@)";
 "editor.delimiterMode.inherited" = "상속됨";
@@ -276,6 +285,8 @@
 "editor.propagateCase" = "트리거 대소문자 따르기";
 "editor.regex" = "정규식";
 "editor.regex.help" = "선형 시간 정규식으로 이 트리거를 일치시킵니다. (?P<name>...) 및 (?<name>...) 캡처를 지원하며, 일정한 저지연을 위해 전후방 탐색과 역참조는 비활성화됩니다.";
+"editor.ignoreGroupAffixes" = "그룹 접사 무시";
+"editor.ignoreGroupAffixes.help" = "그룹의 접두사 및 접미사를 상속하지 않고 이 스니펫의 원래 트리거로 확장합니다.";
 "editor.wordBoundary" = "단어 경계";
 "editor.wordBoundary.inert" = "이 트리거에는 적용되지 않습니다 — “%@”(으)로 시작하므로 입력하는 즉시 실행됩니다. 접두사가 이미 경계 역할을 합니다.";
 "editor.trigger.regexRule" = "선형 시간 정규식 트리거입니다. (?P<id>\\d+) 같은 이름 있는 그룹은 {{id}}로 확장됩니다.";

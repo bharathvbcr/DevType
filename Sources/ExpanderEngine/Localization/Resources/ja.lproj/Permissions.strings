@@ -32,6 +32,8 @@
 "ax.groupeditor.expansionMode" = "デフォルトの展開モード";
 "ax.groupeditor.delimiterSet" = "区切り文字";
 "ax.groupeditor.customDelimiters" = "カスタム区切り文字";
+"ax.groupeditor.triggerPrefix" = "グループのトリガー接頭辞";
+"ax.groupeditor.triggerSuffix" = "グループのトリガー接尾辞";
 "ax.editor.delimiterMode" = "区切りモード";
 "ax.fillin.form" = "入力フィールド";
 "ax.fillin.preview" = "ライブ入力プレビュー";

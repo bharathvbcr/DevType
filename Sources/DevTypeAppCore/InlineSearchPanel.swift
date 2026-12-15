@@ -490,7 +490,8 @@ final class SearchHitCellView: NSView {
     func configureSnippet(with hit: SearchHit, jumpNumber: Int?) {
         let loc = LocalizationManager.shared
         let tint = hit.snippet.enabled ? DevTypeTheme.accent : DevTypeTheme.statusGray
-        let triggerText = hit.snippet.triggerKeyword.isEmpty ? "·" : hit.snippet.triggerKeyword
+        let resolvedTrigger = hit.effectiveTrigger
+        let triggerText = resolvedTrigger.isEmpty ? "·" : resolvedTrigger
 
         if let attributed = Self.highlighted(
             triggerText,
@@ -503,7 +504,7 @@ final class SearchHitCellView: NSView {
         } else {
             triggerPill.update(text: triggerText, tint: tint)
         }
-        triggerPill.toolTip = hit.snippet.triggerKeyword.isEmpty ? nil : hit.snippet.triggerKeyword
+        triggerPill.toolTip = resolvedTrigger.isEmpty ? nil : resolvedTrigger
 
         let titleColor = hit.snippet.enabled ? DevTypeTheme.textPrimary : DevTypeTheme.textTertiary
         titleLabel.textColor = titleColor
@@ -561,9 +562,9 @@ final class SearchHitCellView: NSView {
 
         installJumpCap(jumpNumber)
 
-        let spokenTrigger = hit.snippet.triggerKeyword.isEmpty
+        let spokenTrigger = resolvedTrigger.isEmpty
             ? loc.s("ax.noTrigger")
-            : hit.snippet.triggerKeyword
+            : resolvedTrigger
         let spokenDetail = hit.snippet.isImageSnippet ? loc.s("ax.searchRow.image") : previewText
         let labelKey = hit.snippet.enabled ? "ax.searchRow" : "ax.searchRow.disabled"
         dtApplyRowAccessibility(
@@ -1255,9 +1256,9 @@ final class InlineSearchController: NSViewController, NSTableViewDataSource, NST
             }
             return base
         case .snippet(let hit):
-            let spokenTrigger = hit.snippet.triggerKeyword.isEmpty
+            let spokenTrigger = hit.effectiveTrigger.isEmpty
                 ? loc.s("ax.noTrigger")
-                : hit.snippet.triggerKeyword
+                : hit.effectiveTrigger
             let labelKey = hit.snippet.enabled ? "ax.searchRow" : "ax.searchRow.disabled"
             return loc.s(labelKey, spokenTrigger, hit.snippet.displayTitle, hit.groupName)
         }
