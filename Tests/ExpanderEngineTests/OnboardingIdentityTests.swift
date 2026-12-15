@@ -362,14 +362,98 @@ final class OnboardingIdentityTests: XCTestCase {
         )
     }
 
-    func testIsInstalledAtPreferredPathOnlyAcceptsCanonicalApplicationsBundle() {
+    func testIsInstalledAtPreferredPathAcceptsSystemUserAndNestedApplicationsBundles() {
+        let home = "/Users/tester"
         XCTAssertTrue(ProcessIdentity.isInstalledAtPreferredPath(bundlePath: "/Applications/DevType.app"))
         XCTAssertTrue(ProcessIdentity.isInstalledAtPreferredPath(bundlePath: "/Applications/DevType.app/"))
+        XCTAssertTrue(ProcessIdentity.isInstalledAtPreferredPath(bundlePath: "/Applications/Utilities/DevType.app"))
+        XCTAssertTrue(
+            ProcessIdentity.isInstalledAtPreferredPath(
+                bundlePath: "/Users/tester/Applications/DevType.app",
+                homeDirectory: home
+            )
+        )
+        XCTAssertTrue(
+            ProcessIdentity.isInstalledAtPreferredPath(
+                bundlePath: "/Users/tester/Applications/Tools/DevType.app",
+                homeDirectory: home
+            )
+        )
 
         XCTAssertFalse(ProcessIdentity.isInstalledAtPreferredPath(bundlePath: "/Volumes/DevType/DevType.app"))
-        XCTAssertFalse(ProcessIdentity.isInstalledAtPreferredPath(bundlePath: "/Users/tester/Downloads/DevType.app"))
-        XCTAssertFalse(ProcessIdentity.isInstalledAtPreferredPath(bundlePath: "/Users/tester/DevType/.build/DevType.app"))
-        XCTAssertFalse(ProcessIdentity.isInstalledAtPreferredPath(bundlePath: "/tmp/build/DevType"))
-        XCTAssertFalse(ProcessIdentity.isInstalledAtPreferredPath(bundlePath: ""))
+        XCTAssertFalse(
+            ProcessIdentity.isInstalledAtPreferredPath(
+                bundlePath: "/Users/tester/Downloads/DevType.app",
+                homeDirectory: home
+            )
+        )
+        XCTAssertFalse(
+            ProcessIdentity.isInstalledAtPreferredPath(
+                bundlePath: "/private/var/folders/xx/abc/T/AppTranslocation/12345678-1234-1234-1234-1234567890AB/d/DevType.app",
+                homeDirectory: home
+            )
+        )
+        XCTAssertFalse(
+            ProcessIdentity.isInstalledAtPreferredPath(
+                bundlePath: "/Users/tester/DevType/.build/DevType.app",
+                homeDirectory: home
+            )
+        )
+        XCTAssertFalse(
+            ProcessIdentity.isInstalledAtPreferredPath(
+                bundlePath: "/Applications/.build/DevType.app",
+                homeDirectory: home
+            )
+        )
+        XCTAssertFalse(ProcessIdentity.isInstalledAtPreferredPath(bundlePath: "/tmp/DevType.app", homeDirectory: home))
+        XCTAssertFalse(ProcessIdentity.isInstalledAtPreferredPath(bundlePath: "/tmp/build/DevType", homeDirectory: home))
+        XCTAssertFalse(
+            ProcessIdentity.isInstalledAtPreferredPath(
+                bundlePath: "/ApplicationsFake/DevType.app",
+                homeDirectory: home
+            )
+        )
+        XCTAssertFalse(
+            ProcessIdentity.isInstalledAtPreferredPath(
+                bundlePath: "/Users/tester/ApplicationsFake/DevType.app",
+                homeDirectory: home
+            )
+        )
+        XCTAssertFalse(
+            ProcessIdentity.isInstalledAtPreferredPath(
+                bundlePath: "/Applications/../tmp/DevType.app",
+                homeDirectory: home
+            )
+        )
+        XCTAssertFalse(
+            ProcessIdentity.isInstalledAtPreferredPath(
+                bundlePath: "/Users/tester/Applications/../Downloads/DevType.app",
+                homeDirectory: home
+            )
+        )
+        XCTAssertFalse(ProcessIdentity.isInstalledAtPreferredPath(bundlePath: "/Applications/DevType", homeDirectory: home))
+        XCTAssertFalse(ProcessIdentity.isInstalledAtPreferredPath(bundlePath: "", homeDirectory: home))
+    }
+
+    func testIsInstalledAtPreferredPathRejectsSymlinkPointingToTransientFolder() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-preferred-path-symlink-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let fakeHome = root.appendingPathComponent("Home", isDirectory: true)
+        let userApps = fakeHome.appendingPathComponent("Applications", isDirectory: true)
+        let transientTarget = root.appendingPathComponent("Downloads/DevType.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: userApps, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: transientTarget, withIntermediateDirectories: true)
+
+        let symlinkURL = userApps.appendingPathComponent("DevType.app")
+        try FileManager.default.createSymbolicLink(at: symlinkURL, withDestinationURL: transientTarget)
+
+        XCTAssertFalse(
+            ProcessIdentity.isInstalledAtPreferredPath(
+                bundlePath: symlinkURL.path,
+                homeDirectory: fakeHome.path
+            )
+        )
     }
 }
