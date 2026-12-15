@@ -312,7 +312,6 @@ final class PermissionRecoveryController: NSViewController {
         pane.orientation = .vertical
         pane.alignment = .leading
         pane.spacing = 14
-        pane.detachesHiddenViews = true
         pane.translatesAutoresizingMaskIntoConstraints = false
         statusPane = pane
 
@@ -446,7 +445,6 @@ final class PermissionRecoveryController: NSViewController {
 
         pane.addArrangedSubview(statusCard)
         pane.addArrangedSubview(settingsFallbackLabel)
-        pane.addArrangedSubview(dragCompanion.drawerView)
         pane.addArrangedSubview(accessCard)
         pane.addArrangedSubview(inputCard)
         pane.addArrangedSubview(postCard)
@@ -454,7 +452,7 @@ final class PermissionRecoveryController: NSViewController {
         pane.addArrangedSubview(toggle)
         pane.addArrangedSubview(extendedGuidanceLabel)
 
-        for card in [statusCard, dragCompanion.drawerView, accessCard, inputCard, postCard] {
+        for card in [statusCard, accessCard, inputCard, postCard] {
             card.trailingAnchor.constraint(equalTo: pane.trailingAnchor).isActive = true
         }
         actionRow.trailingAnchor.constraint(equalTo: pane.trailingAnchor).isActive = true

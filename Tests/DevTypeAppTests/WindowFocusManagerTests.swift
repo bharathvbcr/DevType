@@ -223,7 +223,7 @@ final class WindowFocusManagerTests: XCTestCase {
         XCTAssertEqual(vc.focusManagerForTesting.totalObserverCount, 0)
     }
 
-    func testPermissionOnboardingAttachesFocusManagerAndIncludesAnchoredDrawerWhenShown() {
+    func testPermissionOnboardingAttachesFocusManagerAndLeavesTheDragCompanionInItsOwnFloatingPanel() {
         let snapshot = PermissionSnapshot(
             canListenTap: false,
             canUseAX: false,
@@ -248,15 +248,30 @@ final class WindowFocusManagerTests: XCTestCase {
         XCTAssertFalse(window.autorecalculatesKeyViewLoop)
         XCTAssertGreaterThan(onboarding.focusManagerForTesting.activeViews.count, 1)
 
-        // Show the anchored permission guide drawer and verify its controls join the key-view loop.
+        // The drag companion stays a floating non-activating panel beside System Settings (an
+        // inline drawer would sit behind System Settings). Its controls form the panel's own
+        // closed loop, and the onboarding window's loop must not reach into it.
         onboarding.dragCompanionForTesting.show(for: .accessibility)
+        defer { onboarding.dragCompanionForTesting.dismiss() }
         flushMainQueue()
 
+        let companion = onboarding.dragCompanionForTesting
+        let companionPanel = companion.panelForTesting
+        XCTAssertNotNil(companionPanel)
+        XCTAssertFalse(companionPanel === window)
+        let companionControls: [NSView?] = [
+            companion.draggableViewForTesting,
+            companion.revealButtonForTesting,
+            companion.copyPathButtonForTesting,
+            companion.closeButtonForTesting
+        ]
+        let companionLoop = companion.keyViewLoopForTesting
         let active = onboarding.focusManagerForTesting.activeViews
-        XCTAssertTrue(active.contains(where: { $0 === onboarding.dragCompanionForTesting.draggableViewForTesting }))
-        XCTAssertTrue(active.contains(where: { $0 === onboarding.dragCompanionForTesting.revealButtonForTesting }))
-        XCTAssertTrue(active.contains(where: { $0 === onboarding.dragCompanionForTesting.copyPathButtonForTesting }))
-        XCTAssertTrue(active.contains(where: { $0 === onboarding.dragCompanionForTesting.closeButtonForTesting }))
+        for control in companionControls {
+            let control = try? XCTUnwrap(control)
+            XCTAssertTrue(companionLoop.contains(where: { $0 === control }))
+            XCTAssertFalse(active.contains(where: { $0 === control }))
+        }
 
         if let first = active.first {
             _ = walkClosedKeyViewLoop(startingAt: first)

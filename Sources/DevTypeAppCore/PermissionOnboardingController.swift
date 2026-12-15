@@ -449,7 +449,6 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
             bodyLabel,
             sandboxContainer,
             statusLabel,
-            dragCompanion.drawerView,
             limitedModeBanner,
             anomalyBanner,
             troubleshootingSeparator,
