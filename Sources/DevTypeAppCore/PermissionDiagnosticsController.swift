@@ -505,6 +505,14 @@ final class PermissionDiagnosticsController: NSViewController {
         )
         refreshLogsButton = refreshButton
 
+        // CapsuleButton hugs its title at required priority. These rows are stretched to the
+        // card's width (fillEqually + the width constraints below), so required hugging would
+        // instead pin the card — and through it the whole Recovery window content — to the sum
+        // of the button titles, squeezing every wrapping label above into a narrow column.
+        for button in [copyButton, exportButton, reportButton, refreshButton] {
+            button.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        }
+
         let primaryRow = NSStackView(views: [copyButton, exportButton])
         primaryRow.orientation = .horizontal
         primaryRow.spacing = 10
