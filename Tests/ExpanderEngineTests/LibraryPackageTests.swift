@@ -112,7 +112,11 @@ final class LibraryPackageTests: XCTestCase {
         XCTAssertNotNil(result.backupURL, "migration must preserve a pre-save-as backup")
         XCTAssertTrue(FileManager.default.fileExists(atPath: legacyFile.path),
                       "legacy loose file must remain intact on disk")
-        XCTAssertEqual(defaults.string(forKey: SnippetStore.DeviceStateKey.storeLocationPath), expectedPackage.path)
+        XCTAssertEqual(
+            defaults.string(forKey: SnippetStore.DeviceStateKey.storeLocationPath),
+            LibraryPackage.snippetsFileURL(in: expectedPackage).path,
+            "the persisted location is the package's snippets.json, which a pre-package build can open"
+        )
     }
 
     func testLinkToPackageURLAdoptsPackageSnippets() throws {
@@ -133,7 +137,10 @@ final class LibraryPackageTests: XCTestCase {
         XCTAssertTrue(result.success, "link failed: \(result.message ?? "no message")")
         XCTAssertEqual(store.activePackageURL, pkg)
         XCTAssertEqual(store.loadGroups().flatMap(\.snippets).map(\.triggerKeyword), [":rem"])
-        XCTAssertEqual(defaults.string(forKey: SnippetStore.DeviceStateKey.storeLocationPath), pkg.path)
+        XCTAssertEqual(
+            defaults.string(forKey: SnippetStore.DeviceStateKey.storeLocationPath),
+            LibraryPackage.snippetsFileURL(in: pkg).path
+        )
     }
 
     // MARK: - 3. AppMuteStore & SyncedPreferencesStore Package Sync
@@ -143,43 +150,45 @@ final class LibraryPackageTests: XCTestCase {
         try LibraryPackage.ensurePackageStructure(at: pkg)
 
         // Populate both portable and device-local keys in isolated UserDefaults.
-        defaults.set(true, forKey: "devtype.soundEnabled")
-        defaults.set("ko", forKey: "devtype.language")
+        defaults.set(true, forKey: VoicePreferences.soundFeedbackKey)
+        defaults.set("ko", forKey: LocalizationManager.deviceKey)
         defaults.set("/should/never/sync/DevTypeLibrary.devtype", forKey: SnippetStore.DeviceStateKey.storeLocationPath)
-        defaults.set(true, forKey: "devtype.secrets.requireBiometry")
-        defaults.set(true, forKey: "devtype.onboardingCompleted")
-        defaults.set(true, forKey: "devtype.scripts.enabled")
+        defaults.set(true, forKey: ScriptMacroPreferences.requireBiometryKey)
+        defaults.set(true, forKey: "devtype.onboarding.completed")
+        defaults.set(true, forKey: ScriptMacroPreferences.enabledKey)
 
-        let prefsStore = SyncedPreferencesStore(defaults: defaults, directory: pkg, watchPackage: false)
-        let snapshot = prefsStore.capturePortableSnapshot()
-        XCTAssertEqual(snapshot.values["devtype.soundEnabled"], .bool(true))
-        XCTAssertEqual(snapshot.values["devtype.language"], .string("ko"))
-        XCTAssertNil(snapshot.values[SnippetStore.DeviceStateKey.storeLocationPath])
-        XCTAssertNil(snapshot.values["devtype.secrets.requireBiometry"])
-        XCTAssertNil(snapshot.values["devtype.onboardingCompleted"])
-        XCTAssertNil(snapshot.values["devtype.scripts.enabled"])
+        let localA = try makeSubdir("prefs-local-a")
+        let prefsStore = SyncedPreferencesStore(defaults: defaults, localDirectory: localA)
+        let snapshot = prefsStore.currentSnapshot()
+        XCTAssertEqual(snapshot.voiceSoundFeedback, true)
+        XCTAssertEqual(snapshot.appLanguageRawValue, "ko")
 
-        prefsStore.syncLocalDefaultsToPackage()
+        prefsStore.adoptLibraryDirectory(pkg, migrateExisting: true)
         let prefsFile = LibraryPackage.preferencesFileURL(in: pkg)
         XCTAssertTrue(FileManager.default.fileExists(atPath: prefsFile.path))
+        let written = String(decoding: try Data(contentsOf: prefsFile), as: UTF8.self)
+        for deviceLocal in ["/should/never/sync", "requireBiometry", "onboarding", "scriptMacros.enabled", "storeLocationPath"] {
+            XCTAssertFalse(written.contains(deviceLocal), "preferences.json leaked \(deviceLocal)")
+        }
 
         // Simulate a second Mac reading preferences.json into a clean UserDefaults suite.
         let secondSuite = "devtype.package.tests.mac2.\(UUID().uuidString)"
         let secondDefaults = try XCTUnwrap(UserDefaults(suiteName: secondSuite))
         defer { secondDefaults.removePersistentDomain(forName: secondSuite) }
 
-        let secondPrefsStore = SyncedPreferencesStore(defaults: secondDefaults, directory: pkg, watchPackage: false)
-        secondPrefsStore.reloadFromDisk()
-        XCTAssertTrue(secondDefaults.bool(forKey: "devtype.soundEnabled"))
-        XCTAssertEqual(secondDefaults.string(forKey: "devtype.language"), "ko")
+        let secondPrefsStore = SyncedPreferencesStore(defaults: secondDefaults, localDirectory: try makeSubdir("prefs-local-b"))
+        secondPrefsStore.adoptLibraryDirectory(pkg, migrateExisting: false)
+        XCTAssertTrue(secondDefaults.bool(forKey: VoicePreferences.soundFeedbackKey))
+        XCTAssertEqual(secondDefaults.string(forKey: LocalizationManager.deviceKey), "ko")
         XCTAssertNil(secondDefaults.string(forKey: SnippetStore.DeviceStateKey.storeLocationPath))
+        XCTAssertNil(secondDefaults.object(forKey: ScriptMacroPreferences.requireBiometryKey))
 
         // AppMuteStore inside the package.
         let muteURL = LibraryPackage.mutedAppsFileURL(in: pkg)
         let muteStoreA = AppMuteStore(fileURL: muteURL)
-        muteStoreA.add("com.example.SecretApp")
+        muteStoreA.mute("com.example.SecretApp")
         let muteStoreB = AppMuteStore(fileURL: muteURL)
-        XCTAssertEqual(muteStoreB.bundleIdentifiers, ["com.example.SecretApp"])
+        XCTAssertEqual(muteStoreB.allMuted(), ["com.example.SecretApp"])
     }
 
     // MARK: - 4. ImageAttachmentStore Evicted iCloud Prefetch
@@ -365,7 +374,7 @@ final class LibraryPackageTests: XCTestCase {
         )
         let groups = [SnippetGroup(name: "General", snippets: [imageOnlySnippet, textSnippet])]
         let mutedApps = ["com.apple.Terminal"]
-        let snapshot = SyncedPreferencesSnapshot(values: ["devtype.soundEnabled": .bool(true)])
+        let snapshot = SyncedPreferencesSnapshot(voiceSoundFeedback: true)
 
         // 1. Export & import .devtype package bundle.
         let exportedPkg = root.appendingPathComponent("Exported.devtype", isDirectory: true)
@@ -432,5 +441,110 @@ final class LibraryPackageTests: XCTestCase {
         let result = try DevTypeJSONImporter.importPackage(pkg, imageStore: ImageAttachmentStore(directory: dstImages))
         XCTAssertEqual(result.imageCount, 0)
         XCTAssertEqual(result.skippedImage, 1)
+    }
+
+    // MARK: - Upgrade and downgrade safety
+
+    func testPersistedPackageLocationIsAJSONFileAnOlderBuildCanOpen() throws {
+        let home = try makeSubdir("downgrade-home")
+        let store = SnippetStore(
+            location: .init(fileURL: home.appendingPathComponent("snippets.json"), expectsExistingLibrary: false),
+            deviceDefaults: defaults,
+            localSupportDirectory: home,
+            watcherFactory: { _ in nil },
+            muteStore: AppMuteStore(localDirectory: home),
+            preferencesStore: SyncedPreferencesStore(defaults: defaults, localDirectory: home)
+        )
+        XCTAssertTrue(store.saveGroups([SnippetGroup(name: "General", snippets: [
+            SnippetModel(title: "Keep", triggerKeyword: ":keep", replacementText: "kept")
+        ])]).didSave)
+        let cloud = try makeSubdir("downgrade-cloud")
+        XCTAssertTrue(store.saveSnippetsAs(toDirectory: cloud).success)
+
+        let persisted = try XCTUnwrap(defaults.string(forKey: SnippetStore.DeviceStateKey.storeLocationPath))
+        var isDirectory: ObjCBool = true
+        XCTAssertTrue(FileManager.default.fileExists(atPath: persisted, isDirectory: &isDirectory))
+        XCTAssertFalse(isDirectory.boolValue, "an older build opens this path as a file")
+        let document = try SnippetStore.decodeDocument(from: Data(contentsOf: URL(fileURLWithPath: persisted)))
+        XCTAssertEqual(document.groups.flatMap(\.snippets).map(\.triggerKeyword), [":keep"])
+
+        // Both spellings resolve to the same library in this build.
+        let package = LibraryPackage.packageURL(in: cloud)
+        XCTAssertEqual(SnippetStore.resolveLocation(environment: [:], defaults: defaults).fileURL.path, persisted)
+        defaults.set(package.path, forKey: SnippetStore.DeviceStateKey.storeLocationPath)
+        XCTAssertEqual(SnippetStore.resolveLocation(environment: [:], defaults: defaults).fileURL.path, persisted)
+    }
+
+    func testMuteListStaysInApplicationSupportWhileTheLibraryIsALooseSyncedFile() throws {
+        let local = try makeSubdir("upgrade-support")
+        let looseSyncFolder = try makeSubdir("upgrade-icloud")
+        try JSONEncoder().encode(["com.example.Kept"])
+            .write(to: local.appendingPathComponent(LibraryPackage.mutedAppsFileName))
+
+        let previous = SnippetStore.activeLibraryDirectory
+        SnippetStore.setActiveLibraryDirectory(looseSyncFolder)
+        defer { SnippetStore.setActiveLibraryDirectory(previous) }
+
+        let muteStore = AppMuteStore(localDirectory: local)
+        XCTAssertEqual(muteStore.allMuted(), ["com.example.Kept"],
+                       "an upgrade with a loose synced library must keep reading the existing mute list")
+        XCTAssertFalse(muteStore.isFollowingLibraryPackage)
+        XCTAssertEqual(muteStore.activeFileURL.deletingLastPathComponent().standardizedFileURL,
+                       local.standardizedFileURL)
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: looseSyncFolder.appendingPathComponent(LibraryPackage.mutedAppsFileName).path
+        ))
+
+        let prefs = SyncedPreferencesStore(defaults: defaults, localDirectory: local)
+        XCTAssertFalse(prefs.isFollowingLibraryPackage)
+    }
+
+    func testRelocationMovesOnlyItsOwnSidecarsAndOnlyIntoAPackage() throws {
+        let home = try makeSubdir("sidecar-home")
+        try JSONEncoder().encode(["com.example.Local"])
+            .write(to: home.appendingPathComponent(LibraryPackage.mutedAppsFileName))
+        let previous = SnippetStore.activeLibraryDirectory
+        defer { SnippetStore.setActiveLibraryDirectory(previous) }
+        // A local library, as at launch; an earlier test may have left a package active.
+        SnippetStore.setActiveLibraryDirectory(home)
+        let muteStore = AppMuteStore(localDirectory: home)
+        let prefsStore = SyncedPreferencesStore(defaults: defaults, localDirectory: home)
+        let store = SnippetStore(
+            location: .init(fileURL: home.appendingPathComponent("snippets.json"), expectsExistingLibrary: false),
+            deviceDefaults: defaults,
+            localSupportDirectory: home,
+            watcherFactory: { _ in nil },
+            muteStore: muteStore,
+            preferencesStore: prefsStore
+        )
+        XCTAssertEqual(muteStore.allMuted(), ["com.example.Local"])
+        let sharedMuteFile = AppMuteStore.shared.activeFileURL
+
+        // Into a package: the injected stores follow it and carry the local list along.
+        let cloud = try makeSubdir("sidecar-cloud")
+        XCTAssertTrue(store.saveSnippetsAs(toDirectory: cloud).success)
+        let package = LibraryPackage.packageURL(in: cloud)
+        XCTAssertTrue(muteStore.isFollowingLibraryPackage)
+        XCTAssertTrue(prefsStore.isFollowingLibraryPackage)
+        XCTAssertEqual(AppMuteStore(fileURL: LibraryPackage.mutedAppsFileURL(in: package)).allMuted(),
+                       ["com.example.Local"])
+        XCTAssertEqual(AppMuteStore.shared.activeFileURL, sharedMuteFile,
+                       "a relocation must not move the process-wide mute store")
+
+        // A mute made while syncing comes back when the library leaves the package.
+        muteStore.mute("com.example.Synced")
+        let looseFolder = try makeSubdir("sidecar-loose")
+        let looseFile = looseFolder.appendingPathComponent(SnippetStore.syncedFileName)
+        try SnippetStore.exportLibraryData(groups: [SnippetGroup(name: "Loose", snippets: [])]).write(to: looseFile)
+        XCTAssertTrue(store.linkToSnippets(at: looseFile).success)
+        XCTAssertFalse(muteStore.isFollowingLibraryPackage)
+        XCTAssertFalse(prefsStore.isFollowingLibraryPackage)
+        XCTAssertEqual(muteStore.activeFileURL.deletingLastPathComponent().standardizedFileURL,
+                       home.standardizedFileURL)
+        XCTAssertEqual(AppMuteStore(fileURL: home.appendingPathComponent(LibraryPackage.mutedAppsFileName)).allMuted(),
+                       ["com.example.Local", "com.example.Synced"])
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: looseFolder.appendingPathComponent(LibraryPackage.mutedAppsFileName).path
+        ), "a loose synced .json library never receives the mute list")
     }
 }

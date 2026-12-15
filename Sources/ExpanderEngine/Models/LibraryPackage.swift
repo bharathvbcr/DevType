@@ -13,7 +13,7 @@ import Foundation
 ///
 /// Live `secrets.enc` and the device-local encryption key never enter the package.
 public enum LibraryPackage {
-    public static let pathExtension = "devtype"
+    public static let fileExtension = "devtype"
     public static let defaultPackageName = "DevTypeLibrary.devtype"
     public static let utiIdentifier = "com.devtype.library-package"
 
@@ -21,23 +21,25 @@ public enum LibraryPackage {
     public static let imagesDirectoryName = "Images"
     public static let mutedAppsFileName = "muted-apps.json"
     public static let preferencesFileName = "preferences.json"
-    public static let syncVaultFileName = "secrets.syncvault"
+    public static let secretSyncVaultFileName = "secrets.syncvault"
 
-    public static let maxMetadataMemberBytes = 4 * 1_024 * 1_024
+    public static let maxSidecarBytes = 4 * 1_024 * 1_024
 
-    public enum ReadError: Error, Equatable {
+    /// Why a package member could not be read. `notRegularFile` covers a symlink, FIFO, device
+    /// or directory at a member path (opened with `O_NOFOLLOW`, checked with `fstat`).
+    public enum MemberReadError: Error, Equatable {
         case notFileURL
-        case symlinkOrSpecialFile
-        case oversized(byteCount: Int, limit: Int)
+        case notRegularFile
+        case oversized
         case unreadable
     }
 
     public static func isPackageURL(_ url: URL) -> Bool {
-        url.pathExtension.lowercased() == pathExtension
+        url.pathExtension.lowercased() == fileExtension
     }
 
     public static func isPackageZipURL(_ url: URL) -> Bool {
-        url.lastPathComponent.lowercased().hasSuffix(".\(pathExtension).zip")
+        url.lastPathComponent.lowercased().hasSuffix(".\(fileExtension).zip")
     }
 
     public static func packageURL(in parentDirectory: URL, name: String = defaultPackageName) -> URL {
@@ -57,29 +59,29 @@ public enum LibraryPackage {
 
     public static func resolveSnippetsFileURL(from url: URL) -> URL {
         if isPackageURL(url) {
-            return snippetsURL(in: url)
+            return snippetsFileURL(in: url)
         }
         return url
     }
 
-    public static func snippetsURL(in packageURL: URL) -> URL {
+    public static func snippetsFileURL(in packageURL: URL) -> URL {
         packageURL.appendingPathComponent(snippetsFileName, isDirectory: false)
     }
 
-    public static func imagesURL(in packageURL: URL) -> URL {
+    public static func imagesDirectoryURL(in packageURL: URL) -> URL {
         packageURL.appendingPathComponent(imagesDirectoryName, isDirectory: true)
     }
 
-    public static func mutedAppsURL(in packageURL: URL) -> URL {
+    public static func mutedAppsFileURL(in packageURL: URL) -> URL {
         packageURL.appendingPathComponent(mutedAppsFileName, isDirectory: false)
     }
 
-    public static func preferencesURL(in packageURL: URL) -> URL {
+    public static func preferencesFileURL(in packageURL: URL) -> URL {
         packageURL.appendingPathComponent(preferencesFileName, isDirectory: false)
     }
 
-    public static func syncVaultURL(in packageURL: URL) -> URL {
-        packageURL.appendingPathComponent(syncVaultFileName, isDirectory: false)
+    public static func secretSyncVaultURL(in packageURL: URL) -> URL {
+        packageURL.appendingPathComponent(secretSyncVaultFileName, isDirectory: false)
     }
 
     public static func isLegacyLooseSnippetsLocation(_ url: URL) -> Bool {
@@ -90,21 +92,21 @@ public enum LibraryPackage {
     public static func ensurePackageStructure(at packageURL: URL) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: packageURL, withIntermediateDirectories: true)
-        try fm.createDirectory(at: imagesURL(in: packageURL), withIntermediateDirectories: true)
+        try fm.createDirectory(at: imagesDirectoryURL(in: packageURL), withIntermediateDirectories: true)
     }
 
     /// Opens a package member without following symlinks (`O_NOFOLLOW`), verifies with `fstat`
-    /// that it is a regular file within `maximumBytes`, and reads at most `maximumBytes` bytes.
-    public static func readBoundedMember(at url: URL, maximumBytes: Int) throws -> Data {
-        guard url.isFileURL else { throw ReadError.notFileURL }
-        guard maximumBytes >= 0 else { throw ReadError.oversized(byteCount: 0, limit: maximumBytes) }
+    /// that it is a regular file within `maxBytes`, and reads at most `maxBytes` bytes.
+    public static func readBoundedMember(at url: URL, maxBytes: Int) throws -> Data {
+        guard url.isFileURL else { throw MemberReadError.notFileURL }
+        guard maxBytes >= 0 else { throw MemberReadError.oversized }
 
         let fd = open(url.path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else {
             if errno == ELOOP {
-                throw ReadError.symlinkOrSpecialFile
+                throw MemberReadError.notRegularFile
             }
-            throw ReadError.unreadable
+            throw MemberReadError.unreadable
         }
 
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
@@ -112,22 +114,19 @@ public enum LibraryPackage {
 
         var info = stat()
         guard fstat(fd, &info) == 0 else {
-            throw ReadError.unreadable
+            throw MemberReadError.unreadable
         }
         guard (info.st_mode & S_IFMT) == S_IFREG else {
-            throw ReadError.symlinkOrSpecialFile
+            throw MemberReadError.notRegularFile
         }
         guard info.st_size >= 0 else {
-            throw ReadError.unreadable
+            throw MemberReadError.unreadable
         }
-        if info.st_size > Int64(maximumBytes) {
-            throw ReadError.oversized(
-                byteCount: Int(min(info.st_size, Int64(Int.max))),
-                limit: maximumBytes
-            )
+        if info.st_size > Int64(maxBytes) {
+            throw MemberReadError.oversized
         }
 
-        let readLimit = maximumBytes == Int.max ? Int.max : maximumBytes + 1
+        let readLimit = maxBytes == Int.max ? Int.max : maxBytes + 1
         var data = Data()
         do {
             while data.count < readLimit {
@@ -139,31 +138,31 @@ public enum LibraryPackage {
                 data.append(chunk)
             }
         } catch {
-            throw ReadError.unreadable
+            throw MemberReadError.unreadable
         }
 
-        guard data.count <= maximumBytes else {
-            throw ReadError.oversized(byteCount: data.count, limit: maximumBytes)
+        guard data.count <= maxBytes else {
+            throw MemberReadError.oversized
         }
         return data
     }
 
     /// Performs a coordinated read of a package member using `NSFileCoordinator` and `O_NOFOLLOW`.
-    public static func coordinatedReadMember(at url: URL, maximumBytes: Int) throws -> Data {
+    public static func coordinatedReadMember(at url: URL, maxBytes: Int) throws -> Data {
         var result: Data?
         var readError: Error?
         var coordinationError: NSError?
         let coordinator = NSFileCoordinator(filePresenter: nil)
         coordinator.coordinate(readingItemAt: url, options: [], error: &coordinationError) { actualURL in
             do {
-                result = try readBoundedMember(at: actualURL, maximumBytes: maximumBytes)
+                result = try readBoundedMember(at: actualURL, maxBytes: maxBytes)
             } catch {
                 readError = error
             }
         }
         if let coordinationError { throw coordinationError }
         if let readError { throw readError }
-        guard let result else { throw ReadError.unreadable }
+        guard let result else { throw MemberReadError.unreadable }
         return result
     }
 

@@ -5,6 +5,10 @@ public final class AppMuteStore {
     public static let shared = AppMuteStore()
 
     private let explicitFileURL: URL?
+    /// Where `muted-apps.json` lives whenever the library is not a `.devtype` package: the
+    /// Application Support directory every earlier build used. A loose synced `.json` library
+    /// never takes the mute list with it, so an upgrade keeps reading the user's existing file.
+    private let localDirectory: URL
     private var adoptedDirectory: URL?
     private let lock = NSLock()
     /// Serializes disk persistence so the write order equals the mutation order.
@@ -30,28 +34,40 @@ public final class AppMuteStore {
         AXContextChecker.shared.frontmostApplicationBundleIdentifier()
     }
 
-    public init(fileURL: URL? = nil) {
+    public init(fileURL: URL? = nil, localDirectory: URL = SupportDirectory.devType) {
+        self.localDirectory = localDirectory
         if let fileURL {
             let parent = fileURL.deletingLastPathComponent()
             try? FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
             self.explicitFileURL = fileURL
         } else {
             self.explicitFileURL = nil
-            let dir = Self.defaultDirectory()
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         }
-        mutedBundleIDs = Self.loadFromDisk(fileURL: resolvedFileURL())
+        let initialURL = resolvedFileURL()
+        if explicitFileURL == nil {
+            try? FileManager.default.createDirectory(
+                at: initialURL.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+        }
+        mutedBundleIDs = Self.loadFromDisk(fileURL: initialURL)
     }
 
     public var activeFileURL: URL {
         resolvedFileURL()
     }
 
-    private static func defaultDirectory() -> URL {
-        if let active = SnippetStore.activeLibraryDirectory {
+    /// The active library's `.devtype` package when there is one, otherwise `localDirectory`.
+    private func defaultDirectory() -> URL {
+        if let active = SnippetStore.activeLibraryDirectory, LibraryPackage.isPackageURL(active) {
             return active
         }
-        return SupportDirectory.devType
+        return localDirectory
+    }
+
+    /// True while the list is read from and written to a `.devtype` package.
+    public var isFollowingLibraryPackage: Bool {
+        explicitFileURL == nil && LibraryPackage.isPackageURL(resolvedFileURL().deletingLastPathComponent())
     }
 
     private func resolvedFileURL() -> URL {
@@ -64,7 +80,15 @@ public final class AppMuteStore {
         if let adopted {
             return adopted.appendingPathComponent(LibraryPackage.mutedAppsFileName)
         }
-        return Self.defaultDirectory().appendingPathComponent(LibraryPackage.mutedAppsFileName)
+        return defaultDirectory().appendingPathComponent(LibraryPackage.mutedAppsFileName)
+    }
+
+    /// The library left its `.devtype` package (Stop Syncing, or a link to a loose `.json`).
+    /// The mute list returns to `localDirectory`, carrying the package's current list there so
+    /// mutes made while syncing are kept. A store that was not following a package is untouched.
+    public func releaseLibraryPackage() {
+        guard isFollowingLibraryPackage else { return }
+        adoptLibraryDirectory(localDirectory, migrateExisting: true)
     }
 
     /// Switches the active mute store to `directory` (typically a `.devtype` package or the
@@ -276,7 +300,7 @@ public final class AppMuteStore {
         } else if let adopted = adoptedDirectory {
             url = adopted.appendingPathComponent(LibraryPackage.mutedAppsFileName)
         } else {
-            url = Self.defaultDirectory().appendingPathComponent(LibraryPackage.mutedAppsFileName)
+            url = defaultDirectory().appendingPathComponent(LibraryPackage.mutedAppsFileName)
         }
         persistenceQueue.async {
             if let override {
@@ -318,7 +342,7 @@ public final class AppMuteStore {
         }
         if let data = try? LibraryPackage.coordinatedReadMember(
             at: fileURL,
-            maximumBytes: LibraryPackage.maxMetadataMemberBytes
+            maxBytes: LibraryPackage.maxSidecarBytes
         ), let decoded = try? JSONDecoder().decode([String].self, from: data) {
             return Set(decoded.filter { !$0.isEmpty })
         }

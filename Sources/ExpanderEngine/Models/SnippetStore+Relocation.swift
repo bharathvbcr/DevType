@@ -7,6 +7,14 @@ extension SnippetStore {
     /// Resolves the target `snippets.json` URL and persisted `DeviceStateKey.storeLocationPath`
     /// for a `saveSnippetsAs(toDirectory:)` call. When `directory` is already a `.devtype` package
     /// URL, writes inside it; otherwise creates `DevTypeLibrary.devtype` inside `directory`.
+    /// The value written to `DeviceStateKey.storeLocationPath`: always the `snippets.json` file,
+    /// including the one inside a `.devtype` package, never the package directory. Every build
+    /// before packages reads this key as a JSON file path, so a downgrade keeps opening the same
+    /// library instead of failing on a directory. `resolveLocation` accepts either form.
+    static func persistedLocationPath(forLibraryFile libraryFile: URL) -> String {
+        libraryFile.path
+    }
+
     private static func packageTarget(forDirectory directory: URL) -> (packageURL: URL, snippetsFileURL: URL) {
         let packageURL = LibraryPackage.isPackageURL(directory)
             ? directory
@@ -28,7 +36,7 @@ extension SnippetStore {
             to: target,
             expectsExistingLibrary: true,
             backupKind: .preSaveAs,
-            persistLocationPath: packageURL.path,
+            persistLocationPath: Self.persistedLocationPath(forLibraryFile: target),
             ensurePackageDirectory: packageURL,
             cancellation: nil,
             materializationTimeout: Self.ubiquitousDownloadTimeout,
@@ -83,7 +91,7 @@ extension SnippetStore {
                 to: target,
                 expectsExistingLibrary: true,
                 backupKind: .preSaveAs,
-                persistLocationPath: packageURL.path,
+                persistLocationPath: Self.persistedLocationPath(forLibraryFile: target),
                 ensurePackageDirectory: packageURL,
                 cancellation: cancellation,
                 materializationTimeout: materializationTimeout,
@@ -111,7 +119,7 @@ extension SnippetStore {
             to: target,
             expectsExistingLibrary: true,
             backupKind: .preSaveAs,
-            persistLocationPath: packageURL.path,
+            persistLocationPath: Self.persistedLocationPath(forLibraryFile: target),
             ensurePackageDirectory: packageURL,
             preserveSourcePreSaveAsBackup: true,
             cancellation: nil,
@@ -140,7 +148,7 @@ extension SnippetStore {
                 to: target,
                 expectsExistingLibrary: true,
                 backupKind: .preSaveAs,
-                persistLocationPath: packageURL.path,
+                persistLocationPath: Self.persistedLocationPath(forLibraryFile: target),
                 ensurePackageDirectory: packageURL,
                 preserveSourcePreSaveAsBackup: true,
                 cancellation: cancellation,
@@ -776,7 +784,7 @@ extension SnippetStore {
         progress: ((RelocationStage) -> Void)?
     ) -> RelocationResult {
         let target = LibraryPackage.resolveSnippetsFileURL(from: rawTarget)
-        let persistedPath = LibraryPackage.packageURL(forLibraryFile: target)?.path ?? target.path
+        let persistedPath = Self.persistedLocationPath(forLibraryFile: target)
         reportProgress(.preflight, to: progress)
         if cancellation?.isCancelled == true {
             return RelocationResult(
@@ -975,8 +983,15 @@ extension SnippetStore {
         // Switch the active image directory without duplicating the migration pass.
         imageStore.adoptLibraryLocation(fileURL, migratingFrom: nil, migrate: false)
         let activeDir = fileURL.deletingLastPathComponent()
-        AppMuteStore.shared.adoptLibraryDirectory(activeDir, migrateExisting: migratePackageSidecars)
-        SyncedPreferencesStore.shared.adoptLibraryDirectory(activeDir, migrateExisting: migratePackageSidecars)
+        // Only a `.devtype` package carries the mute list and preferences. Any other target
+        // (a loose synced `.json`, the local default) leaves them in Application Support.
+        if LibraryPackage.isPackageURL(activeDir) {
+            muteStore.adoptLibraryDirectory(activeDir, migrateExisting: migratePackageSidecars)
+            preferencesStore.adoptLibraryDirectory(activeDir, migrateExisting: migratePackageSidecars)
+        } else {
+            muteStore.releaseLibraryPackage()
+            preferencesStore.releaseLibraryPackage()
+        }
         if LibraryPackage.isPackageURL(activeDir), trustworthy, hardFailure() == nil {
             imageStore.prefetchReferencedImages(in: groups)
         }

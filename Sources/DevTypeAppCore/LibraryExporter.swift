@@ -344,15 +344,15 @@ enum LibraryExporter {
             try SnippetExporter.writeDevTypePackage(
                 from: groups,
                 to: url,
-                mutedApps: AppMuteStore.shared.bundleIdentifiers,
-                preferences: SyncedPreferencesStore.shared.capturePortableSnapshot(),
+                mutedApps: AppMuteStore.shared.allMuted(),
+                preferences: SyncedPreferencesStore.shared.currentSnapshot(),
                 options: options
             )
         case .devTypePackageZip:
             try SnippetExporter.devTypePackageZipData(
                 from: groups,
-                mutedApps: AppMuteStore.shared.bundleIdentifiers,
-                preferences: SyncedPreferencesStore.shared.capturePortableSnapshot(),
+                mutedApps: AppMuteStore.shared.allMuted(),
+                preferences: SyncedPreferencesStore.shared.currentSnapshot(),
                 options: options
             ).write(to: url, options: .atomic)
         case .devTypeArchive:

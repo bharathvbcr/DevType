@@ -368,7 +368,9 @@ final class StoreRelocationTests: XCTestCase {
         let targetImage = LibraryPackage.imagesDirectoryURL(in: targetPackage)
             .appendingPathComponent("pic.png")
         XCTAssertEqual(try Data(contentsOf: targetImage), imagePayload)
-        XCTAssertEqual(defaults.string(forKey: SnippetStore.DeviceStateKey.storeLocationPath), targetPackage.path)
+        // The snippets.json inside the package, not the package directory: a pre-package build
+        // reads this key as a JSON file path (see SnippetStore.persistedLocationPath).
+        XCTAssertEqual(defaults.string(forKey: SnippetStore.DeviceStateKey.storeLocationPath), targetFile.path)
     }
 
     func testSaveSnippetsAsAsyncTimesOutWhenEvictedFilesNeverMaterialize() throws {

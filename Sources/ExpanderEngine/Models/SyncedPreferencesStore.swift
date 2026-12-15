@@ -86,6 +86,10 @@ public final class SyncedPreferencesStore {
     ]
 
     private let explicitFileURL: URL?
+    /// Where `preferences.json` resolves when the library is not a `.devtype` package. Nothing is
+    /// written there: outside a package the portable preferences stay in `UserDefaults` only, as
+    /// in every earlier build (`syncCurrentDefaultsToPackageIfActive` writes only into a package).
+    private let localDirectory: URL
     private let defaults: UserDefaults
     private let lock = NSLock()
     private let persistenceQueue = DispatchQueue(label: "devtype.syncedprefs.persist", qos: .utility)
@@ -95,8 +99,13 @@ public final class SyncedPreferencesStore {
     private var listeners: [() -> Void] = []
     private var preferencesObserver: NSObjectProtocol?
 
-    public init(fileURL: URL? = nil, defaults: UserDefaults = .standard) {
+    public init(
+        fileURL: URL? = nil,
+        defaults: UserDefaults = .standard,
+        localDirectory: URL = SupportDirectory.devType
+    ) {
         self.explicitFileURL = fileURL
+        self.localDirectory = localDirectory
         self.defaults = defaults
         if let fileURL {
             try? FileManager.default.createDirectory(
@@ -143,8 +152,28 @@ public final class SyncedPreferencesStore {
         if let adopted {
             return adopted.appendingPathComponent(LibraryPackage.preferencesFileName)
         }
-        let base = SnippetStore.activeLibraryDirectory ?? SupportDirectory.devType
-        return base.appendingPathComponent(LibraryPackage.preferencesFileName)
+        if let active = SnippetStore.activeLibraryDirectory, LibraryPackage.isPackageURL(active) {
+            return active.appendingPathComponent(LibraryPackage.preferencesFileName)
+        }
+        return localDirectory.appendingPathComponent(LibraryPackage.preferencesFileName)
+    }
+
+    /// True while portable preferences are synced through a `.devtype` package.
+    public var isFollowingLibraryPackage: Bool {
+        explicitFileURL == nil && LibraryPackage.isPackageURL(resolvedFileURL().deletingLastPathComponent())
+    }
+
+    /// The library left its `.devtype` package. Preferences stop syncing: the store points back
+    /// at `localDirectory` and stops watching, and `UserDefaults` keeps the values already applied.
+    public func releaseLibraryPackage() {
+        lock.lock()
+        guard explicitFileURL == nil else {
+            lock.unlock()
+            return
+        }
+        adoptedDirectory = localDirectory
+        lock.unlock()
+        restartWatcherIfNeeded(for: localDirectory)
     }
 
     /// Captures only allowlisted portable preferences from `defaults`.
@@ -366,7 +395,7 @@ public final class SyncedPreferencesStore {
         do {
             let data = try LibraryPackage.coordinatedReadMember(
                 at: fileURL,
-                maximumBytes: LibraryPackage.maxMetadataMemberBytes
+                maxBytes: LibraryPackage.maxSidecarBytes
             )
             return try decodeSnapshot(from: data)
         } catch {

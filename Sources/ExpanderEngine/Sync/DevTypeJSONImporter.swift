@@ -365,7 +365,7 @@ public enum DevTypeJSONImporter {
                 return nil
             }
             guard data.count <= ImageAttachmentStore.maxImportedImageBytes else {
-                throw ImageAttachmentStore.ImageError.oversizedImage(fileName)
+                throw ImageAttachmentStore.StoreError.oversizedImage(fileName)
             }
             return data
         }
