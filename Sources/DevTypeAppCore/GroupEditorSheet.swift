@@ -440,8 +440,8 @@ final class GroupEditorController: NSViewController, ModalSheetDirtyStateCheckin
     private let colorWell = NSColorWell()
     private var groupScope: SnippetAppScope = .unscoped
     private weak var scopeButton: NSButton?
-    private let expansionModeControl = NSSegmentedControl()
-    private let delimiterSetControl = NSSegmentedControl()
+    private let expansionModeControl = DevTypeTheme.makeSegmentedControl()
+    private let delimiterSetControl = DevTypeTheme.makeSegmentedControl()
     private let customDelimitersField = GlassTextField()
     private let delimiterHelpLabel = DevTypeTheme.makeLabel(
         "",
@@ -602,10 +602,11 @@ final class GroupEditorController: NSViewController, ModalSheetDirtyStateCheckin
             excludeURLs: existing?.excludeURLs ?? []
         )
         let scopeTitle = SnippetAppScopeSummary.chipTitle(scope: groupScope, loc: loc)
-        let scope = NSButton(
+        let scope = DevTypeTheme.makeButton(
             title: scopeTitle,
             target: self,
-            action: #selector(editScope)
+            action: #selector(editScope),
+            style: .caption2
         )
         scope.bezelStyle = .rounded
         scope.controlSize = .small

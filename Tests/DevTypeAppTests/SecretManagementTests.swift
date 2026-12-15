@@ -907,12 +907,13 @@ final class SecretManagementTests: XCTestCase {
             manager.vaultSyncDetailsButtonForTesting,
             "Tab order must visit vaultSyncBar controls after the lock status pill"
         )
+        // The in-memory store reports vault sync unprovisioned, so the switch is disabled and
+        // (PR #302: KeyViewLoop skips disabled controls) left out of the Tab loop with its stale
+        // link cleared; Tab goes from the sync details button straight to the banner action.
+        XCTAssertFalse(manager.isVaultSyncToggleEnabledForTesting)
+        XCTAssertNil(manager.vaultSyncSwitchForTesting.nextKeyView)
         XCTAssertEqual(
             manager.vaultSyncDetailsButtonForTesting.nextKeyView,
-            manager.vaultSyncSwitchForTesting
-        )
-        XCTAssertEqual(
-            manager.vaultSyncSwitchForTesting.nextKeyView,
             manager.enableProtectionButtonForTesting,
             "Visible banner action button must sit in the key view loop after vaultSyncBar"
         )
@@ -1564,6 +1565,87 @@ final class SecretManagementTests: XCTestCase {
         XCTAssertTrue(saveButton.isEnabled)
         XCTAssertEqual(saveButton.title, loc.s("secrets.save"))
         XCTAssertTrue(savingStatusStack.isHidden)
+    }
+
+    func testSecretEditorPreservesNameAndTagsFocusDuringTouchIDLock() throws {
+        let suite = "SecretManagementTests.lockFocus.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let stub = StubBiometricAuthenticator(availability: .biometry("Touch ID"), outcomes: [.authorized, .authorized])
+        let gate = BiometricGate(authenticator: stub, defaults: defaults)
+        let coordinator = SecretAccessCoordinator(gate: gate)
+
+        let secret = SecretModel(title: "Deploy Token", tags: ["prod"])
+        let editor = SecretEditorController(
+            existing: secret,
+            store: try store(secrets: [secret]),
+            resources: Values().access,
+            revealStoredValue: { _, completion in
+                gate.authorize(reason: "reveal") { _ in
+                    completion(.success(.secret("synthetic-stored-secret")))
+                }
+            },
+            announce: { _, _ in },
+            secretAccessCoordinator: coordinator,
+            onDismiss: {}
+        )
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: SecretEditorSheet.panelSize),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentViewController = editor
+        defer { window.close() }
+        _ = editor.view
+
+        func isFocused(_ field: NSTextField) -> Bool {
+            window.firstResponder === field || window.firstResponder === field.currentEditor()
+        }
+
+        // Reveal secret, then focus nameField and trigger Touch ID lock.
+        try revealButton(editor).performClick(nil)
+        XCTAssertEqual(editor.revealedField.stringValue, "synthetic-stored-secret")
+        XCTAssertTrue(window.makeFirstResponder(editor.nameField))
+        XCTAssertTrue(isFocused(editor.nameField))
+
+        gate.invalidate()
+        XCTAssertEqual(editor.revealedField.stringValue, "")
+        XCTAssertEqual(editor.valueField.stringValue, "")
+        XCTAssertTrue(isFocused(editor.nameField), "Touch ID lock must not hijack focus from nameField")
+
+        // Re-reveal secret, focus tagsField, and trigger Touch ID lock again.
+        try revealButton(editor).performClick(nil)
+        XCTAssertEqual(editor.revealedField.stringValue, "synthetic-stored-secret")
+        XCTAssertTrue(window.makeFirstResponder(editor.tagsField))
+        XCTAssertTrue(isFocused(editor.tagsField))
+
+        gate.invalidate()
+        XCTAssertEqual(editor.revealedField.stringValue, "")
+        XCTAssertEqual(editor.valueField.stringValue, "")
+        XCTAssertTrue(isFocused(editor.tagsField), "Touch ID lock must not hijack focus from tagsField")
+    }
+    func testKeyEpochBannerIconIsHiddenFromAccessibility() throws {
+        let store = try store()
+        let manager = SecretManagerViewController(
+            store: store,
+            onCopy: { _ in },
+            onRepair: {}
+        )
+        _ = manager.view
+
+        let banner = try XCTUnwrap(
+            descendants(manager.view).first { $0.identifier?.rawValue == "secrets.keyEpochBanner" }
+        )
+        let icon = try XCTUnwrap(
+            descendants(banner).compactMap { $0 as? NSImageView }.first
+        )
+        XCTAssertFalse(
+            icon.isAccessibilityElement(),
+            "Decorative keyEpochBannerIcon must be hidden from VoiceOver"
+        )
     }
 
 }

@@ -182,6 +182,106 @@ final class ExpansionAccessibilityAnnouncerTests: XCTestCase {
         clock = clock.addingTimeInterval(1.5)
         announcer.announceExpansionRefused(.focusMoved)
         XCTAssertEqual(posted().count, 3)
+
+        // Pipeline refusal and silent failure announce distinct localized messages at high priority.
+        announcer.announceExpansionRefused(.pipelineRefused)
+        XCTAssertEqual(posted().count, 4)
+        XCTAssertEqual(posted()[3].priority, .high)
+        XCTAssertEqual(
+            posted()[3].message,
+            LocalizationManager.shared.s("ax.announce.expansion.refused.pipelineRefused")
+        )
+
+        announcer.announceExpansionRefused(.pipelineFailedSilent)
+        XCTAssertEqual(posted().count, 5)
+        XCTAssertEqual(posted()[4].priority, .high)
+        XCTAssertEqual(
+            posted()[4].message,
+            LocalizationManager.shared.s("ax.announce.expansion.refused.pipelineFailedSilent")
+        )
+    }
+
+    func testSearchAndAIInjectOutcomeHandlersAnnounceFailuresAndConfirmedSuccess() {
+        let delegate = AppDelegate()
+        let (announcer, _, posted) = makeAnnouncer(refusalCooldown: 0)
+
+        let secretSnippet = SnippetModel(
+            title: "Vault Secret Title",
+            label: "Vault Secret Label",
+            triggerKeyword: ";vault",
+            replacementText: "top-secret-payload-123",
+            isSecret: true
+        )
+
+        delegate.handleSearchExpansionInjectOutcome(.refused("target changed"), snippet: secretSnippet, announcer: announcer)
+        XCTAssertEqual(posted().count, 1)
+        XCTAssertEqual(posted()[0].priority, .high)
+        XCTAssertEqual(
+            posted()[0].message,
+            LocalizationManager.shared.s("ax.announce.expansion.refused.pipelineRefused")
+        )
+        XCTAssertFalse(posted()[0].message.contains("top-secret-payload-123"))
+        XCTAssertFalse(posted()[0].message.contains("Vault Secret"))
+
+        delegate.handleSearchExpansionInjectOutcome(.failedSilent, snippet: secretSnippet, announcer: announcer)
+        XCTAssertEqual(posted().count, 2)
+        XCTAssertEqual(posted()[1].priority, .high)
+        XCTAssertEqual(
+            posted()[1].message,
+            LocalizationManager.shared.s("ax.announce.expansion.refused.pipelineFailedSilent")
+        )
+
+        // `.postedUnverified` must not be announced as either a failure or a confirmed success.
+        delegate.handleSearchExpansionInjectOutcome(.postedUnverified, snippet: secretSnippet, announcer: announcer)
+        XCTAssertEqual(posted().count, 2)
+
+        let aiSnippet = SnippetModel(
+            title: "AI Transform",
+            triggerKeyword: "",
+            replacementText: "Sensitive rewritten paragraph body"
+        )
+
+        delegate.handleAIReplacementInjectOutcome(.succeeded, snippet: aiSnippet, announcer: announcer)
+        XCTAssertEqual(posted().count, 3)
+        XCTAssertEqual(posted()[2].priority, .medium)
+        XCTAssertEqual(
+            posted()[2].message,
+            LocalizationManager.shared.s("ax.announce.expansion.succeededWithTitle", "AI Transform")
+        )
+        XCTAssertFalse(posted()[2].message.contains("Sensitive rewritten"))
+
+        delegate.handleAIReplacementInjectOutcome(.refused("focus changed"), snippet: aiSnippet, announcer: announcer)
+        XCTAssertEqual(posted().count, 4)
+        XCTAssertEqual(posted()[3].priority, .high)
+        XCTAssertEqual(
+            posted()[3].message,
+            LocalizationManager.shared.s("ax.announce.expansion.refused.pipelineRefused")
+        )
+
+        delegate.handleAIReplacementInjectOutcome(.failedSilent, snippet: aiSnippet, announcer: announcer)
+        XCTAssertEqual(posted().count, 5)
+        XCTAssertEqual(posted()[4].priority, .high)
+        XCTAssertEqual(
+            posted()[4].message,
+            LocalizationManager.shared.s("ax.announce.expansion.refused.pipelineFailedSilent")
+        )
+
+        delegate.handleAIReplacementInjectOutcome(.postedUnverified, snippet: aiSnippet, announcer: announcer)
+        XCTAssertEqual(posted().count, 5)
+    }
+
+    func testDeliveryPathsWireInjectOutcomeHandlers() throws {
+        let deliverySource = try SourceTree.text("Sources/DevTypeAppCore/AppDelegate+Delivery.swift")
+        XCTAssertTrue(deliverySource.contains("self?.handleAIReplacementInjectOutcome(outcome, snippet: snippet)"))
+        XCTAssertTrue(deliverySource.contains("self?.handleSearchExpansionInjectOutcome(outcome, snippet: snippet)"))
+
+        let engineSource = try SourceTree.text("Sources/ExpanderEngine/Engine/EventTapEngine+Expansion.swift")
+        let deferredStart = try XCTUnwrap(engineSource.range(of: "func finishDeferredInject("))
+        let scriptStart = try XCTUnwrap(engineSource.range(of: "private func completeScriptMacroInject("))
+        let deferredBlock = String(engineSource[deferredStart.lowerBound..<scriptStart.lowerBound])
+        let scriptBlock = String(engineSource[scriptStart.lowerBound..<engineSource.endIndex])
+        XCTAssertTrue(deferredBlock.contains("self?.handlePipelineInjectOutcome(outcome, snippet: snippet)"))
+        XCTAssertTrue(scriptBlock.contains("self?.handlePipelineInjectOutcome(outcome, snippet: snippet)"))
     }
 
     // MARK: - Undo announcements
@@ -362,6 +462,8 @@ final class ExpansionAccessibilityAnnouncerTests: XCTestCase {
             "ax.announce.expansion.refused.inlineKey",
             "ax.announce.expansion.refused.userInput",
             "ax.announce.expansion.refused.fillInAborted",
+            "ax.announce.expansion.refused.pipelineRefused",
+            "ax.announce.expansion.refused.pipelineFailedSilent",
             "ax.announce.expansion.undoSucceeded",
             "ax.announce.expansion.undoFailed",
             "ax.announce.expansion.secureInputPaused",

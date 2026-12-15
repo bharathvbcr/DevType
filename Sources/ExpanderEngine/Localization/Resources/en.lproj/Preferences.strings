@@ -452,6 +452,7 @@
 "prefs.voice.speech.hint" = "Configure the local macOS voice and speaking cadence for on-device speech output. Nothing is sent over the network.";
 "prefs.voice.speech.voice" = "Voice";
 "prefs.voice.speech.voice.systemDefault" = "System Default";
+"prefs.voice.speech.section.novelty" = "Novelty Voices";
 "prefs.voice.speech.quality.enhanced" = "Enhanced";
 "prefs.voice.speech.quality.premium" = "Premium";
 "prefs.voice.speech.autoDetectLanguage" = "Auto-switch voice by language";

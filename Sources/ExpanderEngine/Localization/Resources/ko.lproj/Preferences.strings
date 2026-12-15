@@ -448,6 +448,7 @@
 "prefs.voice.speech.hint" = "온디바이스 음성 출력에 사용할 로컬 macOS 음성과 말하기 속도를 설정합니다. 네트워크로 전송되는 데이터는 없습니다.";
 "prefs.voice.speech.voice" = "음성";
 "prefs.voice.speech.voice.systemDefault" = "시스템 기본값";
+"prefs.voice.speech.section.novelty" = "노벨티 음성";
 "prefs.voice.speech.quality.enhanced" = "향상됨";
 "prefs.voice.speech.quality.premium" = "프리미엄";
 "prefs.voice.speech.autoDetectLanguage" = "언어에 따라 음성 자동 전환";

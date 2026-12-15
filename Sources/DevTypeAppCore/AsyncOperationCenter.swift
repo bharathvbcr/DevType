@@ -29,6 +29,16 @@ enum AsyncOperationProgress: Equatable, Sendable {
     }
 }
 
+/// Terminal outcome recorded when an `AsyncOperation` leaves `AsyncOperationCenter`.
+enum AsyncOperationTerminalOutcome: Equatable, Sendable {
+    /// Operation finished successfully.
+    case completed
+    /// Operation was cancelled (caller or `AsyncOperationCenter.cancel(id:)` already handled feedback).
+    case cancelled
+    /// Operation failed (caller is responsible for error toast/alert feedback).
+    case failed
+}
+
 /// Immutable snapshot of one live asynchronous operation.
 struct AsyncOperation: Identifiable, Equatable, Sendable {
     let id: UUID
@@ -88,6 +98,9 @@ final class AsyncOperationCenter {
     private var cancelHandlers: [UUID: @MainActor () -> Void] = [:]
     private var ownedTasks: [UUID: Task<Void, Never>] = [:]
     private var userCancelledIDs: Set<UUID> = []
+    private var terminalOutcomes: [UUID: AsyncOperationTerminalOutcome] = [:]
+    private var terminalOutcomeOrder: [UUID] = []
+    private static let maxRecordedTerminalOutcomes = 128
     private let observers = AsyncOperationObserverRegistry()
 
     init() {}
@@ -186,13 +199,35 @@ final class AsyncOperationCenter {
         notifyObservers()
     }
 
-    /// Marks an operation completed and clears its cancel handler and owned task.
-    func finish(id: UUID) {
+    /// Returns the recorded terminal outcome for a finished or cancelled operation, if known.
+    func terminalOutcome(for id: UUID) -> AsyncOperationTerminalOutcome? {
+        terminalOutcomes[id]
+    }
+
+    private func recordTerminalOutcome(_ outcome: AsyncOperationTerminalOutcome, for id: UUID) {
+        if terminalOutcomes[id] == nil {
+            terminalOutcomeOrder.append(id)
+        }
+        terminalOutcomes[id] = outcome
+        while terminalOutcomeOrder.count > Self.maxRecordedTerminalOutcomes {
+            let evicted = terminalOutcomeOrder.removeFirst()
+            terminalOutcomes.removeValue(forKey: evicted)
+        }
+    }
+
+    /// Marks an operation completed (or ended with `outcome`) and clears its cancel handler and owned task.
+    func finish(id: UUID, outcome: AsyncOperationTerminalOutcome = .completed) {
         ownedTasks.removeValue(forKey: id)
         cancelHandlers.removeValue(forKey: id)
-        userCancelledIDs.remove(id)
-        guard let index = operations.firstIndex(where: { $0.id == id }) else { return }
+        let wasUserCancelled = userCancelledIDs.remove(id) != nil
+        guard let index = operations.firstIndex(where: { $0.id == id }) else {
+            if wasUserCancelled {
+                recordTerminalOutcome(.cancelled, for: id)
+            }
+            return
+        }
         operations.remove(at: index)
+        recordTerminalOutcome(wasUserCancelled ? .cancelled : outcome, for: id)
         notifyObservers()
     }
 
@@ -207,6 +242,7 @@ final class AsyncOperationCenter {
         }
         let operation = operations.remove(at: index)
         userCancelledIDs.insert(id)
+        recordTerminalOutcome(.cancelled, for: id)
         let task = ownedTasks.removeValue(forKey: id)
         notifyObservers()
         handler()
@@ -229,7 +265,7 @@ final class AsyncOperationCenter {
         let activeIDs = operations.map(\.id)
         for id in activeIDs where !cancel(id: id) {
             ownedTasks.removeValue(forKey: id)?.cancel()
-            finish(id: id)
+            finish(id: id, outcome: .cancelled)
         }
     }
 

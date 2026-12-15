@@ -150,7 +150,7 @@ final class SnippetEditorGuideView: NSView, ThemeReactive {
         icon.translatesAutoresizingMaskIntoConstraints = false
         icon.image = DevTypeTheme.tintedSymbol("lightbulb", size: 11, weight: .semibold, color: DevTypeTheme.accentBright)
         icon.imageScaling = .scaleProportionallyUpOrDown
-        icon.setAccessibilityElement(false)
+        icon.dtSetAccessibilityElement(false)
 
         let titleLabel = DevTypeTheme.makeLabel(
             loc.s("guide.title"),
@@ -232,7 +232,7 @@ final class SnippetEditorGuideView: NSView, ThemeReactive {
 
         // §4: a labelled container whose children stay individually reachable —
         // the rule sentence and the four starter buttons are all real content.
-        setAccessibilityElement(true)
+        dtSetAccessibilityElement(true)
         setAccessibilityRole(NSAccessibility.Role.group)
         setAccessibilityLabel(loc.s("ax.editor.guide"))
 
@@ -313,18 +313,17 @@ final class SnippetEditorGuideView: NSView, ThemeReactive {
             button.image = DevTypeTheme.tintedSymbol(symbol, size: 9, weight: .bold, color: DevTypeTheme.accentBright)
             button.imagePosition = .imageLeading
         }
-        button.attributedTitle = NSAttributedString(
-            string: title,
-            attributes: [
-                .font: DevTypeTheme.font(.tiny, .semibold),
-                .foregroundColor: DevTypeTheme.accentBright
-            ]
+        button.setThemedAttributedTitle(
+            title,
+            style: .tiny,
+            weight: .semibold,
+            color: { DevTypeTheme.accentBright }
         )
         button.target = target
         button.action = action
         button.setAccessibilityRole(NSAccessibility.Role.button)
         button.setAccessibilityLabel(title)
-        button.heightAnchor.constraint(equalToConstant: 20).isActive = true
+        button.dtBindHeight(base: 20)
         return button
     }
 }
