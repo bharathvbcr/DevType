@@ -328,4 +328,72 @@ final class AppInjectionPolicyStoreTests: XCTestCase {
         XCTAssertEqual(snapshot.appPolicies["com.example.App"]?.backend, .unicode)
         XCTAssertNil(snapshot.appPolicies["com.devtype.DevType"])
     }
+
+    /// Upgrade with a `.devtype` library already active: earlier builds kept delivery rules only
+    /// in Application Support, so the package has no `injection-policies.json`. The store seeds it
+    /// from the local file once instead of loading empty defaults.
+    func testUpgradeWithAnActivePackageSeedsItFromTheLocalRulesOnce() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DevTypePolicySeed-\(UUID().uuidString)", isDirectory: true)
+        let localDir = root.appendingPathComponent("local", isDirectory: true)
+        let pkgDir = root.appendingPathComponent("Upgraded.devtype", isDirectory: true)
+        try FileManager.default.createDirectory(at: localDir, withIntermediateDirectories: true)
+        try LibraryPackage.ensurePackageStructure(at: pkgDir)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let localURL = localDir.appendingPathComponent(LibraryPackage.injectionPoliciesFileName)
+        try AppInjectionPolicyStore.encodeSnapshot(AppInjectionPolicySnapshot(
+            globalPolicy: AppInjectionPolicy(backend: .clipboard),
+            appPolicies: ["com.example.Existing": AppInjectionPolicy(backend: .unicode)]
+        )).write(to: localURL)
+
+        let previous = SnippetStore.activeLibraryDirectory
+        SnippetStore.setActiveLibraryDirectory(pkgDir)
+        defer { SnippetStore.setActiveLibraryDirectory(previous) }
+
+        let store = AppInjectionPolicyStore(localDirectory: localDir)
+        XCTAssertTrue(store.isFollowingLibraryPackage)
+        XCTAssertEqual(store.globalPolicy().backend, .clipboard)
+        XCTAssertEqual(store.policy(for: "com.example.Existing")?.backend, .unicode)
+        let packageURL = LibraryPackage.injectionPoliciesFileURL(in: pkgDir)
+        let seeded = try AppInjectionPolicyStore.decodeSnapshot(from: Data(contentsOf: packageURL))
+        XCTAssertEqual(seeded.appPolicies["com.example.Existing"]?.backend, .unicode)
+
+        // Once the package has its own rules they win; the local file is not re-applied.
+        store.removePolicy(for: "com.example.Existing")
+        try AppInjectionPolicyStore.encodeSnapshot(AppInjectionPolicySnapshot(
+            appPolicies: ["com.example.LaterLocal": AppInjectionPolicy(backend: .clipboard)]
+        )).write(to: localURL)
+        let relaunched = AppInjectionPolicyStore(localDirectory: localDir)
+        XCTAssertNil(relaunched.policy(for: "com.example.Existing"))
+        XCTAssertNil(relaunched.policy(for: "com.example.LaterLocal"))
+        XCTAssertEqual(relaunched.globalPolicy().backend, .clipboard)
+    }
+
+    /// Linking a package written by an older build (no `injection-policies.json`) keeps the
+    /// current rules and writes them into the package, instead of adopting empty defaults.
+    func testLinkingAPackageWithoutDeliveryRulesKeepsAndSeedsTheCurrentRules() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DevTypePolicyLinkSeed-\(UUID().uuidString)", isDirectory: true)
+        let localDir = root.appendingPathComponent("local", isDirectory: true)
+        let pkgDir = root.appendingPathComponent("Older.devtype", isDirectory: true)
+        try FileManager.default.createDirectory(at: localDir, withIntermediateDirectories: true)
+        try LibraryPackage.ensurePackageStructure(at: pkgDir)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let previous = SnippetStore.activeLibraryDirectory
+        SnippetStore.setActiveLibraryDirectory(localDir)
+        defer { SnippetStore.setActiveLibraryDirectory(previous) }
+
+        let store = AppInjectionPolicyStore(localDirectory: localDir)
+        store.setPolicy(AppInjectionPolicy(backend: .unicode), for: "com.example.Local")
+        store.adoptLibraryDirectory(pkgDir, migrateExisting: false)
+
+        XCTAssertTrue(store.isFollowingLibraryPackage)
+        XCTAssertEqual(store.policy(for: "com.example.Local")?.backend, .unicode)
+        let seeded = try AppInjectionPolicyStore.decodeSnapshot(
+            from: Data(contentsOf: LibraryPackage.injectionPoliciesFileURL(in: pkgDir))
+        )
+        XCTAssertEqual(seeded.appPolicies["com.example.Local"]?.backend, .unicode)
+    }
 }

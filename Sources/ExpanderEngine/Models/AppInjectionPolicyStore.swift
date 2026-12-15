@@ -193,7 +193,37 @@ public final class AppInjectionPolicyStore {
                 withIntermediateDirectories: true
             )
         }
-        document = Self.loadSnapshotFromDisk(fileURL: initialURL) ?? AppInjectionPolicySnapshot()
+        if explicitFileURL == nil,
+           let seeded = Self.seedPackageFromLocalRulesIfAbsent(
+               packageFileURL: initialURL,
+               localDirectory: localDirectory
+           ) {
+            document = seeded
+        } else {
+            document = Self.loadSnapshotFromDisk(fileURL: initialURL) ?? AppInjectionPolicySnapshot()
+        }
+    }
+
+    /// Builds before delivery rules travelled in `.devtype` packages kept them only in
+    /// `localDirectory`. When the active package has no `injection-policies.json` yet, carry the
+    /// local rules into it once, so upgrading with a package library does not silently switch the
+    /// user to empty defaults. Returns the seeded rules, or `nil` when nothing was seeded (not a
+    /// package, the package already has the file, or there are no local rules).
+    private static func seedPackageFromLocalRulesIfAbsent(
+        packageFileURL: URL,
+        localDirectory: URL
+    ) -> AppInjectionPolicySnapshot? {
+        let packageDirectory = packageFileURL.deletingLastPathComponent()
+        guard LibraryPackage.isPackageURL(packageDirectory),
+              packageDirectory.standardizedFileURL != localDirectory.standardizedFileURL,
+              !FileManager.default.fileExists(atPath: packageFileURL.path) else {
+            return nil
+        }
+        let localURL = localDirectory.appendingPathComponent(LibraryPackage.injectionPoliciesFileName)
+        guard let local = loadSnapshotFromDisk(fileURL: localURL) else { return nil }
+        saveToDisk(local, fileURL: packageFileURL, override: nil)
+        DevTypeLog.store.info("[Store] Seeded the library package's delivery rules from the local file")
+        return local
     }
 
     deinit {
@@ -265,7 +295,13 @@ public final class AppInjectionPolicyStore {
 
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 
-        if migrateExisting {
+        // A linked package written before delivery rules travelled has no file: keep the current
+        // rules and write them into it once, rather than adopting empty defaults.
+        let seedsAbsentPackage = !migrateExisting
+            && LibraryPackage.isPackageURL(directory)
+            && !FileManager.default.fileExists(atPath: targetURL.path)
+
+        if migrateExisting || seedsAbsentPackage {
             let written = DispatchSemaphore(value: 0)
             persistenceQueue.async {
                 Self.saveToDisk(currentSnapshot, fileURL: targetURL, override: override)
