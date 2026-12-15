@@ -109,6 +109,7 @@
 "ax.announce.bulkModeExited" = "Bulk actions bar hidden";
 "ax.announce.actionsOpened" = "Actions menu opened, %d options. %@";
 "ax.announce.actionsClosed" = "Actions menu closed";
+"ax.announce.activity.removed" = "Activity entry removed";
 "ax.announce.expansion.succeeded" = "Snippet expanded";
 "ax.announce.expansion.succeededWithTitle" = "Expanded %@";
 "ax.announce.expansion.secretSucceeded" = "Secret snippet expanded";

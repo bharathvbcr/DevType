@@ -255,6 +255,8 @@
 "support.bugReport.diagnosticsNote" = "If relevant, export redacted logs from Diagnostics (⌘⇧D) and attach the .txt file here.";
 "activity.clear.failed.title" = "Could Not Clear History";
 "activity.clear.failed.message" = "The activity history file could not be updated. Nothing was removed.";
+"activity.remove.failed.title" = "Could Not Remove Activity Entry";
+"activity.remove.failed.message" = "The activity history file could not be updated. The selected entry was not removed.";
 "activity.clear.confirm.message" = "Are you sure you want to clear your recent activity history? This cannot be undone.";
 "diagnostics.copy.failed.title" = "Could Not Copy Diagnostics";
 "diagnostics.copy.failed.message" = "The pasteboard refused the diagnostic report. Try again or open Permission Recovery to select the report manually.";
