@@ -323,9 +323,16 @@ final class LocalEndpointSecurityTests: XCTestCase {
 
     func testProductionReadDoesNotAwaitEachByte() throws {
         let source = try SourceTree.text("Sources/ExpanderEngine/Voice/LocalEndpointSecurity.swift")
-        let internalBody = try SourceTree.functionBody("using session: URLSession", in: source)
+        // PR #168 added a session-injected `stream(…using session:)` beside `data(…using session:)`,
+        // so the anchor names the return type; the streaming read is held to the same rule.
+        let internalBody = try SourceTree.functionBody(
+            "using session: URLSession\n    ) async throws -> (Data, URLResponse)", in: source
+        )
+        let internalStreamBody = try SourceTree.functionBody(
+            "using session: URLSession\n    ) async throws -> (AsyncThrowingStream", in: source
+        )
         let publicBody = try SourceTree.functionBody("public static func data(", in: source)
-        for body in [source, internalBody, publicBody] {
+        for body in [source, internalBody, internalStreamBody, publicBody] {
             XCTAssertFalse(
                 body.contains("for try await byte"),
                 "The bounded read must await one buffer at a time, not one byte"
