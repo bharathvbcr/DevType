@@ -183,7 +183,11 @@ final class LibrarySafetyBackupTests: XCTestCase {
         let store = makeStore(file: support.appendingPathComponent("snippets.json"), support: support)
         XCTAssertTrue(store.saveGroups([SnippetGroup(name: "G", snippets: [snippet("new")])]).didSave)
         let target = try dir("iCloud")
-        let existing = target.appendingPathComponent(SnippetStore.syncedFileName)
+        // Since PR #275 Save As writes a .devtype package inside the chosen folder, so the
+        // library it could replace lives there.
+        let packageURL = LibraryPackage.packageURL(in: target)
+        try LibraryPackage.ensurePackageStructure(at: packageURL)
+        let existing = LibraryPackage.snippetsFileURL(in: packageURL)
         let theirs = try libraryBytes("theirs")
         try theirs.write(to: existing)
         try blockBackups(support)
@@ -202,7 +206,11 @@ final class LibrarySafetyBackupTests: XCTestCase {
         let store = makeStore(file: support.appendingPathComponent("snippets.json"), support: support)
         XCTAssertTrue(store.saveGroups([SnippetGroup(name: "G", snippets: [snippet("new")])]).didSave)
         let target = try dir("iCloud")
-        let existing = target.appendingPathComponent(SnippetStore.syncedFileName)
+        // Since PR #275 Save As writes a .devtype package inside the chosen folder, so the
+        // library it could replace lives there.
+        let packageURL = LibraryPackage.packageURL(in: target)
+        try LibraryPackage.ensurePackageStructure(at: packageURL)
+        let existing = LibraryPackage.snippetsFileURL(in: packageURL)
         let theirs = try libraryBytes("theirs")
         try theirs.write(to: existing)
         try makeUnreadable(existing)
@@ -219,7 +227,11 @@ final class LibrarySafetyBackupTests: XCTestCase {
         let store = makeStore(file: support.appendingPathComponent("snippets.json"), support: support)
         XCTAssertTrue(store.saveGroups([SnippetGroup(name: "G", snippets: [snippet("new")])]).didSave)
         let target = try dir("iCloud")
-        let existing = target.appendingPathComponent(SnippetStore.syncedFileName)
+        // Since PR #275 Save As writes a .devtype package inside the chosen folder, so the
+        // library it could replace lives there.
+        let packageURL = LibraryPackage.packageURL(in: target)
+        try LibraryPackage.ensurePackageStructure(at: packageURL)
+        let existing = LibraryPackage.snippetsFileURL(in: packageURL)
         let theirs = try libraryBytes("theirs")
         try theirs.write(to: existing)
         try makeUnreadable(existing)
