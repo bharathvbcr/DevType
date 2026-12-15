@@ -427,34 +427,19 @@ extension SnippetEditorController {
         )
         container.translatesAutoresizingMaskIntoConstraints = false
 
-        let scroll = NSScrollView()
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.borderType = .noBorder
-        scroll.drawsBackground = false
-
-        replacementView.isRichText = false
-        replacementView.dtBindFont(style: .callout, family: .monospaced)
-        replacementView.textColor = DevTypeTheme.textPrimary
-        replacementView.backgroundColor = .clear
-        replacementView.insertionPointColor = DevTypeTheme.accentBright
-        replacementView.string = seed?.replacementText ?? ""
-        replacementView.delegate = self
-        replacementView.textContainerInset = NSSize(width: 6, height: 6)
-        replacementView.minSize = NSSize(width: 0, height: 0)
-        replacementView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-        replacementView.isVerticallyResizable = true
-        replacementView.isHorizontallyResizable = false
-        replacementView.autoresizingMask = [.width]
-        replacementView.textContainer?.containerSize = NSSize(
-            width: 400,
-            height: CGFloat.greatestFiniteMagnitude
+        let (scroll, _) = FormMultilineTextView.makeScrollableEditor(
+            textView: replacementView,
+            accessibilityLabel: loc.s("ax.editor.replacement"),
+            initialText: seed?.replacementText ?? "",
+            fontStyle: .callout,
+            fontFamily: .monospaced,
+            textContainerInset: NSSize(width: 6, height: 6),
+            initialContainerWidth: 400,
+            delegate: self,
+            beforeTabTraversal: { [weak self] _ in
+                self?.advanceToNextPlaceholder() ?? false
+            }
         )
-        replacementView.textContainer?.widthTracksTextView = true
-        // §4: an unlabelled NSTextView is announced only as "text entry area".
-        replacementView.setAccessibilityLabel(loc.s("ax.editor.replacement"))
-        scroll.documentView = replacementView
         replacementScroll = scroll
 
         let toolbarRule = DevTypeTheme.makeHairline()
