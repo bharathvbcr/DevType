@@ -1086,7 +1086,16 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
                 XCTAssertEqual(switches.count, 1)
                 let toggle = try XCTUnwrap(switches.first)
                 allowedSwitches.insert(ObjectIdentifier(toggle))
-                XCTAssertEqual(cell.accessibilityChildren() as? [NSView], [toggle])
+                // The row re-exposes its enable switch and, since #279, its pin toggle.
+                let children = try XCTUnwrap(cell.accessibilityChildren() as? [NSView])
+                XCTAssertEqual(children.count, 2)
+                XCTAssertTrue(children.first === toggle)
+                let pins = children.dropFirst().compactMap { $0 as? NSButton }
+                XCTAssertEqual(pins.count, 1)
+                for pin in pins {
+                    XCTAssertTrue(pin.isDescendant(of: cell))
+                    allowedSwitches.insert(ObjectIdentifier(pin))
+                }
             }
         }
         var groupRows: [NSView] = []
@@ -1167,6 +1176,8 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
         // 4. MacroPaletteController (header & macro rows)
         let macroController = MacroPaletteController(loc: loc, onPick: { _ in }, onCancel: {})
         _ = macroController.view
+        // Rows are built when the palette appears; build them as viewDidAppear would.
+        macroController.rebuild()
         var macroRows: [NSView] = []
         for row in 0..<macroController.numberOfRows(in: macroController.tableView) {
             if let cell = macroController.tableView(macroController.tableView, viewFor: nil, row: row) {
@@ -1306,18 +1317,23 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
             onCancel: {}
         )
         _ = macroController.view
+        // Rows are built when the palette appears; build them as viewDidAppear would.
+        macroController.rebuild()
         macroController.moveSelection(by: 1)
         XCTAssertFalse(macroRecorder.announced().isEmpty, "Arrow navigation in MacroPalette must announce selected macro")
 
         macroController.searchField.stringValue = "zzzz-no-macro-match"
         macroController.rebuild(announce: true)
         macroRecorder.flushCoalesced()
-        XCTAssertEqual(macroRecorder.announced().last?.0, loc.s("macros.empty"))
+        XCTAssertEqual(
+            macroRecorder.announced().last?.0,
+            "\(loc.s("macro.palette.empty")). \(loc.s("macro.palette.emptyHint"))"
+        )
 
         // 3. FillInBuilderController announces invalid part marker warning.
         let builderRecorder = makeAnnouncementRecorder()
         let builder = FillInBuilderController(
-            initial: FillInSpec(kind: .part, name: "Optional", content: "nested %%fillpart%%"),
+            initial: FillInSpec(kind: .part, name: "Optional", content: "nested %fillpartend%"),
             loc: loc,
             announcementCoordinator: builderRecorder.coordinator,
             onSave: { _ in },
@@ -1384,6 +1400,8 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
             onCancel: {}
         )
         _ = searchController.view
+        // Hits are loaded when the palette appears.
+        searchController.viewDidAppear()
         searchController.moveSelection(by: 1)
         XCTAssertFalse(searchRecorder.announced().isEmpty, "Arrow navigation in InlineSearch must announce newly selected row")
 
