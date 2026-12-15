@@ -35,6 +35,18 @@ jobs:
     permissions:
       contents: read
 
+  # Release-mode resource soak and live whisper-server profiling needs a registered
+  # [self-hosted, macOS, ARM64, devtype-gui-bench] runner. Until RESOURCE_SOAK_RUNNER is
+  # 'true' it is skipped and the release publishes without resource-soak-report.json
+  # (publish-release.sh treats that asset as optional). A failure when enabled blocks release.
+  resource-soak:
+    if: github.ref_type == 'tag' && vars.RESOURCE_SOAK_RUNNER == 'true'
+    uses: ./.github/workflows/resource-soak.yml
+    with:
+      release_tag: ${{ github.ref_name }}
+    permissions:
+      contents: read
+
   # Live Apple Intelligence eval needs a registered [self-hosted, macOS, ARM64, macos-26]
   # runner. Until the repository variable AI_EVAL_RUNNER is 'true' it is skipped, and it is
   # not in `release.needs`: a job queued for a runner that does not exist would hold every
@@ -49,7 +61,7 @@ jobs:
 
   release:
     name: Build & Publish Release
-    needs: [ci, baseline-benchmark]
+    needs: [ci, baseline-benchmark, resource-soak]
     # Protected GitHub environment restricted to v*.*.* tag refs holding:
     #   APPLE_DEVELOPER_ID_CERT_P12_BASE64, APPLE_DEVELOPER_ID_CERT_PASSWORD,
     #   APPLE_KEYCHAIN_PASSWORD, APPLE_NOTARY_KEY_ID, APPLE_NOTARY_ISSUER_ID,
@@ -68,7 +80,8 @@ jobs:
       always() &&
       github.ref_type == 'tag' &&
       needs.ci.result == 'success' &&
-      (needs.baseline-benchmark.result == 'success' || needs.baseline-benchmark.result == 'skipped')
+      (needs.baseline-benchmark.result == 'success' || needs.baseline-benchmark.result == 'skipped') &&
+      (needs.resource-soak.result == 'success' || needs.resource-soak.result == 'skipped')
     runs-on: macos-26
     timeout-minutes: 45
     steps:
@@ -83,6 +96,13 @@ jobs:
         with:
           name: macos-text-replacement-baseline
           path: benchmark-artifacts
+
+      - name: Download verified resource soak report artifact
+        if: needs.resource-soak.result == 'success'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: resource-soak-report
+          path: soak-artifacts
 
       - name: Check release notes exist
         # Fail before the cache restore and the multi-minute build.
@@ -192,16 +212,20 @@ jobs:
           DEVTYPE_RELEASE_TAG: ${{ github.ref_name }}
           DEVTYPE_REQUIRE_FOUNDATION_MODELS: '1'
           BASELINE_BENCH_RESULT: ${{ needs.baseline-benchmark.result }}
+          RESOURCE_SOAK_RESULT: ${{ needs.resource-soak.result }}
         run: |
           ./Scripts/release.sh
           if [[ "${BASELINE_BENCH_RESULT}" == "success" ]]; then
             cp benchmark-artifacts/macos-text-replacement-baseline.json dist/macos-text-replacement-baseline.json
           fi
+          if [[ "${RESOURCE_SOAK_RESULT}" == "success" ]]; then
+            cp soak-artifacts/resource-soak-report.json dist/resource-soak-report.json
+          fi
 
       - name: Collect provenance subjects
         id: provenance-subjects
-        # Every published asset is attested. The baseline JSON exists only when the
-        # self-hosted benchmark ran, so the list is built from what is on disk.
+        # Every published asset is attested. The baseline JSON and soak report exist only
+        # when their self-hosted jobs ran, so the list is built from what is on disk.
         run: |
           {
             echo "paths<<DEVTYPE_SUBJECTS"
@@ -210,6 +234,9 @@ jobs:
             echo "docs/benchmarks/devtype-claims.json"
             if [[ -f dist/macos-text-replacement-baseline.json ]]; then
               echo "dist/macos-text-replacement-baseline.json"
+            fi
+            if [[ -f dist/resource-soak-report.json ]]; then
+              echo "dist/resource-soak-report.json"
             fi
             echo "DEVTYPE_SUBJECTS"
           } >> "${GITHUB_OUTPUT}"
