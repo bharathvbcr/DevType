@@ -265,6 +265,11 @@ jobs:
         # Advisory: the release is already public when this runs. A refused write to main
         # (branch protection, a concurrent cask edit answering 409) falls back to a pull
         # request on chore/cask-<tag> and must not turn a published release red.
+        # That fallback PR is opened with GITHUB_TOKEN, so GitHub does not trigger CI
+        # workflows on it (push a commit or close/reopen it to run checks), and
+        # `gh pr create` only succeeds when the repository setting "Allow GitHub Actions
+        # to create and approve pull requests" is on. continue-on-error keeps either
+        # refusal from blocking the release.
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
