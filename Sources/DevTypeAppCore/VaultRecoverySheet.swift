@@ -326,6 +326,9 @@ final class VaultRecoveryViewController: NSViewController, NSTableViewDataSource
             color: DevTypeTheme.textTertiary,
             wrapping: true
         )
+        // A wrapping label still resists compression at its one-line width; at 1.5x text that
+        // width alone pushed the whole sheet past 540pt, so the action rows below could not wrap.
+        subtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let headingStack = NSStackView(views: [titleLabel, subtitleLabel])
         headingStack.orientation = .vertical
         headingStack.alignment = .leading
