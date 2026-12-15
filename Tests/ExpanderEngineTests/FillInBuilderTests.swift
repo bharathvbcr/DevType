@@ -82,4 +82,65 @@ final class FillInBuilderTests: XCTestCase {
             XCTAssertEqual(error as? FillInBuilder.BuilderError, .contentNotRepresentable)
         }
     }
+
+    // MARK: - Inline & trailing default= fillpopup parsing
+
+    func testParseFillPopupInlineDefaultInFirstMiddleAndLastPositions() {
+        XCTAssertEqual(
+            MacroParser.parse("%fillpopup:name=When:default=today:tomorrow:next week%"),
+            [.fillPopup(name: "When", options: ["today", "tomorrow", "next week"], defaultValue: "today")]
+        )
+        XCTAssertEqual(
+            MacroParser.parse("%fillpopup:name=When:yesterday:default=today:tomorrow%"),
+            [.fillPopup(name: "When", options: ["yesterday", "today", "tomorrow"], defaultValue: "today")]
+        )
+        XCTAssertEqual(
+            MacroParser.parse("%fillpopup:name=When:yesterday:tomorrow:default=today%"),
+            [.fillPopup(name: "When", options: ["yesterday", "tomorrow", "today"], defaultValue: "today")]
+        )
+    }
+
+    func testParseFillPopupUnnamedStartingWithDefault() {
+        XCTAssertEqual(
+            MacroParser.parse("%fillpopup:default=today:tomorrow%"),
+            [.fillPopup(name: "", options: ["today", "tomorrow"], defaultValue: "today")]
+        )
+    }
+
+    func testParseFillPopupLegacyTrailingDefaultAvoidsDuplicates() {
+        let token = FillInBuilder.fillPopup(name: "Tier", options: ["free", "pro"], defaultValue: "pro")
+        XCTAssertEqual(token, "%fillpopup:name=Tier:free:pro:default=pro%")
+        XCTAssertEqual(
+            MacroParser.parse(token),
+            [.fillPopup(name: "Tier", options: ["free", "pro"], defaultValue: "pro")]
+        )
+        XCTAssertEqual(
+            MacroParser.literal(of: .fillPopup(name: "Tier", options: ["free", "pro"], defaultValue: "pro")),
+            "%fillpopup:name=Tier:free:pro:default=pro%"
+        )
+    }
+
+    func testParseFillPopupMultipleAndEmptyDefaultSegmentsAndSizingHints() {
+        XCTAssertEqual(
+            MacroParser.parse("%fillpopup:name=When:width=120:height=40:default=:default=today:tomorrow:default=next week:today%"),
+            [.fillPopup(name: "When", options: ["today", "tomorrow", "next week"], defaultValue: "today")]
+        )
+        XCTAssertEqual(
+            MacroParser.parse("%fillpopup:name=Tier:free:pro:default=%"),
+            [.fillPopup(name: "Tier", options: ["free", "pro"], defaultValue: "")]
+        )
+    }
+
+    func testFillTextDefaultStillPreservesColons() {
+        XCTAssertEqual(
+            MacroParser.parse("%filltext:name=URL:default=https://example.com:8080%"),
+            [.fillText(name: "URL", defaultValue: "https://example.com:8080")]
+        )
+    }
+
+    func testPreviewAndSpeechRendererRespectInlineFillPopupDefault() {
+        let template = "Meet %fillpopup:name=When:yesterday:default=today:tomorrow%."
+        XCTAssertEqual(MacroPreview.render(template), "Meet today.")
+        XCTAssertEqual(SpeechMacroRenderer(labels: .init()).render(template), "Meet today.")
+    }
 }

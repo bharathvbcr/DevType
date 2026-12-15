@@ -7,7 +7,8 @@ import Foundation
 /// Supported syntax (verified against real TextExpander 5 data):
 ///   %filltext:name=X%  %filltext:name=X:default=Y%     single-line fill-in
 ///   %fillarea:name=X:default=Y%                        multi-line fill-in
-///   %fillpopup:name=X:option one:option two:default=Y% popup fill-in
+///   %fillpopup:name=X:default=option one:option two%   popup fill-in (inline default=)
+///   %fillpopup:name=X:option one:option two:default=Y% popup fill-in (trailing default=)
 ///   %fillpart:name=X:default=yes% ... %fillpartend%    optional section
 ///   %snippet:ABBREV%                                   nested snippet
 ///   %clipboard                                         current clipboard text
@@ -289,10 +290,12 @@ public enum MacroParser {
             return .shell(command: body)
         case "script":
             return .script(command: body)
-        case "filltext", "fillarea", "fillpopup", "fillpart":
+        case "fillpopup":
+            let parsed = parseFillPopupBody(body)
+            return .fillPopup(name: parsed.name, options: parsed.options, defaultValue: parsed.defaultValue)
+        case "filltext", "fillarea", "fillpart":
             var name = ""
             var defaultValue = ""
-            var options: [String] = []
             let beforeDefault: String
             if let clause = rangeOfDefaultClause(in: body) {
                 defaultValue = String(body[clause.upperBound...])
@@ -307,14 +310,11 @@ public enum MacroParser {
                     // Sizing hints are not modeled; `resolveNested` no longer re-serializes
                     // from the token model, so they survive nesting untouched (§3.6).
                     continue
-                } else if !part.isEmpty {
-                    options.append(part)
                 }
             }
             switch keyword {
             case "filltext": return .fillText(name: name, defaultValue: defaultValue)
             case "fillarea": return .fillArea(name: name, defaultValue: defaultValue)
-            case "fillpopup": return .fillPopup(name: name, options: options, defaultValue: defaultValue)
             case "fillpart":
                 let on = defaultValue.lowercased() != "no"
                 return .fillPartStart(name: name, defaultOn: on)
@@ -323,6 +323,38 @@ public enum MacroParser {
         default:
             return nil
         }
+    }
+
+    static func parseFillPopupBody(
+        _ body: String
+    ) -> (name: String, options: [String], defaultValue: String) {
+        var name = ""
+        var defaultValue = ""
+        var options: [String] = []
+        var seenOptions: Set<String> = []
+
+        for part in body.components(separatedBy: ":") {
+            if part.hasPrefix("name=") {
+                name = String(part.dropFirst("name=".count))
+            } else if part.hasPrefix("width=") || part.hasPrefix("height=") {
+                // Sizing hints are not modeled; `resolveNested` no longer re-serializes
+                // from the token model, so they survive nesting untouched (§3.6).
+                continue
+            } else if part.hasPrefix("default=") {
+                let value = String(part.dropFirst("default=".count))
+                guard !value.isEmpty else { continue }
+                if defaultValue.isEmpty {
+                    defaultValue = value
+                }
+                if seenOptions.insert(value).inserted {
+                    options.append(value)
+                }
+            } else if !part.isEmpty, seenOptions.insert(part).inserted {
+                options.append(part)
+            }
+        }
+
+        return (name, options, defaultValue)
     }
 
     private static func rangeOfDefaultClause(in body: String) -> Range<String.Index>? {

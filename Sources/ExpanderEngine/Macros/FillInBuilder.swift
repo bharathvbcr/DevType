@@ -228,21 +228,23 @@ public enum FillInBuilder {
                 guard let (body, afterClose) = scanFillBody(in: text, from: bodyStart, allowance: &allowance) else {
                     break
                 }
-                let parsed = parseFillBody(body)
                 switch keyword {
                 case "filltext":
+                    let parsed = parseFillBody(body)
                     let range = NSRange(i..<afterClose, in: text)
                     candidates.append(LocatedFillInToken(
                         range: range,
                         spec: FillInSpec(kind: .text, name: parsed.name, defaultValue: parsed.defaultValue)
                     ))
                 case "fillarea":
+                    let parsed = parseFillBody(body)
                     let range = NSRange(i..<afterClose, in: text)
                     candidates.append(LocatedFillInToken(
                         range: range,
                         spec: FillInSpec(kind: .area, name: parsed.name, defaultValue: parsed.defaultValue)
                     ))
                 case "fillpopup":
+                    let parsed = MacroParser.parseFillPopupBody(body)
                     let range = NSRange(i..<afterClose, in: text)
                     candidates.append(LocatedFillInToken(
                         range: range,
@@ -254,6 +256,7 @@ public enum FillInBuilder {
                         )
                     ))
                 case "fillpart":
+                    let parsed = parseFillBody(body)
                     let on = parsed.defaultValue.lowercased() != "no"
                     openParts.append((start: i, headerEnd: afterClose, name: parsed.name, includeByDefault: on))
                 default:
@@ -314,10 +317,9 @@ public enum FillInBuilder {
         return (String(text[bodyStart..<legacy]), text.index(after: legacy))
     }
 
-    private static func parseFillBody(_ body: String) -> (name: String, defaultValue: String, options: [String]) {
+    private static func parseFillBody(_ body: String) -> (name: String, defaultValue: String) {
         var name = ""
         var defaultValue = ""
-        var options: [String] = []
         let beforeDefault: String
         let token = "default="
         if body.hasPrefix(token) {
@@ -334,10 +336,8 @@ public enum FillInBuilder {
                 name = String(part.dropFirst("name=".count))
             } else if part.hasPrefix("width=") || part.hasPrefix("height=") {
                 continue
-            } else if !part.isEmpty {
-                options.append(part)
             }
         }
-        return (name, defaultValue, options)
+        return (name, defaultValue)
     }
 }
