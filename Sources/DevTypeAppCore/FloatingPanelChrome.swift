@@ -143,7 +143,9 @@ final class KeyViewLoopCoordinator {
 
     private var registeredSections: [[WeakView]] = []
     private var previousLoop: [WeakView] = []
-    private(set) var activeViews: [NSView] = []
+    /// The controls currently linked into the loop. Held weakly, like the registered sections, so
+    /// a loop owner (and a WindowFocusManager that outlives its window) never keeps views alive.
+    var activeViews: [NSView] { previousLoop.compactMap(\.view) }
 
     /// Returns `true` when `view` is visible and interactive enough to participate
     /// in keyboard traversal.
@@ -222,7 +224,6 @@ final class KeyViewLoopCoordinator {
         }
 
         previousLoop = active.map { WeakView(view: $0) }
-        activeViews = active
         return active
     }
 }
