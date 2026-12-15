@@ -254,9 +254,26 @@ public final class ProcessIdentity {
             || bundlePath.hasSuffix(".app/")
     }
 
-    public static func isInstalledAtPreferredPath(bundlePath: String) -> Bool {
+    public static func isInstalledAtPreferredPath(
+        bundlePath: String,
+        homeDirectory: String = FileManager.default.homeDirectoryForCurrentUser.path
+    ) -> Bool {
         guard !bundlePath.isEmpty else { return false }
-        return normalizedBundlePath(bundlePath) == normalizedBundlePath(preferredInstalledAppPath)
+        let normalizedBundle = normalizedBundlePath(bundlePath)
+        guard isPackagedAppBundle(bundlePath: normalizedBundle),
+              !isDevelopmentAppBundlePath(normalizedBundle) else { return false }
+
+        var allowedRoots = [normalizedBundlePath("/Applications")]
+        if !homeDirectory.isEmpty {
+            let userApplications = (homeDirectory as NSString).appendingPathComponent("Applications")
+            allowedRoots.append(normalizedBundlePath(userApplications))
+        }
+
+        return allowedRoots.contains { root in
+            guard !root.isEmpty else { return false }
+            let prefix = root.hasSuffix("/") ? root : root + "/"
+            return normalizedBundle.hasPrefix(prefix)
+        }
     }
 
     public static func normalizedBundlePath(_ path: String) -> String {
