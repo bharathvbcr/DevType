@@ -101,6 +101,10 @@ public enum SnippetImporter {
         case externalImageCleared(Int)
         case dynamicPlaceholderNotAdapted(Int)
         case executableSnippetsRequireApproval(Int)
+        case mutedAppsRestored(Int)
+        case preferencesRestored
+        case sidecarsSkipped
+        case encryptedSyncVaultNotRestored
 
         public func localizedDescription(using loc: LocalizationManager = .shared) -> String {
             switch self {
@@ -136,6 +140,14 @@ public enum SnippetImporter {
                 return loc.p("alert.import.note.dynamicPlaceholder", count: count, count)
             case .executableSnippetsRequireApproval(let count):
                 return loc.p("alert.import.note.executableReview", count: count, count)
+            case .mutedAppsRestored(let count):
+                return loc.p("alert.import.note.mutedAppsRestored", count: count, count)
+            case .preferencesRestored:
+                return loc.s("alert.import.note.preferencesRestored")
+            case .sidecarsSkipped:
+                return loc.s("alert.import.note.sidecarsSkipped")
+            case .encryptedSyncVaultNotRestored:
+                return loc.s("alert.import.note.encryptedSyncVaultNotRestored")
             }
         }
     }
@@ -306,8 +318,58 @@ public enum SnippetImporter {
         public let diagnostics: [ImportDiagnostic]
         /// Items refused at the size boundary (`SnippetImportLimits`).
         public let skippedOversized: Int
+        /// Decoded `muted-apps.json` sidecar from a `.devtype` or `.devtype.zip` package.
+        public let mutedApps: [String]?
+        /// Decoded `preferences.json` sidecar from a `.devtype` or `.devtype.zip` package.
+        public let preferences: SyncedPreferencesSnapshot?
+        /// True when the imported package also contained `secrets.syncvault` (never auto-restored).
+        public let hasEncryptedSyncVault: Bool
+
+        public init(
+            kind: SourceKind,
+            groups: [SnippetGroup],
+            snippetCount: Int,
+            imageCount: Int,
+            sourcePath: String,
+            notes: [ImportNote],
+            diagnostics: [ImportDiagnostic],
+            skippedOversized: Int,
+            mutedApps: [String]? = nil,
+            preferences: SyncedPreferencesSnapshot? = nil,
+            hasEncryptedSyncVault: Bool = false
+        ) {
+            self.kind = kind
+            self.groups = groups
+            self.snippetCount = snippetCount
+            self.imageCount = imageCount
+            self.sourcePath = sourcePath
+            self.notes = notes
+            self.diagnostics = diagnostics
+            self.skippedOversized = skippedOversized
+            self.mutedApps = mutedApps
+            self.preferences = preferences
+            self.hasEncryptedSyncVault = hasEncryptedSyncVault
+        }
 
         public var groupCount: Int { groups.count }
+
+        /// Returns a copy with additional commit-time notes appended (for example sidecar restore results).
+        public func appendingNotes(_ extraNotes: [ImportNote]) -> ImportResult {
+            guard !extraNotes.isEmpty else { return self }
+            return ImportResult(
+                kind: kind,
+                groups: groups,
+                snippetCount: snippetCount,
+                imageCount: imageCount,
+                sourcePath: sourcePath,
+                notes: notes + extraNotes,
+                diagnostics: diagnostics,
+                skippedOversized: skippedOversized,
+                mutedApps: mutedApps,
+                preferences: preferences,
+                hasEncryptedSyncVault: hasEncryptedSyncVault
+            )
+        }
     }
 
     /// Immutable, value-semantic result of reading and parsing one import source.
@@ -316,6 +378,12 @@ public enum SnippetImporter {
     /// a plan therefore cannot observe a changed, moved, or deleted source file.
     public struct ImportPlan: Equatable {
         public let result: ImportResult
+        /// Explicit opt-in flag indicating whether bundled `mutedApps` should be merged on commit.
+        public let restoreMutedApps: Bool
+        /// Explicit opt-in flag indicating whether bundled `preferences` should be applied on commit.
+        public let restorePreferences: Bool
+        /// True when this plan was assembled from multiple selected import sources.
+        public let isBatchImport: Bool
         private let stagedAttachments: [StagedAttachment]
         private let imageStore: ImageAttachmentStore
 
@@ -328,11 +396,29 @@ public enum SnippetImporter {
         public var notes: [ImportNote] { result.notes }
         public var diagnostics: [ImportDiagnostic] { result.diagnostics }
         public var skippedOversized: Int { result.skippedOversized }
+        public var mutedApps: [String]? { result.mutedApps }
+        public var preferences: SyncedPreferencesSnapshot? { result.preferences }
+        public var hasEncryptedSyncVault: Bool { result.hasEncryptedSyncVault }
+
+        /// Number of non-empty muted app bundle IDs bundled in the package sidecar.
+        public var restorableMutedAppCount: Int {
+            (result.mutedApps ?? [])
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+                .count
+        }
+
+        public var hasMutedAppsSidecar: Bool { restorableMutedAppCount > 0 }
+        public var hasPreferencesSidecar: Bool { result.preferences != nil }
+        public var hasRestorableSidecars: Bool { hasMutedAppsSidecar || hasPreferencesSidecar }
 
         fileprivate init(
             result: ImportResult,
             stagedAttachments: [StagedAttachment] = [],
-            imageStore: ImageAttachmentStore = .shared
+            imageStore: ImageAttachmentStore = .shared,
+            restoreMutedApps: Bool = false,
+            restorePreferences: Bool = false,
+            isBatchImport: Bool = false
         ) {
             // Groups are the payload commit actually consumes, so their count is
             // authoritative even if a future format adapter miscounts while
@@ -345,14 +431,39 @@ public enum SnippetImporter {
                 sourcePath: result.sourcePath,
                 notes: result.notes,
                 diagnostics: result.diagnostics,
-                skippedOversized: result.skippedOversized
+                skippedOversized: result.skippedOversized,
+                mutedApps: result.mutedApps,
+                preferences: result.preferences,
+                hasEncryptedSyncVault: result.hasEncryptedSyncVault
             )
+            self.restoreMutedApps = restoreMutedApps
+            self.restorePreferences = restorePreferences
+            self.isBatchImport = isBatchImport
             self.stagedAttachments = stagedAttachments
             self.imageStore = imageStore
         }
 
         public static func == (lhs: ImportPlan, rhs: ImportPlan) -> Bool {
-            lhs.result == rhs.result && lhs.stagedAttachments == rhs.stagedAttachments
+            lhs.result == rhs.result
+                && lhs.restoreMutedApps == rhs.restoreMutedApps
+                && lhs.restorePreferences == rhs.restorePreferences
+                && lhs.isBatchImport == rhs.isBatchImport
+                && lhs.stagedAttachments == rhs.stagedAttachments
+        }
+
+        /// Returns a copy of this plan with explicit sidecar restoration selections.
+        public func withSidecarRestoration(
+            mutedApps: Bool,
+            preferences: Bool
+        ) -> ImportPlan {
+            ImportPlan(
+                result: result,
+                stagedAttachments: stagedAttachments,
+                imageStore: imageStore,
+                restoreMutedApps: mutedApps && hasMutedAppsSidecar,
+                restorePreferences: preferences && hasPreferencesSidecar,
+                isBatchImport: isBatchImport
+            )
         }
 
         /// Rewrites each flagged token in one left-to-right pass over the original body.
@@ -393,14 +504,31 @@ public enum SnippetImporter {
             return output
         }
 
-        /// Derives a new immutable `ImportPlan` snapshot after applying user exclusions and
-        /// per-token quick-fix remediations from the import preview workbench.
+        /// Derives a new immutable `ImportPlan` snapshot after applying user exclusions,
+        /// per-token quick-fix remediations, and optional sidecar selection flags from the
+        /// import preview workbench.
         public func applyingRemediations(
             excludedSnippetIDs: Set<UUID> = [],
-            tokenRemediations: [UUID: [String: ImportRemediationAction]] = [:]
+            tokenRemediations: [UUID: [String: ImportRemediationAction]] = [:],
+            restoreMutedApps: Bool? = nil,
+            restorePreferences: Bool? = nil
         ) -> ImportPlan {
+            let nextRestoreMutedApps = (restoreMutedApps ?? self.restoreMutedApps) && hasMutedAppsSidecar
+            let nextRestorePreferences = (restorePreferences ?? self.restorePreferences) && hasPreferencesSidecar
+
             guard !excludedSnippetIDs.isEmpty || !tokenRemediations.isEmpty else {
-                return self
+                if nextRestoreMutedApps == self.restoreMutedApps
+                    && nextRestorePreferences == self.restorePreferences {
+                    return self
+                }
+                return ImportPlan(
+                    result: result,
+                    stagedAttachments: stagedAttachments,
+                    imageStore: imageStore,
+                    restoreMutedApps: nextRestoreMutedApps,
+                    restorePreferences: nextRestorePreferences,
+                    isBatchImport: isBatchImport
+                )
             }
 
             var updatedBodyByID: [UUID: String] = [:]
@@ -470,12 +598,18 @@ public enum SnippetImporter {
                 sourcePath: result.sourcePath,
                 notes: result.notes,
                 diagnostics: updatedDiagnostics,
-                skippedOversized: result.skippedOversized
+                skippedOversized: result.skippedOversized,
+                mutedApps: result.mutedApps,
+                preferences: result.preferences,
+                hasEncryptedSyncVault: result.hasEncryptedSyncVault
             )
             return ImportPlan(
                 result: updatedResult,
                 stagedAttachments: keptAttachments,
-                imageStore: imageStore
+                imageStore: imageStore,
+                restoreMutedApps: nextRestoreMutedApps,
+                restorePreferences: nextRestorePreferences,
+                isBatchImport: isBatchImport
             )
         }
 
@@ -499,7 +633,10 @@ public enum SnippetImporter {
                 sourcePath: result.sourcePath,
                 notes: result.notes,
                 diagnostics: result.diagnostics,
-                skippedOversized: result.skippedOversized
+                skippedOversized: result.skippedOversized,
+                mutedApps: result.mutedApps,
+                preferences: result.preferences,
+                hasEncryptedSyncVault: result.hasEncryptedSyncVault
             )
             return MaterializedImport(
                 result: materializedResult,
@@ -955,6 +1092,10 @@ public enum SnippetImporter {
         var combinedAttachments: [StagedAttachment] = []
         var combinedImageCount = 0
         var combinedSkippedOversized = 0
+        var combinedMutedApps: [String] = []
+        var sawMutedApps = false
+        var combinedPreferences: SyncedPreferencesSnapshot?
+        var combinedHasEncryptedSyncVault = false
         var detectedKinds: [SourceKind] = []
         var firstValidSourcePath = ""
 
@@ -976,6 +1117,22 @@ public enum SnippetImporter {
                 combinedAttachments.append(contentsOf: parsed.stagedAttachments)
                 combinedImageCount += parsed.result.imageCount
                 combinedSkippedOversized += parsed.result.skippedOversized
+                if let mutedApps = parsed.result.mutedApps {
+                    sawMutedApps = true
+                    for bundleID in mutedApps {
+                        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmed.isEmpty,
+                           !combinedMutedApps.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+                            combinedMutedApps.append(trimmed)
+                        }
+                    }
+                }
+                if let preferences = parsed.result.preferences {
+                    combinedPreferences = preferences
+                }
+                if parsed.result.hasEncryptedSyncVault {
+                    combinedHasEncryptedSyncVault = true
+                }
             } catch let importError as ImportError {
                 if case .resourceLimitExceeded = importError {
                     throw importError
@@ -1001,7 +1158,10 @@ public enum SnippetImporter {
             sourcePath: firstValidSourcePath,
             notes: aggregateNotes(combinedNotes),
             diagnostics: combinedDiagnostics,
-            skippedOversized: combinedSkippedOversized
+            skippedOversized: combinedSkippedOversized,
+            mutedApps: sawMutedApps ? combinedMutedApps : nil,
+            preferences: combinedPreferences,
+            hasEncryptedSyncVault: combinedHasEncryptedSyncVault
         )
         let validated = validateNestedSnippetReferences(
             in: rawCombined,
@@ -1010,7 +1170,8 @@ public enum SnippetImporter {
         let plan = ImportPlan(
             result: validated,
             stagedAttachments: combinedAttachments,
-            imageStore: imageStore
+            imageStore: imageStore,
+            isBatchImport: true
         )
         guard plan.snippetCount > 0 else {
             throw ImportError.noImportableSnippets("")
@@ -1070,7 +1231,10 @@ public enum SnippetImporter {
             sourcePath: result.sourcePath,
             notes: result.notes,
             diagnostics: diagnostics,
-            skippedOversized: result.skippedOversized
+            skippedOversized: result.skippedOversized,
+            mutedApps: result.mutedApps,
+            preferences: result.preferences,
+            hasEncryptedSyncVault: result.hasEncryptedSyncVault
         )
     }
 
@@ -1162,6 +1326,10 @@ public enum SnippetImporter {
         var externalImageCleared = 0
         var dynamicPlaceholder = 0
         var executableReview = 0
+        var mutedAppsRestored = 0
+        var preferencesRestored = false
+        var sidecarsSkipped = false
+        var encryptedSyncVaultNotRestored = false
 
         for note in notes {
             switch note {
@@ -1181,6 +1349,10 @@ public enum SnippetImporter {
             case .externalImageCleared(let n): externalImageCleared += n
             case .dynamicPlaceholderNotAdapted(let n): dynamicPlaceholder += n
             case .executableSnippetsRequireApproval(let n): executableReview += n
+            case .mutedAppsRestored(let n): mutedAppsRestored += n
+            case .preferencesRestored: preferencesRestored = true
+            case .sidecarsSkipped: sidecarsSkipped = true
+            case .encryptedSyncVaultNotRestored: encryptedSyncVaultNotRestored = true
             }
         }
 
@@ -1201,6 +1373,10 @@ public enum SnippetImporter {
         if externalImageCleared > 0 { aggregated.append(.externalImageCleared(externalImageCleared)) }
         if dynamicPlaceholder > 0 { aggregated.append(.dynamicPlaceholderNotAdapted(dynamicPlaceholder)) }
         if executableReview > 0 { aggregated.append(.executableSnippetsRequireApproval(executableReview)) }
+        if mutedAppsRestored > 0 { aggregated.append(.mutedAppsRestored(mutedAppsRestored)) }
+        if preferencesRestored { aggregated.append(.preferencesRestored) }
+        if sidecarsSkipped { aggregated.append(.sidecarsSkipped) }
+        if encryptedSyncVaultNotRestored { aggregated.append(.encryptedSyncVaultNotRestored) }
         return aggregated
     }
 
@@ -1288,7 +1464,10 @@ public enum SnippetImporter {
             sourcePath: result.sourcePath,
             notes: result.notes,
             diagnostics: diagnostics,
-            skippedOversized: result.skippedOversized
+            skippedOversized: result.skippedOversized,
+            mutedApps: result.mutedApps,
+            preferences: result.preferences,
+            hasEncryptedSyncVault: result.hasEncryptedSyncVault
         )
     }
 
@@ -1399,7 +1578,11 @@ public enum SnippetImporter {
             case .disabledGroupPreserved,
                  .wordBoundaryPreserved,
                  .imageMatchImported,
-                 .appScopePreserved:
+                 .appScopePreserved,
+                 .mutedAppsRestored,
+                 .preferencesRestored,
+                 .sidecarsSkipped,
+                 .encryptedSyncVaultNotRestored:
                 return total
             }
         }
@@ -1556,6 +1739,10 @@ public enum SnippetImporter {
             if result.skippedOversized > 0 {
                 notes.append(.oversizedItemSkipped(result.skippedOversized))
             }
+            let hasEncryptedSyncVault = result.encryptedSyncVault != nil
+            if hasEncryptedSyncVault {
+                notes.append(.encryptedSyncVaultNotRestored)
+            }
             return (ImportResult(
                 kind: .devTypePackage,
                 groups: result.groups,
@@ -1564,7 +1751,10 @@ public enum SnippetImporter {
                 sourcePath: result.sourcePath,
                 notes: notes,
                 diagnostics: result.diagnostics,
-                skippedOversized: result.skippedOversized
+                skippedOversized: result.skippedOversized,
+                mutedApps: result.mutedApps,
+                preferences: result.preferences,
+                hasEncryptedSyncVault: hasEncryptedSyncVault
             ), result.stagedAttachments)
 
         case .devTypeArchive:

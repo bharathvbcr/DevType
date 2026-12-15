@@ -301,7 +301,7 @@ enum SnippetImportFlow {
                                     (result: SnippetImporter.ImportResult, summary: SnippetStore.ImportSummary),
                                     Error
                                 >
-                                outcome = .success(store.commitImport(remediatedPlan, mode: mode))
+                                outcome = .success(commitPlan(remediatedPlan, mode: mode, store: store))
                                 DispatchQueue.main.async {
                                     committingProgress.dismiss()
                                     operationGate.finish()
@@ -322,6 +322,72 @@ enum SnippetImportFlow {
                 }
             }
         }
+    }
+
+    /// Commits `remediatedPlan` into `store` and, only if the snippet library save succeeds,
+    /// applies any user-selected package sidecars (`muted-apps.json` and `preferences.json`).
+    internal static func commitPlan(
+        _ remediatedPlan: SnippetImporter.ImportPlan,
+        mode: SnippetStore.ImportMode,
+        store: SnippetStore,
+        muteStore: AppMuteStore = .shared,
+        preferencesStore: SyncedPreferencesStore = .shared
+    ) -> (result: SnippetImporter.ImportResult, summary: SnippetStore.ImportSummary) {
+        let committed = store.commitImport(remediatedPlan, mode: mode)
+        guard committed.summary.outcome.didSave else {
+            return committed
+        }
+
+        let sidecarNotes = applySelectedSidecars(
+            from: remediatedPlan,
+            muteStore: muteStore,
+            preferencesStore: preferencesStore
+        )
+        guard !sidecarNotes.isEmpty else {
+            return committed
+        }
+        return (
+            result: committed.result.appendingNotes(sidecarNotes),
+            summary: committed.summary
+        )
+    }
+
+    private static func applySelectedSidecars(
+        from plan: SnippetImporter.ImportPlan,
+        muteStore: AppMuteStore,
+        preferencesStore: SyncedPreferencesStore
+    ) -> [SnippetImporter.ImportNote] {
+        var notes: [SnippetImporter.ImportNote] = []
+        var skippedAnySidecar = false
+
+        if plan.hasMutedAppsSidecar, let mutedApps = plan.mutedApps {
+            if plan.restoreMutedApps {
+                let mergedCount = muteStore.merge(mutedApps)
+                if mergedCount > 0 {
+                    notes.append(.mutedAppsRestored(mergedCount))
+                }
+            } else {
+                skippedAnySidecar = true
+            }
+        }
+
+        if plan.hasPreferencesSidecar, let preferences = plan.preferences {
+            if plan.restorePreferences {
+                preferencesStore.applySnapshot(
+                    preferences,
+                    persistToDisk: preferencesStore.isFollowingLibraryPackage
+                )
+                notes.append(.preferencesRestored)
+            } else {
+                skippedAnySidecar = true
+            }
+        }
+
+        if skippedAnySidecar {
+            notes.append(.sidecarsSkipped)
+        }
+
+        return notes
     }
 
     /// Runs `SnippetLibraryTagger` over the library and writes the result back.

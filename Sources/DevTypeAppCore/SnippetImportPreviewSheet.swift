@@ -175,6 +175,9 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
 
     private let modeStrip = NSStackView()
     private var modeCards: [ImportModeCardView] = []
+    internal private(set) var sidecarStrip: NSView?
+    internal private(set) var restoreMutedAppsCheckbox: NSButton?
+    internal private(set) var restorePreferencesCheckbox: NSButton?
     private var countLabel: NSTextField?
     private var confirmButton: CapsuleButton?
     private let tabControl = NSSegmentedControl()
@@ -196,16 +199,33 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
     private(set) var activeFilter: DiagnosticFilter = .all
     private(set) var excludedSnippetIDs: Set<UUID> = []
     private(set) var tokenRemediations: [UUID: [String: SnippetImporter.ImportRemediationAction]] = [:]
+    private(set) var restoreMutedApps: Bool
+    private(set) var restorePreferences: Bool
+    private var hasCustomizedMutedApps = false
+    private var hasCustomizedPreferences = false
     private var rowActionControls: [NSView] = []
     private var rowActionHandlers: [ObjectIdentifier: () -> Void] = [:]
     private var didConfirm = false
     private var didCancel = false
 
-    /// Immutable plan snapshot derived from the user's current exclusions and quick-fix remediations.
+    static func defaultSidecarSelection(
+        for mode: SnippetImportMode,
+        plan: SnippetImporter.ImportPlan
+    ) -> (mutedApps: Bool, preferences: Bool) {
+        guard !plan.isBatchImport, mode == .merge else {
+            return (false, false)
+        }
+        return (plan.hasMutedAppsSidecar, plan.hasPreferencesSidecar)
+    }
+
+    /// Immutable plan snapshot derived from the user's current exclusions, quick-fix remediations,
+    /// and package sidecar restoration toggles.
     var currentPlan: SnippetImporter.ImportPlan {
         basePreviewSet.plan.applyingRemediations(
             excludedSnippetIDs: excludedSnippetIDs,
-            tokenRemediations: tokenRemediations
+            tokenRemediations: tokenRemediations,
+            restoreMutedApps: restoreMutedApps,
+            restorePreferences: restorePreferences
         )
     }
 
@@ -251,6 +271,9 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         self.onConfirmPlan = onConfirmPlan
         self.onCancel = onCancel
         self.onDismiss = onDismiss
+        let sidecarDefaults = Self.defaultSidecarSelection(for: .merge, plan: previewSet.plan)
+        self.restoreMutedApps = sidecarDefaults.mutedApps
+        self.restorePreferences = sidecarDefaults.preferences
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -517,22 +540,42 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
             actionButtonsRow.bottomAnchor.constraint(lessThanOrEqualTo: footerBar.bottomAnchor, constant: -10)
         ]
 
+        var previousTopAnchor = modeStrip.bottomAnchor
+        var hasInsertedStripAboveDivider = false
+
+        if basePreviewSet.plan.hasRestorableSidecars {
+            let strip = makeSidecarRestoreStrip(for: basePreviewSet.plan)
+            sidecarStrip = strip
+            root.addSubview(strip)
+            constraints.append(contentsOf: [
+                strip.topAnchor.constraint(equalTo: previousTopAnchor, constant: 10),
+                strip.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
+                strip.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20)
+            ])
+            previousTopAnchor = strip.bottomAnchor
+            hasInsertedStripAboveDivider = true
+        }
+
         // #41's aggregate-notes banner sits between the mode comparison strip and the tab toolbar,
         // so the summary stays visible whichever tab is selected.
         if !preview.plan.notes.isEmpty {
             let banner = Self.makeWarningBanner(notes: preview.plan.notes, loc: loc)
             root.addSubview(banner)
             constraints.append(contentsOf: [
-                banner.topAnchor.constraint(equalTo: modeStrip.bottomAnchor, constant: 10),
+                banner.topAnchor.constraint(equalTo: previousTopAnchor, constant: 10),
                 banner.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
-                banner.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
-                topDivider.topAnchor.constraint(equalTo: banner.bottomAnchor, constant: 10)
+                banner.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20)
             ])
-        } else {
-            constraints.append(
-                topDivider.topAnchor.constraint(equalTo: modeStrip.bottomAnchor, constant: 12)
-            )
+            previousTopAnchor = banner.bottomAnchor
+            hasInsertedStripAboveDivider = true
         }
+
+        constraints.append(
+            topDivider.topAnchor.constraint(
+                equalTo: previousTopAnchor,
+                constant: hasInsertedStripAboveDivider ? 10 : 12
+            )
+        )
 
         NSLayoutConstraint.activate(constraints)
 
@@ -588,6 +631,15 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         guard Self.selectableModes.contains(mode) else { return }
         let changed = (mode != selectedMode)
         selectedMode = mode
+        if changed {
+            let defaults = Self.defaultSidecarSelection(for: mode, plan: basePreviewSet.plan)
+            if !hasCustomizedMutedApps {
+                restoreMutedApps = defaults.mutedApps
+            }
+            if !hasCustomizedPreferences {
+                restorePreferences = defaults.preferences
+            }
+        }
         syncModeSelectionUI()
         if changed {
             announceModeChange(Self.modeAnnouncement(for: activePreview, loc: loc))
@@ -595,6 +647,99 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         if focusCard, let card = modeCards.first(where: { $0.mode == mode }) {
             view.window?.makeFirstResponder(card)
         }
+    }
+
+    func setRestoreMutedApps(_ enabled: Bool) {
+        hasCustomizedMutedApps = true
+        restoreMutedApps = enabled && basePreviewSet.plan.hasMutedAppsSidecar
+        syncSidecarCheckboxes()
+    }
+
+    func setRestorePreferences(_ enabled: Bool) {
+        hasCustomizedPreferences = true
+        restorePreferences = enabled && basePreviewSet.plan.hasPreferencesSidecar
+        syncSidecarCheckboxes()
+    }
+
+    private func syncSidecarCheckboxes() {
+        restoreMutedAppsCheckbox?.state = restoreMutedApps ? .on : .off
+        restorePreferencesCheckbox?.state = restorePreferences ? .on : .off
+    }
+
+    private func makeSidecarRestoreStrip(for plan: SnippetImporter.ImportPlan) -> NSView {
+        let container = ThemedSurfaceView(
+            background: { DevTypeTheme.cardBackground },
+            border: { DevTypeTheme.hairline },
+            borderWidth: 1,
+            cornerRadius: DevTypeTheme.Radius.control
+        )
+        container.translatesAutoresizingMaskIntoConstraints = false
+
+        let titleLabel = DevTypeTheme.makeLabel(
+            loc.s("import.preview.sidecars.title"),
+            style: .caption,
+            weight: .semibold,
+            color: DevTypeTheme.textSecondary
+        )
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.setContentHuggingPriority(.required, for: .horizontal)
+
+        var arrangedViews: [NSView] = [titleLabel]
+
+        if plan.hasMutedAppsSidecar {
+            let mutedCount = plan.restorableMutedAppCount
+            let title = loc.p("import.preview.sidecars.mutedApps", count: mutedCount, mutedCount)
+            let checkbox = NSButton(
+                checkboxWithTitle: title,
+                target: self,
+                action: #selector(mutedAppsCheckboxChanged(_:))
+            )
+            checkbox.dtBindFont(style: .caption, weight: .medium)
+            checkbox.state = restoreMutedApps ? .on : .off
+            checkbox.setAccessibilityLabel(title)
+            checkbox.translatesAutoresizingMaskIntoConstraints = false
+            restoreMutedAppsCheckbox = checkbox
+            arrangedViews.append(checkbox)
+        }
+
+        if plan.hasPreferencesSidecar {
+            let title = loc.s("import.preview.sidecars.preferences")
+            let checkbox = NSButton(
+                checkboxWithTitle: title,
+                target: self,
+                action: #selector(preferencesCheckboxChanged(_:))
+            )
+            checkbox.dtBindFont(style: .caption, weight: .medium)
+            checkbox.state = restorePreferences ? .on : .off
+            checkbox.setAccessibilityLabel(title)
+            checkbox.translatesAutoresizingMaskIntoConstraints = false
+            restorePreferencesCheckbox = checkbox
+            arrangedViews.append(checkbox)
+        }
+
+        let row = NSStackView(views: arrangedViews)
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 14
+        row.translatesAutoresizingMaskIntoConstraints = false
+
+        container.addSubview(row)
+        NSLayoutConstraint.activate([
+            row.topAnchor.constraint(equalTo: container.topAnchor, constant: 8),
+            row.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -8),
+            row.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 12),
+            row.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -12)
+        ])
+
+        return container
+    }
+
+    @objc private func mutedAppsCheckboxChanged(_ sender: NSButton) {
+        setRestoreMutedApps(sender.state == .on)
+    }
+
+    @objc private func preferencesCheckboxChanged(_ sender: NSButton) {
+        setRestorePreferences(sender.state == .on)
     }
 
     private func navigateMode(by delta: Int) {
@@ -610,6 +755,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         for card in modeCards {
             card.isSelected = (card.mode == selectedMode)
         }
+        syncSidecarCheckboxes()
         confirmButton?.title = Self.confirmButtonTitle(for: current, loc: loc)
         confirmButton?.isEnabled = canConfirm
         confirmButton?.keyEquivalent = canConfirm ? "\r" : ""
@@ -781,12 +927,14 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
 
     @discardableResult
     func rebuildKeyViewLoop(in window: NSWindow? = nil) -> [NSView] {
+        let sidecarSection: [NSView] = [restoreMutedAppsCheckbox, restorePreferencesCheckbox].compactMap { $0 }
         let toolbarSection: [NSView] = [tabControl] + filterButtons.map(\.button)
         let footerSection: [NSView] = [exportButton, restoreExcludedButton, cancelButton, confirmButton].compactMap { $0 }
         let targetWindow = window ?? (isViewLoaded ? view.window : nil)
         return keyViewLoopCoordinator.update(
             sections: [
                 modeCards,
+                sidecarSection,
                 toolbarSection,
                 [tableView],
                 rowActionControls,
