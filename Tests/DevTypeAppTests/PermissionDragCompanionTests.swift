@@ -159,15 +159,18 @@ final class PermissionDragCompanionTests: XCTestCase {
         let panel = try XCTUnwrap(controller.panelForTesting)
         let tile = try XCTUnwrap(controller.draggableViewForTesting)
         let reveal = try XCTUnwrap(controller.revealButtonForTesting)
+        let copy = try XCTUnwrap(controller.copyPathButtonForTesting)
         let close = try XCTUnwrap(controller.closeButtonForTesting)
 
         XCTAssertFalse(panel.autorecalculatesKeyViewLoop)
-        XCTAssertEqual(controller.keyViewLoopForTesting.count, 3)
+        XCTAssertEqual(controller.keyViewLoopForTesting.count, 4)
         XCTAssertTrue(controller.keyViewLoopForTesting[0] === tile)
         XCTAssertTrue(controller.keyViewLoopForTesting[1] === reveal)
-        XCTAssertTrue(controller.keyViewLoopForTesting[2] === close)
+        XCTAssertTrue(controller.keyViewLoopForTesting[2] === copy)
+        XCTAssertTrue(controller.keyViewLoopForTesting[3] === close)
         XCTAssertTrue(tile.nextKeyView === reveal)
-        XCTAssertTrue(reveal.nextKeyView === close)
+        XCTAssertTrue(reveal.nextKeyView === copy)
+        XCTAssertTrue(copy.nextKeyView === close)
         XCTAssertTrue(close.nextKeyView === tile)
         XCTAssertTrue(panel.initialFirstResponder === tile)
 
@@ -179,11 +182,13 @@ final class PermissionDragCompanionTests: XCTestCase {
         )
         controller.pollPermissionsOnce()
         XCTAssertTrue(controller.isVisible)
-        XCTAssertEqual(controller.keyViewLoopForTesting.count, 2)
+        XCTAssertEqual(controller.keyViewLoopForTesting.count, 3)
         XCTAssertTrue(controller.keyViewLoopForTesting[0] === reveal)
-        XCTAssertTrue(controller.keyViewLoopForTesting[1] === close)
+        XCTAssertTrue(controller.keyViewLoopForTesting[1] === copy)
+        XCTAssertTrue(controller.keyViewLoopForTesting[2] === close)
         XCTAssertNil(tile.nextKeyView)
-        XCTAssertTrue(reveal.nextKeyView === close)
+        XCTAssertTrue(reveal.nextKeyView === copy)
+        XCTAssertTrue(copy.nextKeyView === close)
         XCTAssertTrue(close.nextKeyView === reveal)
         XCTAssertTrue(panel.initialFirstResponder === reveal)
 
@@ -199,12 +204,73 @@ final class PermissionDragCompanionTests: XCTestCase {
         let unpackagedPanel = try XCTUnwrap(controller.panelForTesting)
         let unpackagedTile = try XCTUnwrap(controller.draggableViewForTesting)
         let unpackagedReveal = try XCTUnwrap(controller.revealButtonForTesting)
+        let unpackagedCopy = try XCTUnwrap(controller.copyPathButtonForTesting)
         let unpackagedClose = try XCTUnwrap(controller.closeButtonForTesting)
-        XCTAssertEqual(controller.keyViewLoopForTesting.count, 2)
+        XCTAssertEqual(controller.keyViewLoopForTesting.count, 3)
         XCTAssertTrue(controller.keyViewLoopForTesting[0] === unpackagedReveal)
-        XCTAssertTrue(controller.keyViewLoopForTesting[1] === unpackagedClose)
+        XCTAssertTrue(controller.keyViewLoopForTesting[1] === unpackagedCopy)
+        XCTAssertTrue(controller.keyViewLoopForTesting[2] === unpackagedClose)
         XCTAssertNil(unpackagedTile.nextKeyView)
         XCTAssertTrue(unpackagedPanel.initialFirstResponder === unpackagedReveal)
+    }
+
+    /// Ported from #270 into the floating panel: a visible Copy App Path action that confirms
+    /// itself on the button and to VoiceOver, shared with the tile's VoiceOver custom action.
+    func testCopyAppPathButtonCopiesConfirmsAndAnnouncesFromTheFloatingPanel() throws {
+        LocalizationManager.shared.language = .en
+        var copied: [URL] = []
+        var announced: [String] = []
+        let bundleURL = URL(fileURLWithPath: "/Applications/DevType.app")
+        let controller = PermissionDragCompanionController(
+            probe: { PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false) },
+            isPackagedProvider: { true },
+            bundleURLProvider: { bundleURL },
+            revealInFinder: { _ in },
+            copyPath: { copied.append($0) },
+            pollInterval: 0,
+            autoDismissDelay: 10,
+            announcementCoordinator: VoiceOverAnnouncementCoordinator(
+                coalesceInterval: 0,
+                post: { message, _, _ in announced.append(message) }
+            )
+        )
+        defer { controller.dismiss() }
+
+        controller.show(for: .accessibility)
+        let panel = try XCTUnwrap(controller.panelForTesting)
+        XCTAssertTrue(panel.styleMask.contains(.nonactivatingPanel), "The copy action lives in the floating panel, not a host window")
+        let copy = try XCTUnwrap(controller.copyPathButtonForTesting)
+        XCTAssertEqual(copy.title, LocalizationManager.shared.s("permission.dragCompanion.copyAppPath"))
+        XCTAssertTrue(copy.window === panel)
+
+        copy.performClick(nil)
+        XCTAssertEqual(copied, [bundleURL])
+        let confirmation = LocalizationManager.shared.s("permission.dragCompanion.copiedAppPath")
+        XCTAssertEqual(copy.title, confirmation)
+        XCTAssertTrue(announced.contains(confirmation))
+
+        // The tile's VoiceOver "Copy App Path" action goes through the same path.
+        let tile = try XCTUnwrap(controller.draggableViewForTesting)
+        let copyAction = try XCTUnwrap(tile.accessibilityCustomActions()?.last)
+        XCTAssertEqual(copyAction.handler?(), true)
+        XCTAssertEqual(copied, [bundleURL, bundleURL])
+
+        // Reopening restores the resting title.
+        controller.dismiss()
+        controller.show(for: .accessibility)
+        XCTAssertEqual(
+            controller.copyPathButtonForTesting?.title,
+            LocalizationManager.shared.s("permission.dragCompanion.copyAppPath")
+        )
+    }
+
+    func testDefaultCopyAppPathGoesThroughThePasteboardBroker() throws {
+        let companion = try SourceTree.text("Sources/DevTypeAppCore/PermissionDragCompanionController.swift")
+        XCTAssertTrue(companion.contains("PasteboardBroker.shared.writeUserClipboardString(url.path)"))
+        XCTAssertFalse(
+            companion.contains("clearContents()"),
+            "User-clipboard writes go through PasteboardBroker, never a raw clearContents on .general"
+        )
     }
 
     func testDoesNotShowWhenTargetPermissionAlreadyGrantedOrUnsupportedKind() {

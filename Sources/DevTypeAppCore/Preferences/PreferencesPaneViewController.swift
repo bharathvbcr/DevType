@@ -102,7 +102,10 @@ class PreferencesPaneViewController: NSViewController,
         return views
     }
 
-    private static func isFocusableControl(_ view: NSView) -> Bool {
+    static func isFocusableControl(_ view: NSView) -> Bool {
+        if view is NSScroller || view is NSTableHeaderView {
+            return false
+        }
         if let textField = view as? NSTextField {
             return textField.isEditable && textField.isEnabled
         }
@@ -110,10 +113,13 @@ class PreferencesPaneViewController: NSViewController,
             return control.isEnabled && !control.refusesFirstResponder
         }
         if let textView = view as? NSTextView {
-            return textView.isEditable
+            return textView.isEditable || textView.isSelectable
         }
         if view is ShortcutRecorderView {
             return true
+        }
+        if let draggable = view as? DraggableAppBundleView {
+            return draggable.acceptsFirstResponder
         }
         return false
     }
@@ -325,13 +331,21 @@ class PreferencesPaneViewController: NSViewController,
     func makeLabeledControlRow(
         title: String,
         control: NSView,
-        font: NSFont = DevTypeTheme.font(.callout, .medium)
+        style: DevTypeTextStyle = .callout,
+        weight: NSFont.Weight = .medium,
+        family: DevTypeFontFamily = .system
     ) -> NSView {
         let row = PreferenceRowView()
         row.translatesAutoresizingMaskIntoConstraints = false
         control.translatesAutoresizingMaskIntoConstraints = false
 
-        let label = DevTypeTheme.makeLabel(title, font: font, color: DevTypeTheme.textPrimary)
+        let label = DevTypeTheme.makeLabel(
+            title,
+            style: style,
+            weight: weight,
+            family: family,
+            color: DevTypeTheme.textPrimary
+        )
         label.translatesAutoresizingMaskIntoConstraints = false
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         row.addSubview(label)
@@ -339,6 +353,8 @@ class PreferencesPaneViewController: NSViewController,
         NSLayoutConstraint.activate([
             label.leadingAnchor.constraint(equalTo: row.leadingAnchor),
             label.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+            label.topAnchor.constraint(greaterThanOrEqualTo: row.topAnchor, constant: 2),
+            label.bottomAnchor.constraint(lessThanOrEqualTo: row.bottomAnchor, constant: -2),
             label.trailingAnchor.constraint(lessThanOrEqualTo: control.leadingAnchor, constant: -12),
             control.trailingAnchor.constraint(equalTo: row.trailingAnchor),
             control.topAnchor.constraint(greaterThanOrEqualTo: row.topAnchor),

@@ -166,6 +166,7 @@ extension SnippetEditorController {
             // Rejected: empty, a duplicate, too long, or delimiter-bearing. Leave the text in
             // place rather than silently discarding what the user typed.
             NSSound.beep()
+            announcement(loc.s("ax.announce.editor.tagRejected"))
             return
         }
         let chip = makeExistingTagChip(tag)

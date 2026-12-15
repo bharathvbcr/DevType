@@ -524,7 +524,7 @@ final class TestExpansionLabSession: NSObject {
             row.heightAnchor.constraint(greaterThanOrEqualToConstant: 20)
         ])
 
-        row.dtApplyAccessibleRow(label: title, value: status)
+        row.dtApplyRowAccessibility(RowAccessibilityDescriptor(role: .row, label: title, value: status))
         capture?(row, lbl, pill)
 
         return row

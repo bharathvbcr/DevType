@@ -333,19 +333,17 @@ private final class SnippetRowView: NSView {
             : snippet.triggerKeyword
         enableSwitch.setAccessibilityLabel(loc.s("ax.snippetRow.toggle", snippet.displayTitle))
         enableSwitch.setAccessibilityValue(loc.s(snippet.enabled ? "ax.enabled" : "ax.disabled"))
-        for label in [titleLabel, usageLabel] {
-            label.setAccessibilityElement(false)
-        }
-        previewLabel.setAccessibilityElement(false)
-        triggerPill.setAccessibilityElement(false)
-        setAccessibilityElement(true)
-        setAccessibilityRole(NSAccessibility.Role.row)
-        setAccessibilityLabel(loc.s("ax.snippetRow", snippet.displayTitle, spokenTrigger))
-        // §5.2: enabled/disabled is spoken, not conveyed by dimming alone.
-        setAccessibilityValue(loc.s(snippet.enabled ? "ax.enabled" : "ax.disabled"))
-        setAccessibilityHelp(loc.s("ax.snippetRow.help", usageCount))
-        // The switch and pin toggle stay elements in their own right so VO can activate them.
-        setAccessibilityChildren([enableSwitch, pinButton])
+        dtApplyRowAccessibility(
+            RowAccessibilityDescriptor(
+                role: .row,
+                label: loc.s("ax.snippetRow", snippet.displayTitle, spokenTrigger),
+                // §5.2: enabled/disabled is spoken, not conveyed by dimming alone.
+                value: loc.s(snippet.enabled ? "ax.enabled" : "ax.disabled"),
+                help: loc.s("ax.snippetRow.help", usageCount),
+                // The switch and pin toggle stay elements in their own right so VO can activate them.
+                interactiveChildren: [enableSwitch, pinButton]
+            )
+        )
     }
 }
 
@@ -444,17 +442,15 @@ private final class GroupRowView: NSView {
         }
 
         // §5.1: one labelled element instead of two anonymous text fields.
-        iconChip.setAccessibilityElement(false)
-        iconView.setAccessibilityElement(false)
-        nameLabel.setAccessibilityElement(false)
-        countLabel.setAccessibilityElement(false)
         var value = loc.s(enabled ? "ax.enabled" : "ax.disabled")
         if let count { value += ", " + loc.s("ax.groupRow.count", count) }
-        dtApplyAccessibility(
-            role: NSAccessibility.Role.row,
-            label: loc.s("ax.groupRow", name),
-            value: value,
-            help: loc.s("ax.groupRow.help")
+        dtApplyRowAccessibility(
+            RowAccessibilityDescriptor(
+                role: .row,
+                label: loc.s("ax.groupRow", name),
+                value: value,
+                help: loc.s("ax.groupRow.help")
+            )
         )
     }
 }

@@ -69,6 +69,7 @@ enum MacroPalettePanel {
             onCancel: { presenter.dismiss() }
         )
         panel.contentView = controller.view
+        controller.attachFocusManager(to: panel)
         // Fixed-size sheet; the catalogue text inside truncates rather than resizing it.
         panel.dtLockContentSize(panelSize)
         panel.submitHandler = { [weak controller] in
@@ -129,8 +130,7 @@ private final class MacroCategoryHeaderView: NSView {
         label.stringValue = title
         // §4: the header is real structure, not decoration — name it, but keep
         // its children out of the tree so it speaks once.
-        dtHideSubviewsFromAccessibility()
-        dtApplyAccessibility(role: NSAccessibility.Role.staticText, label: title)
+        dtApplyRowAccessibility(RowAccessibilityDescriptor(role: .staticText, label: title))
     }
 }
 
@@ -216,32 +216,36 @@ private final class MacroPaletteCellView: NSView {
 
         // §4: four bare NSTextFields in a plain NSView announce nothing. Collapse
         // the row into a single labelled element carrying the token and example.
-        dtHideSubviewsFromAccessibility()
-        dtApplyAccessibility(
-            role: NSAccessibility.Role.row,
-            label: loc.s("ax.macroRow", name, flatToken),
-            value: example.isEmpty ? detail : loc.s("ax.macroRow.example", example),
-            help: loc.s("ax.macroRow.help")
+        dtApplyRowAccessibility(
+            RowAccessibilityDescriptor(
+                role: .row,
+                label: loc.s("ax.macroRow", name, flatToken),
+                value: example.isEmpty ? detail : loc.s("ax.macroRow.example", example),
+                help: loc.s("ax.macroRow.help")
+            )
         )
     }
 }
 
 // MARK: - Controller
 
-private final class MacroPaletteController: NSViewController,
-                                            NSTableViewDataSource,
-                                            NSTableViewDelegate,
-                                            NSTextFieldDelegate {
+final class MacroPaletteController: NSViewController,
+                                    NSTableViewDataSource,
+                                    NSTableViewDelegate,
+                                    NSTextFieldDelegate {
     private let loc: LocalizationManager
+    let announcementCoordinator: VoiceOverAnnouncementCoordinator
     private let onPick: (MacroDescriptor) -> Void
     private let onCancel: () -> Void
 
     private var rows: [MacroPaletteRow] = []
     private var selection = 0
+    private var hasLoadedInitialRows = false
 
-    private let searchField = ThemedTextField(style: .headline, weight: .light, minimumHeight: 24)
-    private let tableView = NSTableView()
+    let searchField = ThemedTextField(style: .headline, weight: .light, minimumHeight: 24)
+    let tableView = NSTableView()
     private let scrollView = NSScrollView()
+    private let focusManager = WindowFocusManager()
     private let countLabel = DevTypeTheme.makeLabel(
         "",
         style: .micro, weight: .medium,
@@ -254,10 +258,12 @@ private final class MacroPaletteController: NSViewController,
 
     init(
         loc: LocalizationManager,
+        announcementCoordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator(),
         onPick: @escaping (MacroDescriptor) -> Void,
         onCancel: @escaping () -> Void
     ) {
         self.loc = loc
+        self.announcementCoordinator = announcementCoordinator
         self.onPick = onPick
         self.onCancel = onCancel
         super.init(nibName: nil, bundle: nil)
@@ -439,7 +445,20 @@ private final class MacroPaletteController: NSViewController,
 
     override func viewDidAppear() {
         super.viewDidAppear()
-        rebuild()
+        if let window = view.window {
+            attachFocusManager(to: window)
+        }
+        announcementCoordinator.reset(clearHistory: true)
+        rebuild(announce: false)
+        hasLoadedInitialRows = true
+    }
+
+    func attachFocusManager(to window: NSWindow) {
+        focusManager.attach(
+            to: window,
+            rootView: view,
+            preferredInitialFirstResponder: { [weak self] in self?.searchField }
+        )
     }
 
     func focusSearch() {
@@ -449,7 +468,7 @@ private final class MacroPaletteController: NSViewController,
     // MARK: Filtering
 
     func controlTextDidChange(_ obj: Notification) {
-        rebuild()
+        rebuild(announce: true)
     }
 
     /// Size of the one macro catalogue. Ranking and the editor menu read the same value.
@@ -457,7 +476,7 @@ private final class MacroPaletteController: NSViewController,
         CommandPaletteCatalog.macros.count
     }
 
-    private func rebuild() {
+    func rebuild(announce: Bool = false) {
         let sections = MacroPaletteRanking.rank(query: searchField.stringValue, loc: loc)
         var newRows: [MacroPaletteRow] = []
         var matchCount = 0
@@ -478,6 +497,17 @@ private final class MacroPaletteController: NSViewController,
         emptyState.isHidden = matchCount > 0
         // The denominator is the unified catalogue the ranking just walked.
         countLabel.stringValue = loc.s("macro.palette.count", matchCount, unifiedMacroCount())
+
+        if announce || hasLoadedInitialRows {
+            if matchCount == 0 {
+                let emptyAnnouncement = "\(loc.s("macro.palette.empty")). \(loc.s("macro.palette.emptyHint"))"
+                announcementCoordinator.announceCoalesced(emptyAnnouncement)
+            } else {
+                announcementCoordinator.announceCoalesced(
+                    VoiceOverAnnouncementCoordinator.resultsCountMessage(matchCount, localization: loc)
+                )
+            }
+        }
     }
 
     // MARK: Selection
@@ -513,7 +543,7 @@ private final class MacroPaletteController: NSViewController,
         )
     }
 
-    private func moveSelection(by delta: Int) {
+    func moveSelection(by delta: Int) {
         if let next = PaletteSelection.next(
             from: selection,
             delta: delta,
@@ -522,6 +552,14 @@ private final class MacroPaletteController: NSViewController,
         ) {
             selection = next
             PaletteSelection.apply(next, to: tableView, count: rows.count, scroll: true)
+            if case .macro(let descriptor) = rows[next] {
+                let flatToken = descriptor.token
+                    .replacingOccurrences(of: "\n", with: "⏎")
+                    .replacingOccurrences(of: "\t", with: "⇥")
+                announcementCoordinator.announceImmediate(
+                    loc.s("ax.macroRow", descriptor.name(using: loc), flatToken)
+                )
+            }
         }
     }
 

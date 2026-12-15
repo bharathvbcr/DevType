@@ -52,7 +52,8 @@ extension VoicePreferencesViewController {
         let voiceRow = makeLabeledControlRow(
             title: loc.s("prefs.voice.speech.voice"),
             control: voiceSpeechVoicePopup,
-            font: DevTypeTheme.font(.footnote, .semibold)
+            style: .footnote,
+            weight: .semibold
         )
         let autoDetectLanguageRow = makeToggleRow(
             title: loc.s("prefs.voice.speech.autoDetectLanguage"),
@@ -168,7 +169,8 @@ extension VoicePreferencesViewController {
         let presetRow = makeLabeledControlRow(
             title: loc.s("prefs.voice.speech.rate"),
             control: voiceSpeechRatePresetsControl,
-            font: DevTypeTheme.font(.footnote, .semibold)
+            style: .footnote,
+            weight: .semibold
         )
 
         let sliderRow = PreferenceRowView()

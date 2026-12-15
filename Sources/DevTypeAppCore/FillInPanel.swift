@@ -191,15 +191,17 @@ private final class FillInDraftBannerView: NSView {
 
 // MARK: - Form controller
 
-private final class FillInFormController: NSViewController, NSTextFieldDelegate, NSTextViewDelegate {
+final class FillInFormController: NSViewController, NSTextFieldDelegate, NSTextViewDelegate {
     private let formTitle: String
     private let fields: [FillField]
     private let restoredDraft: [Int: String]?
     private let loc: LocalizationManager
+    let announcementCoordinator: VoiceOverAnnouncementCoordinator
     private let previewProvider: (([Int: String]) -> FillInPreview)?
     private let onSubmit: ([Int: String]) -> Void
     private let onCancel: () -> Void
     private let onClearDraft: () -> Void
+    private var lastPreviewFailureMessage: String?
 
     private var defaultValues: [Int: String] = [:]
     private var values: [Int: String] = [:]
@@ -256,6 +258,7 @@ private final class FillInFormController: NSViewController, NSTextFieldDelegate,
         fields: [FillField],
         restoredDraft: [Int: String]?,
         loc: LocalizationManager,
+        announcementCoordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator(),
         preview: (([Int: String]) -> FillInPreview)?,
         onSubmit: @escaping ([Int: String]) -> Void,
         onCancel: @escaping () -> Void,
@@ -265,6 +268,7 @@ private final class FillInFormController: NSViewController, NSTextFieldDelegate,
         self.fields = fields
         self.restoredDraft = restoredDraft
         self.loc = loc
+        self.announcementCoordinator = announcementCoordinator
         self.previewProvider = preview
         self.onSubmit = onSubmit
         self.onCancel = onCancel
@@ -607,7 +611,7 @@ private final class FillInFormController: NSViewController, NSTextFieldDelegate,
         pinButton?.state = isPinned ? .on : .off
     }
 
-    @objc private func clearDraftTapped() {
+    @objc func clearDraftTapped() {
         onClearDraft()
         for field in fields {
             let baseline = defaultValues[field.id] ?? canonicalDefaultValue(for: field)
@@ -637,6 +641,10 @@ private final class FillInFormController: NSViewController, NSTextFieldDelegate,
             view.needsLayout = true
         }
         refreshPreview()
+        announcementCoordinator.announceImmediate(
+            loc.s("ax.announce.fillin.draftCleared"),
+            deduplicate: false
+        )
     }
 
     @objc private func popupChanged(_ sender: NSPopUpButton) {
@@ -716,6 +724,17 @@ private final class FillInFormController: NSViewController, NSTextFieldDelegate,
         }
 
         previewTextView.textStorage?.setAttributedString(attributed)
+        if let failureMessage = result.failure?.message {
+            lastPreviewFailureMessage = failureMessage
+            announcementCoordinator.announceImmediate(
+                failureMessage,
+                priority: .high,
+                deduplicate: true
+            )
+        } else if lastPreviewFailureMessage != nil {
+            lastPreviewFailureMessage = nil
+            announcementCoordinator.reset(clearHistory: true)
+        }
     }
 
     func collectValues() -> [Int: String] {
@@ -778,14 +797,18 @@ private final class FillInFormController: NSViewController, NSTextFieldDelegate,
         banner.addSubview(clear)
 
         NSLayoutConstraint.activate([
-            banner.heightAnchor.constraint(equalToConstant: 30),
+            banner.heightAnchor.constraint(greaterThanOrEqualToConstant: 30),
             icon.leadingAnchor.constraint(equalTo: banner.leadingAnchor, constant: 10),
             icon.centerYAnchor.constraint(equalTo: banner.centerYAnchor),
             label.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 6),
             label.centerYAnchor.constraint(equalTo: banner.centerYAnchor),
+            label.topAnchor.constraint(greaterThanOrEqualTo: banner.topAnchor, constant: 6),
+            label.bottomAnchor.constraint(lessThanOrEqualTo: banner.bottomAnchor, constant: -6),
             label.trailingAnchor.constraint(lessThanOrEqualTo: clear.leadingAnchor, constant: -8),
             clear.trailingAnchor.constraint(equalTo: banner.trailingAnchor, constant: -8),
-            clear.centerYAnchor.constraint(equalTo: banner.centerYAnchor)
+            clear.centerYAnchor.constraint(equalTo: banner.centerYAnchor),
+            clear.topAnchor.constraint(greaterThanOrEqualTo: banner.topAnchor, constant: 4),
+            clear.bottomAnchor.constraint(lessThanOrEqualTo: banner.bottomAnchor, constant: -4)
         ])
         return banner
     }

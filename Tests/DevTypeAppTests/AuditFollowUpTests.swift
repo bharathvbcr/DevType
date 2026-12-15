@@ -318,8 +318,11 @@ final class AuditFollowUpTests: XCTestCase {
         let hud = try source("Sources/DevTypeAppCore/VoiceHUDPanel.swift")
         let accessibility = try source("Sources/DevTypeAppCore/AccessibilitySupport.swift")
 
-        XCTAssertTrue(
-            hud.contains("DevTypeAccessibility.announce(message, priority: priority)"),
+        XCTAssertNotNil(
+            hud.range(
+                of: #"DevTypeAccessibility\.announce\(\s*message,\s*priority: priority"#,
+                options: .regularExpression
+            ),
             "VoiceHUDPanel must wire priority-aware VoiceOver announcements"
         )
         XCTAssertTrue(
@@ -327,8 +330,8 @@ final class AuditFollowUpTests: XCTestCase {
             "VoiceHUDPanel must coordinate active voice capture with DevTypeAccessibility"
         )
         XCTAssertTrue(
-            hud.contains("override var canBecomeKey: Bool { false }"),
-            "VoiceHUDPanel must remain non-activating"
+            hud.contains("override var canBecomeKey: Bool { isExplicitFocusActive || isTerminalState }"),
+            "VoiceHUDPanel must gate key focus to explicit focus or terminal states"
         )
         XCTAssertTrue(
             hud.contains("override var canBecomeMain: Bool { false }"),

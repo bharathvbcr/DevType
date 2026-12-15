@@ -287,6 +287,7 @@ private final class BulkTriggerPreviewCellView: NSTableCellView {
         titleLabel.stringValue = row.title
         separator.isHidden = !showSeparator
 
+        let accessibilitySummary: String
         switch row.state {
         case .changed(let before, let after):
             titleLabel.textColor = DevTypeTheme.textPrimary
@@ -300,7 +301,7 @@ private final class BulkTriggerPreviewCellView: NSTableCellView {
             afterBadge.update(text: after, tint: DevTypeTheme.accentBright)
             afterBadge.isHidden = false
             statusLabel.isHidden = true
-            dtApplyAccessibleRow(label: "\(row.title): \(beforeLabel.stringValue) → \(after)")
+            accessibilitySummary = "\(row.title): \(beforeLabel.stringValue) → \(after)"
 
         case .unchanged(let trigger):
             titleLabel.textColor = DevTypeTheme.textPrimary
@@ -311,7 +312,7 @@ private final class BulkTriggerPreviewCellView: NSTableCellView {
                 ? loc.s("manager.bulk.prefixSuffix.noTrigger")
                 : trigger
             statusLabel.isHidden = false
-            dtApplyAccessibleRow(label: "\(row.title): \(statusLabel.stringValue)")
+            accessibilitySummary = "\(row.title): \(statusLabel.stringValue)"
 
         case .skippedTriggerless:
             titleLabel.textColor = DevTypeTheme.textSecondary
@@ -320,8 +321,9 @@ private final class BulkTriggerPreviewCellView: NSTableCellView {
             afterBadge.isHidden = true
             statusLabel.stringValue = loc.s("manager.bulk.prefixSuffix.skipped")
             statusLabel.isHidden = false
-            dtApplyAccessibleRow(label: "\(row.title): \(statusLabel.stringValue)")
+            accessibilitySummary = "\(row.title): \(statusLabel.stringValue)"
         }
+        dtApplyRowAccessibility(RowAccessibilityDescriptor(role: .row, label: accessibilitySummary))
     }
 }
 

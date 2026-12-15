@@ -199,6 +199,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     private var lastStatusSummaryForVoiceOver = ""
     private var lastAnnouncedStatus: String?
     private let dragCompanion: PermissionDragCompanionController
+    let focusManager = WindowFocusManager()
     private var systemSettingsActivationObserver: NSObjectProtocol?
     private var activeDragCompanionKind: PermissionKind?
 
@@ -565,7 +566,23 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
             rightStack.bottomAnchor.constraint(equalTo: mainView.bottomAnchor, constant: -16)
         ])
 
+        mainView.onDidMoveToWindow = { [weak self] window in
+            guard let self else { return }
+            if let window {
+                self.attachFocusManager(to: window)
+            } else {
+                self.focusManager.detach()
+            }
+        }
         self.view = mainView
+    }
+
+    private func attachFocusManager(to window: NSWindow) {
+        focusManager.attach(
+            to: window,
+            rootView: view,
+            preferredInitialFirstResponder: { [weak self] in self?.primaryButton }
+        )
     }
 
     override func viewDidLoad() {
@@ -605,6 +622,9 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
 
     override func viewDidAppear() {
         super.viewDidAppear()
+        if let window = view.window {
+            attachFocusManager(to: window)
+        }
         // Return should fire Continue the moment the window opens.
         view.window?.makeFirstResponder(primaryButton)
         PermissionCoordinator.shared.refresh(presentTapFailureAlert: false)
@@ -1697,6 +1717,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         }
         sandboxChipsStack.isHidden = sandboxStarterSnippets.isEmpty
         updateSandboxPlaceholder()
+        focusManager.syncObservers()
     }
 
     private func refreshSandboxState(
@@ -1886,6 +1907,8 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     var isAutoAdvancePausedForTesting: Bool { autoAdvancePausedStep == step }
     var cancelButtonForTesting: NSButton { cancelButton }
     var utilityButtonForTesting: NSButton? { utilityButton }
+    var dragCompanionForTesting: PermissionDragCompanionController { dragCompanion }
+    var focusManagerForTesting: WindowFocusManager { focusManager }
     var secondaryButtonForTesting: NSButton? { secondaryButton }
     var primaryButtonForTesting: NSButton? { primaryButton }
     var backButtonForTesting: NSButton? { backButton }
@@ -1911,7 +1934,6 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     var limitedModeActionButtonForTesting: NSButton { limitedModeActionButton }
     var limitedModeTextForTesting: String { limitedModeLabel.stringValue }
     var didAttemptAccessibilityRequestForTesting: Bool { didAttemptAccessibilityRequest }
-    var dragCompanionForTesting: PermissionDragCompanionController { dragCompanion }
     var isObservingSystemSettingsActivationForTesting: Bool { systemSettingsActivationObserver != nil }
 
     func openSettingsHintForTesting(

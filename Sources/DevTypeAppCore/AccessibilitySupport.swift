@@ -56,6 +56,11 @@ enum DevTypeAccessibility {
     @MainActor
     static var isVoiceCaptureActive = false
 
+    /// Internal test observer invoked on the main actor before the VoiceOver enabled gate so
+    /// headless CI suites can verify emitted announcements routed through `DevTypeAccessibility`.
+    @MainActor
+    static var announcementObserverForTesting: ((String, NSAccessibilityPriorityLevel) -> Void)?
+
     /// Tracks active speech synthesis playback sources so non-urgent background
     /// announcements do not interrupt spoken text-to-speech playback.
     @MainActor
@@ -146,6 +151,7 @@ enum DevTypeAccessibility {
         allowDuringVoiceCapture: Bool,
         allowDuringSpeechPlayback: Bool = false
     ) {
+        announcementObserverForTesting?(message, priority)
         guard shouldPostAnnouncement(
             message,
             priority: priority,
@@ -284,14 +290,92 @@ extension NSView {
         }
     }
 
-    /// Configures a composite table row container as a single accessible `.row` element
-    /// and hides all descendant views so VoiceOver announces the row once.
-    func dtApplyAccessibleRow(
-        label: String,
-        value: String? = nil,
-        help: String? = nil
-    ) {
-        dtHideSubviewsFromAccessibility()
-        dtApplyAccessibility(role: .row, label: label, value: value, help: help)
+    /// Atomically collapses decorative descendants and applies a `RowAccessibilityDescriptor`.
+    func dtApplyRowAccessibility(_ descriptor: RowAccessibilityDescriptor) {
+        descriptor.apply(to: self)
     }
 }
+
+// MARK: - Declarative accessibility contracts
+
+/// Shared contract for custom one-of-many radio controls (such as icon choices and colour swatches).
+///
+/// Enforces `NSAccessibility.Role.radioButton` and native numeric `0` / `1` `accessibilityValue`
+/// updates so VoiceOver announces native radio selection state without duplicating strings.
+protocol AccessibleRadioChoiceControl: NSView {
+    func configureRadioChoiceAccessibility(label: String, isSelected: Bool)
+    func updateRadioChoiceAccessibilitySelection(_ isSelected: Bool)
+}
+
+extension AccessibleRadioChoiceControl {
+    func configureRadioChoiceAccessibility(label: String, isSelected: Bool = false) {
+        setAccessibilityElement(true)
+        setAccessibilityRole(.radioButton)
+        setAccessibilityLabel(label)
+        updateRadioChoiceAccessibilitySelection(isSelected)
+    }
+
+    func updateRadioChoiceAccessibilitySelection(_ isSelected: Bool) {
+        setAccessibilityRole(.radioButton)
+        setAccessibilityValue(isSelected ? 1 : 0)
+    }
+}
+
+/// Atomic accessibility descriptor for composite table rows and card cells.
+///
+/// Collapses every decorative descendant via `dtHideSubviewsFromAccessibility()`, configures
+/// the container's role/label/value/help/enabled state via `dtApplyAccessibility(...)`, and
+/// optionally re-exposes specific interactive child controls (such as `SnippetRowView.enableSwitch`)
+/// through `accessibilityChildren`.
+struct RowAccessibilityDescriptor {
+    let role: NSAccessibility.Role
+    let label: String
+    let value: String?
+    let help: String?
+    let isEnabled: Bool?
+    let interactiveChildren: [NSView]
+
+    init(
+        role: NSAccessibility.Role = .row,
+        label: String,
+        value: String? = nil,
+        help: String? = nil,
+        isEnabled: Bool? = nil,
+        interactiveChildren: [NSView] = []
+    ) {
+        self.role = role
+        self.label = label
+        self.value = value
+        self.help = help
+        self.isEnabled = isEnabled
+        self.interactiveChildren = interactiveChildren
+    }
+
+    func apply(to view: NSView) {
+        view.dtHideSubviewsFromAccessibility()
+        view.dtApplyAccessibility(
+            role: role,
+            label: label,
+            value: value,
+            help: help,
+            isElement: true
+        )
+        // Clear any stale value or help left on a recycled cell when the new descriptor omits it.
+        if value == nil {
+            view.setAccessibilityValue(nil)
+        }
+        if help == nil {
+            view.setAccessibilityHelp(nil)
+        }
+        view.setAccessibilityEnabled(isEnabled ?? true)
+        if interactiveChildren.isEmpty {
+            view.setAccessibilityChildren(nil)
+        } else {
+            for child in interactiveChildren {
+                child.setAccessibilityElement(true)
+            }
+            view.setAccessibilityChildren(interactiveChildren)
+        }
+    }
+}
+

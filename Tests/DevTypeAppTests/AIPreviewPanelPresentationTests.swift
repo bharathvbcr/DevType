@@ -539,37 +539,49 @@ final class AIPreviewPanelPresentationTests: XCTestCase {
         content.layoutSubtreeIfNeeded()
     }
 
-    /// Unified diff mode must not keep calling the view "Transformed text" while it shows
-    /// removals and insertions (ported from closed #117); leaving diff mode restores it.
+    private func visibleDiffList(in content: NSView) -> AIPreviewDiffListView? {
+        descendants(of: content)
+            .compactMap { $0 as? AIPreviewDiffListView }
+            .first { !$0.isHiddenOrHasHiddenAncestor }
+    }
+
+    /// Unified diff mode presents the structured change-hunk table labeled as the diff view,
+    /// while leaving diff mode restores the plain result text view labeled "Transformed text".
     func testResultViewAccessibilityLabelFollowsDiffMode() throws {
         LocalizationManager.shared.language = .en
         let loc = LocalizationManager.shared
         let fixture = try diffFixture()
         let resultView = try XCTUnwrap(visibleTextViews(in: fixture.content).first)
         XCTAssertEqual(resultView.accessibilityLabel(), loc.s("ai.preview.result"))
+        XCTAssertNil(visibleDiffList(in: fixture.content))
 
         fixture.diffButton.performClick(nil)
         fixture.content.layoutSubtreeIfNeeded()
-        XCTAssertEqual(resultView.accessibilityLabel(), loc.s("ai.preview.diff.accessibilityLabel"))
+        let diffList = try XCTUnwrap(visibleDiffList(in: fixture.content))
+        XCTAssertEqual(diffList.tableView.accessibilityLabel(), loc.s("ai.preview.diff.accessibilityLabel"))
+        XCTAssertGreaterThan(diffList.tableView.numberOfRows, 0)
 
         selectMode(1, on: fixture.modeControl, in: fixture.content)
+        XCTAssertNil(visibleDiffList(in: fixture.content))
         selectMode(0, on: fixture.modeControl, in: fixture.content)
-        XCTAssertEqual(resultView.accessibilityLabel(), loc.s("ai.preview.diff.accessibilityLabel"))
+        let unifiedAgain = try XCTUnwrap(visibleDiffList(in: fixture.content))
+        XCTAssertEqual(unifiedAgain.tableView.accessibilityLabel(), loc.s("ai.preview.diff.accessibilityLabel"))
 
         fixture.diffButton.performClick(nil)
         fixture.content.layoutSubtreeIfNeeded()
+        XCTAssertNil(visibleDiffList(in: fixture.content))
         XCTAssertEqual(resultView.accessibilityLabel(), loc.s("ai.preview.result"))
     }
 
-    /// Switching diff modes hides the text view that may hold focus; focus must land on the
+    /// Switching diff modes hides the pane that may hold focus; focus must land on the
     /// pane that is now on screen, never stay parked in a hidden view.
     func testSwitchingDiffModesMovesFocusToAVisiblePane() throws {
         LocalizationManager.shared.language = .en
         let fixture = try diffFixture()
-        let unifiedView = try XCTUnwrap(visibleTextViews(in: fixture.content).first)
         fixture.diffButton.performClick(nil)
         fixture.content.layoutSubtreeIfNeeded()
-        fixture.panel.makeFirstResponder(unifiedView)
+        let diffList = try XCTUnwrap(visibleDiffList(in: fixture.content))
+        fixture.panel.makeFirstResponder(diffList.tableView)
 
         selectMode(1, on: fixture.modeControl, in: fixture.content)
         let splitResponder = try XCTUnwrap(fixture.panel.firstResponder as? NSTextView)
@@ -577,8 +589,8 @@ final class AIPreviewPanelPresentationTests: XCTestCase {
         XCTAssertTrue(visibleTextViews(in: fixture.content).contains { $0 === splitResponder })
 
         selectMode(0, on: fixture.modeControl, in: fixture.content)
-        let unifiedResponder = try XCTUnwrap(fixture.panel.firstResponder as? NSTextView)
-        XCTAssertTrue(unifiedResponder === unifiedView, "focus left in a hidden side-by-side pane")
+        let unifiedResponder = try XCTUnwrap(fixture.panel.firstResponder as? NSTableView)
+        XCTAssertTrue(unifiedResponder === diffList.tableView, "focus left in a hidden side-by-side pane")
     }
 
     /// In side-by-side mode ⌘C reads the focused pane's selection: a selection left in the
