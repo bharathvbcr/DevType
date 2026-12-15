@@ -313,6 +313,15 @@ if [[ ! -d "${ENGINE_RESOURCES_SRC}" ]]; then
   exit 1
 fi
 
+# Offline Markdown/Mermaid preview assets are DevTypeAppCore's SwiftPM resource bundle.
+APPCORE_RESOURCES_NAME="DevType_DevTypeAppCore.bundle"
+APPCORE_RESOURCES_SRC="$(dirname "${BINARY}")/${APPCORE_RESOURCES_NAME}"
+APPCORE_RESOURCES_DST="${RESOURCES_DIR}/${APPCORE_RESOURCES_NAME}"
+if [[ ! -d "${APPCORE_RESOURCES_SRC}" ]]; then
+  echo "error: built ${APPCORE_RESOURCES_NAME} not found next to ${BINARY}" >&2
+  exit 1
+fi
+
 # Assert Info.plist identity before packaging.
 if ! grep -q "<string>${BUNDLE_ID}</string>" "${PLIST_SRC}"; then
   echo "error: ${PLIST_SRC} missing CFBundleIdentifier ${BUNDLE_ID}" >&2
@@ -432,6 +441,11 @@ engine_resources_match() {
   diff -rq -x _CodeSignature "${ENGINE_RESOURCES_SRC}" "${ENGINE_RESOURCES_DST}" >/dev/null 2>&1
 }
 
+appcore_resources_match() {
+  [[ -d "${APPCORE_RESOURCES_DST}" ]] || return 1
+  diff -rq -x _CodeSignature "${APPCORE_RESOURCES_SRC}" "${APPCORE_RESOURCES_DST}" >/dev/null 2>&1
+}
+
 VERSION_CORE="${VERSION_SHORT%%[-+]*}"
 RELEASE_NOTES_SRC="${ROOT}/docs/releases/v${VERSION_CORE}.md"
 RELEASE_NOTES_DST="${RESOURCES_DIR}/ReleaseNotes.md"
@@ -448,6 +462,9 @@ release_notes_match() {
 
 IDENTITY_SUPPORT_UNCHANGED=1
 if ! engine_resources_match; then
+  IDENTITY_SUPPORT_UNCHANGED=0
+fi
+if ! appcore_resources_match; then
   IDENTITY_SUPPORT_UNCHANGED=0
 fi
 if ! identity_plist_unchanged; then
@@ -544,6 +561,9 @@ else
   # Replace, not merge: a table removed from the source must not survive in the bundle.
   rm -rf "${ENGINE_RESOURCES_DST}"
   cp -R "${ENGINE_RESOURCES_SRC}" "${ENGINE_RESOURCES_DST}"
+
+  rm -rf "${APPCORE_RESOURCES_DST}"
+  cp -R "${APPCORE_RESOURCES_SRC}" "${APPCORE_RESOURCES_DST}"
 
   # Bundle matching curated release notes for offline "View Release Notes" in Preferences.
   if [[ -s "${RELEASE_NOTES_SRC}" ]]; then
@@ -653,6 +673,10 @@ fi
 # Same reasoning for the in-app string tables: verify what the sealed bundle carries.
 if ! engine_resources_match; then
   echo "error: packaged ${ENGINE_RESOURCES_NAME} does not match the built one" >&2
+  exit 1
+fi
+if ! appcore_resources_match; then
+  echo "error: packaged ${APPCORE_RESOURCES_NAME} does not match the built one" >&2
   exit 1
 fi
 ENGINE_TABLE_COUNT=0

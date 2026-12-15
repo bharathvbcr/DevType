@@ -1,5 +1,6 @@
 import AppKit
 import ExpanderEngine
+import WebKit
 import XCTest
 @testable import DevTypeAppCore
 
@@ -30,6 +31,43 @@ final class SnippetEditorMarkdownTests: XCTestCase {
         panel.layoutIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         panel.layoutIfNeeded()
+    }
+
+    private func waitForPreviewRender(
+        in webView: WKWebView,
+        timeout: TimeInterval = 10.0
+    ) throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            var state: String?
+            let evalExpectation = expectation(description: "evaluate renderState")
+            webView.evaluateJavaScript("document.documentElement.dataset.renderState || ''") { result, _ in
+                state = result as? String
+                evalExpectation.fulfill()
+            }
+            wait(for: [evalExpectation], timeout: 2.0)
+            if state == "ready" {
+                return
+            }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        XCTFail("Timed out waiting for WKWebView markdown preview renderState == 'ready'")
+    }
+
+    private func evaluateJS(_ script: String, in webView: WKWebView) throws -> Any? {
+        var value: Any?
+        var capturedError: Error?
+        let evalExpectation = expectation(description: "evaluateJS")
+        webView.evaluateJavaScript(script) { result, error in
+            value = result
+            capturedError = error
+            evalExpectation.fulfill()
+        }
+        wait(for: [evalExpectation], timeout: 5.0)
+        if let capturedError {
+            throw capturedError
+        }
+        return value
     }
 
     func testTurningOffPlainTextRevealsMarkdownBarAndPreviewWithinFixedFrame() throws {
@@ -71,8 +109,8 @@ final class SnippetEditorMarkdownTests: XCTestCase {
         let replacementView = try XCTUnwrap(
             textViews.first(where: { $0.accessibilityLabel() == loc.s("ax.editor.replacement") })
         )
-        let previewView = try XCTUnwrap(
-            textViews.first(where: { $0.accessibilityLabel() == loc.s("ax.editor.markdownPreview") })
+        let previewContainer = try XCTUnwrap(
+            views.first(where: { $0 is MarkdownPreviewContainerView })
         )
 
         settle(panel)
@@ -80,6 +118,7 @@ final class SnippetEditorMarkdownTests: XCTestCase {
         XCTAssertFalse(replacementView.isRichText)
         XCTAssertTrue(boldButton.isHiddenOrHasHiddenAncestor)
         XCTAssertTrue(previewButton.isHiddenOrHasHiddenAncestor)
+        XCTAssertTrue(previewContainer.isHiddenOrHasHiddenAncestor)
 
         // Turn Plain Text OFF: Markdown helper bar and Preview toggle become visible.
         plainChip.performClick(nil)
@@ -95,67 +134,43 @@ final class SnippetEditorMarkdownTests: XCTestCase {
         settle(panel)
         XCTAssertEqual(replacementView.string, "Hello **world**")
 
-        // Activate Preview mode: read-only styled text view renders compiled Markdown.
+        // Activate Preview mode: sandboxed WKWebView materializes and renders compiled Markdown.
         previewButton.performClick(nil)
         settle(panel)
-        XCTAssertFalse(previewView.isEditable)
-        XCTAssertTrue(previewView.isRichText)
-        XCTAssertFalse(previewView.isHiddenOrHasHiddenAncestor)
-        XCTAssertEqual(previewView.string, "Hello world")
+        XCTAssertFalse(previewContainer.isHiddenOrHasHiddenAncestor)
+        let webView = try XCTUnwrap(descendants(of: previewContainer).compactMap { $0 as? WKWebView }.first)
+        try waitForPreviewRender(in: webView)
+        let renderedText = try evaluateJS("document.getElementById('preview-root').innerText.trim()", in: webView) as? String
+        XCTAssertEqual(renderedText, "Hello world")
 
         // Frame remains strictly 520x690.
         XCTAssertEqual(panel.frame.width, SnippetEditorSheet.panelWidth, accuracy: 0.5)
         XCTAssertEqual(panel.frame.height, SnippetEditorSheet.panelHeight, accuracy: 0.5)
 
-        // Turn Plain Text back ON: Markdown bar hides and Preview exits.
+        // Turn Plain Text back ON: Markdown bar hides and Preview exits + releases WKWebView.
         plainChip.performClick(nil)
         settle(panel)
         XCTAssertTrue(boldButton.isHiddenOrHasHiddenAncestor)
-        XCTAssertTrue(previewView.isHiddenOrHasHiddenAncestor)
+        XCTAssertTrue(previewContainer.isHiddenOrHasHiddenAncestor)
+        XCTAssertTrue(descendants(of: previewContainer).compactMap { $0 as? WKWebView }.isEmpty)
     }
 
-    func testMarkdownPreviewDelegateBlocksDisallowedURISchemes() throws {
-        let group = SnippetGroup(name: "General")
-        SnippetEditorSheet.present(
-            from: nil,
-            existing: nil,
-            draft: nil,
-            groups: [group],
-            currentGroupID: group.id,
-            loc: loc,
-            completion: { _, _ in .refused(.failed("test host")) }
-        )
-
-        let panel = try XCTUnwrap(
-            NSApp.windows.compactMap { $0 as? NSPanel }.first {
-                $0.isVisible && String(describing: type(of: $0)).contains("EditorKeyablePanel")
-            }
-        )
-        let root = try XCTUnwrap(panel.contentView)
-        let views = descendants(of: root)
-        let buttons = views.compactMap { $0 as? NSButton }
-        let textViews = views.compactMap { $0 as? NSTextView }
-
-        defer {
-            SnippetEditorSheet.dismiss()
-            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    func testMarkdownPreviewNavigationDelegateBlocksDisallowedSchemesAndOpensAllowedExternally() throws {
+        let controller = MarkdownPreviewWebController()
+        var openedURLs: [URL] = []
+        controller.openExternalURL = { url in
+            openedURLs.append(url)
+            return true
         }
 
-        let plainChip = try XCTUnwrap(
-            buttons.first(where: { $0.accessibilityLabel() == loc.s("editor.plainText") })
-        )
-        let previewButton = try XCTUnwrap(
-            buttons.first(where: { $0.accessibilityLabel() == loc.s("editor.markdown.preview") })
-        )
-        let replacementView = try XCTUnwrap(
-            textViews.first(where: { $0.accessibilityLabel() == loc.s("ax.editor.replacement") })
-        )
-        let previewView = try XCTUnwrap(
-            textViews.first(where: { $0.accessibilityLabel() == loc.s("ax.editor.markdownPreview") })
+        // Initial sandboxed bundle load is allowed.
+        let indexURL = try XCTUnwrap(URL(string: "devtype-preview://preview/index.html"))
+        XCTAssertEqual(
+            controller.navigationDecision(for: indexURL, navigationType: .other),
+            .allow
         )
 
-        let delegate = try XCTUnwrap(previewView.delegate)
-
+        // Allowlisted link clicks are cancelled inside WKWebView and routed externally.
         let allowedLinks = [
             "https://example.com",
             "HTTPS://EXAMPLE.COM/path",
@@ -164,12 +179,16 @@ final class SnippetEditorMarkdownTests: XCTestCase {
         ]
         for raw in allowedLinks {
             let url = try XCTUnwrap(URL(string: raw))
-            let blockedURL = try XCTUnwrap(delegate.textView?(previewView, clickedOnLink: url, at: 0))
-            XCTAssertFalse(blockedURL, "Expected preview delegate to allow URL \(raw)")
-            let blockedString = try XCTUnwrap(delegate.textView?(previewView, clickedOnLink: raw, at: 0))
-            XCTAssertFalse(blockedString, "Expected preview delegate to allow string \(raw)")
+            openedURLs.removeAll()
+            XCTAssertEqual(
+                controller.navigationDecision(for: url, navigationType: .linkActivated),
+                .cancel,
+                "WKWebView must never navigate in-place for \(raw)"
+            )
+            XCTAssertEqual(openedURLs, [url], "Expected allowlisted link \(raw) to open externally")
         }
 
+        // Disallowed link clicks are cancelled and never opened externally.
         let disallowedLinks = [
             "file:///System/Applications/Calculator.app",
             "smb://server/share",
@@ -179,74 +198,186 @@ final class SnippetEditorMarkdownTests: XCTestCase {
             "//example.com/scheme-relative"
         ]
         for raw in disallowedLinks {
-            let blockedString = try XCTUnwrap(delegate.textView?(previewView, clickedOnLink: raw, at: 0))
-            XCTAssertTrue(blockedString, "Expected preview delegate to block string \(raw)")
             if let url = URL(string: raw) {
-                let blockedURL = try XCTUnwrap(delegate.textView?(previewView, clickedOnLink: url, at: 0))
-                XCTAssertTrue(blockedURL, "Expected preview delegate to block URL \(raw)")
+                openedURLs.removeAll()
+                XCTAssertEqual(
+                    controller.navigationDecision(for: url, navigationType: .linkActivated),
+                    .cancel,
+                    "Expected navigation policy to cancel \(raw)"
+                )
+                XCTAssertTrue(openedURLs.isEmpty, "Disallowed link \(raw) must never open externally")
             }
         }
 
-        // Verify compiled preview strips unsafe links while keeping allowed links clickable.
-        plainChip.performClick(nil)
-        replacementView.string = "[Check](file:///System/Applications/Calculator.app) and [Safe](https://example.com)"
-        previewButton.performClick(nil)
-        settle(panel)
-
-        XCTAssertEqual(previewView.string, "Check and Safe")
-        let storage = try XCTUnwrap(previewView.textStorage)
-        XCTAssertNil(storage.attribute(.link, at: 0, effectiveRange: nil))
-        let safeOffset = ("Check and " as NSString).length
-        let safeLink = storage.attribute(.link, at: safeOffset, effectiveRange: nil) as? URL
-        XCTAssertEqual(safeLink?.absoluteString, "https://example.com")
+        // Non-link external navigation (e.g. script redirect) is also blocked.
+        let externalURL = try XCTUnwrap(URL(string: "https://example.com/redirect"))
+        openedURLs.removeAll()
+        XCTAssertEqual(
+            controller.navigationDecision(for: externalURL, navigationType: .other),
+            .cancel
+        )
+        XCTAssertTrue(openedURLs.isEmpty)
     }
 
-    func testPreviewDelegateCallbacksAreScopedToTheirOwnTextViews() throws {
+    func testSandboxedWebViewRendersGFMTableAndMermaidSVGOffline() throws {
+        let controller = MarkdownPreviewWebController()
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 480, height: 360),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        controller.containerView.isHidden = false
+        controller.containerView.frame = NSRect(x: 0, y: 0, width: 480, height: 360)
+        window.contentView = controller.containerView
+        defer {
+            controller.tearDown()
+            window.close()
+        }
+
+        let markdown = """
+        | Engine | Mode |
+        | :--- | ---: |
+        | swift-markdown | Offline |
+
+        ```mermaid
+        graph TD
+            A[Source] --> B[Preview]
+        ```
+        """
+        let preview = MarkdownRichTextCompiler.compilePreviewHTML(markdown)
+        controller.update(html: preview.html, plainText: preview.plainText, isDarkMode: true, fontSize: 13)
+        let webView = try XCTUnwrap(controller.webView)
+        try waitForPreviewRender(in: webView)
+
+        let tableCount = try evaluateJS("document.querySelectorAll('#preview-root table').length", in: webView) as? Int
+        let svgCount = try evaluateJS("document.querySelectorAll('#preview-root .mermaid-diagram svg').length", in: webView) as? Int
+        let errorCount = try evaluateJS("document.documentElement.dataset.mermaidErrorCount", in: webView) as? String
+
+        XCTAssertEqual(tableCount, 1)
+        XCTAssertEqual(svgCount, 1)
+        XCTAssertEqual(errorCount, "0")
+    }
+
+    func testMalformedMermaidDegradesToFallbackWithoutThrowing() throws {
+        let controller = MarkdownPreviewWebController()
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 480, height: 360),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        controller.containerView.isHidden = false
+        controller.containerView.frame = NSRect(x: 0, y: 0, width: 480, height: 360)
+        window.contentView = controller.containerView
+        defer {
+            controller.tearDown()
+            window.close()
+        }
+
+        let markdown = """
+        Before diagram.
+
+        ```mermaid
+        graph TD
+            A --> --> -->
+        ```
+
+        After diagram.
+        """
+        let preview = MarkdownRichTextCompiler.compilePreviewHTML(markdown)
+        controller.update(html: preview.html, plainText: preview.plainText, isDarkMode: false, fontSize: 13)
+        let webView = try XCTUnwrap(controller.webView)
+        try waitForPreviewRender(in: webView)
+
+        let fallbackCount = try evaluateJS("document.querySelectorAll('#preview-root .mermaid-fallback').length", in: webView) as? Int
+        let errorCount = try evaluateJS("document.documentElement.dataset.mermaidErrorCount", in: webView) as? String
+        let bodyText = try evaluateJS("document.getElementById('preview-root').innerText", in: webView) as? String
+
+        XCTAssertEqual(fallbackCount, 1)
+        XCTAssertEqual(errorCount, "1")
+        XCTAssertTrue(bodyText?.contains("Before diagram.") == true)
+        XCTAssertTrue(bodyText?.contains("After diagram.") == true)
+    }
+
+    func testClosingSnippetEditorReleasesWKWebView() throws {
         let group = SnippetGroup(name: "General")
-        SnippetEditorSheet.present(
-            from: nil,
+        weak var weakWebView: WKWebView?
+
+        try autoreleasepool {
+            SnippetEditorSheet.present(
+                from: nil,
+                existing: nil,
+                draft: nil,
+                groups: [group],
+                currentGroupID: group.id,
+                loc: loc,
+                completion: { _, _ in .refused(.failed("test host")) }
+            )
+
+            let panel = try XCTUnwrap(
+                NSApp.windows.compactMap { $0 as? NSPanel }.first {
+                    $0.isVisible && String(describing: type(of: $0)).contains("EditorKeyablePanel")
+                }
+            )
+            let views = descendants(of: try XCTUnwrap(panel.contentView))
+            let buttons = views.compactMap { $0 as? NSButton }
+            let textViews = views.compactMap { $0 as? NSTextView }
+
+            let plainChip = try XCTUnwrap(
+                buttons.first(where: { $0.accessibilityLabel() == loc.s("editor.plainText") })
+            )
+            let previewButton = try XCTUnwrap(
+                buttons.first(where: { $0.accessibilityLabel() == loc.s("editor.markdown.preview") })
+            )
+            let replacementView = try XCTUnwrap(
+                textViews.first(where: { $0.accessibilityLabel() == loc.s("ax.editor.replacement") })
+            )
+            let previewContainer = try XCTUnwrap(
+                views.first(where: { $0 is MarkdownPreviewContainerView })
+            )
+
+            plainChip.performClick(nil)
+            replacementView.string = "## Release Test"
+            previewButton.performClick(nil)
+            settle(panel)
+
+            let createdWebView = try XCTUnwrap(
+                descendants(of: previewContainer).compactMap { $0 as? WKWebView }.first
+            )
+            weakWebView = createdWebView
+            XCTAssertNotNil(weakWebView)
+
+            SnippetEditorSheet.dismiss()
+        }
+
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertNil(weakWebView, "Closing the snippet editor sheet must tear down and release WKWebView")
+    }
+
+    func testTextDidChangeIsScopedToReplacementEditor() throws {
+        let group = SnippetGroup(name: "General")
+        let controller = SnippetEditorController(
             existing: nil,
             draft: nil,
             groups: [group],
             currentGroupID: group.id,
             loc: loc,
-            completion: { _, _ in .refused(.failed("test host")) }
+            persist: { _, _ in .refused(.failed("test host")) },
+            onDismiss: {}
         )
-        defer {
-            SnippetEditorSheet.dismiss()
-            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-        }
-
-        let panel = try XCTUnwrap(
-            NSApp.windows.compactMap { $0 as? NSPanel }.first {
-                $0.isVisible && String(describing: type(of: $0)).contains("EditorKeyablePanel")
-            }
-        )
-        let textViews = descendants(of: try XCTUnwrap(panel.contentView)).compactMap { $0 as? NSTextView }
-        let previewView = try XCTUnwrap(
-            textViews.first(where: { $0.accessibilityLabel() == loc.s("ax.editor.markdownPreview") })
-        )
-        let controller = try XCTUnwrap(previewView.delegate as? SnippetEditorController)
+        _ = controller.view
         XCTAssertTrue(controller.replacementView.delegate === controller)
 
-        // The link policy belongs to the read-only preview only. A link click reported
-        // for any other text view falls through to AppKit's default handling.
-        let blocked = "file:///System/Applications/Calculator.app"
-        XCTAssertTrue(controller.textView(previewView, clickedOnLink: blocked, at: 0))
-        XCTAssertFalse(
-            controller.textView(controller.replacementView, clickedOnLink: blocked, at: 0),
-            "The preview link policy must not answer for the replacement editor"
-        )
-
-        // Text-change bookkeeping (placeholder ranges, dirty state, debounced preview refresh)
-        // belongs to the replacement editor; a change notification from the preview is ignored.
+        let unrelatedTextView = NSTextView()
         controller.previewRefreshWorkItem?.cancel()
         controller.previewRefreshWorkItem = nil
-        controller.textDidChange(Notification(name: NSText.didChangeNotification, object: previewView))
+        controller.textDidChange(Notification(name: NSText.didChangeNotification, object: unrelatedTextView))
         XCTAssertNil(
             controller.previewRefreshWorkItem,
-            "A change notification from the preview must not schedule an editor refresh"
+            "A change notification from an unrelated text view must not schedule an editor refresh"
         )
+
         controller.textDidChange(
             Notification(name: NSText.didChangeNotification, object: controller.replacementView)
         )

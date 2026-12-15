@@ -1,12 +1,10 @@
 import AppKit
 import Foundation
+import Markdown
 
 /// Compiles macro-resolved Markdown snippet text into rich pasteboard representations
-/// (`.html`, `.rtf`, `.string`) and styled `NSAttributedString` for live editor preview.
-///
-/// Uses Foundation's native `AttributedString(markdown:options:)` for inline parsing (bold,
-/// italic, links, inline code, strikethrough) combined with lightweight block parsing (unordered
-/// and ordered lists, headings, blockquotes, paragraphs) and AppKit RTF export.
+/// (`.html`, `.rtf`, `.string`), styled `NSAttributedString`, and sanitized HTML for live editor
+/// preview using `apple/swift-markdown` (`cmark-gfm` AST).
 public enum MarkdownRichTextCompiler {
 
     /// Monotonic mapping from raw Markdown UTF-16 offsets (`0...sourceLength`) to rendered plain
@@ -43,6 +41,11 @@ public enum MarkdownRichTextCompiler {
     public struct PreviewOutput {
         public let plainText: String
         public let attributedString: NSAttributedString
+    }
+
+    public struct PreviewHTMLOutput: Equatable, Sendable {
+        public let html: String
+        public let plainText: String
     }
 
     public struct CompiledOutput {
@@ -190,12 +193,9 @@ public enum MarkdownRichTextCompiler {
         ).escaped
     }
 
-    /// Foundation's Markdown parser turns a bare `scheme://…` or `www.…` into a link (GFM
-    /// autolinks), so a URL in the clipboard or a fill-in value would become a live link in the
-    /// pasted rich text. Escaping the `:` of `://` and the `.` of `www.` stops both triggers
-    /// while the parser still unescapes them, so the literal text and an authored link
-    /// destination such as `[Open]({{clipboard}})` keep their exact characters. Only those two
-    /// positions are escaped, so ordinary colons and periods stay untouched.
+    /// Escapes the `:` of `://` and the `.` of `www.` inside substituted literal ranges so bare
+    /// URLs cannot be autolinked while authored link destinations such as `[Open]({{clipboard}})`
+    /// keep their exact characters once unescaped by `cmark-gfm`.
     private static func startsAutolink(_ chars: [Character], at index: Int) -> Bool {
         switch chars[index] {
         case ":":
@@ -213,81 +213,74 @@ public enum MarkdownRichTextCompiler {
     // MARK: - Compilation
 
     /// Compiles `markdown` to clean plain text only, skipping `NSAttributedString`, font
-    /// conversion, HTML, and RTF serialization.
+    /// conversion, HTML, RTF, and offset-map serialization.
     public static func compilePlainText(
         _ markdown: String,
         literalRanges: [NSRange] = []
     ) -> String {
-        let blocks = preparedBlocks(for: markdown, literalRanges: literalRanges)
-        var plainParts: [String] = []
-
-        for (index, block) in blocks.enumerated() {
-            if index > 0 {
-                plainParts.append("\n")
-            }
-
-            switch block {
-            case .paragraph(let lines):
-                for (lineIdx, line) in lines.enumerated() {
-                    if lineIdx > 0 {
-                        plainParts.append("\n")
-                    }
-                    plainParts.append(renderInlinePlain(line))
-                }
-
-            case .heading(_, let content):
-                plainParts.append(renderInlinePlain(content))
-
-            case .unorderedList(let items):
-                for (itemIdx, item) in items.enumerated() {
-                    if itemIdx > 0 {
-                        plainParts.append("\n")
-                    }
-                    plainParts.append("• " + renderInlinePlain(item))
-                }
-
-            case .orderedList(let items):
-                for (itemIdx, item) in items.enumerated() {
-                    if itemIdx > 0 {
-                        plainParts.append("\n")
-                    }
-                    plainParts.append("\(item.number). " + renderInlinePlain(item.text))
-                }
-
-            case .blockquote(let lines):
-                for (lineIdx, line) in lines.enumerated() {
-                    if lineIdx > 0 {
-                        plainParts.append("\n")
-                    }
-                    plainParts.append(renderInlinePlain(line))
-                }
-
-            case .blankLine:
-                break
-            }
-        }
-
-        return plainParts.joined()
+        let normalized = normalizeWithoutOffsetMap(markdown, literalRanges: literalRanges)
+        guard !normalized.isEmpty else { return "" }
+        let document = Document(parsing: normalized, options: [.disableSmartOpts, .disableSourcePosOpts])
+        var compiler = ASTCompiler(
+            normalized: normalized,
+            baseFont: nil,
+            textColor: nil,
+            includeAttributed: false,
+            includeHTML: false,
+            buildOffsetMap: false
+        )
+        compiler.visit(document)
+        return compiler.plainText
     }
 
-    /// Compiles `markdown` into clean plain text and styled `NSAttributedString` for live editor
-    /// preview, skipping HTML and RTF serialization.
+    /// Compiles `markdown` to sanitized semantic HTML and clean plain text for sandboxed
+    /// `WKWebView` preview, skipping AppKit `NSAttributedString`, RTF, and offset-map work.
+    public static func compilePreviewHTML(
+        _ markdown: String,
+        literalRanges: [NSRange] = []
+    ) -> PreviewHTMLOutput {
+        let normalized = normalizeWithoutOffsetMap(markdown, literalRanges: literalRanges)
+        guard !normalized.isEmpty else {
+            return PreviewHTMLOutput(html: "", plainText: "")
+        }
+        let document = Document(parsing: normalized, options: [.disableSmartOpts, .disableSourcePosOpts])
+        var compiler = ASTCompiler(
+            normalized: normalized,
+            baseFont: nil,
+            textColor: nil,
+            includeAttributed: false,
+            includeHTML: true,
+            buildOffsetMap: false
+        )
+        compiler.visit(document)
+        return PreviewHTMLOutput(html: compiler.html, plainText: compiler.plainText)
+    }
+
+    /// Compiles `markdown` into clean plain text and styled `NSAttributedString`, skipping HTML,
+    /// RTF, and offset-map serialization.
     public static func compilePreview(
         _ markdown: String,
         literalRanges: [NSRange] = [],
         baseFont: NSFont? = nil,
         textColor: NSColor? = nil
     ) -> PreviewOutput {
-        let blocks = preparedBlocks(for: markdown, literalRanges: literalRanges)
-        let rendered = renderStyledBlocks(
-            blocks,
+        let normalized = normalizeWithoutOffsetMap(markdown, literalRanges: literalRanges)
+        guard !normalized.isEmpty else {
+            return PreviewOutput(plainText: "", attributedString: NSAttributedString())
+        }
+        let document = Document(parsing: normalized, options: [.disableSmartOpts, .disableSourcePosOpts])
+        var compiler = ASTCompiler(
+            normalized: normalized,
             baseFont: baseFont,
             textColor: textColor,
-            includeHTML: false
+            includeAttributed: true,
+            includeHTML: false,
+            buildOffsetMap: false
         )
+        compiler.visit(document)
         return PreviewOutput(
-            plainText: rendered.plainText,
-            attributedString: rendered.attributed
+            plainText: compiler.plainText,
+            attributedString: compiler.attributed
         )
     }
 
@@ -297,85 +290,88 @@ public enum MarkdownRichTextCompiler {
         _ markdown: String,
         literalRanges: [NSRange] = []
     ) -> UTF16OffsetMap {
-        let prepared = preparedDocument(for: markdown, literalRanges: literalRanges)
-        let normToPlain = buildNormalizedToPlainOffsetMap(prepared: prepared)
+        let prepared = prepareWithOffsetMap(markdown, literalRanges: literalRanges)
+        guard !prepared.normalized.isEmpty else {
+            return prepared.rawToNormalized.composed(with: .identity(length: 0))
+        }
+        let document = Document(parsing: prepared.normalized, options: [.disableSmartOpts])
+        var compiler = ASTCompiler(
+            normalized: prepared.normalized,
+            baseFont: nil,
+            textColor: nil,
+            includeAttributed: false,
+            includeHTML: false,
+            buildOffsetMap: true
+        )
+        compiler.visit(document)
+        let normToPlain = compiler.finishOffsetMap()
         return prepared.rawToNormalized.composed(with: normToPlain)
     }
 
-    /// Compiles `markdown` into `.html`, `.rtf`, `.string`, and styled `NSAttributedString`.
-    ///
-    /// - Parameters:
-    ///   - markdown: Macro-resolved Markdown source text.
-    ///   - literalRanges: Optional UTF-16 ranges in `markdown` that came from substituted macro
-    ///     values; Markdown metacharacters inside these ranges are escaped before parsing.
-    ///   - baseFont: Base body font (defaults to system font 13pt for pasteboard export).
-    ///   - textColor: Optional foreground color (defaults to `.textColor` for preview or nil for pasteboard).
+    /// Compiles `markdown` into `.html`, `.rtf`, `.string`, styled `NSAttributedString`, and
+    /// `UTF16OffsetMap` cursor projection.
     public static func compile(
         _ markdown: String,
         literalRanges: [NSRange] = [],
         baseFont: NSFont? = nil,
         textColor: NSColor? = nil
     ) -> CompiledOutput {
-        let prepared = preparedDocument(for: markdown, literalRanges: literalRanges)
-        let rendered = renderStyledBlocks(
-            prepared.blocks,
-            normalizedUTF16Length: prepared.normalizedUTF16Length,
+        let prepared = prepareWithOffsetMap(markdown, literalRanges: literalRanges)
+        guard !prepared.normalized.isEmpty else {
+            return CompiledOutput(
+                html: Data(),
+                rtf: Data(),
+                plainText: "",
+                attributedString: NSAttributedString(),
+                offsetMap: prepared.rawToNormalized.composed(with: .identity(length: 0))
+            )
+        }
+
+        let document = Document(parsing: prepared.normalized, options: [.disableSmartOpts])
+        var compiler = ASTCompiler(
+            normalized: prepared.normalized,
             baseFont: baseFont,
             textColor: textColor,
+            includeAttributed: true,
             includeHTML: true,
             buildOffsetMap: true
         )
-        let htmlData = Data(rendered.html.utf8)
+        compiler.visit(document)
+        let normToPlain = compiler.finishOffsetMap()
 
-        let fullRange = NSRange(location: 0, length: rendered.attributed.length)
-        let rtfData = (try? rendered.attributed.data(
+        let htmlData = Data(compiler.html.utf8)
+        let fullRange = NSRange(location: 0, length: compiler.attributed.length)
+        let rtfData = (try? compiler.attributed.data(
             from: fullRange,
             documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf]
         )) ?? Data()
-
-        let offsetMap = prepared.rawToNormalized.composed(
-            with: rendered.normalizedToPlain ?? .identity(length: prepared.normalizedUTF16Length)
-        )
+        let offsetMap = prepared.rawToNormalized.composed(with: normToPlain)
 
         return CompiledOutput(
             html: htmlData,
             rtf: rtfData,
-            plainText: rendered.plainText,
-            attributedString: rendered.attributed,
+            plainText: compiler.plainText,
+            attributedString: compiler.attributed,
             offsetMap: offsetMap
         )
     }
 
-    private struct RenderedBlocks {
-        let attributed: NSAttributedString
-        let plainText: String
-        let html: String
-        let normalizedToPlain: UTF16OffsetMap?
-    }
+    // MARK: - Normalization
 
-    private struct PreparedDocument {
-        let blocks: [LocatedBlock]
-        let normalizedUTF16Length: Int
-        let rawToNormalized: UTF16OffsetMap
-    }
-
-    private static func preparedBlocks(for markdown: String, literalRanges: [NSRange]) -> [Block] {
-        let prepared = escapeMarkdownLiterals(in: markdown, literalRanges: literalRanges)
-        let normalized = prepared
+    private static func normalizeWithoutOffsetMap(_ markdown: String, literalRanges: [NSRange]) -> String {
+        let escaped = escapeMarkdownLiterals(in: markdown, literalRanges: literalRanges)
+        return escaped
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
-        return parseBlocks(normalized)
     }
 
-    private static func preparedDocument(for markdown: String, literalRanges: [NSRange]) -> PreparedDocument {
+    private static func prepareWithOffsetMap(
+        _ markdown: String,
+        literalRanges: [NSRange]
+    ) -> (normalized: String, rawToNormalized: UTF16OffsetMap) {
         let (escaped, rawToEscaped) = escapeMarkdownLiteralsWithOffsetMap(in: markdown, literalRanges: literalRanges)
         let (normalized, escapedToNormalized) = normalizeLineEndingsWithOffsetMap(escaped)
-        let blocks = parseLocatedBlocks(normalized)
-        return PreparedDocument(
-            blocks: blocks,
-            normalizedUTF16Length: normalized.utf16.count,
-            rawToNormalized: rawToEscaped.composed(with: escapedToNormalized)
-        )
+        return (normalized, rawToEscaped.composed(with: escapedToNormalized))
     }
 
     private static func normalizeLineEndingsWithOffsetMap(
@@ -410,990 +406,976 @@ public enum MarkdownRichTextCompiler {
         return (normalized, UTF16OffsetMap(mapping: mapping))
     }
 
-    private static func buildNormalizedToPlainOffsetMap(prepared: PreparedDocument) -> UTF16OffsetMap {
-        var normToPlain = Array(repeating: 0, count: prepared.normalizedUTF16Length + 1)
-        var plainOffset = 0
+    // MARK: - SourceLocation -> UTF-16 Index
 
-        for (index, block) in prepared.blocks.enumerated() {
-            if index > 0 {
-                plainOffset += 1
-            }
-            switch block {
-            case .paragraph(let lines):
-                for (lineIdx, line) in lines.enumerated() {
-                    if lineIdx > 0 { plainOffset += 1 }
-                    plainOffset = recordInlineLineMapping(
-                        line: line,
-                        prefixUTF16Length: 0,
-                        plainOffset: plainOffset,
-                        normToPlain: &normToPlain
-                    )
-                }
-
-            case .heading(_, let line):
-                plainOffset = recordInlineLineMapping(
-                    line: line,
-                    prefixUTF16Length: 0,
-                    plainOffset: plainOffset,
-                    normToPlain: &normToPlain
-                )
-
-            case .unorderedList(let items):
-                for (itemIdx, item) in items.enumerated() {
-                    if itemIdx > 0 { plainOffset += 1 }
-                    plainOffset = recordInlineLineMapping(
-                        line: item,
-                        prefixUTF16Length: 2, // "• "
-                        plainOffset: plainOffset,
-                        normToPlain: &normToPlain
-                    )
-                }
-
-            case .orderedList(let items):
-                for (itemIdx, item) in items.enumerated() {
-                    if itemIdx > 0 { plainOffset += 1 }
-                    let prefixLen = "\(item.number). ".utf16.count
-                    plainOffset = recordInlineLineMapping(
-                        line: item.line,
-                        prefixUTF16Length: prefixLen,
-                        plainOffset: plainOffset,
-                        normToPlain: &normToPlain
-                    )
-                }
-
-            case .blockquote(let lines):
-                for (lineIdx, line) in lines.enumerated() {
-                    if lineIdx > 0 { plainOffset += 1 }
-                    plainOffset = recordInlineLineMapping(
-                        line: line,
-                        prefixUTF16Length: 0,
-                        plainOffset: plainOffset,
-                        normToPlain: &normToPlain
-                    )
-                }
-
-            case .blankLine(let lineStart, let lineEnd):
-                for pos in lineStart...lineEnd where pos < normToPlain.count {
-                    normToPlain[pos] = plainOffset
-                }
-            }
+    /// Converts `cmark-gfm` 1-based `(line, utf8ByteColumn)` source locations into 0-based UTF-16
+    /// offsets in the normalized Markdown string.
+    private struct LineByteToUTF16Index {
+        private struct LineInfo {
+            let utf16Start: Int
+            let utf8Bytes: [UInt8]
+            let byteToUTF16: [Int]
         }
 
-        normToPlain[prepared.normalizedUTF16Length] = plainOffset
-        return UTF16OffsetMap(mapping: normToPlain)
+        private let lines: [LineInfo]
+        let totalUTF16Length: Int
+
+        init(_ normalized: String) {
+            self.totalUTF16Length = normalized.utf16.count
+            let rawLines = normalized.split(separator: "\n", omittingEmptySubsequences: false)
+            var built: [LineInfo] = []
+            built.reserveCapacity(rawLines.count)
+            var currentUTF16 = 0
+            for rawLine in rawLines {
+                let lineStr = String(rawLine)
+                let utf8Bytes = Array(lineStr.utf8)
+                var byteToUTF16 = Array(repeating: 0, count: utf8Bytes.count + 1)
+                var bytePos = 0
+                var utf16Pos = 0
+                for scalar in lineStr.unicodeScalars {
+                    let scalarUTF8Len = scalar.utf8.count
+                    let scalarUTF16Len = scalar.utf16.count
+                    for b in 0..<scalarUTF8Len {
+                        byteToUTF16[bytePos + b] = utf16Pos
+                    }
+                    bytePos += scalarUTF8Len
+                    utf16Pos += scalarUTF16Len
+                }
+                byteToUTF16[utf8Bytes.count] = utf16Pos
+                built.append(LineInfo(utf16Start: currentUTF16, utf8Bytes: utf8Bytes, byteToUTF16: byteToUTF16))
+                currentUTF16 += utf16Pos + 1 // +1 for "\n"
+            }
+            self.lines = built
+        }
+
+        func utf16Offset(for location: SourceLocation) -> Int {
+            guard !lines.isEmpty else { return 0 }
+            let lineIdx = location.line - 1
+            if lineIdx < 0 { return 0 }
+            if lineIdx >= lines.count { return totalUTF16Length }
+            let info = lines[lineIdx]
+            let byteCol = max(0, location.column - 1)
+            let clampedCol = min(byteCol, info.utf8Bytes.count)
+            return min(totalUTF16Length, info.utf16Start + info.byteToUTF16[clampedCol])
+        }
     }
 
-    private static func recordInlineLineMapping(
-        line: LocatedLine,
-        prefixUTF16Length: Int,
-        plainOffset: Int,
-        normToPlain: inout [Int]
-    ) -> Int {
-        let parsed = parseInlineMarkdown(line.content)
-        let inlineMap: [Int]
-        let renderedUTF16Len: Int
-        if let parsed {
-            inlineMap = buildInlineUTF16Map(rawLine: line.content, parsed: parsed)
-            renderedUTF16Len = String(parsed.characters).utf16.count
-        } else {
-            let len = line.content.utf16.count
-            inlineMap = Array(0...len)
-            renderedUTF16Len = len
-        }
-        return applyLineMapping(
-            line: line,
-            prefixUTF16Length: prefixUTF16Length,
-            inlineMap: inlineMap,
-            renderedUTF16Len: renderedUTF16Len,
-            plainOffset: plainOffset,
-            normToPlain: &normToPlain
-        )
-    }
+    // MARK: - cmark-gfm AST Visitor
 
-    private static func applyLineMapping(
-        line: LocatedLine,
-        prefixUTF16Length: Int,
-        inlineMap: [Int],
-        renderedUTF16Len: Int,
-        plainOffset: Int,
-        normToPlain: inout [Int]
-    ) -> Int {
-        let contentPlainStart = plainOffset + prefixUTF16Length
-        if line.lineStart < line.contentStart {
-            if line.lineStart < normToPlain.count {
-                normToPlain[line.lineStart] = plainOffset
-            }
-            if line.lineStart + 1 < line.contentStart {
-                for pos in (line.lineStart + 1)..<line.contentStart where pos < normToPlain.count {
-                    normToPlain[pos] = contentPlainStart
-                }
-            }
+    private struct ASTCompiler: MarkupWalker {
+        private enum ListKind {
+            case unordered
+            case ordered(nextNumber: Int)
         }
-        let contentLen = line.contentEnd - line.contentStart
-        for offset in 0...contentLen {
-            let normPos = line.contentStart + offset
-            guard normPos < normToPlain.count else { break }
-            let mapped = offset < inlineMap.count ? inlineMap[offset] : renderedUTF16Len
-            normToPlain[normPos] = contentPlainStart + mapped
-        }
-        let linePlainEnd = contentPlainStart + renderedUTF16Len
-        if line.contentEnd < line.lineEnd {
-            for pos in (line.contentEnd + 1)...line.lineEnd where pos < normToPlain.count {
-                normToPlain[pos] = linePlainEnd
-            }
-        }
-        return linePlainEnd
-    }
 
-    private static func renderStyledBlocks(
-        _ blocks: [Block],
-        baseFont: NSFont?,
-        textColor: NSColor?,
-        includeHTML: Bool
-    ) -> RenderedBlocks {
-        let located = blocks.map { block -> LocatedBlock in
-            switch block {
-            case .paragraph(let lines):
-                return .paragraph(lines.map { LocatedLine(content: $0, lineStart: 0, contentStart: 0, contentEnd: 0, lineEnd: 0) })
-            case .heading(let level, let content):
-                return .heading(level, LocatedLine(content: content, lineStart: 0, contentStart: 0, contentEnd: 0, lineEnd: 0))
-            case .unorderedList(let items):
-                return .unorderedList(items.map { LocatedLine(content: $0, lineStart: 0, contentStart: 0, contentEnd: 0, lineEnd: 0) })
-            case .orderedList(let items):
-                return .orderedList(items.map {
-                    LocatedOrderedItem(
-                        number: $0.number,
-                        line: LocatedLine(content: $0.text, lineStart: 0, contentStart: 0, contentEnd: 0, lineEnd: 0)
-                    )
-                })
-            case .blockquote(let lines):
-                return .blockquote(lines.map { LocatedLine(content: $0, lineStart: 0, contentStart: 0, contentEnd: 0, lineEnd: 0) })
-            case .blankLine:
-                return .blankLine(lineStart: 0, lineEnd: 0)
-            }
-        }
-        return renderStyledBlocks(
-            located,
-            normalizedUTF16Length: 0,
-            baseFont: baseFont,
-            textColor: textColor,
-            includeHTML: includeHTML,
-            buildOffsetMap: false
-        )
-    }
+        let includeAttributed: Bool
+        let includeHTML: Bool
+        let buildOffsetMap: Bool
 
-    private static func renderStyledBlocks(
-        _ blocks: [LocatedBlock],
-        normalizedUTF16Length: Int,
-        baseFont: NSFont?,
-        textColor: NSColor?,
-        includeHTML: Bool,
-        buildOffsetMap: Bool
-    ) -> RenderedBlocks {
-        let bodyFont = baseFont ?? NSFont.systemFont(ofSize: 13)
-        let codeFont = NSFont.monospacedSystemFont(ofSize: max(10, bodyFont.pointSize - 1), weight: .regular)
+        private let bodyFont: NSFont
+        private let codeFont: NSFont
+        private let textColor: NSColor?
+
+        private let rawUTF16: [UInt16]
+        private let lineIndex: LineByteToUTF16Index?
+        private var normToPlain: [Int]
+        private var rawCursor = 0
+        private var plainUTF16Cursor = 0
 
         let attributed = NSMutableAttributedString()
-        var htmlParts: [String] = []
-        var plainParts: [String] = []
-        var normToPlain = buildOffsetMap ? Array(repeating: 0, count: normalizedUTF16Length + 1) : []
-        var plainOffset = 0
+        private var plainParts: [String] = []
+        private var htmlParts: [String] = []
 
-        for (index, block) in blocks.enumerated() {
-            if index > 0 {
-                attributed.append(NSAttributedString(string: "\n"))
-                plainParts.append("\n")
-                plainOffset += 1
-            }
+        // Inline style stack
+        private var strongDepth = 0
+        private var emphasisDepth = 0
+        private var strikethroughDepth = 0
+        private var blockquoteDepth = 0
+        private var activeHeadingLevel: Int?
+        private var activeLink: URL?
 
-            switch block {
-            case .paragraph(let lines):
-                var paraHTML: [String] = []
-                for (lineIdx, line) in lines.enumerated() {
-                    if lineIdx > 0 {
-                        attributed.append(NSAttributedString(string: "\n"))
-                        plainParts.append("\n")
-                        plainOffset += 1
-                    }
-                    let inline = renderInline(
-                        line.content,
-                        baseFont: bodyFont,
-                        codeFont: codeFont,
-                        textColor: textColor,
-                        includeHTML: includeHTML,
-                        buildOffsetMap: buildOffsetMap
-                    )
-                    attributed.append(inline.attributed)
-                    plainParts.append(inline.plain)
-                    if buildOffsetMap {
-                        plainOffset = applyLineMapping(
-                            line: line,
-                            prefixUTF16Length: 0,
-                            inlineMap: inline.inlineOffsetMap,
-                            renderedUTF16Len: inline.plain.utf16.count,
-                            plainOffset: plainOffset,
-                            normToPlain: &normToPlain
-                        )
-                    }
-                    if includeHTML {
-                        paraHTML.append(inline.html)
-                    }
-                }
-                if includeHTML {
-                    htmlParts.append("<p>\(paraHTML.joined(separator: "<br>"))</p>")
-                }
+        // Block / list / table state
+        private var listStack: [ListKind] = []
+        private var tableAlignments: [Table.ColumnAlignment?] = []
+        private var inTableHead = false
+        private var currentTableColumn = 0
 
-            case .heading(let level, let line):
-                let scale: CGFloat = level == 1 ? 1.35 : (level == 2 ? 1.2 : 1.1)
-                let headingFont = NSFont.systemFont(ofSize: round(bodyFont.pointSize * scale), weight: .bold)
-                let inline = renderInline(
-                    line.content,
-                    baseFont: headingFont,
-                    codeFont: codeFont,
-                    textColor: textColor,
-                    includeHTML: includeHTML,
-                    buildOffsetMap: buildOffsetMap
+        var plainText: String { plainParts.joined() }
+        var html: String { htmlParts.joined() }
+
+        init(
+            normalized: String,
+            baseFont: NSFont?,
+            textColor: NSColor?,
+            includeAttributed: Bool,
+            includeHTML: Bool,
+            buildOffsetMap: Bool
+        ) {
+            self.includeAttributed = includeAttributed
+            self.includeHTML = includeHTML
+            self.buildOffsetMap = buildOffsetMap
+            self.textColor = textColor
+            if includeAttributed {
+                let resolvedBody = baseFont ?? NSFont.systemFont(ofSize: 13)
+                self.bodyFont = resolvedBody
+                self.codeFont = NSFont.monospacedSystemFont(
+                    ofSize: max(10, resolvedBody.pointSize - 1),
+                    weight: .regular
                 )
-                attributed.append(inline.attributed)
-                plainParts.append(inline.plain)
-                if buildOffsetMap {
-                    plainOffset = applyLineMapping(
-                        line: line,
-                        prefixUTF16Length: 0,
-                        inlineMap: inline.inlineOffsetMap,
-                        renderedUTF16Len: inline.plain.utf16.count,
-                        plainOffset: plainOffset,
-                        normToPlain: &normToPlain
-                    )
-                }
-                if includeHTML {
-                    htmlParts.append("<h\(level)>\(inline.html)</h\(level)>")
-                }
-
-            case .unorderedList(let items):
-                var itemHTMLs: [String] = []
-                for (itemIdx, item) in items.enumerated() {
-                    if itemIdx > 0 {
-                        attributed.append(NSAttributedString(string: "\n"))
-                        plainParts.append("\n")
-                        plainOffset += 1
-                    }
-                    let bulletAttrs = defaultAttributes(font: bodyFont, textColor: textColor)
-                    attributed.append(NSAttributedString(string: "• ", attributes: bulletAttrs))
-                    let inline = renderInline(
-                        item.content,
-                        baseFont: bodyFont,
-                        codeFont: codeFont,
-                        textColor: textColor,
-                        includeHTML: includeHTML,
-                        buildOffsetMap: buildOffsetMap
-                    )
-                    attributed.append(inline.attributed)
-                    plainParts.append("• " + inline.plain)
-                    if buildOffsetMap {
-                        plainOffset = applyLineMapping(
-                            line: item,
-                            prefixUTF16Length: 2,
-                            inlineMap: inline.inlineOffsetMap,
-                            renderedUTF16Len: inline.plain.utf16.count,
-                            plainOffset: plainOffset,
-                            normToPlain: &normToPlain
-                        )
-                    }
-                    if includeHTML {
-                        itemHTMLs.append("<li>\(inline.html)</li>")
-                    }
-                }
-                if includeHTML {
-                    htmlParts.append("<ul>\(itemHTMLs.joined())</ul>")
-                }
-
-            case .orderedList(let items):
-                var itemHTMLs: [String] = []
-                for (itemIdx, item) in items.enumerated() {
-                    if itemIdx > 0 {
-                        attributed.append(NSAttributedString(string: "\n"))
-                        plainParts.append("\n")
-                        plainOffset += 1
-                    }
-                    let prefix = "\(item.number). "
-                    let prefixAttrs = defaultAttributes(font: bodyFont, textColor: textColor)
-                    attributed.append(NSAttributedString(string: prefix, attributes: prefixAttrs))
-                    let inline = renderInline(
-                        item.line.content,
-                        baseFont: bodyFont,
-                        codeFont: codeFont,
-                        textColor: textColor,
-                        includeHTML: includeHTML,
-                        buildOffsetMap: buildOffsetMap
-                    )
-                    attributed.append(inline.attributed)
-                    plainParts.append(prefix + inline.plain)
-                    if buildOffsetMap {
-                        plainOffset = applyLineMapping(
-                            line: item.line,
-                            prefixUTF16Length: prefix.utf16.count,
-                            inlineMap: inline.inlineOffsetMap,
-                            renderedUTF16Len: inline.plain.utf16.count,
-                            plainOffset: plainOffset,
-                            normToPlain: &normToPlain
-                        )
-                    }
-                    if includeHTML {
-                        itemHTMLs.append("<li>\(inline.html)</li>")
-                    }
-                }
-                if includeHTML {
-                    htmlParts.append("<ol>\(itemHTMLs.joined())</ol>")
-                }
-
-            case .blockquote(let lines):
-                var quoteHTML: [String] = []
-                let quoteFont = applyTraits([.italicFontMask], to: bodyFont)
-                for (lineIdx, line) in lines.enumerated() {
-                    if lineIdx > 0 {
-                        attributed.append(NSAttributedString(string: "\n"))
-                        plainParts.append("\n")
-                        plainOffset += 1
-                    }
-                    let inline = renderInline(
-                        line.content,
-                        baseFont: quoteFont,
-                        codeFont: codeFont,
-                        textColor: textColor,
-                        includeHTML: includeHTML,
-                        buildOffsetMap: buildOffsetMap
-                    )
-                    attributed.append(inline.attributed)
-                    plainParts.append(inline.plain)
-                    if buildOffsetMap {
-                        plainOffset = applyLineMapping(
-                            line: line,
-                            prefixUTF16Length: 0,
-                            inlineMap: inline.inlineOffsetMap,
-                            renderedUTF16Len: inline.plain.utf16.count,
-                            plainOffset: plainOffset,
-                            normToPlain: &normToPlain
-                        )
-                    }
-                    if includeHTML {
-                        quoteHTML.append(inline.html)
-                    }
-                }
-                if includeHTML {
-                    htmlParts.append("<blockquote><p>\(quoteHTML.joined(separator: "<br>"))</p></blockquote>")
-                }
-
-            case .blankLine(let lineStart, let lineEnd):
-                if buildOffsetMap {
-                    for pos in lineStart...lineEnd where pos < normToPlain.count {
-                        normToPlain[pos] = plainOffset
-                    }
-                }
+            } else {
+                // Unused when includeAttributed is false; avoid AppKit font lookups on fast paths.
+                self.bodyFont = NSFont.systemFont(ofSize: 13)
+                self.codeFont = NSFont.systemFont(ofSize: 12)
+            }
+            if buildOffsetMap {
+                let units = Array(normalized.utf16)
+                self.rawUTF16 = units
+                self.lineIndex = LineByteToUTF16Index(normalized)
+                self.normToPlain = Array(repeating: 0, count: units.count + 1)
+            } else {
+                self.rawUTF16 = []
+                self.lineIndex = nil
+                self.normToPlain = []
             }
         }
 
-        if buildOffsetMap {
-            normToPlain[normalizedUTF16Length] = plainOffset
+        mutating func finishOffsetMap() -> UTF16OffsetMap {
+            guard buildOffsetMap else { return .identity(length: 0) }
+            advanceRaw(to: rawUTF16.count)
+            normToPlain[rawUTF16.count] = plainUTF16Cursor
+            return UTF16OffsetMap(mapping: normToPlain)
         }
 
-        return RenderedBlocks(
-            attributed: attributed,
-            plainText: plainParts.joined(),
-            html: includeHTML ? htmlParts.joined() : "",
-            normalizedToPlain: buildOffsetMap ? UTF16OffsetMap(mapping: normToPlain) : nil
-        )
-    }
+        // MARK: - Block Visitors
 
-    // MARK: - Block parser
-
-    private struct OrderedItem {
-        let number: Int
-        let text: String
-    }
-
-    private struct LocatedLine {
-        let content: String
-        let lineStart: Int
-        let contentStart: Int
-        let contentEnd: Int
-        let lineEnd: Int
-    }
-
-    private struct LocatedOrderedItem {
-        let number: Int
-        let line: LocatedLine
-    }
-
-    private enum LocatedBlock {
-        case paragraph([LocatedLine])
-        case heading(Int, LocatedLine)
-        case unorderedList([LocatedLine])
-        case orderedList([LocatedOrderedItem])
-        case blockquote([LocatedLine])
-        case blankLine(lineStart: Int, lineEnd: Int)
-    }
-
-    private enum Block {
-        case paragraph([String])
-        case heading(Int, String)
-        case unorderedList([String])
-        case orderedList([OrderedItem])
-        case blockquote([String])
-        case blankLine
-    }
-
-    private static func splitLinesWithUTF16Spans(_ text: String) -> [(line: String, start: Int, end: Int)] {
-        guard !text.isEmpty else { return [] }
-        let rawLines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        var result: [(String, Int, Int)] = []
-        result.reserveCapacity(rawLines.count)
-        var offset = 0
-        for rawLine in rawLines {
-            let len = rawLine.utf16.count
-            result.append((rawLine, offset, offset + len))
-            offset += len + 1
-        }
-        return result
-    }
-
-    private static func parseLocatedBlocks(_ text: String) -> [LocatedBlock] {
-        guard !text.isEmpty else { return [] }
-        let lines = splitLinesWithUTF16Spans(text)
-        var blocks: [LocatedBlock] = []
-        var index = 0
-
-        while index < lines.count {
-            let entry = lines[index]
-            let line = entry.line
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-
-            if trimmed.isEmpty {
-                blocks.append(.blankLine(lineStart: entry.start, lineEnd: entry.end))
-                index += 1
-                continue
-            }
-
-            if let heading = parseLocatedHeading(line, lineStart: entry.start, lineEnd: entry.end) {
-                blocks.append(.heading(heading.level, heading.line))
-                index += 1
-                continue
-            }
-
-            if let firstItem = parseLocatedUnorderedListItem(line, lineStart: entry.start, lineEnd: entry.end) {
-                var items = [firstItem]
-                index += 1
-                while index < lines.count,
-                      let nextItem = parseLocatedUnorderedListItem(
-                          lines[index].line, lineStart: lines[index].start, lineEnd: lines[index].end
-                      ) {
-                    items.append(nextItem)
-                    index += 1
+        mutating func visitDocument(_ document: Document) {
+            var isFirst = true
+            for child in document.children {
+                if !isFirst {
+                    emitPlainAndAttributedSeparator("\n\n")
                 }
-                blocks.append(.unorderedList(items))
-                continue
+                isFirst = false
+                visit(child)
             }
-
-            if let firstOrdered = parseLocatedOrderedListItem(line, lineStart: entry.start, lineEnd: entry.end) {
-                var items = [firstOrdered]
-                index += 1
-                while index < lines.count,
-                      let nextOrdered = parseLocatedOrderedListItem(
-                          lines[index].line, lineStart: lines[index].start, lineEnd: lines[index].end
-                      ) {
-                    items.append(nextOrdered)
-                    index += 1
-                }
-                blocks.append(.orderedList(items))
-                continue
-            }
-
-            if let firstQuote = parseLocatedBlockquoteLine(line, lineStart: entry.start, lineEnd: entry.end) {
-                var quoteLines = [firstQuote]
-                index += 1
-                while index < lines.count,
-                      let nextQuote = parseLocatedBlockquoteLine(
-                          lines[index].line, lineStart: lines[index].start, lineEnd: lines[index].end
-                      ) {
-                    quoteLines.append(nextQuote)
-                    index += 1
-                }
-                blocks.append(.blockquote(quoteLines))
-                continue
-            }
-
-            var paraLines = [LocatedLine(
-                content: line,
-                lineStart: entry.start,
-                contentStart: entry.start,
-                contentEnd: entry.end,
-                lineEnd: entry.end
-            )]
-            index += 1
-            while index < lines.count {
-                let nextEntry = lines[index]
-                let candidate = nextEntry.line
-                if candidate.trimmingCharacters(in: .whitespaces).isEmpty
-                    || parseHeading(candidate) != nil
-                    || parseUnorderedListItem(candidate) != nil
-                    || parseOrderedListItem(candidate) != nil
-                    || parseBlockquoteLine(candidate) != nil {
-                    break
-                }
-                paraLines.append(LocatedLine(
-                    content: candidate,
-                    lineStart: nextEntry.start,
-                    contentStart: nextEntry.start,
-                    contentEnd: nextEntry.end,
-                    lineEnd: nextEntry.end
-                ))
-                index += 1
-            }
-            blocks.append(.paragraph(paraLines))
         }
 
-        return blocks
-    }
-
-    private static func parseLocatedHeading(
-        _ line: String,
-        lineStart: Int,
-        lineEnd: Int
-    ) -> (level: Int, line: LocatedLine)? {
-        let trimmed = line.drop(while: { $0 == " " })
-        var hashes = 0
-        var idx = trimmed.startIndex
-        while idx < trimmed.endIndex, trimmed[idx] == "#", hashes < 3 {
-            hashes += 1
-            idx = trimmed.index(after: idx)
-        }
-        guard hashes > 0, idx < trimmed.endIndex, trimmed[idx] == " " else { return nil }
-        let afterSpace = trimmed[trimmed.index(after: idx)...]
-        let withoutLeadingWS = afterSpace.drop(while: { $0.isWhitespace })
-        let content = String(afterSpace).trimmingCharacters(in: .whitespaces)
-        let prefixUTF16 = line[..<withoutLeadingWS.startIndex].utf16.count
-        let contentStart = min(lineEnd, lineStart + prefixUTF16)
-        let contentEnd = min(lineEnd, contentStart + content.utf16.count)
-        return (
-            hashes,
-            LocatedLine(
-                content: content,
-                lineStart: lineStart,
-                contentStart: contentStart,
-                contentEnd: contentEnd,
-                lineEnd: lineEnd
-            )
-        )
-    }
-
-    private static func parseLocatedUnorderedListItem(
-        _ line: String,
-        lineStart: Int,
-        lineEnd: Int
-    ) -> LocatedLine? {
-        guard let content = parseUnorderedListItem(line) else { return nil }
-        let prefixUTF16 = line.utf16.count - content.utf16.count
-        return LocatedLine(
-            content: content,
-            lineStart: lineStart,
-            contentStart: lineStart + prefixUTF16,
-            contentEnd: lineEnd,
-            lineEnd: lineEnd
-        )
-    }
-
-    private static func parseLocatedOrderedListItem(
-        _ line: String,
-        lineStart: Int,
-        lineEnd: Int
-    ) -> LocatedOrderedItem? {
-        guard let item = parseOrderedListItem(line) else { return nil }
-        let prefixUTF16 = line.utf16.count - item.text.utf16.count
-        return LocatedOrderedItem(
-            number: item.number,
-            line: LocatedLine(
-                content: item.text,
-                lineStart: lineStart,
-                contentStart: lineStart + prefixUTF16,
-                contentEnd: lineEnd,
-                lineEnd: lineEnd
-            )
-        )
-    }
-
-    private static func parseLocatedBlockquoteLine(
-        _ line: String,
-        lineStart: Int,
-        lineEnd: Int
-    ) -> LocatedLine? {
-        guard let content = parseBlockquoteLine(line) else { return nil }
-        let prefixUTF16 = line.utf16.count - content.utf16.count
-        return LocatedLine(
-            content: content,
-            lineStart: lineStart,
-            contentStart: lineStart + prefixUTF16,
-            contentEnd: lineEnd,
-            lineEnd: lineEnd
-        )
-    }
-
-    private static func parseBlocks(_ text: String) -> [Block] {
-        guard !text.isEmpty else { return [] }
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        var blocks: [Block] = []
-        var index = 0
-
-        while index < lines.count {
-            let line = lines[index]
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-
-            if trimmed.isEmpty {
-                blocks.append(.blankLine)
-                index += 1
-                continue
-            }
-
-            if let heading = parseHeading(line) {
-                blocks.append(.heading(heading.level, heading.content))
-                index += 1
-                continue
-            }
-
-            if let firstItem = parseUnorderedListItem(line) {
-                var items = [firstItem]
-                index += 1
-                while index < lines.count, let nextItem = parseUnorderedListItem(lines[index]) {
-                    items.append(nextItem)
-                    index += 1
-                }
-                blocks.append(.unorderedList(items))
-                continue
-            }
-
-            if let firstOrdered = parseOrderedListItem(line) {
-                var items = [firstOrdered]
-                index += 1
-                while index < lines.count, let nextOrdered = parseOrderedListItem(lines[index]) {
-                    items.append(nextOrdered)
-                    index += 1
-                }
-                blocks.append(.orderedList(items))
-                continue
-            }
-
-            if let firstQuote = parseBlockquoteLine(line) {
-                var quoteLines = [firstQuote]
-                index += 1
-                while index < lines.count, let nextQuote = parseBlockquoteLine(lines[index]) {
-                    quoteLines.append(nextQuote)
-                    index += 1
-                }
-                blocks.append(.blockquote(quoteLines))
-                continue
-            }
-
-            var paraLines = [line]
-            index += 1
-            while index < lines.count {
-                let candidate = lines[index]
-                if candidate.trimmingCharacters(in: .whitespaces).isEmpty
-                    || parseHeading(candidate) != nil
-                    || parseUnorderedListItem(candidate) != nil
-                    || parseOrderedListItem(candidate) != nil
-                    || parseBlockquoteLine(candidate) != nil
-                {
-                    break
-                }
-                paraLines.append(candidate)
-                index += 1
-            }
-            blocks.append(.paragraph(paraLines))
-        }
-
-        return blocks
-    }
-
-    private static func parseHeading(_ line: String) -> (level: Int, content: String)? {
-        let trimmed = line.drop(while: { $0 == " " })
-        var hashes = 0
-        var idx = trimmed.startIndex
-        while idx < trimmed.endIndex, trimmed[idx] == "#", hashes < 3 {
-            hashes += 1
-            idx = trimmed.index(after: idx)
-        }
-        guard hashes > 0, idx < trimmed.endIndex, trimmed[idx] == " " else { return nil }
-        let content = String(trimmed[trimmed.index(after: idx)...]).trimmingCharacters(in: .whitespaces)
-        return (hashes, content)
-    }
-
-    private static func parseUnorderedListItem(_ line: String) -> String? {
-        let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
-        guard let first = trimmed.first, first == "-" || first == "*" || first == "+" else {
-            return nil
-        }
-        let afterMarker = trimmed.dropFirst()
-        guard afterMarker.first == " " || afterMarker.first == "\t" else { return nil }
-        return String(afterMarker.dropFirst())
-    }
-
-    private static func parseOrderedListItem(_ line: String) -> OrderedItem? {
-        let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
-        var digits = ""
-        var idx = trimmed.startIndex
-        while idx < trimmed.endIndex, trimmed[idx].isASCII, trimmed[idx].isNumber {
-            digits.append(trimmed[idx])
-            idx = trimmed.index(after: idx)
-        }
-        guard !digits.isEmpty, let number = Int(digits), idx < trimmed.endIndex, trimmed[idx] == "." else {
-            return nil
-        }
-        let afterDot = trimmed.index(after: idx)
-        guard afterDot < trimmed.endIndex, trimmed[afterDot] == " " || trimmed[afterDot] == "\t" else {
-            return nil
-        }
-        let content = String(trimmed[trimmed.index(after: afterDot)...])
-        return OrderedItem(number: number, text: content)
-    }
-
-    private static func parseBlockquoteLine(_ line: String) -> String? {
-        let trimmed = line.drop(while: { $0 == " " })
-        guard trimmed.first == ">" else { return nil }
-        let rest = trimmed.dropFirst()
-        if rest.first == " " {
-            return String(rest.dropFirst())
-        }
-        return String(rest)
-    }
-
-    // MARK: - Inline parser (Foundation AttributedString)
-
-    private static let inlineMarkdownOptions = AttributedString.MarkdownParsingOptions(
-        allowsExtendedAttributes: false,
-        interpretedSyntax: .inlineOnlyPreservingWhitespace,
-        failurePolicy: .returnPartiallyParsedIfPossible
-    )
-
-    private struct RenderedInline {
-        let attributed: NSAttributedString
-        let html: String
-        let plain: String
-        let inlineOffsetMap: [Int]
-    }
-
-    private static func parseInlineMarkdown(_ line: String) -> AttributedString? {
-        try? AttributedString(markdown: line, options: inlineMarkdownOptions)
-    }
-
-    private static func renderInlinePlain(_ line: String) -> String {
-        guard let parsed = parseInlineMarkdown(line) else { return line }
-        return String(parsed.characters)
-    }
-
-    private static func renderInline(
-        _ line: String,
-        baseFont: NSFont,
-        codeFont: NSFont,
-        textColor: NSColor?,
-        includeHTML: Bool,
-        buildOffsetMap: Bool = false
-    ) -> RenderedInline {
-        guard let parsed = parseInlineMarkdown(line) else {
-            let fallbackAttrs = defaultAttributes(font: baseFont, textColor: textColor)
-            let fallbackMap = buildOffsetMap ? Array(0...line.utf16.count) : []
-            return RenderedInline(
-                attributed: NSAttributedString(string: line, attributes: fallbackAttrs),
-                html: includeHTML ? escapeHTML(line) : "",
-                plain: line,
-                inlineOffsetMap: fallbackMap
-            )
-        }
-
-        let attributed = NSMutableAttributedString()
-        var html = ""
-        var plain = ""
-
-        for run in parsed.runs {
-            let slice = String(parsed[run.range].characters)
-            guard !slice.isEmpty else { continue }
-            plain += slice
-
-            let intent = run.inlinePresentationIntent ?? []
-            let link = run.link.flatMap { MarkdownLinkPolicy.isAllowed($0) ? $0 : nil }
-
-            appendStyledRun(
-                slice: slice,
-                intent: intent,
-                link: link,
-                baseFont: baseFont,
-                codeFont: codeFont,
-                textColor: textColor,
-                to: attributed
-            )
-
+        mutating func visitHeading(_ heading: Heading) {
+            let level = min(max(heading.level, 1), 6)
             if includeHTML {
-                html += renderHTMLRun(slice: slice, intent: intent, link: link)
+                htmlParts.append("<h\(level)>")
+            }
+            let previousHeading = activeHeadingLevel
+            activeHeadingLevel = level
+            descendInto(heading)
+            activeHeadingLevel = previousHeading
+            if let range = heading.range {
+                advanceRawToEnd(of: range)
+            }
+            if includeHTML {
+                htmlParts.append("</h\(level)>")
             }
         }
 
-        let offsetMap = buildOffsetMap ? buildInlineUTF16Map(rawLine: line, parsed: parsed) : []
-        return RenderedInline(attributed: attributed, html: html, plain: plain, inlineOffsetMap: offsetMap)
-    }
-
-    /// Structurally aligns Foundation's parsed inline `AttributedString.runs` against the raw
-    /// Markdown line in UTF-16 code units, without mutating the source text with sentinels.
-    private static func buildInlineUTF16Map(rawLine: String, parsed: AttributedString) -> [Int] {
-        let raw = Array(rawLine.utf16)
-        var map = Array(repeating: 0, count: raw.count + 1)
-        var r = 0
-        var p = 0
-
-        struct ParsedRun {
-            let units: [UInt16]
-            let isCode: Bool
-            let link: URL?
-        }
-
-        let runs: [ParsedRun] = parsed.runs.compactMap { run in
-            let slice = String(parsed[run.range].characters)
-            guard !slice.isEmpty else { return nil }
-            let intent = run.inlinePresentationIntent ?? []
-            return ParsedRun(
-                units: Array(slice.utf16),
-                isCode: intent.contains(.code),
-                link: run.link
-            )
-        }
-
-        func advanceRaw(to target: Int) {
-            let clamped = min(target, raw.count)
-            while r < clamped {
-                map[r] = p
-                r += 1
+        mutating func visitParagraph(_ paragraph: Paragraph) {
+            let omitPTag = isTightSingleParagraphInListItem(paragraph)
+            if includeHTML, !omitPTag {
+                htmlParts.append("<p>")
+            }
+            descendInto(paragraph)
+            if let range = paragraph.range {
+                advanceRawToEnd(of: range)
+            }
+            if includeHTML, !omitPTag {
+                htmlParts.append("</p>")
             }
         }
 
-        for (runIdx, run) in runs.enumerated() {
-            let slice = run.units
-            let nextLink = runIdx + 1 < runs.count ? runs[runIdx + 1].link : nil
-            let exitingLink = run.link != nil && run.link != nextLink
-
-            if run.isCode {
-                // Skip any formatting/link opening delimiters before the code span's backticks.
-                while r < raw.count, raw[r] != 0x0060, isInlineSyntaxDelimiter(raw[r]) {
-                    map[r] = p
-                    r += 1
+        mutating func visitBlockQuote(_ blockQuote: BlockQuote) {
+            if includeHTML {
+                htmlParts.append("<blockquote>")
+            }
+            blockquoteDepth += 1
+            var isFirst = true
+            for child in blockQuote.children {
+                if !isFirst {
+                    emitPlainAndAttributedSeparator("\n\n")
                 }
-                if r < raw.count, raw[r] == 0x0060 {
-                    var tickCount = 0
-                    while r < raw.count, raw[r] == 0x0060 {
-                        map[r] = p
-                        r += 1
-                        tickCount += 1
-                    }
-                    let codeBodyStart = r
-                    let codeBodyEnd = findClosingBackticks(in: raw, from: codeBodyStart, count: tickCount) ?? raw.count
-                    // CommonMark strips one leading and one trailing space if both exist and the
-                    // span is not all spaces.
-                    if codeBodyEnd - codeBodyStart == slice.count + 2,
-                       raw[codeBodyStart] == 0x0020,
-                       raw[codeBodyEnd - 1] == 0x0020 {
-                        map[r] = p
-                        r += 1
-                    }
-                    for unit in slice {
-                        if r < codeBodyEnd, raw[r] == unit {
-                            map[r] = p
-                            r += 1
-                            p += 1
-                        } else {
-                            p += 1
-                        }
-                    }
-                    advanceRaw(to: min(raw.count, codeBodyEnd + tickCount))
+                isFirst = false
+                visit(child)
+            }
+            blockquoteDepth -= 1
+            if let range = blockQuote.range {
+                advanceRawToEnd(of: range)
+            }
+            if includeHTML {
+                htmlParts.append("</blockquote>")
+            }
+        }
+
+        mutating func visitUnorderedList(_ unorderedList: UnorderedList) {
+            if includeHTML {
+                htmlParts.append("<ul>")
+            }
+            listStack.append(.unordered)
+            var isFirst = true
+            for child in unorderedList.children {
+                if !isFirst {
+                    emitPlainAndAttributedSeparator("\n")
+                }
+                isFirst = false
+                visit(child)
+            }
+            listStack.removeLast()
+            if let range = unorderedList.range {
+                advanceRawToEnd(of: range)
+            }
+            if includeHTML {
+                htmlParts.append("</ul>")
+            }
+        }
+
+        mutating func visitOrderedList(_ orderedList: OrderedList) {
+            let start = Int(orderedList.startIndex)
+            if includeHTML {
+                if start != 1 {
+                    htmlParts.append("<ol start=\"\(start)\">")
                 } else {
-                    for unit in slice {
-                        if r < raw.count, raw[r] == unit {
-                            map[r] = p
-                            r += 1
-                            p += 1
-                        } else {
-                            p += 1
-                        }
-                    }
+                    htmlParts.append("<ol>")
+                }
+            }
+            listStack.append(.ordered(nextNumber: start))
+            var isFirst = true
+            for child in orderedList.children {
+                if !isFirst {
+                    emitPlainAndAttributedSeparator("\n")
+                }
+                isFirst = false
+                visit(child)
+            }
+            listStack.removeLast()
+            if let range = orderedList.range {
+                advanceRawToEnd(of: range)
+            }
+            if includeHTML {
+                htmlParts.append("</ol>")
+            }
+        }
+
+        mutating func visitListItem(_ listItem: ListItem) {
+            if let range = listItem.range {
+                advanceRawToStart(of: range)
+            }
+
+            let nestingDepth = max(0, listStack.count - 1)
+            let indent = nestingDepth > 0 ? String(repeating: "  ", count: nestingDepth) : ""
+            let marker: String
+            if let checkbox = listItem.checkbox {
+                marker = checkbox == .checked ? "[x] " : "[ ] "
+            } else if let currentList = listStack.last {
+                switch currentList {
+                case .unordered:
+                    marker = "• "
+                case .ordered(let number):
+                    marker = "\(number). "
+                    listStack[listStack.count - 1] = .ordered(nextNumber: number + 1)
                 }
             } else {
-                var s = 0
-                while s < slice.count {
-                    let target = slice[s]
-                    if r < raw.count, raw[r] == target {
-                        map[r] = p
-                        r += 1
-                        p += 1
-                        s += 1
-                    } else if r + 1 < raw.count,
-                              raw[r] == 0x005C,
-                              isASCIIPunctuation(raw[r + 1]),
-                              raw[r + 1] == target {
-                        map[r] = p
-                        r += 1
-                        map[r] = p
-                        r += 1
-                        p += 1
-                        s += 1
-                    } else if r < raw.count,
-                              raw[r] == 0x0026,
-                              let entityEnd = findHTMLEntityEnd(in: raw, from: r) {
-                        advanceRaw(to: entityEnd)
-                        p += 1
-                        s += 1
-                    } else if r < raw.count, isInlineSyntaxDelimiter(raw[r]) {
-                        map[r] = p
-                        r += 1
-                    } else if let ahead = findUnitAhead(target, in: raw, from: r, limit: 32) {
-                        advanceRaw(to: ahead)
-                        map[r] = p
-                        r += 1
-                        p += 1
-                        s += 1
-                    } else {
-                        p += 1
-                        s += 1
-                    }
+                marker = "• "
+            }
+
+            let prefix = indent + marker
+            emitStructuralText(prefix, font: currentBaseFont())
+
+            if includeHTML {
+                if let checkbox = listItem.checkbox {
+                    let checkedAttr = checkbox == .checked ? " checked" : ""
+                    htmlParts.append("<li class=\"task-list-item\"><input type=\"checkbox\" disabled\(checkedAttr)> ")
+                } else {
+                    htmlParts.append("<li>")
                 }
             }
 
-            if exitingLink {
-                if let destEnd = findLinkDestinationEnd(in: raw, from: r) {
-                    advanceRaw(to: destEnd)
-                } else if r < raw.count, raw[r] == 0x003E {
-                    // Closing `>` of an `<https://...>` autolink.
-                    map[r] = p
+            var isFirst = true
+            for child in listItem.children {
+                if !isFirst {
+                    emitPlainAndAttributedSeparator("\n")
+                }
+                isFirst = false
+                visit(child)
+            }
+
+            if let range = listItem.range {
+                advanceRawToEnd(of: range)
+            }
+
+            if includeHTML {
+                htmlParts.append("</li>")
+            }
+        }
+
+        mutating func visitCodeBlock(_ codeBlock: CodeBlock) {
+            if let range = codeBlock.range {
+                advanceRawToStart(of: range)
+            }
+
+            let normalizedCode = stripSingleTrailingNewline(codeBlock.code)
+            let trimmedLang = codeBlock.language?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
+            if includeHTML {
+                let escapedCode = MarkdownRichTextCompiler.escapeHTML(codeBlock.code)
+                if !trimmedLang.isEmpty {
+                    let escapedLang = MarkdownRichTextCompiler.escapeHTMLAttribute(trimmedLang)
+                    htmlParts.append("<pre><code class=\"language-\(escapedLang)\">\(escapedCode)</code></pre>")
+                } else {
+                    htmlParts.append("<pre><code>\(escapedCode)</code></pre>")
+                }
+            }
+
+            plainParts.append(normalizedCode)
+            if includeAttributed {
+                var attrs = MarkdownRichTextCompiler.defaultAttributes(font: codeFont, textColor: textColor)
+                attrs[.backgroundColor] = NSColor.quaternaryLabelColor.withAlphaComponent(0.18)
+                attributed.append(NSAttributedString(string: normalizedCode, attributes: attrs))
+            }
+
+            if buildOffsetMap {
+                mapCodeBlockOffsets(normalizedCode: normalizedCode, range: codeBlock.range)
+            } else {
+                plainUTF16Cursor += normalizedCode.utf16.count
+            }
+        }
+
+        mutating func visitThematicBreak(_ thematicBreak: ThematicBreak) {
+            if let range = thematicBreak.range {
+                advanceRawToStart(of: range)
+            }
+            if includeHTML {
+                htmlParts.append("<hr>")
+            }
+            emitStructuralText("---", font: currentBaseFont())
+            if let range = thematicBreak.range {
+                advanceRawToEnd(of: range)
+            }
+        }
+
+        mutating func visitHTMLBlock(_ html: HTMLBlock) {
+            if let range = html.range {
+                advanceRawToStart(of: range)
+            }
+            let text = stripSingleTrailingNewline(html.rawHTML)
+            if includeHTML {
+                htmlParts.append("<p>\(MarkdownRichTextCompiler.escapeHTML(text))</p>")
+            }
+            plainParts.append(text)
+            if includeAttributed {
+                let attrs = MarkdownRichTextCompiler.defaultAttributes(font: currentBaseFont(), textColor: textColor)
+                attributed.append(NSAttributedString(string: text, attributes: attrs))
+            }
+            if buildOffsetMap {
+                mapLiteralSpan(rendered: text, range: html.range)
+            } else {
+                plainUTF16Cursor += text.utf16.count
+            }
+        }
+
+        mutating func visitTable(_ table: Table) {
+            if let range = table.range {
+                advanceRawToStart(of: range)
+            }
+            if includeHTML {
+                htmlParts.append("<table>")
+            }
+            let previousAlignments = tableAlignments
+            tableAlignments = table.columnAlignments
+            visit(table.head)
+            if !table.body.isEmpty {
+                emitPlainAndAttributedSeparator("\n")
+                visit(table.body)
+            }
+            tableAlignments = previousAlignments
+            if let range = table.range {
+                advanceRawToEnd(of: range)
+            }
+            if includeHTML {
+                htmlParts.append("</table>")
+            }
+        }
+
+        mutating func visitTableHead(_ tableHead: Table.Head) {
+            if includeHTML {
+                htmlParts.append("<thead><tr>")
+            }
+            inTableHead = true
+            currentTableColumn = 0
+            strongDepth += 1
+            var isFirstCell = true
+            for cell in tableHead.children {
+                if !isFirstCell {
+                    emitStructuralText(" | ", font: currentBaseFont())
+                }
+                isFirstCell = false
+                visit(cell)
+            }
+            strongDepth -= 1
+            inTableHead = false
+            if includeHTML {
+                htmlParts.append("</tr></thead>")
+            }
+        }
+
+        mutating func visitTableBody(_ tableBody: Table.Body) {
+            guard !tableBody.isEmpty else { return }
+            if includeHTML {
+                htmlParts.append("<tbody>")
+            }
+            var isFirstRow = true
+            for row in tableBody.children {
+                if !isFirstRow {
+                    emitPlainAndAttributedSeparator("\n")
+                }
+                isFirstRow = false
+                visit(row)
+            }
+            if includeHTML {
+                htmlParts.append("</tbody>")
+            }
+        }
+
+        mutating func visitTableRow(_ tableRow: Table.Row) {
+            if includeHTML {
+                htmlParts.append("<tr>")
+            }
+            currentTableColumn = 0
+            var isFirstCell = true
+            for cell in tableRow.children {
+                if !isFirstCell {
+                    emitStructuralText(" | ", font: currentBaseFont())
+                }
+                isFirstCell = false
+                visit(cell)
+            }
+            if includeHTML {
+                htmlParts.append("</tr>")
+            }
+        }
+
+        mutating func visitTableCell(_ tableCell: Table.Cell) {
+            guard tableCell.colspan > 0, tableCell.rowspan > 0 else { return }
+            let tag = inTableHead ? "th" : "td"
+            if includeHTML {
+                var openTag = "<\(tag)"
+                if currentTableColumn < tableAlignments.count,
+                   let alignment = tableAlignments[currentTableColumn] {
+                    openTag += " align=\"\(alignmentName(alignment))\""
+                }
+                if tableCell.rowspan > 1 {
+                    openTag += " rowspan=\"\(tableCell.rowspan)\""
+                }
+                if tableCell.colspan > 1 {
+                    openTag += " colspan=\"\(tableCell.colspan)\""
+                }
+                openTag += ">"
+                htmlParts.append(openTag)
+            }
+            currentTableColumn += 1
+            descendInto(tableCell)
+            if let range = tableCell.range {
+                advanceRawToEnd(of: range)
+            }
+            if includeHTML {
+                htmlParts.append("</\(tag)>")
+            }
+        }
+
+        // MARK: - Inline Visitors
+
+        mutating func visitText(_ text: Text) {
+            let content = text.string
+            guard !content.isEmpty else { return }
+
+            if includeHTML {
+                htmlParts.append(MarkdownRichTextCompiler.escapeHTML(content))
+            }
+            plainParts.append(content)
+
+            if includeAttributed {
+                appendStyledText(content, isCode: false)
+            }
+
+            if buildOffsetMap {
+                mapTextOffsets(rendered: content, range: text.range)
+            } else {
+                plainUTF16Cursor += content.utf16.count
+            }
+        }
+
+        mutating func visitStrong(_ strong: Strong) {
+            if let range = strong.range {
+                advanceRawToStart(of: range)
+            }
+            if includeHTML {
+                htmlParts.append("<strong>")
+            }
+            strongDepth += 1
+            descendInto(strong)
+            strongDepth -= 1
+            if let range = strong.range {
+                advanceRawToEnd(of: range)
+            }
+            if includeHTML {
+                htmlParts.append("</strong>")
+            }
+        }
+
+        mutating func visitEmphasis(_ emphasis: Emphasis) {
+            if let range = emphasis.range {
+                advanceRawToStart(of: range)
+            }
+            if includeHTML {
+                htmlParts.append("<em>")
+            }
+            emphasisDepth += 1
+            descendInto(emphasis)
+            emphasisDepth -= 1
+            if let range = emphasis.range {
+                advanceRawToEnd(of: range)
+            }
+            if includeHTML {
+                htmlParts.append("</em>")
+            }
+        }
+
+        mutating func visitStrikethrough(_ strikethrough: Strikethrough) {
+            if let range = strikethrough.range {
+                advanceRawToStart(of: range)
+            }
+            if includeHTML {
+                htmlParts.append("<del>")
+            }
+            strikethroughDepth += 1
+            descendInto(strikethrough)
+            strikethroughDepth -= 1
+            if let range = strikethrough.range {
+                advanceRawToEnd(of: range)
+            }
+            if includeHTML {
+                htmlParts.append("</del>")
+            }
+        }
+
+        mutating func visitInlineCode(_ inlineCode: InlineCode) {
+            let code = inlineCode.code
+            if includeHTML {
+                htmlParts.append("<code>\(MarkdownRichTextCompiler.escapeHTML(code))</code>")
+            }
+            plainParts.append(code)
+            if includeAttributed {
+                appendStyledText(code, isCode: true)
+            }
+            if buildOffsetMap {
+                mapInlineCodeOffsets(code: code, range: inlineCode.range)
+            } else {
+                plainUTF16Cursor += code.utf16.count
+            }
+        }
+
+        mutating func visitLink(_ link: Link) {
+            if let range = link.range {
+                advanceRawToStart(of: range)
+            }
+            let allowedURL: URL?
+            if let destination = link.destination,
+               MarkdownLinkPolicy.isAllowed(destination),
+               let url = URL(string: destination.trimmingCharacters(in: .whitespacesAndNewlines)),
+               MarkdownLinkPolicy.isAllowed(url) {
+                allowedURL = url
+            } else {
+                allowedURL = nil
+            }
+
+            if includeHTML, let allowedURL {
+                let href = MarkdownRichTextCompiler.escapeHTMLAttribute(allowedURL.absoluteString)
+                htmlParts.append("<a href=\"\(href)\">")
+            }
+
+            let previousLink = activeLink
+            if let allowedURL {
+                activeLink = allowedURL
+            }
+            descendInto(link)
+            activeLink = previousLink
+
+            if let range = link.range {
+                advanceRawToEnd(of: range)
+            }
+            if includeHTML, allowedURL != nil {
+                htmlParts.append("</a>")
+            }
+        }
+
+        mutating func visitImage(_ image: Image) {
+            if let range = image.range {
+                advanceRawToStart(of: range)
+            }
+            let altText = image.plainText
+            if !altText.isEmpty {
+                plainParts.append(altText)
+                if includeAttributed {
+                    appendStyledText(altText, isCode: false)
+                }
+                if includeHTML {
+                    htmlParts.append(MarkdownRichTextCompiler.escapeHTML(altText))
+                }
+                plainUTF16Cursor += altText.utf16.count
+            }
+            if let range = image.range {
+                advanceRawToEnd(of: range)
+            }
+        }
+
+        mutating func visitInlineHTML(_ inlineHTML: InlineHTML) {
+            let raw = inlineHTML.rawHTML
+            if includeHTML {
+                htmlParts.append(MarkdownRichTextCompiler.escapeHTML(raw))
+            }
+            plainParts.append(raw)
+            if includeAttributed {
+                appendStyledText(raw, isCode: false)
+            }
+            if buildOffsetMap {
+                mapLiteralSpan(rendered: raw, range: inlineHTML.range)
+            } else {
+                plainUTF16Cursor += raw.utf16.count
+            }
+        }
+
+        mutating func visitSoftBreak(_ softBreak: SoftBreak) {
+            if let range = softBreak.range {
+                advanceRawToStart(of: range)
+            }
+            if includeHTML {
+                htmlParts.append("<br>")
+            }
+            emitPlainAndAttributedSeparator("\n")
+            if let range = softBreak.range {
+                advanceRawToEnd(of: range)
+            }
+        }
+
+        mutating func visitLineBreak(_ lineBreak: LineBreak) {
+            if let range = lineBreak.range {
+                advanceRawToStart(of: range)
+            }
+            if includeHTML {
+                htmlParts.append("<br>")
+            }
+            emitPlainAndAttributedSeparator("\n")
+            if let range = lineBreak.range {
+                advanceRawToEnd(of: range)
+            }
+        }
+
+        // MARK: - Helpers
+
+        private func isTightSingleParagraphInListItem(_ paragraph: Paragraph) -> Bool {
+            guard let listItem = paragraph.parent as? ListItem else { return false }
+            if listItem.childCount == 1 {
+                return true
+            }
+            // Also unwrap the leading paragraph when followed directly by a nested list.
+            if listItem.childCount == 2,
+               paragraph.indexInParent == 0,
+               let second = listItem.child(at: 1),
+               second is UnorderedList || second is OrderedList {
+                return true
+            }
+            return false
+        }
+
+        private func alignmentName(_ alignment: Table.ColumnAlignment) -> String {
+            switch alignment {
+            case .left:
+                return "left"
+            case .center:
+                return "center"
+            case .right:
+                return "right"
+            }
+        }
+
+        private func stripSingleTrailingNewline(_ text: String) -> String {
+            if text.hasSuffix("\n") {
+                return String(text.dropLast())
+            }
+            return text
+        }
+
+        private func currentBaseFont() -> NSFont {
+            guard includeAttributed else { return bodyFont }
+            if let level = activeHeadingLevel {
+                let scale: CGFloat
+                switch level {
+                case 1: scale = 1.35
+                case 2: scale = 1.25
+                case 3: scale = 1.15
+                case 4: scale = 1.08
+                case 5: scale = 1.0
+                default: scale = 0.92
+                }
+                return NSFont.systemFont(ofSize: round(bodyFont.pointSize * scale), weight: .bold)
+            }
+            if blockquoteDepth > 0 {
+                return MarkdownRichTextCompiler.applyTraits([.italicFontMask], to: bodyFont)
+            }
+            return bodyFont
+        }
+
+        private mutating func emitPlainAndAttributedSeparator(_ separator: String) {
+            plainParts.append(separator)
+            plainUTF16Cursor += separator.utf16.count
+            if includeAttributed {
+                attributed.append(NSAttributedString(string: separator))
+            }
+        }
+
+        private mutating func emitStructuralText(_ text: String, font: NSFont) {
+            plainParts.append(text)
+            plainUTF16Cursor += text.utf16.count
+            if includeAttributed {
+                let attrs = MarkdownRichTextCompiler.defaultAttributes(font: font, textColor: textColor)
+                attributed.append(NSAttributedString(string: text, attributes: attrs))
+            }
+        }
+
+        private mutating func appendStyledText(_ slice: String, isCode: Bool) {
+            var runFont = isCode ? codeFont : currentBaseFont()
+            var traits: NSFontTraitMask = []
+            if strongDepth > 0 { traits.insert(.boldFontMask) }
+            if emphasisDepth > 0 || blockquoteDepth > 0 { traits.insert(.italicFontMask) }
+            if !traits.isEmpty {
+                runFont = MarkdownRichTextCompiler.applyTraits(traits, to: runFont)
+            }
+
+            var attrs = MarkdownRichTextCompiler.defaultAttributes(font: runFont, textColor: textColor)
+            if strikethroughDepth > 0 {
+                attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+            }
+            if let activeLink {
+                attrs[.link] = activeLink
+            }
+            if isCode {
+                attrs[.backgroundColor] = NSColor.quaternaryLabelColor.withAlphaComponent(0.18)
+            }
+            attributed.append(NSAttributedString(string: slice, attributes: attrs))
+        }
+
+        // MARK: - Offset Map Projection
+
+        private mutating func advanceRaw(to target: Int) {
+            guard buildOffsetMap else { return }
+            let clamped = min(max(target, rawCursor), rawUTF16.count)
+            while rawCursor < clamped {
+                normToPlain[rawCursor] = plainUTF16Cursor
+                rawCursor += 1
+            }
+        }
+
+        private mutating func advanceRawToStart(of range: SourceRange) {
+            guard buildOffsetMap, let lineIndex else { return }
+            let start = lineIndex.utf16Offset(for: range.lowerBound)
+            advanceRaw(to: start)
+        }
+
+        private mutating func advanceRawToEnd(of range: SourceRange) {
+            guard buildOffsetMap, let lineIndex else { return }
+            let end = lineIndex.utf16Offset(for: range.upperBound)
+            advanceRaw(to: end)
+        }
+
+        private mutating func mapTextOffsets(rendered: String, range: SourceRange?) {
+            let renderedUnits = Array(rendered.utf16)
+            guard let range, let lineIndex else {
+                plainUTF16Cursor += renderedUnits.count
+                return
+            }
+            let start = max(rawCursor, lineIndex.utf16Offset(for: range.lowerBound))
+            let end = min(rawUTF16.count, max(start, lineIndex.utf16Offset(for: range.upperBound)))
+            advanceRaw(to: start)
+
+            if end - start == renderedUnits.count {
+                for offset in 0..<renderedUnits.count {
+                    normToPlain[start + offset] = plainUTF16Cursor + offset
+                }
+                rawCursor = end
+                plainUTF16Cursor += renderedUnits.count
+                return
+            }
+
+            var r = start
+            var s = 0
+            while s < renderedUnits.count {
+                let target = renderedUnits[s]
+                if r < end, rawUTF16[r] == target {
+                    normToPlain[r] = plainUTF16Cursor
+                    r += 1
+                    plainUTF16Cursor += 1
+                    s += 1
+                } else if r + 1 < end,
+                          rawUTF16[r] == 0x005C, // backslash escape
+                          MarkdownRichTextCompiler.isASCIIPunctuation(rawUTF16[r + 1]),
+                          rawUTF16[r + 1] == target {
+                    normToPlain[r] = plainUTF16Cursor
+                    normToPlain[r + 1] = plainUTF16Cursor
+                    r += 2
+                    plainUTF16Cursor += 1
+                    s += 1
+                } else if r < end,
+                          rawUTF16[r] == 0x0026, // HTML entity
+                          let entityEnd = MarkdownRichTextCompiler.findHTMLEntityEnd(
+                              in: rawUTF16,
+                              from: r,
+                              limitEnd: end
+                          ) {
+                    while r < entityEnd {
+                        normToPlain[r] = plainUTF16Cursor
+                        r += 1
+                    }
+                    plainUTF16Cursor += 1
+                    s += 1
+                } else if r < end {
+                    normToPlain[r] = plainUTF16Cursor
+                    r += 1
+                } else {
+                    plainUTF16Cursor += 1
+                    s += 1
+                }
+            }
+            rawCursor = r
+            advanceRaw(to: end)
+        }
+
+        private mutating func mapInlineCodeOffsets(code: String, range: SourceRange?) {
+            let codeUnits = Array(code.utf16)
+            guard let range, let lineIndex else {
+                plainUTF16Cursor += codeUnits.count
+                return
+            }
+            let start = max(rawCursor, lineIndex.utf16Offset(for: range.lowerBound))
+            let end = min(rawUTF16.count, max(start, lineIndex.utf16Offset(for: range.upperBound)))
+            advanceRaw(to: start)
+
+            var r = start
+            var tickCount = 0
+            while r < end, rawUTF16[r] == 0x0060 {
+                normToPlain[r] = plainUTF16Cursor
+                r += 1
+                tickCount += 1
+            }
+
+            let bodyEnd = max(r, end - tickCount)
+            // CommonMark strips one leading and one trailing space if both exist.
+            if bodyEnd - r == codeUnits.count + 2,
+               rawUTF16[r] == 0x0020,
+               rawUTF16[bodyEnd - 1] == 0x0020 {
+                normToPlain[r] = plainUTF16Cursor
+                r += 1
+            }
+
+            for unit in codeUnits {
+                if r < bodyEnd, rawUTF16[r] == unit {
+                    normToPlain[r] = plainUTF16Cursor
+                    r += 1
+                    plainUTF16Cursor += 1
+                } else if r < bodyEnd, unit == 0x0020, rawUTF16[r] == 0x000A {
+                    // CommonMark folds newlines inside inline code spans to spaces.
+                    normToPlain[r] = plainUTF16Cursor
+                    r += 1
+                    plainUTF16Cursor += 1
+                } else {
+                    plainUTF16Cursor += 1
+                }
+            }
+            rawCursor = r
+            advanceRaw(to: end)
+        }
+
+        private mutating func mapCodeBlockOffsets(normalizedCode: String, range: SourceRange?) {
+            let codeUnits = Array(normalizedCode.utf16)
+            guard let range, let lineIndex else {
+                plainUTF16Cursor += codeUnits.count
+                return
+            }
+            let start = max(rawCursor, lineIndex.utf16Offset(for: range.lowerBound))
+            let end = min(rawUTF16.count, max(start, lineIndex.utf16Offset(for: range.upperBound)))
+            advanceRaw(to: start)
+
+            var r = start
+            // Skip opening fence line (``` or ~~~) if present.
+            var leading = r
+            while leading < end, rawUTF16[leading] == 0x0020 {
+                leading += 1
+            }
+            if leading < end, rawUTF16[leading] == 0x0060 || rawUTF16[leading] == 0x007E {
+                while r < end, rawUTF16[r] != 0x000A {
+                    normToPlain[r] = plainUTF16Cursor
+                    r += 1
+                }
+                if r < end, rawUTF16[r] == 0x000A {
+                    normToPlain[r] = plainUTF16Cursor
                     r += 1
                 }
             }
+
+            var s = 0
+            while s < codeUnits.count {
+                if r < end, rawUTF16[r] == codeUnits[s] {
+                    normToPlain[r] = plainUTF16Cursor
+                    r += 1
+                    plainUTF16Cursor += 1
+                    s += 1
+                } else if r < end {
+                    normToPlain[r] = plainUTF16Cursor
+                    r += 1
+                } else {
+                    plainUTF16Cursor += 1
+                    s += 1
+                }
+            }
+            rawCursor = r
+            advanceRaw(to: end)
         }
 
-        advanceRaw(to: raw.count)
-        map[raw.count] = p
-        return map
-    }
-
-    private static func isInlineSyntaxDelimiter(_ unit: UInt16) -> Bool {
-        switch unit {
-        case 0x002A, // *
-             0x005F, // _
-             0x007E, // ~
-             0x005B, // [
-             0x005D, // ]
-             0x003C, // <
-             0x003E, // >
-             0x005C, // \
-             0x0060: // `
-            return true
-        default:
-            return false
+        private mutating func mapLiteralSpan(rendered: String, range: SourceRange?) {
+            let renderedUnits = Array(rendered.utf16)
+            guard let range, let lineIndex else {
+                plainUTF16Cursor += renderedUnits.count
+                return
+            }
+            let start = max(rawCursor, lineIndex.utf16Offset(for: range.lowerBound))
+            let end = min(rawUTF16.count, max(start, lineIndex.utf16Offset(for: range.upperBound)))
+            advanceRaw(to: start)
+            var r = start
+            var s = 0
+            while s < renderedUnits.count {
+                if r < end, rawUTF16[r] == renderedUnits[s] {
+                    normToPlain[r] = plainUTF16Cursor
+                    r += 1
+                    plainUTF16Cursor += 1
+                    s += 1
+                } else if r < end {
+                    normToPlain[r] = plainUTF16Cursor
+                    r += 1
+                } else {
+                    plainUTF16Cursor += 1
+                    s += 1
+                }
+            }
+            rawCursor = r
+            advanceRaw(to: end)
         }
     }
+
+    // MARK: - Formatting & Escaping Helpers
 
     private static func isASCIIPunctuation(_ unit: UInt16) -> Bool {
         (unit >= 0x0021 && unit <= 0x002F)
@@ -1402,26 +1384,8 @@ public enum MarkdownRichTextCompiler {
             || (unit >= 0x007B && unit <= 0x007E)
     }
 
-    private static func findClosingBackticks(in raw: [UInt16], from start: Int, count: Int) -> Int? {
-        var i = start
-        while i < raw.count {
-            if raw[i] == 0x0060 {
-                let runStart = i
-                while i < raw.count, raw[i] == 0x0060 {
-                    i += 1
-                }
-                if i - runStart == count {
-                    return runStart
-                }
-            } else {
-                i += 1
-            }
-        }
-        return nil
-    }
-
-    private static func findHTMLEntityEnd(in raw: [UInt16], from start: Int) -> Int? {
-        let limit = min(raw.count, start + 12)
+    private static func findHTMLEntityEnd(in raw: [UInt16], from start: Int, limitEnd: Int) -> Int? {
+        let limit = min(limitEnd, start + 12)
         guard start + 2 < limit else { return nil }
         for idx in (start + 2)..<limit {
             if raw[idx] == 0x003B { // ;
@@ -1432,105 +1396,6 @@ public enum MarkdownRichTextCompiler {
             }
         }
         return nil
-    }
-
-    private static func findUnitAhead(_ target: UInt16, in raw: [UInt16], from start: Int, limit: Int) -> Int? {
-        let end = min(raw.count, start + limit)
-        var i = start
-        while i < end {
-            if raw[i] == target {
-                return i
-            }
-            i += 1
-        }
-        return nil
-    }
-
-    /// If `raw[start...]` has optional closing emphasis delimiters (`*`, `_`, `~`) followed by
-    /// `](destination)`, returns the UTF-16 index immediately after the matching closing `)`.
-    private static func findLinkDestinationEnd(in raw: [UInt16], from start: Int) -> Int? {
-        var i = start
-        while i < raw.count, raw[i] == 0x002A || raw[i] == 0x005F || raw[i] == 0x007E {
-            i += 1
-        }
-        guard i + 1 < raw.count, raw[i] == 0x005D, raw[i + 1] == 0x0028 else {
-            return nil
-        }
-        i += 2 // skip `](`
-        var depth = 1
-        while i < raw.count, depth > 0 {
-            if raw[i] == 0x005C, i + 1 < raw.count {
-                i += 2
-                continue
-            }
-            if raw[i] == 0x0028 {
-                depth += 1
-            } else if raw[i] == 0x0029 {
-                depth -= 1
-            }
-            i += 1
-        }
-        return depth == 0 ? i : nil
-    }
-
-    private static func appendStyledRun(
-        slice: String,
-        intent: InlinePresentationIntent,
-        link: URL?,
-        baseFont: NSFont,
-        codeFont: NSFont,
-        textColor: NSColor?,
-        to attributed: NSMutableAttributedString
-    ) {
-        let isCode = intent.contains(.code)
-        let isStrong = intent.contains(.stronglyEmphasized)
-        let isEmph = intent.contains(.emphasized)
-        let isStrike = intent.contains(.strikethrough)
-
-        var runFont = isCode ? codeFont : baseFont
-        var traits: NSFontTraitMask = []
-        if isStrong { traits.insert(.boldFontMask) }
-        if isEmph { traits.insert(.italicFontMask) }
-        if !traits.isEmpty {
-            runFont = applyTraits(traits, to: runFont)
-        }
-
-        var attrs = defaultAttributes(font: runFont, textColor: textColor)
-        if isStrike {
-            attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
-        }
-        if let link {
-            attrs[.link] = link
-        }
-        if isCode {
-            attrs[.backgroundColor] = NSColor.quaternaryLabelColor.withAlphaComponent(0.18)
-        }
-        attributed.append(NSAttributedString(string: slice, attributes: attrs))
-    }
-
-    private static func renderHTMLRun(
-        slice: String,
-        intent: InlinePresentationIntent,
-        link: URL?
-    ) -> String {
-        var pieceHTML = escapeHTML(slice)
-        if intent.contains(.code) {
-            pieceHTML = "<code>\(pieceHTML)</code>"
-        }
-        if intent.contains(.strikethrough) {
-            pieceHTML = "<del>\(pieceHTML)</del>"
-        }
-        if intent.contains(.emphasized) {
-            pieceHTML = "<em>\(pieceHTML)</em>"
-        }
-        if intent.contains(.stronglyEmphasized) {
-            pieceHTML = "<strong>\(pieceHTML)</strong>"
-        }
-        if let link {
-            let href = escapeHTMLAttribute(link.absoluteString)
-            pieceHTML = "<a href=\"\(href)\">\(pieceHTML)</a>"
-        }
-        return pieceHTML
     }
 
     private static func defaultAttributes(font: NSFont, textColor: NSColor?) -> [NSAttributedString.Key: Any] {

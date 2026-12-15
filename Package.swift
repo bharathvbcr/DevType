@@ -26,7 +26,8 @@ let package = Package(
         )
     ],
     dependencies: [
-        .package(url: "https://github.com/jpsim/Yams.git", from: "5.1.0")
+        .package(url: "https://github.com/jpsim/Yams.git", from: "5.1.0"),
+        .package(url: "https://github.com/apple/swift-markdown.git", "0.6.0"..<"0.7.0")
     ],
     targets: [
         .binaryTarget(
@@ -38,6 +39,7 @@ let package = Package(
             name: "ExpanderEngine",
             dependencies: [
                 .product(name: "Yams", package: "Yams"),
+                .product(name: "Markdown", package: "swift-markdown"),
                 // Only for the legacy-keychain trampolines: Swift cannot suppress a
                 // per-call deprecation warning and ObjC can. See DevTypeSafety.h.
                 "DevTypeSafety",
@@ -74,10 +76,14 @@ let package = Package(
         .target(
             name: "DevTypeAppCore",
             dependencies: ["ExpanderEngine", "DevTypeSafety"],
+            resources: [
+                .copy("Resources/MarkdownPreview")
+            ],
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("AVFoundation"),
-                .linkedFramework("ServiceManagement")
+                .linkedFramework("ServiceManagement"),
+                .linkedFramework("WebKit")
             ]
         ),
         // Entry point only (main.swift). Keeping the target name `DevTypeApp` and
