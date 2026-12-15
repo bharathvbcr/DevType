@@ -780,6 +780,9 @@ final class VaultCoordinatorAndSheetsTests: XCTestCase {
             backing: .buffered,
             defer: false
         )
+        // The test owns this window; AppKit's default release-on-close would release it a second
+        // time and crash the test process when the autorelease pool drains.
+        host.isReleasedWhenClosed = false
         let sheetResult = VaultRecoverySheet.present(from: host, monitor: monitor, store: store, loc: loc)
         XCTAssertNil(sheetResult)
         let sheet = try XCTUnwrap(host.attachedSheet)
