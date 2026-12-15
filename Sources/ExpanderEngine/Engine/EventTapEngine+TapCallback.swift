@@ -477,6 +477,7 @@ extension EventTapEngine {
                 trigger: match.fieldText,
                 bundleID: context.bundleID
             )
+            notifyExpansionRefused(.plannerRefused)
             return Unmanaged.passUnretained(event)
         }
 
@@ -495,6 +496,7 @@ extension EventTapEngine {
                 trigger: match.fieldText,
                 bundleID: context.bundleID
             )
+            notifyExpansionRefused(.secureInputLive)
             return Unmanaged.passUnretained(event)
         }
 

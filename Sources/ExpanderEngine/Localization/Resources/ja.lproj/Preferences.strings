@@ -43,6 +43,11 @@
 "prefs.general.typing" = "入力";
 "prefs.general.undo" = "Backspace で展開を取り消す";
 "prefs.general.undo.hint" = "オンの場合、展開直後に Backspace を押すと、安全を確認できた場合にトリガーを復元します。オフにすると通常の削除になります。すぐに反映され、アプリ本来の取り消し操作には影響しません。";
+"prefs.general.voiceOverFeedback" = "VoiceOver フィードバック";
+"prefs.general.voiceOverFeedback.hint" = "スニペットの展開、拒否、取り消し、一時停止状態の VoiceOver 音声案内を制御します。";
+"prefs.general.voiceOverFeedback.all" = "すべてのイベント";
+"prefs.general.voiceOverFeedback.errorsAndUndoOnly" = "エラーと取り消しのみ";
+"prefs.general.voiceOverFeedback.off" = "オフ";
 "prefs.general.appearanceNote" = "DevType はシステムの外観に従い、視差効果を減らす・透明度を下げる・コントラストを上げる・カラーなしで区別 の各設定を尊重します。";
 "prefs.general.language" = "言語";
 "prefs.general.languageNote" = "すぐに反映されます。再起動は不要です。";

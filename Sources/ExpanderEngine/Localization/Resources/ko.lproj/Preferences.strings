@@ -43,6 +43,11 @@
 "prefs.general.typing" = "입력";
 "prefs.general.undo" = "백스페이스로 확장 실행 취소";
 "prefs.general.undo.hint" = "켜면 확장 직후 백스페이스를 눌렀을 때 안전한 경우 트리거를 복원합니다. 끄면 백스페이스가 일반 삭제로 동작합니다. 즉시 적용되며 앱 자체의 실행 취소에는 영향을 주지 않습니다.";
+"prefs.general.voiceOverFeedback" = "VoiceOver 피드백";
+"prefs.general.voiceOverFeedback.hint" = "스니펫 확장, 차단, 실행 취소 및 일시 중지 상태에 대한 VoiceOver 음성 안내를 제어합니다.";
+"prefs.general.voiceOverFeedback.all" = "모든 이벤트";
+"prefs.general.voiceOverFeedback.errorsAndUndoOnly" = "오류 및 실행 취소만";
+"prefs.general.voiceOverFeedback.off" = "끔";
 "prefs.general.appearanceNote" = "DevType는 시스템 화면 모드를 따르며 동작 줄이기, 투명도 줄이기, 대비 높이기, 색상 없이 구분하기 설정을 존중합니다.";
 "prefs.general.language" = "언어";
 "prefs.general.languageNote" = "즉시 적용됩니다. 재시작이 필요하지 않습니다.";

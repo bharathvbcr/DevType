@@ -10,6 +10,7 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
     private let openAtLoginSwitch = NSSwitch()
     private let automaticUpdateSwitch = NSSwitch()
     private let expansionUndoSwitch = NSSwitch()
+    private let voiceOverFeedbackPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let updateStatusLabel = DevTypeTheme.makeLabel(
         "",
         style: .micro,
@@ -126,7 +127,27 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
             color: DevTypeTheme.textTertiary, wrapping: true
         )
         undoHint.translatesAutoresizingMaskIntoConstraints = false
-        stackInCard(undoCard, views: [undoRow, undoHint])
+        voiceOverFeedbackPopup.translatesAutoresizingMaskIntoConstraints = false
+        voiceOverFeedbackPopup.removeAllItems()
+        for mode in VoiceOverFeedbackVerbosity.allCases {
+            voiceOverFeedbackPopup.addItem(withTitle: loc.s(mode.localizationKey))
+            voiceOverFeedbackPopup.lastItem?.representedObject = mode.rawValue
+        }
+        voiceOverFeedbackPopup.target = self
+        voiceOverFeedbackPopup.action = #selector(voiceOverFeedbackChanged)
+        voiceOverFeedbackPopup.setAccessibilityLabel(loc.s("prefs.general.voiceOverFeedback"))
+        let voiceOverRow = makeLabeledControlRow(
+            title: loc.s("prefs.general.voiceOverFeedback"),
+            control: voiceOverFeedbackPopup
+        )
+        let voiceOverHint = DevTypeTheme.makeLabel(
+            loc.s("prefs.general.voiceOverFeedback.hint"),
+            style: .micro,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        voiceOverHint.translatesAutoresizingMaskIntoConstraints = false
+        stackInCard(undoCard, views: [undoRow, undoHint, voiceOverRow, voiceOverHint])
 
         // Language (§4.1: was a menu submenu)
         let languageCard = makeCard(title: loc.s("prefs.general.language"), symbol: "globe")
@@ -245,10 +266,21 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
         TextInjectionPipeline.shared.expansionUndoEnabled = expansionUndoSwitch.state == .on
     }
 
+    @objc private func voiceOverFeedbackChanged() {
+        guard let raw = voiceOverFeedbackPopup.selectedItem?.representedObject as? String,
+              let selected = VoiceOverFeedbackVerbosity(rawValue: raw) else { return }
+        VoiceOverFeedbackPreferences.verbosity = selected
+    }
+
     override func reload() {
         openAtLoginSwitch.state = SMAppService.mainApp.status == .enabled ? .on : .off
         automaticUpdateSwitch.state = UpdatePreferences.automaticCheckEnabled ? .on : .off
         expansionUndoSwitch.state = TextInjectionPipeline.shared.expansionUndoEnabled ? .on : .off
+        let currentVerbosity = VoiceOverFeedbackPreferences.verbosity.rawValue
+        for (index, mode) in VoiceOverFeedbackVerbosity.allCases.enumerated()
+        where mode.rawValue == currentVerbosity {
+            voiceOverFeedbackPopup.selectItem(at: index)
+        }
         refreshUpdateStatusLabel()
         refreshUpdateCheckButton()
         refreshPreviousBackupAvailability()

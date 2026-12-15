@@ -206,6 +206,10 @@ public final class TextInjectionPipeline {
     /// sentence differs: that one says the selection changed, which here is not what was seen.
     public var onReplaceNotLanded: ((_ copied: Bool) -> Void)?
 
+    /// Optional UI hook invoked asynchronously on the main queue when a Backspace expansion undo
+    /// completes (`true`) or is refused/fails (`false`).
+    public var onUndoCompleted: ((Bool) -> Void)?
+
     private let selectionConfirmer: SelectionReplacementGuard.Confirmer
     /// Resolves the focused element asynchronously. The live query in production; a test scripts
     /// it to see what the entry gate is shown after a confirm that waited.
@@ -981,11 +985,20 @@ public final class TextInjectionPipeline {
         return (value, caret, selection)
     }
 
+    private func notifyUndoCompleted(_ succeeded: Bool) {
+        let handler = onUndoCompleted
+        guard let handler else { return }
+        DispatchQueue.main.async {
+            handler(succeeded)
+        }
+    }
+
     private func finishRefusedUndo(
         _ reason: String, path: String, attempt: UndoAttempt, heldBackspace: SwallowedKey?
     ) {
         let safeReason = PermissionCoordinator.sanitizedRefusalReason(reason, path: path)
         PermissionCoordinator.shared.recordInjectOutcome(.refused(safeReason), refuseContext: nil, path: path)
+        notifyUndoCompleted(false)
         guard ExpansionUndoPolicy.classifyUndoExit(accepted: false, heldBackspace: heldBackspace)
                 == .refusedWithBackspaceReturned, undoAttemptIsCurrent(attempt),
               undoTargetIsCurrent(attempt.target),
@@ -1040,7 +1053,10 @@ public final class TextInjectionPipeline {
             snippet: SnippetModel(title: "Undo expansion", triggerKeyword: "", replacementText: restore),
             triggerLength: 0, swallowed: .notSwallowed, erasePlan: plan, preResolvedText: restore,
             eraseCaretVouched: false,
-            shouldContinue: { self.undoAttemptIsCurrent(attempt) }, purpose: .undo(prepared)
+            shouldContinue: { self.undoAttemptIsCurrent(attempt) }, purpose: .undo(prepared),
+            completion: { [weak self] outcome in
+                self?.notifyUndoCompleted(outcome.isConfirmedSuccess)
+            }
         )
     }
 

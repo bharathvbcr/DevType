@@ -21,12 +21,13 @@ extension EventTapEngine {
         updateFrontmostContext(bundleID: app?.bundleIdentifier, processID: app?.processIdentifier)
     }
 
-    private func updateFrontmostContext(bundleID: String?, processID: pid_t?) {
+    func updateFrontmostContext(bundleID: String?, processID: pid_t?) {
         // Both of these are pure lookups (a `Set` membership test and a dictionary read behind
         // `AppMuteStore`'s own lock) — no AppKit, so the tap thread never has to repeat them.
         let muted = bundleID.map { AppMuteStore.shared.isMuted($0) } ?? false
         let terminal = bundleID.map { AXContextChecker.shared.isTerminalBundleID($0) } ?? false
         contextLock.lock()
+        let previousMuted = _frontmostContext.isMuted
         _frontmostContext = FrontmostContext(
             bundleID: bundleID,
             processID: processID,
@@ -34,6 +35,9 @@ extension EventTapEngine {
             isTerminal: terminal
         )
         contextLock.unlock()
+        if muted != previousMuted {
+            notifyMutedContextChanged(muted)
+        }
     }
 
     /// §2.3: copies the owner's snapshot into the tap's own flag once per input-source change
@@ -53,17 +57,23 @@ extension EventTapEngine {
         }
     }
 
-    private func refreshMuteFlag() {
+    func refreshMuteFlag() {
         contextLock.lock()
         let bundleID = _frontmostContext.bundleID
         contextLock.unlock()
         let muted = bundleID.map { AppMuteStore.shared.isMuted($0) } ?? false
+        var changed = false
         contextLock.lock()
         // An app switch may have landed between the two sections — only apply if still current.
         if _frontmostContext.bundleID == bundleID {
+            let previousMuted = _frontmostContext.isMuted
             _frontmostContext.isMuted = muted
+            changed = muted != previousMuted
         }
         contextLock.unlock()
+        if changed {
+            notifyMutedContextChanged(muted)
+        }
     }
 
     func installAppSwitchObserver() {

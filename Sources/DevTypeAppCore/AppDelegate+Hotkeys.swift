@@ -100,6 +100,16 @@ extension AppDelegate {
             OnboardingChecklistStore.shared.markLiveExpansionCompleted(
                 inSetup: self?.isOnboardingVisible == true
             )
+            self?.expansionAnnouncer.announceExpansionSucceeded(snippet)
+        }
+        EventTapEngine.shared.onExpansionRefused = { [weak self] reason in
+            self?.expansionAnnouncer.announceExpansionRefused(reason)
+        }
+        EventTapEngine.shared.onMutedContextChanged = { [weak self] isMuted in
+            self?.expansionAnnouncer.announceMutedContextChanged(isMuted: isMuted)
+        }
+        TextInjectionPipeline.shared.onUndoCompleted = { [weak self] succeeded in
+            self?.expansionAnnouncer.announceUndoCompleted(succeeded: succeeded)
         }
         EventTapEngine.shared.presentFillIn = { title, fields, preview, completion in
             _ = FillInPanel.present(
