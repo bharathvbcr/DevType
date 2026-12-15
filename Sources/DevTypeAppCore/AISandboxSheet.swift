@@ -134,7 +134,7 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
     private var copyFeedbackResetWorkItem: DispatchWorkItem?
     private var hasActiveTransformSession = false
 
-    let editorTextView = NSTextView()
+    let editorTextView = FormMultilineTextView()
     private let statusLabel = DevTypeTheme.makeLabel(
         "",
         style: .caption,
@@ -217,42 +217,18 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
         )
         editorWell.translatesAutoresizingMaskIntoConstraints = false
 
-        let scrollView = NSScrollView()
-        scrollView.translatesAutoresizingMaskIntoConstraints = false
-        scrollView.hasVerticalScroller = true
-        scrollView.hasHorizontalScroller = false
-        scrollView.autohidesScrollers = true
-        scrollView.borderType = .noBorder
-        scrollView.drawsBackground = false
-
-        editorTextView.isEditable = true
-        editorTextView.isSelectable = true
-        editorTextView.isRichText = false
+        let (scrollView, _) = FormMultilineTextView.makeScrollableEditor(
+            textView: editorTextView,
+            accessibilityLabel: loc.s("home.aiSandbox.editor.axLabel"),
+            initialText: initialText,
+            fontStyle: .body,
+            textContainerInset: NSSize(width: 10, height: 10),
+            initialContainerWidth: Self.panelSize.width - 68,
+            delegate: self
+        )
         editorTextView.importsGraphics = false
         editorTextView.allowsUndo = true
-        editorTextView.dtBindFont(style: .body)
-        editorTextView.textColor = DevTypeTheme.textPrimary
-        editorTextView.backgroundColor = .clear
-        editorTextView.insertionPointColor = DevTypeTheme.accentBright
-        editorTextView.string = initialText
-        editorTextView.delegate = self
-        editorTextView.textContainerInset = NSSize(width: 10, height: 10)
-        editorTextView.minSize = NSSize(width: 0, height: 0)
-        editorTextView.maxSize = NSSize(
-            width: CGFloat.greatestFiniteMagnitude,
-            height: CGFloat.greatestFiniteMagnitude
-        )
-        editorTextView.isVerticallyResizable = true
-        editorTextView.isHorizontallyResizable = false
-        editorTextView.autoresizingMask = [.width]
-        editorTextView.textContainer?.containerSize = NSSize(
-            width: Self.panelSize.width - 68,
-            height: CGFloat.greatestFiniteMagnitude
-        )
-        editorTextView.textContainer?.widthTracksTextView = true
         editorTextView.identifier = NSUserInterfaceItemIdentifier("home.aiSandbox.editor")
-        editorTextView.setAccessibilityLabel(loc.s("home.aiSandbox.editor.axLabel"))
-        scrollView.documentView = editorTextView
 
         editorWell.addSubview(scrollView)
         NSLayoutConstraint.activate([
