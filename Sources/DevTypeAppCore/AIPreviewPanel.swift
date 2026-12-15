@@ -1000,9 +1000,8 @@ private final class AIPreviewController: NSViewController {
         headerText.translatesAutoresizingMaskIntoConstraints = false
 
         // Tone popup
-        tonePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+        tonePopup = DevTypeTheme.makePopUpButton(style: .caption2, weight: .medium)
         tonePopup.translatesAutoresizingMaskIntoConstraints = false
-        tonePopup.dtBindFont(style: .caption2, weight: .medium)
         tonePopup.addItem(withTitle: loc.s("ai.preview.tone.default"))
         tonePopup.addItem(withTitle: loc.s("ai.preview.tone.professional"))
         tonePopup.addItem(withTitle: loc.s("ai.preview.tone.casual"))
@@ -1012,9 +1011,8 @@ private final class AIPreviewController: NSViewController {
         tonePopup.setAccessibilityLabel(loc.s("ai.preview.tone.label"))
         syncTonePopupAvailability()
 
-        kindPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+        kindPopup = DevTypeTheme.makePopUpButton(style: .caption2, weight: .medium)
         kindPopup.translatesAutoresizingMaskIntoConstraints = false
-        kindPopup.dtBindFont(style: .caption2, weight: .medium)
         kindPopup.setAccessibilityLabel(loc.s("ai.preview.kind"))
         rebuildKindPopup()
         kindPopup.target = self
@@ -1042,11 +1040,12 @@ private final class AIPreviewController: NSViewController {
         diffToolbar.translatesAutoresizingMaskIntoConstraints = false
         diffToolbar.isHidden = true
 
-        diffModeControl = NSSegmentedControl(
+        diffModeControl = DevTypeTheme.makeSegmentedControl(
             labels: [loc.s("ai.preview.mode.unified"), loc.s("ai.preview.mode.split")],
             trackingMode: .selectOne,
             target: self,
-            action: #selector(diffModeChanged(_:))
+            action: #selector(diffModeChanged(_:)),
+            style: .caption2
         )
         diffModeControl.translatesAutoresizingMaskIntoConstraints = false
         diffModeControl.controlSize = .small

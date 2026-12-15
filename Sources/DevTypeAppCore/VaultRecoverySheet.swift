@@ -688,7 +688,7 @@ final class VaultRecoveryViewController: NSViewController, NSTableViewDataSource
 
     private func runInteractiveRepair() {
         isRepairRunning = true
-        repairSpinner.startAnimation(nil)
+        repairSpinner.dtBindIndeterminateProgress(isRunning: true)
         repairRowView?.invalidateWrappedLayout()
         let runningMessage = loc.s("prefs.advanced.secretRepair.running")
         feedbackLabel.stringValue = runningMessage
@@ -703,7 +703,7 @@ final class VaultRecoveryViewController: NSViewController, NSTableViewDataSource
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.isRepairRunning = false
-                self.repairSpinner.stopAnimation(nil)
+                self.repairSpinner.dtBindIndeterminateProgress(isRunning: false)
                 self.repairRowView?.invalidateWrappedLayout()
                 let outstanding = summary.needsUser + summary.failed
                 if outstanding > 0 {

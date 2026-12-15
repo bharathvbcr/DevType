@@ -63,8 +63,7 @@ final class StarterTriggerChipButton: NSButton, ThemeReactive {
         setContentCompressionResistancePriority(.required, for: .horizontal)
         setContentCompressionResistancePriority(.required, for: .vertical)
 
-        ThemeEngine.shared.register(self, applyImmediately: false)
-        updateAppearance()
+        ThemeEngine.shared.register(self)
     }
 
     @available(*, unavailable)
@@ -74,7 +73,12 @@ final class StarterTriggerChipButton: NSButton, ThemeReactive {
 
     override var intrinsicContentSize: NSSize {
         let base = super.intrinsicContentSize
-        return NSSize(width: max(base.width + 20, 48), height: 24)
+        let resolvedFont = lastSnapshot.font(for: .caption, weight: .medium, family: .monospaced)
+        let textHeight = ceil(("Xg" as NSString).size(withAttributes: [.font: resolvedFont]).height)
+        let height = max(lastSnapshot.scaled(24), textHeight + 8)
+        let horizontalPadding = lastSnapshot.scaled(20)
+        let minWidth = lastSnapshot.scaled(48)
+        return NSSize(width: max(base.width + horizontalPadding, minWidth), height: height)
     }
 
     override func updateTrackingAreas() {
@@ -151,7 +155,7 @@ final class StarterTriggerChipButton: NSButton, ThemeReactive {
     private func updateAppearance() {
         // swiftlint:disable no_raw_layer_cgcolor
         dtPerformWithEffectiveAppearance {
-            layer?.cornerRadius = max(bounds.height / 2, 12)
+            layer?.cornerRadius = max(bounds.height / 2, lastSnapshot.scaled(12))
             layer?.borderWidth = lastSnapshot.borderWidth
             alphaValue = isEnabled ? 1.0 : 0.45
 
@@ -176,10 +180,11 @@ final class StarterTriggerChipButton: NSButton, ThemeReactive {
 
             let paragraph = NSMutableParagraphStyle()
             paragraph.alignment = .center
+            let chipFont = lastSnapshot.font(for: .caption, weight: .medium, family: .monospaced)
             attributedTitle = NSAttributedString(
                 string: title,
                 attributes: [
-                    .font: lastSnapshot.font(for: .caption, weight: .medium, family: .monospaced),
+                    .font: chipFont,
                     .foregroundColor: textColor,
                     .paragraphStyle: paragraph
                 ]

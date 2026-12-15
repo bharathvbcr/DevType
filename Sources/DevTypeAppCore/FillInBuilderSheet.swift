@@ -81,7 +81,7 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
 
     private var selectedKind: FillInSpec.Kind
 
-    let kindControl = NSSegmentedControl()
+    let kindControl = DevTypeTheme.makeSegmentedControl()
     let nameField = GlassTextField()
     let defaultTextField = GlassTextField()
     let defaultAreaView = FormMultilineTextView()

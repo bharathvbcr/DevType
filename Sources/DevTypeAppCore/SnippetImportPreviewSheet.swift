@@ -177,7 +177,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
     private var modeCards: [ImportModeCardView] = []
     private var countLabel: NSTextField?
     private var confirmButton: CapsuleButton?
-    private let tabControl = NSSegmentedControl()
+    private let tabControl: NSSegmentedControl = DevTypeTheme.makeSegmentedControl()
     let filterChipBar: AccessibleFilterChipBar<DiagnosticFilter>
     let tableView = NSTableView()
     private var exportButton: CapsuleButton?
@@ -1314,9 +1314,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         button.translatesAutoresizingMaskIntoConstraints = false
         button.setContentHuggingPriority(.required, for: .horizontal)
         button.setContentCompressionResistancePriority(.required, for: .horizontal)
-        NSLayoutConstraint.activate([
-            button.heightAnchor.constraint(equalToConstant: 22)
-        ])
+        button.dtBindHeight(base: 22)
         rowActionHandlers[ObjectIdentifier(button)] = handler
         return button
     }

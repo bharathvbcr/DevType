@@ -357,7 +357,7 @@ final class BulkTriggerEditController: NSViewController, NSTextFieldDelegate, NS
         self.snippets = snippets
         self.loc = loc
         self.onFinish = onFinish
-        self.skipEmptyCheckbox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+        self.skipEmptyCheckbox = DevTypeTheme.makeButton(checkboxWithTitle: "", target: nil, action: nil)
         self.cancelButton = CapsuleButton(title: loc.s("common.cancel"), style: .secondary)
         self.applyButton = CapsuleButton(title: loc.s("manager.bulk.prefixSuffix.applyDisabled"), style: .primary)
         self.currentPlan = BulkTriggerEditPlan.make(

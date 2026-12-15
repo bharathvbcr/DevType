@@ -75,7 +75,7 @@ final class SnippetManagerViewController:
     var groupScroll = NSScrollView()
     var tableView = KeyCommandTableView()
     var scrollView = NSScrollView()
-    var filterField = NSSearchField()
+    var filterField = DevTypeTheme.makeSearchField()
     var searchFieldHandoff: SearchFieldTableHandoffDelegate?
     let listErgonomics = ManagerListErgonomics()
     var announcementCoordinator: VoiceOverAnnouncementCoordinator { listErgonomics.announcementCoordinator }
@@ -142,7 +142,7 @@ final class SnippetManagerViewController:
     // Density & Filter Chips
     var activeFilter: SnippetListFilter = .all
     var isCompactDensity: Bool = false
-    let densityControl = NSSegmentedControl()
+    let densityControl = DevTypeTheme.makeSegmentedControl()
     private let filterChipsStack = NSStackView()
     private let filterOverflow = NSScrollView()
     var filterChipButtons: [SnippetFilterChip: CapsuleButton] = [:]
@@ -155,7 +155,7 @@ final class SnippetManagerViewController:
     weak var bulkOverflowButton: NSPopUpButton?
 
     // §4.6: sorting + undo.
-    var sortPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    var sortPopup = DevTypeTheme.makePopUpButton()
     var sortMode: SnippetSortMode = {
         let raw = UserDefaults.standard.integer(forKey: SnippetSortMode.defaultsKey)
         return SnippetSortMode(rawValue: raw) ?? .manual
@@ -754,12 +754,11 @@ final class SnippetManagerViewController:
         symbol: String,
         actions: [(title: String, action: Selector)]
     ) -> NSPopUpButton {
-        let popup = NSPopUpButton(frame: .zero, pullsDown: true)
+        let popup = DevTypeTheme.makePopUpButton(pullsDown: true, style: .caption2, weight: .semibold)
         popup.identifier = NSUserInterfaceItemIdentifier(identifier)
         popup.translatesAutoresizingMaskIntoConstraints = false
         popup.controlSize = .small
         popup.bezelStyle = .rounded
-        popup.dtBindFont(style: .caption2, weight: .semibold)
         popup.addItem(withTitle: title)
         popup.item(at: 0)?.image = DevTypeTheme.tintedSymbol(
             symbol,

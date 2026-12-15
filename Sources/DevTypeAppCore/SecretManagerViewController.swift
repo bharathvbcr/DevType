@@ -311,7 +311,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     private let loc: LocalizationManager
     private var highlightSetup: Bool
     private let vaultBanner = VaultHealthBannerView()
-    private let search = NSSearchField()
+    private let search = DevTypeTheme.makeSearchField()
     private var searchFieldHandoff: SearchFieldTableHandoffDelegate?
     private let keyEpochBanner = GlassCardView(
         cornerRadius: DevTypeTheme.Radius.card,
@@ -1079,13 +1079,8 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         } else {
             running = false
         }
-        if running {
-            vaultOperationSpinner.isHidden = false
-            vaultOperationSpinner.startAnimation(nil)
-        } else {
-            vaultOperationSpinner.stopAnimation(nil)
-            vaultOperationSpinner.isHidden = true
-        }
+        vaultOperationSpinner.isHidden = !running
+        vaultOperationSpinner.dtBindIndeterminateProgress(isRunning: running)
         exportVaultButton?.isEnabled = !busy
         restoreVaultButton?.isEnabled = !busy
         bannerRestoreButton?.isEnabled = !busy

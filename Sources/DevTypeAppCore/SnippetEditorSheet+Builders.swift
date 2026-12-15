@@ -373,12 +373,11 @@ extension SnippetEditorController {
         )
         removeButton.translatesAutoresizingMaskIntoConstraints = false
         removeButton.isBordered = false
-        removeButton.attributedTitle = NSAttributedString(
-            string: loc.s("editor.image.remove"),
-            attributes: [
-                .font: DevTypeTheme.font(.tiny, .semibold),
-                .foregroundColor: DevTypeTheme.accentBright
-            ]
+        removeButton.setThemedAttributedTitle(
+            loc.s("editor.image.remove"),
+            style: .tiny,
+            weight: .semibold,
+            color: { DevTypeTheme.accentBright }
         )
         removeButton.target = self
         removeButton.action = #selector(removeImage(_:))
@@ -391,6 +390,7 @@ extension SnippetEditorController {
         container.addSubview(hintLabel)
         container.addSubview(removeButton)
 
+        removeButton.dtBindHeight(base: 22)
         NSLayoutConstraint.activate([
             imagePreviewView.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 12),
             imagePreviewView.centerYAnchor.constraint(equalTo: container.centerYAnchor),
@@ -407,7 +407,6 @@ extension SnippetEditorController {
 
             removeButton.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
             removeButton.centerYAnchor.constraint(equalTo: container.centerYAnchor),
-            removeButton.heightAnchor.constraint(equalToConstant: 22),
             removeButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 64)
         ])
         return container

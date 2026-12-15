@@ -328,7 +328,7 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
         )
     )
 
-    private let searchField = NSSearchField()
+    private let searchField = DevTypeTheme.makeSearchField()
     private let customField = ThemedTextField(style: .footnote, minimumHeight: 24)
     private var saveCommandButton: NSButton?
     private let tableView = NSTableView()
@@ -532,14 +532,15 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
         customField.delegate = self
         customField.translatesAutoresizingMaskIntoConstraints = false
 
-        let saveCmdButton = NSButton(
+        let saveCmdButton = DevTypeTheme.makeButton(
             title: loc.s("ai.palette.saveCommand"),
             target: self,
-            action: #selector(saveCustomPromptAsSnippet)
+            action: #selector(saveCustomPromptAsSnippet),
+            style: .footnote,
+            weight: .medium
         )
         saveCmdButton.bezelStyle = .rounded
         saveCmdButton.controlSize = .small
-        saveCmdButton.dtBindFont(style: .footnote, weight: .medium)
         saveCmdButton.keyEquivalent = ""
         saveCmdButton.isEnabled = false
         saveCmdButton.isHidden = modelUnavailable != nil
@@ -561,14 +562,15 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
         // A clipboard fallback is not the user's selection. Blank text has nothing to save.
         // Closing the panel must not activate the source app: that would hide the editor.
         let showSaveSelection = source != .clipboard && !SelectionReader.isBlankSelection(rawInput)
-        let saveSelectionButton = NSButton(
+        let saveSelectionButton = DevTypeTheme.makeButton(
             title: loc.s("ai.palette.saveSelection"),
             target: self,
-            action: #selector(saveSelectionAsSnippet)
+            action: #selector(saveSelectionAsSnippet),
+            style: .footnote,
+            weight: .medium
         )
         saveSelectionButton.bezelStyle = .rounded
         saveSelectionButton.controlSize = .small
-        saveSelectionButton.dtBindFont(style: .footnote, weight: .medium)
         saveSelectionButton.keyEquivalent = ""
         saveSelectionButton.translatesAutoresizingMaskIntoConstraints = false
         saveSelectionButton.isHidden = !showSaveSelection

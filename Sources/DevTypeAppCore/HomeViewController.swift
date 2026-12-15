@@ -505,13 +505,14 @@ final class HomeViewController: NSViewController {
             color: DevTypeTheme.textPrimary
         )
 
-        let dismissBtn = NSButton(
+        let dismissBtn = DevTypeTheme.makeButton(
             title: loc.s("home.checklist.dismiss"),
             target: self,
-            action: #selector(dismissChecklistTapped)
+            action: #selector(dismissChecklistTapped),
+            style: .caption,
+            weight: .medium
         )
         dismissBtn.isBordered = false
-        dismissBtn.dtBindFont(style: .caption, weight: .medium)
         dismissBtn.contentTintColor = DevTypeTheme.textSecondary
         dismissBtn.translatesAutoresizingMaskIntoConstraints = false
         dismissBtn.setAccessibilityRole(.button)
@@ -1238,7 +1239,8 @@ final class HomeViewController: NSViewController {
                     ? loc.s("home.checklist.action.tryNow")
                     : loc.s("home.try.action.enableListening")),
             actionBadgeTint: DevTypeTheme.textSecondary,
-            actionBadgeFont: DevTypeTheme.font(.caption, .medium),
+            actionBadgeStyle: .caption,
+            actionBadgeWeight: .medium,
             rowAction: #selector(focusScratchpadMilestoneTapped)
         )
 
@@ -1249,7 +1251,8 @@ final class HomeViewController: NSViewController {
             completed: snippetDone,
             actionBadgeTitle: snippetDone ? nil : loc.s("home.quickActions.newSnippet"),
             actionBadgeTint: DevTypeTheme.accent,
-            actionBadgeFont: DevTypeTheme.font(.caption, .semibold),
+            actionBadgeStyle: .caption,
+            actionBadgeWeight: .semibold,
             rowAction: #selector(newSnippetTapped)
         )
 
@@ -1262,7 +1265,9 @@ final class HomeViewController: NSViewController {
             completed: paletteDone,
             actionBadgeTitle: paletteDone ? nil : shortcutText,
             actionBadgeTint: DevTypeTheme.textSecondary,
-            actionBadgeFont: DevTypeTheme.mono(.caption2, .medium),
+            actionBadgeStyle: .caption2,
+            actionBadgeWeight: .medium,
+            actionBadgeFamily: .monospaced,
             rowAction: #selector(openSearchPaletteTapped)
         )
         paletteRow.identifier = NSUserInterfaceItemIdentifier("home.checklist.action.searchPalette")
@@ -1277,7 +1282,8 @@ final class HomeViewController: NSViewController {
             completed: aiDone,
             actionBadgeTitle: aiDone ? nil : loc.s("home.checklist.action.tryNow"),
             actionBadgeTint: DevTypeTheme.textSecondary,
-            actionBadgeFont: DevTypeTheme.font(.caption, .medium),
+            actionBadgeStyle: .caption,
+            actionBadgeWeight: .medium,
             rowAction: #selector(tryAISandboxTapped)
         )
         aiRow.identifier = NSUserInterfaceItemIdentifier("home.checklist.action.aiTransform")
@@ -1290,7 +1296,8 @@ final class HomeViewController: NSViewController {
             completed: vaultDone,
             actionBadgeTitle: vaultDone ? nil : loc.s("home.checklist.action.setUp"),
             actionBadgeTint: DevTypeTheme.accent,
-            actionBadgeFont: DevTypeTheme.font(.caption, .semibold),
+            actionBadgeStyle: .caption,
+            actionBadgeWeight: .semibold,
             rowAction: #selector(openSecretVaultMilestoneTapped)
         )
         vaultRow.identifier = NSUserInterfaceItemIdentifier("home.checklist.action.secretVault")
@@ -1349,7 +1356,9 @@ final class HomeViewController: NSViewController {
         completed: Bool,
         actionBadgeTitle: String?,
         actionBadgeTint: NSColor,
-        actionBadgeFont: NSFont,
+        actionBadgeStyle: DevTypeTextStyle = .caption,
+        actionBadgeWeight: NSFont.Weight = .medium,
+        actionBadgeFamily: DevTypeFontFamily = .system,
         rowAction: Selector
     ) -> HomeChecklistRowButton {
         HomeChecklistRowButton(
@@ -1359,11 +1368,12 @@ final class HomeViewController: NSViewController {
             completed: completed,
             actionBadgeTitle: actionBadgeTitle,
             actionBadgeTint: actionBadgeTint,
-            actionBadgeFont: actionBadgeFont,
+            actionBadgeStyle: actionBadgeStyle,
+            actionBadgeWeight: actionBadgeWeight,
+            actionBadgeFamily: actionBadgeFamily,
             target: self,
             action: rowAction
         )
-
     }
 
     private func refreshStarterTriggerChips(liveListeningActive: Bool) {
@@ -1683,7 +1693,9 @@ final class HomeChecklistRowButton: NSButton, ThemeReactive {
         completed: Bool,
         actionBadgeTitle: String?,
         actionBadgeTint: NSColor,
-        actionBadgeFont: NSFont,
+        actionBadgeStyle: DevTypeTextStyle = .caption,
+        actionBadgeWeight: NSFont.Weight = .medium,
+        actionBadgeFamily: DevTypeFontFamily = .system,
         target: AnyObject?,
         action: Selector
     ) {
@@ -1771,7 +1783,13 @@ final class HomeChecklistRowButton: NSButton, ThemeReactive {
         ]
 
         if let actionBadgeTitle, !actionBadgeTitle.isEmpty {
-            let badge = PillBadgeView(text: actionBadgeTitle, tint: actionBadgeTint, font: actionBadgeFont)
+            let badge = PillBadgeView(
+                text: actionBadgeTitle,
+                tint: actionBadgeTint,
+                style: actionBadgeStyle,
+                weight: actionBadgeWeight,
+                family: actionBadgeFamily
+            )
             badge.translatesAutoresizingMaskIntoConstraints = false
             badge.setAccessibilityElement(false)
             addSubview(badge)

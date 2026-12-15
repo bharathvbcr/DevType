@@ -862,11 +862,16 @@ final class FillInFormController: AccessiblePanelController,
         label.lineBreakMode = .byTruncatingTail
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        let clear = NSButton(title: loc.s("common.clear"), target: self, action: #selector(clearDraftTapped))
+        let clear = DevTypeTheme.makeButton(
+            title: loc.s("common.clear"),
+            target: self,
+            action: #selector(clearDraftTapped),
+            style: .caption2,
+            weight: .semibold
+        )
         clear.translatesAutoresizingMaskIntoConstraints = false
         clear.bezelStyle = .rounded
         clear.controlSize = .small
-        clear.dtBindFont(style: .caption2, weight: .semibold)
         clear.setContentHuggingPriority(.required, for: .horizontal)
         clear.setContentCompressionResistancePriority(.required, for: .horizontal)
         clearDraftButton = clear

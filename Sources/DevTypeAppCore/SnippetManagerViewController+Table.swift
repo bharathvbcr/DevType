@@ -290,7 +290,11 @@ private final class SnippetRowView: NSView {
 
         titleLabel.stringValue = snippet.displayTitle
         titleLabel.textColor = snippet.enabled ? DevTypeTheme.textPrimary : DevTypeTheme.textTertiary
-        titleLabel.font = isCompact ? DevTypeTheme.font(.footnote, .semibold) : DevTypeTheme.font(.body, .semibold)
+        if let themedTitle = titleLabel as? ThemedLabel {
+            themedTitle.setTextStyle(isCompact ? .footnote : .body, weight: .semibold)
+        } else {
+            titleLabel.dtBindFont(style: isCompact ? .footnote : .body, weight: .semibold)
+        }
         configureThumbnail(for: snippet, isCompact: isCompact)
         configureTags(for: snippet, isCompact: isCompact)
 
