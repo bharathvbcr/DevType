@@ -366,8 +366,12 @@ final class WindowFocusManagerTests: XCTestCase {
             return XCTFail("Expected MacroPalettePanel to present as an attached sheet")
         }
         XCTAssertFalse(sheet.autorecalculatesKeyViewLoop)
+        // The palette's search field is a ThemedTextField (an editable NSTextField), not an
+        // NSSearchField; identify it by its accessibility label.
+        let initialField = sheet.initialFirstResponder as? NSTextField
         XCTAssertTrue(
-            sheet.initialFirstResponder is NSSearchField,
+            initialField?.isEditable == true
+                && initialField?.accessibilityLabel() == LocalizationManager.shared.s("ax.macroPalette.search"),
             "MacroPalettePanel should set initialFirstResponder to its search field"
         )
         if let searchField = sheet.initialFirstResponder as? NSView {
