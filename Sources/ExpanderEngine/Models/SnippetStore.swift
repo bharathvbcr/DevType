@@ -710,6 +710,8 @@ public final class SnippetStore {
     )
     let conflictRecoveryPruneLock = NSLock()
     var _lastConflictRecoveryPrune: LibraryConflictRecovery.PruneReport?
+    /// Test seam for injecting synthetic `NSFileVersion` conflict snapshots in unit tests.
+    var iCloudConflictVersionsProvider: (URL) -> [CapturedICloudVersion] = SnippetStore.defaultICloudConflictVersions(at:)
 
     let watcherFactory: (URL) -> StoreWatching?
     var watcher: StoreWatching?
