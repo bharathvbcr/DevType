@@ -178,8 +178,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
     private var countLabel: NSTextField?
     private var confirmButton: CapsuleButton?
     private let tabControl = NSSegmentedControl()
-    private let filterStack = NSStackView()
-    private var filterButtons: [(filter: DiagnosticFilter, button: ThemedButton)] = []
+    let filterChipBar: AccessibleFilterChipBar<DiagnosticFilter>
     let tableView = NSTableView()
     private var exportButton: CapsuleButton?
     private var restoreExcludedButton: ThemedButton?
@@ -251,7 +250,11 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         self.onConfirmPlan = onConfirmPlan
         self.onCancel = onCancel
         self.onDismiss = onDismiss
+        self.filterChipBar = AccessibleFilterChipBar<DiagnosticFilter>(
+            accessibilityLabel: loc.s("import.preview.filter.accessibility")
+        )
         super.init(nibName: nil, bundle: nil)
+        configureFilterChipBar()
     }
 
     @available(*, unavailable)
@@ -340,14 +343,10 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         tabControl.setAccessibilityLabel(loc.s("import.preview.tab.accessibility"))
         tabControl.translatesAutoresizingMaskIntoConstraints = false
 
-        filterStack.orientation = .horizontal
-        filterStack.spacing = 6
-        filterStack.alignment = .centerY
-        filterStack.translatesAutoresizingMaskIntoConstraints = false
         buildFilterChips()
 
         toolbarBar.addSubview(tabControl)
-        toolbarBar.addSubview(filterStack)
+        toolbarBar.addSubview(filterChipBar)
 
         // MARK: Main Scrollable List
         let scroll = NSScrollView()
@@ -475,11 +474,11 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
             tabControl.topAnchor.constraint(greaterThanOrEqualTo: toolbarBar.topAnchor, constant: 8),
             tabControl.bottomAnchor.constraint(lessThanOrEqualTo: toolbarBar.bottomAnchor, constant: -8),
 
-            filterStack.leadingAnchor.constraint(greaterThanOrEqualTo: tabControl.trailingAnchor, constant: 12),
-            filterStack.trailingAnchor.constraint(equalTo: toolbarBar.trailingAnchor, constant: -20),
-            filterStack.centerYAnchor.constraint(equalTo: toolbarBar.centerYAnchor),
-            filterStack.topAnchor.constraint(greaterThanOrEqualTo: toolbarBar.topAnchor, constant: 8),
-            filterStack.bottomAnchor.constraint(lessThanOrEqualTo: toolbarBar.bottomAnchor, constant: -8),
+            filterChipBar.leadingAnchor.constraint(greaterThanOrEqualTo: tabControl.trailingAnchor, constant: 12),
+            filterChipBar.trailingAnchor.constraint(equalTo: toolbarBar.trailingAnchor, constant: -20),
+            filterChipBar.centerYAnchor.constraint(equalTo: toolbarBar.centerYAnchor),
+            filterChipBar.topAnchor.constraint(greaterThanOrEqualTo: toolbarBar.topAnchor, constant: 8),
+            filterChipBar.bottomAnchor.constraint(lessThanOrEqualTo: toolbarBar.bottomAnchor, constant: -8),
 
             bottomDivider.topAnchor.constraint(equalTo: toolbarBar.bottomAnchor),
             bottomDivider.leadingAnchor.constraint(equalTo: root.leadingAnchor),
@@ -544,7 +543,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
     }
 
     func applyTheme(_ snapshot: ThemeSnapshot) {
-        updateFilterChipStyles()
+        filterChipBar.applyTheme(snapshot)
     }
 
     private func buildModeCards() {
@@ -692,8 +691,8 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
             restoreExcludedButton?.isHidden = excludedCount == 0
             buildModeCards()
             buildFilterChips()
-            if !filterButtons.contains(where: { $0.filter == activeFilter }) {
-                activeFilter = .all
+            if let resolvedFilter = filterChipBar.selectedFilter {
+                activeFilter = resolvedFilter
             }
             syncModeSelectionUI()
             syncTabAndFilterUI()
@@ -707,63 +706,72 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         rebuildKeyViewLoop()
     }
 
-    private func buildFilterChips() {
-        filterButtons.removeAll()
-        for subview in filterStack.arrangedSubviews {
-            filterStack.removeArrangedSubview(subview)
-            subview.removeFromSuperview()
+    private func configureFilterChipBar() {
+        filterChipBar.announcementFormatter = { [weak self] item in
+            guard let self else { return "" }
+            return self.loc.p(
+                "import.preview.filter.announcement",
+                count: item.count,
+                self.filterLabel(for: item.filter),
+                item.count
+            )
         }
+        filterChipBar.onSelect = { [weak self] filter in
+            guard let self else { return }
+            self.activeFilter = filter
+            self.syncTabAndFilterUI()
+        }
+    }
 
+    private func filterLabel(for filter: DiagnosticFilter) -> String {
+        switch filter {
+        case .all: return loc.s("import.preview.filter.all")
+        case .needsReview: return loc.s("import.preview.filter.needsReview")
+        case .skipped: return loc.s("import.preview.filter.skipped")
+        case .downgraded: return loc.s("import.preview.filter.downgraded")
+        case .translated: return loc.s("import.preview.filter.translated")
+        }
+    }
+
+    private func buildFilterChips() {
         let total = preview.diagnostics.count
         let needsReview = preview.needsReviewDiagnosticCount
         let skipped = preview.skippedDiagnosticCount
         let downgraded = preview.downgradedDiagnosticCount
         let translated = preview.translatedDiagnosticCount
 
-        var specs: [(DiagnosticFilter, String, Int)] = [
-            (.all, loc.s("import.preview.filter.all"), total),
+        var specs: [(DiagnosticFilter, Int)] = [
+            (.all, total),
         ]
         if needsReview > 0 {
-            specs.append((.needsReview, loc.s("import.preview.filter.needsReview"), needsReview))
+            specs.append((.needsReview, needsReview))
         }
-        specs.append((.skipped, loc.s("import.preview.filter.skipped"), skipped))
+        specs.append((.skipped, skipped))
         if downgraded > 0 {
-            specs.append((.downgraded, loc.s("import.preview.filter.downgraded"), downgraded))
+            specs.append((.downgraded, downgraded))
         }
         if translated > 0 || (downgraded == 0 && needsReview == 0) {
-            specs.append((.translated, loc.s("import.preview.filter.translated"), translated))
+            specs.append((.translated, translated))
         }
 
-        for (filter, label, count) in specs {
+        let items = specs.map { filter, count -> AccessibleFilterChipBar<DiagnosticFilter>.Item in
+            let label = filterLabel(for: filter)
             let title = loc.s("import.preview.filter.count", label, count)
-            let btn = ThemedButton(
-                background: nil,
-                borderWidth: 1,
-                cornerRadius: 11
+            return AccessibleFilterChipBar<DiagnosticFilter>.Item(
+                filter: filter,
+                title: title,
+                count: count,
+                accessibilityLabel: title,
+                minWidth: 56
             )
-            btn.title = title
-            btn.target = self
-            btn.action = #selector(filterChipTapped(_:))
-            btn.tag = filter.rawValue
-            btn.isBordered = false
-            btn.dtBindFont(style: .caption2, weight: .semibold)
-            btn.setAccessibilityRole(.radioButton)
-            btn.setAccessibilityLabel(title)
-            btn.translatesAutoresizingMaskIntoConstraints = false
-            NSLayoutConstraint.activate([
-                btn.heightAnchor.constraint(greaterThanOrEqualToConstant: 24),
-                btn.widthAnchor.constraint(greaterThanOrEqualToConstant: 56)
-            ])
-            filterStack.addArrangedSubview(btn)
-            filterButtons.append((filter, btn))
         }
+        filterChipBar.setItems(items, selected: activeFilter)
     }
 
     private func syncTabAndFilterUI() {
         let showingDiagnostics = (activeTab == .diagnostics)
-        filterStack.isHidden = !showingDiagnostics
+        filterChipBar.isHidden = !showingDiagnostics
         emptyDiagnosticsLabel.isHidden = !(showingDiagnostics && filteredDiagnostics.isEmpty)
-        updateFilterChipStyles()
         reloadTableAndLoop()
     }
 
@@ -781,7 +789,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
 
     @discardableResult
     func rebuildKeyViewLoop(in window: NSWindow? = nil) -> [NSView] {
-        let toolbarSection: [NSView] = [tabControl] + filterButtons.map(\.button)
+        let toolbarSection: [NSView] = [tabControl] + filterChipBar.chipButtons
         let footerSection: [NSView] = [exportButton, restoreExcludedButton, cancelButton, confirmButton].compactMap { $0 }
         let targetWindow = window ?? (isViewLoaded ? view.window : nil)
         return keyViewLoopCoordinator.update(
@@ -798,62 +806,18 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
     }
 
     /// Surfaces, bars and hairlines track appearance through the shared theme primitives;
-    /// mode cards and filter chips re-resolve their layer colors here.
+    /// mode cards re-resolve their layer colors here.
     private func applyAppearanceColors() {
         for card in modeCards {
             card.refreshAppearance()
         }
-        updateFilterChipStyles()
         tableView.reloadData()
-    }
-
-    private func updateFilterChipStyles() {
-        guard isViewLoaded else { return }
-        view.dtPerformWithEffectiveAppearance { applyFilterChipStyles() }
-    }
-
-    private func applyFilterChipStyles() {
-        // swiftlint:disable no_raw_layer_cgcolor
-        for (filter, btn) in filterButtons {
-            let selected = (filter == activeFilter)
-            btn.state = selected ? .on : .off
-            btn.setAccessibilityValue(selected)
-            if selected {
-                btn.layer?.backgroundColor = DevTypeTheme.accent.withAlphaComponent(0.22).cgColor
-                btn.layer?.borderColor = DevTypeTheme.accent.withAlphaComponent(0.55).cgColor
-                btn.contentTintColor = DevTypeTheme.textPrimary
-                btn.attributedTitle = NSAttributedString(
-                    string: "  \(btn.title.trimmingCharacters(in: .whitespaces))  ",
-                    attributes: [
-                        .font: DevTypeTheme.font(.caption2, .semibold),
-                        .foregroundColor: DevTypeTheme.textPrimary
-                    ]
-                )
-            } else {
-                btn.layer?.backgroundColor = DevTypeTheme.cardBackground.cgColor
-                btn.layer?.borderColor = DevTypeTheme.hairline.cgColor
-                btn.contentTintColor = DevTypeTheme.textSecondary
-                btn.attributedTitle = NSAttributedString(
-                    string: "  \(btn.title.trimmingCharacters(in: .whitespaces))  ",
-                    attributes: [
-                        .font: DevTypeTheme.font(.caption2, .medium),
-                        .foregroundColor: DevTypeTheme.textSecondary
-                    ]
-                )
-            }
-        }
-        // swiftlint:enable no_raw_layer_cgcolor
     }
 
     // MARK: - Actions
 
     @objc private func tabChanged(_ sender: NSSegmentedControl) {
         activeTab = ActiveTab(rawValue: sender.selectedSegment) ?? .importable
-        syncTabAndFilterUI()
-    }
-
-    @objc private func filterChipTapped(_ sender: NSButton) {
-        activeFilter = DiagnosticFilter(rawValue: sender.tag) ?? .all
         syncTabAndFilterUI()
     }
 
@@ -1140,7 +1104,8 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         cell.dtApplyRowAccessibility(
             RowAccessibilityDescriptor(
                 role: .row,
-                label: "\(item.snippet.triggerKeyword), \(item.snippet.displayTitle), \(item.groupName), \(accessibilitySuffix)"
+                label: "\(item.snippet.triggerKeyword), \(item.snippet.displayTitle), \(item.groupName), \(accessibilitySuffix)",
+                interactiveChildren: [excludeBtn]
             )
         )
         rebuildKeyViewLoop()
@@ -1216,8 +1181,8 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         cell.addSubview(textStack)
         cell.addSubview(reasonBadge)
 
+        var quickFixButtons: [NSView] = []
         if isActionableDiagnostic(diagnostic), let snippetID = diagnostic.snippetID {
-            var quickFixButtons: [NSView] = []
             if let token = diagnostic.sourceToken {
                 let fieldName = Self.defaultFieldName(for: token)
                 let fillBtn = makeRowActionButton(
@@ -1297,7 +1262,8 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         cell.dtApplyRowAccessibility(
             RowAccessibilityDescriptor(
                 role: .row,
-                label: "\(triggerText), \(diagnostic.displayTitle), \(diagnostic.groupName), \(reasonText)"
+                label: "\(triggerText), \(diagnostic.displayTitle), \(diagnostic.groupName), \(reasonText)",
+                interactiveChildren: quickFixButtons
             )
         )
         return cell

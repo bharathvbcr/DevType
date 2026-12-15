@@ -1263,14 +1263,21 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
         let importSheet = SnippetImportPreviewSheet(previewSet: previewSet, onConfirm: { _ in }, onCancel: nil)
         _ = importSheet.view
         var importRows: [NSView] = []
+        var allowedImportInteractiveChildren = Set<ObjectIdentifier>()
         for row in 0..<importSheet.numberOfRows(in: importSheet.tableView) {
             if let cell = importSheet.tableView(importSheet.tableView, viewFor: nil, row: row) {
                 importRows.append(cell)
+                if let children = cell.accessibilityChildren() as? [NSView] {
+                    for child in children {
+                        allowedImportInteractiveChildren.insert(ObjectIdentifier(child))
+                    }
+                }
             }
         }
         assertAccessibilityTreeAudit(
             in: importSheet.view,
             extraRows: importRows,
+            allowedInteractiveChildrenInRows: allowedImportInteractiveChildren,
             context: "SnippetImportPreviewSheet"
         )
 

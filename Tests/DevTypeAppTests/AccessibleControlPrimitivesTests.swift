@@ -561,14 +561,20 @@ final class AccessibleControlPrimitivesTests: XCTestCase {
     }
 
     func testImportPreviewDiagnosticFilterChipsUseThemedButton() throws {
-        let source = try SourceTree.text("Sources/DevTypeAppCore/SnippetImportPreviewSheet.swift")
+        let chipBarSource = try SourceTree.text("Sources/DevTypeAppCore/AccessibleFilterChipBar.swift")
         XCTAssertTrue(
-            source.contains("private var filterButtons: [(filter: DiagnosticFilter, button: ThemedButton)]"),
-            "SnippetImportPreviewSheet diagnostic filter chips must use ThemedButton to inherit DevTypeFocusRing"
+            chipBarSource.contains("let btn = ThemedButton("),
+            "AccessibleFilterChipBar must construct filter chips with ThemedButton to inherit DevTypeFocusRing"
         )
+        let importSource = try SourceTree.text("Sources/DevTypeAppCore/SnippetImportPreviewSheet.swift")
         XCTAssertTrue(
-            source.contains("let btn = ThemedButton("),
-            "SnippetImportPreviewSheet must construct diagnostic filter chips with ThemedButton"
+            importSource.contains("AccessibleFilterChipBar<DiagnosticFilter>"),
+            "SnippetImportPreviewSheet diagnostic filter chips must use AccessibleFilterChipBar"
+        )
+        let diffSource = try SourceTree.text("Sources/DevTypeAppCore/LibraryDiffReviewSheet.swift")
+        XCTAssertTrue(
+            diffSource.contains("AccessibleFilterChipBar<ChangeFilter>"),
+            "LibraryDiffReviewSheet change filter chips must use AccessibleFilterChipBar"
         )
     }
 
