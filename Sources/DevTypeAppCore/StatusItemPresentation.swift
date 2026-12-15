@@ -259,11 +259,14 @@ struct StatusItemContext {
 /// Dispatch the status button's native action before mouse-up can change field focus.
 /// A secondary click always preserves access to settings, diagnostics, and the full menu.
 final class StatusItemInteraction: NSObject {
+    private weak var button: NSButton?
     private let offersCopySecret: () -> Bool
     private let offersStopSpeaking: () -> Bool
     private let openSearchSecrets: () -> Void
     private let stopSpeaking: () -> Void
     private let openMenu: (NSButton) -> Void
+    private let canOpenMenu: () -> Bool
+    private let loc: LocalizationManager
     private var lastClickEvent: NSEvent?
 
     init(
@@ -272,17 +275,48 @@ final class StatusItemInteraction: NSObject {
         offersStopSpeaking: @escaping () -> Bool = { false },
         openSearchSecrets: @escaping () -> Void,
         stopSpeaking: @escaping () -> Void = {},
-        openMenu: @escaping (NSButton) -> Void
+        openMenu: @escaping (NSButton) -> Void,
+        canOpenMenu: @escaping () -> Bool = { true },
+        loc: LocalizationManager = .shared
     ) {
+        self.button = button
         self.offersCopySecret = offersCopySecret
         self.offersStopSpeaking = offersStopSpeaking
         self.openSearchSecrets = openSearchSecrets
         self.stopSpeaking = stopSpeaking
         self.openMenu = openMenu
+        self.canOpenMenu = canOpenMenu
+        self.loc = loc
         super.init()
         button.target = self
         button.action = #selector(activate(_:))
         button.sendAction(on: [.leftMouseDown, .rightMouseUp])
+        refreshAccessibilityActions()
+    }
+
+    func refreshAccessibilityActions() {
+        assertMainThread()
+        guard let button else { return }
+        let openMenuAction = NSAccessibilityCustomAction(name: loc.s("ax.status.item.openMenu")) { [weak self, weak button] in
+            guard let self, let button else { return false }
+            return self.showMenu(from: button)
+        }
+        button.setAccessibilityCustomActions([openMenuAction])
+    }
+
+    @discardableResult
+    func showMenu() -> Bool {
+        assertMainThread()
+        guard let button else { return false }
+        return showMenu(from: button)
+    }
+
+    @discardableResult
+    func showMenu(from sender: NSButton) -> Bool {
+        assertMainThread()
+        guard canOpenMenu() else { return false }
+        openMenu(sender)
+        return true
     }
 
     @objc private func activate(_ sender: NSButton) {
@@ -307,7 +341,7 @@ final class StatusItemInteraction: NSObject {
         } else if !secondaryClick && offersStopSpeaking() {
             stopSpeaking()
         } else {
-            openMenu(sender)
+            showMenu(from: sender)
         }
     }
 }

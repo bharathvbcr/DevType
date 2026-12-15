@@ -34,7 +34,9 @@ extension AppDelegate {
                 },
                 openSearchSecrets: { [weak self] in self?.openSecretSearch(nil) },
                 stopSpeaking: { [weak self] in self?.stopSpeaking(nil) },
-                openMenu: { [weak self] button in self?.showStatusMenu(from: button) }
+                openMenu: { [weak self] button in self?.showStatusMenu(from: button) },
+                canOpenMenu: { [weak self] in self?.statusItemContext.menuIsOpen != true },
+                loc: loc
             )
         }
         // Do not refresh here — Listen+AX can already be granted while the tap is not
@@ -55,6 +57,7 @@ extension AppDelegate {
         }
         menuRebuildPending = false
         statusMenu = buildMenu()
+        statusItemInteraction?.refreshAccessibilityActions()
         refreshStatusItemUI()
     }
 
@@ -142,6 +145,17 @@ extension AppDelegate {
                 rowItem.view = rowView
                 menuOperationRowViews[operation.id] = rowView
                 menu.addItem(rowItem)
+                if operation.isCancellable {
+                    let cancelItem = NSMenuItem(
+                        title: loc.s("ax.activity.cancel", operation.title),
+                        action: #selector(cancelActiveOperation(_:)),
+                        keyEquivalent: ""
+                    )
+                    cancelItem.target = self
+                    cancelItem.image = DevTypeTheme.menuIcon("xmark.circle")
+                    cancelItem.representedObject = operation.id
+                    menu.addItem(cancelItem)
+                }
             }
             menu.addItem(NSMenuItem.separator())
         }
@@ -965,6 +979,13 @@ extension AppDelegate {
         NSApplication.shared.terminate(nil)
     }
 
+    @objc private func cancelActiveOperation(_ sender: NSMenuItem) {
+        guard let operationID = sender.representedObject as? UUID else { return }
+        MainActor.assumeIsolated {
+            AsyncOperationCenter.shared.cancel(id: operationID)
+        }
+    }
+
     private func showStatusMenu(from button: NSButton) {
         guard let menu = statusMenu, !statusItemContext.menuIsOpen else { return }
         updateDynamicMenuItems()
@@ -1004,14 +1025,21 @@ final class MenuBarOperationRowView: NSView {
 
     private let operationID: UUID
     private let loc: LocalizationManager
+    private let operationCenter: AsyncOperationCenter
     private let titleLabel: NSTextField
     private let detailLabel: NSTextField
     private let cancelButton: NSButton
     private let progressBar = AsyncProgressBarView()
+    private var rowCustomActions: [NSAccessibilityCustomAction] = []
 
-    init(operation: AsyncOperation, loc: LocalizationManager = .shared) {
+    init(
+        operation: AsyncOperation,
+        loc: LocalizationManager = .shared,
+        operationCenter: AsyncOperationCenter = .shared
+    ) {
         self.operationID = operation.id
         self.loc = loc
+        self.operationCenter = operationCenter
         self.titleLabel = DevTypeTheme.makeLabel(
             operation.title,
             style: .footnote, weight: .medium,
@@ -1085,28 +1113,63 @@ final class MenuBarOperationRowView: NSView {
     }
 
     func update(with operation: AsyncOperation) {
+        let trimmedDetail = (operation.detail ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         titleLabel.stringValue = operation.title
         detailLabel.stringValue = operation.detail ?? ""
-        detailLabel.isHidden = (operation.detail ?? "").isEmpty
+        detailLabel.isHidden = trimmedDetail.isEmpty
 
+        let cancelLabel = loc.s("ax.activity.cancel", operation.title)
         cancelButton.isHidden = !operation.isCancellable
         cancelButton.title = loc.s("common.cancel")
-        cancelButton.setAccessibilityLabel(loc.s("ax.activity.cancel", operation.title))
+        cancelButton.setAccessibilityLabel(cancelLabel)
 
+        let progressValue: String?
         if let fraction = operation.progress.clampedFraction {
             progressBar.isHidden = false
             progressBar.fraction = fraction
+            let percent = Int((fraction * 100).rounded())
+            progressValue = "\(percent)%"
         } else {
             progressBar.isHidden = true
+            progressValue = nil
         }
+
+        let accessibilityLabel = trimmedDetail.isEmpty
+            ? operation.title
+            : "\(operation.title), \(trimmedDetail)"
+        dtApplyRowAccessibility(
+            RowAccessibilityDescriptor(
+                role: .group,
+                label: accessibilityLabel,
+                value: progressValue,
+                interactiveChildren: operation.isCancellable ? [cancelButton] : []
+            )
+        )
+
+        if operation.isCancellable {
+            rowCustomActions = [
+                NSAccessibilityCustomAction(name: cancelLabel) { [weak self] in
+                    guard let self else { return false }
+                    self.cancelTapped()
+                    return true
+                }
+            ]
+        } else {
+            rowCustomActions = []
+        }
+        setAccessibilityCustomActions(rowCustomActions.isEmpty ? nil : rowCustomActions)
 
         layoutSubtreeIfNeeded()
         let targetHeight = max(36, fittingSize.height)
         frame = NSRect(x: 0, y: 0, width: Self.rowWidth, height: targetHeight)
     }
 
+    override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
+        rowCustomActions.isEmpty ? nil : rowCustomActions
+    }
+
     @objc private func cancelTapped() {
-        AsyncOperationCenter.shared.cancel(id: operationID)
+        operationCenter.cancel(id: operationID)
         enclosingMenuItem?.menu?.cancelTracking()
     }
 
