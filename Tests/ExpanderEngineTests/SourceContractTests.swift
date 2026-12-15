@@ -1327,9 +1327,11 @@ final class SourceContractTests: XCTestCase {
         ] {
             let text = try source(path)
             XCTAssertTrue(text.contains("dtLockContentSize("), "\(path) is a fixed-size panel without the size lock.")
-            // The lock reads `contentView`, so it has to follow the assignment.
-            let assignment = text.range(of: "panel.contentView = ")
-            let lock = text.range(of: "dtLockContentSize(")
+            // The lock reads `contentView`, so it has to follow the assignment on the same window
+            // (whatever the local is called: #287 moved TestExpansionLab to `window`).
+            let lock = text.range(of: #"\b\w+\.dtLockContentSize\("#, options: .regularExpression)
+            let receiver = lock.map { String(text[$0].prefix { $0 != "." }) }
+            let assignment = receiver.flatMap { text.range(of: "\($0).contentView = ") }
             if let assignment, let lock {
                 XCTAssertLessThan(assignment.lowerBound, lock.lowerBound, "\(path): lock before the content view is installed")
             } else {
