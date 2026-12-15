@@ -263,8 +263,9 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     weak var imageButton: NSButton?
     /// Audio preview pill in the composer toolbar (Listen / Stop).
     weak var listenButton: ComposerPillButton?
-    private(set) var isAuditioningSpeech = false
-    private var speechObserverToken: UUID?
+    private var auditionHandle: SpeechPlaybackHandle?
+    private var auditionHandleObserverToken: UUID?
+    var isAuditioningSpeech: Bool { auditionHandle?.isActive ?? false }
     private var imageMaterializationObserver: NSObjectProtocol?
     var imagePreviewBar: NSView!
     let imagePreviewView = ThemedImageView(
@@ -382,11 +383,6 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         // remembered across launches.
         self.guideVisible = (existing == nil) && !SnippetEditorGuideView.isDismissed
         super.init(nibName: nil, bundle: nil)
-        self.speechObserverToken = speechController.addStateObserver { [weak self] isSpeaking in
-            guard let self, !isSpeaking, self.isAuditioningSpeech else { return }
-            self.isAuditioningSpeech = false
-            self.updateListenButtonState()
-        }
     }
 
     let initialGroupID: UUID?
@@ -395,14 +391,14 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     required init?(coder: NSCoder) { nil }
 
     deinit {
-        if let speechObserverToken {
-            speechController.removeStateObserver(speechObserverToken)
+        if let handle = auditionHandle {
+            if let token = auditionHandleObserverToken {
+                handle.removeStateObserver(token)
+            }
+            handle.stop()
         }
         if let imageMaterializationObserver {
             NotificationCenter.default.removeObserver(imageMaterializationObserver)
-        }
-        if isAuditioningSpeech {
-            speechController.stop()
         }
         // The task captures `self` weakly, so this is not a leak fix — it stops a model
         // request whose answer nothing will read from holding the adapter warm.
@@ -1144,15 +1140,32 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             updateListenButtonState()
             return
         }
-        isAuditioningSpeech = true
+        let handle = speechController.speakHandle(spokenText)
+        if let previousHandle = auditionHandle, let previousToken = auditionHandleObserverToken {
+            previousHandle.removeStateObserver(previousToken)
+        }
+        auditionHandle = handle
+        let observerToken = handle.addStateObserver { [weak self, weak handle] state in
+            guard let self, let handle, state.isTerminal else { return }
+            guard self.auditionHandle === handle else { return }
+            self.auditionHandle = nil
+            self.auditionHandleObserverToken = nil
+            self.updateListenButtonState()
+        }
+        if auditionHandle === handle {
+            auditionHandleObserverToken = observerToken
+        }
         updateListenButtonState()
-        speechController.speak(spokenText)
     }
 
     func stopAuditionSpeechIfNeeded() {
-        guard isAuditioningSpeech else { return }
-        isAuditioningSpeech = false
-        speechController.stop()
+        guard let handle = auditionHandle else { return }
+        if let token = auditionHandleObserverToken {
+            handle.removeStateObserver(token)
+            auditionHandleObserverToken = nil
+        }
+        auditionHandle = nil
+        handle.stop()
         updateListenButtonState()
     }
 

@@ -173,3 +173,31 @@ public enum SpeechSynthesisDelegateEvent: Equatable, Sendable {
     case didFinish
     case didCancel
 }
+
+/// Lifecycle state of a single logical speech playback handle.
+public enum SpeechPlaybackState: Equatable, Sendable {
+    case pending
+    case speaking
+    case paused
+    case finished
+    case preempted
+    case failed(SpeechSynthesisFailure)
+
+    public var isTerminal: Bool {
+        switch self {
+        case .finished, .preempted, .failed:
+            return true
+        case .pending, .speaking, .paused:
+            return false
+        }
+    }
+
+    public var isActive: Bool {
+        switch self {
+        case .pending, .speaking, .paused:
+            return true
+        case .finished, .preempted, .failed:
+            return false
+        }
+    }
+}

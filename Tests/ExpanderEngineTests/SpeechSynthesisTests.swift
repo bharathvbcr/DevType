@@ -645,7 +645,14 @@ final class SpeechSynthesisTests: XCTestCase {
 
         // Live speech from another surface takes over the shared coordinator.
         let liveGeneration = try await coordinator.speak("Live speech from the hotkey")
-        XCTAssertTrue(service.isSpeaking, "The superseded preview never saw an idle transition")
+        let preemptDeadline = Date().addingTimeInterval(2)
+        while service.isSpeaking && Date() < preemptDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertFalse(
+            service.isSpeaking,
+            "The superseded preview must transition to preempted immediately without waiting for idle"
+        )
 
         service.stop()
         try await Task.sleep(nanoseconds: 200_000_000)
@@ -1785,5 +1792,155 @@ final class SpeechSynthesisTests: XCTestCase {
         }
 
         XCTAssertTrue(backend.spokenCalls.isEmpty)
+    }
+
+    // MARK: - Unified Utterance Handle & Preemption Ordering
+
+    func testPreemptionAdvancesGenerationBeforeStoppingAndDiscardsStaleDidCancelWithoutIdle() async throws {
+        final class AsyncCancelBackend: SpeechSynthesizingBackend, @unchecked Sendable {
+            private let lock = UnfairLock()
+            private var eventHandler: (@Sendable (SessionGeneration, SpeechSynthesisDelegateEvent) -> Void)?
+            private var lastGeneration: SessionGeneration?
+            private var spokenTextsStorage: [String] = []
+            private var stopCountStorage = 0
+
+            var spokenTexts: [String] { lock.withLock { spokenTextsStorage } }
+            var stopCount: Int { lock.withLock { stopCountStorage } }
+
+            func setEventHandler(_ handler: (@Sendable (SessionGeneration, SpeechSynthesisDelegateEvent) -> Void)?) {
+                lock.withLock { eventHandler = handler }
+            }
+
+            func availableVoices() -> [SynthesisVoiceCandidate] {
+                [
+                    SynthesisVoiceCandidate(
+                        identifier: "com.apple.voice.compact.en-US.Samantha",
+                        name: "Samantha",
+                        language: "en-US"
+                    )
+                ]
+            }
+
+            func speak(
+                text: String,
+                voiceIdentifier: String,
+                rate: Float,
+                pitchMultiplier: Float,
+                volume: Float,
+                generation: SessionGeneration
+            ) -> Bool {
+                _ = (voiceIdentifier, rate, pitchMultiplier, volume)
+                lock.withLock {
+                    spokenTextsStorage.append(text)
+                    lastGeneration = generation
+                }
+                return true
+            }
+
+            func pause() -> Bool { true }
+            func resume() -> Bool { true }
+
+            @discardableResult
+            func stopImmediately() -> Bool {
+                let (gen, handler) = lock.withLock {
+                    () -> (SessionGeneration?, (@Sendable (SessionGeneration, SpeechSynthesisDelegateEvent) -> Void)?) in
+                    stopCountStorage += 1
+                    return (lastGeneration, eventHandler)
+                }
+                // Simulate AVSpeechSynthesizer emitting an async `didCancel` for the superseded
+                // generation right as stopImmediately() runs during preemption.
+                if let gen, let handler {
+                    handler(gen, .didCancel)
+                }
+                return true
+            }
+        }
+
+        let backend = AsyncCancelBackend()
+        let recorder = makeIsolatedRecorder()
+        let inspector = SynthesisMockOutputDeviceInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let arbitrator = makeArbitrator(inspector: inspector, recorder: recorder)
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: arbitrator,
+            diagnosticsRecorder: recorder,
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+
+        let statesLock = UnfairLock()
+        var observedStates: [SpeechSynthesisState] = []
+        let observerID = await coordinator.addStateChangeObserver { state, _ in
+            statesLock.withLock { observedStates.append(state) }
+        }
+        defer {
+            Task { await coordinator.removeStateChangeObserver(observerID) }
+        }
+
+        let firstGen = try await coordinator.speak("First utterance")
+        let secondGen = try await coordinator.speak("Second replacement utterance")
+        // Allow any queued async didCancel Task from stopImmediately() to drain.
+        try await Task.sleep(nanoseconds: 100_000_000)
+
+        XCTAssertGreaterThan(secondGen, firstGen)
+        let currentGen = await coordinator.currentGeneration
+        let currentState = await coordinator.currentState
+        XCTAssertEqual(currentGen, secondGen)
+        XCTAssertTrue(currentState.isActive, "Stale didCancel must never cancel the replacement utterance")
+
+        let recordedStates = statesLock.withLock { observedStates }
+        XCTAssertFalse(
+            recordedStates.contains(.idle),
+            "Preemption must transition directly to the next utterance without emitting a spurious .idle"
+        )
+        XCTAssertEqual(backend.spokenTexts, ["First utterance", "Second replacement utterance"])
+
+        await coordinator.stop()
+    }
+
+    func testAVSpeechOutputServiceDeinitAfterPreemptionNeverStopsReplacementPlayback() async throws {
+        let appleVoice = SynthesisVoiceCandidate(
+            identifier: "com.apple.voice.compact.en-US.Samantha",
+            name: "Samantha",
+            language: "en-US"
+        )
+        let backend = FakeSpeechSynthesizerBackend(voices: [appleVoice])
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            diagnosticsRecorder: makeIsolatedRecorder(),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+
+        var service: AVSpeechOutputService? = AVSpeechOutputService(
+            coordinator: coordinator,
+            availableVoicesProvider: { [appleVoice] }
+        )
+        XCTAssertTrue(service?.speak("Preview before live speech", configuration: .defaults) == true)
+        let startDeadline = Date().addingTimeInterval(2)
+        while backend.spokenCalls.isEmpty && Date() < startDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(backend.spokenCalls.count, 1)
+
+        // Replacement playback preempts the output service.
+        let replacementGen = try await coordinator.speak("Unrelated live speech")
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(service?.isSpeaking, false)
+
+        // Deallocating the preempted output service must never stop unrelated playback.
+        service = nil
+        try await Task.sleep(nanoseconds: 150_000_000)
+
+        let currentGen = await coordinator.currentGeneration
+        let currentState = await coordinator.currentState
+        XCTAssertEqual(currentGen, replacementGen)
+        XCTAssertTrue(currentState.isActive, "Deallocating a preempted AVSpeechOutputService must not stop active speech")
+
+        await coordinator.stop()
     }
 }

@@ -51,6 +51,7 @@ public actor SpeechSynthesisCoordinator {
     private var state: SpeechSynthesisState = .idle
     private var activeTotalUTF16Length: Int = 0
     private var activeVoiceName: String = ""
+    private var activeUtteranceID: UUID?
     private var activeUtterance: ActiveUtterance?
     private var activeOutputLease: VoiceAudioArbitrator.OutputLease?
     private var pendingLeaseTask: Task<VoiceAudioArbitrator.OutputLease, Error>?
@@ -60,6 +61,8 @@ public actor SpeechSynthesisCoordinator {
 
     private var onStateChange: (@Sendable (SpeechSynthesisState, String) -> Void)?
     private var stateChangeObservers: [UUID: @Sendable (SpeechSynthesisState, String) -> Void] = [:]
+    private var utteranceStateObservers: [UUID: @Sendable (SpeechSynthesisState, String, UUID?) -> Void] = [:]
+    private var perUtteranceObservers: [UUID: @Sendable (SpeechPlaybackState) -> Void] = [:]
     private var onTerminalDiagnostic: (@Sendable (VoiceTerminalDiagnostic) -> Void)?
 
     public init(
@@ -114,6 +117,30 @@ public actor SpeechSynthesisCoordinator {
         stateChangeObservers.removeValue(forKey: id)
     }
 
+    @discardableResult
+    public func addUtteranceStateObserver(
+        _ handler: @escaping @Sendable (SpeechSynthesisState, String, UUID?) -> Void
+    ) -> UUID {
+        let id = UUID()
+        utteranceStateObservers[id] = handler
+        return id
+    }
+
+    public func removeUtteranceStateObserver(_ id: UUID) {
+        utteranceStateObservers.removeValue(forKey: id)
+    }
+
+    public func registerUtteranceObserver(
+        for utteranceID: UUID,
+        handler: @escaping @Sendable (SpeechPlaybackState) -> Void
+    ) {
+        perUtteranceObservers[utteranceID] = handler
+    }
+
+    public func removeUtteranceObserver(for utteranceID: UUID) {
+        perUtteranceObservers.removeValue(forKey: utteranceID)
+    }
+
     public func setOnTerminalDiagnostic(_ handler: (@Sendable (VoiceTerminalDiagnostic) -> Void)?) {
         onTerminalDiagnostic = handler
     }
@@ -131,17 +158,22 @@ public actor SpeechSynthesisCoordinator {
 
     /// Always refuses speaking a `SecretModel` without touching `SecretStore` or `BiometricGate`.
     @discardableResult
-    public func speak(secret: SecretModel) async throws -> SessionGeneration {
+    public func speak(
+        secret: SecretModel,
+        utteranceID: UUID = UUID()
+    ) async throws -> SessionGeneration {
         if case .failure(let failure) = admissionGate.validate(secret: secret) {
             recordFailure(failure)
+            failUtterance(utteranceID, failure: failure)
             throw failure
         }
         recordFailure(.secretRefused)
+        failUtterance(utteranceID, failure: .secretRefused)
         throw SpeechSynthesisFailure.secretRefused
     }
 
     /// Renders a non-secret, non-image snippet into the spoken string that `speak(snippet:)` speaks.
-    public func renderedSpeechText(for snippet: SnippetModel) -> String {
+    public nonisolated func renderedSpeechText(for snippet: SnippetModel) -> String {
         guard !snippet.isSecret, !snippet.isImageSnippet else {
             return ""
         }
@@ -158,7 +190,8 @@ public actor SpeechSynthesisCoordinator {
         rate: Float? = nil,
         pitchMultiplier: Float? = nil,
         volume: Float? = nil,
-        privacyRoute: PrivacyRoute = .onDeviceOnly
+        privacyRoute: PrivacyRoute = .onDeviceOnly,
+        utteranceID: UUID = UUID()
     ) async throws -> SessionGeneration {
         switch admissionGate.validate(
             snippet: snippet,
@@ -167,6 +200,7 @@ public actor SpeechSynthesisCoordinator {
         ) {
         case .failure(let failure):
             recordFailure(failure)
+            failUtterance(utteranceID, failure: failure)
             throw failure
         case .success(let text):
             return try await speakValidated(
@@ -175,7 +209,8 @@ public actor SpeechSynthesisCoordinator {
                 rate: rate,
                 pitchMultiplier: pitchMultiplier,
                 volume: volume,
-                privacyRoute: privacyRoute
+                privacyRoute: privacyRoute,
+                utteranceID: utteranceID
             )
         }
     }
@@ -189,11 +224,13 @@ public actor SpeechSynthesisCoordinator {
         rate: Float? = nil,
         pitchMultiplier: Float? = nil,
         volume: Float? = nil,
-        privacyRoute: PrivacyRoute = .onDeviceOnly
+        privacyRoute: PrivacyRoute = .onDeviceOnly,
+        utteranceID: UUID = UUID()
     ) async throws -> SessionGeneration {
         switch admissionGate.validate(selection: selection) {
         case .failure(let failure):
             recordFailure(failure)
+            failUtterance(utteranceID, failure: failure)
             throw failure
         case .success(let validatedText):
             return try await speakValidated(
@@ -202,7 +239,8 @@ public actor SpeechSynthesisCoordinator {
                 rate: rate,
                 pitchMultiplier: pitchMultiplier,
                 volume: volume,
-                privacyRoute: privacyRoute
+                privacyRoute: privacyRoute,
+                utteranceID: utteranceID
             )
         }
     }
@@ -215,11 +253,13 @@ public actor SpeechSynthesisCoordinator {
         rate: Float? = nil,
         pitchMultiplier: Float? = nil,
         volume: Float? = nil,
-        privacyRoute: PrivacyRoute = .onDeviceOnly
+        privacyRoute: PrivacyRoute = .onDeviceOnly,
+        utteranceID: UUID = UUID()
     ) async throws -> SessionGeneration {
         switch admissionGate.validate(text: text) {
         case .failure(let failure):
             recordFailure(failure)
+            failUtterance(utteranceID, failure: failure)
             throw failure
         case .success(let validatedText):
             return try await speakValidated(
@@ -228,7 +268,8 @@ public actor SpeechSynthesisCoordinator {
                 rate: rate,
                 pitchMultiplier: pitchMultiplier,
                 volume: volume,
-                privacyRoute: privacyRoute
+                privacyRoute: privacyRoute,
+                utteranceID: utteranceID
             )
         }
     }
@@ -239,17 +280,20 @@ public actor SpeechSynthesisCoordinator {
         rate: Float?,
         pitchMultiplier: Float?,
         volume: Float?,
-        privacyRoute: PrivacyRoute
+        privacyRoute: PrivacyRoute,
+        utteranceID: UUID
     ) async throws -> SessionGeneration {
         ensureBackendWired()
 
         guard isEnabledProvider() else {
             recordFailure(.disabled)
+            failUtterance(utteranceID, failure: .disabled)
             throw SpeechSynthesisFailure.disabled
         }
 
         guard privacyRoute.permits(providerDescriptor.privacyRoute) else {
             recordFailure(.privacyRouteDenied)
+            failUtterance(utteranceID, failure: .privacyRouteDenied)
             throw SpeechSynthesisFailure.privacyRouteDenied
         }
 
@@ -271,6 +315,7 @@ public actor SpeechSynthesisCoordinator {
             outcome = resolved
         case .failure(let failure):
             recordFailure(failure)
+            failUtterance(utteranceID, failure: failure)
             throw failure
         }
 
@@ -289,21 +334,40 @@ public actor SpeechSynthesisCoordinator {
 
         let resolvedVoice = outcome.voice
 
-        if state.isActive {
-            _ = backend.stopImmediately()
+        // Advance generation and claim utterance ownership BEFORE stopping the backend or
+        // awaiting output-lease release so any async `didCancel` from the superseded utterance
+        // fails the generation check and never emits a spurious `.idle`.
+        if let previousID = activeUtteranceID, previousID != utteranceID {
+            completeUtterance(previousID, with: .preempted)
         }
-        let previousLease = activeOutputLease
-        activeOutputLease = nil
-        if let previousLease {
-            await audioArbitrator.releaseOutputLease(previousLease)
-        }
-
+        activeUtteranceID = utteranceID
         generation = generation.next()
         let activeGen = generation
         let totalUTF16Length = text.utf16.count
         activeTotalUTF16Length = totalUTF16Length
         activeVoiceName = resolvedVoice.name
+        activeUtterance = nil
+
+        if state.isActive {
+            _ = backend.stopImmediately()
+        }
+        let previousLease = activeOutputLease
+        activeOutputLease = nil
         transition(to: .preparing(generation: activeGen))
+
+        if let previousLease {
+            await audioArbitrator.releaseOutputLease(previousLease)
+        }
+
+        guard generation == activeGen else {
+            throw CancellationError()
+        }
+        if Task.isCancelled {
+            finishActiveUtterance(with: .finished)
+            clearVolatileState()
+            transition(to: .idle)
+            throw CancellationError()
+        }
 
         let effectiveRate = rate ?? VoicePreferences.speechSynthesisRate
         let effectivePitch = pitchMultiplier ?? VoicePreferences.speechSynthesisPitch
@@ -332,6 +396,13 @@ public actor SpeechSynthesisCoordinator {
         } catch {
             if generation == activeGen {
                 pendingLeaseTask = nil
+                if error is CancellationError {
+                    finishActiveUtterance(with: .finished)
+                } else if let failure = error as? SpeechSynthesisFailure {
+                    finishActiveUtterance(with: .failed(failure))
+                } else {
+                    finishActiveUtterance(with: .failed(.synthesizerUnavailable))
+                }
                 clearVolatileState()
                 transition(to: .idle)
             }
@@ -343,6 +414,11 @@ public actor SpeechSynthesisCoordinator {
         }
 
         guard generation == activeGen, !Task.isCancelled else {
+            if generation == activeGen {
+                finishActiveUtterance(with: .finished)
+                clearVolatileState()
+                transition(to: .idle)
+            }
             await audioArbitrator.releaseOutputLease(lease)
             throw CancellationError()
         }
@@ -370,6 +446,7 @@ public actor SpeechSynthesisCoordinator {
         guard started else {
             let failedLease = activeOutputLease
             activeOutputLease = nil
+            finishActiveUtterance(with: .failed(.synthesizerUnavailable))
             clearVolatileState()
             transition(to: .idle)
             if let failedLease {
@@ -384,6 +461,7 @@ public actor SpeechSynthesisCoordinator {
             utf16Length: 0,
             totalUTF16Length: activeTotalUTF16Length
         )
+        notifyActiveUtterance(.speaking)
         transition(to: .speaking(generation: activeGen, progress: initialProgress))
         return activeGen
     }
@@ -399,6 +477,7 @@ public actor SpeechSynthesisCoordinator {
         guard backend.pause() else {
             return false
         }
+        notifyActiveUtterance(.paused)
         transition(to: .paused(generation: activeGen, progress: progress))
         return true
     }
@@ -412,7 +491,17 @@ public actor SpeechSynthesisCoordinator {
         guard backend.resume() else {
             return false
         }
+        notifyActiveUtterance(.speaking)
         transition(to: .speaking(generation: activeGen, progress: progress))
+        return true
+    }
+
+    /// Stops playback only while `utteranceID` is still the active logical utterance, so a
+    /// preempted handle or surface teardown can never cut off speech another surface started.
+    @discardableResult
+    public func stop(utteranceID: UUID) async -> Bool {
+        guard activeUtteranceID == utteranceID else { return false }
+        await stop()
         return true
     }
 
@@ -441,9 +530,11 @@ public actor SpeechSynthesisCoordinator {
             // Advance generation so any asynchronous `didCancel` / `willSpeak` from the
             // superseded utterance cannot mutate state after returning to `.idle`.
             generation = generation.next()
+            finishActiveUtterance(with: .finished)
             clearVolatileState()
             transition(to: .idle)
         } else {
+            finishActiveUtterance(with: .finished)
             clearVolatileState()
         }
 
@@ -497,11 +588,13 @@ public actor SpeechSynthesisCoordinator {
 
         case .didPause:
             if case .speaking(let gen, let progress) = state, gen == eventGeneration {
+                notifyActiveUtterance(.paused)
                 transition(to: .paused(generation: gen, progress: progress))
             }
 
         case .didContinue:
             if case .paused(let gen, let progress) = state, gen == eventGeneration {
+                notifyActiveUtterance(.speaking)
                 transition(to: .speaking(generation: gen, progress: progress))
             }
 
@@ -509,6 +602,7 @@ public actor SpeechSynthesisCoordinator {
             guard state.generation == eventGeneration else { return }
             let leaseToRelease = activeOutputLease
             activeOutputLease = nil
+            finishActiveUtterance(with: .finished)
             clearVolatileState()
             transition(to: .idle)
             if let leaseToRelease {
@@ -532,6 +626,7 @@ public actor SpeechSynthesisCoordinator {
             _ = backend.stopImmediately()
             generation = generation.next()
         }
+        finishActiveUtterance(with: .preempted)
         clearVolatileState()
         transition(to: .idle)
 
@@ -597,6 +692,7 @@ public actor SpeechSynthesisCoordinator {
             activeOutputLease = nil
             _ = backend.stopImmediately()
             generation = generation.next()
+            finishActiveUtterance(with: .finished)
             clearVolatileState()
             transition(to: .idle)
             if let leaseToRelease {
@@ -659,6 +755,7 @@ public actor SpeechSynthesisCoordinator {
         activeOutputLease = nil
         _ = backend.stopImmediately()
         generation = generation.next()
+        finishActiveUtterance(with: .failed(failure))
         clearVolatileState()
         transition(to: .idle)
         if let leaseToRelease {
@@ -716,8 +813,30 @@ public actor SpeechSynthesisCoordinator {
         routeRecoveryTask = nil
         pendingRouteChange = nil
         activeUtterance = nil
+        activeUtteranceID = nil
         activeTotalUTF16Length = 0
         activeVoiceName = ""
+    }
+
+    private func notifyActiveUtterance(_ playbackState: SpeechPlaybackState) {
+        guard let activeUtteranceID else { return }
+        perUtteranceObservers[activeUtteranceID]?(playbackState)
+    }
+
+    private func finishActiveUtterance(with terminalState: SpeechPlaybackState) {
+        guard let id = activeUtteranceID else { return }
+        activeUtteranceID = nil
+        completeUtterance(id, with: terminalState)
+    }
+
+    private func completeUtterance(_ id: UUID, with terminalState: SpeechPlaybackState) {
+        let observer = perUtteranceObservers.removeValue(forKey: id)
+        observer?(terminalState)
+    }
+
+    private func failUtterance(_ id: UUID, failure: SpeechSynthesisFailure) {
+        let observer = perUtteranceObservers.removeValue(forKey: id)
+        observer?(.failed(failure))
     }
 
     private func ensureBackendWired() {
@@ -736,6 +855,9 @@ public actor SpeechSynthesisCoordinator {
         onStateChange?(newState, activeVoiceName)
         for observer in stateChangeObservers.values {
             observer(newState, activeVoiceName)
+        }
+        for observer in utteranceStateObservers.values {
+            observer(newState, activeVoiceName, activeUtteranceID)
         }
     }
 

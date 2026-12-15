@@ -61,13 +61,41 @@ final class SpeechTriggersAppTests: XCTestCase {
         private(set) var stopCount = 0
         private(set) var togglePauseCount = 0
         private var observers: [UUID: (Bool) -> Void] = [:]
+        private var activeHandle: SpeechPlaybackHandle?
 
         func speak(_ text: String) {
+            _ = speakHandle(text)
+        }
+
+        @discardableResult
+        func speakHandle(_ text: String) -> SpeechPlaybackHandle {
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { return }
+            guard !trimmed.isEmpty else {
+                let failed = SpeechPlaybackHandle(displayText: text, suppressHUD: false)
+                failed.transition(to: .failed(.emptyText))
+                return failed
+            }
+            if let previous = activeHandle {
+                previous.transition(to: .preempted)
+            }
+            let handle = SpeechPlaybackHandle(
+                displayText: trimmed,
+                suppressHUD: false,
+                stopHandler: { [weak self] target in
+                    guard let self, self.activeHandle === target else { return }
+                    self.activeHandle = nil
+                    target.transition(to: .finished)
+                    self.stopCount += 1
+                    self.isPaused = false
+                    self.setSpeaking(false)
+                }
+            )
+            activeHandle = handle
             spokenTexts.append(trimmed)
             isPaused = false
+            handle.transition(to: .speaking)
             setSpeaking(true)
+            return handle
         }
 
         private(set) var spokenSelections: [SelectionReader.Result] = []
@@ -85,6 +113,9 @@ final class SpeechTriggersAppTests: XCTestCase {
 
         func stop() {
             stopCount += 1
+            let current = activeHandle
+            activeHandle = nil
+            current?.transition(to: .finished)
             isPaused = false
             setSpeaking(false)
         }
@@ -101,6 +132,9 @@ final class SpeechTriggersAppTests: XCTestCase {
         }
 
         func simulateFinishedSpeaking() {
+            let current = activeHandle
+            activeHandle = nil
+            current?.transition(to: .finished)
             isPaused = false
             setSpeaking(false)
         }
@@ -886,5 +920,73 @@ final class SpeechTriggersAppTests: XCTestCase {
         XCTAssertNil(HotkeyPreferences.pauseResumeSpeechShortcut)
         XCTAssertNil(pauseRecorder.shortcut)
         XCTAssertFalse(clearButton.isEnabled)
+    }
+
+    func testSnippetEditorAuditionPreemptionResetsListenButtonAndDismissalNeverStopsLiveSpeech() async throws {
+        let backend = TriggerTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+
+        var editor: SnippetEditorController? = SnippetEditorController(
+            existing: nil,
+            draft: nil,
+            groups: [SnippetGroup(name: "General")],
+            currentGroupID: nil,
+            loc: .shared,
+            speechController: speechController,
+            persist: { _, _ in .refused(.failed("test")) },
+            onDismiss: {}
+        )
+        _ = editor?.view
+        let listenButton = try XCTUnwrap(editor?.listenButton)
+
+        editor?.replacementView.string = "Snippet audition sample"
+        if let textView = editor?.replacementView {
+            editor?.textDidChange(Notification(name: NSText.didChangeNotification, object: textView))
+        }
+        listenButton.performClick(nil)
+        try await Task.sleep(nanoseconds: 80_000_000)
+
+        XCTAssertEqual(editor?.isAuditioningSpeech, true)
+        XCTAssertEqual(listenButton.title, LocalizationManager.shared.s("editor.listen.stop"))
+
+        // Live speech from another surface preempts the snippet audition handle immediately.
+        let liveHandle = speechController.startPlayback("Live speech replacing audition")
+        await liveHandle.startupTask.value
+        try await Task.sleep(nanoseconds: 80_000_000)
+
+        XCTAssertEqual(liveHandle.state, .speaking)
+        XCTAssertEqual(
+            editor?.isAuditioningSpeech,
+            false,
+            "Preempting a snippet audition must transition its handle to .preempted immediately"
+        )
+        XCTAssertEqual(listenButton.title, LocalizationManager.shared.s("editor.listen"))
+        XCTAssertTrue(hud.isVisible)
+        XCTAssertEqual(hud.accessibilityValue() as? String, "Live speech replacing audition")
+
+        // Stopping or dismissing/deallocating the preempted editor sheet must not stop live speech.
+        editor?.stopAuditionSpeechIfNeeded()
+        editor = nil
+        try await Task.sleep(nanoseconds: 80_000_000)
+
+        XCTAssertEqual(liveHandle.state, .speaking)
+        XCTAssertTrue(speechController.isSpeaking)
+        XCTAssertTrue(hud.isVisible)
+        let coordState = await coordinator.currentState
+        XCTAssertTrue(coordState.isActive)
+
+        await speechController.stopForDictationHandoff()
     }
 }
