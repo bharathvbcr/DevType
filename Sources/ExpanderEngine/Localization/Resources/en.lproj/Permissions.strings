@@ -86,6 +86,7 @@
 "ax.disabled" = "Disabled";
 "ax.status.item" = "DevType status";
 "ax.status.item.help" = "DevType text expander. %@. Click for the DevType menu.";
+"ax.status.item.openMenu" = "Open DevType Menu";
 "ax.menu.header" = "DevType version %@, status %@";
 "ax.searchResults" = "Search results";
 "ax.searchRow" = "%@, %@, in group %@";

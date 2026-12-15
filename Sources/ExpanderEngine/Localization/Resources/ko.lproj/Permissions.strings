@@ -82,6 +82,7 @@
 "ax.disabled" = "비활성화됨";
 "ax.status.item" = "DevType 상태";
 "ax.status.item.help" = "DevType 텍스트 확장기. %@. 클릭하면 DevType 메뉴가 열립니다.";
+"ax.status.item.openMenu" = "DevType 메뉴 열기";
 "ax.menu.header" = "DevType 버전 %@, 상태 %@";
 "ax.searchResults" = "검색 결과";
 "ax.searchRow" = "%@, %@, 그룹 %@";

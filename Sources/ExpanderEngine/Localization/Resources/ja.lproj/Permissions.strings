@@ -82,6 +82,7 @@
 "ax.disabled" = "無効";
 "ax.status.item" = "DevType の状態";
 "ax.status.item.help" = "DevType テキストエキスパンダ。%@。クリックすると DevType メニューが開きます。";
+"ax.status.item.openMenu" = "DevType メニューを開く";
 "ax.menu.header" = "DevType バージョン %@、状態 %@";
 "ax.searchResults" = "検索結果";
 "ax.searchRow" = "%@、%@、グループ %@";
