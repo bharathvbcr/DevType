@@ -84,6 +84,10 @@ enum DiagnosticPrivacy {
         "hardwareuuid",
         "hardware_uuid",
         "bootsessionuuid",
+        // Stable per-machine identifier in every .ips header and body.
+        "crashreporterkey",
+        // Per-boot sleep/wake identifier; correlates reports from one machine.
+        "sleepwakeuuid",
         "serialnumber",
         "serial_number",
         "macaddress",

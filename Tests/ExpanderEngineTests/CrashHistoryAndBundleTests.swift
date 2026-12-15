@@ -510,6 +510,27 @@ final class CrashHistoryAndBundleTests: XCTestCase {
         XCTAssertFalse(preview.renderedPreview.contains("secretuser"))
     }
 
+    func testIPSRedactionScrubsCrashReporterKeyAndSleepWakeUUID() throws {
+        let raw = """
+        {"app_name":"DevType","bundleID":"com.devtype.app","crashReporterKey":"1A2B3C4D-HEADER-KEY"}
+        {
+          "procName": "DevType",
+          "crashReporterKey": "1A2B3C4D-BODY-KEY",
+          "sleepWakeUUID": "99999999-8888-7777-6666-555555555555",
+          "exception": { "type": "EXC_BREAKPOINT" }
+        }
+        """
+        let redacted = try XCTUnwrap(DiagnosticPrivacy.redactIPSReportData(Data(raw.utf8)))
+        let text = try XCTUnwrap(String(bytes: redacted, encoding: .utf8))
+        XCTAssertFalse(text.contains("1A2B3C4D"))
+        XCTAssertFalse(text.contains("99999999-8888-7777-6666-555555555555"))
+        let objects = try XCTUnwrap(UncleanExitSentinel.decodeJSONObjects(redacted))
+        XCTAssertEqual(objects[0]["crashReporterKey"] as? String, "<redacted>")
+        XCTAssertEqual(objects[1]["crashReporterKey"] as? String, "<redacted>")
+        XCTAssertEqual(objects[1]["sleepWakeUUID"] as? String, "<redacted>")
+        XCTAssertEqual(objects[1]["procName"] as? String, "DevType")
+    }
+
     func testBuildPreviewIncludesBoundedRedactedAndUnredactedIPSExcerpts() throws {
         let ipsName = "DevType-2026-10-11-131000.ips"
         let rawIPS = twoObjectIPSJSON(
