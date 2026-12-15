@@ -527,6 +527,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         }
         keyEpochBannerIcon.contentTintColor = DevTypeTheme.statusOrange
         keyEpochBannerIcon.translatesAutoresizingMaskIntoConstraints = false
+        keyEpochBannerIcon.setAccessibilityElement(false)
         keyEpochBannerIcon.setContentHuggingPriority(.required, for: .horizontal)
         keyEpochBannerIcon.setContentCompressionResistancePriority(.required, for: .horizontal)
 

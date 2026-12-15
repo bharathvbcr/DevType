@@ -222,6 +222,10 @@ enum AIActionPanel {
         )
         panel.keyboardPolicy = .aiActionPalette
         DevTypeTheme.styleFloatingPanel(panel)
+        let panelTitle = loc.s("ai.palette.title")
+        panel.title = panelTitle
+        panel.setAccessibilityTitle(panelTitle)
+        panel.setAccessibilityLabel(panelTitle)
         panel.becomesKeyOnlyIfNeeded = false
         if let aboveWindow {
             panel.level = FloatingPanelChrome.elevatedLevel(above: aboveWindow, defaultLevel: panel.level)

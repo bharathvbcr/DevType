@@ -125,6 +125,10 @@ enum BulkTagEditSheet {
         )
         panel.keyboardPolicy = .form
         DevTypeTheme.styleFloatingPanel(panel)
+        let panelTitle = loc.s("manager.bulk.tags.title")
+        panel.title = panelTitle
+        panel.setAccessibilityTitle(panelTitle)
+        panel.setAccessibilityLabel(panelTitle)
 
         let controller = BulkTagEditController(
             snippets: snippets,
@@ -144,9 +148,17 @@ enum BulkTagEditSheet {
             controller?.cancelFromKeyboard()
         }
 
-        presenter.present(window: panel, controller: controller, from: hostWindow) {
-            controller.focusAddField()
-        }
+        presenter.present(
+            window: panel,
+            controller: controller,
+            from: hostWindow,
+            teardown: { [weak controller] in
+                controller?.announcementCoordinator.reset()
+            },
+            initialFocus: {
+                controller.focusAddField()
+            }
+        )
     }
 
     static func dismiss() {
@@ -177,15 +189,18 @@ final class BulkTagEditController: NSViewController, NSTextFieldDelegate {
     )
     let cancelButton: CapsuleButton
     let applyButton: CapsuleButton
+    let announcementCoordinator: VoiceOverAnnouncementCoordinator
     private(set) var currentPlan: BulkTagEditPlan
 
     init(
         snippets: [SnippetModel],
         loc: LocalizationManager,
+        announcementCoordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator(),
         onFinish: @escaping (BulkTagEditOptions?) -> Void
     ) {
         self.snippets = snippets
         self.loc = loc
+        self.announcementCoordinator = announcementCoordinator
         self.onFinish = onFinish
         self.cancelButton = CapsuleButton(title: loc.s("common.cancel"), style: .secondary)
         self.applyButton = CapsuleButton(title: loc.s("manager.bulk.tags.applyDisabled"), style: .primary)
@@ -306,7 +321,7 @@ final class BulkTagEditController: NSViewController, NSTextFieldDelegate {
             buttonStack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -18)
         ])
 
-        refreshPlan()
+        refreshPlan(announce: false)
         self.view = glass
     }
 
@@ -327,7 +342,7 @@ final class BulkTagEditController: NSViewController, NSTextFieldDelegate {
         cancelTapped()
     }
 
-    private func refreshPlan() {
+    private func refreshPlan(announce: Bool = true) {
         currentPlan = BulkTagEditPlan.make(
             snippets: snippets,
             addInput: addTagsField.stringValue,
@@ -340,6 +355,9 @@ final class BulkTagEditController: NSViewController, NSTextFieldDelegate {
         } else {
             applyButton.title = loc.s("manager.bulk.tags.applyDisabled")
             summaryLabel.stringValue = loc.s("manager.bulk.tags.noChanges")
+        }
+        if announce {
+            announcementCoordinator.announceCoalesced(summaryLabel.stringValue)
         }
     }
 

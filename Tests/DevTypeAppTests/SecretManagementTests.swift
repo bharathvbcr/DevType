@@ -1566,4 +1566,25 @@ final class SecretManagementTests: XCTestCase {
         XCTAssertTrue(savingStatusStack.isHidden)
     }
 
+    func testKeyEpochBannerIconIsHiddenFromAccessibility() throws {
+        let store = try store()
+        let manager = SecretManagerViewController(
+            store: store,
+            onCopy: { _ in },
+            onRepair: {}
+        )
+        _ = manager.view
+
+        let banner = try XCTUnwrap(
+            descendants(manager.view).first { $0.identifier?.rawValue == "secrets.keyEpochBanner" }
+        )
+        let icon = try XCTUnwrap(
+            descendants(banner).compactMap { $0 as? NSImageView }.first
+        )
+        XCTAssertFalse(
+            icon.isAccessibilityElement(),
+            "Decorative keyEpochBannerIcon must be hidden from VoiceOver"
+        )
+    }
+
 }
