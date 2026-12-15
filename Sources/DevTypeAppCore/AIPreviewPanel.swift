@@ -135,6 +135,10 @@ enum AIPreviewPanel {
         )
         panel.keyboardPolicy = .aiPreview
         DevTypeTheme.styleFloatingPanel(panel)
+        let panelTitle = loc.s(kind.localizationKey)
+        panel.title = panelTitle
+        panel.setAccessibilityTitle(panelTitle)
+        panel.setAccessibilityLabel(panelTitle)
         panel.becomesKeyOnlyIfNeeded = false
         if let aboveWindow {
             panel.level = FloatingPanelChrome.elevatedLevel(above: aboveWindow, defaultLevel: panel.level)
@@ -1521,9 +1525,15 @@ private final class AIPreviewController: NSViewController {
         diffButton.isEnabled = false
         diffButton.isHidden = false
         diffButton.title = loc.s("ai.preview.diff")
-        titleLabel.stringValue = loc.s(kind.localizationKey)
+        let panelTitle = loc.s(kind.localizationKey)
+        titleLabel.stringValue = panelTitle
+        if let window = view.window {
+            window.title = panelTitle
+            window.setAccessibilityTitle(panelTitle)
+            window.setAccessibilityLabel(panelTitle)
+        }
         rebuildKeyViewLoop()
-        postAnnouncement(loc.s("ai.preview.announce.started", loc.s(kind.localizationKey)))
+        postAnnouncement(loc.s("ai.preview.announce.started", panelTitle))
 
         if let local = AILocalTransform.run(kind: kind, input: input) {
             applyCompletion(local, generation: generation)

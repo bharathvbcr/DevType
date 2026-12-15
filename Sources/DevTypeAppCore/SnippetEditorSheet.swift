@@ -86,6 +86,10 @@ enum SnippetEditorSheet {
         )
         panel.keyboardPolicy = .form
         DevTypeTheme.styleFloatingPanel(panel)
+        let panelTitle = loc.s(existing == nil ? "editor.add" : "editor.edit")
+        panel.title = panelTitle
+        panel.setAccessibilityTitle(panelTitle)
+        panel.setAccessibilityLabel(panelTitle)
 
         let snippetGroups = SnippetDocument(groups: groups).groups
         let controller = SnippetEditorController(

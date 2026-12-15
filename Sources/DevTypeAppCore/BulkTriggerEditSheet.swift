@@ -130,6 +130,10 @@ enum BulkTriggerEditSheet {
         )
         panel.keyboardPolicy = .form
         DevTypeTheme.styleFloatingPanel(panel)
+        let panelTitle = loc.s("manager.bulk.prefixSuffix.title")
+        panel.title = panelTitle
+        panel.setAccessibilityTitle(panelTitle)
+        panel.setAccessibilityLabel(panelTitle)
 
         let controller = BulkTriggerEditController(
             snippets: snippets,
@@ -152,9 +156,17 @@ enum BulkTriggerEditSheet {
             controller?.cancelFromKeyboard()
         }
 
-        presenter.present(window: panel, controller: controller, from: hostWindow) {
-            controller.focusPrefixField()
-        }
+        presenter.present(
+            window: panel,
+            controller: controller,
+            from: hostWindow,
+            teardown: { [weak controller] in
+                controller?.announcementCoordinator.reset()
+            },
+            initialFocus: {
+                controller.focusPrefixField()
+            }
+        )
     }
 
     static func dismiss() {
@@ -347,15 +359,18 @@ final class BulkTriggerEditController: NSViewController, NSTextFieldDelegate, NS
     let cancelButton: CapsuleButton
     let applyButton: CapsuleButton
     let keyViewLoopCoordinator = KeyViewLoopCoordinator()
+    let announcementCoordinator: VoiceOverAnnouncementCoordinator
     private(set) var currentPlan: BulkTriggerEditPlan
 
     init(
         snippets: [SnippetModel],
         loc: LocalizationManager,
+        announcementCoordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator(),
         onFinish: @escaping (BulkTriggerEditOptions?) -> Void
     ) {
         self.snippets = snippets
         self.loc = loc
+        self.announcementCoordinator = announcementCoordinator
         self.onFinish = onFinish
         self.skipEmptyCheckbox = DevTypeTheme.makeButton(checkboxWithTitle: "", target: nil, action: nil)
         self.cancelButton = CapsuleButton(title: loc.s("common.cancel"), style: .secondary)
@@ -554,7 +569,7 @@ final class BulkTriggerEditController: NSViewController, NSTextFieldDelegate, NS
         ])
 
         view = glass
-        refreshPreview()
+        refreshPreview(announce: false)
     }
 
     func focusPrefixField() {
@@ -575,6 +590,7 @@ final class BulkTriggerEditController: NSViewController, NSTextFieldDelegate, NS
             sections: [
                 [prefixField, suffixField],
                 [skipEmptyCheckbox],
+                [previewTableView],
                 [cancelButton, applyButton]
             ],
             in: targetWindow,
@@ -590,7 +606,7 @@ final class BulkTriggerEditController: NSViewController, NSTextFieldDelegate, NS
         refreshPreview()
     }
 
-    func refreshPreview() {
+    func refreshPreview(announce: Bool = true) {
         let plan = BulkTriggerEditPlan.make(
             snippets: snippets,
             prefix: prefixField.stringValue,
@@ -620,6 +636,9 @@ final class BulkTriggerEditController: NSViewController, NSTextFieldDelegate, NS
         applyButton.isEnabled = plan.canApply
         previewTableView.reloadData()
         rebuildKeyViewLoop()
+        if announce {
+            announcementCoordinator.announceCoalesced(previewSummaryLabel.stringValue)
+        }
     }
 
     func cancelFromKeyboard() {

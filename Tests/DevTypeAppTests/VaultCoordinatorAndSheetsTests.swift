@@ -749,4 +749,80 @@ final class VaultCoordinatorAndSheetsTests: XCTestCase {
         XCTAssertFalse(manager.isVaultOperationSpinnerActiveForTesting)
         XCTAssertEqual(manager.vaultOperationSpinnerForTesting.accessibilityLabel(), expectedIdleSpinnerLabel)
     }
+
+    // MARK: - VaultRecoverySheet accessibility titles, row role, and spinner label
+
+    func testVaultRecoverySheetTitlesQuarantinedRowRoleAndSpinnerLabel() throws {
+        let loc = LocalizationManager.shared
+        let expectedTitle = loc.s("vault.recovery.title")
+        let archive = QuarantinedVaultArchive(
+            url: tempDirectory.appendingPathComponent("secrets.enc.unreadable"),
+            fileName: "secrets.enc.unreadable",
+            modificationDate: Date(timeIntervalSince1970: 1_700_000_000),
+            byteSize: 1_024
+        )
+        let store = SecretStore(backing: InMemorySecretBackingStore())
+        let monitor = VaultHealthMonitor(store: store)
+        monitor.applySnapshotForTesting(
+            VaultHealthSnapshot(
+                masterKeyACLMismatch: true,
+                quarantinedArchives: [archive],
+                totalAccountsNeedingAuthorization: 1
+            )
+        )
+
+        // Sheet presentation branch exposes window title, accessibilityTitle, and accessibilityLabel.
+        let host = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 620, height: 470),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        let sheetResult = VaultRecoverySheet.present(from: host, monitor: monitor, store: store, loc: loc)
+        XCTAssertNil(sheetResult)
+        let sheet = try XCTUnwrap(host.attachedSheet)
+        defer {
+            host.endSheet(sheet)
+            sheet.close()
+            host.close()
+        }
+        XCTAssertEqual(sheet.title, expectedTitle)
+        XCTAssertEqual(sheet.accessibilityTitle(), expectedTitle)
+        XCTAssertEqual(sheet.accessibilityLabel(), expectedTitle)
+
+        // Standalone window branch also exposes window title, accessibilityTitle, and accessibilityLabel.
+        let standaloneController = try XCTUnwrap(
+            VaultRecoverySheet.present(from: nil, monitor: monitor, store: store, loc: loc)
+        )
+        let standaloneWindow = try XCTUnwrap(standaloneController.window)
+        defer { standaloneWindow.close() }
+        XCTAssertEqual(standaloneWindow.title, expectedTitle)
+        XCTAssertEqual(standaloneWindow.accessibilityTitle(), expectedTitle)
+        XCTAssertEqual(standaloneWindow.accessibilityLabel(), expectedTitle)
+
+        // QuarantinedArchiveRowView uses .row role and hides child labels from VoiceOver.
+        let controller = try XCTUnwrap(sheet.contentViewController as? VaultRecoveryViewController)
+        let rowView = try XCTUnwrap(
+            controller.tableView(controller.archiveTableForTesting, viewFor: nil, row: 0)
+        )
+        XCTAssertTrue(rowView.isAccessibilityElement())
+        XCTAssertEqual(rowView.accessibilityRole(), .row)
+        XCTAssertTrue(rowView.accessibilityLabel()?.contains(archive.fileName) ?? false)
+
+        func allDescendants(of view: NSView) -> [NSView] {
+            [view] + view.subviews.flatMap { allDescendants(of: $0) }
+        }
+        for child in allDescendants(of: rowView).dropFirst() {
+            XCTAssertFalse(
+                child.isAccessibilityElement(),
+                "QuarantinedArchiveRowView descendant \(Swift.type(of: child)) must be hidden from accessibility"
+            )
+        }
+
+        // repairSpinner exposes localized running label.
+        let spinner = try XCTUnwrap(
+            allDescendants(of: controller.view).compactMap { $0 as? NSProgressIndicator }.first
+        )
+        XCTAssertEqual(spinner.accessibilityLabel(), loc.s("prefs.advanced.secretRepair.running"))
+    }
 }

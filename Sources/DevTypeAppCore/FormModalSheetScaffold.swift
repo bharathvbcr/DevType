@@ -228,6 +228,7 @@ final class FormModalSheetScaffold {
         onCancel: @escaping (Controller) -> Void,
         configureKeyViewLoop: ((Controller, Panel) -> Void)? = nil,
         initialFocus: ((Controller) -> Void)? = nil,
+        teardown: ((Controller) -> Void)? = nil,
         completion: @escaping (Result?) -> Void
     ) -> Bool {
         guard !presenter.isOpen else { return false }
@@ -259,9 +260,18 @@ final class FormModalSheetScaffold {
         }
         configureKeyViewLoop?(controller, panel)
 
-        return presenter.present(window: panel, controller: controller, from: hostWindow) { [weak controller] in
-            guard let controller else { return }
-            initialFocus?(controller)
-        }
+        return presenter.present(
+            window: panel,
+            controller: controller,
+            from: hostWindow,
+            teardown: { [weak controller] in
+                guard let controller else { return }
+                teardown?(controller)
+            },
+            initialFocus: { [weak controller] in
+                guard let controller else { return }
+                initialFocus?(controller)
+            }
+        )
     }
 }

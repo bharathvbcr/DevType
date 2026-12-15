@@ -26,9 +26,12 @@ final class ModalSheetScalingAndFocusTests: XCTestCase {
         TestExpansionLab.dismiss()
         BulkTagEditSheet.dismiss()
         BulkTriggerEditSheet.dismiss()
+        BulkTagEditSheet.dismiss()
         SnippetImportPreviewSheet.dismiss()
         SnippetEditorSheet.dismiss()
         DevTypeAlert.presenterOverride = nil
+        AIPreviewPanel.close()
+        AIActionPanel.close()
         WindowContentSizeLock.visibleFrameOverride = nil
         DevTypeAccessibility.textScaleOverride = savedTextScaleOverride
         ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: savedTextScaleOverride ?? 1.0))
@@ -392,19 +395,21 @@ final class ModalSheetScalingAndFocusTests: XCTestCase {
         // With empty prefix/suffix, applyButton is disabled and skipped in the closed loop.
         let initialLoop = walkLoop(from: controller.prefixField)
         assertClosedLoop(initialLoop)
-        XCTAssertEqual(initialLoop.count, 4)
+        XCTAssertEqual(initialLoop.count, 5)
         XCTAssertTrue(initialLoop[0] === controller.prefixField)
         XCTAssertTrue(initialLoop[1] === controller.suffixField)
         XCTAssertTrue(initialLoop[2] === controller.skipEmptyCheckbox)
-        XCTAssertTrue(initialLoop[3] === controller.cancelButton)
+        XCTAssertTrue(initialLoop[3] === controller.previewTableView)
+        XCTAssertTrue(initialLoop[4] === controller.cancelButton)
 
         // Entering a prefix enables applyButton and inserts it into the closed loop.
         controller.prefixField.stringValue = ":"
         controller.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: controller.prefixField))
         let enabledLoop = walkLoop(from: controller.prefixField)
         assertClosedLoop(enabledLoop)
-        XCTAssertEqual(enabledLoop.count, 5)
-        XCTAssertTrue(enabledLoop[4] === controller.applyButton)
+        XCTAssertEqual(enabledLoop.count, 6)
+        XCTAssertTrue(enabledLoop[3] === controller.previewTableView)
+        XCTAssertTrue(enabledLoop[5] === controller.applyButton)
 
         // Accessible preview rows collapse child views.
         let previewRow = try XCTUnwrap(controller.tableView(controller.previewTableView, viewFor: nil, row: 0))
@@ -648,5 +653,221 @@ final class ModalSheetScalingAndFocusTests: XCTestCase {
         XCTAssertFalse(BulkTagEditSheet.isOpen)
         XCTAssertEqual(completions.count, 2)
         XCTAssertNil(completions[1])
+    }
+
+    // MARK: - 7. Floating panel titles and bulk edit coalesced VoiceOver announcements
+
+    func testFloatingPanelsExposeLocalizedWindowAndAccessibilityTitles() throws {
+        let loc = LocalizationManager.shared
+        let snippet = SnippetModel(title: "Greeting", triggerKeyword: ";hi", replacementText: "Hello")
+        let group = SnippetGroup(name: SnippetDocument.defaultGroupName, snippets: [snippet])
+
+        // SnippetEditorSheet — add mode
+        SnippetEditorSheet.present(
+            from: nil,
+            existing: nil,
+            groups: [group],
+            currentGroupID: group.id,
+            loc: loc
+        ) { _, _ in .saved }
+        let addEditorPanel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? EditorKeyablePanel }.first
+        )
+        let addTitle = loc.s("editor.add")
+        XCTAssertEqual(addEditorPanel.title, addTitle)
+        XCTAssertEqual(addEditorPanel.accessibilityTitle(), addTitle)
+        XCTAssertEqual(addEditorPanel.accessibilityLabel(), addTitle)
+        SnippetEditorSheet.dismiss()
+
+        // SnippetEditorSheet — edit mode
+        SnippetEditorSheet.present(
+            from: nil,
+            existing: snippet,
+            groups: [group],
+            currentGroupID: group.id,
+            loc: loc
+        ) { _, _ in .saved }
+        let editEditorPanel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? EditorKeyablePanel }.first
+        )
+        let editTitle = loc.s("editor.edit")
+        XCTAssertEqual(editEditorPanel.title, editTitle)
+        XCTAssertEqual(editEditorPanel.accessibilityTitle(), editTitle)
+        XCTAssertEqual(editEditorPanel.accessibilityLabel(), editTitle)
+        SnippetEditorSheet.dismiss()
+
+        // BulkTriggerEditSheet
+        BulkTriggerEditSheet.present(from: nil, snippets: [snippet], loc: loc) { _ in }
+        let bulkTriggerPanel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? BulkTriggerEditKeyablePanel }.first
+        )
+        let bulkTriggerTitle = loc.s("manager.bulk.prefixSuffix.title")
+        XCTAssertEqual(bulkTriggerPanel.title, bulkTriggerTitle)
+        XCTAssertEqual(bulkTriggerPanel.accessibilityTitle(), bulkTriggerTitle)
+        XCTAssertEqual(bulkTriggerPanel.accessibilityLabel(), bulkTriggerTitle)
+        BulkTriggerEditSheet.dismiss()
+
+        // BulkTagEditSheet
+        BulkTagEditSheet.present(from: nil, snippets: [snippet], loc: loc) { _ in }
+        let bulkTagPanel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? BulkTagEditKeyablePanel }.first
+        )
+        let bulkTagTitle = loc.s("manager.bulk.tags.title")
+        XCTAssertEqual(bulkTagPanel.title, bulkTagTitle)
+        XCTAssertEqual(bulkTagPanel.accessibilityTitle(), bulkTagTitle)
+        XCTAssertEqual(bulkTagPanel.accessibilityLabel(), bulkTagTitle)
+        BulkTagEditSheet.dismiss()
+
+        // AIActionPanel
+        AIActionPanel.present(
+            input: "Selected text",
+            source: .live,
+            loc: loc,
+            modelUnavailable: .appleIntelligenceNotEnabled,
+            onPick: { _, _ in }
+        )
+        let actionPanel = try XCTUnwrap(
+            NSApp.windows
+                .compactMap { $0 as? FormKeyablePanel }
+                .first { $0.isVisible && $0.keyboardPolicy == .aiActionPalette }
+        )
+        let actionTitle = loc.s("ai.palette.title")
+        XCTAssertEqual(actionPanel.title, actionTitle)
+        XCTAssertEqual(actionPanel.accessibilityTitle(), actionTitle)
+        XCTAssertEqual(actionPanel.accessibilityLabel(), actionTitle)
+        AIActionPanel.close()
+
+        // AIPreviewPanel — initial kind and updated kind via kindPopup
+        AIPreviewPanel.present(
+            input: "Original input text",
+            kind: .rewrite,
+            sourceApp: nil,
+            modelAvailable: true,
+            loc: loc,
+            onReplace: { _, _ in },
+            generationRunner: { _, _, _, _, _, _, _ in
+                AITransformDiscardHandle.unattached()
+            }
+        )
+        let previewPanel = try XCTUnwrap(
+            NSApp.windows
+                .compactMap { $0 as? FormKeyablePanel }
+                .first { $0.isVisible && $0.keyboardPolicy == .aiPreview }
+        )
+        let rewriteTitle = loc.s(AITransformKind.rewrite.localizationKey)
+        XCTAssertEqual(previewPanel.title, rewriteTitle)
+        XCTAssertEqual(previewPanel.accessibilityTitle(), rewriteTitle)
+        XCTAssertEqual(previewPanel.accessibilityLabel(), rewriteTitle)
+
+        let previewContent = try XCTUnwrap(previewPanel.contentView)
+        let kindPopup = try XCTUnwrap(
+            descendants(of: previewContent)
+                .compactMap { $0 as? NSPopUpButton }
+                .first { $0.accessibilityLabel() == loc.s("ai.preview.kind") }
+        )
+        let proofreadIndex = try XCTUnwrap(
+            kindPopup.itemArray.firstIndex {
+                ($0.representedObject as? String) == AITransformKind.proofread.rawValue
+            }
+        )
+        kindPopup.selectItem(at: proofreadIndex)
+        let kindAction = try XCTUnwrap(kindPopup.action)
+        XCTAssertTrue(NSApp.sendAction(kindAction, to: kindPopup.target, from: kindPopup))
+
+        let proofreadTitle = loc.s(AITransformKind.proofread.localizationKey)
+        XCTAssertEqual(previewPanel.title, proofreadTitle)
+        XCTAssertEqual(previewPanel.accessibilityTitle(), proofreadTitle)
+        XCTAssertEqual(previewPanel.accessibilityLabel(), proofreadTitle)
+        AIPreviewPanel.close()
+    }
+
+    func testBulkEditControllersPostCoalescedPreviewAnnouncementsAndCancelOnReset() {
+        let loc = LocalizationManager.shared
+        let snippets = [
+            SnippetModel(title: "Work Signature", triggerKeyword: "sig", replacementText: "Best", tags: ["work"]),
+            SnippetModel(title: "No Trigger", triggerKeyword: "", replacementText: "Plain", tags: [])
+        ]
+
+        // BulkTriggerEditController
+        var triggerAnnouncements: [String] = []
+        var triggerPendingBlock: (() -> Void)?
+        var triggerCancelledCount = 0
+        let triggerCoordinator = VoiceOverAnnouncementCoordinator(
+            coalesceInterval: 0.25,
+            post: { message, _, _ in triggerAnnouncements.append(message) },
+            schedule: { _, block in
+                triggerPendingBlock = block
+                return {
+                    triggerCancelledCount += 1
+                    triggerPendingBlock = nil
+                }
+            }
+        )
+        let triggerController = BulkTriggerEditController(
+            snippets: snippets,
+            loc: loc,
+            announcementCoordinator: triggerCoordinator,
+            onFinish: { _ in }
+        )
+        _ = triggerController.view
+        XCTAssertNil(triggerPendingBlock, "Initial loadView must not schedule a coalesced announcement")
+        XCTAssertTrue(triggerAnnouncements.isEmpty)
+
+        triggerController.prefixField.stringValue = ":"
+        triggerController.controlTextDidChange(
+            Notification(name: NSControl.textDidChangeNotification, object: triggerController.prefixField)
+        )
+        XCTAssertNotNil(triggerPendingBlock)
+        triggerPendingBlock?()
+        XCTAssertEqual(triggerAnnouncements, [triggerController.previewSummaryLabel.stringValue])
+
+        triggerController.suffixField.stringValue = "!"
+        triggerController.controlTextDidChange(
+            Notification(name: NSControl.textDidChangeNotification, object: triggerController.suffixField)
+        )
+        triggerController.announcementCoordinator.reset()
+        XCTAssertGreaterThanOrEqual(triggerCancelledCount, 1)
+        XCTAssertNil(triggerPendingBlock)
+
+        // BulkTagEditController
+        var tagAnnouncements: [String] = []
+        var tagPendingBlock: (() -> Void)?
+        var tagCancelledCount = 0
+        let tagCoordinator = VoiceOverAnnouncementCoordinator(
+            coalesceInterval: 0.25,
+            post: { message, _, _ in tagAnnouncements.append(message) },
+            schedule: { _, block in
+                tagPendingBlock = block
+                return {
+                    tagCancelledCount += 1
+                    tagPendingBlock = nil
+                }
+            }
+        )
+        let tagController = BulkTagEditController(
+            snippets: snippets,
+            loc: loc,
+            announcementCoordinator: tagCoordinator,
+            onFinish: { _ in }
+        )
+        _ = tagController.view
+        XCTAssertNil(tagPendingBlock, "Initial loadView must not schedule a coalesced announcement")
+        XCTAssertTrue(tagAnnouncements.isEmpty)
+
+        tagController.addTagsField.stringValue = "urgent"
+        tagController.controlTextDidChange(
+            Notification(name: NSControl.textDidChangeNotification, object: tagController.addTagsField)
+        )
+        XCTAssertNotNil(tagPendingBlock)
+        tagPendingBlock?()
+        XCTAssertEqual(tagAnnouncements, [tagController.summaryLabel.stringValue])
+
+        tagController.removeTagsField.stringValue = "work"
+        tagController.controlTextDidChange(
+            Notification(name: NSControl.textDidChangeNotification, object: tagController.removeTagsField)
+        )
+        tagController.announcementCoordinator.reset()
+        XCTAssertGreaterThanOrEqual(tagCancelledCount, 1)
+        XCTAssertNil(tagPendingBlock)
     }
 }

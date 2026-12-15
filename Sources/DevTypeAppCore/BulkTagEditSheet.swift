@@ -122,12 +122,17 @@ enum BulkTagEditSheet {
             from: hostWindow,
             loc: loc,
             makePanel: { rect in
-                BulkTagEditKeyablePanel(
+                let panel = BulkTagEditKeyablePanel(
                     contentRect: rect,
                     styleMask: [.borderless],
                     backing: .buffered,
                     defer: false
                 )
+                let panelTitle = loc.s("manager.bulk.tags.title")
+                panel.title = panelTitle
+                panel.setAccessibilityTitle(panelTitle)
+                panel.setAccessibilityLabel(panelTitle)
+                return panel
             },
             makeController: { onFinish in
                 BulkTagEditController(
@@ -144,6 +149,7 @@ enum BulkTagEditSheet {
                 controller.rebuildKeyViewLoop(in: panel)
             },
             initialFocus: { $0.focusAddField() },
+            teardown: { $0.announcementCoordinator.reset() },
             completion: completion
         )
     }
@@ -198,6 +204,7 @@ final class BulkTagEditController: AccessiblePanelController, NSTextFieldDelegat
     init(
         snippets: [SnippetModel],
         loc: LocalizationManager,
+        announcementCoordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator(),
         onFinish: @escaping (BulkTagEditOptions?) -> Void
     ) {
         self.snippets = snippets
@@ -206,7 +213,7 @@ final class BulkTagEditController: AccessiblePanelController, NSTextFieldDelegat
         self.cancelButton = CapsuleButton(title: loc.s("common.cancel"), style: .secondary)
         self.applyButton = CapsuleButton(title: loc.s("manager.bulk.tags.applyDisabled"), style: .primary)
         self.currentPlan = BulkTagEditPlan.make(snippets: snippets, addInput: "", removeInput: "")
-        super.init()
+        super.init(announcementCoordinator: announcementCoordinator)
     }
 
     @available(*, unavailable)
@@ -294,7 +301,7 @@ final class BulkTagEditController: AccessiblePanelController, NSTextFieldDelegat
         NSLayoutConstraint.activate(constraints)
 
         self.view = scaffold.glassView
-        refreshPlan()
+        refreshPlan(announce: false)
     }
 
     func focusAddField() {
@@ -315,7 +322,7 @@ final class BulkTagEditController: AccessiblePanelController, NSTextFieldDelegat
         cancelTapped()
     }
 
-    private func refreshPlan() {
+    private func refreshPlan(announce: Bool = true) {
         currentPlan = BulkTagEditPlan.make(
             snippets: snippets,
             addInput: addTagsField.stringValue,
@@ -328,6 +335,9 @@ final class BulkTagEditController: AccessiblePanelController, NSTextFieldDelegat
         } else {
             applyButton.title = loc.s("manager.bulk.tags.applyDisabled")
             summaryLabel.stringValue = loc.s("manager.bulk.tags.noChanges")
+        }
+        if announce {
+            announcementCoordinator.announceCoalesced(summaryLabel.stringValue)
         }
         rebuildKeyViewLoop()
     }
