@@ -14,6 +14,14 @@ import Foundation
 /// Built once per library change inside `SnippetMatchSnapshot`, never on the keystroke path.
 public struct TriggerPrefixIndex: Equatable, Sendable {
 
+    private struct ScopedEntry: Equatable, Sendable {
+        let key: String
+        let lower: String
+        let caseSensitive: Bool
+        let firesWithoutTerminator: Bool
+        let scope: EffectiveAppScope
+    }
+
     /// Matcher keys of triggers that are a strict prefix of another enabled trigger once both
     /// are lowercased, **and** that fire without a terminator. Case-sensitive keys stay
     /// verbatim; case-insensitive keys are already lowercased. A trigger that waits for a
@@ -26,23 +34,39 @@ public struct TriggerPrefixIndex: Equatable, Sendable {
     private let completeKeys: Set<String>
     /// Longest trigger, so extension scans can bail early.
     private let maxKeyLength: Int
+    /// True when at least one indexed literal trigger declares `includeApps` or `excludeApps`.
+    /// When false, all queries take the O(1)/O(log N) unscoped fast path.
+    private let hasAppScopedSnippets: Bool
+    /// Indexed entries with effective app scopes, populated only when `hasAppScopedSnippets` is true.
+    private let scopedEntries: [ScopedEntry]
 
     public init(snippets: [SnippetModel]) {
         var ambiguous: Set<String> = []
         var keys: [String] = []
         var longest = 0
+        var hasScoped = false
 
         // Fold exactly as the matcher keys: case-insensitive triggers compare lowercased.
-        var entries: [(key: String, firesWithoutTerminator: Bool)] = []
+        var entries: [ScopedEntry] = []
         // Regex and parameterized triggers are not literal keys: neither can be a prefix of
         // another trigger the way a literal one can, so neither participates in hold decisions.
         for snippet in snippets
-        where snippet.enabled && !snippet.triggerKeyword.isEmpty
+            where snippet.enabled && !snippet.triggerKeyword.isEmpty
             && !snippet.isRegexTrigger && !snippet.isParameterizedTrigger {
+            let scope = EffectiveAppScope(scoped: snippet)
+            if scope.isEmpty { continue }
+            if snippet.hasAppScope { hasScoped = true }
             let key = snippet.isCaseSensitive
                 ? snippet.triggerKeyword
                 : snippet.triggerKeyword.lowercased()
-            entries.append((key, snippet.resolvedDelimiterMode == .immediate))
+            let lower = key.lowercased()
+            entries.append(ScopedEntry(
+                key: key,
+                lower: lower,
+                caseSensitive: snippet.isCaseSensitive,
+                firesWithoutTerminator: snippet.resolvedDelimiterMode == .immediate,
+                scope: scope
+            ))
             keys.append(key)
             longest = max(longest, key.count)
         }
@@ -55,11 +79,23 @@ public struct TriggerPrefixIndex: Equatable, Sendable {
         // Matcher keys keep a case-sensitive trigger verbatim, so `;Signature`.hasPrefix(";sig")
         // is false and `Signature` sorts before `sig`. The set still stores `entry.key`.
         // Lowercased once here: both the scan and the per-keystroke extension check reuse it.
-        let lowercased = keys.map { $0.lowercased() }
+        let lowercased = entries.map(\.lower)
         let scan = TriggerPrefixScan(foldedKeys: lowercased)
         for (index, entry) in entries.enumerated() where entry.firesWithoutTerminator {
-            if scan.hasStrictExtension(of: index) {
-                ambiguous.insert(entry.key)
+            if !hasScoped {
+                if scan.hasStrictExtension(of: index) {
+                    ambiguous.insert(entry.key)
+                }
+            } else {
+                var hasOverlappingExtension = false
+                scan.forEachStrictExtension(of: index) { other in
+                    if entry.scope.overlaps(entries[other].scope) {
+                        hasOverlappingExtension = true
+                    }
+                }
+                if hasOverlappingExtension {
+                    ambiguous.insert(entry.key)
+                }
             }
         }
 
@@ -67,28 +103,56 @@ public struct TriggerPrefixIndex: Equatable, Sendable {
         self.scan = scan
         self.completeKeys = Set(keys)
         self.maxKeyLength = longest
+        self.hasAppScopedSnippets = hasScoped
+        self.scopedEntries = hasScoped ? entries : []
     }
 
-    /// True when this trigger is a strict prefix of a longer one, so firing it immediately
-    /// would make that longer trigger unreachable.
-    public func isAmbiguous(trigger: String, caseSensitive: Bool) -> Bool {
-        ambiguous.contains(caseSensitive ? trigger : trigger.lowercased())
+    /// True when this trigger is a strict prefix of a longer one active in `bundleID`, so firing
+    /// it immediately would make that longer trigger unreachable.
+    public func isAmbiguous(trigger: String, caseSensitive: Bool, bundleID: String? = nil) -> Bool {
+        let key = caseSensitive ? trigger : trigger.lowercased()
+        guard ambiguous.contains(key) else { return false }
+        guard hasAppScopedSnippets, let bundleID, !bundleID.isEmpty else { return true }
+
+        let folded = key.lowercased()
+        var hasMatchingShort = false
+        var hasMatchingLonger = false
+        for entry in scopedEntries where entry.scope.appliesTo(bundleID: bundleID) {
+            if entry.firesWithoutTerminator,
+               entry.caseSensitive == caseSensitive,
+               entry.key == key {
+                hasMatchingShort = true
+            } else if entry.lower.count > folded.count, entry.lower.hasPrefix(folded) {
+                hasMatchingLonger = true
+            }
+            if hasMatchingShort && hasMatchingLonger {
+                return true
+            }
+        }
+        return false
     }
 
     public var hasAnyAmbiguity: Bool { !ambiguous.isEmpty }
 
-    /// True when at least one trigger *strictly* extends `text` — i.e. the user could still be
-    /// mid-way through typing a longer trigger, so a held match should keep waiting.
+    /// True when at least one trigger active in `bundleID` *strictly* extends `text` — i.e. the
+    /// user could still be mid-way through typing a longer trigger, so a held match should keep waiting.
     ///
     /// Compares case-insensitively: a case-sensitive trigger may still be the thing being typed,
     /// and waiting a moment longer is cheaper than firing the wrong trigger.
-    public func hasViableExtension(after text: String) -> Bool {
+    public func hasViableExtension(after text: String, bundleID: String? = nil) -> Bool {
         guard !text.isEmpty, text.count < maxKeyLength else { return false }
         let folded = text.lowercased()
-        return scan.hasStrictExtension(ofPrefix: folded)
+        guard scan.hasStrictExtension(ofPrefix: folded) else { return false }
+        guard hasAppScopedSnippets, let bundleID, !bundleID.isEmpty else { return true }
+
+        return scopedEntries.contains { entry in
+            entry.lower.count > folded.count
+                && entry.lower.hasPrefix(folded)
+                && entry.scope.appliesTo(bundleID: bundleID)
+        }
     }
 
-    /// True when `text` **is** an enabled trigger, in full.
+    /// True when `text` **is** an enabled trigger active in `bundleID`, in full.
     ///
     /// The companion question to `hasViableExtension`, and the one it deliberately does not
     /// answer: `hasViableExtension` counts only *strictly longer* triggers, so text that has
@@ -97,8 +161,15 @@ public struct TriggerPrefixIndex: Equatable, Sendable {
     /// as the longer trigger (`` `slm `` + `l` over `` `slml ``). Matches the same generous
     /// case folding as the extension scan: a false positive merely keeps a hold waiting, while
     /// a false negative fires the wrong trigger.
-    public func isCompleteTrigger(_ text: String) -> Bool {
+    public func isCompleteTrigger(_ text: String, bundleID: String? = nil) -> Bool {
         guard !text.isEmpty else { return false }
-        return completeKeys.contains(text) || completeKeys.contains(text.lowercased())
+        let lowered = text.lowercased()
+        guard completeKeys.contains(text) || completeKeys.contains(lowered) else { return false }
+        guard hasAppScopedSnippets, let bundleID, !bundleID.isEmpty else { return true }
+
+        return scopedEntries.contains { entry in
+            (entry.key == text || entry.lower == lowered)
+                && entry.scope.appliesTo(bundleID: bundleID)
+        }
     }
 }

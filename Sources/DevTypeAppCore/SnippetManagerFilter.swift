@@ -39,14 +39,14 @@ enum SnippetManagerFilter {
         query: String,
         revision: UInt64? = nil,
         libraryID: UUID? = nil
-    ) -> Set<UUID> {
+    ) -> [UUID] {
         guard SnippetSearch.queryIssue(for: query) == nil else { return [] }
         guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return Set(groups.flatMap(\.snippets).map(\.id))
+            return groups.flatMap(\.snippets).map(\.id)
         }
-        return Set(SnippetSearch.run(
+        return SnippetSearch.run(
             query: query, in: groups,
             revision: revision, libraryID: revision == nil ? nil : (libraryID ?? searchIdentity)
-        ).map(\.id))
+        ).map(\.id)
     }
 }

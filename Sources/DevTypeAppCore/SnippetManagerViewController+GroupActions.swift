@@ -5,7 +5,24 @@ import ExpanderEngine
 extension SnippetManagerViewController {
     // MARK: - Group actions
 
+    private func group(atOutlineRow row: Int) -> SnippetGroup? {
+        guard row >= 0,
+              let node = groupOutline.item(atRow: row) as? SidebarNode,
+              case .group(let id) = node.key else { return nil }
+        return groupTree.group(for: id)
+    }
+
     @objc func addGroup() {
+        presentAddGroup(parentID: nil)
+    }
+
+    @objc private func addSubgroup() {
+        guard let parent = group(atOutlineRow: groupOutline.selectedRow),
+              groupTree.canAddChild(to: parent.id) else { return }
+        presentAddGroup(parentID: parent.id)
+    }
+
+    private func presentAddGroup(parentID: UUID?) {
         GroupEditorSheet.present(
             from: view.window,
             existing: nil,
@@ -23,13 +40,22 @@ extension SnippetManagerViewController {
                     colorHex: draft.colorHex,
                     includeApps: draft.scope.includeApps,
                     excludeApps: draft.scope.excludeApps,
+                    includeWindowTitles: draft.scope.includeWindowTitles,
+                    excludeWindowTitles: draft.scope.excludeWindowTitles,
+                    includeURLs: draft.scope.includeURLs,
+                    excludeURLs: draft.scope.excludeURLs,
                     expansionPolicy: draft.expansionPolicy,
-                    snippets: []
+                    snippets: [],
+                    parentID: parentID
                 )
                 self.mutateValidated(
                     self.loc.s("manager.undo.addGroup"),
-                    onCommit: { self.selectedGroupID = group.id }
+                    onCommit: { self.sidebarSelection = .group(group.id) }
                 ) { groups in
+                    if let parentID {
+                        let tree = SnippetGroupTree(groups: groups)
+                        guard tree.canAddChild(to: parentID) else { return false }
+                    }
                     guard !groups.contains(where: {
                         $0.name.caseInsensitiveCompare(group.name) == .orderedSame
                     }) else { return false }
@@ -41,9 +67,7 @@ extension SnippetManagerViewController {
     }
 
     @objc private func editSelectedGroup() {
-        let row = groupOutline.selectedRow
-        guard row > 0, row - 1 < groups.count else { return }
-        let group = groups[row - 1]
+        guard let group = group(atOutlineRow: groupOutline.selectedRow) else { return }
         GroupEditorSheet.present(
             from: view.window,
             existing: group,
@@ -69,6 +93,10 @@ extension SnippetManagerViewController {
                     groups[index].enabled = draft.enabled
                     groups[index].includeApps = draft.scope.includeApps
                     groups[index].excludeApps = draft.scope.excludeApps
+                    groups[index].includeWindowTitles = draft.scope.includeWindowTitles
+                    groups[index].excludeWindowTitles = draft.scope.excludeWindowTitles
+                    groups[index].includeURLs = draft.scope.includeURLs
+                    groups[index].excludeURLs = draft.scope.excludeURLs
                     groups[index].expansionPolicy = draft.expansionPolicy
                     return true
                 }
@@ -77,9 +105,8 @@ extension SnippetManagerViewController {
     }
 
     @objc private func toggleSelectedGroup() {
-        let row = groupOutline.selectedRow
-        guard row > 0, row - 1 < groups.count else { return }
-        let groupID = groups[row - 1].id
+        guard let group = group(atOutlineRow: groupOutline.selectedRow) else { return }
+        let groupID = group.id
         mutate(loc.s("manager.undo.toggleGroup")) { groups in
             guard let index = groups.firstIndex(where: { $0.id == groupID }) else { return }
             groups[index].enabled.toggle()
@@ -87,9 +114,7 @@ extension SnippetManagerViewController {
     }
 
     @objc private func deleteSelectedGroup() {
-        let row = groupOutline.selectedRow
-        guard row > 0, row - 1 < groups.count else { return }
-        let group = groups[row - 1]
+        guard let group = group(atOutlineRow: groupOutline.selectedRow) else { return }
 
         guard groups.count > 1 else {
             DevTypeAlert.warn(
@@ -111,7 +136,11 @@ extension SnippetManagerViewController {
                 guard groups.count > 1,
                       let index = groups.firstIndex(where: { $0.id == group.id }),
                       groups[index] == group else { return false }
+                let promotedParentID = groups[index].parentID
                 groups.remove(at: index)
+                for gi in groups.indices where groups[gi].parentID == group.id {
+                    groups[gi].parentID = promotedParentID
+                }
                 return true
             }
         }
@@ -157,7 +186,11 @@ extension SnippetManagerViewController {
                           let destination = groups.firstIndex(where: { $0.id != group.id })
                     else { return false }
                     let moved = groups[source].snippets
+                    let promotedParentID = groups[source].parentID
                     groups.remove(at: source)
+                    for gi in groups.indices where groups[gi].parentID == group.id {
+                        groups[gi].parentID = promotedParentID
+                    }
                     let adjusted = destination > source ? destination - 1 : destination
                     guard groups.indices.contains(adjusted) else { return false }
                     groups[adjusted].snippets.append(contentsOf: moved)
@@ -216,6 +249,12 @@ extension SnippetManagerViewController {
         }
     }
 
+    @objc func importMacOSTextReplacements() {
+        SnippetImportFlow.presentLiveMacOSTextReplacements(from: view.window) { [weak self] in
+            self?.reloadGroups()
+        }
+    }
+
     /// §0.4: JSON / Espanso YAML / CSV export.
     @objc func exportSnippets() {
         LibraryExporter.present(from: view.window)
@@ -257,9 +296,8 @@ extension SnippetManagerViewController {
 
     private func buildGroupContextMenu(_ menu: NSMenu) {
         let row = groupOutline.clickedRow
-        guard row > 0, row - 1 < groups.count else { return }
+        guard let group = group(atOutlineRow: row) else { return }
         groupOutline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-        let group = groups[row - 1]
 
         // §5.4: every item used to carry `keyEquivalent: ""`, so these were
         // right-click only. The equivalents shown here double as discoverability
@@ -278,6 +316,18 @@ extension SnippetManagerViewController {
         toggle.target = self
         toggle.image = DevTypeTheme.menuIcon(group.enabled ? "pause.circle" : "play.circle")
 
+        var items: [NSMenuItem] = [edit, toggle]
+        if groupTree.canAddChild(to: group.id) {
+            let addSub = NSMenuItem(
+                title: loc.s("manager.group.addSubgroup"),
+                action: #selector(addSubgroup),
+                keyEquivalent: ""
+            )
+            addSub.target = self
+            addSub.image = DevTypeTheme.menuIcon("folder.badge.plus")
+            items.append(addSub)
+        }
+
         let delete = NSMenuItem(
             title: loc.s("manager.group.delete"),
             action: #selector(deleteSelectedGroup),
@@ -287,7 +337,9 @@ extension SnippetManagerViewController {
         delete.target = self
         delete.image = DevTypeTheme.menuIcon("trash")
 
-        menu.items = [edit, toggle, .separator(), delete]
+        items.append(.separator())
+        items.append(delete)
+        menu.items = items
     }
 
     // MARK: - §5.4 Keyboard handling
@@ -340,9 +392,7 @@ extension SnippetManagerViewController {
     /// Return edits the group, Delete removes it, Space toggles it.
     func handleGroupKeyDown(_ event: NSEvent) -> Bool {
         guard KeyboardNavigation.hasNoChordModifiers(event) else { return false }
-        let row = groupOutline.selectedRow
-        // Row 0 is the synthetic "All Snippets" entry — it has no group actions.
-        guard row > 0, row - 1 < groups.count else { return false }
+        guard group(atOutlineRow: groupOutline.selectedRow) != nil else { return false }
         if KeyboardNavigation.isDeleteKey(event) {
             deleteSelectedGroup()
             return true
@@ -373,6 +423,21 @@ extension SnippetManagerViewController {
         }
     }
 
+    @objc private func toggleSelectedSnippetPinned() {
+        let row = tableView.selectedRow
+        guard row >= 0, row < snippets.count else { return }
+        let id = snippets[row].id
+        let nextPinned = !snippets[row].isPinned
+        mutate(loc.s(nextPinned ? "manager.undo.pin" : "manager.undo.unpin")) { groups in
+            for gi in groups.indices {
+                if let si = groups[gi].snippets.firstIndex(where: { $0.id == id }) {
+                    groups[gi].snippets[si].isPinned = nextPinned
+                    break
+                }
+            }
+        }
+    }
+
     private func buildSnippetContextMenu(_ menu: NSMenu) {
         let row = tableView.clickedRow
         guard row >= 0, row < snippets.count else { return }
@@ -385,6 +450,14 @@ extension SnippetManagerViewController {
         edit.keyEquivalentModifierMask = []
         edit.target = self
         edit.image = DevTypeTheme.menuIcon("pencil")
+
+        let pin = NSMenuItem(
+            title: loc.s(snippet.isPinned ? "manager.snippet.unpin" : "manager.snippet.pin"),
+            action: #selector(toggleSelectedSnippetPinned),
+            keyEquivalent: ""
+        )
+        pin.target = self
+        pin.image = DevTypeTheme.menuIcon(snippet.isPinned ? "pin.slash" : "pin")
 
         let duplicate = NSMenuItem(
             title: loc.s("manager.duplicate"),
@@ -404,21 +477,25 @@ extension SnippetManagerViewController {
         delete.target = self
         delete.image = DevTypeTheme.menuIcon("trash")
 
-        var items: [NSMenuItem] = [edit, duplicate]
+        var items: [NSMenuItem] = [edit, pin, duplicate]
 
-        // "Move to Group" submenu listing every other group.
-        let currentGI = groupIndex(for: snippet.id)?.0
-        let destinations = groups.indices.filter { $0 != currentGI }
+        // "Move to Group" submenu listing every other group in tree order.
+        let currentGroupID = groupIndex(for: snippet.id).map { groups[$0.0].id }
+        let destinations = groupTree.flattenedGroupsWithDepth().filter { $0.group.id != currentGroupID }
         if !destinations.isEmpty {
             let move = NSMenuItem(title: loc.s("manager.moveToGroup"), action: nil, keyEquivalent: "")
             move.image = DevTypeTheme.menuIcon("folder")
             let submenu = NSMenu()
-            for gi in destinations {
-                let group = groups[gi]
-                let item = NSMenuItem(title: group.name, action: #selector(moveSelectedSnippetToGroup(_:)), keyEquivalent: "")
+            for entry in destinations {
+                let prefix = entry.depth > 1 ? String(repeating: "  ", count: entry.depth - 1) + "↳ " : ""
+                let item = NSMenuItem(
+                    title: prefix + entry.group.name,
+                    action: #selector(moveSelectedSnippetToGroup(_:)),
+                    keyEquivalent: ""
+                )
                 item.target = self
-                item.representedObject = group.id.uuidString
-                item.image = DevTypeTheme.menuIcon(group.symbol)
+                item.representedObject = entry.group.id.uuidString
+                item.image = DevTypeTheme.menuIcon(entry.group.symbol)
                 submenu.addItem(item)
             }
             move.submenu = submenu

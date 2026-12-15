@@ -42,12 +42,29 @@ extension EventTapEngine {
         snapshot: SnippetMatchSnapshot,
         bundleID: String? = nil
     ) -> SnippetMatch? {
+        findMatch(
+            characters: characters,
+            layout: layout,
+            allowPhysicalFallback: allowPhysicalFallback,
+            snapshot: snapshot,
+            scopeContext: ScopeMatchContext(bundleID: bundleID)
+        )
+    }
+
+    /// Allocation-lean match evaluating app, window-title, and browser-URL scopes.
+    public func findMatch(
+        characters: [Character],
+        layout: LayoutBuffer = LayoutBuffer(),
+        allowPhysicalFallback: Bool = false,
+        snapshot: SnippetMatchSnapshot,
+        scopeContext: ScopeMatchContext
+    ) -> SnippetMatch? {
         guard let decision = LayoutAwareMatcher.decide(
             composedCharacters: characters,
             layout: layout,
             matcher: snapshot.matcher,
             allowPhysicalFallback: allowPhysicalFallback,
-            bundleID: bundleID
+            scopeContext: scopeContext
         ) else {
             return nil
         }
@@ -69,7 +86,8 @@ extension EventTapEngine {
             source: source,
             eraseCount: erase,
             fieldText: decision.fieldText,
-            captures: decision.match.captures
+            captures: decision.match.captures,
+            needsURLVerification: decision.match.needsURLVerification
         )
     }
 

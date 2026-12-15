@@ -234,6 +234,26 @@ public final class ImageAttachmentStore {
         return evicted
     }
 
+    /// Requests non-blocking iCloud materialization for every evicted image referenced by
+    /// `groups`. Intended to run when opening or adopting a `.devtype` package so image
+    /// snippets materialize in the background before the user triggers or previews them.
+    public func prefetchReferencedImages(in groups: [SnippetGroup]) {
+        let referenced = Set(
+            groups
+                .flatMap(\.snippets)
+                .map(\.imagePath)
+                .filter { !$0.isEmpty && !$0.hasPrefix("/") }
+        )
+        prefetchImages(for: referenced)
+    }
+
+    /// Requests non-blocking iCloud materialization for any evicted relative image paths in `paths`.
+    public func prefetchImages(for paths: Set<String>) {
+        for path in paths.sorted() {
+            guard let url = containedURL(forImagePath: path) else { continue }
+            triggerImageMaterializationIfNeeded(at: url, imagePath: path)
+        }
+    }
     /// Drops the directory adopted by `adoptLibraryLocation`, so the store follows
     /// `SnippetStore.activeLibraryDirectory` again. Tests only: a relocation test leaves the shared
     /// store adopted onto its temp directory, which every later `.shared` caller in the process
@@ -467,6 +487,13 @@ public final class ImageAttachmentStore {
             throw StoreError.unsupportedImageType(ext.isEmpty ? sourceURL.lastPathComponent : ext)
         }
         let attributes = try? FileManager.default.attributesOfItem(atPath: sourceURL.path)
+        if attributes == nil {
+            let placeholder = Self.ubiquitousPlaceholderURL(for: sourceURL)
+            if FileManager.default.fileExists(atPath: placeholder.path)
+                || SnippetStore.isUbiquitousLocation(sourceURL) {
+                try? Self.startUbiquitousDownload(sourceURL)
+            }
+        }
         guard attributes?[.type] as? FileAttributeType == .typeRegular else {
             throw StoreError.unreadableImage(sourceURL.path)
         }
@@ -712,7 +739,11 @@ public final class ImageAttachmentStore {
     /// non-regular files (e.g. FIFOs, directories, devices), payloads above
     /// `maxImportedImageBytes`, or images failing metadata bounds.
     public func loadImage(at url: URL) -> NSImage? {
-        Self.loadBoundedImage(at: url)
+        if let image = Self.loadBoundedImage(at: url) {
+            return image
+        }
+        triggerImageMaterializationIfNeeded(at: url, imagePath: url.lastPathComponent)
+        return nil
     }
 
     public func loadImage(path: String) -> NSImage? {

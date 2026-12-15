@@ -48,7 +48,12 @@ final class P1UICompletionTests: XCTestCase {
             })
             XCTAssertEqual(
                 Set(utilityOverflow.itemTitles.dropFirst()),
-                Set([loc.s("manager.import"), loc.s("manager.export"), loc.s("manager.reset")])
+                Set([
+                    loc.s("manager.import"),
+                    loc.s("import.source.macOSTextReplacements"),
+                    loc.s("manager.export"),
+                    loc.s("manager.reset")
+                ])
             )
             for item in utilityOverflow.itemArray.dropFirst() {
                 XCTAssertTrue(item.target === controller)
@@ -63,6 +68,9 @@ final class P1UICompletionTests: XCTestCase {
                 Set([
                     loc.s("manager.bulk.enable"),
                     loc.s("manager.bulk.disable"),
+                    loc.s("manager.bulk.pin"),
+                    loc.s("manager.bulk.unpin"),
+                    loc.s("manager.bulk.manageTags"),
                     loc.s("manager.bulk.moveToGroup"),
                     loc.s("manager.bulk.duplicate"),
                     loc.s("manager.bulk.prefixSuffix"),

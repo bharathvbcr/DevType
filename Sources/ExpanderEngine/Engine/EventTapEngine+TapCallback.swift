@@ -404,12 +404,21 @@ extension EventTapEngine {
 
         // §2.1: cached matcher — one reference copy, no rebuild.
         let snapshotState = matchSnapshot
+        let canVerifyPendingURL = context.browserURL == nil
+            && snapshotState.requiresBrowserURLResolution(for: context.bundleID)
+            && browserURLBridge.canResolveURL(for: context.bundleID)
+        let scopeContext = ScopeMatchContext(
+            bundleID: context.bundleID,
+            windowTitle: context.windowTitle,
+            browserURL: context.browserURL,
+            allowPendingURLVerification: canVerifyPendingURL
+        )
         let matchResult = findMatch(
             characters: bufferCharacters,
             layout: layoutSnapshot,
             allowPhysicalFallback: allowPhysical,
             snapshot: snapshotState,
-            bundleID: context.bundleID
+            scopeContext: scopeContext
         )
 
         guard let match = matchResult else {
@@ -419,7 +428,8 @@ extension EventTapEngine {
             resolveHeldExpansionOnNoMatch(
                 typedNow: length > 0 ? unicodeStr : "",
                 isDelete: keyAction == .deleteLast,
-                prefixIndex: snapshotState.prefixIndex
+                prefixIndex: snapshotState.prefixIndex,
+                bundleID: context.bundleID
             )
             return Unmanaged.passUnretained(event)
         }
@@ -439,13 +449,15 @@ extension EventTapEngine {
         if let fieldText = match.fieldText,
            snapshotState.prefixIndex.isAmbiguous(
                trigger: fieldText,
-               caseSensitive: match.snippet.isCaseSensitive
+               caseSensitive: match.snippet.isCaseSensitive,
+               bundleID: context.bundleID
            ),
            Self.canHoldMatch(bundleID: context.bundleID) {
             holdExpansion(
                 match: match,
                 triggerText: fieldText,
-                focusPID: context.processID
+                focusPID: context.processID,
+                context: context
             )
             return Unmanaged.passUnretained(event)
         }
@@ -477,6 +489,7 @@ extension EventTapEngine {
                 trigger: match.fieldText,
                 bundleID: context.bundleID
             )
+            notifyExpansionRefused(.plannerRefused)
             return Unmanaged.passUnretained(event)
         }
 
@@ -495,6 +508,7 @@ extension EventTapEngine {
                 trigger: match.fieldText,
                 bundleID: context.bundleID
             )
+            notifyExpansionRefused(.secureInputLive)
             return Unmanaged.passUnretained(event)
         }
 
@@ -563,6 +577,7 @@ extension EventTapEngine {
         }
         let matchedSnippet = match.snippet
         let matchedCaptures = match.captures
+        let pendingURLContext: FrontmostContext? = match.needsURLVerification ? context : nil
         let tapMatchedAt = expansionEnvironment.monotonicNow()
         processingQueue.async { [weak self] in
             self?.performDeferredExpand(
@@ -576,6 +591,7 @@ extension EventTapEngine {
                 armedFocusPID: focusPID,
                 caseShape: match.caseShape,
                 captures: matchedCaptures,
+                pendingURLContext: pendingURLContext,
                 tapMatchedAt: tapMatchedAt
             )
         }

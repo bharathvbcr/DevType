@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TAG = "v0.1.4"
 DMG = "DevType-0.1.4.dmg"
 CHECKSUM = f"{DMG}.sha256"
+CLAIMS = "devtype-claims.json"
 
 GH_DOUBLE = r'''
 import json, os, pathlib, sys
@@ -117,8 +118,9 @@ class ReleaseWorkflowTests(unittest.TestCase):
     def test_publication_depends_on_full_ci(self):
         workflow = (ROOT / ".github/workflows/release.yml").read_text()
         release_job = workflow.split("\n  release:\n", 1)[1]
-        self.assertIn("needs: [ci]", release_job)
+        self.assertIn("needs: [ci, baseline-benchmark]", release_job)
         self.assertIn("uses: ./.github/workflows/ci.yml", workflow)
+        self.assertIn("uses: ./.github/workflows/baseline-benchmark.yml", workflow)
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
         self.assertIn("workflow_call:", ci)
         # One matrix job, both images. `needs: [test]` waits for every leg, and
@@ -135,6 +137,60 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", ci)
         self.assertNotIn("cancel-in-progress: true", ci)
         self.assertIn("cancel-in-progress: false", workflow)
+
+    def test_unregistered_baseline_runner_cannot_hold_or_break_a_release(self):
+        """baseline-benchmark runs on a self-hosted GUI runner that may not exist. It must be
+        opt-in, a skip must not block publication, and its result is never committed to main after publish."""
+        workflow = (ROOT / ".github/workflows/release.yml").read_text()
+        jobs = workflow.split("\njobs:\n", 1)[1]
+        bench_job = jobs.split("\n  baseline-benchmark:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("vars.BASELINE_BENCH_RUNNER == 'true'", bench_job)
+        release_job = workflow.split("\n  release:\n", 1)[1]
+        self.assertIn("always()", release_job.split("runs-on:", 1)[0])
+        self.assertIn("needs.ci.result == 'success'", release_job)
+        self.assertIn("needs.baseline-benchmark.result == 'skipped'", release_job)
+        download = release_job.split("- name: Download verified baseline benchmark artifact", 1)[1]
+        download = download.split("\n      - name:", 1)[0]
+        self.assertIn("if: needs.baseline-benchmark.result == 'success'", download)
+        self.assertNotIn("cp benchmark-artifacts/macos-text-replacement-baseline.json dist/", release_job.split(
+            'if [[ "${BASELINE_BENCH_RESULT}" == "success" ]]', 1)[0])
+        self.assertNotIn("HEAD:main", workflow)
+        self.assertNotIn("git push", workflow)
+        # Same artifact action family on both ends of the hand-off.
+        self.assertRegex(release_job, r"actions/download-artifact@[0-9a-f]{40} # v7\.")
+        bench = (ROOT / ".github/workflows/baseline-benchmark.yml").read_text()
+        self.assertRegex(bench, r"actions/upload-artifact@[0-9a-f]{40} # v7\.")
+        # Called from release.yml; a push:tags trigger ran it twice per tag.
+        on_block = bench.split("\non:\n", 1)[1].split("\nconcurrency:", 1)[0]
+        self.assertNotIn("push:", on_block)
+        self.assertIn("workflow_call:", on_block)
+
+    def test_homebrew_cask_update_is_advisory_and_starts_from_main(self):
+        """The cask write runs after the release is public. A refused write to main (branch
+        protection, a concurrent edit) must not turn a published release red, and the edit must
+        start from main's cask: the tag checkout's copy would revert anything main changed since."""
+        workflow = (ROOT / ".github/workflows/release.yml").read_text()
+        release_job = workflow.split("\n  release:\n", 1)[1]
+        step = release_job.split("- name: Update Homebrew Cask", 1)[1].split("\n      - name:", 1)[0]
+        self.assertIn("continue-on-error: true", step)
+        self.assertIn("contents/Casks/devtype.rb?ref=main", step)
+        self.assertNotIn("dist Casks/devtype.rb", step)
+        fetch = step.index("contents/Casks/devtype.rb?ref=main")
+        self.assertLess(fetch, step.index("./Scripts/update-homebrew-cask.sh"))
+        self.assertLess(release_job.index("- name: Verify draft and publish release"),
+                        release_job.index("- name: Update Homebrew Cask"))
+
+    def test_provenance_covers_every_published_asset(self):
+        workflow = (ROOT / ".github/workflows/release.yml").read_text()
+        release_job = workflow.split("\n  release:\n", 1)[1]
+        subjects = release_job.split("- name: Collect provenance subjects", 1)[1].split("- name: Attest", 1)[0]
+        for path in ("dist/DevType-*.dmg", "dist/DevType-*.dmg.sha256",
+                     "docs/benchmarks/devtype-claims.json", "dist/macos-text-replacement-baseline.json"):
+            self.assertIn(path, subjects)
+        self.assertIn("subject-path: ${{ steps.provenance-subjects.outputs.paths }}", release_job)
+        attest = release_job.index("- name: Attest build provenance")
+        self.assertLess(release_job.index("- name: Collect provenance subjects"), attest)
+        self.assertLess(attest, release_job.index("- name: Verify draft and publish release"))
 
     def test_tag_push_does_not_start_a_second_ci_suite(self):
         """Release already calls CI. A parallel `on.push.tags` suite contended
@@ -167,6 +223,29 @@ class ReleaseWorkflowTests(unittest.TestCase):
         hygiene = (ROOT / "Scripts/ci-hygiene.sh").read_text()
         self.assertIn("ci-release-fixtures.sh", hygiene)
 
+    def test_release_workflow_enforces_signing_notarization_and_provenance(self):
+        workflow = (ROOT / ".github/workflows/release.yml").read_text()
+        release_job = workflow.split("\n  release:\n", 1)[1]
+        self.assertIn("environment: release", release_job)
+        self.assertIn("runs-on: macos-26", release_job)
+        self.assertIn("DEVTYPE_REQUIRE_FOUNDATION_MODELS: '1'", release_job)
+        self.assertIn("id-token: write", release_job)
+        self.assertIn("attestations: write", release_job)
+        self.assertNotIn("DEVTYPE_ALLOW_UNTRUSTED_RELEASE", release_job)
+        self.assertNotIn("DEVTYPE_SKIP_AUTO_CERT", release_job)
+        self.assertNotIn("DEVTYPE_SKIP_NOTARIZE", release_job)
+        self.assertIn("security create-keychain", release_job)
+        self.assertIn("security set-key-partition-list", release_job)
+        self.assertIn("xcrun notarytool store-credentials", release_job)
+        self.assertIn("if: always()", release_job)
+        self.assertIn("security delete-keychain", release_job)
+        self.assertRegex(
+            release_job,
+            r"uses:\s+actions/attest-build-provenance@[0-9a-f]{40}\b",
+        )
+        self.assertIn("dist/DevType-*.dmg", release_job)
+        self.assertIn("dist/DevType-*.dmg.sha256", release_job)
+
 
 class PublicationTests(unittest.TestCase):
     def setUp(self):
@@ -179,6 +258,59 @@ class PublicationTests(unittest.TestCase):
         notes = self.repo / "docs/releases"
         notes.mkdir(parents=True)
         (notes / f"{TAG}.md").write_text("# DevType v0.1.4\n\nCurated notes.\n")
+        swift_dir = self.repo / "Sources/ExpanderEngine/AI"
+        swift_dir.mkdir(parents=True)
+        (swift_dir / "AITransformKind.swift").write_text(
+            "public enum AITransformKind {\n"
+            "    public var requiresModel: Bool {\n"
+            "        switch self {\n"
+            "        case .removeMarkdown:\n"
+            "            return false\n"
+            "        case .proofread:\n"
+            "            return true\n"
+            "        }\n"
+            "    }\n"
+            "}\n"
+        )
+        claims_dir = self.repo / "docs/benchmarks"
+        claims_dir.mkdir(parents=True)
+        (claims_dir / CLAIMS).write_text(
+            json.dumps(
+                {
+                    "schemaVersion": 1,
+                    "version": TAG[1:],
+                    "tag": TAG,
+                    "commit": "0" * 40,
+                    "generatedAt": "2026-10-14T00:00:00Z",
+                    "minMacOS": "14.0",
+                    "aiModelMinMacOS": "26.0",
+                    "capabilities": {
+                        "localTransforms": ["removeMarkdown"],
+                        "modelTransforms": ["proofread"],
+                        "totalTransforms": 2,
+                        "localTransformCount": 1,
+                        "modelTransformCount": 1,
+                        "requiresModelSource": "Sources/ExpanderEngine/AI/AITransformKind.swift",
+                    },
+                    "benchmarks": {
+                        "configuration": "release",
+                        "recordedDate": "2026-10-14",
+                        "source": "Tests/ExpanderEngineTests/AuditBenchmarkTests.swift",
+                        "metrics": {
+                            "p3_matcher_20k_keystrokes": {
+                                "label": "P3 matcher x20k keystrokes (longest 61)",
+                                "measuredMs": 1.69,
+                                "ceilingMs": 40,
+                                "unit": "ms",
+                                "method": "min-of-5",
+                            }
+                        },
+                    },
+                },
+                indent=2,
+            )
+            + "\n"
+        )
         (self.repo / ".gitignore").write_text("dist/\n")
         self.git("init", "-q")
         self.git("config", "user.name", "Release Test")
@@ -253,14 +385,16 @@ class PublicationTests(unittest.TestCase):
         publish = next(i for i, c in enumerate(calls) if "--draft=false" in c)
         self.assertTrue(any(c[:2] == ["release", "download"] and DMG in c for c in calls[:publish]))
         self.assertTrue(any(c[:2] == ["release", "download"] and CHECKSUM in c for c in calls[:publish]))
+        self.assertTrue(any(c[:2] == ["release", "download"] and CLAIMS in c for c in calls[:publish]))
         self.assertTrue(any(c[:2] == ["release", "download"] and DMG in c for c in calls[publish + 1:]))
         self.assertTrue(any(c[:2] == ["release", "download"] and CHECKSUM in c for c in calls[publish + 1:]))
-        self.assertEqual(self.state["assets"], [DMG, CHECKSUM])
+        self.assertTrue(any(c[:2] == ["release", "download"] and CLAIMS in c for c in calls[publish + 1:]))
+        self.assertEqual(self.state["assets"], [DMG, CHECKSUM, CLAIMS])
         self.assertFalse(self.state["draft"])
 
     def test_publish_accepts_reversed_asset_order(self):
         self.publish("reverse_asset_order")
-        self.assertEqual(self.state["assets"], [CHECKSUM, DMG])
+        self.assertEqual(self.state["assets"], [CLAIMS, CHECKSUM, DMG])
         self.assertFalse(self.state["draft"])
 
     def test_failed_draft_can_be_retried(self):
@@ -313,29 +447,38 @@ class PublicationTests(unittest.TestCase):
         has to fail here, not report success.
         """
         stale_dmg = b"stale published DMG"
-        stale_checksum = f"{hashlib.sha256(stale_dmg).hexdigest()}  {DMG}\n".encode("utf-8")
+        stale_checksum = f"{hashlib.sha256(stale_dmg).hexdigest()}  {DMG}\n".encode()
+        stale_claims = b'{"stale":true}\n'
         self.state.update(
             exists=True,
             draft=False,
             body="stale notes",
-            assets=[DMG, CHECKSUM],
-            uploaded_files={DMG: stale_dmg.hex(), CHECKSUM: stale_checksum.hex()},
+            assets=[DMG, CHECKSUM, CLAIMS],
+            uploaded_files={
+                DMG: stale_dmg.hex(),
+                CHECKSUM: stale_checksum.hex(),
+                CLAIMS: stale_claims.hex(),
+            },
         )
         new_dmg = b"hot-patched fixture DMG"
         self.write_dist_artifacts(new_dmg)
         new_checksum = (self.repo / "dist" / CHECKSUM).read_bytes()
+        new_claims = (self.repo / "docs/benchmarks" / CLAIMS).read_bytes()
         output = self.publish(extra_env={"DEVTYPE_ALLOW_REPUBLISH": "1"})
         calls = self.state["calls"]
         self.assertTrue(any(c[:2] == ["release", "edit"] for c in calls), "notes must be replaced")
-        self.assertTrue(any(c[:2] == ["release", "upload"] for c in calls), "DMG and checksum must be replaced")
+        self.assertTrue(any(c[:2] == ["release", "upload"] for c in calls), "DMG, checksum, and claims must be replaced")
         self.assertTrue(any(c[:2] == ["release", "download"] and DMG in c for c in calls),
                         "the replacement DMG must be downloaded back and compared")
         self.assertTrue(any(c[:2] == ["release", "download"] and CHECKSUM in c for c in calls),
                         "the replacement checksum must be downloaded back and compared")
+        self.assertTrue(any(c[:2] == ["release", "download"] and CLAIMS in c for c in calls),
+                        "the replacement claims JSON must be downloaded back and compared")
         self.assertEqual(self.state["body"], (self.repo / f"docs/releases/{TAG}.md").read_text())
-        self.assertEqual(self.state["assets"], [DMG, CHECKSUM])
+        self.assertEqual(self.state["assets"], [DMG, CHECKSUM, CLAIMS])
         self.assertEqual(bytes.fromhex(self.state["uploaded_files"][DMG]), new_dmg)
         self.assertEqual(bytes.fromhex(self.state["uploaded_files"][CHECKSUM]), new_checksum)
+        self.assertEqual(bytes.fromhex(self.state["uploaded_files"][CLAIMS]), new_claims)
         # Never silently: the operator has to see what this did to a public release.
         self.assertIn("replacing the published", output)
         self.assertIn("different bytes under the same version", output)
@@ -398,7 +541,7 @@ class PublicationTests(unittest.TestCase):
 
     def test_transient_download_recovers(self):
         self.publish("transient_download")
-        self.assertEqual(self.state["downloads"], 6)
+        self.assertEqual(self.state["downloads"], 8)
 
     def test_transient_upload_recovers(self):
         self.publish("transient_upload")
@@ -439,6 +582,14 @@ class PublicationTests(unittest.TestCase):
         (self.repo / "uncommitted.txt").write_text("uncommitted")
         self.publish(success=False)
         self.assertEqual(self.state["calls"], [])
+
+    def test_publishes_verified_benchmark_json_alongside_dmg(self):
+        benchmark = self.repo / "dist/macos-text-replacement-baseline.json"
+        benchmark.write_text('{"schemaVersion":1,"status":"verified"}\n')
+        self.publish()
+        self.assertFalse(self.state["draft"])
+        self.assertIn("macos-text-replacement-baseline.json", self.state["assets"])
+        self.assertIn("macos-text-replacement-baseline.json", self.state["uploaded_files"])
 
 
 if __name__ == "__main__":

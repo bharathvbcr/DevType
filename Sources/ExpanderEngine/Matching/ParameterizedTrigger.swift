@@ -335,6 +335,10 @@ public struct ParameterizedTriggerMatcher {
     /// Evaluates parameterized triggers on delimiter completion against `chars` (bounded by the
     /// 64-character ring buffer). Honors `CompiledDelimiterSet`, left word boundaries, and `AppScoped`.
     public func match(characters chars: [Character], bundleID: String? = nil) -> AbbreviationMatch? {
+        match(characters: chars, scopeContext: ScopeMatchContext(bundleID: bundleID))
+    }
+
+    public func match(characters chars: [Character], scopeContext: ScopeMatchContext) -> AbbreviationMatch? {
         // Minimum possible match: 2-char prefix + 1-char slot + 1-char trailing delimiter = 4 chars.
         let n = chars.count
         guard !isEmpty, n >= 4 else { return nil }
@@ -362,7 +366,7 @@ public struct ParameterizedTriggerMatcher {
 
                 if leftBoundaryOK {
                     for compiled in candidates {
-                        guard compiled.snippet.appliesTo(bundleID: bundleID) else { continue }
+                        guard compiled.snippet.appliesTo(context: scopeContext) else { continue }
                         guard Self.isDelimiter(trailingChar, for: compiled) else { continue }
                         if let captured = Self.evaluate(compiled, in: chars, start: start, end: abbrevEnd) {
                             let matchedText = String(chars[start..<abbrevEnd])
@@ -373,7 +377,8 @@ public struct ParameterizedTriggerMatcher {
                                 terminator: terminator,
                                 triggerLength: matchedText.count,
                                 matchedText: matchedText,
-                                captures: captured
+                                captures: captured,
+                                needsURLVerification: compiled.snippet.requiresDeferredURLVerification(for: scopeContext)
                             )
                         }
                     }

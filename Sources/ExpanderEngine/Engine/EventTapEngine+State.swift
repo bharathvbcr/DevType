@@ -61,6 +61,9 @@ extension EventTapEngine {
             matchStateLock.unlock()
 
             logOverlongTriggers(in: snapshot)
+            if snapshot.hasAnyURLScopedSnippets {
+                scheduleBrowserURLRefreshIfNeeded(for: frontmostContext, snapshot: snapshot)
+            }
         }
     }
 

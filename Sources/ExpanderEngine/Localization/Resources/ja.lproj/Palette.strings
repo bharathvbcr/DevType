@@ -37,6 +37,7 @@
 "search.count" = "%d / %d";
 "search.empty.title" = "一致なし";
 "search.empty.subtitle" = "「明日」「フォーマルに」、またはスニペットのトリガーを試してください。";
+"palette.section.pinned" = "ピン留め";
 "palette.section.commands" = "コマンド";
 "palette.section.ai" = "AI";
 "palette.section.snippets" = "スニペット";
@@ -237,6 +238,10 @@
 "palette.command.createSnippetFromClipboard.detail" = "現在のクリップボードのテキストを新しいスニペットとして保存";
 "palette.action.run" = "スニペットを実行";
 "palette.action.copy" = "クリップボードにコピー";
+"palette.action.pin" = "スニペットをピン留め";
+"palette.action.unpin" = "スニペットのピン留めを解除";
+"palette.snippet.pinned.toast" = "「%@」をピン留めしました";
+"palette.snippet.unpinned.toast" = "「%@」のピン留めを解除しました";
 "palette.action.edit" = "スニペットを編集";
 "palette.action.duplicate" = "スニペットを複製";
 "palette.action.delete" = "スニペットを削除";

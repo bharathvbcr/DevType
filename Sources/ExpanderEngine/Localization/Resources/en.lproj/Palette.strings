@@ -37,6 +37,7 @@
 "search.count" = "%d of %d";
 "search.empty.title" = "No matches";
 "search.empty.subtitle" = "Try “tomorrow”, “make formal”, or a snippet trigger.";
+"palette.section.pinned" = "Pinned";
 "palette.section.commands" = "Commands";
 "palette.section.ai" = "AI";
 "palette.section.snippets" = "Snippets";
@@ -239,6 +240,10 @@
 "palette.command.createSnippetFromClipboard.detail" = "Save current clipboard text as a new snippet";
 "palette.action.run" = "Run Snippet";
 "palette.action.copy" = "Copy to Clipboard";
+"palette.action.pin" = "Pin Snippet";
+"palette.action.unpin" = "Unpin Snippet";
+"palette.snippet.pinned.toast" = "Pinned “%@”";
+"palette.snippet.unpinned.toast" = "Unpinned “%@”";
 "palette.action.edit" = "Edit Snippet";
 "palette.action.duplicate" = "Duplicate Snippet";
 "palette.action.delete" = "Delete Snippet";

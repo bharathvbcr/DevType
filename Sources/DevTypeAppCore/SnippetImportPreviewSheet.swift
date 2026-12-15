@@ -46,11 +46,28 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         onConfirm: @escaping (SnippetImportMode) -> Void,
         onCancel: (() -> Void)? = nil
     ) {
+        present(
+            from: window,
+            previewSet: previewSet,
+            recomputePreviewSet: nil,
+            onConfirmPlan: { mode, _ in onConfirm(mode) },
+            onCancel: onCancel
+        )
+    }
+
+    public static func present(
+        from window: NSWindow?,
+        previewSet: SnippetStore.ImportPreviewSet,
+        recomputePreviewSet: ((SnippetImporter.ImportPlan) -> SnippetStore.ImportPreviewSet)? = nil,
+        onConfirmPlan: @escaping (SnippetImportMode, SnippetImporter.ImportPlan) -> Void,
+        onCancel: (() -> Void)? = nil
+    ) {
         if presenter.isOpen { return }
 
         let vc = SnippetImportPreviewSheet(
             previewSet: previewSet,
-            onConfirm: onConfirm,
+            recomputePreviewSet: recomputePreviewSet,
+            onConfirmPlan: onConfirmPlan,
             onCancel: onCancel,
             onDismiss: { afterDismiss in
                 presenter.dismiss(afterDismiss: afterDismiss)
@@ -61,8 +78,8 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         let title = LocalizationManager.shared.s("import.preview.title")
         sheetWindow.title = title
         sheetWindow.styleMask = [.titled, .closable, .resizable]
-        sheetWindow.setContentSize(NSSize(width: 700, height: 540))
-        sheetWindow.minSize = NSSize(width: 560, height: 420)
+        sheetWindow.setContentSize(NSSize(width: 740, height: 560))
+        sheetWindow.minSize = NSSize(width: 580, height: 420)
         DevTypeTheme.styleWindow(sheetWindow, title: title)
         sheetWindow.submitHandler = { [weak vc] in
             vc?.confirmFromKeyboard()
@@ -141,20 +158,24 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         }
     }
 
-    private let previewSet: SnippetStore.ImportPreviewSet
-    private let onConfirm: (SnippetImportMode) -> Void
+    private let basePreviewSet: SnippetStore.ImportPreviewSet
+    private let recomputePreviewSet: ((SnippetImporter.ImportPlan) -> SnippetStore.ImportPreviewSet)?
+    private var previewSet: SnippetStore.ImportPreviewSet
+    private let onConfirmPlan: (SnippetImportMode, SnippetImporter.ImportPlan) -> Void
     private let onCancel: (() -> Void)?
     private let onDismiss: (((() -> Void)?) -> Void)?
     private let loc = LocalizationManager.shared
 
     private let modeStrip = NSStackView()
     private var modeCards: [ImportModeCardView] = []
+    private var countLabel: NSTextField?
     private var confirmButton: CapsuleButton?
     private let tabControl = NSSegmentedControl()
     private let filterStack = NSStackView()
     private var filterButtons: [(filter: DiagnosticFilter, button: ThemedButton)] = []
     private let tableView = NSTableView()
     private var exportButton: CapsuleButton?
+    private var restoreExcludedButton: ThemedButton?
     private var cancelButton: CapsuleButton?
     private let keyViewLoopCoordinator = KeyViewLoopCoordinator()
     private let emptyDiagnosticsLabel = NSTextField(labelWithString: "")
@@ -166,8 +187,20 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
     private(set) var selectedMode: SnippetImportMode = .merge
     private(set) var activeTab: ActiveTab = .importable
     private(set) var activeFilter: DiagnosticFilter = .all
+    private(set) var excludedSnippetIDs: Set<UUID> = []
+    private(set) var tokenRemediations: [UUID: [String: SnippetImporter.ImportRemediationAction]] = [:]
+    private var rowActionControls: [NSView] = []
+    private var rowActionHandlers: [ObjectIdentifier: () -> Void] = [:]
     private var didConfirm = false
     private var didCancel = false
+
+    /// Immutable plan snapshot derived from the user's current exclusions and quick-fix remediations.
+    var currentPlan: SnippetImporter.ImportPlan {
+        basePreviewSet.plan.applyingRemediations(
+            excludedSnippetIDs: excludedSnippetIDs,
+            tokenRemediations: tokenRemediations
+        )
+    }
 
     var activePreview: SnippetStore.ImportPreview {
         previewSet.preview(for: selectedMode)
@@ -177,14 +210,32 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         activePreview
     }
 
-    init(
+    convenience init(
         previewSet: SnippetStore.ImportPreviewSet,
         onConfirm: @escaping (SnippetImportMode) -> Void,
         onCancel: (() -> Void)?,
         onDismiss: (((() -> Void)?) -> Void)? = nil
     ) {
+        self.init(
+            previewSet: previewSet,
+            recomputePreviewSet: nil,
+            onConfirmPlan: { mode, _ in onConfirm(mode) },
+            onCancel: onCancel,
+            onDismiss: onDismiss
+        )
+    }
+
+    init(
+        previewSet: SnippetStore.ImportPreviewSet,
+        recomputePreviewSet: ((SnippetImporter.ImportPlan) -> SnippetStore.ImportPreviewSet)? = nil,
+        onConfirmPlan: @escaping (SnippetImportMode, SnippetImporter.ImportPlan) -> Void,
+        onCancel: (() -> Void)?,
+        onDismiss: (((() -> Void)?) -> Void)? = nil
+    ) {
+        self.basePreviewSet = previewSet
+        self.recomputePreviewSet = recomputePreviewSet
         self.previewSet = previewSet
-        self.onConfirm = onConfirm
+        self.onConfirmPlan = onConfirmPlan
         self.onCancel = onCancel
         self.onDismiss = onDismiss
         super.init(nibName: nil, bundle: nil)
@@ -244,6 +295,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
             color: DevTypeTheme.textSecondary
         )
         countLabel.translatesAutoresizingMaskIntoConstraints = false
+        self.countLabel = countLabel
 
         // MARK: Three-Column Selectable Mode Comparison Strip
         modeStrip.orientation = .horizontal
@@ -322,6 +374,21 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         exportBtn.setAccessibilityLabel(loc.s("import.preview.exportReport"))
         exportButton = exportBtn
 
+        let restoreBtn = ThemedButton(
+            background: nil,
+            borderWidth: 1,
+            cornerRadius: 11
+        )
+        restoreBtn.title = loc.s("import.preview.action.restoreExcluded", 0)
+        restoreBtn.target = self
+        restoreBtn.action = #selector(restoreExcludedTapped)
+        restoreBtn.isBordered = false
+        restoreBtn.dtBindFont(style: .caption2, weight: .semibold)
+        restoreBtn.setAccessibilityLabel(loc.s("import.preview.action.restoreExcluded", 0))
+        restoreBtn.isHidden = true
+        restoreBtn.translatesAutoresizingMaskIntoConstraints = false
+        restoreExcludedButton = restoreBtn
+
         let cancelBtn = CapsuleButton(
             title: loc.s("common.cancel"),
             style: .secondary,
@@ -346,6 +413,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         actionButtonsRow.translatesAutoresizingMaskIntoConstraints = false
 
         footerBar.addSubview(exportBtn)
+        footerBar.addSubview(restoreBtn)
         footerBar.addSubview(actionButtonsRow)
 
         root.addSubview(header)
@@ -409,6 +477,10 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
 
             exportBtn.leadingAnchor.constraint(equalTo: footerBar.leadingAnchor, constant: 20),
             exportBtn.centerYAnchor.constraint(equalTo: footerBar.centerYAnchor),
+
+            restoreBtn.leadingAnchor.constraint(equalTo: exportBtn.trailingAnchor, constant: 10),
+            restoreBtn.centerYAnchor.constraint(equalTo: footerBar.centerYAnchor),
+            restoreBtn.heightAnchor.constraint(equalToConstant: 24),
 
             actionButtonsRow.trailingAnchor.constraint(equalTo: footerBar.trailingAnchor, constant: -20),
             actionButtonsRow.centerYAnchor.constraint(equalTo: footerBar.centerYAnchor)
@@ -502,13 +574,98 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
             card.isSelected = (card.mode == selectedMode)
         }
         confirmButton?.title = Self.confirmButtonTitle(for: current, loc: loc)
+        confirmButton?.isEnabled = current.plan.snippetCount > 0
         tabControl.setLabel(
             loc.s("import.preview.tab.importable", current.items.count),
             forSegment: ActiveTab.importable.rawValue
         )
+        tabControl.setLabel(
+            loc.s("import.preview.tab.diagnostics", current.diagnostics.count),
+            forSegment: ActiveTab.diagnostics.rawValue
+        )
         if activeTab == .importable {
-            tableView.reloadData()
+            reloadTableAndLoop()
         }
+    }
+
+    // MARK: - Interactive Remediation
+
+    /// Toggles exclusion of an individual snippet from the import plan and updates all projections.
+    func toggleExcludeSnippet(_ snippetID: UUID) {
+        if excludedSnippetIDs.contains(snippetID) {
+            excludedSnippetIDs.remove(snippetID)
+        } else {
+            excludedSnippetIDs.insert(snippetID)
+        }
+        refreshRemediatedPreview()
+    }
+
+    /// Applies a quick-fix remediation to a flagged placeholder token on a snippet and updates all projections.
+    func applyRemediation(
+        _ action: SnippetImporter.ImportRemediationAction,
+        for snippetID: UUID,
+        token: String
+    ) {
+        var perSnippet = tokenRemediations[snippetID] ?? [:]
+        perSnippet[token] = action
+        tokenRemediations[snippetID] = perSnippet
+        refreshRemediatedPreview()
+    }
+
+    /// Restores all user-excluded snippets back into the preview plan.
+    func restoreExcludedSnippets() {
+        guard !excludedSnippetIDs.isEmpty else { return }
+        excludedSnippetIDs.removeAll()
+        refreshRemediatedPreview()
+    }
+
+    static func defaultFieldName(for token: String) -> String {
+        let trimmed = token
+            .trimmingCharacters(in: CharacterSet(charactersIn: "{}% "))
+            .split(whereSeparator: { $0 == ":" || $0 == " " || $0 == "|" })
+            .first
+            .map(String.init) ?? ""
+        let cleaned = trimmed.filter { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }
+        return cleaned.isEmpty ? "Field" : cleaned.capitalized
+    }
+
+    private func refreshRemediatedPreview() {
+        let updatedPlan = currentPlan
+        if excludedSnippetIDs.isEmpty && tokenRemediations.isEmpty {
+            previewSet = basePreviewSet
+        } else if let recomputePreviewSet {
+            previewSet = recomputePreviewSet(updatedPlan)
+        } else {
+            previewSet = SnippetStore.previewImportAllModes(updatedPlan, against: [])
+        }
+
+        if isViewLoaded {
+            countLabel?.stringValue = loc.s(
+                "import.preview.count.withSource",
+                preview.plan.snippetCount,
+                preview.plan.groupCount,
+                preview.plan.kind.rawValue
+            )
+            let excludedCount = excludedSnippetIDs.count
+            let restoreTitle = loc.s("import.preview.action.restoreExcluded", excludedCount)
+            restoreExcludedButton?.title = restoreTitle
+            restoreExcludedButton?.setAccessibilityLabel(restoreTitle)
+            restoreExcludedButton?.isHidden = excludedCount == 0
+            buildModeCards()
+            buildFilterChips()
+            if !filterButtons.contains(where: { $0.filter == activeFilter }) {
+                activeFilter = .all
+            }
+            syncModeSelectionUI()
+            syncTabAndFilterUI()
+        }
+    }
+
+    private func reloadTableAndLoop() {
+        rowActionControls.removeAll()
+        rowActionHandlers.removeAll()
+        tableView.reloadData()
+        rebuildKeyViewLoop()
     }
 
     private func buildFilterChips() {
@@ -568,8 +725,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         filterStack.isHidden = !showingDiagnostics
         emptyDiagnosticsLabel.isHidden = !(showingDiagnostics && filteredDiagnostics.isEmpty)
         updateFilterChipStyles()
-        tableView.reloadData()
-        rebuildKeyViewLoop()
+        reloadTableAndLoop()
     }
 
     func focusInitialControl() {
@@ -579,13 +735,14 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
     @discardableResult
     func rebuildKeyViewLoop(in window: NSWindow? = nil) -> [NSView] {
         let toolbarSection: [NSView] = [tabControl] + filterButtons.map(\.button)
-        let footerSection: [NSView] = [exportButton, cancelButton, confirmButton].compactMap { $0 }
+        let footerSection: [NSView] = [exportButton, restoreExcludedButton, cancelButton, confirmButton].compactMap { $0 }
         let targetWindow = window ?? (isViewLoaded ? view.window : nil)
         return keyViewLoopCoordinator.update(
             sections: [
                 modeCards,
                 toolbarSection,
                 [tableView],
+                rowActionControls,
                 footerSection
             ],
             in: targetWindow,
@@ -653,7 +810,25 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         syncTabAndFilterUI()
     }
 
+    @objc private func restoreExcludedTapped() {
+        restoreExcludedSnippets()
+    }
+
+    /// The report the Export Report button writes: the plan as it would be committed now,
+    /// with the user's exclusions and quick-fix remediations applied.
+    var exportReportResult: SnippetImporter.ImportResult {
+        currentPlan.result
+    }
+
     @objc private func exportReportTapped() {
+        Self.presentExportReportPanel(for: exportReportResult, from: view.window, loc: loc)
+    }
+
+    static func presentExportReportPanel(
+        for result: SnippetImporter.ImportResult,
+        from hostWindow: NSWindow?,
+        loc: LocalizationManager = .shared
+    ) {
         let panel = NSSavePanel()
         panel.title = loc.s("import.preview.exportReport.title")
         panel.prompt = loc.s("import.preview.exportReport.prompt")
@@ -662,17 +837,15 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         panel.canCreateDirectories = true
         panel.isExtensionHidden = false
 
-        let reportText = SnippetImporter.formatMigrationReport(for: preview.plan, loc: loc)
-        let hostWindow = view.window
-        let handleResponse: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+        let reportText = SnippetImporter.formatMigrationReport(for: result, loc: loc)
+        let handleResponse: (NSApplication.ModalResponse) -> Void = { response in
             guard response == .OK, let url = panel.url else { return }
             do {
                 try reportText.write(to: url, atomically: true, encoding: .utf8)
             } catch {
-                guard let self else { return }
                 DevTypeAlert.warn(
-                    title: self.loc.s("import.preview.exportReport.failed.title"),
-                    message: self.loc.s("import.preview.exportReport.failed.message"),
+                    title: loc.s("import.preview.exportReport.failed.title"),
+                    message: loc.s("import.preview.exportReport.failed.message"),
                     window: hostWindow
                 )
             }
@@ -757,15 +930,17 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
     }
 
     @objc private func confirmTapped() {
+        let finalPlan = currentPlan
+        guard finalPlan.snippetCount > 0 else { return }
         didConfirm = true
         let mode = selectedMode
         if let onDismiss {
-            onDismiss { [onConfirm] in
-                onConfirm(mode)
+            onDismiss { [onConfirmPlan] in
+                onConfirmPlan(mode, finalPlan)
             }
         } else {
             closeSheet()
-            onConfirm(mode)
+            onConfirmPlan(mode, finalPlan)
         }
     }
 
@@ -792,6 +967,29 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         case .diagnostics:
             return filteredDiagnostics.count
         }
+    }
+
+    func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
+        let snapshot = ThemeEngine.shared.snapshot
+        switch activeTab {
+        case .importable:
+            return snapshot.rowHeight(base: 52)
+        case .diagnostics:
+            let rows = filteredDiagnostics
+            guard rows.indices.contains(row) else { return snapshot.rowHeight(base: 52) }
+            let diagnostic = rows[row]
+            if isActionableDiagnostic(diagnostic) {
+                return snapshot.rowHeight(base: 92)
+            }
+            if diagnostic.beforePreview != nil || diagnostic.afterPreview != nil {
+                return snapshot.rowHeight(base: 72)
+            }
+            return snapshot.rowHeight(base: 52)
+        }
+    }
+
+    private func isActionableDiagnostic(_ diagnostic: SnippetImporter.ImportDiagnostic) -> Bool {
+        diagnostic.severity == .downgraded && diagnostic.snippetID != nil
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
@@ -848,7 +1046,16 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         let statusPill = PillBadgeView(text: statusText, tint: statusTint, showsDot: true)
         statusPill.translatesAutoresizingMaskIntoConstraints = false
 
-        let trailingStack = NSStackView(views: [statusPill])
+        let excludeBtn = makeRowActionButton(
+            title: loc.s("import.preview.action.exclude"),
+            accessibilityLabel: loc.s("import.preview.action.exclude.accessibility", item.snippet.displayTitle),
+            handler: { [weak self] in
+                self?.toggleExcludeSnippet(item.snippet.id)
+            }
+        )
+        rowActionControls.append(excludeBtn)
+
+        let trailingStack = NSStackView(views: [statusPill, excludeBtn])
         trailingStack.orientation = .horizontal
         trailingStack.spacing = 6
         trailingStack.alignment = .centerY
@@ -885,6 +1092,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         cell.setAccessibilityElement(true)
         cell.setAccessibilityRole(.row)
         cell.setAccessibilityLabel("\(item.snippet.triggerKeyword), \(item.snippet.displayTitle), \(item.groupName), \(accessibilitySuffix)")
+        rebuildKeyViewLoop()
         return cell
     }
 
@@ -910,7 +1118,20 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
 
         let groupRow = makeGroupMetadataRow(groupName: diagnostic.groupName)
 
-        let textStack = NSStackView(views: [titleLabel, groupRow])
+        var textViews: [NSView] = [titleLabel, groupRow]
+        if let previewText = formattedBeforeAfterPreview(for: diagnostic) {
+            let previewLabel = DevTypeTheme.makeLabel(
+                previewText,
+                style: .micro,
+                weight: .regular,
+                family: .monospaced,
+                color: DevTypeTheme.textSecondary
+            )
+            previewLabel.lineBreakMode = .byTruncatingTail
+            textViews.append(previewLabel)
+        }
+
+        let textStack = NSStackView(views: textViews)
         textStack.orientation = .vertical
         textStack.alignment = .leading
         textStack.spacing = 2
@@ -944,22 +1165,144 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         cell.addSubview(textStack)
         cell.addSubview(reasonBadge)
 
-        NSLayoutConstraint.activate([
-            triggerPill.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 12),
-            triggerPill.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+        if isActionableDiagnostic(diagnostic), let snippetID = diagnostic.snippetID {
+            var quickFixButtons: [NSView] = []
+            if let token = diagnostic.sourceToken {
+                let fieldName = Self.defaultFieldName(for: token)
+                let fillBtn = makeRowActionButton(
+                    title: loc.s("import.preview.remediation.convertToFillIn"),
+                    accessibilityLabel: loc.s("import.preview.remediation.convertToFillIn.accessibility", token),
+                    handler: { [weak self] in
+                        self?.applyRemediation(
+                            .convertToFillText(fieldName: fieldName),
+                            for: snippetID,
+                            token: token
+                        )
+                    }
+                )
+                let stripBtn = makeRowActionButton(
+                    title: loc.s("import.preview.remediation.stripToken"),
+                    accessibilityLabel: loc.s("import.preview.remediation.stripToken.accessibility", token),
+                    handler: { [weak self] in
+                        self?.applyRemediation(.stripToken, for: snippetID, token: token)
+                    }
+                )
+                let keepBtn = makeRowActionButton(
+                    title: loc.s("import.preview.remediation.keepLiteral"),
+                    accessibilityLabel: loc.s("import.preview.remediation.keepLiteral.accessibility", token),
+                    handler: { [weak self] in
+                        self?.applyRemediation(.keepLiteral, for: snippetID, token: token)
+                    }
+                )
+                quickFixButtons.append(contentsOf: [fillBtn, stripBtn, keepBtn])
+            }
+            let excludeBtn = makeRowActionButton(
+                title: loc.s("import.preview.action.exclude"),
+                accessibilityLabel: loc.s("import.preview.action.exclude.accessibility", diagnostic.displayTitle),
+                handler: { [weak self] in
+                    self?.toggleExcludeSnippet(snippetID)
+                }
+            )
+            quickFixButtons.append(excludeBtn)
+            rowActionControls.append(contentsOf: quickFixButtons)
 
-            textStack.leadingAnchor.constraint(equalTo: triggerPill.trailingAnchor, constant: 12),
-            textStack.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-            textStack.trailingAnchor.constraint(lessThanOrEqualTo: reasonBadge.leadingAnchor, constant: -12),
+            let actionsStack = NSStackView(views: quickFixButtons)
+            actionsStack.orientation = .horizontal
+            actionsStack.spacing = 6
+            actionsStack.alignment = .centerY
+            actionsStack.translatesAutoresizingMaskIntoConstraints = false
+            cell.addSubview(actionsStack)
 
-            reasonBadge.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -12),
-            reasonBadge.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
-        ])
+            NSLayoutConstraint.activate([
+                triggerPill.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 12),
+                triggerPill.topAnchor.constraint(equalTo: cell.topAnchor, constant: 12),
+
+                textStack.leadingAnchor.constraint(equalTo: triggerPill.trailingAnchor, constant: 12),
+                textStack.topAnchor.constraint(equalTo: cell.topAnchor, constant: 8),
+                textStack.trailingAnchor.constraint(lessThanOrEqualTo: reasonBadge.leadingAnchor, constant: -12),
+
+                reasonBadge.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -12),
+                reasonBadge.topAnchor.constraint(equalTo: cell.topAnchor, constant: 10),
+
+                actionsStack.leadingAnchor.constraint(equalTo: textStack.leadingAnchor),
+                actionsStack.trailingAnchor.constraint(lessThanOrEqualTo: cell.trailingAnchor, constant: -12),
+                actionsStack.bottomAnchor.constraint(equalTo: cell.bottomAnchor, constant: -8)
+            ])
+            rebuildKeyViewLoop()
+        } else {
+            NSLayoutConstraint.activate([
+                triggerPill.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 12),
+                triggerPill.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+
+                textStack.leadingAnchor.constraint(equalTo: triggerPill.trailingAnchor, constant: 12),
+                textStack.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+                textStack.trailingAnchor.constraint(lessThanOrEqualTo: reasonBadge.leadingAnchor, constant: -12),
+
+                reasonBadge.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -12),
+                reasonBadge.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
+            ])
+        }
 
         cell.setAccessibilityElement(true)
         cell.setAccessibilityRole(.row)
         cell.setAccessibilityLabel("\(triggerText), \(diagnostic.displayTitle), \(diagnostic.groupName), \(reasonText)")
         return cell
+    }
+
+    private func formattedBeforeAfterPreview(for diagnostic: SnippetImporter.ImportDiagnostic) -> String? {
+        guard let before = diagnostic.beforePreview, let after = diagnostic.afterPreview else {
+            return nil
+        }
+        let cleanBefore = sanitizePreviewSnippet(before)
+        let cleanAfter = sanitizePreviewSnippet(after)
+        if cleanBefore == cleanAfter {
+            return cleanBefore
+        }
+        return loc.s("import.preview.remediation.beforeAfter", cleanBefore, cleanAfter)
+    }
+
+    private func sanitizePreviewSnippet(_ text: String) -> String {
+        let singleLine = text
+            .replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if singleLine.count > 48 {
+            return String(singleLine.prefix(47)) + "…"
+        }
+        return singleLine
+    }
+
+    private func makeRowActionButton(
+        title: String,
+        accessibilityLabel: String,
+        handler: @escaping () -> Void
+    ) -> ThemedButton {
+        let button = ThemedButton(
+            background: { DevTypeTheme.subtleControlFill },
+            border: { DevTypeTheme.subtleControlBorder },
+            borderWidth: 1,
+            cornerRadius: 8
+        )
+        button.title = "  \(title)  "
+        button.target = self
+        button.action = #selector(rowActionButtonTapped(_:))
+        button.isBordered = false
+        button.dtBindFont(style: .micro, weight: .semibold)
+        button.contentTintColor = DevTypeTheme.textPrimary
+        button.setAccessibilityLabel(accessibilityLabel)
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.setContentHuggingPriority(.required, for: .horizontal)
+        button.setContentCompressionResistancePriority(.required, for: .horizontal)
+        NSLayoutConstraint.activate([
+            button.heightAnchor.constraint(equalToConstant: 22)
+        ])
+        rowActionHandlers[ObjectIdentifier(button)] = handler
+        return button
+    }
+
+    @objc private func rowActionButtonTapped(_ sender: NSButton) {
+        rowActionHandlers[ObjectIdentifier(sender)]?()
     }
 
     private func makeGroupMetadataRow(groupName: String) -> NSView {

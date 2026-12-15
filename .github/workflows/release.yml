@@ -22,6 +22,19 @@ jobs:
     permissions:
       contents: read
 
+  # Live macOS Text Replacement baseline needs a registered [self-hosted, macOS, ARM64,
+  # devtype-gui-bench] runner. Until the repository variable BASELINE_BENCH_RUNNER is 'true'
+  # it is skipped and the release publishes without macos-text-replacement-baseline.json
+  # (publish-release.sh treats that asset as optional). A job queued for a runner that does
+  # not exist would otherwise hold every tagged release forever.
+  baseline-benchmark:
+    if: github.ref_type == 'tag' && vars.BASELINE_BENCH_RUNNER == 'true'
+    uses: ./.github/workflows/baseline-benchmark.yml
+    with:
+      release_tag: ${{ github.ref_name }}
+    permissions:
+      contents: read
+
   # Live Apple Intelligence eval needs a registered [self-hosted, macOS, ARM64, macos-26]
   # runner. Until the repository variable AI_EVAL_RUNNER is 'true' it is skipped, and it is
   # not in `release.needs`: a job queued for a runner that does not exist would hold every
@@ -36,13 +49,25 @@ jobs:
 
   release:
     name: Build & Publish Release
-    needs: [ci]
+    needs: [ci, baseline-benchmark]
+    # Protected GitHub environment restricted to v*.*.* tag refs holding:
+    #   APPLE_DEVELOPER_ID_CERT_P12_BASE64, APPLE_DEVELOPER_ID_CERT_PASSWORD,
+    #   APPLE_KEYCHAIN_PASSWORD, APPLE_NOTARY_KEY_ID, APPLE_NOTARY_ISSUER_ID,
+    #   APPLE_NOTARY_API_KEY_P8_BASE64
+    environment: release
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     # Every step below assumes a strict tag ref (release name, notes file,
     # version assertion); a manual dispatch from a branch must skip instead of
-    # publishing a garbage-named release.
-    if: github.ref_type == 'tag'
+    # publishing a garbage-named release. always() lets a skipped (runner not
+    # registered) baseline-benchmark through; a failed or cancelled one still blocks.
+    if: >-
+      always() &&
+      github.ref_type == 'tag' &&
+      needs.ci.result == 'success' &&
+      (needs.baseline-benchmark.result == 'success' || needs.baseline-benchmark.result == 'skipped')
     runs-on: macos-26
     timeout-minutes: 45
     steps:
@@ -50,6 +75,13 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+
+      - name: Download verified baseline benchmark artifact
+        if: needs.baseline-benchmark.result == 'success'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: macos-text-replacement-baseline
+          path: benchmark-artifacts
 
       - name: Check release notes exist
         # Fail before the cache restore and the multi-minute build.
@@ -75,21 +107,206 @@ jobs:
         # the remaining publication-specific gate.
         run: ./Scripts/ci-release-fixtures.sh
 
+      - name: Configure signing keychain and notary profile
+        env:
+          APPLE_DEVELOPER_ID_CERT_P12_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_CERT_P12_BASE64 }}
+          APPLE_DEVELOPER_ID_CERT_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_CERT_PASSWORD }}
+          APPLE_KEYCHAIN_PASSWORD: ${{ secrets.APPLE_KEYCHAIN_PASSWORD }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+          APPLE_NOTARY_API_KEY_P8_BASE64: ${{ secrets.APPLE_NOTARY_API_KEY_P8_BASE64 }}
+          DEVTYPE_NOTARY_PROFILE: DevTypeNotary
+        run: |
+          set -euo pipefail
+          for var in \
+            APPLE_DEVELOPER_ID_CERT_P12_BASE64 \
+            APPLE_DEVELOPER_ID_CERT_PASSWORD \
+            APPLE_KEYCHAIN_PASSWORD \
+            APPLE_NOTARY_KEY_ID \
+            APPLE_NOTARY_ISSUER_ID \
+            APPLE_NOTARY_API_KEY_P8_BASE64; do
+            if [[ -z "${!var:-}" ]]; then
+              echo "::error::missing required release environment secret: ${var}"
+              exit 1
+            fi
+          done
+
+          umask 077
+          KEYCHAIN_PATH="${RUNNER_TEMP}/devtype-release.keychain-db"
+          CERT_PATH="${RUNNER_TEMP}/devtype-developer-id.p12"
+          API_KEY_PATH="${RUNNER_TEMP}/devtype-notary-key.p8"
+
+          # Export cleanup and signing paths before creating any state so the
+          # always() cleanup step removes partial artifacts if setup fails.
+          {
+            echo "DEVTYPE_RELEASE_KEYCHAIN=${KEYCHAIN_PATH}"
+            echo "DEVTYPE_RELEASE_CERT_PATH=${CERT_PATH}"
+            echo "DEVTYPE_RELEASE_API_KEY_PATH=${API_KEY_PATH}"
+            echo "DEVTYPE_NOTARY_KEYCHAIN=${KEYCHAIN_PATH}"
+            echo "DEVTYPE_NOTARY_PROFILE=${DEVTYPE_NOTARY_PROFILE}"
+            echo "DEVTYPE_KEYCHAIN=${KEYCHAIN_PATH}"
+          } >> "${GITHUB_ENV}"
+
+          printf '%s' "${APPLE_DEVELOPER_ID_CERT_P12_BASE64}" | tr -d '\r\n ' | base64 --decode > "${CERT_PATH}"
+          printf '%s' "${APPLE_NOTARY_API_KEY_P8_BASE64}" | tr -d '\r\n ' | base64 --decode > "${API_KEY_PATH}"
+
+          security create-keychain -p "${APPLE_KEYCHAIN_PASSWORD}" "${KEYCHAIN_PATH}"
+          security set-keychain-settings -lut 21600 "${KEYCHAIN_PATH}"
+          security unlock-keychain -p "${APPLE_KEYCHAIN_PASSWORD}" "${KEYCHAIN_PATH}"
+
+          security import "${CERT_PATH}" \
+            -P "${APPLE_DEVELOPER_ID_CERT_PASSWORD}" \
+            -A \
+            -t cert \
+            -f pkcs12 \
+            -k "${KEYCHAIN_PATH}"
+          security set-key-partition-list \
+            -S apple-tool:,apple:,codesign: \
+            -k "${APPLE_KEYCHAIN_PASSWORD}" \
+            "${KEYCHAIN_PATH}"
+
+          EXISTING_KEYCHAINS=()
+          while IFS= read -r kc; do
+            kc="${kc//\"/}"
+            kc="${kc#"${kc%%[![:space:]]*}"}"
+            [[ -n "${kc}" ]] && EXISTING_KEYCHAINS+=("${kc}")
+          done < <(security list-keychains -d user)
+          if [[ ${#EXISTING_KEYCHAINS[@]} -gt 0 ]]; then
+            security list-keychains -d user -s "${KEYCHAIN_PATH}" "${EXISTING_KEYCHAINS[@]}"
+          else
+            security list-keychains -d user -s "${KEYCHAIN_PATH}"
+          fi
+          security default-keychain -d user -s "${KEYCHAIN_PATH}"
+
+          xcrun notarytool store-credentials "${DEVTYPE_NOTARY_PROFILE}" \
+            --key "${API_KEY_PATH}" \
+            --key-id "${APPLE_NOTARY_KEY_ID}" \
+            --issuer "${APPLE_NOTARY_ISSUER_ID}" \
+            --keychain "${KEYCHAIN_PATH}"
+
+          rm -f "${CERT_PATH}" "${API_KEY_PATH}"
+
       - name: Build & Package DMG
         env:
-          # This project cannot use Developer ID/notarization credentials. The
-          # explicit opt-in publishes a development-signed, unnotarized DMG;
-          # release notes and the README warn users that Gatekeeper may reject it.
-          DEVTYPE_ALLOW_UNTRUSTED_RELEASE: '1'
-          DEVTYPE_SKIP_AUTO_CERT: '1'
-          DEVTYPE_SKIP_NOTARIZE: '1'
           DEVTYPE_RELEASE_TAG: ${{ github.ref_name }}
           DEVTYPE_REQUIRE_FOUNDATION_MODELS: '1'
+          BASELINE_BENCH_RESULT: ${{ needs.baseline-benchmark.result }}
         run: |
           ./Scripts/release.sh
+          if [[ "${BASELINE_BENCH_RESULT}" == "success" ]]; then
+            cp benchmark-artifacts/macos-text-replacement-baseline.json dist/macos-text-replacement-baseline.json
+          fi
+
+      - name: Collect provenance subjects
+        id: provenance-subjects
+        # Every published asset is attested. The baseline JSON exists only when the
+        # self-hosted benchmark ran, so the list is built from what is on disk.
+        run: |
+          {
+            echo "paths<<DEVTYPE_SUBJECTS"
+            echo "dist/DevType-*.dmg"
+            echo "dist/DevType-*.dmg.sha256"
+            echo "docs/benchmarks/devtype-claims.json"
+            if [[ -f dist/macos-text-replacement-baseline.json ]]; then
+              echo "dist/macos-text-replacement-baseline.json"
+            fi
+            echo "DEVTYPE_SUBJECTS"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ steps.provenance-subjects.outputs.paths }}
 
       - name: Verify draft and publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: ./Scripts/publish-release.sh "${GITHUB_REF_NAME}" dist
+
+      - name: Notify Portfolio-VBCR to sync devtype-claims.json
+        env:
+          PORTFOLIO_SYNC_TOKEN: ${{ secrets.PORTFOLIO_SYNC_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_COMMIT: ${{ github.sha }}
+          SOURCE_REPO: ${{ github.repository }}
+        run: |
+          if [[ -z "${PORTFOLIO_SYNC_TOKEN}" ]]; then
+            echo "::notice::PORTFOLIO_SYNC_TOKEN is not configured; Portfolio-VBCR scheduled poll will pick up ${RELEASE_TAG}."
+            exit 0
+          fi
+          RELEASE_VERSION="${RELEASE_TAG#v}"
+          CLAIMS_URL="https://github.com/${SOURCE_REPO}/releases/download/${RELEASE_TAG}/devtype-claims.json"
+          PAYLOAD="$(python3 - "${RELEASE_TAG}" "${RELEASE_VERSION}" "${RELEASE_COMMIT}" "${CLAIMS_URL}" <<'PY'
+          import json, sys
+          tag, version, commit, claims_url = sys.argv[1:]
+          print(json.dumps({
+              "event_type": "devtype-release-published",
+              "client_payload": {
+                  "tag": tag,
+                  "version": version,
+                  "commit": commit,
+                  "claims_url": claims_url,
+              },
+          }))
+          PY
+          )"
+          curl -fsSL \
+            -X POST \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${PORTFOLIO_SYNC_TOKEN}" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/bharathvbcr/Portfolio-VBCR/dispatches" \
+            -d "${PAYLOAD}"
+          echo "dispatched devtype-release-published for ${RELEASE_TAG} to bharathvbcr/Portfolio-VBCR"
+
+      - name: Update Homebrew Cask
+        # Advisory: the release is already public when this runs. A refused write to main
+        # (branch protection, a concurrent cask edit answering 409) must not turn a published
+        # release red; rerun Scripts/update-homebrew-cask.sh against main's cask instead.
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # Edit main's cask, not this tag checkout's copy: main may have changed the cask
+          # since the tag was cut, and writing the tag's copy back would revert that. The
+          # blob sha from the same read makes the PUT fail rather than overwrite a newer edit.
+          CASK="${RUNNER_TEMP}/devtype.rb"
+          CASK_JSON="${RUNNER_TEMP}/devtype-cask.json"
+          CURRENT_SHA=""
+          if gh api "repos/${GH_REPO}/contents/Casks/devtype.rb?ref=main" > "${CASK_JSON}"; then
+            CURRENT_SHA="$(jq -r '.sha' "${CASK_JSON}")"
+            jq -r '.content' "${CASK_JSON}" | base64 --decode > "${CASK}"
+          else
+            echo "::warning::main has no Casks/devtype.rb; creating it from the tagged copy"
+            cp Casks/devtype.rb "${CASK}"
+          fi
+          ./Scripts/update-homebrew-cask.sh "${GITHUB_REF_NAME}" dist "${CASK}"
+          ENCODED="$(base64 < "${CASK}" | tr -d '\n')"
+          PUT_ARGS=(
+            -f message="chore(cask): update devtype to ${GITHUB_REF_NAME}"
+            -f content="${ENCODED}"
+            -f branch="main"
+          )
+          if [[ -n "${CURRENT_SHA}" ]]; then
+            PUT_ARGS+=(-f sha="${CURRENT_SHA}")
+          fi
+          if ! gh api --method PUT "repos/${GH_REPO}/contents/Casks/devtype.rb" "${PUT_ARGS[@]}" > /dev/null; then
+            echo "::warning::could not update Casks/devtype.rb on main; the published release is unaffected"
+            exit 1
+          fi
+
+      - name: Clean up signing keychain and credentials
+        if: always()
+        run: |
+          if [[ -n "${DEVTYPE_RELEASE_KEYCHAIN:-}" ]]; then
+            security delete-keychain "${DEVTYPE_RELEASE_KEYCHAIN}" 2>/dev/null || true
+            rm -f "${DEVTYPE_RELEASE_KEYCHAIN}"
+          fi
+          if [[ -n "${DEVTYPE_RELEASE_CERT_PATH:-}" ]]; then
+            rm -f "${DEVTYPE_RELEASE_CERT_PATH}"
+          fi
+          if [[ -n "${DEVTYPE_RELEASE_API_KEY_PATH:-}" ]]; then
+            rm -f "${DEVTYPE_RELEASE_API_KEY_PATH}"
+          fi

@@ -226,6 +226,92 @@ final class ActivityCenterViewControllerTests: XCTestCase {
         _ = ActivityHistoryStore.shared.clear()
     }
 
+    func testHeaderExposesHelpAndReportIssueButtons() throws {
+        let loc = LocalizationManager.shared
+        let vc = ActivityCenterViewController()
+        _ = vc.view
+
+        var openedURLs: [URL] = []
+        vc.openURL = { openedURLs.append($0) }
+
+        let buttons = descendants(of: vc.view).compactMap { $0 as? CapsuleButton }
+        let helpBtn = try XCTUnwrap(buttons.first { $0.title == loc.s("activity.help") })
+        let reportBtn = try XCTUnwrap(buttons.first { $0.title == loc.s("activity.reportIssue") })
+
+        helpBtn.performClick(nil)
+        reportBtn.performClick(nil)
+
+        XCTAssertEqual(openedURLs.count, 2)
+        XCTAssertEqual(openedURLs[0], SupportLinks.userGuideURL)
+        let components = try XCTUnwrap(URLComponents(url: openedURLs[1], resolvingAgainstBaseURL: false))
+        XCTAssertTrue(components.path.hasSuffix("/issues/new"))
+        XCTAssertTrue(
+            components.queryItems?.contains(URLQueryItem(name: "template", value: "bug_report.yml")) == true
+        )
+    }
+
+    func testOpenHelpGuideAndReportIssueEventActionsRenderAndDispatch() throws {
+        let loc = LocalizationManager.shared
+        let helpEvent = ActivityHistoryStore.ActivityEvent(
+            category: .general,
+            title: "Need help",
+            details: "See user guide",
+            action: .openHelpGuide
+        )
+        let reportEvent = ActivityHistoryStore.ActivityEvent(
+            category: .expansion,
+            title: "Unexpected error",
+            details: "Report this issue",
+            action: .reportIssue
+        )
+
+        let helpRow = ActivityEventRowView(event: helpEvent, localization: loc, onAction: { _ in })
+        let helpRowButton = try XCTUnwrap(descendants(of: helpRow).compactMap { $0 as? CapsuleButton }.first)
+        XCTAssertFalse(helpRowButton.isHidden)
+        XCTAssertEqual(helpRowButton.title, loc.s("activity.action.helpGuide"))
+
+        let reportRow = ActivityEventRowView(event: reportEvent, localization: loc, onAction: { _ in })
+        let reportRowButton = try XCTUnwrap(descendants(of: reportRow).compactMap { $0 as? CapsuleButton }.first)
+        XCTAssertFalse(reportRowButton.isHidden)
+        XCTAssertEqual(reportRowButton.title, loc.s("activity.action.reportIssue"))
+
+        let vc = ActivityCenterViewController()
+        _ = vc.view
+        var openedURLs: [URL] = []
+        vc.openURL = { openedURLs.append($0) }
+
+        vc.handleAction(helpEvent)
+        vc.handleAction(reportEvent)
+
+        XCTAssertEqual(openedURLs.count, 2)
+        XCTAssertEqual(openedURLs[0], SupportLinks.userGuideURL)
+        let components = try XCTUnwrap(URLComponents(url: openedURLs[1], resolvingAgainstBaseURL: false))
+        XCTAssertTrue(
+            components.queryItems?.contains(URLQueryItem(name: "template", value: "bug_report.yml")) == true
+        )
+    }
+
+    func testNewEventActionsRoundTripThroughJSONEncoding() throws {
+        let events = [
+            ActivityHistoryStore.ActivityEvent(
+                category: .general,
+                title: "Help",
+                details: "Guide",
+                action: .openHelpGuide
+            ),
+            ActivityHistoryStore.ActivityEvent(
+                category: .general,
+                title: "Bug",
+                details: "Issue",
+                action: .reportIssue
+            )
+        ]
+
+        let data = try JSONEncoder().encode(events)
+        let decoded = try JSONDecoder().decode([ActivityHistoryStore.ActivityEvent].self, from: data)
+        XCTAssertEqual(decoded.map(\.action), [.openHelpGuide, .reportIssue])
+    }
+
     private func findTableView(in view: NSView) -> ActivityTableView? {
         if let tv = view as? ActivityTableView { return tv }
         for subview in view.subviews {

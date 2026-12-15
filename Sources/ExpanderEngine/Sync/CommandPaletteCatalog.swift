@@ -5,12 +5,14 @@ import NaturalLanguage
 
 /// Section headers in the hybrid command palette (⌘/).
 public enum PaletteSection: String, Sendable, CaseIterable, Equatable {
+    case pinned
     case commands
     case ai
     case snippets
 
     public var titleKey: String {
         switch self {
+        case .pinned: return "palette.section.pinned"
         case .commands: return "palette.section.commands"
         case .ai: return "palette.section.ai"
         case .snippets: return "palette.section.snippets"

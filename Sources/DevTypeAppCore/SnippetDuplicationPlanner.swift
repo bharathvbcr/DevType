@@ -83,6 +83,10 @@ struct SnippetDuplicationPlanner {
             tags: source.tags,
             includeApps: source.includeApps,
             excludeApps: source.excludeApps,
+            includeWindowTitles: source.includeWindowTitles,
+            excludeWindowTitles: source.excludeWindowTitles,
+            includeURLs: source.includeURLs,
+            excludeURLs: source.excludeURLs,
             aiTransform: isSecretDraft ? "" : source.aiTransform,
             isSecret: false
         )

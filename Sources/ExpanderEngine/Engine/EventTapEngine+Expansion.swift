@@ -24,6 +24,9 @@ extension EventTapEngine {
         caseShape: TriggerCaseShape = .asWritten,
         /// Named and positional captures extracted from a regex trigger match.
         captures: [String: String] = [:],
+        /// Non-nil when a URL-scoped candidate matched on a cold browser URL cache miss and must be
+        /// verified on `processingQueue` before erasing any text.
+        pendingURLContext: FrontmostContext? = nil,
         /// Monotonic timestamp stamped when the tap callback matched the trigger.
         tapMatchedAt: TimeInterval? = nil
     ) {
@@ -33,6 +36,37 @@ extension EventTapEngine {
             clock: env.monotonicNow
         )
         let quiescence = inputClock.arm()
+
+        if let pendingURLContext {
+            let result = browserURLBridge.resolveBlocking(
+                key: pendingURLContext.urlCacheKey,
+                bundleID: pendingURLContext.bundleID
+            )
+            let resolvedURL = result.resolvedURL
+            if let resolvedURL, let cacheKey = pendingURLContext.urlCacheKey {
+                contextLock.lock()
+                if _frontmostContext.urlCacheKey == cacheKey {
+                    _frontmostContext.browserURL = resolvedURL
+                }
+                contextLock.unlock()
+            }
+            let verified = snippet.appliesTo(
+                bundleID: pendingURLContext.bundleID,
+                windowTitle: pendingURLContext.windowTitle,
+                browserURL: resolvedURL,
+                allowPendingURL: false
+            )
+            if !verified {
+                refuseAfterSwallow(
+                    reason: "URL scope mismatch — expand aborted",
+                    drop: .urlScopeMismatch,
+                    erasePlan: erasePlan,
+                    swallowed: swallowed,
+                    trace: trace
+                )
+                return
+            }
+        }
 
         // AX / AppKit / Secure Input must run on main (avoid off-main IPC flake + nested main.sync).
         // §8.3: this caller is off main, so it owns the focus-query retry — each attempt hops to
@@ -752,6 +786,7 @@ extension EventTapEngine {
             refuseContext: nil,
             path: "aiTransformPlannerRefused"
         )
+        notifyExpansionRefused(.aiTransformRefused)
         return nil
     }
 
@@ -975,6 +1010,9 @@ extension EventTapEngine {
         DispatchQueue.main.async {
             recordOutcome(.refused(reason), refuseContext, refusePath)
         }
+        if let refusalReason = drop.refusalReason {
+            notifyExpansionRefused(refusalReason)
+        }
         endExpansion()
     }
 
@@ -1068,6 +1106,7 @@ extension EventTapEngine {
         DispatchQueue.main.async {
             PermissionCoordinator.shared.recordInjectOutcome(.refused(reason))
         }
+        notifyExpansionRefused(.renderFailed)
     }
 
     /// Runs approved shell/script commands asynchronously off the tap and main threads without
@@ -1165,6 +1204,7 @@ extension EventTapEngine {
             DispatchQueue.main.async {
                 PermissionCoordinator.shared.recordInjectOutcome(.refused("User input during script execution"))
             }
+            notifyExpansionRefused(.userInputAfterArm)
             return
         }
 
@@ -1196,6 +1236,7 @@ extension EventTapEngine {
             DispatchQueue.main.async {
                 PermissionCoordinator.shared.recordInjectOutcome(.refused(AXContextChecker.secureInputActiveReason))
             }
+            notifyExpansionRefused(.secureInputLive)
             notifyScriptMacroHint(titleKey: "script.toast.blocked.title", messageKey: "script.error.secureInput")
             return
         }
@@ -1209,6 +1250,7 @@ extension EventTapEngine {
             DispatchQueue.main.async {
                 PermissionCoordinator.shared.recordInjectOutcome(.refused(mainProbe.decision.reason))
             }
+            notifyExpansionRefused(.gateRefused)
             return
         }
 
@@ -1221,6 +1263,7 @@ extension EventTapEngine {
             DispatchQueue.main.async {
                 PermissionCoordinator.shared.recordInjectOutcome(.refused("Focus moved during script execution"))
             }
+            notifyExpansionRefused(.focusMoved)
             return
         }
 
@@ -1287,6 +1330,7 @@ extension EventTapEngine {
             DispatchQueue.main.async {
                 PermissionCoordinator.shared.recordInjectOutcome(.refused(reason))
             }
+            notifyExpansionRefused(.plannerRefused)
             return
         }
 

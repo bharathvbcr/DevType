@@ -109,18 +109,32 @@ extension InjectionPlanner {
     public static func insertAfterErase(
         bundleID: String?,
         text: String,
-        shellLike: Bool = false
+        shellLike: Bool = false,
+        isRichPaste: Bool = false,
+        policy: InjectionBackendMode = .auto
     ) -> AfterEraseInsert {
         if text.isEmpty { return .nothing }
-        // A terminal accepts ⌘V. A typed newline is not the Return key, so it would not
-        // submit a command and may not break the line in the pty.
-        if shellLike { return .clipboard }
-        let id = bundleID ?? ""
-        if AXWriteCapabilityStore.swallowsSyntheticPaste(bundleID: id),
-           HIDKeyPoster.unicodeInsertEvents(for: text) != nil {
-            return .unicode
+        // Rich content (RTF, HTML, images) exists only on the pasteboard. Typing it as Unicode
+        // would drop the formatting and lose an image-only snippet entirely, so a rich paste
+        // takes the clipboard under every policy.
+        if isRichPaste { return .clipboard }
+        switch policy {
+        case .unicode:
+            // Keep the control-scalar safety gate: unsafe scalars still fall back to clipboard.
+            return HIDKeyPoster.unicodeInsertEvents(for: text) != nil ? .unicode : .clipboard
+        case .clipboard:
+            return .clipboard
+        case .auto:
+            // A terminal accepts ⌘V. A typed newline is not the Return key, so it would not
+            // submit a command and may not break the line in the pty.
+            if shellLike { return .clipboard }
+            let id = bundleID ?? ""
+            if AXWriteCapabilityStore.swallowsSyntheticPaste(bundleID: id),
+               HIDKeyPoster.unicodeInsertEvents(for: text) != nil {
+                return .unicode
+            }
+            return .clipboard
         }
-        return .clipboard
     }
 
     /// Whether this inject may touch the field through AX (range replace, then direct set) before

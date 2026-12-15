@@ -37,6 +37,7 @@
 "search.count" = "%d / %d";
 "search.empty.title" = "일치 항목 없음";
 "search.empty.subtitle" = "“내일”, “격식체로”, 또는 스니펫 트리거를 입력해 보세요.";
+"palette.section.pinned" = "고정됨";
 "palette.section.commands" = "명령";
 "palette.section.ai" = "AI";
 "palette.section.snippets" = "스니펫";
@@ -237,6 +238,10 @@
 "palette.command.createSnippetFromClipboard.detail" = "현재 클립보드 텍스트를 새 스니펫으로 저장";
 "palette.action.run" = "스니펫 실행";
 "palette.action.copy" = "클립보드에 복사";
+"palette.action.pin" = "스니펫 고정";
+"palette.action.unpin" = "스니펫 고정 해제";
+"palette.snippet.pinned.toast" = "“%@” 고정됨";
+"palette.snippet.unpinned.toast" = "“%@” 고정 해제됨";
 "palette.action.edit" = "스니펫 편집";
 "palette.action.duplicate" = "스니펫 복제";
 "palette.action.delete" = "스니펫 삭제";
