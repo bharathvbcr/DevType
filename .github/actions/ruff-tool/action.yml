@@ -1,0 +1,29 @@
+name: Ruff tool
+description: >
+  Restore or download a SHA-256-verified pinned Ruff binary
+  cached by runner OS, architecture, and tool version.
+
+runs:
+  using: composite
+  steps:
+    - name: Read pinned Ruff version
+      id: version
+      shell: bash
+      run: |
+        set -euo pipefail
+        source ./Scripts/ruff-tool.env
+        echo "ruff=${RUFF_VERSION}" >> "${GITHUB_OUTPUT}"
+        echo "bin_dir=${HOME}/.cache/devtype-ruff-tool/bin" >> "${GITHUB_OUTPUT}"
+
+    - name: Cache Ruff binary
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.version.outputs.bin_dir }}
+        key: devtype-ruff-tool-${{ runner.os }}-${{ runner.arch }}-ruff${{ steps.version.outputs.ruff }}
+
+    - name: Install and verify pinned Ruff
+      shell: bash
+      run: |
+        set -euo pipefail
+        ./Scripts/install-ruff.sh "${{ steps.version.outputs.bin_dir }}"
+        echo "${{ steps.version.outputs.bin_dir }}" >> "${GITHUB_PATH}"

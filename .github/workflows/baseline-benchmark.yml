@@ -1,0 +1,89 @@
+# Live macOS built-in Text Replacement baseline benchmark gate.
+#
+# Runs ONLY on a dedicated, isolated self-hosted macOS GUI runner account with
+# pre-granted Accessibility and Input Monitoring permissions and a logged-in
+# WindowServer session. Never run this workflow on GitHub-hosted `macos-14` or
+# `macos-26` runners (they lack interactive WindowServer sessions and TCC grants).
+name: Baseline Benchmark Gate
+
+# Tagged releases call this through workflow_call from release.yml. A separate
+# push:tags trigger ran it a second time per tag, and the two runs could not share a
+# concurrency group because github.workflow differs between them.
+on:
+  workflow_dispatch:
+    inputs:
+      rounds:
+        description: 'Measured ABBA rounds per surface (1-50)'
+        required: false
+        default: '5'
+        type: string
+      dry_run:
+        description: 'Run preflight and ABBA schedule validation without posting HID events'
+        required: false
+        default: false
+        type: boolean
+  workflow_call:
+    inputs:
+      release_tag:
+        description: 'Optional release tag stamped into macos-text-replacement-baseline.json'
+        required: false
+        default: ''
+        type: string
+
+concurrency:
+  # Keep distinct from CI and Release concurrency groups so callers never deadlock.
+  group: baseline-bench-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  baseline-benchmark:
+    name: macOS Built-in Text Replacement Baseline (ABBA HID)
+    runs-on: [self-hosted, macOS, ARM64, devtype-gui-bench]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Verify isolated self-hosted GUI runner
+        run: |
+          if [[ "${DEVTYPE_ISOLATED_BENCH_RUNNER:-0}" != "1" ]]; then
+            echo "::error::refusing to run NSUserReplacementItems benchmark without DEVTYPE_ISOLATED_BENCH_RUNNER=1 on the dedicated runner account"
+            exit 1
+          fi
+
+      - name: Run interleaved ABBA baseline benchmark gate
+        env:
+          DEVTYPE_ISOLATED_BENCH_RUNNER: '1'
+          BENCH_ROUNDS: ${{ inputs.rounds || '5' }}
+          BENCH_DRY_RUN: ${{ inputs.dry_run || false }}
+          BENCH_RELEASE_TAG: ${{ inputs.release_tag || (github.ref_type == 'tag' && github.ref_name || '') }}
+        run: |
+          mkdir -p artifacts
+          args=(
+            --rounds "${BENCH_ROUNDS}"
+            --output artifacts/macos-text-replacement-baseline.json
+            --markdown-output artifacts/BENCHMARKS.md
+          )
+          if [[ -n "${BENCH_RELEASE_TAG}" ]]; then
+            args+=(--release-tag "${BENCH_RELEASE_TAG}")
+          fi
+          if [[ "${BENCH_DRY_RUN}" == "true" ]]; then
+            ./Scripts/baseline-bench.sh --dry-run "${args[@]}"
+          else
+            ./Scripts/baseline-bench.sh --live "${args[@]}"
+          fi
+
+      - name: Upload verified baseline benchmark artifact
+        if: always() && hashFiles('artifacts/macos-text-replacement-baseline.json') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-text-replacement-baseline
+          path: |
+            artifacts/macos-text-replacement-baseline.json
+            artifacts/BENCHMARKS.md
+          retention-days: 30

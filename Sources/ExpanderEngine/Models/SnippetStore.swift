@@ -116,6 +116,10 @@ public final class SnippetStore {
     )
 
     public let secretStore: SecretStore
+    /// The mute list and portable preferences that travel inside a `.devtype` package. Injected so
+    /// a relocation moves this store's own sidecars (tests pass private instances, never `.shared`).
+    let muteStore: AppMuteStore
+    let preferencesStore: SyncedPreferencesStore
     /// See `purgeOrphanSecrets`: off for partial / scratch stores, on for `shared`.
     let secretPurgeEnabled: Bool
 
@@ -300,16 +304,78 @@ public final class SnippetStore {
         case refused(SaveOutcome)
     }
 
-    /// §1.13: one iCloud conflict version, surfaced instead of being silently overwritten.
+    /// Storage layout for the active library.
+    public enum LibraryLayoutMode: Equatable {
+        case monolithicFile
+        case directory
+    }
+
+    /// Result of migrating a monolithic `snippets.json` into a per-group plain-text directory.
+    public struct DirectoryMigrationResult: Equatable {
+        public let success: Bool
+        public let directoryURL: URL?
+        public let preMigrationBackupURL: URL?
+        public let message: String?
+
+        public init(
+            success: Bool,
+            directoryURL: URL?,
+            preMigrationBackupURL: URL?,
+            message: String?
+        ) {
+            self.success = success
+            self.directoryURL = directoryURL
+            self.preMigrationBackupURL = preMigrationBackupURL
+            self.message = message
+        }
+    }
+
+    /// Result of `reloadLibraryFromDisk()`, which always reads directly from disk under `rmwLock`
+    /// and validates all group files before clearing any failure latches.
+    public enum ReloadResult: Equatable {
+        case reloaded(groups: [SnippetGroup])
+        case conflicted(versions: [ConflictVersion])
+        case empty
+        case failed(reason: String, failedFiles: [String])
+
+        public var succeeded: Bool {
+            if case .reloaded = self { return true }
+            return false
+        }
+    }
+
+    /// §1.13: one unresolved sync conflict version (iCloud, Dropbox, Syncthing, OneDrive, or Git),
+    /// surfaced instead of being silently overwritten.
     public struct ConflictVersion: Equatable {
+        public enum Source: String, Codable, Equatable, CaseIterable {
+            case iCloud
+            case dropbox
+            case syncthing
+            case oneDrive
+            case git
+        }
+
         public let url: URL
         public let modificationDate: Date?
         public let deviceName: String?
+        public let source: Source
+        public let groupName: String?
+        public let targetFileURL: URL?
 
-        public init(url: URL, modificationDate: Date?, deviceName: String?) {
+        public init(
+            url: URL,
+            modificationDate: Date?,
+            deviceName: String?,
+            source: Source = .iCloud,
+            groupName: String? = nil,
+            targetFileURL: URL? = nil
+        ) {
             self.url = url
             self.modificationDate = modificationDate
             self.deviceName = deviceName
+            self.source = source
+            self.groupName = groupName
+            self.targetFileURL = targetFileURL
         }
     }
 
@@ -569,6 +635,7 @@ public final class SnippetStore {
 
     public static let storeDirEnvKey = "DEVTYPE_STORE_DIR"
     public static let syncedFileName = "DevType-snippets.json"
+    public static let syncedPackageName = LibraryPackage.defaultPackageName
 
     /// §2.5: watcher events are coalesced over this window before any disk work happens.
     public static let externalChangeDebounce: TimeInterval = 0.25
@@ -648,6 +715,9 @@ public final class SnippetStore {
     var watcher: StoreWatching?
     let digestLock = NSLock()
     var savedDigest: FileDigest = .absent
+    /// Per-file SHA-256 digests keyed by relative path for directory-backed libraries.
+    /// Guarded by `digestLock`.
+    var savedFileDigests: [String: FileDigest] = [:]
     /// The orphan-secret cleanup hold (`SnippetStore+SecretCleanupHold.swift`). Guarded by
     /// `digestLock`; changed only through `updateCleanupHold`.
     var cleanupHold = SecretCleanupHold()
@@ -742,6 +812,24 @@ public final class SnippetStore {
 
     public var activeLocationURL: URL { fileURL }
 
+    public var layoutMode: LibraryLayoutMode {
+        LibraryDirectoryFormat.isDirectoryLibrary(at: fileURL) ? .directory : .monolithicFile
+    }
+
+    /// The active `.devtype` package directory when the store is backed by a package bundle,
+    /// or `nil` for local default and legacy loose-file locations.
+    public var activePackageURL: URL? { LibraryPackage.packageURL(forLibraryFile: fileURL) }
+
+    /// User-facing location URL: the `.devtype` package bundle when synced as a package,
+    /// otherwise the raw `snippets.json` / legacy `.json` file URL.
+    public var activeDisplayLocationURL: URL { activePackageURL ?? fileURL }
+
+    /// True when the store is currently linked to a legacy loose `snippets.json` / `DevType-snippets.json`
+    /// sync file outside a `.devtype` package bundle and can be migrated.
+    public var isUsingLegacyLooseSyncLocation: Bool {
+        expectsExistingLibrary && LibraryPackage.isLegacyLooseSnippetsLocation(fileURL)
+    }
+
     public var isUsingConfiguredLocation: Bool { expectsExistingLibrary }
 
     public var allSnippets: [SnippetModel] {
@@ -764,7 +852,8 @@ public final class SnippetStore {
             )
         }
         if let path = defaults.string(forKey: DeviceStateKey.storeLocationPath), !path.isEmpty {
-            return Location(fileURL: URL(fileURLWithPath: path), expectsExistingLibrary: true)
+            let resolved = LibraryPackage.resolveSnippetsFileURL(from: URL(fileURLWithPath: path))
+            return Location(fileURL: resolved, expectsExistingLibrary: true)
         }
         return Location(
             fileURL: defaultLocalSupportDirectory.appendingPathComponent("snippets.json"),
@@ -773,6 +862,15 @@ public final class SnippetStore {
     }
 
     static func defaultWatcherFactory(_ fileURL: URL) -> StoreWatching? {
+        if LibraryDirectoryFormat.isDirectoryLibrary(at: fileURL) {
+            let rootWatcher = DirectoryWatcher(directoryURL: fileURL)
+            let groupsWatcher = DirectoryWatcher(directoryURL: LibraryDirectoryFormat.groupsDirectoryURL(in: fileURL))
+            var watchers: [StoreWatching] = [rootWatcher, groupsWatcher]
+            if isUbiquitousLocation(fileURL) {
+                watchers.append(MetadataQueryWatcher(fileURL: fileURL))
+            }
+            return CompositeWatcher(watchers)
+        }
         let directoryWatcher = DirectoryWatcher(directoryURL: fileURL.deletingLastPathComponent())
         guard isUbiquitousLocation(fileURL) else { return directoryWatcher }
         return CompositeWatcher([directoryWatcher, MetadataQueryWatcher(fileURL: fileURL)])
@@ -824,9 +922,13 @@ public final class SnippetStore {
         secretPurgeEnabled: Bool = false,
         persistAbsentLibrarySeed: Bool = true,
         maintainsSecretCleanupHold: Bool? = nil,
-        secretCleanupHoldDirectory: URL = SnippetStore.defaultSecretCleanupHoldDirectory
+        secretCleanupHoldDirectory: URL = SnippetStore.defaultSecretCleanupHoldDirectory,
+        muteStore: AppMuteStore = .shared,
+        preferencesStore: SyncedPreferencesStore = .shared
     ) {
         self.secretStore = secretStore
+        self.muteStore = muteStore
+        self.preferencesStore = preferencesStore
         self.secretPurgeEnabled = secretPurgeEnabled
         // Every store that owns the user's library keeps the record, whether or not it purges:
         // the CLI writes the library too, and the app must still see the hold afterwards.
@@ -873,6 +975,9 @@ public final class SnippetStore {
         self.watcher = watcherFactory(fileURL)
         startWatching()
         Self.setActiveLibraryDirectory(fileURL.deletingLastPathComponent())
+        if loaded.decodeSucceeded, LibraryPackage.isPackageURL(fileURL.deletingLastPathComponent()) {
+            ImageAttachmentStore.shared.prefetchReferencedImages(in: loaded.groups)
+        }
         // Deferred, backup-aware image GC: once pruning drops the last backup that references an
         // attachment, the attachment is collected — through the same health gates as the manual
         // cleanup, and never for a file young enough to be an in-flight edit's staged image.

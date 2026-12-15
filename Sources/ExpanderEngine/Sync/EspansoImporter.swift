@@ -1797,6 +1797,13 @@ public enum EspansoImporter {
         try accumulator.budget.registerFile(manifest)
         guard let data = try SnippetImporter.SnippetImportLimits.boundedSourceData(at: manifest) else {
             accumulator.skippedOversized += 1
+            accumulator.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                trigger: "",
+                title: "_manifest.yml",
+                groupName: packageRoot.lastPathComponent,
+                severity: .skipped,
+                reason: .oversizedItem
+            ))
             return nil
         }
         try accumulator.budget.consumeBytes(data.count, from: manifest)

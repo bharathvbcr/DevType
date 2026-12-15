@@ -61,6 +61,7 @@ extension SnippetStore {
         guard rmwLock.try() else { return nil }
         defer { rmwLock.unlock() }
         guard blockedReason() == nil, hardFailure() == nil,
+              pendingConflicts().isEmpty,
               case .sha = lastKnownDigest(),
               Self.currentDigest(at: fileURL) == lastKnownDigest() else { return nil }
         lock.lock()

@@ -32,11 +32,12 @@
 # Env:
 #   DEVTYPE_SIGN_IDENTITY            exact identity to use; "-" forces ad-hoc
 #   DEVTYPE_LOCAL_SIGN_IDENTITY      CN of the self-signed fallback certificate
+#   DEVTYPE_KEYCHAIN                 keychain path for expiry/local-cert lookup
 #   DEVTYPE_SIGN_EXPIRY_WARN_DAYS    warn this many days before expiry (default 30)
 set -euo pipefail
 
 LOCAL_IDENTITY_CN="${DEVTYPE_LOCAL_SIGN_IDENTITY:-DevType Local Signing}"
-KEYCHAIN="${HOME}/Library/Keychains/login.keychain-db"
+KEYCHAIN="${DEVTYPE_KEYCHAIN:-${HOME}/Library/Keychains/login.keychain-db}"
 EXPIRY_WARN_DAYS="${DEVTYPE_SIGN_EXPIRY_WARN_DAYS:-30}"
 
 # Apple-issued prefixes in preference order, "<prefix>|<kind>".

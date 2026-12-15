@@ -106,7 +106,11 @@ final class LibraryHealthBackupWarningTests: XCTestCase {
         XCTAssertEqual(shown.count, 1)
         XCTAssertEqual(shown[0].title, loc.s("library.backup.title"))
         XCTAssertEqual(shown[0].message, loc.s("library.backup.body", "disk full"))
-        XCTAssertEqual(shown[0].buttons, [loc.s("common.ok"), loc.s("prefs.snippets.restore.reveal")])
+        XCTAssertEqual(shown[0].buttons, [
+            loc.s("common.ok"),
+            loc.s("library.backup.retry"),
+            loc.s("prefs.snippets.restore.reveal")
+        ])
     }
 
     func testNewBackupAndOrphanStringsResolveInEveryLanguage() {
@@ -114,12 +118,25 @@ final class LibraryHealthBackupWarningTests: XCTestCase {
             "prefs.snippets.restore.kind.pre-reset",
             "prefs.snippets.restore.kind.pre-replace-import",
             "prefs.snippets.restore.kind.pre-bulk-delete",
+            "prefs.snippets.restore.kind.pre-migration",
             "prefs.advanced.orphans.protectedOnly",
             "prefs.advanced.orphans.resultWithProtected",
             "prefs.advanced.orphans.skippedUnreadable",
             "library.backup.banner",
             "library.backup.title",
             "library.backup.body",
+            "library.backup.retry",
+            "library.conflict.merge",
+            "library.diff.conflict.title",
+            "library.diff.conflict.subtitle",
+            "library.diff.restore.title",
+            "library.diff.restore.subtitle",
+            "library.diff.summary",
+            "library.diff.empty",
+            "library.diff.filter.all",
+            "library.diff.filter.added",
+            "library.diff.filter.modified",
+            "library.diff.filter.removed",
             "alert.import.backupWarning",
             "activity.library.backupFailed.title",
             "activity.library.backupFailed.details"

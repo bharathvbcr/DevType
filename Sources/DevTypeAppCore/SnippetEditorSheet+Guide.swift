@@ -48,6 +48,10 @@ extension SnippetEditorController {
             }
             return
         }
+        if isBuiltInAITransform {
+            aiTransformPopup.selectItem(at: 0)
+            updateAITransformUI()
+        }
         triggerField.stringValue = starter.trigger
         if titleField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             titleField.stringValue = loc.s(starter.titleKey)
@@ -63,7 +67,7 @@ extension SnippetEditorController {
     }
 
     func syncEditorMetadata() {
-        if hasImage {
+        if isBuiltInAITransform || hasImage {
             charCountLabel.stringValue = ""
         } else {
             charCountLabel.stringValue = loc.s("editor.chars", replacementView.string.count)
@@ -88,6 +92,25 @@ extension SnippetEditorController {
     func refreshPreview() {
         previewRefreshWorkItem?.cancel()
         previewRefreshWorkItem = nil
+
+        if let aiKind = selectedAITransformKind {
+            let kindName = loc.s(aiKind.localizationKey)
+            if aiKind == .custom {
+                let source = replacementView.string
+                charCountLabel.stringValue = loc.s("editor.chars", source.count)
+                if let instructions = AIActionSelection.normalized(source) {
+                    stage.updatePreview("✦ \(kindName): \(instructions)", fillInsText: nil)
+                } else {
+                    stage.updatePreview("✦ \(kindName)", fillInsText: nil)
+                }
+            } else {
+                charCountLabel.stringValue = ""
+                stage.updatePreview("✦ \(kindName)", fillInsText: nil)
+            }
+            updateListenButtonState()
+            refreshScriptTrustState()
+            return
+        }
 
         if hasImage {
             charCountLabel.stringValue = ""

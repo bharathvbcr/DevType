@@ -45,6 +45,7 @@ flowchart TD
 | Guide | What it covers |
 |---|---|
 | [Development](DEVELOPMENT.md) | Repository commands, tests, `devtype-cli`, signing, installation, and release gates |
+| [Benchmarks](BENCHMARKS.md) | Automated ABBA HID benchmark gate against macOS built-in Text Replacement (`NSUserReplacementItems`) |
 | [Architecture](ARCHITECTURE.md) | SwiftPM targets, the command-line targets, injection lifecycle, providers, persistence, and diagnostics |
 | [Contributing](../CONTRIBUTING.md) | Contribution workflow and engineering expectations |
 | [Website](WEBSITE.md) | Static site ownership, local preview, verification, and hosting |

@@ -4,6 +4,28 @@ import Carbon
 import CoreGraphics
 import Foundation
 
+/// Typed reason why a matched snippet expansion was refused or aborted before delivery.
+public enum ExpansionRefusalReason: String, CaseIterable, Equatable, Sendable {
+    /// Live Secure Input check blocked expansion in a protected field.
+    case secureInputLive
+    /// Deferred AX / permission gate blocked the expansion.
+    case gateRefused
+    /// Focus moved to a different application before injection.
+    case focusMoved
+    /// Snippet macros or script execution failed to render.
+    case renderFailed
+    /// InjectionPlanner refused due to missing Accessibility / Post Events permissions.
+    case plannerRefused
+    /// Typed AI transform expansion was refused before delivery.
+    case aiTransformRefused
+    /// Inline `%key:` macro appeared mid-text and was refused.
+    case inlineKeyRefused
+    /// User typed additional keys after the expansion was armed.
+    case userInputAfterArm
+    /// Fill-in panel was cancelled or could not be presented.
+    case fillInAborted
+}
+
 public final class EventTapEngine {
     public static let shared = EventTapEngine()
 
@@ -83,6 +105,8 @@ public final class EventTapEngine {
     var _matchingSuspendOwners: [(id: UUID?, reason: String, since: Date)] = []
     var _isSecureInputActive: Bool = false
     var _onEscapeKey: (@Sendable () -> Bool)?
+    var _onExpansionRefused: ((ExpansionRefusalReason) -> Void)?
+    var _onMutedContextChanged: ((Bool) -> Void)?
 
     // MARK: - §2.1 cached matcher
 
@@ -107,22 +131,43 @@ public final class EventTapEngine {
     /// Everything the callback needs that would otherwise cost AppKit / Carbon IPC per keystroke.
     /// With §1.1 moving the callback off the main thread these caches are **mandatory**
     /// (`NSWorkspace` is AppKit), not merely an optimization.
-    public struct FrontmostContext: Equatable {
+    public struct FrontmostContext: Equatable, Sendable {
+        public typealias URLCacheKey = BrowserURLCacheKey
+
         public var bundleID: String?
+        /// PWA-canonicalized bundle ID (`AXWriteCapabilityStore.canonicalBundleID(_:)`).
+        public var canonicalBundleID: String?
         public var processID: pid_t?
+        /// Active window title tracked via `AXObserver` (`kAXTitleAttribute`, 50 ms timeout).
+        public var windowTitle: String?
+        /// Cached active browser tab URL resolved via `BrowserURLBridge`, if applicable.
+        public var browserURL: String?
         /// `AppMuteStore` verdict for `bundleID`; refreshed on app switch and mute-list change.
         public var isMuted: Bool
         /// Dedicated terminal app — a pure bundle-ID set lookup, no AX and no NSWorkspace.
         public var isTerminal: Bool
 
+        /// Cache key pairing `(processID, windowTitle)` for in-memory browser URL lookup.
+        public var urlCacheKey: URLCacheKey? {
+            guard let processID, processID > 0 else { return nil }
+            return URLCacheKey(processID: processID, windowTitle: windowTitle ?? "")
+        }
+
         public init(
             bundleID: String? = nil,
+            canonicalBundleID: String? = nil,
             processID: pid_t? = nil,
+            windowTitle: String? = nil,
+            browserURL: String? = nil,
             isMuted: Bool = false,
             isTerminal: Bool = false
         ) {
             self.bundleID = bundleID
+            self.canonicalBundleID = canonicalBundleID
+                ?? bundleID.map { AXWriteCapabilityStore.canonicalBundleID($0) }
             self.processID = processID
+            self.windowTitle = windowTitle
+            self.browserURL = browserURL
             self.isMuted = isMuted
             self.isTerminal = isTerminal
         }
@@ -130,6 +175,12 @@ public final class EventTapEngine {
 
     let contextLock = UnfairLock()
     var _frontmostContext = FrontmostContext()
+    /// Local-first Apple Events browser URL bridge (injectable for tests).
+    var browserURLBridge: BrowserURLBridge = .shared
+    /// Main-runloop `AXObserver` tracking focused window and title changes for the frontmost app.
+    var axWindowObserver: AXObserver?
+    var axObservedPID: pid_t?
+    var axObservedWindow: AXUIElement?
     /// Cached `KeyboardLayoutState.shared.snapshot().isTwoSetKorean`. The tap used to call
     /// `TISCopyCurrentKeyboardInputSource` + a CFString bridge per key just to test a constant.
     var _allowPhysicalFallback = false
@@ -199,6 +250,36 @@ public final class EventTapEngine {
 
     /// Called on the main queue after a snippet expansion inject completes successfully.
     public var onExpansionSucceeded: ((SnippetModel) -> Void)?
+
+    /// Called asynchronously on the main queue when a matched expansion is refused or aborted.
+    /// Never blocks the `CGEventTap` thread.
+    public var onExpansionRefused: ((ExpansionRefusalReason) -> Void)? {
+        get { lock.withLock { _onExpansionRefused } }
+        set { lock.withLock { _onExpansionRefused = newValue } }
+    }
+
+    /// Edge-triggered callback invoked asynchronously on the main queue when the frontmost
+    /// application's effective muted state transitions.
+    public var onMutedContextChanged: ((Bool) -> Void)? {
+        get { lock.withLock { _onMutedContextChanged } }
+        set { lock.withLock { _onMutedContextChanged = newValue } }
+    }
+
+    func notifyExpansionRefused(_ reason: ExpansionRefusalReason) {
+        let handler = lock.withLock { _onExpansionRefused }
+        guard let handler else { return }
+        DispatchQueue.main.async {
+            handler(reason)
+        }
+    }
+
+    func notifyMutedContextChanged(_ isMuted: Bool) {
+        let handler = lock.withLock { _onMutedContextChanged }
+        guard let handler else { return }
+        DispatchQueue.main.async {
+            handler(isMuted)
+        }
+    }
 
     /// Fires once when a phrase reaches `TypedRepetitionDetector.repeatThreshold`, so the app
     /// can offer to turn it into a snippet. Never fires unless the user switched the feature on
@@ -376,6 +457,11 @@ public final class EventTapEngine {
     /// stage "the flag says secure, the system says otherwise" without owning the real state.
     var liveSecureInputProbe: () -> Bool = { AXContextChecker.isSecureEventInputEnabledLive() }
 
+    /// External system reads made on the deferred expansion path (permissions, AX focus, expand
+    /// gate, clipboard, frontmost PID, retry policy, clock, telemetry). Injectable for headless
+    /// end-to-end benchmarks and tests.
+    var expansionEnvironment: ExpansionEnvironment = .live
+
     let matchDropLock = UnfairLock()
     var _matchDrops = MatchDropCounters()
 
@@ -405,6 +491,7 @@ public final class EventTapEngine {
             cancelVoiceHoldTimerLocked()
         }
         removeAppSwitchObserver()
+        removeAXWindowObserver()
         removeInputSourceObserver()
         // §1.1: the worker parks in `CFRunLoopRun()` and keeps itself alive; without this a
         // discarded engine (tests) would leak a running thread.

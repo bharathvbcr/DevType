@@ -1,0 +1,41 @@
+{
+  "version": "1.6.1",
+  "preferencesTabs": {
+    "count": 8,
+    "cases": [
+      { "id": "home", "title": "Home" },
+      { "id": "general", "title": "General" },
+      { "id": "snippets", "title": "Snippets" },
+      { "id": "stats", "title": "Stats" },
+      { "id": "hotkeys", "title": "Hotkeys" },
+      { "id": "voice", "title": "Voice" },
+      { "id": "ai", "title": "AI" },
+      { "id": "advanced", "title": "Advanced" }
+    ]
+  },
+  "globalHotkeys": {
+    "count": 5,
+    "items": [
+      { "id": "inlineSearch", "title": "Command Palette", "defaultShortcut": "⌘/" },
+      { "id": "aiPalette", "title": "AI Action Palette", "defaultShortcut": "⌘⌥A" },
+      { "id": "voiceDictation", "title": "Voice Dictation", "defaultShortcut": "⌘⌥V" },
+      { "id": "speakSelection", "title": "Speak Selection", "defaultShortcut": "⌘⌥S" },
+      { "id": "pauseResumeSpeech", "title": "Pause or Resume Speech", "defaultShortcut": null }
+    ]
+  },
+  "importers": {
+    "count": 10,
+    "formats": [
+      { "id": "textExpander", "name": "TextExpander" },
+      { "id": "espanso", "name": "Espanso" },
+      { "id": "devTypePackage", "name": "DevType Package" },
+      { "id": "devTypeArchive", "name": "DevType Archive" },
+      { "id": "devTypeJSON", "name": "DevType JSON" },
+      { "id": "raycastJSON", "name": "Raycast JSON" },
+      { "id": "csv", "name": "CSV" },
+      { "id": "alfred", "name": "Alfred" },
+      { "id": "macOSTextReplacement", "name": "macOS Text Replacements" },
+      { "id": "batch", "name": "Multiple Sources" }
+    ]
+  }
+}

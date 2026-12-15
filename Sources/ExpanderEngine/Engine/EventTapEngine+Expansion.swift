@@ -23,29 +23,72 @@ extension EventTapEngine {
         /// Enhancement plan 1.4: the case of the trigger as typed, for both render passes.
         caseShape: TriggerCaseShape = .asWritten,
         /// Named and positional captures extracted from a regex trigger match.
-        captures: [String: String] = [:]
+        captures: [String: String] = [:],
+        /// Non-nil when a URL-scoped candidate matched on a cold browser URL cache miss and must be
+        /// verified on `processingQueue` before erasing any text.
+        pendingURLContext: FrontmostContext? = nil,
+        /// Monotonic timestamp stamped when the tap callback matched the trigger.
+        tapMatchedAt: TimeInterval? = nil
     ) {
+        let env = expansionEnvironment
+        let trace = ExpansionTraceRecorder(
+            tapMatchedAt: tapMatchedAt ?? env.monotonicNow(),
+            clock: env.monotonicNow
+        )
         let quiescence = inputClock.arm()
+
+        if let pendingURLContext {
+            let result = browserURLBridge.resolveBlocking(
+                key: pendingURLContext.urlCacheKey,
+                bundleID: pendingURLContext.bundleID
+            )
+            let resolvedURL = result.resolvedURL
+            if let resolvedURL, let cacheKey = pendingURLContext.urlCacheKey {
+                contextLock.lock()
+                if _frontmostContext.urlCacheKey == cacheKey {
+                    _frontmostContext.browserURL = resolvedURL
+                }
+                contextLock.unlock()
+            }
+            let verified = snippet.appliesTo(
+                bundleID: pendingURLContext.bundleID,
+                windowTitle: pendingURLContext.windowTitle,
+                browserURL: resolvedURL,
+                allowPendingURL: false
+            )
+            if !verified {
+                refuseAfterSwallow(
+                    reason: "URL scope mismatch — expand aborted",
+                    drop: .urlScopeMismatch,
+                    erasePlan: erasePlan,
+                    swallowed: swallowed,
+                    trace: trace
+                )
+                return
+            }
+        }
 
         // AX / AppKit / Secure Input must run on main (avoid off-main IPC flake + nested main.sync).
         // §8.3: this caller is off main, so it owns the focus-query retry — each attempt hops to
         // main, and the settle between them sleeps here on `processingQueue`, never on main.
-        let mainProbe = AXSettleRetry.live.run({ attempt in Self.runOnMainSync { () -> (
+        let mainProbe = env.focusRetry.run({ attempt in Self.runOnMainSync { () -> (
             decision: AXContextChecker.ExpandGateDecision,
             secureInput: Bool,
             clipboard: String?,
             currentPID: pid_t?,
             refuseContext: PermissionCoordinator.InjectRefuseProvenance?
         ) in
-            let snapshot = PermissionCoordinator.shared.cachedSnapshot
-            let decision = AXContextChecker.shared.evaluateExpandGate(
-                canUseAX: snapshot.canUseAX,
-                canPostEvents: snapshot.canPostEvents,
-                focus: AXContextChecker.shared.queryFocusedElement(attempt: attempt)
+            let snapshot = env.permissionSnapshot()
+            let decision = env.evaluateExpandGate(
+                snapshot.canUseAX,
+                snapshot.canPostEvents,
+                env.queryFocusedElement(attempt)
             )
-            let secureInput = AXContextChecker.isSecureEventInputEnabledLive()
-            let clipboard = NSPasteboard.general.string(forType: .string)
-            let currentPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+            let secureInput = env.secureInputActive()
+            trace.markAXGateCompleted()
+            let clipboard = env.clipboardString()
+            trace.markClipboardReadCompleted()
+            let currentPID = env.frontmostPID()
             let refuseContext: PermissionCoordinator.InjectRefuseProvenance?
             if secureInput {
                 refuseContext = .capture(
@@ -66,7 +109,8 @@ extension EventTapEngine {
                 drop: .secureInputLive,
                 erasePlan: erasePlan,
                 swallowed: swallowed,
-                refuseContext: mainProbe.refuseContext
+                refuseContext: mainProbe.refuseContext,
+                trace: trace
             )
             return
         }
@@ -77,7 +121,8 @@ extension EventTapEngine {
                 drop: .gateRefused,
                 erasePlan: erasePlan,
                 swallowed: swallowed,
-                refuseContext: mainProbe.refuseContext
+                refuseContext: mainProbe.refuseContext,
+                trace: trace
             )
             return
         }
@@ -87,7 +132,8 @@ extension EventTapEngine {
                 reason: "Focus moved — expand aborted",
                 drop: .focusMoved,
                 erasePlan: erasePlan,
-                swallowed: swallowed
+                swallowed: swallowed,
+                trace: trace
             )
             return
         }
@@ -97,7 +143,8 @@ extension EventTapEngine {
                 reason: "User input after arm — expand aborted",
                 drop: .userInputAfterArm,
                 erasePlan: erasePlan,
-                swallowed: swallowed
+                swallowed: swallowed,
+                trace: trace
             )
             return
         }
@@ -105,12 +152,14 @@ extension EventTapEngine {
         // Typed AI transform: erase the trigger under fresh gates, end expansion immediately,
         // then hand off to the panel off-pipeline. Never hold `_isExpanding` across the model call.
         if !snippet.aiTransform.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            trace.cancel()
             handleTypedAITransformExpand(
                 snippet: snippet,
                 erasePlan: erasePlan,
                 swallowed: swallowed,
                 quiescence: quiescence,
-                armedFocusPID: armedFocusPID
+                armedFocusPID: armedFocusPID,
+                clipboardSnapshot: mainProbe.clipboard
             )
             return
         }
@@ -136,7 +185,8 @@ extension EventTapEngine {
                 reason: "Shell/script macro comes from a nested snippet",
                 drop: .renderFailed,
                 erasePlan: erasePlan,
-                swallowed: swallowed
+                swallowed: swallowed,
+                trace: trace
             )
             notifyScriptMacroHint(titleKey: "script.toast.blocked.title", messageKey: "script.error.nested")
             return
@@ -146,7 +196,8 @@ extension EventTapEngine {
                 snippet: snippet,
                 commands: scriptCommands,
                 erasePlan: erasePlan,
-                swallowed: swallowed
+                swallowed: swallowed,
+                trace: trace
             ) else {
                 return
             }
@@ -160,8 +211,10 @@ extension EventTapEngine {
             context: renderContext,
             caseShape: caseShape
         )
+        trace.markMacroRenderCompleted()
 
         if firstPass.needsFillIn {
+            trace.cancel()
             let fields = firstPass.fillFields
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
@@ -206,62 +259,64 @@ extension EventTapEngine {
                     Self.reactivateFillInTarget(
                         targetPID: armedFocusPID,
                         isTerminated: { targetApp?.isTerminated ?? true },
-                        activate: { targetApp?.activate() }
-                    ) {
-                        self.processingQueue.async {
-                            // Double-arm quiescence on panel close (panel Return must not abort).
-                            let postPanel = self.inputClock.arm()
-                            if !scriptCommands.isEmpty {
-                                self.executeScriptMacrosAndInject(
-                                    snippet: snippet,
-                                    commands: scriptCommands,
+                        activate: { targetApp?.activate() },
+                        completion: {
+                            self.processingQueue.async {
+                                // Double-arm quiescence on panel close (panel Return must not abort).
+                                let postPanel = self.inputClock.arm()
+                                if !scriptCommands.isEmpty {
+                                    self.executeScriptMacrosAndInject(
+                                        snippet: snippet,
+                                        commands: scriptCommands,
+                                        fillValues: values,
+                                        lookup: lookup,
+                                        clipboardSnapshot: clipboardSnapshot,
+                                        renderContext: renderContext,
+                                        caseShape: caseShape,
+                                        triggerUTF16Length: triggerUTF16Length,
+                                        lastEventUTF16Count: lastEventUTF16Count,
+                                        swallowed: swallowed,
+                                        terminator: terminator,
+                                        eraseCountOverride: eraseCountOverride,
+                                        erasePlan: erasePlan,
+                                        quiescence: postPanel,
+                                        armedFocusPID: armedFocusPID,
+                                        textSuffix: textSuffix
+                                    )
+                                    return
+                                }
+                                let resolved = MacroRenderer.expand(
+                                    content: snippet.replacementText,
                                     fillValues: values,
                                     lookup: lookup,
-                                    clipboardSnapshot: clipboardSnapshot,
-                                    renderContext: renderContext,
-                                    caseShape: caseShape,
+                                    clipboardText: clipboardSnapshot,
+                                    context: renderContext,
+                                    caseShape: caseShape
+                                )
+                                self.finishDeferredInject(
+                                    snippet: snippet,
                                     triggerUTF16Length: triggerUTF16Length,
                                     lastEventUTF16Count: lastEventUTF16Count,
                                     swallowed: swallowed,
                                     terminator: terminator,
                                     eraseCountOverride: eraseCountOverride,
                                     erasePlan: erasePlan,
+                                    resolved: resolved,
+                                    clipboardSnapshot: clipboardSnapshot,
                                     quiescence: postPanel,
                                     armedFocusPID: armedFocusPID,
                                     textSuffix: textSuffix
                                 )
-                                return
                             }
-                            let resolved = MacroRenderer.expand(
-                                content: snippet.replacementText,
-                                fillValues: values,
-                                lookup: lookup,
-                                clipboardText: clipboardSnapshot,
-                                context: renderContext,
-                                caseShape: caseShape
-                            )
-                            self.finishDeferredInject(
-                                snippet: snippet,
-                                triggerUTF16Length: triggerUTF16Length,
-                                lastEventUTF16Count: lastEventUTF16Count,
-                                swallowed: swallowed,
-                                terminator: terminator,
-                                eraseCountOverride: eraseCountOverride,
-                                erasePlan: erasePlan,
-                                resolved: resolved,
-                                clipboardSnapshot: clipboardSnapshot,
-                                quiescence: postPanel,
-                                armedFocusPID: armedFocusPID,
-                                textSuffix: textSuffix
-                            )
                         }
-                    }
+                    )
                 }
             }
             return
         }
 
         if !scriptCommands.isEmpty {
+            trace.cancel()
             executeScriptMacrosAndInject(
                 snippet: snippet,
                 commands: scriptCommands,
@@ -298,7 +353,8 @@ extension EventTapEngine {
             textSuffix: textSuffix,
             // §2.2: no panel came between the gate and the inject, so the element the gate
             // approved is the target. The fill-in path above re-resolves: focus left for the panel.
-            gateFocus: mainProbe.decision.focus.element
+            gateFocus: mainProbe.decision.focus.element,
+            trace: trace
         )
     }
 
@@ -309,7 +365,8 @@ extension EventTapEngine {
         erasePlan: ErasePlan,
         swallowed: SwallowedKey,
         quiescence: InputQuiescenceGuard,
-        armedFocusPID: pid_t?
+        armedFocusPID: pid_t?,
+        clipboardSnapshot: String?
     ) {
         guard let kind = AITransformKind.named(snippet.aiTransform) else {
             refuseAfterSwallow(
@@ -326,10 +383,34 @@ extension EventTapEngine {
         // the guarded erase, alongside the unknown-kind guard) is what keeps the user's trigger
         // on screen instead of erasing it to run the model on nothing. `AITextTransformer`
         // refuses the same case for callers that get this far.
-        let customInstructions: String? = kind == .custom
-            ? AIActionSelection.normalized(snippet.replacementText)
-            : nil
-        if kind == .custom, customInstructions == nil {
+        guard kind == .custom else {
+            continueTypedAITransformExpand(
+                kind: kind,
+                customInstructions: nil,
+                erasePlan: erasePlan,
+                swallowed: swallowed,
+                quiescence: quiescence,
+                armedFocusPID: armedFocusPID
+            )
+            return
+        }
+
+        let lookup = matchSnapshot.nestedResolver.lookup
+        switch AIPromptTemplateRenderer.prepare(
+            template: snippet.replacementText,
+            lookup: lookup,
+            clipboardText: clipboardSnapshot
+        ) {
+        case .ready(let expandedInstructions):
+            continueTypedAITransformExpand(
+                kind: kind,
+                customInstructions: expandedInstructions,
+                erasePlan: erasePlan,
+                swallowed: swallowed,
+                quiescence: quiescence,
+                armedFocusPID: armedFocusPID
+            )
+        case .empty:
             refuseAfterSwallow(
                 reason: "Custom AI transform has no instructions",
                 drop: .aiTransformRefused,
@@ -343,8 +424,110 @@ extension EventTapEngine {
                     Self.aiCustomInstructionsMissingHintKey
                 )
             }
-            return
+        case .failed(let failure):
+            refuseAfterSwallow(
+                reason: failure.message,
+                drop: .renderFailed,
+                erasePlan: erasePlan,
+                swallowed: swallowed
+            )
+        case .needsFillIn(let fields, let renderContext):
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                let targetApp = armedFocusPID.flatMap { NSRunningApplication(processIdentifier: $0) }
+                    ?? NSWorkspace.shared.frontmostApplication
+                guard let presenter = self.presentFillIn else {
+                    self.processingQueue.async {
+                        self.refuseAfterSwallow(
+                            reason: "Fill-in required but no presenter wired",
+                            drop: .fillInAborted,
+                            erasePlan: erasePlan,
+                            swallowed: swallowed
+                        )
+                    }
+                    return
+                }
+                let preview: ([Int: String]) -> FillInPreview = { values in
+                    AIPromptTemplateRenderer.preview(
+                        template: snippet.replacementText,
+                        fillValues: values,
+                        lookup: lookup,
+                        clipboardText: clipboardSnapshot,
+                        context: renderContext
+                    )
+                }
+                presenter(snippet.displayTitle, fields, preview) { values in
+                    guard let values else {
+                        self.processingQueue.async {
+                            self.refuseAfterSwallow(
+                                reason: "Fill-in cancelled",
+                                drop: .fillInAborted,
+                                erasePlan: erasePlan,
+                                swallowed: swallowed
+                            )
+                        }
+                        return
+                    }
+                    Self.reactivateFillInTarget(
+                        targetPID: armedFocusPID,
+                        isTerminated: { targetApp?.isTerminated ?? true },
+                        activate: { targetApp?.activate() }
+                    ) {
+                        self.processingQueue.async {
+                            let postPanel = self.inputClock.arm()
+                            switch AIPromptTemplateRenderer.resolve(
+                                template: snippet.replacementText,
+                                fillValues: values,
+                                lookup: lookup,
+                                clipboardText: clipboardSnapshot,
+                                context: renderContext
+                            ) {
+                            case .ready(let expandedInstructions):
+                                self.continueTypedAITransformExpand(
+                                    kind: kind,
+                                    customInstructions: expandedInstructions,
+                                    erasePlan: erasePlan,
+                                    swallowed: swallowed,
+                                    quiescence: postPanel,
+                                    armedFocusPID: armedFocusPID
+                                )
+                            case .empty:
+                                self.refuseAfterSwallow(
+                                    reason: "Custom AI transform has no instructions",
+                                    drop: .aiTransformRefused,
+                                    erasePlan: erasePlan,
+                                    swallowed: swallowed
+                                )
+                                DispatchQueue.main.async { [weak self] in
+                                    guard let self else { return }
+                                    self.presentAITransformHint?(
+                                        Self.aiRefusedHintTitleKey,
+                                        Self.aiCustomInstructionsMissingHintKey
+                                    )
+                                }
+                            case .failed(let failure):
+                                self.refuseAfterSwallow(
+                                    reason: failure.message,
+                                    drop: .renderFailed,
+                                    erasePlan: erasePlan,
+                                    swallowed: swallowed
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
+    }
+
+    private func continueTypedAITransformExpand(
+        kind: AITransformKind,
+        customInstructions: String?,
+        erasePlan: ErasePlan,
+        swallowed: SwallowedKey,
+        quiescence: InputQuiescenceGuard,
+        armedFocusPID: pid_t?
+    ) {
 
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
@@ -603,6 +786,7 @@ extension EventTapEngine {
             refuseContext: nil,
             path: "aiTransformPlannerRefused"
         )
+        notifyExpansionRefused(.aiTransformRefused)
         return nil
     }
 
@@ -619,14 +803,17 @@ extension EventTapEngine {
         quiescence: InputQuiescenceGuard,
         armedFocusPID: pid_t?,
         textSuffix: String = "",
-        gateFocus: AXUIElement? = nil
+        gateFocus: AXUIElement? = nil,
+        trace: ExpansionTraceRecorder? = nil
     ) {
+        let env = expansionEnvironment
         if let failure = resolved.failure {
             refuseAfterSwallow(
                 reason: failure.message,
                 drop: .renderFailed,
                 erasePlan: erasePlan,
-                swallowed: swallowed
+                swallowed: swallowed,
+                trace: trace
             )
             return
         }
@@ -636,7 +823,8 @@ extension EventTapEngine {
                 drop: .inlineKeyRefused,
                 erasePlan: erasePlan,
                 swallowed: swallowed,
-                refusePath: InjectRefusalKind.inlineKeyRefusalPath
+                refusePath: InjectRefusalKind.inlineKeyRefusalPath,
+                trace: trace
             )
             return
         }
@@ -645,15 +833,16 @@ extension EventTapEngine {
                 reason: "User input after arm — expand aborted",
                 drop: .userInputAfterArm,
                 erasePlan: erasePlan,
-                swallowed: swallowed
+                swallowed: swallowed,
+                trace: trace
             )
             return
         }
 
         let mainProbe = Self.runOnMainSync { () -> (currentPID: pid_t?, shellLike: Bool) in
-            let currentPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
-            let shellLike = AXContextChecker.shared.isFrontmostShellLikeContext(
-                focus: gateFocus.map { .resolved($0) } ?? .live
+            let currentPID = env.frontmostPID()
+            let shellLike = env.isFrontmostShellLikeContext(
+                gateFocus.map { .resolved($0) } ?? .live
             )
             return (currentPID, shellLike)
         }
@@ -663,12 +852,13 @@ extension EventTapEngine {
                 reason: "Focus moved — expand aborted",
                 drop: .focusMoved,
                 erasePlan: erasePlan,
-                swallowed: swallowed
+                swallowed: swallowed,
+                trace: trace
             )
             return
         }
 
-        let snapshot = PermissionCoordinator.shared.cachedSnapshot
+        let snapshot = env.permissionSnapshot()
         let shellLike = mainProbe.shellLike
         let needsCursor = InjectionPlanner.needsCursorHID(
             cursorOffset: resolved.cursorOffset,
@@ -685,7 +875,8 @@ extension EventTapEngine {
                 reason: reason,
                 drop: .plannerRefused,
                 erasePlan: erasePlan,
-                swallowed: swallowed
+                swallowed: swallowed,
+                trace: trace
             )
             return
         }
@@ -728,7 +919,8 @@ extension EventTapEngine {
             trailingKeys: resolved.trailingKeys,
             snippetLookup: lookup,
             targetFocus: gateFocus.map { .resolved($0) } ?? .live,
-            replayKeptDelimiter: replayKeptDelimiter
+            replayKeptDelimiter: replayKeptDelimiter,
+            trace: trace
         ) { [weak self] outcome in
             if outcome.isConfirmedSuccess {
                 DispatchQueue.main.async {
@@ -744,14 +936,16 @@ extension EventTapEngine {
         snippet: SnippetModel,
         commands: [ScriptCommandDescriptor],
         erasePlan: ErasePlan,
-        swallowed: SwallowedKey
+        swallowed: SwallowedKey,
+        trace: ExpansionTraceRecorder? = nil
     ) -> Bool {
         if snippet.isSecret {
             refuseAfterSwallow(
                 reason: "Shell/script macros are blocked in secret snippets",
                 drop: .renderFailed,
                 erasePlan: erasePlan,
-                swallowed: swallowed
+                swallowed: swallowed,
+                trace: trace
             )
             notifyScriptMacroHint(titleKey: "script.toast.blocked.title", messageKey: "script.error.secretBlocked")
             return false
@@ -761,7 +955,8 @@ extension EventTapEngine {
                 reason: "Shell/script macros are disabled in Preferences",
                 drop: .renderFailed,
                 erasePlan: erasePlan,
-                swallowed: swallowed
+                swallowed: swallowed,
+                trace: trace
             )
             notifyScriptMacroHint(titleKey: "script.toast.disabled.title", messageKey: "script.error.disabled")
             return false
@@ -772,7 +967,8 @@ extension EventTapEngine {
                 reason: "Shell/script macro requires approval",
                 drop: .renderFailed,
                 erasePlan: erasePlan,
-                swallowed: swallowed
+                swallowed: swallowed,
+                trace: trace
             )
             notifyScriptMacroHint(titleKey: "script.toast.unapproved.title", messageKey: "script.error.unapproved")
             return false
@@ -792,8 +988,10 @@ extension EventTapEngine {
         erasePlan: ErasePlan,
         swallowed: SwallowedKey,
         refuseContext: PermissionCoordinator.InjectRefuseProvenance? = nil,
-        refusePath: String? = nil
+        refusePath: String? = nil,
+        trace: ExpansionTraceRecorder? = nil
     ) {
+        trace?.cancel()
         recordMatchDrop(
             reason: drop.rawValue,
             trigger: erasePlan.expectedText,
@@ -805,12 +1003,12 @@ extension EventTapEngine {
         if swallowed.mustReinjectOnRefuse {
             _ = pipeline.reinjectSwallowedKey(swallowed)
         }
+        let recordOutcome = expansionEnvironment.recordInjectOutcome
         DispatchQueue.main.async {
-            PermissionCoordinator.shared.recordInjectOutcome(
-                .refused(reason),
-                refuseContext: refuseContext,
-                path: refusePath
-            )
+            recordOutcome(.refused(reason), refuseContext, refusePath)
+        }
+        if let refusalReason = drop.refusalReason {
+            notifyExpansionRefused(refusalReason)
         }
         endExpansion()
     }
@@ -905,6 +1103,7 @@ extension EventTapEngine {
         DispatchQueue.main.async {
             PermissionCoordinator.shared.recordInjectOutcome(.refused(reason))
         }
+        notifyExpansionRefused(.renderFailed)
     }
 
     /// Runs approved shell/script commands asynchronously off the tap and main threads without
@@ -1002,6 +1201,7 @@ extension EventTapEngine {
             DispatchQueue.main.async {
                 PermissionCoordinator.shared.recordInjectOutcome(.refused("User input during script execution"))
             }
+            notifyExpansionRefused(.userInputAfterArm)
             return
         }
 
@@ -1033,6 +1233,7 @@ extension EventTapEngine {
             DispatchQueue.main.async {
                 PermissionCoordinator.shared.recordInjectOutcome(.refused(AXContextChecker.secureInputActiveReason))
             }
+            notifyExpansionRefused(.secureInputLive)
             notifyScriptMacroHint(titleKey: "script.toast.blocked.title", messageKey: "script.error.secureInput")
             return
         }
@@ -1046,6 +1247,7 @@ extension EventTapEngine {
             DispatchQueue.main.async {
                 PermissionCoordinator.shared.recordInjectOutcome(.refused(mainProbe.decision.reason))
             }
+            notifyExpansionRefused(.gateRefused)
             return
         }
 
@@ -1058,6 +1260,7 @@ extension EventTapEngine {
             DispatchQueue.main.async {
                 PermissionCoordinator.shared.recordInjectOutcome(.refused("Focus moved during script execution"))
             }
+            notifyExpansionRefused(.focusMoved)
             return
         }
 
@@ -1123,6 +1326,7 @@ extension EventTapEngine {
             DispatchQueue.main.async {
                 PermissionCoordinator.shared.recordInjectOutcome(.refused(reason))
             }
+            notifyExpansionRefused(.plannerRefused)
             return
         }
 

@@ -19,7 +19,8 @@ usage() {
 
 [[ $# -eq 1 || $# -eq 2 ]] || usage
 TAG="$1"
-ROOT="${2:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="${2:-$(cd "${SCRIPT_DIR}/.." && pwd)}"
 
 [[ "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
   || die "release tag '${TAG}' is not strict SemVer vMAJOR.MINOR.PATCH"
@@ -55,6 +56,14 @@ NOTES="${ROOT}/docs/releases/${TAG}.md"
 python3 -c 'import pathlib, sys
 sys.exit(0 if pathlib.Path(sys.argv[1]).read_bytes().endswith(b"\n") else 1)
 ' "${NOTES}" || die "release notes must end with a newline: ${NOTES}"
+
+python3 "${SCRIPT_DIR}/verify-doc-claims.py" --repo-root "${ROOT}" --release-tag "${TAG}" \
+  || die "doc claims and devtype-claims.json verification failed for '${TAG}'"
+if [[ -f "${ROOT}/docs/capabilities.json" \
+  || -f "${ROOT}/Sources/ExpanderEngine/Sync/SnippetImporter.swift" \
+  || -f "${ROOT}/Sources/DevTypeAppCore/PreferencesWindowController.swift" ]]; then
+  "${SCRIPT_DIR}/verify-release-docs.sh" --tag "${TAG}" "${ROOT}"
+fi
 
 echo "release preflight passed: ${TAG} at ${HEAD_COMMIT}"
 echo "release notes: ${NOTES}"

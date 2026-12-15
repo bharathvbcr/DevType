@@ -84,6 +84,9 @@ public final class TextInjectionPipeline {
     private let environment: Environment
     private let eraser: EraseExecutor
     private let timing: InjectTimingStore
+    private let postPasteCoordinator: PostPasteActionCoordinator
+    private let telemetry: InjectTelemetryLog
+    private let policyStore: AppInjectionPolicyStore
 
     /// §2.4 + §3.1: the undo record, the input revision and the current operation. One owner,
     /// one lock — the pipeline holds none of that state itself.
@@ -160,7 +163,9 @@ public final class TextInjectionPipeline {
         },
         environment: Environment = .live,
         hid: HIDKeyPoster = .shared,
-        eraser: EraseExecutor = .shared
+        eraser: EraseExecutor = .shared,
+        telemetry: InjectTelemetryLog = .shared,
+        policyStore: AppInjectionPolicyStore = .shared
     ) {
         self.focusQuery = focusQuery
         self.deliveryTrust = deliveryTrust
@@ -172,6 +177,9 @@ public final class TextInjectionPipeline {
         self.clipboard = clipboard
         self.eraser = eraser
         timing = InjectTimingStore.shared
+        postPasteCoordinator = PostPasteActionCoordinator(timing: timing)
+        self.telemetry = telemetry
+        self.policyStore = policyStore
         self.selectionConfirmer = selectionConfirmer
         self.keepRefusedReplacement = keepRefusedReplacement
     }
@@ -202,6 +210,10 @@ public final class TextInjectionPipeline {
     /// Optional UI hook for the above. Separate from `onSelectionReplaceRefused` because the
     /// sentence differs: that one says the selection changed, which here is not what was seen.
     public var onReplaceNotLanded: ((_ copied: Bool) -> Void)?
+
+    /// Optional UI hook invoked asynchronously on the main queue when a Backspace expansion undo
+    /// completes (`true`) or is refused/fails (`false`).
+    public var onUndoCompleted: ((Bool) -> Void)?
 
     private let selectionConfirmer: SelectionReplacementGuard.Confirmer
     /// Resolves the focused element asynchronously. The live query in production; a test scripts
@@ -282,6 +294,9 @@ public final class TextInjectionPipeline {
         /// When true, the expansion succeeded under `.keepDelimiter` with a control delimiter
         /// (Return/Tab) or mid-text cursor offset, so `swallowed` must be replayed after delivery.
         replayKeptDelimiter: Bool = false,
+        /// Stage-latency recorder for a typed expansion (`EventTapEngine+Expansion`); `nil`
+        /// for every other caller.
+        trace: ExpansionTraceRecorder? = nil,
         completion: InjectionCompletion? = nil
     ) {
         enqueueInjection(
@@ -295,6 +310,7 @@ public final class TextInjectionPipeline {
             eraseCaretVouched: eraseCaretVouched, shouldContinue: shouldContinue, targetFocus: targetFocus,
             replacingSelection: replacingSelection,
             replayKeptDelimiter: replayKeptDelimiter,
+            trace: trace,
             completion: completion
         )
     }
@@ -321,6 +337,7 @@ public final class TextInjectionPipeline {
         purpose: InjectionPurpose = .expansion,
         replacingSelection: SelectionReplacement? = nil,
         replayKeptDelimiter: Bool = false,
+        trace: ExpansionTraceRecorder? = nil,
         completion: InjectionCompletion? = nil
     ) {
         let operation = InjectCompletionGuard(shouldContinue: shouldContinue)
@@ -374,7 +391,8 @@ public final class TextInjectionPipeline {
                 eraseCaretVouched: eraseCaretVouched,
                 operation: operation, inputRevision: revision, target: target, purpose: purpose,
                 replacing: replacingSelection, replacesSelection: replacingSelection != nil,
-                replayKeptDelimiter: replayKeptDelimiter
+                replayKeptDelimiter: replayKeptDelimiter,
+                trace: trace
             )
             DispatchQueue.main.async {
                 self.injectOnMain(request) { outcome in
@@ -411,6 +429,7 @@ public final class TextInjectionPipeline {
             // not be conditional on the inject having finished. A missing terminal callback is
             // itself a failure, and the watchdog path remains explicit rather than looking like a
             // successful completion.
+            trace?.cancel()
             completion?(completionGuard.terminalOutcome ?? .failedSilent)
         }
     }
@@ -971,11 +990,20 @@ public final class TextInjectionPipeline {
         return (value, caret, selection)
     }
 
+    private func notifyUndoCompleted(_ succeeded: Bool) {
+        let handler = onUndoCompleted
+        guard let handler else { return }
+        DispatchQueue.main.async {
+            handler(succeeded)
+        }
+    }
+
     private func finishRefusedUndo(
         _ reason: String, path: String, attempt: UndoAttempt, heldBackspace: SwallowedKey?
     ) {
         let safeReason = PermissionCoordinator.sanitizedRefusalReason(reason, path: path)
         PermissionCoordinator.shared.recordInjectOutcome(.refused(safeReason), refuseContext: nil, path: path)
+        notifyUndoCompleted(false)
         guard ExpansionUndoPolicy.classifyUndoExit(accepted: false, heldBackspace: heldBackspace)
                 == .refusedWithBackspaceReturned, undoAttemptIsCurrent(attempt),
               undoTargetIsCurrent(attempt.target),
@@ -1030,7 +1058,10 @@ public final class TextInjectionPipeline {
             snippet: SnippetModel(title: "Undo expansion", triggerKeyword: "", replacementText: restore),
             triggerLength: 0, swallowed: .notSwallowed, erasePlan: plan, preResolvedText: restore,
             eraseCaretVouched: false,
-            shouldContinue: { self.undoAttemptIsCurrent(attempt) }, purpose: .undo(prepared)
+            shouldContinue: { self.undoAttemptIsCurrent(attempt) }, purpose: .undo(prepared),
+            completion: { [weak self] outcome in
+                self?.notifyUndoCompleted(outcome.isConfirmedSuccess)
+            }
         )
     }
 
@@ -1072,6 +1103,8 @@ public final class TextInjectionPipeline {
         /// `.waivedBeforeErase` once `BoardHoldOff` spent its budget with a previous payload still
         /// unread: this inject publishes over it rather than wait again after the erase.
         var publicationGate: PasteboardBroker.PublicationGate = .wait
+        /// Per-expansion stage latency trace and `os_signpost` recorder (nil for undo / direct calls).
+        let trace: ExpansionTraceRecorder?
 
         /// The request after its selection was confirmed. `target` is recaptured when the guard
         /// had to re-select: the range moved on purpose, and a range-gated host would otherwise
@@ -1097,7 +1130,8 @@ public final class TextInjectionPipeline {
                 inputRevision: inputRevision, target: newTarget, purpose: purpose,
                 replacing: newReplacing, replacesSelection: replacesSelection,
                 replayKeptDelimiter: replayKeptDelimiter,
-                publicationGate: publicationGate
+                publicationGate: publicationGate,
+                trace: trace
             )
         }
     }
@@ -1172,6 +1206,7 @@ public final class TextInjectionPipeline {
         var purpose: InjectionPurpose { request.purpose }
         var replacesSelection: Bool { request.replacesSelection }
         var replayKeptDelimiter: Bool { request.replayKeptDelimiter }
+        var trace: ExpansionTraceRecorder? { request.trace }
         var frontBundle: String { frontBundleID ?? "nil" }
     }
 
@@ -1204,6 +1239,7 @@ public final class TextInjectionPipeline {
             }
             return
         }
+        request.trace?.beginBoardHoldOff()
         BoardHoldOff.untilFree(
             remaining: { self.clipboard.publicationGateRemaining() },
             stillCurrent: {
@@ -1211,6 +1247,7 @@ public final class TextInjectionPipeline {
             },
             schedule: { delay, work in DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work) },
             proceed: { waived in
+                request.trace?.endBoardHoldOff()
                 var request = request
                 if waived {
                     request.publicationGate = .waivedBeforeErase
@@ -1223,6 +1260,8 @@ public final class TextInjectionPipeline {
                 }
             },
             abandon: {
+                request.trace?.endBoardHoldOff()
+                request.trace?.cancel()
                 // Nothing was erased, so there is nothing to restore; the entry-gate refusal records
                 // which condition ended the wait (input, cancellation, trust, Secure Input).
                 self.refuseEntryGate(
@@ -1814,7 +1853,8 @@ public final class TextInjectionPipeline {
         let focus = FocusedElementSource.resolved(context.focusedElement)
         let focusedRole = context.focusedRole
         let isRichPaste = !resolved.richRepresentations.isEmpty
-        var preferHID = eraseCheck.requiresHID || isRichPaste || AXWriteCapabilityStore.shared.shouldSkipAXSelectedText(
+        let resolvedBackend = policyStore.resolvedPolicy(for: context.frontBundleID).backend
+        var preferHID = eraseCheck.requiresHID || isRichPaste || resolvedBackend != .auto || AXWriteCapabilityStore.shared.shouldSkipAXSelectedText(
             bundleID: frontBundle,
             role: focusedRole
         )
@@ -2097,13 +2137,13 @@ public final class TextInjectionPipeline {
             // What the AX and clipboard recovery insert. A partial unicode post replaces this
             // with the events that did not land, so the prefix is not inserted twice.
             var recoveryText = textToInject
-            let afterEraseAction: InjectionPlanner.AfterEraseInsert = isRichPaste
-                ? (textToInject.isEmpty ? .nothing : .clipboard)
-                : InjectionPlanner.insertAfterErase(
-                    bundleID: context.frontBundleID,
-                    text: textToInject,
-                    shellLike: shellLike
-                )
+            let afterEraseAction = InjectionPlanner.insertAfterErase(
+                bundleID: context.frontBundleID,
+                text: textToInject,
+                shellLike: shellLike,
+                isRichPaste: isRichPaste,
+                policy: resolvedBackend
+            )
             switch afterEraseAction {
             case .nothing:
                 self.finishSucceeded(
@@ -2213,7 +2253,8 @@ public final class TextInjectionPipeline {
             }
 
             let hidPasteBaseline = self.verifier.captureFocusedTextObservation(focus: focus)
-            self.clipboard.pasteViaClipboard(
+            context.trace?.beginPasteHold()
+            self.clipboard.pasteViaClipboardDetailed(
                 text: recoveryText,
                 expectedText: recoveryText,
                 baseline: hidPasteBaseline,
@@ -2223,36 +2264,39 @@ public final class TextInjectionPipeline {
                 followVouchedReplacement: { self.vouchedPasteTarget(context) },
                 publicationGate: context.request.publicationGate,
                 additionalRepresentations: resolved.richRepresentations,
-                shouldContinue: canProceedAfterMutation
-            ) { result in
-                // #region agent log
-                TextInjectionPipeline.debugLogInject(
-                    hypothesisId: "M4",
-                    message: "inject path",
-                    data: [
-                        "frontmostBundle": frontBundle,
-                        "path": "hidPaste",
-                        "result": TextInjectionPipeline.pasteResultLabel(result)
-                    ]
-                )
-                // #endregion
-                self.finishPasteDelivery(
-                    result: result,
-                    expectedText: recoveryText,
-                    undoText: textToInject,
-                    baseline: hidPasteBaseline,
-                    context: context,
-                    focusedRole: focusedRole,
-                    path: "hidPaste",
-                    cursorOffset: cursorOffset,
-                    totalUTF16Length: totalUTF16,
-                    trailingKeys: keysToPress,
-                    completion: completion
-                )
-            }
+                shouldContinue: canProceedAfterMutation,
+                completion: { report in
+                    context.trace?.endPasteHold()
+                    // #region agent log
+                    TextInjectionPipeline.debugLogInject(
+                        hypothesisId: "M4",
+                        message: "inject path",
+                        data: [
+                            "frontmostBundle": frontBundle,
+                            "path": "hidPaste",
+                            "result": TextInjectionPipeline.pasteResultLabel(report.result)
+                        ]
+                    )
+                    // #endregion
+                    self.finishPasteDelivery(
+                        report: report,
+                        expectedText: recoveryText,
+                        undoText: textToInject,
+                        baseline: hidPasteBaseline,
+                        context: context,
+                        focusedRole: focusedRole,
+                        path: "hidPaste",
+                        cursorOffset: cursorOffset,
+                        totalUTF16Length: totalUTF16,
+                        trailingKeys: keysToPress,
+                        completion: completion
+                    )
+                }
+            )
         }
 
         func beginGuardedErase() {
+            context.trace?.beginErase()
             eraser.performGuardedErase(
                 plan: erasePlan,
                 focus: focus,
@@ -2291,6 +2335,7 @@ public final class TextInjectionPipeline {
                 },
                 elementAfterContinue: { context.focusedElement }
             ) { erased in
+                context.trace?.endErase()
                 afterErase(erased, settleAttempt: 0)
             }
         }
@@ -2417,14 +2462,16 @@ public final class TextInjectionPipeline {
             return nil
         }
         if context.snippet.isMarkdownFormatted {
+            context.trace?.beginRTFCompile()
             let compiled = MarkdownRichTextCompiler.compile(
                 textToInject,
                 literalRanges: literalRanges
             )
-            let clampedCursor = cursorOffset.map { min($0, compiled.plainText.utf16.count) }
+            context.trace?.endRTFCompile()
+            let projectedCursor = cursorOffset.map { compiled.projectCursorOffset($0) }
             return ResolvedText(
                 text: compiled.plainText,
-                cursorOffset: clampedCursor,
+                cursorOffset: projectedCursor,
                 trailingKeys: keysToPress,
                 richRepresentations: compiled.richRepresentations
             )
@@ -2856,9 +2903,11 @@ public final class TextInjectionPipeline {
 
     // MARK: - Terminal paths
 
-    /// Records outcome, restores the erased trigger on confirmed paste failure, and finishes the expand.
+    /// Records outcome, restores the erased trigger on confirmed paste failure, and hands off
+    /// post-paste cursor placement, trailing keys, and deferred re-verification to
+    /// `PostPasteActionCoordinator`.
     private func finishPasteDelivery(
-        result: PasteboardBroker.PasteDeliveryResult,
+        report: PasteboardBroker.PasteDeliveryReport,
         expectedText: String,
         undoText: String,
         baseline: DeliveryVerifier.FocusedTextObservation?,
@@ -2870,6 +2919,52 @@ public final class TextInjectionPipeline {
         trailingKeys: [String] = [],
         completion: @escaping InjectionCompletion
     ) {
+        let result = report.result
+        let safeBundleID = DevTypeLog.boundedPublicIdentifier(
+            context.frontBundleID,
+            label: "bundleID"
+        )
+        let deferredConfirm: (DeliveryVerifier.FocusedDeliveryReading) -> Void = { reading in
+            if reading.replacementElement == nil {
+                DevTypeLog.inject.info("[Inject] paste re-verify: text confirmed after settle delay")
+            } else {
+                DevTypeLog.inject.info("[Inject] paste re-verify: text confirmed on the replacement of the focused element")
+            }
+            PermissionCoordinator.shared.recordInjectOutcome(
+                .succeeded,
+                refuseContext: nil,
+                path: context.purpose.deliveryPath(path)
+            )
+        }
+        let deferredUnconfirmed: (DeliveryVerifier.FocusedDeliveryReading) -> Void = { reading in
+            switch reading.unavailableReason {
+            case .focusReplaced:
+                DevTypeLog.inject.info(
+                    "[Inject] paste re-verify: focused element was replaced and is not the same control — delivery stays unverified (app=\(safeBundleID, privacy: .public))"
+                )
+            case .noFocusedElement, .noBaselineTarget:
+                DevTypeLog.inject.info(
+                    "[Inject] paste re-verify: no focused element to read — delivery stays unverified (app=\(safeBundleID, privacy: .public))"
+                )
+            case .fieldUnreadable, nil:
+                DevTypeLog.inject.info(
+                    "[Inject] paste re-verify: field unreadable — delivery stays unverified (app=\(safeBundleID, privacy: .public))"
+                )
+            }
+        }
+        let operationCurrent: () -> Bool = {
+            self.operationStateIsCurrent(
+                context.operation, revision: context.inputRevision, observationOnly: true
+            )
+        }
+        let readDeferred: () -> DeliveryVerifier.FocusedDeliveryReading = {
+            self.verifier.readFocusedTextDelivery(
+                expectedText: expectedText,
+                baseline: baseline,
+                vouchingReplacement: true
+            )
+        }
+
         // The plain check first, then the vouched replacement: a paste that never went out (⌘V
         // refused, board lost) into a field whose node was swapped still owes the user their
         // trigger back, and the restore has to follow the swap exactly as the paste would have.
@@ -2883,69 +2978,20 @@ public final class TextInjectionPipeline {
             // deferred, observation-only read may still prove it on a vouched replacement; for a
             // different field, or no focus, it proves nothing and leaves the outcome unverified.
             if result != .notPosted {
-                scheduleDeferredPasteReverify(
-                    context: context, expectedText: expectedText, baseline: baseline, path: path
+                postPasteCoordinator.scheduleObservationReverify(
+                    operationIsCurrent: operationCurrent,
+                    readDeferredDelivery: readDeferred,
+                    recordDeferredConfirmation: deferredConfirm,
+                    logDeferredUnconfirmed: deferredUnconfirmed
                 )
             }
             return
         }
         // Read after the guard: a vouched replacement re-points `context` at the new element.
         let focus = FocusedElementSource.resolved(context.focusedElement)
-        let safeBundleID = DevTypeLog.boundedPublicIdentifier(
-            context.frontBundleID,
-            label: "bundleID"
-        )
         // A readable miss cannot prove that an already-posted asynchronous paste
         // will never arrive. Preserve the unverified result and do not replay text.
-        let result: PasteboardBroker.PasteDeliveryResult = result == .failed ? .unavailable : result
-        switch result {
-        case .delivered:
-            positionCursorIfNeeded(
-                text: undoText,
-                cursorOffset: cursorOffset,
-                totalUTF16Length: totalUTF16Length,
-                allowHID: true,
-                focus: focus,
-                shouldContinue: { self.canContinue(context) }
-            ) {
-                self.hid.postTrailingKeys(trailingKeys, shouldContinue: { self.canContinue(context) })
-                self.finishSucceeded(
-                    outcome: .succeeded,
-                    path: path,
-                    context: context,
-                    injectedText: undoText,
-                    undoable: ExpansionUndoPolicy.undoPointAllowed(
-                        trailingKeys: trailingKeys,
-                        cursorOffset: cursorOffset,
-                        totalUTF16: totalUTF16Length
-                    ),
-                    completion: completion
-                )
-            }
-
-        case .unavailable:
-            // Cmd+V posted; AX cannot confirm. Do not treat as urgent failure — common for
-            // Chrome/Electron/terminals — but keep a deferred upgrade if the text appears later.
-            // Trailing keys / cursor placement were not applied on this branch, but the snippet
-            // *requested* them — judge undoability by the request, conservatively, so the two
-            // branches cannot disagree about whether an undo point exists.
-            finishSucceeded(
-                outcome: .postedUnverified,
-                path: path,
-                context: context,
-                injectedText: undoText,
-                undoable: ExpansionUndoPolicy.undoPointAllowed(
-                    trailingKeys: trailingKeys,
-                    cursorOffset: cursorOffset,
-                    totalUTF16: totalUTF16Length
-                ),
-                completion: completion
-            )
-            scheduleDeferredPasteReverify(
-                context: context, expectedText: expectedText, baseline: baseline, path: path
-            )
-
-        case .notPosted, .failed:
+        if result == .notPosted {
             DevTypeLog.inject.error(
                 """
                 [Inject] paste delivery \(TextInjectionPipeline.pasteResultLabel(result), privacy: .public) \
@@ -2966,70 +3012,52 @@ public final class TextInjectionPipeline {
                 )
                 completion(.failedSilent)
             }
+            return
         }
-    }
 
-    /// One owner for the deferred, observation-only re-verification of a posted-but-unverified
-    /// paste. It writes nothing and never re-pastes; the only thing it can do is upgrade the
-    /// recorded outcome, and only on evidence.
-    ///
-    /// Only the operation half of the continue-check gates it (superseded, cancelled, user input
-    /// since, trust, Secure Input). The target half is the verifier's: it compares the live
-    /// element with the baseline's and, because WebKit can swap the node under a paste, accepts a
-    /// replacement that is the same control and holds exactly the text the baseline predicts. A
-    /// different field fails there as `.focusReplaced`, so a click elsewhere never verifies.
-    private func scheduleDeferredPasteReverify(
-        context: InjectContext,
-        expectedText: String,
-        baseline: DeliveryVerifier.FocusedTextObservation?,
-        path: String
-    ) {
-        let safeBundleID = DevTypeLog.boundedPublicIdentifier(context.frontBundleID, label: "bundleID")
-        DispatchQueue.main.asyncAfter(deadline: .now() + InjectTiming.pasteReverifyDelay) {
-            guard self.operationStateIsCurrent(
-                context.operation, revision: context.inputRevision, observationOnly: true
-            ) else { return }
-            let reading = self.verifier.readFocusedTextDelivery(
-                expectedText: expectedText,
-                baseline: baseline,
-                vouchingReplacement: true
-            )
-            switch reading.verification {
-            case .delivered:
-                // Late confirmation upgrades the recorded outcome but deliberately does NOT
-                // record delivery-read proof: a mirror that confirms only after the hold
-                // window cannot be trusted to justify in-window corrections next time.
-                if reading.replacementElement == nil {
-                    DevTypeLog.inject.info("[Inject] paste re-verify: text confirmed after settle delay")
-                } else {
-                    DevTypeLog.inject.info("[Inject] paste re-verify: text confirmed on the replacement of the focused element")
-                }
-                PermissionCoordinator.shared.recordInjectOutcome(
-                    .succeeded,
-                    refuseContext: nil,
-                    path: context.purpose.deliveryPath(path)
+        let undoable = ExpansionUndoPolicy.undoPointAllowed(
+            trailingKeys: trailingKeys,
+            cursorOffset: cursorOffset,
+            totalUTF16: totalUTF16Length
+        )
+        let actionRequest = PostPasteActionCoordinator.ActionRequest(
+            bundleID: context.frontBundleID,
+            cursorOffset: cursorOffset,
+            totalUTF16Length: totalUTF16Length,
+            trailingKeys: trailingKeys
+        )
+        let hooks = PostPasteActionCoordinator.Hooks(
+            canContinue: { self.canContinue(context) },
+            operationIsCurrent: operationCurrent,
+            readDeferredDelivery: readDeferred,
+            positionCursor: { shouldContinue, done in
+                self.positionCursorIfNeeded(
+                    text: undoText,
+                    cursorOffset: cursorOffset,
+                    totalUTF16Length: totalUTF16Length,
+                    allowHID: true,
+                    focus: focus,
+                    shouldContinue: shouldContinue,
+                    completion: done
                 )
-            case .failed, .unavailable:
-                // Not provable. The outcome stays `postedUnverified`, but the reason is logged
-                // as what it was: an element that was replaced and could not be vouched is not
-                // a host whose AX cannot be read, and a report must not say so.
-                switch reading.unavailableReason {
-                case .focusReplaced:
-                    DevTypeLog.inject.info(
-                        "[Inject] paste re-verify: focused element was replaced and is not the same control — delivery stays unverified (app=\(safeBundleID, privacy: .public))"
-                    )
-                case .noFocusedElement, .noBaselineTarget:
-                    DevTypeLog.inject.info(
-                        "[Inject] paste re-verify: no focused element to read — delivery stays unverified (app=\(safeBundleID, privacy: .public))"
-                    )
-                case .fieldUnreadable, nil:
-                    // AX cannot read this field at all (common for Electron/terminal hosts).
-                    DevTypeLog.inject.info(
-                        "[Inject] paste re-verify: field unreadable — delivery stays unverified (app=\(safeBundleID, privacy: .public))"
-                    )
-                }
+            },
+            postTrailingKeys: { keys, shouldContinue in
+                self.hid.postTrailingKeys(keys, shouldContinue: shouldContinue)
+            },
+            recordDeferredConfirmation: deferredConfirm,
+            logDeferredUnconfirmed: deferredUnconfirmed,
+            finish: { outcome in
+                self.finishSucceeded(
+                    outcome: outcome,
+                    path: path,
+                    context: context,
+                    injectedText: undoText,
+                    undoable: undoable,
+                    completion: completion
+                )
             }
-        }
+        )
+        postPasteCoordinator.handlePostedPaste(report: report, request: actionRequest, hooks: hooks)
     }
 
     /// Best-effort: put the erased trigger back so a failed paste does not leave a hole in the field.
@@ -3204,6 +3232,22 @@ public final class TextInjectionPipeline {
         )
         if undoable, !context.replayKeptDelimiter, case .expansion = context.purpose {
             rememberExpansion(context: context, injectedText: injectedText)
+        }
+        if case .expansion = context.purpose, let durations = context.trace?.finishDelivery() {
+            telemetry.recordStageLatency(durations, bundleID: context.frontBundleID)
+            let safeBundle = DevTypeLog.boundedPublicIdentifier(context.frontBundleID, label: "bundleID")
+            let deliveryPath = context.purpose.deliveryPath(path)
+            let totalMs = Int((durations.total * 1_000).rounded())
+            let axGateMs = Int((durations.axGate * 1_000).rounded())
+            let clipMs = Int((durations.clipboardRead * 1_000).rounded())
+            let macroMs = Int((durations.macroRender * 1_000).rounded())
+            let holdOffMs = Int((durations.boardHoldOff * 1_000).rounded())
+            let rtfMs = Int((durations.rtfCompile * 1_000).rounded())
+            let eraseMs = Int((durations.erase * 1_000).rounded())
+            let pasteHoldMs = Int((durations.pasteHold * 1_000).rounded())
+            DevTypeLog.inject.info(
+                "[Inject] latency app=\(safeBundle, privacy: .public) path=\(deliveryPath, privacy: .public) total=\(totalMs, privacy: .public)ms axGate=\(axGateMs, privacy: .public)ms clip=\(clipMs, privacy: .public)ms macro=\(macroMs, privacy: .public)ms holdOff=\(holdOffMs, privacy: .public)ms rtf=\(rtfMs, privacy: .public)ms erase=\(eraseMs, privacy: .public)ms pasteHold=\(pasteHoldMs, privacy: .public)ms"
+            )
         }
         completion(outcome)
     }

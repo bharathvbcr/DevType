@@ -411,13 +411,15 @@ extension CommandPaletteCatalog {
             limit: isExplicitCommandQuery ? max(commandLimit, 50) : commandLimit
         )
 
+        let pinnedSnippetHits: [SearchHit]
         let snippetHits: [SearchHit]
         if isExplicitCommandQuery {
+            pinnedSnippetHits = []
             snippetHits = []
         } else if trimmed.isEmpty {
             // One locked copy of the stats instead of two lock round trips per comparison.
             let usageStats = UsageStatsStore.shared.allStats()
-            snippetHits = groups
+            let rankedEmptyHits = groups
                 .filter(\.enabled)
                 .flatMap { group in
                     group.snippets
@@ -439,9 +441,17 @@ extension CommandPaletteCatalog {
                     if aLast != bLast { return aLast > bLast }
                     return a.snippet.updatedAt > b.snippet.updatedAt
                 }
+            pinnedSnippetHits = rankedEmptyHits
+                .filter(\.snippet.isPinned)
                 .prefix(snippetLimit)
                 .map { $0 }
+            let remainingLimit = max(0, snippetLimit - pinnedSnippetHits.count)
+            snippetHits = rankedEmptyHits
+                .filter { !$0.snippet.isPinned }
+                .prefix(remainingLimit)
+                .map { $0 }
         } else {
+            pinnedSnippetHits = []
             snippetHits = SnippetSearch.run(
                 query: trimmed,
                 in: groups,
@@ -456,6 +466,11 @@ extension CommandPaletteCatalog {
         }
 
         var rows: [PaletteListRow] = []
+
+        if !pinnedSnippetHits.isEmpty {
+            rows.append(.header(.pinned))
+            rows.append(contentsOf: pinnedSnippetHits.map { .snippet($0) })
+        }
 
         var commandSection = commandHits.filter { $0.command.section == .commands }
 
@@ -599,7 +614,7 @@ extension CommandPaletteCatalog {
                 insertText: "",
                 preview: preview
             )
-        case .textOp, .navigate, .voiceDictation, .speakSelection, .stopSpeaking:
+        case .textOp, .navigate, .voiceDictation, .openTranscriptionStudio, .speakSelection, .togglePauseSpeaking, .stopSpeaking:
             return PaletteCommandHit(
                 command: command,
                 score: score,

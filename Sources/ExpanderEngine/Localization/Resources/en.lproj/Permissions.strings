@@ -112,6 +112,24 @@
 "ax.announce.fillin.draftCleared" = "Draft cleared and fields reset to defaults";
 "ax.announce.fillin.previewError" = "Preview error: %@";
 "ax.announce.activity.removed" = "Activity entry removed";
+"ax.announce.expansion.succeeded" = "Snippet expanded";
+"ax.announce.expansion.succeededWithTitle" = "Expanded %@";
+"ax.announce.expansion.secretSucceeded" = "Secret snippet expanded";
+"ax.announce.expansion.refused.secureInput" = "Expansion paused: Secure Input is active";
+"ax.announce.expansion.refused.gate" = "Expansion blocked in this field";
+"ax.announce.expansion.refused.focusMoved" = "Expansion cancelled: focus moved";
+"ax.announce.expansion.refused.renderFailed" = "Expansion failed: snippet could not be rendered";
+"ax.announce.expansion.refused.permissions" = "Expansion blocked: Accessibility permission required";
+"ax.announce.expansion.refused.aiTransform" = "AI transform expansion could not complete";
+"ax.announce.expansion.refused.inlineKey" = "Expansion blocked: inline key macro cannot be inserted mid-text";
+"ax.announce.expansion.refused.userInput" = "Expansion cancelled: typing continued";
+"ax.announce.expansion.refused.fillInAborted" = "Expansion cancelled";
+"ax.announce.expansion.undoSucceeded" = "Expansion undone";
+"ax.announce.expansion.undoFailed" = "Could not undo expansion";
+"ax.announce.expansion.secureInputPaused" = "Expansion paused for Secure Input";
+"ax.announce.expansion.secureInputResumed" = "Expansion resumed";
+"ax.announce.expansion.mutedAppPaused" = "Expansion muted for this app";
+"ax.announce.expansion.mutedAppResumed" = "Expansion active for this app";
 
 /* §6.1: onboarding. */
 "onboarding.title" = "DevType Setup";
@@ -125,11 +143,16 @@
 "onboarding.continueAXOnly" = "Continue (Basic Mode)";
 "onboarding.finish" = "Finish & Open Home";
 "onboarding.request" = "Request";
+"onboarding.requestInputMonitoring" = "Request Input Monitoring";
 "onboarding.requestAccessibility" = "Request Accessibility";
 "onboarding.requestPostEvents" = "Request Post Events";
 "onboarding.openSettings" = "Open Settings";
 "onboarding.openAccessibility" = "Open Accessibility";
 "onboarding.openHomeLimitedMode" = "Open Home (Limited Mode)";
+"onboarding.closeSheet.title" = "Leave Setup for Now?";
+"onboarding.closeSheet.message" = "You can finish granting permissions anytime from Home or the menu bar.";
+"onboarding.closeSheet.continue" = "Continue Setup";
+"onboarding.closeSheet.closeToMenuBar" = "Close to Menu Bar";
 "onboarding.relaunch" = "Relaunch DevType";
 "onboarding.testExpansion" = "Test Expansion";
 "onboarding.troubleshooting.title" = "Troubleshooting details";
@@ -179,7 +202,7 @@
 "onboarding.verify.incomplete" = "You can continue now — turn on Keyboard Listening anytime for automatic snippet expansion.";
 "onboarding.verify.cannotContinue" = "Text Replacement is required to continue. Turn on DevType under Accessibility, then try again.";
 "onboarding.done.title" = "You're all set";
-"onboarding.done.body.blocked" = "Setup needs Text Replacement before finishing. Keyboard Listening is recommended for automatic triggers, but you can turn it on later.\n\nClick Test Expansion to try a snippet safely inside DevType.";
+"onboarding.done.body.blocked" = "Setup needs Text Replacement before finishing. Use Request Accessibility or Open Accessibility below to enable it; Keyboard Listening can be turned on now or later.";
 "onboarding.done.body.pending" = "Finish becomes available as soon as Text Replacement is ready. Terminal & Cursor Support stays optional.";
 "onboarding.done.body.ready" = "You're ready to finish. DevType remembers that setup is complete so this window will not appear again.\n\nYou can revisit permissions anytime from Permission Recovery (⌘⇧P).";
 "onboarding.done.summary.allReady" = "All permissions are enabled.";
@@ -198,6 +221,7 @@
 "onboarding.sandbox.hint" = "Click a starter trigger or type it below to verify live expansion:";
 "onboarding.sandbox.empty" = "Type any enabled snippet trigger below to verify live expansion:";
 "onboarding.sandbox.inactiveHint" = "Keyboard Listening is not active yet. Enable Input Monitoring for live typing, or use Test Expansion inside DevType.";
+"onboarding.sandbox.blockedAXHint" = "Text Replacement (Accessibility) is required before testing or finishing setup. Click Request Accessibility or Open Accessibility below.";
 "onboarding.sandbox.placeholder" = "Type a snippet trigger here…";
 "onboarding.sandbox.placeholder.single" = "Type %@ here to watch it expand live…";
 "onboarding.sandbox.inactivePlaceholder" = "Enable Keyboard Listening to test live typing…";
@@ -343,15 +367,19 @@
 "permission.dragCompanion.instruction.accessibility" = "Drag this icon into the Accessibility list, then turn on DevType.";
 "permission.dragCompanion.instruction.inputMonitoring" = "Drag this icon into the Input Monitoring list, then turn on DevType.";
 "permission.dragCompanion.unpackaged.instruction" = "Dragging is unavailable for an unpackaged build. Move DevType.app to /Applications, or click Reveal in Finder to locate this binary.";
+"permission.dragCompanion.relocated.instruction" = "DevType is running outside /Applications. Move DevType.app to /Applications and relaunch before dragging so macOS permissions stay valid.";
 "permission.dragCompanion.status.waiting.accessibility" = "Waiting for Accessibility…";
 "permission.dragCompanion.status.waiting.inputMonitoring" = "Waiting for Input Monitoring…";
 "permission.dragCompanion.status.granted.accessibility" = "Accessibility granted";
 "permission.dragCompanion.status.granted.inputMonitoring" = "Input Monitoring granted";
 "permission.dragCompanion.status.unpackaged" = "Install in /Applications";
+"permission.dragCompanion.status.relocated" = "Install in /Applications";
 "permission.dragCompanion.granted.instruction" = "Permission enabled. Closing helper…";
 "permission.dragCompanion.revealInFinder" = "Reveal in Finder";
+"permission.dragCompanion.copyAppPath" = "Copy App Path";
 "permission.dragCompanion.close" = "Close";
-"permission.dragCompanion.dragHelp" = "Drag DevType.app into the System Settings list";
+"permission.dragCompanion.dragHelp" = "Drag DevType.app into the System Settings list, or press Space or Return to reveal it in Finder.";
+"permission.dragCompanion.relocated.dragHelp" = "Move DevType.app to /Applications and relaunch to enable dragging";
 "permission.dragCompanion.ax.panel" = "DevType permission helper";
 
 /* Script Macro Editor Accessibility */
