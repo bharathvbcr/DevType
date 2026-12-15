@@ -80,7 +80,7 @@ final class VaultCoordinatorAndSheetsTests: XCTestCase {
     override func tearDown() {
         DevTypeAlert.presenterOverride = nil
         DevTypeAccessibility.textScaleOverride = nil
-        ThemeEngine.shared.refresh()
+        MainActor.assumeIsolated { ThemeEngine.shared.refreshFromSystem() }
         if let defaultsSuiteName {
             defaults?.removePersistentDomain(forName: defaultsSuiteName)
         }
@@ -91,7 +91,11 @@ final class VaultCoordinatorAndSheetsTests: XCTestCase {
     private func makeStore(secrets: [SecretModel] = []) throws -> SnippetStore {
         try FileManager.default.createDirectory(at: tempDirectory, withIntermediateDirectories: true)
         let store = SnippetStore(
-            fileURL: tempDirectory.appendingPathComponent("snippets.json"),
+            location: .init(
+                fileURL: tempDirectory.appendingPathComponent("snippets.json"),
+                expectsExistingLibrary: false
+            ),
+            localSupportDirectory: tempDirectory,
             secretStore: SecretStore(backing: InMemorySecretBackingStore())
         )
         if !secrets.isEmpty {
@@ -436,7 +440,7 @@ final class VaultCoordinatorAndSheetsTests: XCTestCase {
 
         // Verify VaultHealthBannerView scales vertically beyond 44pt at 1.5x Dynamic Type without clipping.
         DevTypeAccessibility.textScaleOverride = 1.5
-        ThemeEngine.shared.refresh()
+        MainActor.assumeIsolated { ThemeEngine.shared.refreshFromSystem() }
         let banner = VaultHealthBannerView(frame: NSRect(x: 0, y: 0, width: 320, height: 44))
         banner.apply(.masterKeyACLMismatch(pendingAuthorizations: 2, quarantinedCount: 1)) {}
         let host = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 200))
@@ -523,7 +527,7 @@ final class VaultCoordinatorAndSheetsTests: XCTestCase {
 
         // At 540pt sheet width and 1.5x Dynamic Type, repair action row wraps without horizontal clipping.
         DevTypeAccessibility.textScaleOverride = 1.5
-        ThemeEngine.shared.refresh()
+        MainActor.assumeIsolated { ThemeEngine.shared.refreshFromSystem() }
         controller.view.frame = NSRect(x: 0, y: 0, width: 540, height: 520)
         controller.view.layoutSubtreeIfNeeded()
         let repairRow = try XCTUnwrap(controller.repairActionRowForTesting)
