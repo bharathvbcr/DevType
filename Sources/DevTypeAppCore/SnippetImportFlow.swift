@@ -302,7 +302,11 @@ enum SnippetImportFlow {
                                     (result: SnippetImporter.ImportResult, summary: SnippetStore.ImportSummary),
                                     Error
                                 >
-                                outcome = .success(commitPlan(remediatedPlan, mode: mode, store: store))
+                                let committed = commitPlan(remediatedPlan, mode: mode, store: store)
+                                if committed.summary.outcome.didSave {
+                                    Self.applyApprovedGlobalMutes(from: remediatedPlan, to: .shared)
+                                }
+                                outcome = .success(committed)
                                 DispatchQueue.main.async {
                                     committingProgress.dismiss()
                                     operationGate.finish()
@@ -452,6 +456,17 @@ enum SnippetImportFlow {
 
     private static func resetImportState() {
         operationGate.finish()
+    }
+
+    /// Commits approved global `AppMuteStore` mutes from a remediated import plan.
+    /// Called strictly after `SnippetStore.commitImport` succeeds (`didSave == true`).
+    static func applyApprovedGlobalMutes(
+        from plan: SnippetImporter.ImportPlan,
+        to muteStore: AppMuteStore = .shared
+    ) {
+        for bundleID in plan.approvedGlobalMuteBundleIDs {
+            muteStore.mute(bundleID)
+        }
     }
 
     internal typealias ImportOutcome = Result<

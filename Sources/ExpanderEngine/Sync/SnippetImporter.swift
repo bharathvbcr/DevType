@@ -180,6 +180,8 @@ public enum SnippetImporter {
         case malformedImportFile
         case unsupportedMatch
         case secretSnippetSkipped
+        case unreferencedUnderscoreMatchFile
+        case unsupportedScopeRegex
         // Downgraded
         case richTextDowngraded
         case scriptImportedLiterally
@@ -217,6 +219,8 @@ public enum SnippetImporter {
             case .malformedImportFile: return "import.diagnostic.reason.malformedImportFile"
             case .unsupportedMatch: return "import.diagnostic.reason.unsupportedMatch"
             case .secretSnippetSkipped: return "import.diagnostic.reason.secretSnippetSkipped"
+            case .unreferencedUnderscoreMatchFile: return "import.diagnostic.reason.unreferencedUnderscoreMatchFile"
+            case .unsupportedScopeRegex: return "import.diagnostic.reason.unsupportedScopeRegex"
             case .richTextDowngraded: return "import.diagnostic.reason.richTextDowngraded"
             case .scriptImportedLiterally: return "import.diagnostic.reason.scriptImportedLiterally"
             case .markdownImportedLiterally: return "import.diagnostic.reason.markdownImportedLiterally"
@@ -324,6 +328,28 @@ public enum SnippetImporter {
         public let preferences: SyncedPreferencesSnapshot?
         /// True when the imported package also contained `secrets.syncvault` (never auto-restored).
         public let hasEncryptedSyncVault: Bool
+        /// Structured app-specific configuration rules parsed from Espanso `config/*.yml`.
+        public let appRuleProposals: [AppRuleProposal]
+
+        public var groupCount: Int { groups.count }
+
+        /// Deduplicated macOS bundle IDs approved for global `AppMuteStore` muting on commit.
+        public var approvedGlobalMuteBundleIDs: [String] {
+            var seen: Set<String> = []
+            var ordered: [String] = []
+            for proposal in appRuleProposals
+            where proposal.disablesExpansion && proposal.applyGlobalMute && proposal.status == .resolved {
+                for bundleID in proposal.resolvedBundleIDs {
+                    let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else { continue }
+                    let key = trimmed.lowercased()
+                    if seen.insert(key).inserted {
+                        ordered.append(trimmed)
+                    }
+                }
+            }
+            return ordered
+        }
 
         public init(
             kind: SourceKind,
@@ -336,7 +362,8 @@ public enum SnippetImporter {
             skippedOversized: Int,
             mutedApps: [String]? = nil,
             preferences: SyncedPreferencesSnapshot? = nil,
-            hasEncryptedSyncVault: Bool = false
+            hasEncryptedSyncVault: Bool = false,
+            appRuleProposals: [AppRuleProposal] = []
         ) {
             self.kind = kind
             self.groups = groups
@@ -349,9 +376,8 @@ public enum SnippetImporter {
             self.mutedApps = mutedApps
             self.preferences = preferences
             self.hasEncryptedSyncVault = hasEncryptedSyncVault
+            self.appRuleProposals = appRuleProposals
         }
-
-        public var groupCount: Int { groups.count }
 
         /// Returns a copy with additional commit-time notes appended (for example sidecar restore results).
         public func appendingNotes(_ extraNotes: [ImportNote]) -> ImportResult {
@@ -367,7 +393,8 @@ public enum SnippetImporter {
                 skippedOversized: skippedOversized,
                 mutedApps: mutedApps,
                 preferences: preferences,
-                hasEncryptedSyncVault: hasEncryptedSyncVault
+                hasEncryptedSyncVault: hasEncryptedSyncVault,
+                appRuleProposals: appRuleProposals
             )
         }
     }
@@ -411,6 +438,8 @@ public enum SnippetImporter {
         public var hasMutedAppsSidecar: Bool { restorableMutedAppCount > 0 }
         public var hasPreferencesSidecar: Bool { result.preferences != nil }
         public var hasRestorableSidecars: Bool { hasMutedAppsSidecar || hasPreferencesSidecar }
+        public var appRuleProposals: [AppRuleProposal] { result.appRuleProposals }
+        public var approvedGlobalMuteBundleIDs: [String] { result.approvedGlobalMuteBundleIDs }
 
         fileprivate init(
             result: ImportResult,
@@ -434,7 +463,8 @@ public enum SnippetImporter {
                 skippedOversized: result.skippedOversized,
                 mutedApps: result.mutedApps,
                 preferences: result.preferences,
-                hasEncryptedSyncVault: result.hasEncryptedSyncVault
+                hasEncryptedSyncVault: result.hasEncryptedSyncVault,
+                appRuleProposals: result.appRuleProposals
             )
             self.restoreMutedApps = restoreMutedApps
             self.restorePreferences = restorePreferences
@@ -505,18 +535,19 @@ public enum SnippetImporter {
         }
 
         /// Derives a new immutable `ImportPlan` snapshot after applying user exclusions,
-        /// per-token quick-fix remediations, and optional sidecar selection flags from the
-        /// import preview workbench.
+        /// per-token quick-fix remediations, app-rule remediations, and optional sidecar selection
+        /// flags from the import preview workbench.
         public func applyingRemediations(
             excludedSnippetIDs: Set<UUID> = [],
             tokenRemediations: [UUID: [String: ImportRemediationAction]] = [:],
+            appRuleRemediations: [UUID: AppRuleRemediation] = [:],
             restoreMutedApps: Bool? = nil,
             restorePreferences: Bool? = nil
         ) -> ImportPlan {
             let nextRestoreMutedApps = (restoreMutedApps ?? self.restoreMutedApps) && hasMutedAppsSidecar
             let nextRestorePreferences = (restorePreferences ?? self.restorePreferences) && hasPreferencesSidecar
 
-            guard !excludedSnippetIDs.isEmpty || !tokenRemediations.isEmpty else {
+            guard !excludedSnippetIDs.isEmpty || !tokenRemediations.isEmpty || !appRuleRemediations.isEmpty else {
                 if nextRestoreMutedApps == self.restoreMutedApps
                     && nextRestorePreferences == self.restorePreferences {
                     return self
@@ -550,6 +581,104 @@ public enum SnippetImporter {
                     var copy = group
                     copy.snippets = keptSnippets
                     updatedGroups.append(copy)
+                }
+            }
+
+            var updatedProposals: [AppRuleProposal] = []
+            updatedProposals.reserveCapacity(result.appRuleProposals.count)
+            for proposal in result.appRuleProposals {
+                guard let remediation = appRuleRemediations[proposal.id] else {
+                    updatedProposals.append(proposal)
+                    continue
+                }
+
+                let normalizedBound = (remediation.boundBundleIDs ?? [])
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                let effectiveBundles = !normalizedBound.isEmpty ? normalizedBound : proposal.resolvedBundleIDs
+                let effectiveStatus: AppRuleProposal.ResolutionStatus
+                if remediation.isSkipped {
+                    effectiveStatus = .skipped
+                } else if proposal.status == .unsupportedRegex {
+                    effectiveStatus = .unsupportedRegex
+                } else if !effectiveBundles.isEmpty || !proposal.hasAppFilter {
+                    effectiveStatus = .resolved
+                } else {
+                    effectiveStatus = .unresolved
+                }
+
+                let canMuteGlobally = proposal.disablesExpansion
+                    && effectiveStatus == .resolved
+                    && !effectiveBundles.isEmpty
+                    && proposal.filterTitleRegex == nil
+                let effectiveGlobalMute: Bool
+                if remediation.isSkipped || !canMuteGlobally {
+                    effectiveGlobalMute = false
+                } else if let overrideMute = remediation.applyGlobalMute {
+                    effectiveGlobalMute = overrideMute
+                } else {
+                    effectiveGlobalMute = proposal.applyGlobalMute
+                }
+
+                let updatedProposal = AppRuleProposal(
+                    id: proposal.id,
+                    configName: proposal.configName,
+                    filterExec: proposal.filterExec,
+                    filterClass: proposal.filterClass,
+                    filterTitleRegex: proposal.filterTitleRegex,
+                    disablesExpansion: proposal.disablesExpansion,
+                    resolvedBundleIDs: effectiveBundles,
+                    activatedMatchFiles: proposal.activatedMatchFiles,
+                    affectedGroupNames: proposal.affectedGroupNames,
+                    status: effectiveStatus,
+                    applyGlobalMute: effectiveGlobalMute
+                )
+                updatedProposals.append(updatedProposal)
+
+                let targetGroupNames = Set(proposal.affectedGroupNames)
+                let appliesToAllGroups = targetGroupNames.isEmpty && proposal.disablesExpansion
+                for index in updatedGroups.indices {
+                    let groupName = updatedGroups[index].name
+                    guard appliesToAllGroups || targetGroupNames.contains(groupName) else { continue }
+
+                    if remediation.isSkipped {
+                        for bundleID in proposal.resolvedBundleIDs {
+                            updatedGroups[index].includeApps.removeAll { $0.caseInsensitiveCompare(bundleID) == .orderedSame }
+                            updatedGroups[index].excludeApps.removeAll { $0.caseInsensitiveCompare(bundleID) == .orderedSame }
+                        }
+                        if let exec = proposal.filterExec {
+                            updatedGroups[index].includeExecPatterns.removeAll { $0 == exec }
+                            updatedGroups[index].excludeExecPatterns.removeAll { $0 == exec }
+                        }
+                        if let titleRegex = proposal.filterTitleRegex {
+                            updatedGroups[index].includeWindowTitleRegexes.removeAll { $0 == titleRegex }
+                            updatedGroups[index].excludeWindowTitleRegexes.removeAll { $0 == titleRegex }
+                        }
+                        continue
+                    }
+
+                    if !normalizedBound.isEmpty, let exec = proposal.filterExec {
+                        updatedGroups[index].includeExecPatterns.removeAll { $0 == exec }
+                        updatedGroups[index].excludeExecPatterns.removeAll { $0 == exec }
+                    }
+
+                    if proposal.disablesExpansion {
+                        if effectiveGlobalMute {
+                            for bundleID in effectiveBundles {
+                                updatedGroups[index].excludeApps.removeAll { $0.caseInsensitiveCompare(bundleID) == .orderedSame }
+                            }
+                        } else {
+                            for bundleID in effectiveBundles
+                            where !updatedGroups[index].excludeApps.contains(where: { $0.caseInsensitiveCompare(bundleID) == .orderedSame }) {
+                                updatedGroups[index].excludeApps.append(bundleID)
+                            }
+                        }
+                    } else if !normalizedBound.isEmpty {
+                        for bundleID in normalizedBound
+                        where !updatedGroups[index].includeApps.contains(where: { $0.caseInsensitiveCompare(bundleID) == .orderedSame }) {
+                            updatedGroups[index].includeApps.append(bundleID)
+                        }
+                    }
                 }
             }
 
@@ -601,7 +730,8 @@ public enum SnippetImporter {
                 skippedOversized: result.skippedOversized,
                 mutedApps: result.mutedApps,
                 preferences: result.preferences,
-                hasEncryptedSyncVault: result.hasEncryptedSyncVault
+                hasEncryptedSyncVault: result.hasEncryptedSyncVault,
+                appRuleProposals: updatedProposals
             )
             return ImportPlan(
                 result: updatedResult,
@@ -636,7 +766,8 @@ public enum SnippetImporter {
                 skippedOversized: result.skippedOversized,
                 mutedApps: result.mutedApps,
                 preferences: result.preferences,
-                hasEncryptedSyncVault: result.hasEncryptedSyncVault
+                hasEncryptedSyncVault: result.hasEncryptedSyncVault,
+                appRuleProposals: result.appRuleProposals
             )
             return MaterializedImport(
                 result: materializedResult,
@@ -1094,6 +1225,7 @@ public enum SnippetImporter {
         var combinedNotes: [ImportNote] = []
         var combinedDiagnostics: [ImportDiagnostic] = []
         var combinedAttachments: [StagedAttachment] = []
+        var combinedAppRuleProposals: [AppRuleProposal] = []
         var combinedImageCount = 0
         var combinedSkippedOversized = 0
         var combinedMutedApps: [String] = []
@@ -1119,6 +1251,7 @@ public enum SnippetImporter {
                 combinedNotes.append(contentsOf: parsed.result.notes)
                 combinedDiagnostics.append(contentsOf: parsed.result.diagnostics)
                 combinedAttachments.append(contentsOf: parsed.stagedAttachments)
+                combinedAppRuleProposals.append(contentsOf: parsed.result.appRuleProposals)
                 combinedImageCount += parsed.result.imageCount
                 combinedSkippedOversized += parsed.result.skippedOversized
                 if let mutedApps = parsed.result.mutedApps {
@@ -1165,7 +1298,8 @@ public enum SnippetImporter {
             skippedOversized: combinedSkippedOversized,
             mutedApps: sawMutedApps ? combinedMutedApps : nil,
             preferences: combinedPreferences,
-            hasEncryptedSyncVault: combinedHasEncryptedSyncVault
+            hasEncryptedSyncVault: combinedHasEncryptedSyncVault,
+            appRuleProposals: combinedAppRuleProposals
         )
         let validated = validateNestedSnippetReferences(
             in: rawCombined,
@@ -1238,7 +1372,8 @@ public enum SnippetImporter {
             skippedOversized: result.skippedOversized,
             mutedApps: result.mutedApps,
             preferences: result.preferences,
-            hasEncryptedSyncVault: result.hasEncryptedSyncVault
+            hasEncryptedSyncVault: result.hasEncryptedSyncVault,
+            appRuleProposals: result.appRuleProposals
         )
     }
 
@@ -1471,7 +1606,8 @@ public enum SnippetImporter {
             skippedOversized: result.skippedOversized,
             mutedApps: result.mutedApps,
             preferences: result.preferences,
-            hasEncryptedSyncVault: result.hasEncryptedSyncVault
+            hasEncryptedSyncVault: result.hasEncryptedSyncVault,
+            appRuleProposals: result.appRuleProposals
         )
     }
 
@@ -1522,7 +1658,8 @@ public enum SnippetImporter {
                 uppercaseStyle += 1
             case .shellVariable, .scriptVariable, .unsupportedVariable,
                  .circularVariableReference, .regexTrigger, .htmlMatch,
-                 .unsafeImportPath, .malformedImportFile, .unsupportedMatch:
+                 .unsafeImportPath, .malformedImportFile, .unsupportedMatch,
+                 .unreferencedUnderscoreMatchFile, .unsupportedScopeRegex:
                 unsupportedSkipped += 1
             case .secretSnippetSkipped:
                 secretSkipped += 1
@@ -1618,6 +1755,8 @@ public enum SnippetImporter {
                  .unsafeImportPath,
                  .malformedImportFile,
                  .unsupportedMatch,
+                 .unreferencedUnderscoreMatchFile,
+                 .unsupportedScopeRegex,
                  .secretSnippetSkipped,
                  .externalImageCleared,
                  .dynamicPlaceholderNotAdapted,
@@ -1704,7 +1843,8 @@ public enum SnippetImporter {
                 sourcePath: result.sourcePath,
                 notes: notes,
                 diagnostics: result.diagnostics,
-                skippedOversized: result.skippedOversized
+                skippedOversized: result.skippedOversized,
+                appRuleProposals: result.appRuleProposals
             ), result.stagedAttachments)
 
         case .devTypePackage:

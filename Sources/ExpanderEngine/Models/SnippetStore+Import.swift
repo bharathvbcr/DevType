@@ -68,12 +68,13 @@ extension SnippetStore {
 
             case .merge:
                 if let idx = Self.importTargetIndex(named: group.name, in: current) {
+                    let scopeChanged = Self.mergeGroupScopes(from: group, into: &current[idx])
                     let result = Self.mergeSnippets(incoming: group.snippets, into: current[idx].snippets)
                     current[idx].snippets = result.snippets
                     added += result.added
                     changed += result.updated
                     unchanged += result.unchanged
-                    if result.added > 0 || result.updated > 0 {
+                    if result.added > 0 || result.updated > 0 || scopeChanged {
                         updatedGroups.append(group.name)
                     }
                 } else {
@@ -202,6 +203,7 @@ extension SnippetStore {
 
             case .merge:
                 if let index = importTargetIndex(named: group.name, in: projected) {
+                    _ = mergeGroupScopes(from: group, into: &projected[index])
                     let merge = mergeSnippets(incoming: group.snippets, into: projected[index].snippets)
                     projected[index].snippets = merge.snippets
                     items.append(contentsOf: zip(group.snippets, merge.statuses).map { snippet, status in
@@ -261,6 +263,35 @@ extension SnippetStore {
         var candidate = UUID()
         while occupied.contains(candidate) { candidate = UUID() }
         return candidate
+    }
+
+    /// Merges incoming group-level scope rules onto an existing group without duplicating entries.
+    private static func mergeGroupScopes(from incoming: SnippetGroup, into target: inout SnippetGroup) -> Bool {
+        var changed = false
+        func appendCaseInsensitive(_ values: [String], to destination: inout [String]) {
+            for value in values
+            where !destination.contains(where: { $0.caseInsensitiveCompare(value) == .orderedSame }) {
+                destination.append(value)
+                changed = true
+            }
+        }
+        func appendExact(_ values: [String], to destination: inout [String]) {
+            for value in values where !destination.contains(value) {
+                destination.append(value)
+                changed = true
+            }
+        }
+        appendCaseInsensitive(incoming.includeApps, to: &target.includeApps)
+        appendCaseInsensitive(incoming.excludeApps, to: &target.excludeApps)
+        appendCaseInsensitive(incoming.includeWindowTitles, to: &target.includeWindowTitles)
+        appendCaseInsensitive(incoming.excludeWindowTitles, to: &target.excludeWindowTitles)
+        appendExact(incoming.includeWindowTitleRegexes, to: &target.includeWindowTitleRegexes)
+        appendExact(incoming.excludeWindowTitleRegexes, to: &target.excludeWindowTitleRegexes)
+        appendCaseInsensitive(incoming.includeURLs, to: &target.includeURLs)
+        appendCaseInsensitive(incoming.excludeURLs, to: &target.excludeURLs)
+        appendExact(incoming.includeExecPatterns, to: &target.includeExecPatterns)
+        appendExact(incoming.excludeExecPatterns, to: &target.excludeExecPatterns)
+        return changed
     }
 
     private struct MergeResult {
@@ -349,6 +380,14 @@ extension SnippetStore {
                 tags: mergedTags,
                 includeApps: candidate.includeApps.isEmpty ? localSnippet.includeApps : candidate.includeApps,
                 excludeApps: candidate.excludeApps.isEmpty ? localSnippet.excludeApps : candidate.excludeApps,
+                includeWindowTitles: candidate.includeWindowTitles.isEmpty ? localSnippet.includeWindowTitles : candidate.includeWindowTitles,
+                excludeWindowTitles: candidate.excludeWindowTitles.isEmpty ? localSnippet.excludeWindowTitles : candidate.excludeWindowTitles,
+                includeWindowTitleRegexes: candidate.includeWindowTitleRegexes.isEmpty ? localSnippet.includeWindowTitleRegexes : candidate.includeWindowTitleRegexes,
+                excludeWindowTitleRegexes: candidate.excludeWindowTitleRegexes.isEmpty ? localSnippet.excludeWindowTitleRegexes : candidate.excludeWindowTitleRegexes,
+                includeURLs: candidate.includeURLs.isEmpty ? localSnippet.includeURLs : candidate.includeURLs,
+                excludeURLs: candidate.excludeURLs.isEmpty ? localSnippet.excludeURLs : candidate.excludeURLs,
+                includeExecPatterns: candidate.includeExecPatterns.isEmpty ? localSnippet.includeExecPatterns : candidate.includeExecPatterns,
+                excludeExecPatterns: candidate.excludeExecPatterns.isEmpty ? localSnippet.excludeExecPatterns : candidate.excludeExecPatterns,
                 aiTransform: candidate.aiTransform.isEmpty ? localSnippet.aiTransform : candidate.aiTransform
             )
 
@@ -365,6 +404,14 @@ extension SnippetStore {
                 && localSnippet.tags == merged.tags
                 && localSnippet.includeApps == merged.includeApps
                 && localSnippet.excludeApps == merged.excludeApps
+                && localSnippet.includeWindowTitles == merged.includeWindowTitles
+                && localSnippet.excludeWindowTitles == merged.excludeWindowTitles
+                && localSnippet.includeWindowTitleRegexes == merged.includeWindowTitleRegexes
+                && localSnippet.excludeWindowTitleRegexes == merged.excludeWindowTitleRegexes
+                && localSnippet.includeURLs == merged.includeURLs
+                && localSnippet.excludeURLs == merged.excludeURLs
+                && localSnippet.includeExecPatterns == merged.includeExecPatterns
+                && localSnippet.excludeExecPatterns == merged.excludeExecPatterns
                 && localSnippet.aiTransform == merged.aiTransform
 
             if identical {

@@ -24,6 +24,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
     enum ActiveTab: Int {
         case importable = 0
         case diagnostics = 1
+        case appRules = 2
     }
 
     enum DiagnosticFilter: Int {
@@ -202,6 +203,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
     private(set) var restorePreferences: Bool
     private var hasCustomizedMutedApps = false
     private var hasCustomizedPreferences = false
+    private(set) var appRuleRemediations: [UUID: SnippetImporter.AppRuleRemediation] = [:]
     private var rowActionControls: [NSView] = []
     private var rowActionHandlers: [ObjectIdentifier: () -> Void] = [:]
     private var didConfirm = false
@@ -223,9 +225,18 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         basePreviewSet.plan.applyingRemediations(
             excludedSnippetIDs: excludedSnippetIDs,
             tokenRemediations: tokenRemediations,
+            appRuleRemediations: appRuleRemediations,
             restoreMutedApps: restoreMutedApps,
             restorePreferences: restorePreferences
         )
+    }
+
+    var hasAppRuleProposals: Bool {
+        !basePreviewSet.plan.appRuleProposals.isEmpty
+    }
+
+    var appRuleProposals: [SnippetImporter.AppRuleProposal] {
+        preview.plan.appRuleProposals
     }
 
     var activePreview: SnippetStore.ImportPreview {
@@ -349,7 +360,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         // MARK: Tab Switcher + Diagnostic Filter Chips Toolbar
         toolbarBar.translatesAutoresizingMaskIntoConstraints = false
 
-        tabControl.segmentCount = 2
+        tabControl.segmentCount = hasAppRuleProposals ? 3 : 2
         tabControl.segmentStyle = .rounded
         tabControl.trackingMode = .selectOne
         tabControl.setLabel(
@@ -360,6 +371,12 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
             loc.s("import.preview.tab.diagnostics", preview.diagnostics.count),
             forSegment: ActiveTab.diagnostics.rawValue
         )
+        if hasAppRuleProposals {
+            tabControl.setLabel(
+                loc.s("import.preview.tab.appRules", appRuleProposals.count),
+                forSegment: ActiveTab.appRules.rawValue
+            )
+        }
         tabControl.selectedSegment = ActiveTab.importable.rawValue
         tabControl.target = self
         tabControl.action = #selector(tabChanged(_:))
@@ -766,7 +783,13 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
             loc.s("import.preview.tab.diagnostics", current.diagnostics.count),
             forSegment: ActiveTab.diagnostics.rawValue
         )
-        if activeTab == .importable {
+        if hasAppRuleProposals && tabControl.segmentCount > ActiveTab.appRules.rawValue {
+            tabControl.setLabel(
+                loc.s("import.preview.tab.appRules", current.plan.appRuleProposals.count),
+                forSegment: ActiveTab.appRules.rawValue
+            )
+        }
+        if activeTab == .importable || activeTab == .appRules {
             reloadTableAndLoop()
         }
         rebuildKeyViewLoop()
@@ -803,6 +826,50 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         refreshRemediatedPreview()
     }
 
+    /// Switches the active workbench tab programmatically.
+    func selectTab(_ tab: ActiveTab) {
+        if tab == .appRules && !hasAppRuleProposals { return }
+        activeTab = tab
+        if isViewLoaded && tabControl.segmentCount > tab.rawValue {
+            tabControl.selectedSegment = tab.rawValue
+        }
+        if isViewLoaded {
+            syncTabAndFilterUI()
+        }
+    }
+
+    /// Binds an unresolved (or previously resolved) app-rule proposal to explicit macOS bundle IDs.
+    func bindAppRule(_ proposalID: UUID, bundleIDs: [String]) {
+        let normalized = bundleIDs
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !normalized.isEmpty else { return }
+        var remediation = appRuleRemediations[proposalID] ?? SnippetImporter.AppRuleRemediation()
+        remediation.boundBundleIDs = normalized
+        remediation.isSkipped = false
+        appRuleRemediations[proposalID] = remediation
+        refreshRemediatedPreview()
+    }
+
+    /// Toggles whether an app-rule proposal is skipped during import.
+    func toggleSkipAppRule(_ proposalID: UUID) {
+        var remediation = appRuleRemediations[proposalID] ?? SnippetImporter.AppRuleRemediation()
+        remediation.isSkipped.toggle()
+        appRuleRemediations[proposalID] = remediation
+        refreshRemediatedPreview()
+    }
+
+    /// Toggles whether an `enable: false` app-rule proposal mutes its resolved apps globally via `AppMuteStore`.
+    func toggleGlobalMuteForAppRule(_ proposalID: UUID) {
+        let currentValue = currentPlan.appRuleProposals
+            .first(where: { $0.id == proposalID })?
+            .applyGlobalMute ?? false
+        var remediation = appRuleRemediations[proposalID] ?? SnippetImporter.AppRuleRemediation()
+        remediation.applyGlobalMute = !currentValue
+        appRuleRemediations[proposalID] = remediation
+        refreshRemediatedPreview()
+    }
+
     static func defaultFieldName(for token: String) -> String {
         let trimmed = token
             .trimmingCharacters(in: CharacterSet(charactersIn: "{}% "))
@@ -815,7 +882,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
 
     private func refreshRemediatedPreview() {
         let updatedPlan = currentPlan
-        if excludedSnippetIDs.isEmpty && tokenRemediations.isEmpty {
+        if excludedSnippetIDs.isEmpty && tokenRemediations.isEmpty && appRuleRemediations.isEmpty {
             previewSet = basePreviewSet
         } else if let recomputePreviewSet {
             previewSet = recomputePreviewSet(updatedPlan)
@@ -1126,6 +1193,8 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
             return preview.items.count
         case .diagnostics:
             return filteredDiagnostics.count
+        case .appRules:
+            return appRuleProposals.count
         }
     }
 
@@ -1145,6 +1214,8 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
                 return snapshot.rowHeight(base: 72)
             }
             return snapshot.rowHeight(base: 52)
+        case .appRules:
+            return snapshot.rowHeight(base: 84)
         }
     }
 
@@ -1161,6 +1232,10 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
             let rows = filteredDiagnostics
             guard rows.indices.contains(row) else { return nil }
             return makeDiagnosticRowView(for: rows[row])
+        case .appRules:
+            let rows = appRuleProposals
+            guard rows.indices.contains(row) else { return nil }
+            return makeAppRuleRowView(for: rows[row])
         }
     }
 
@@ -1412,6 +1487,187 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
                 role: .row,
                 label: "\(triggerText), \(diagnostic.displayTitle), \(diagnostic.groupName), \(reasonText)",
                 interactiveChildren: quickFixButtons
+            )
+        )
+        return cell
+    }
+
+    private func makeAppRuleRowView(for proposal: SnippetImporter.AppRuleProposal) -> NSView {
+        let cell = makeRowCard()
+
+        let configPill = PillBadgeView(
+            text: proposal.configName,
+            tint: DevTypeTheme.accent,
+            style: .caption2, weight: .bold, family: .monospaced
+        )
+        configPill.maximumWidth = 140
+
+        let targetSummary: String
+        if !proposal.resolvedBundleIDs.isEmpty {
+            targetSummary = proposal.resolvedBundleIDs.joined(separator: ", ")
+        } else if let exec = proposal.filterExec, !exec.isEmpty {
+            targetSummary = exec
+        } else if let cls = proposal.filterClass, !cls.isEmpty {
+            targetSummary = cls
+        } else {
+            targetSummary = loc.s("import.preview.appRules.windowTitleOnly")
+        }
+
+        let titleLabel = DevTypeTheme.makeLabel(
+            targetSummary,
+            style: .callout, weight: .medium,
+            color: DevTypeTheme.textPrimary
+        )
+        titleLabel.lineBreakMode = .byTruncatingTail
+
+        var detailParts: [String] = []
+        if let regex = proposal.filterTitleRegex, !regex.isEmpty {
+            detailParts.append(loc.s("import.preview.appRules.titleRegex", regex))
+        }
+        if !proposal.activatedMatchFiles.isEmpty {
+            detailParts.append(
+                loc.s("import.preview.appRules.matchFiles", proposal.activatedMatchFiles.joined(separator: ", "))
+            )
+        }
+        if proposal.disablesExpansion {
+            detailParts.append(loc.s("import.preview.appRules.disablesExpansion"))
+        }
+        let detailText = detailParts.joined(separator: loc.s("import.preview.summary.separator"))
+
+        let detailLabel = DevTypeTheme.makeLabel(
+            detailText,
+            style: .caption2,
+            color: DevTypeTheme.textSecondary
+        )
+        detailLabel.lineBreakMode = .byTruncatingTail
+
+        let textStack = NSStackView(views: detailText.isEmpty ? [titleLabel] : [titleLabel, detailLabel])
+        textStack.orientation = .vertical
+        textStack.alignment = .leading
+        textStack.spacing = 2
+        textStack.translatesAutoresizingMaskIntoConstraints = false
+
+        let statusText: String
+        let statusTint: NSColor
+        let statusSymbol: String
+        switch proposal.status {
+        case .resolved:
+            statusText = loc.s("import.preview.appRules.status.resolved")
+            statusTint = DevTypeTheme.statusGreen
+            statusSymbol = "checkmark.circle"
+        case .unresolved:
+            statusText = loc.s("import.preview.appRules.status.unresolved")
+            statusTint = DevTypeTheme.statusOrange
+            statusSymbol = "questionmark.circle"
+        case .skipped:
+            statusText = loc.s("import.preview.appRules.status.skipped")
+            statusTint = DevTypeTheme.statusGray
+            statusSymbol = "minus.circle"
+        case .unsupportedRegex:
+            statusText = loc.s("import.preview.appRules.status.unsupportedRegex")
+            statusTint = DevTypeTheme.accentBright
+            statusSymbol = "exclamationmark.triangle"
+        }
+
+        let statusBadge = makeDiagnosticReasonBadge(
+            text: statusText,
+            symbolName: statusSymbol,
+            tint: statusTint
+        )
+
+        var actionButtons: [NSView] = []
+        if proposal.hasAppFilter && proposal.status != .unsupportedRegex {
+            let bindBtn = makeRowActionButton(
+                title: loc.s("import.preview.appRules.action.bindApp"),
+                accessibilityLabel: loc.s("import.preview.appRules.action.bindApp.accessibility", proposal.configName),
+                handler: { [weak self] in
+                    guard let self else { return }
+                    AppBundlePicker.present(
+                        from: self.view.window,
+                        prompt: self.loc.s("import.preview.appRules.action.bindApp")
+                    ) { [weak self] bundleIDs in
+                        self?.bindAppRule(proposal.id, bundleIDs: bundleIDs)
+                    }
+                }
+            )
+            actionButtons.append(bindBtn)
+        }
+
+        if proposal.canApplyGlobalMute {
+            let muteKey = proposal.applyGlobalMute
+                ? "import.preview.appRules.action.muteGlobally.on"
+                : "import.preview.appRules.action.muteGlobally.off"
+            let muteBtn = makeRowActionButton(
+                title: loc.s(muteKey),
+                accessibilityLabel: loc.s("import.preview.appRules.action.muteGlobally.accessibility", proposal.configName),
+                handler: { [weak self] in
+                    self?.toggleGlobalMuteForAppRule(proposal.id)
+                }
+            )
+            actionButtons.append(muteBtn)
+        }
+
+        if proposal.status != .unsupportedRegex {
+            let skipTitle = proposal.status == .skipped
+                ? loc.s("import.preview.appRules.action.restore")
+                : loc.s("import.preview.appRules.action.skip")
+            let skipBtn = makeRowActionButton(
+                title: skipTitle,
+                accessibilityLabel: loc.s("import.preview.appRules.action.skip.accessibility", proposal.configName),
+                handler: { [weak self] in
+                    self?.toggleSkipAppRule(proposal.id)
+                }
+            )
+            actionButtons.append(skipBtn)
+        }
+
+        cell.addSubview(configPill)
+        cell.addSubview(textStack)
+        cell.addSubview(statusBadge)
+
+        if !actionButtons.isEmpty {
+            rowActionControls.append(contentsOf: actionButtons)
+            let actionsStack = NSStackView(views: actionButtons)
+            actionsStack.orientation = .horizontal
+            actionsStack.spacing = 6
+            actionsStack.alignment = .centerY
+            actionsStack.translatesAutoresizingMaskIntoConstraints = false
+            cell.addSubview(actionsStack)
+
+            NSLayoutConstraint.activate([
+                configPill.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 12),
+                configPill.topAnchor.constraint(equalTo: cell.topAnchor, constant: 12),
+
+                textStack.leadingAnchor.constraint(equalTo: configPill.trailingAnchor, constant: 12),
+                textStack.topAnchor.constraint(equalTo: cell.topAnchor, constant: 8),
+                textStack.trailingAnchor.constraint(lessThanOrEqualTo: statusBadge.leadingAnchor, constant: -12),
+
+                statusBadge.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -12),
+                statusBadge.topAnchor.constraint(equalTo: cell.topAnchor, constant: 10),
+
+                actionsStack.leadingAnchor.constraint(equalTo: textStack.leadingAnchor),
+                actionsStack.trailingAnchor.constraint(lessThanOrEqualTo: cell.trailingAnchor, constant: -12),
+                actionsStack.bottomAnchor.constraint(equalTo: cell.bottomAnchor, constant: -8)
+            ])
+            rebuildKeyViewLoop()
+        } else {
+            NSLayoutConstraint.activate([
+                configPill.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 12),
+                configPill.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+
+                textStack.leadingAnchor.constraint(equalTo: configPill.trailingAnchor, constant: 12),
+                textStack.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+                textStack.trailingAnchor.constraint(lessThanOrEqualTo: statusBadge.leadingAnchor, constant: -12),
+
+                statusBadge.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -12),
+                statusBadge.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
+            ])
+        }
+
+        cell.dtApplyRowAccessibility(
+            RowAccessibilityDescriptor(
+                role: .row,
+                label: "\(proposal.configName), \(targetSummary), \(statusText)"
             )
         )
         return cell
