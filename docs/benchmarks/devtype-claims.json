@@ -39,7 +39,32 @@
     "totalTransforms": 25,
     "localTransformCount": 1,
     "modelTransformCount": 24,
-    "requiresModelSource": "Sources/ExpanderEngine/AI/AITransformKind.swift"
+    "requiresModelSource": "Sources/ExpanderEngine/AI/AITransformKind.swift",
+    "updates": {
+      "automaticCheckDefault": true,
+      "automaticCheckOptOut": true,
+      "checkIntervalHours": 24,
+      "telemetry": false,
+      "inAppInstall": true,
+      "requiresUserConfirmation": true,
+      "sha256Verified": true,
+      "notarizationVerified": true,
+      "rollbackSupported": true
+    },
+    "releaseSigning": {
+      "developerIdSigned": true,
+      "appleNotarized": true,
+      "stapled": true,
+      "slsaProvenanceAttested": true,
+      "requiredSecrets": [
+        "APPLE_DEVELOPER_ID_CERT_P12_BASE64",
+        "APPLE_DEVELOPER_ID_CERT_PASSWORD",
+        "APPLE_KEYCHAIN_PASSWORD",
+        "APPLE_NOTARY_KEY_ID",
+        "APPLE_NOTARY_ISSUER_ID",
+        "APPLE_NOTARY_API_KEY_P8_BASE64"
+      ]
+    }
   },
   "benchmarks": {
     "configuration": "release",

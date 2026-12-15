@@ -298,7 +298,7 @@ failed relocation is reported without changing the active library.
 Open **DevType Preferences** from the menu bar or press **`⌘,`**. The window features 8 dedicated tabs:
 
 1. 🏠 **Home**: First-class getting started dashboard displaying engine status, quick actions (New Snippet, Templates, Import), live scratchpad test field, active shortcuts summary, and top/recent snippets.
-2. ⚙️ **General**: Startup settings (Launch at login), the Backspace expansion-undo switch, application language (System, English, 한국어, 日本語), opt-in update check (at most once a day, zero telemetry), and the **Muted Apps** list (apps where DevType pauses expansion).
+2. ⚙️ **General**: Startup settings (Launch at login), the Backspace expansion-undo switch, application language (System, English, 한국어, 日本語), automatic update checks (on by default, opt-out in Preferences → General, at most once a day with zero telemetry; DevType never installs updates without your confirmation), and the **Muted Apps** list (apps where DevType pauses expansion).
 3. 📚 **Snippets**: Secrets security configuration (Touch ID requirement), library location controls, import/export buttons, and trigger-conflict detection.
 4. 📊 **Stats**: Track expansion counts, keystrokes saved, and snippet usage across your library.
 5. ⌨️ **Hotkeys**: Customizable shortcut recorders for all 5 global hotkeys — Command Palette (`⌘/`), AI Action Palette (`⌘⌥A`), Smart Dictation (`⌘⌥V`), Speak Selection (`⌘⌥S`), and Pause or Resume Speech (unbound by default) — plus hotkey macro actions.

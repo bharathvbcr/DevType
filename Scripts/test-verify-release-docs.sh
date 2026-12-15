@@ -20,6 +20,8 @@ seed_fixture() {
   mkdir -p "${dest}/Sources/DevTypeAppCore" \
            "${dest}/Sources/ExpanderEngine/Sync" \
            "${dest}/Sources/ExpanderEngine/AI" \
+           "${dest}/Sources/ExpanderEngine/Updates" \
+           "${dest}/.github/workflows" \
            "${dest}/docs/releases" \
            "${dest}/docs/benchmarks"
 
@@ -32,7 +34,12 @@ seed_fixture() {
      "${dest}/Sources/DevTypeAppCore/ShortcutRecorder.swift"
   cp "${ROOT}/Sources/ExpanderEngine/Sync/SnippetImporter.swift" \
      "${dest}/Sources/ExpanderEngine/Sync/SnippetImporter.swift"
+  cp "${ROOT}/Sources/ExpanderEngine/Updates/UpdatePreferences.swift" \
+     "${dest}/Sources/ExpanderEngine/Updates/UpdatePreferences.swift"
+  cp "${ROOT}/.github/workflows/release.yml" \
+     "${dest}/.github/workflows/release.yml"
   cp "${ROOT}/README.md" "${dest}/README.md"
+  cp "${ROOT}/SECURITY.md" "${dest}/SECURITY.md"
   cp "${ROOT}/SUPPORT.md" "${dest}/SUPPORT.md"
   cp "${ROOT}/CHANGELOG.md" "${dest}/CHANGELOG.md"
   cp "${ROOT}/docs/USER_GUIDE.md" "${dest}/docs/USER_GUIDE.md"
@@ -111,6 +118,78 @@ p = pathlib.Path(sys.argv[1])
 p.write_text(p.read_text(encoding="utf-8").replace("<li>Raycast JSON</li>", ""), encoding="utf-8")
 PY
 expect_fail "docs/index.html omitting importer rejected" "${FIXTURE}"
+
+# 7b. Drift: unbound global hotkey omitted from docs/index.html
+seed_fixture "${FIXTURE}"
+python3 - "${FIXTURE}/docs/index.html" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+p.write_text(p.read_text(encoding="utf-8").replace("Pause or Resume Speech", "Other Action"), encoding="utf-8")
+PY
+expect_fail "docs/index.html omitting unbound global hotkey rejected" "${FIXTURE}"
+
+# 7c. Drift: SECURITY.md Update check row reverted to Off
+seed_fixture "${FIXTURE}"
+python3 - "${FIXTURE}/SECURITY.md" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+p.write_text(p.read_text(encoding="utf-8").replace("| **Update check** | On (opt-out) |", "| **Update check** | Off |"), encoding="utf-8")
+PY
+expect_fail "SECURITY.md Update check default Off drift rejected" "${FIXTURE}"
+
+# 7d. Drift: SECURITY.md omitting in-app SHA-256 verification
+seed_fixture "${FIXTURE}"
+python3 - "${FIXTURE}/SECURITY.md" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+p.write_text(p.read_text(encoding="utf-8").replace("SHA-256", "checksum"), encoding="utf-8")
+PY
+expect_fail "SECURITY.md omitting SHA-256 verification rejected" "${FIXTURE}"
+
+# 7e. Drift: UpdatePreferences.swift automaticCheckEnabled default flipped to false
+seed_fixture "${FIXTURE}"
+python3 - "${FIXTURE}/Sources/ExpanderEngine/Updates/UpdatePreferences.swift" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+p.write_text(p.read_text(encoding="utf-8").replace("else { return true }", "else { return false }", 1), encoding="utf-8")
+PY
+expect_fail "UpdatePreferences.swift automaticCheckEnabled default drift rejected" "${FIXTURE}"
+
+# 7f. Drift: release.yml missing provenance attestation
+seed_fixture "${FIXTURE}"
+python3 - "${FIXTURE}/.github/workflows/release.yml" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+p.write_text(p.read_text(encoding="utf-8").replace("actions/attest-build-provenance@", "actions/removed@"), encoding="utf-8")
+PY
+expect_fail "release.yml missing provenance attestation rejected" "${FIXTURE}"
+
+# 7g. Drift: release.yml missing required notary secret
+seed_fixture "${FIXTURE}"
+python3 - "${FIXTURE}/.github/workflows/release.yml" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+p.write_text(p.read_text(encoding="utf-8").replace("APPLE_NOTARY_KEY_ID", "REMOVED_SECRET"), encoding="utf-8")
+PY
+expect_fail "release.yml missing required notary secret rejected" "${FIXTURE}"
+
+# 7h. Drift: docs/index.html omitting Developer ID signing claim
+seed_fixture "${FIXTURE}"
+python3 - "${FIXTURE}/docs/index.html" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+p.write_text(p.read_text(encoding="utf-8").replace("Developer ID Application", "ad-hoc"), encoding="utf-8")
+PY
+expect_fail "docs/index.html signing claim regression rejected" "${FIXTURE}"
+
+# 7i. Drift: docs/USER_GUIDE.md updater opt-out regression
+seed_fixture "${FIXTURE}"
+python3 - "${FIXTURE}/docs/USER_GUIDE.md" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+p.write_text(p.read_text(encoding="utf-8").replace("opt-out in Preferences → General", "opt-in in Preferences → General"), encoding="utf-8")
+PY
+expect_fail "docs/USER_GUIDE.md updater opt-out regression rejected" "${FIXTURE}"
 
 # 8. End-to-end release-preflight.sh integration check
 harness_subject "${ROOT}/Scripts/release-preflight.sh" "${TMP_ROOT}"

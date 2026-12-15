@@ -68,10 +68,10 @@ def read_text(rel_path: str) -> str | None:
     return path.read_text(encoding="utf-8")
 
 
-def extract_enum_body(text: str, enum_name: str) -> str | None:
-    match = re.search(rf"\benum\s+{re.escape(enum_name)}\b[^{{]*\{{", text)
+def extract_block(text: str, pattern: str, label: str) -> str | None:
+    match = re.search(pattern, text)
     if not match:
-        fail(f"could not locate 'enum {enum_name}'")
+        fail(f"could not locate {label}")
         return None
     start = match.end()
     depth = 1
@@ -84,9 +84,17 @@ def extract_enum_body(text: str, enum_name: str) -> str | None:
             depth -= 1
         i += 1
     if depth != 0:
-        fail(f"unterminated 'enum {enum_name}' block")
+        fail(f"unterminated {label} block")
         return None
     return text[start : i - 1]
+
+
+def extract_enum_body(text: str, enum_name: str) -> str | None:
+    return extract_block(
+        text,
+        rf"\benum\s+{re.escape(enum_name)}\b[^{{]*\{{",
+        f"'enum {enum_name}'",
+    )
 
 
 def top_level_lines(body: str) -> list[str]:
@@ -135,6 +143,39 @@ importer_formats = importers_cfg.get("formats", [])
 importer_count = importers_cfg.get("count")
 if importer_count != len(importer_formats):
     fail(f"docs/capabilities.json: importers.count ({importer_count}) != len(formats) ({len(importer_formats)})")
+
+updates_cfg = manifest.get("updates")
+if not isinstance(updates_cfg, dict):
+    fail("docs/capabilities.json: missing 'updates' object")
+    updates_cfg = {}
+else:
+    for key in (
+        "automaticCheckDefault",
+        "automaticCheckOptOut",
+        "telemetry",
+        "inAppInstall",
+        "requiresUserConfirmation",
+        "sha256Verified",
+        "notarizationVerified",
+        "rollbackSupported",
+    ):
+        if not isinstance(updates_cfg.get(key), bool):
+            fail(f"docs/capabilities.json: updates.{key} must be a boolean")
+    interval_hours = updates_cfg.get("checkIntervalHours")
+    if not isinstance(interval_hours, int) or isinstance(interval_hours, bool) or interval_hours <= 0:
+        fail("docs/capabilities.json: updates.checkIntervalHours must be a positive integer")
+
+signing_cfg = manifest.get("releaseSigning")
+if not isinstance(signing_cfg, dict):
+    fail("docs/capabilities.json: missing 'releaseSigning' object")
+    signing_cfg = {}
+else:
+    for key in ("developerIdSigned", "appleNotarized", "stapled", "slsaProvenanceAttested"):
+        if not isinstance(signing_cfg.get(key), bool):
+            fail(f"docs/capabilities.json: releaseSigning.{key} must be a boolean")
+    req_secrets = signing_cfg.get("requiredSecrets")
+    if not isinstance(req_secrets, list) or not req_secrets or not all(isinstance(s, str) and s for s in req_secrets):
+        fail("docs/capabilities.json: releaseSigning.requiredSecrets must be a non-empty string array")
 
 # 2. Validate Swift source enums against manifest
 prefs_src = read_text("Sources/DevTypeAppCore/PreferencesWindowController.swift")
@@ -195,25 +236,75 @@ if importer_src is not None:
                 f"{src_importers} ({len(src_importers)}), docs/capabilities.json has {manifest_importers} ({len(manifest_importers)})"
             )
 
+update_prefs_src = read_text("Sources/ExpanderEngine/Updates/UpdatePreferences.swift")
+if update_prefs_src is not None and isinstance(updates_cfg.get("automaticCheckDefault"), bool):
+    prop_body = extract_block(
+        update_prefs_src,
+        r"\bpublic\s+static\s+var\s+automaticCheckEnabled\s*:\s*Bool\s*\{",
+        "'UpdatePreferences.automaticCheckEnabled'",
+    )
+    if prop_body is not None:
+        guard_match = re.search(
+            r"guard\s+defaults\.object\(forKey:\s*automaticCheckEnabledKey\)\s*!=\s*nil\s+else\s*\{\s*return\s+(true|false)\s*\}",
+            prop_body,
+        )
+        if guard_match:
+            src_auto_default = guard_match.group(1) == "true"
+        elif re.search(r"defaults\.bool\(forKey:\s*automaticCheckEnabledKey\)", prop_body):
+            src_auto_default = False
+        else:
+            src_auto_default = None
+            fail("UpdatePreferences.swift: could not determine automaticCheckEnabled default")
+        if src_auto_default is not None and src_auto_default != updates_cfg["automaticCheckDefault"]:
+            fail(
+                "UpdatePreferences.automaticCheckEnabled default mismatch: "
+                f"Swift source defaults to {src_auto_default}, docs/capabilities.json has {updates_cfg['automaticCheckDefault']}"
+            )
+
+release_yml = read_text(".github/workflows/release.yml")
+if release_yml is not None and signing_cfg:
+    req_secrets = signing_cfg.get("requiredSecrets", [])
+    if signing_cfg.get("developerIdSigned") or signing_cfg.get("appleNotarized"):
+        if "./Scripts/release.sh" not in release_yml:
+            fail(".github/workflows/release.yml omits './Scripts/release.sh'")
+        if "missing required release environment secret" not in release_yml:
+            fail(".github/workflows/release.yml omits required release environment secret guard")
+        for secret in req_secrets:
+            if f"secrets.{secret}" not in release_yml:
+                fail(f".github/workflows/release.yml omits secret reference 'secrets.{secret}'")
+            if not re.search(rf"for\s+var\s+in\b[^;]*\b{re.escape(secret)}\b", release_yml, re.DOTALL):
+                fail(f".github/workflows/release.yml does not require secret '{secret}' in signing preflight loop")
+    if signing_cfg.get("appleNotarized") and "notarytool store-credentials" not in release_yml:
+        fail(".github/workflows/release.yml omits 'notarytool store-credentials' notarization setup")
+    if signing_cfg.get("slsaProvenanceAttested") and "actions/attest-build-provenance@" not in release_yml:
+        fail(".github/workflows/release.yml omits 'actions/attest-build-provenance@' provenance attestation")
+
 # 3. Validate documentation files against manifest
 importer_names = [f["name"] for f in importer_formats]
 tab_titles = [c["title"] for c in tab_cases]
-# A hotkey with no default binding (defaultShortcut null) has no key caps to document.
+hotkey_titles = [h["title"] for h in hotkey_items]
+# A hotkey with no default binding (defaultShortcut null) has no key caps to document,
+# but its title must still appear in user-facing docs.
 hotkey_shortcuts = [h["defaultShortcut"] for h in hotkey_items if h.get("defaultShortcut")]
 
 readme = read_text("README.md")
 if readme is not None:
+    readme_lower = readme.lower()
     for name in importer_names:
         if name not in readme:
             fail(f"README.md omits declared importer '{name}'")
     for shortcut in hotkey_shortcuts:
         if shortcut not in readme:
             fail(f"README.md omits declared global hotkey '{shortcut}'")
+    for title in hotkey_titles:
+        if title.lower() not in readme_lower:
+            fail(f"README.md omits declared global hotkey title '{title}'")
     if "Preferences → Snippets" not in readme:
         fail("README.md omits 'Preferences → Snippets' import/export path")
 
 user_guide = read_text("docs/USER_GUIDE.md")
 if user_guide is not None:
+    user_guide_lower = user_guide.lower()
     expected_tabs_phrase = f"{tab_count} dedicated tabs"
     if expected_tabs_phrase not in user_guide:
         fail(f"docs/USER_GUIDE.md must state '{expected_tabs_phrase}'")
@@ -226,8 +317,23 @@ if user_guide is not None:
     for shortcut in hotkey_shortcuts:
         if shortcut not in user_guide:
             fail(f"docs/USER_GUIDE.md omits declared global hotkey '{shortcut}'")
+    for title in hotkey_titles:
+        if title.lower() not in user_guide_lower:
+            fail(f"docs/USER_GUIDE.md omits declared global hotkey title '{title}'")
     if "Preferences → Snippets" not in user_guide:
         fail("docs/USER_GUIDE.md omits 'Preferences → Snippets' import/export path")
+    if updates_cfg.get("automaticCheckDefault") and updates_cfg.get("automaticCheckOptOut"):
+        if "opt-out" not in user_guide_lower:
+            fail("docs/USER_GUIDE.md must document automatic update checks as opt-out")
+    if updates_cfg.get("requiresUserConfirmation"):
+        if "confirmation" not in user_guide_lower:
+            fail("docs/USER_GUIDE.md must state that update installation requires user confirmation")
+    if signing_cfg.get("developerIdSigned") and "developer id" not in user_guide_lower:
+        fail("docs/USER_GUIDE.md omits Developer ID signing")
+    if signing_cfg.get("appleNotarized") and "notarized" not in user_guide_lower:
+        fail("docs/USER_GUIDE.md omits Apple notarization")
+    if signing_cfg.get("slsaProvenanceAttested") and "provenance" not in user_guide_lower:
+        fail("docs/USER_GUIDE.md omits build provenance")
 
 support = read_text("SUPPORT.md")
 if support is not None:
@@ -237,8 +343,45 @@ if support is not None:
     if "Preferences → Snippets" not in support:
         fail("SUPPORT.md omits 'Preferences → Snippets' import/export path")
 
+security_md = read_text("SECURITY.md")
+if security_md is not None:
+    security_lower = security_md.lower()
+    update_row_match = re.search(
+        r"^\|\s*\*\*Update check\*\*\s*\|([^|]*)\|([^|]*)\|",
+        security_md,
+        re.IGNORECASE | re.MULTILINE,
+    )
+    if not update_row_match:
+        fail("SECURITY.md missing '**Update check**' table row")
+    else:
+        default_col = update_row_match.group(1).strip().lower()
+        detail_col = update_row_match.group(2).strip().lower()
+        if updates_cfg.get("automaticCheckDefault"):
+            if not re.search(r"\bon\b", default_col) or re.search(r"\boff\b", default_col):
+                fail(f"SECURITY.md Update check default must be On (got {update_row_match.group(1).strip()!r})")
+        if updates_cfg.get("automaticCheckOptOut") and "opt-out" not in default_col:
+            fail(f"SECURITY.md Update check default must state opt-out (got {update_row_match.group(1).strip()!r})")
+        if updates_cfg.get("telemetry") is False and "zero telemetry" not in detail_col and "no telemetry" not in detail_col:
+            fail("SECURITY.md Update check row must state zero/no telemetry")
+        if updates_cfg.get("requiresUserConfirmation") and "confirmation" not in detail_col:
+            fail("SECURITY.md Update check row must state that installation requires user confirmation")
+        if updates_cfg.get("inAppInstall"):
+            if updates_cfg.get("sha256Verified") and "sha-256" not in detail_col:
+                fail("SECURITY.md Update check row must document SHA-256 verification")
+            if updates_cfg.get("notarizationVerified") and "notariz" not in detail_col:
+                fail("SECURITY.md Update check row must document notarization checks")
+            if updates_cfg.get("rollbackSupported") and "rollback" not in detail_col:
+                fail("SECURITY.md Update check row must document rollback support")
+    if signing_cfg.get("developerIdSigned") and "developer id application" not in security_lower:
+        fail("SECURITY.md omits 'Developer ID Application' release signing")
+    if signing_cfg.get("appleNotarized") and "notarized" not in security_lower:
+        fail("SECURITY.md omits Apple notarization")
+    if signing_cfg.get("slsaProvenanceAttested") and "provenance" not in security_lower:
+        fail("SECURITY.md omits SLSA build provenance")
+
 index_html = read_text("docs/index.html")
 if index_html is not None:
+    index_lower = index_html.lower()
     import_list_match = re.search(
         r'<ul[^>]*aria-label="Supported import sources"[^>]*>(.*?)</ul>',
         index_html,
@@ -251,10 +394,23 @@ if index_html is not None:
         for name in importer_names:
             if f"<li>{name}</li>" not in list_html:
                 fail(f"docs/index.html Supported import sources omits '<li>{name}</li>'")
-    if "Speak Selection" not in index_html:
-        fail("docs/index.html omits 'Speak Selection'")
+    for title in hotkey_titles:
+        if title.lower() not in index_lower:
+            fail(f"docs/index.html omits declared global hotkey title '{title}'")
     if "Preferences → Snippets" not in index_html:
         fail("docs/index.html omits 'Preferences → Snippets'")
+    if updates_cfg.get("automaticCheckDefault") and updates_cfg.get("automaticCheckOptOut"):
+        if "opt-out" not in index_lower:
+            fail("docs/index.html must document automatic update checks as opt-out")
+    if updates_cfg.get("requiresUserConfirmation"):
+        if "confirmation" not in index_lower:
+            fail("docs/index.html must state that update installation requires user confirmation")
+    if signing_cfg.get("developerIdSigned") and "developer id" not in index_lower:
+        fail("docs/index.html omits Developer ID signing")
+    if signing_cfg.get("appleNotarized") and "notarized" not in index_lower:
+        fail("docs/index.html omits Apple notarization")
+    if signing_cfg.get("slsaProvenanceAttested") and "provenance" not in index_lower:
+        fail("docs/index.html omits SLSA build provenance")
 
 changelog_path = root / "CHANGELOG.md"
 if changelog_path.is_file():
