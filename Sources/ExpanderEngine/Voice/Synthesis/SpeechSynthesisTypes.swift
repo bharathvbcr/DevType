@@ -176,7 +176,7 @@ public enum SpeechSynthesisDelegateEvent: Equatable, Sendable {
 }
 
 /// Lifecycle state of a single logical speech playback handle.
-public enum SpeechPlaybackState: Equatable, Sendable {
+public enum SpeechUtteranceLifecycleState: Equatable, Sendable {
     case pending
     case speaking
     case paused

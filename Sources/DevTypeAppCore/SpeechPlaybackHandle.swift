@@ -16,9 +16,9 @@ public final class SpeechPlaybackHandle: @unchecked Sendable {
     public let suppressHUD: Bool
 
     private let lock = UnfairLock()
-    private var currentState: SpeechPlaybackState = .pending
+    private var currentState: SpeechUtteranceLifecycleState = .pending
     private var stopHandler: ((SpeechPlaybackHandle) -> Void)?
-    private var observers: [UUID: (SpeechPlaybackState) -> Void] = [:]
+    private var observers: [UUID: (SpeechUtteranceLifecycleState) -> Void] = [:]
     private var stopRequested = false
     private var taskStorage: Task<Void, Never>?
 
@@ -34,7 +34,7 @@ public final class SpeechPlaybackHandle: @unchecked Sendable {
         self.stopHandler = stopHandler
     }
 
-    public var state: SpeechPlaybackState {
+    public var state: SpeechUtteranceLifecycleState {
         lock.withLock { currentState }
     }
 
@@ -61,9 +61,9 @@ public final class SpeechPlaybackHandle: @unchecked Sendable {
     /// Observers are delivered on the main thread. If the handle has already reached a
     /// terminal state, `observer` is invoked immediately with that terminal state.
     @discardableResult
-    public func addStateObserver(_ observer: @escaping (SpeechPlaybackState) -> Void) -> UUID {
+    public func addStateObserver(_ observer: @escaping (SpeechUtteranceLifecycleState) -> Void) -> UUID {
         let token = UUID()
-        let terminalState = lock.withLock { () -> SpeechPlaybackState? in
+        let terminalState = lock.withLock { () -> SpeechUtteranceLifecycleState? in
             if currentState.isTerminal {
                 return currentState
             }
@@ -96,8 +96,8 @@ public final class SpeechPlaybackHandle: @unchecked Sendable {
     /// Transitions this handle to `newState`. Terminal states are absorbing; subsequent
     /// transitions are ignored and observers/handlers are released to prevent retain cycles.
     @discardableResult
-    func transition(to newState: SpeechPlaybackState) -> Bool {
-        let recipients = lock.withLock { () -> [(SpeechPlaybackState) -> Void]? in
+    func transition(to newState: SpeechUtteranceLifecycleState) -> Bool {
+        let recipients = lock.withLock { () -> [(SpeechUtteranceLifecycleState) -> Void]? in
             guard !currentState.isTerminal, currentState != newState else {
                 return nil
             }
@@ -115,8 +115,8 @@ public final class SpeechPlaybackHandle: @unchecked Sendable {
     }
 
     private func notify(
-        _ state: SpeechPlaybackState,
-        to recipients: [(SpeechPlaybackState) -> Void]
+        _ state: SpeechUtteranceLifecycleState,
+        to recipients: [(SpeechUtteranceLifecycleState) -> Void]
     ) {
         guard !recipients.isEmpty else { return }
         if Thread.isMainThread {

@@ -64,7 +64,7 @@ public actor SpeechSynthesisCoordinator {
     private var onStateChange: (@Sendable (SpeechSynthesisState, String) -> Void)?
     private var stateChangeObservers: [UUID: @Sendable (SpeechSynthesisState, String) -> Void] = [:]
     private var utteranceStateObservers: [UUID: @Sendable (SpeechSynthesisState, String, UUID?) -> Void] = [:]
-    private var perUtteranceObservers: [UUID: @Sendable (SpeechPlaybackState) -> Void] = [:]
+    private var perUtteranceObservers: [UUID: @Sendable (SpeechUtteranceLifecycleState) -> Void] = [:]
     private var onTerminalDiagnostic: (@Sendable (VoiceTerminalDiagnostic) -> Void)?
     private var onPlaybackFailure: (@Sendable (SpeechSynthesisFailure) -> Void)?
 
@@ -135,7 +135,7 @@ public actor SpeechSynthesisCoordinator {
 
     public func registerUtteranceObserver(
         for utteranceID: UUID,
-        handler: @escaping @Sendable (SpeechPlaybackState) -> Void
+        handler: @escaping @Sendable (SpeechUtteranceLifecycleState) -> Void
     ) {
         perUtteranceObservers[utteranceID] = handler
     }
@@ -918,18 +918,18 @@ public actor SpeechSynthesisCoordinator {
         activeVoiceName = ""
     }
 
-    private func notifyActiveUtterance(_ playbackState: SpeechPlaybackState) {
+    private func notifyActiveUtterance(_ playbackState: SpeechUtteranceLifecycleState) {
         guard let activeUtteranceID else { return }
         perUtteranceObservers[activeUtteranceID]?(playbackState)
     }
 
-    private func finishActiveUtterance(with terminalState: SpeechPlaybackState) {
+    private func finishActiveUtterance(with terminalState: SpeechUtteranceLifecycleState) {
         guard let id = activeUtteranceID else { return }
         activeUtteranceID = nil
         completeUtterance(id, with: terminalState)
     }
 
-    private func completeUtterance(_ id: UUID, with terminalState: SpeechPlaybackState) {
+    private func completeUtterance(_ id: UUID, with terminalState: SpeechUtteranceLifecycleState) {
         let observer = perUtteranceObservers.removeValue(forKey: id)
         observer?(terminalState)
     }
