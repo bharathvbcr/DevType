@@ -145,4 +145,43 @@ final class BenchmarkGateSelfTests: XCTestCase {
         XCTAssertFalse(bare.contains("comparison_ms"), "a non-finite comparison must be dropped, not serialised")
         XCTAssertFalse(bare.contains("label"))
     }
+
+    func testFormatMetricLineProducesValidJSONForNonLiteralAndPreDeliveryMetrics() throws {
+        let samples: [(id: String, measured: Double, ceiling: Double, label: String, comparison: Double?)] = [
+            ("audit.r1_regex_bound_1k", 95.4, 1_500, "R1 matcher x1k keystrokes, 32 regex triggers, 64-char buffer", nil),
+            ("audit.r2_param_bound_1k", 3.8, 50, "R2 matcher x1k keystrokes, 128 param triggers, 64-char buffer", nil),
+            ("audit.p2_viable_extension_8000", 0.72, 25, "P2 hasViableExtension x2k @ 8000", 18.4),
+            ("audit.pre_delivery_url_cache_hit_10k", 0.45, 15, "Pre-delivery URL cache hit x10k", nil),
+            ("audit.pre_delivery_url_resolve_stub_100", 2.1, 50, "Pre-delivery URL resolveBlocking stub x100", nil),
+            ("audit.pre_delivery_script_spawn_10", 38.2, 500, "Pre-delivery script spawn x10", nil)
+        ]
+        for sample in samples {
+            let line = BenchmarkGate.formatMetricLine(
+                id: sample.id,
+                suite: "AuditBenchmarkTests",
+                measuredMs: sample.measured,
+                ceilingMs: sample.ceiling,
+                label: sample.label,
+                comparisonMs: sample.comparison
+            )
+            XCTAssertTrue(line.hasPrefix(BenchmarkGate.metricLinePrefix), sample.id)
+            let jsonText = String(line.dropFirst(BenchmarkGate.metricLinePrefix.count))
+            let data = try XCTUnwrap(jsonText.data(using: .utf8))
+            let parsed = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+            XCTAssertEqual(parsed["id"] as? String, sample.id)
+            XCTAssertEqual(parsed["suite"] as? String, "AuditBenchmarkTests")
+            XCTAssertEqual(parsed["label"] as? String, sample.label)
+            XCTAssertEqual(try XCTUnwrap(parsed["measured_ms"] as? Double), sample.measured, accuracy: 0.0001)
+            XCTAssertEqual(try XCTUnwrap(parsed["ceiling_ms"] as? Double), sample.ceiling, accuracy: 0.0001)
+            if let expectedComparison = sample.comparison {
+                XCTAssertEqual(
+                    try XCTUnwrap(parsed["comparison_ms"] as? Double),
+                    expectedComparison,
+                    accuracy: 0.0001
+                )
+            } else {
+                XCTAssertNil(parsed["comparison_ms"])
+            }
+        }
+    }
 }

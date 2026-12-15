@@ -387,9 +387,11 @@ final class ExpansionHotPathBenchmarkTests: XCTestCase {
         trace.deliveredAt = 100.130
 
         let durations = trace.durations()
+        XCTAssertEqual(durations.urlVerify, 0, accuracy: 1e-6)
         XCTAssertEqual(durations.axGate, 0.012, accuracy: 1e-6)
         XCTAssertEqual(durations.clipboardRead, 0.003, accuracy: 1e-6)
         XCTAssertEqual(durations.macroRender, 0.005, accuracy: 1e-6)
+        XCTAssertEqual(durations.scriptMacro, 0, accuracy: 1e-6)
         XCTAssertEqual(durations.boardHoldOff, 0.010, accuracy: 1e-6)
         XCTAssertEqual(durations.rtfCompile, 0.015, accuracy: 1e-6)
         XCTAssertEqual(durations.erase, 0.018, accuracy: 1e-6)
@@ -404,9 +406,11 @@ final class ExpansionHotPathBenchmarkTests: XCTestCase {
 
         let recorded = try XCTUnwrap(driver.harness.telemetry.recentStageLatencies().last)
         XCTAssertEqual(recorded.bundleID, "com.example.reconcile")
+        XCTAssertEqual(recorded.durations.urlVerify, 0, accuracy: 1e-6)
         XCTAssertGreaterThanOrEqual(recorded.durations.axGate, 0)
         XCTAssertGreaterThanOrEqual(recorded.durations.clipboardRead, 0)
         XCTAssertGreaterThanOrEqual(recorded.durations.macroRender, 0)
+        XCTAssertEqual(recorded.durations.scriptMacro, 0, accuracy: 1e-6)
         XCTAssertGreaterThanOrEqual(recorded.durations.boardHoldOff, 0)
         XCTAssertGreaterThanOrEqual(recorded.durations.rtfCompile, 0)
         XCTAssertGreaterThanOrEqual(recorded.durations.erase, 0)
@@ -419,6 +423,57 @@ final class ExpansionHotPathBenchmarkTests: XCTestCase {
             accuracy: 0.001,
             "Sum of stage durations must reconcile with total trigger-to-delivery elapsed time"
         )
+    }
+
+    func testExpansionTraceSeparatesURLVerifyAndScriptMacroStagesWithoutInflatingAXGate() throws {
+        var now: TimeInterval = 200.000
+        let recorder = ExpansionTraceRecorder(tapMatchedAt: now, clock: { now })
+
+        // Cold URL verification runs before AX gate and must not inflate axGate.
+        now = 200.002
+        recorder.beginURLVerify()
+        now = 200.052
+        recorder.endURLVerify()
+
+        // AX gate, clipboard read, and first-pass macro render.
+        now = 200.060
+        recorder.markAXGateCompleted()
+        now = 200.063
+        recorder.markClipboardReadCompleted()
+        now = 200.067
+        recorder.markMacroRenderCompleted()
+
+        // Async script macro execution before injection stages.
+        now = 200.070
+        recorder.beginScriptMacro()
+        now = 200.115
+        recorder.endScriptMacro()
+
+        // Delivery pipeline stages.
+        now = 200.120
+        recorder.beginErase()
+        now = 200.132
+        recorder.endErase()
+        now = 200.135
+        recorder.beginPasteHold()
+        now = 200.185
+        recorder.endPasteHold()
+        now = 200.190
+
+        let durations = try XCTUnwrap(recorder.finishDelivery())
+        XCTAssertEqual(durations.urlVerify, 0.050, accuracy: 1e-6)
+        XCTAssertEqual(durations.axGate, 0.008, accuracy: 1e-6)
+        XCTAssertEqual(durations.clipboardRead, 0.003, accuracy: 1e-6)
+        XCTAssertEqual(durations.macroRender, 0.004, accuracy: 1e-6)
+        XCTAssertEqual(durations.scriptMacro, 0.045, accuracy: 1e-6)
+        XCTAssertEqual(durations.boardHoldOff, 0, accuracy: 1e-6)
+        XCTAssertEqual(durations.rtfCompile, 0, accuracy: 1e-6)
+        XCTAssertEqual(durations.erase, 0.012, accuracy: 1e-6)
+        XCTAssertEqual(durations.pasteHold, 0.050, accuracy: 1e-6)
+        XCTAssertEqual(durations.overhead, 0.018, accuracy: 1e-6)
+        XCTAssertEqual(durations.total, 0.190, accuracy: 1e-6)
+        XCTAssertEqual(durations.componentSum, durations.total, accuracy: 1e-6)
+        XCTAssertNil(recorder.finishDelivery(), "finishDelivery must finalize at most once")
     }
 
     func testStageLatencyTelemetryRespectsBoundedRingAndSharedLRUEviction() {

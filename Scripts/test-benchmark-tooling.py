@@ -193,6 +193,35 @@ class BenchmarkBaselineCheckerTests(unittest.TestCase):
                 self.assertEqual(strict_fail.returncode, 1, strict_fail.stdout + strict_fail.stderr)
                 self.assertIn("--strict-new", strict_fail.stdout)
 
+    def test_non_literal_and_pre_delivery_audit_metrics_are_baselined(self) -> None:
+        expected_ids = (
+            "audit.p2_viable_extension_500",
+            "audit.p2_viable_extension_2000",
+            "audit.p2_viable_extension_8000",
+            "audit.pre_delivery_script_spawn_10",
+            "audit.pre_delivery_url_cache_hit_10k",
+            "audit.pre_delivery_url_resolve_stub_100",
+            "audit.r1_regex_bound_1k",
+            "audit.r2_param_bound_1k",
+        )
+        for baseline_path in (BASELINE_PATH, HOSTED_BASELINE_PATH):
+            baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+            metrics = baseline["metrics"]
+            for metric_id in expected_ids:
+                self.assertIn(metric_id, metrics, f"{metric_id} missing from {baseline_path.name}")
+                self.assertEqual(metrics[metric_id]["suite"], "AuditBenchmarkTests")
+                self.assertGreater(metrics[metric_id]["baseline_ms"], 0)
+                self.assertGreaterEqual(
+                    metrics[metric_id]["ceiling_ms"],
+                    metrics[metric_id]["baseline_ms"],
+                )
+
+    def test_ci_local_enforces_strict_new_against_release_baseline(self) -> None:
+        ci_local = (ROOT / "Scripts" / "ci-local.sh").read_text(encoding="utf-8")
+        self.assertIn("check-benchmark-baseline.py", ci_local)
+        self.assertIn('--baseline "${ROOT}/docs/benchmarks/release-baseline.json"', ci_local)
+        self.assertIn("--strict-new", ci_local)
+
 
 class HostedBenchmarkJobTests(unittest.TestCase):
     def test_hosted_job_is_advisory_against_hosted_baseline_with_strict_new(self) -> None:
@@ -386,6 +415,69 @@ class BenchmarkRunnerTests(unittest.TestCase):
         result, _ = self._run_fixture(output)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("malformed", result.stderr)
+
+    def test_parses_non_literal_and_pre_delivery_audit_metric_lines(self) -> None:
+        extra_payloads = [
+            {
+                "id": "audit.r1_regex_bound_1k",
+                "suite": "AuditBenchmarkTests",
+                "measured_ms": 95.4,
+                "ceiling_ms": 1500.0,
+                "label": "R1 matcher x1k keystrokes, 32 regex triggers, 64-char buffer",
+            },
+            {
+                "id": "audit.r2_param_bound_1k",
+                "suite": "AuditBenchmarkTests",
+                "measured_ms": 3.8,
+                "ceiling_ms": 50.0,
+                "label": "R2 matcher x1k keystrokes, 128 param triggers, 64-char buffer",
+            },
+            {
+                "id": "audit.p2_viable_extension_8000",
+                "suite": "AuditBenchmarkTests",
+                "measured_ms": 0.72,
+                "ceiling_ms": 25.0,
+                "label": "P2 hasViableExtension x2k @ 8000",
+                "comparison_ms": 18.4,
+            },
+            {
+                "id": "audit.pre_delivery_url_cache_hit_10k",
+                "suite": "AuditBenchmarkTests",
+                "measured_ms": 0.45,
+                "ceiling_ms": 15.0,
+                "label": "Pre-delivery URL cache hit x10k",
+            },
+            {
+                "id": "audit.pre_delivery_url_resolve_stub_100",
+                "suite": "AuditBenchmarkTests",
+                "measured_ms": 2.1,
+                "ceiling_ms": 50.0,
+                "label": "Pre-delivery URL resolveBlocking stub x100",
+            },
+            {
+                "id": "audit.pre_delivery_script_spawn_10",
+                "suite": "AuditBenchmarkTests",
+                "measured_ms": 38.2,
+                "ceiling_ms": 500.0,
+                "label": "Pre-delivery script spawn x10",
+            },
+        ]
+        extra_lines = "\n".join(
+            f"DEVTYPE_BENCH_RESULT {json.dumps(payload, sort_keys=True)}"
+            for payload in extra_payloads
+        )
+        output = f"{self._metric_lines()}\n{extra_lines}\n{self._summary(count=14)}"
+        result, report = self._run_fixture(output)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        assert report is not None
+        for payload in extra_payloads:
+            entry = report["metrics"][payload["id"]]
+            self.assertEqual(entry["suite"], "AuditBenchmarkTests")
+            self.assertEqual(entry["measured_ms"], payload["measured_ms"])
+            self.assertEqual(entry["ceiling_ms"], payload["ceiling_ms"])
+            self.assertEqual(entry["label"], payload["label"])
+            if "comparison_ms" in payload:
+                self.assertEqual(entry["comparison_ms"], payload["comparison_ms"])
 
 
 if __name__ == "__main__":

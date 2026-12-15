@@ -65,6 +65,21 @@
       "baseline_ms": 0.12,
       "ceiling_ms": 15.0
     },
+    "audit.p2_viable_extension_2000": {
+      "suite": "AuditBenchmarkTests",
+      "baseline_ms": 0.55,
+      "ceiling_ms": 25.0
+    },
+    "audit.p2_viable_extension_500": {
+      "suite": "AuditBenchmarkTests",
+      "baseline_ms": 0.40,
+      "ceiling_ms": 25.0
+    },
+    "audit.p2_viable_extension_8000": {
+      "suite": "AuditBenchmarkTests",
+      "baseline_ms": 0.80,
+      "ceiling_ms": 25.0
+    },
     "audit.p3_matcher_20k": {
       "suite": "AuditBenchmarkTests",
       "baseline_ms": 1.69,
@@ -84,6 +99,33 @@
       "suite": "AuditBenchmarkTests",
       "baseline_ms": 10.74,
       "ceiling_ms": 1500.0
+    },
+    "audit.pre_delivery_script_spawn_10": {
+      "suite": "AuditBenchmarkTests",
+      "baseline_ms": 40.0,
+      "ceiling_ms": 500.0,
+      "max_regression_factor": 3.0,
+      "noise_floor_ms": 20.0
+    },
+    "audit.pre_delivery_url_cache_hit_10k": {
+      "suite": "AuditBenchmarkTests",
+      "baseline_ms": 1.0,
+      "ceiling_ms": 15.0
+    },
+    "audit.pre_delivery_url_resolve_stub_100": {
+      "suite": "AuditBenchmarkTests",
+      "baseline_ms": 3.0,
+      "ceiling_ms": 50.0
+    },
+    "audit.r1_regex_bound_1k": {
+      "suite": "AuditBenchmarkTests",
+      "baseline_ms": 100.0,
+      "ceiling_ms": 1500.0
+    },
+    "audit.r2_param_bound_1k": {
+      "suite": "AuditBenchmarkTests",
+      "baseline_ms": 4.0,
+      "ceiling_ms": 50.0
     },
     "expansion.s1_plain_text": {
       "suite": "ExpansionHotPathBenchmarkTests",
