@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Unit tests for Scripts/emit-devtype-claims.py and Scripts/verify-doc-claims.py."""
 
+from __future__ import annotations
+
 import importlib.util
 import json
 import tempfile
@@ -186,8 +188,48 @@ class DocClaimsTests(unittest.TestCase):
         self.assertTrue(any("Permission Diagnostics" in e for e in errors), errors)
         self.assertTrue(any("Verify" in e for e in errors), errors)
 
-    def write_manifest(self, version: str) -> None:
-        (self.repo / "docs/capabilities.json").write_text(json.dumps({"version": version}), encoding="utf-8")
+    def test_retired_updater_and_signing_claims_in_user_docs_are_rejected(self):
+        self.emit_fixture("v1.2.0")
+        (self.repo / "SECURITY.md").write_text(
+            "DevType never downloads or installs an update.\n",
+            encoding="utf-8",
+        )
+        (self.repo / "docs/index.html").write_text(
+            "<p>The release workflow permits ad-hoc signed, unnotarized artifacts.</p>\n"
+            "<p>Automatic update checks are off by default.</p>\n",
+            encoding="utf-8",
+        )
+        (self.repo / "docs/USER_GUIDE.md").write_text(
+            "General tab offers an opt-in update check.\n",
+            encoding="utf-8",
+        )
+        errors = VERIFY.verify_repo(self.repo)
+        self.assertTrue(any("SECURITY.md" in e and "never downloads or installs" in e for e in errors), errors)
+        self.assertTrue(any("docs/index.html" in e and "unnotarized artifacts" in e for e in errors), errors)
+        self.assertTrue(any("docs/index.html" in e and "off by default" in e for e in errors), errors)
+        self.assertTrue(any("docs/USER_GUIDE.md" in e and "opt-in update check" in e for e in errors), errors)
+
+    def write_manifest(self, version: str, extra: dict | None = None) -> None:
+        payload = {"version": version}
+        if extra:
+            payload.update(extra)
+        (self.repo / "docs/capabilities.json").write_text(json.dumps(payload), encoding="utf-8")
+
+    def test_claims_must_agree_with_manifest_updates_and_signing(self):
+        manifest_extra = {
+            "updates": {"automaticCheckDefault": True, "automaticCheckOptOut": True},
+            "releaseSigning": {"developerIdSigned": True, "appleNotarized": True},
+        }
+        self.write_manifest("1.2.0", extra=manifest_extra)
+        self.emit_fixture("v1.2.0")
+        self.assertEqual(VERIFY.verify_repo(self.repo, release_tag="v1.2.0"), [])
+
+        claims_path = self.repo / "docs/benchmarks/devtype-claims.json"
+        claims = json.loads(claims_path.read_text(encoding="utf-8"))
+        claims["capabilities"]["updates"]["automaticCheckDefault"] = False
+        claims_path.write_text(json.dumps(claims, indent=2) + "\n", encoding="utf-8")
+        errors = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+        self.assertTrue(any("capabilities.updates disagrees" in e for e in errors), errors)
 
     def test_claims_must_agree_with_the_capabilities_manifest(self):
         self.emit_fixture("v1.2.0")

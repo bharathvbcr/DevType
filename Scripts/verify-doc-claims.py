@@ -52,6 +52,22 @@ RETIRED_DOC_CLAIMS: list[tuple[re.Pattern[str], str]] = [
         re.compile(r"(?:→|->)\s*Verify\s*(?:→|->)", re.IGNORECASE),
         "Retired 5-step onboarding flow; PermissionOnboardingController.Step has 4 steps without Verify",
     ),
+    (
+        re.compile(r"ad-hoc signed,\s*unnotarized artifacts", re.IGNORECASE),
+        "Contradicted by .github/workflows/release.yml: official releases are Developer ID signed and Apple notarized",
+    ),
+    (
+        re.compile(r"DevType never downloads or installs an update", re.IGNORECASE),
+        "Contradicted by UpdateFlow.swift: DevType supports user-confirmed, SHA-256 and notarization verified in-app updates",
+    ),
+    (
+        re.compile(r"Automatic update checks are off by default", re.IGNORECASE),
+        "Contradicted by UpdatePreferences.swift: automaticCheckEnabled defaults to true (opt-out)",
+    ),
+    (
+        re.compile(r"\bopt-in update check\b", re.IGNORECASE),
+        "Contradicted by UpdatePreferences.swift: automatic update checks are on by default (opt-out)",
+    ),
 ]
 
 
@@ -167,21 +183,31 @@ def verify_capabilities_agreement(repo_root: Path, claims: dict) -> list[str]:
     except json.JSONDecodeError as exc:
         return [f"invalid JSON in {CAPABILITIES_REL}: {exc}"]
     manifest_version = manifest.get("version") if isinstance(manifest, dict) else None
+    errors: list[str] = []
     if claims.get("version") != manifest_version:
-        return [
+        errors.append(
             f"{CLAIMS_REL} version {claims.get('version')!r} disagrees with "
             f"{CAPABILITIES_REL} version {manifest_version!r}; regenerate the claims with "
             "DEVTYPE_BENCH=1 ./Scripts/ci-local.sh"
-        ]
-    return []
+        )
+    if isinstance(manifest, dict):
+        caps = claims.get("capabilities")
+        caps_dict = caps if isinstance(caps, dict) else {}
+        for section in ("updates", "releaseSigning"):
+            if section in manifest and caps_dict.get(section) != manifest[section]:
+                errors.append(
+                    f"{CLAIMS_REL} capabilities.{section} disagrees with {CAPABILITIES_REL} {section}"
+                )
+    return errors
 
 
 def verify_docs(repo_root: Path) -> list[str]:
     errors: list[str] = []
     doc_paths: list[Path] = []
-    arch = repo_root / "docs/ARCHITECTURE.md"
-    if arch.is_file():
-        doc_paths.append(arch)
+    for rel_doc in ("docs/ARCHITECTURE.md", "SECURITY.md", "docs/index.html", "docs/USER_GUIDE.md"):
+        doc_path = repo_root / rel_doc
+        if doc_path.is_file():
+            doc_paths.append(doc_path)
     permissions = repo_root / "docs/PERMISSIONS_GUIDE.md"
     if permissions.is_file():
         doc_paths.append(permissions)
