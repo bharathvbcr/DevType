@@ -464,7 +464,7 @@ final class MacroPaletteController: AccessiblePanelController,
             color: DevTypeTheme.accent.withAlphaComponent(0.7)
         )
         icon.imageScaling = .scaleProportionallyUpOrDown
-        icon.setAccessibilityElement(false)
+        icon.dtSetAccessibilityElement(false)
 
         let title = DevTypeTheme.makeLabel(
             loc.s("macro.palette.empty"),

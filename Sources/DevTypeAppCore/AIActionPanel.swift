@@ -681,7 +681,7 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
             color: DevTypeTheme.accent.withAlphaComponent(0.7)
         )
         icon.imageScaling = .scaleProportionallyUpOrDown
-        icon.setAccessibilityElement(false)
+        icon.dtSetAccessibilityElement(false)
 
         let title = DevTypeTheme.makeLabel(
             loc.s("ai.palette.empty"),

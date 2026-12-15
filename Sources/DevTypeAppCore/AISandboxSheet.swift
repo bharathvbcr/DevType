@@ -247,7 +247,7 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
             ) ?? NSImage()
         )
         statusIcon.translatesAutoresizingMaskIntoConstraints = false
-        statusIcon.setAccessibilityElement(false)
+        statusIcon.dtSetAccessibilityElement(false)
 
         statusLabel.stringValue = readinessText
         statusLabel.translatesAutoresizingMaskIntoConstraints = false

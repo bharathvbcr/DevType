@@ -79,18 +79,18 @@ final class TranscriptionDropZoneView: ThemedSurfaceView {
         )?.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 18, weight: .medium))
         iconView.contentTintColor = DevTypeTheme.textTertiary
         iconView.translatesAutoresizingMaskIntoConstraints = false
-        iconView.setAccessibilityElement(false)
+        iconView.dtSetAccessibilityElement(false)
         backgroundColorProvider = { DevTypeTheme.editorWellBackground }
         layer?.cornerRadius = DevTypeTheme.Radius.control
         layer?.masksToBounds = true
         translatesAutoresizingMaskIntoConstraints = false
         registerForDraggedTypes([.fileURL])
-        setAccessibilityElement(true)
+        dtSetAccessibilityElement(true)
         setAccessibilityRole(.button)
         setAccessibilityLabel(prompt)
 
         promptLabel.alignment = .center
-        promptLabel.setAccessibilityElement(false)
+        promptLabel.dtSetAccessibilityElement(false)
         let stack = NSStackView(views: [iconView, promptLabel])
         stack.orientation = .vertical
         stack.alignment = .centerX

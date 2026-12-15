@@ -1063,7 +1063,7 @@ private final class AIPreviewController: NSViewController {
             masksToBounds: true
         )
         removedDot.translatesAutoresizingMaskIntoConstraints = false
-        removedDot.setAccessibilityElement(false)
+        removedDot.dtSetAccessibilityElement(false)
         NSLayoutConstraint.activate([
             removedDot.widthAnchor.constraint(equalToConstant: 6),
             removedDot.heightAnchor.constraint(equalToConstant: 6)
@@ -1075,7 +1075,7 @@ private final class AIPreviewController: NSViewController {
             masksToBounds: true
         )
         addedDot.translatesAutoresizingMaskIntoConstraints = false
-        addedDot.setAccessibilityElement(false)
+        addedDot.dtSetAccessibilityElement(false)
         NSLayoutConstraint.activate([
             addedDot.widthAnchor.constraint(equalToConstant: 6),
             addedDot.heightAnchor.constraint(equalToConstant: 6)

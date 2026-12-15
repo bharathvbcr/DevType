@@ -250,7 +250,7 @@ extension SnippetEditorController {
             color: DevTypeTheme.accentBright
         )
         aiTransformIconView.imageScaling = .scaleProportionallyUpOrDown
-        aiTransformIconView.setAccessibilityElement(false)
+        aiTransformIconView.dtSetAccessibilityElement(false)
 
         aiTransformTitleLabel.translatesAutoresizingMaskIntoConstraints = false
         aiTransformTitleLabel.lineBreakMode = .byTruncatingTail
@@ -589,7 +589,7 @@ extension SnippetEditorController {
             color: DevTypeTheme.accentBright
         )
         icon.imageScaling = .scaleProportionallyUpOrDown
-        icon.setAccessibilityElement(false)
+        icon.dtSetAccessibilityElement(false)
 
         bodyErrorLabel.translatesAutoresizingMaskIntoConstraints = false
         bodyErrorLabel.maximumNumberOfLines = 2

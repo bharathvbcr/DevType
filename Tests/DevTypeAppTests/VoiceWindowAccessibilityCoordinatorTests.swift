@@ -564,7 +564,10 @@ final class VoiceWindowAccessibilityCoordinatorTests: XCTestCase {
         root.addSubview(exposedUnlabeledImage)
 
         let decorativeImage = NSImageView(frame: NSRect(x: 24, y: 180, width: 16, height: 16))
-        decorativeImage.setAccessibilityElement(false)
+        // Opt out on the object carrying the semantics (the control and its cell).
+        decorativeImage.dtSetAccessibilityElement(false)
+        XCTAssertFalse(decorativeImage.isAccessibilityElement())
+        XCTAssertEqual(decorativeImage.cell?.isAccessibilityElement(), false, "The opt-out must reach the cell")
         root.addSubview(decorativeImage)
 
         let unlabeledCell = NSTableCellView(frame: NSRect(x: 0, y: 210, width: 200, height: 40))

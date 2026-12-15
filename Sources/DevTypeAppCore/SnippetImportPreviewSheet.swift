@@ -1579,7 +1579,7 @@ private final class ImportModeCardView: NSView {
         ])
 
         dtHideSubviewsFromAccessibility()
-        setAccessibilityElement(true)
+        dtSetAccessibilityElement(true)
         setAccessibilityRole(NSAccessibility.Role.radioButton)
         setAccessibilityLabel("\(titleText), \(summaryText)")
         updateAccessibilityValue()

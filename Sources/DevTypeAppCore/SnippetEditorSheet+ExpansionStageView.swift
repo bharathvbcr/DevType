@@ -73,7 +73,7 @@ final class ExpansionStageView: NSView, ThemeReactive {
         errorIconView.translatesAutoresizingMaskIntoConstraints = false
         errorIconView.imageScaling = .scaleProportionallyUpOrDown
         errorIconView.isHidden = true
-        errorIconView.setAccessibilityElement(false)
+        errorIconView.dtSetAccessibilityElement(false)
         errorIconView.setContentHuggingPriority(.required, for: .horizontal)
         errorIconView.setContentCompressionResistancePriority(.required, for: .horizontal)
         chipLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -335,7 +335,7 @@ final class ExpansionStageView: NSView, ThemeReactive {
             testRunButton.title = loc.s(isRunning ? "editor.script.testing" : "editor.script.testRun")
             testRunButton.isEnabled = isApproved && isGloballyEnabled && !isRunning
             testRunButton.setAccessibilityLabel(loc.s("ax.editor.script.testRun"))
-            testRunButton.setAccessibilityElement(true)
+            testRunButton.dtSetAccessibilityElement(true)
         }
         refreshAccessibility()
     }
@@ -425,7 +425,7 @@ final class ExpansionStageView: NSView, ThemeReactive {
         let loc = validationLoc
         dtHideSubviewsFromAccessibility()
         if !testRunButton.isHidden {
-            testRunButton.setAccessibilityElement(true)
+            testRunButton.dtSetAccessibilityElement(true)
         }
         var value: String
         if currentTrigger.isEmpty {

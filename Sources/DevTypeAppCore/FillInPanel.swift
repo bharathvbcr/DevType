@@ -420,7 +420,7 @@ final class FillInFormController: AccessiblePanelController,
         )
         errorIcon.identifier = NSUserInterfaceItemIdentifier("fillin.previewErrorIcon")
         errorIcon.isHidden = true
-        errorIcon.setAccessibilityElement(false)
+        errorIcon.dtSetAccessibilityElement(false)
         previewErrorIcon = errorIcon
 
         let previewCaption = DevTypeTheme.makeLabel(
@@ -429,7 +429,7 @@ final class FillInFormController: AccessiblePanelController,
             color: DevTypeTheme.textSecondary
         )
         previewCaption.translatesAutoresizingMaskIntoConstraints = false
-        previewCaption.setAccessibilityElement(false)
+        previewCaption.dtSetAccessibilityElement(false)
 
         let previewHeaderRow = NSStackView(views: [errorIcon, previewCaption])
         previewHeaderRow.orientation = .horizontal
@@ -851,7 +851,7 @@ final class FillInFormController: AccessiblePanelController,
             weight: .semibold,
             color: DevTypeTheme.accentBright
         )
-        icon.setAccessibilityElement(false)
+        icon.dtSetAccessibilityElement(false)
 
         let label = DevTypeTheme.makeLabel(
             loc.s("fillin.draft.restored"),
@@ -948,7 +948,7 @@ final class FillInFormController: AccessiblePanelController,
             )
             // §4: the caption is a sibling view of the control, so it is decoration
             // for AX purposes — every control below carries `field.name` itself.
-            caption.setAccessibilityElement(false)
+            caption.dtSetAccessibilityElement(false)
             // Snippet-authored, so unbounded: it truncates inside the form instead of pushing the
             // scrolled document — and with it the panel — wider.
             caption.lineBreakMode = .byTruncatingTail
@@ -1091,7 +1091,7 @@ final class FillInFormController: AccessiblePanelController,
             // §4: NSSwitch carries no title of its own; the label beside it is a
             // separate view that AppKit will not associate automatically.
             toggle.setAccessibilityLabel(loc.s("fillin.include", field.name))
-            label.setAccessibilityElement(false)
+            label.dtSetAccessibilityElement(false)
 
             row.addSubview(label)
             row.addSubview(toggle)

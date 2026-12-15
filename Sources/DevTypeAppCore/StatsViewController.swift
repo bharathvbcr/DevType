@@ -668,8 +668,8 @@ final class StatsViewController: NSViewController {
             role: NSAccessibility.Role.staticText,
             label: "\(snippet.displayTitle), \(detail)"
         )
-        trigger.setAccessibilityElement(false)
-        detailLabel.setAccessibilityElement(false)
+        trigger.dtSetAccessibilityElement(false)
+        detailLabel.dtSetAccessibilityElement(false)
         return row
     }
 
@@ -701,7 +701,7 @@ final class StatsViewController: NSViewController {
         icon.translatesAutoresizingMaskIntoConstraints = false
         icon.imageScaling = .scaleProportionallyUpOrDown
         icon.image = DevTypeTheme.tintedSymbol(symbol, size: 11, weight: .semibold, color: DevTypeTheme.accent)
-        icon.setAccessibilityElement(false)
+        icon.dtSetAccessibilityElement(false)
 
         content.addSubview(icon)
         content.addSubview(value)
@@ -790,7 +790,7 @@ final class StatsSparklineView: NSView {
     init(localization: LocalizationManager = .shared) {
         self.formatter = StatsLocalizedFormatter(localization: localization)
         super.init(frame: .zero)
-        setAccessibilityElement(true)
+        dtSetAccessibilityElement(true)
         setAccessibilityRole(.image)
         updateAccessibility()
     }

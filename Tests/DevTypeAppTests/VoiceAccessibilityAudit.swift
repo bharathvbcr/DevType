@@ -158,17 +158,17 @@ enum VoiceAccessibilityAudit {
         }
 
         if let textField = view as? NSTextField, textField.isEditable {
-            guard textField.isAccessibilityElement() else { return }
-            if textField.accessibilityRole() != .textField {
+            guard isEffectiveElement(textField) else { return }
+            if effectiveRole(textField) != .textField {
                 violations.append(
                     Violation(
                         viewType: typeName,
                         identifier: id,
-                        reason: "expected role .textField, got \(String(describing: textField.accessibilityRole()))"
+                        reason: "expected role .textField, got \(String(describing: effectiveRole(textField)))"
                     )
                 )
             }
-            if trimmedNonEmpty(textField.accessibilityLabel()) == nil {
+            if trimmedNonEmpty(effectiveLabel(textField)) == nil {
                 violations.append(
                     Violation(
                         viewType: typeName,
@@ -181,17 +181,17 @@ enum VoiceAccessibilityAudit {
         }
 
         if let indicator = view as? NSProgressIndicator {
-            guard indicator.isAccessibilityElement() else { return }
-            if indicator.accessibilityRole() != .progressIndicator {
+            guard isEffectiveElement(indicator) else { return }
+            if effectiveRole(indicator) != .progressIndicator {
                 violations.append(
                     Violation(
                         viewType: typeName,
                         identifier: id,
-                        reason: "expected role .progressIndicator, got \(String(describing: indicator.accessibilityRole()))"
+                        reason: "expected role .progressIndicator, got \(String(describing: effectiveRole(indicator)))"
                     )
                 )
             }
-            if trimmedNonEmpty(indicator.accessibilityLabel()) == nil {
+            if trimmedNonEmpty(effectiveLabel(indicator)) == nil {
                 violations.append(
                     Violation(
                         viewType: typeName,
@@ -204,17 +204,17 @@ enum VoiceAccessibilityAudit {
         }
 
         if let progressBar = view as? AsyncProgressBarView {
-            guard progressBar.isAccessibilityElement() else { return }
-            if progressBar.accessibilityRole() != .progressIndicator {
+            guard isEffectiveElement(progressBar) else { return }
+            if effectiveRole(progressBar) != .progressIndicator {
                 violations.append(
                     Violation(
                         viewType: typeName,
                         identifier: id,
-                        reason: "expected role .progressIndicator, got \(String(describing: progressBar.accessibilityRole()))"
+                        reason: "expected role .progressIndicator, got \(String(describing: effectiveRole(progressBar)))"
                     )
                 )
             }
-            if trimmedNonEmpty(progressBar.accessibilityLabel()) == nil {
+            if trimmedNonEmpty(effectiveLabel(progressBar)) == nil {
                 violations.append(
                     Violation(
                         viewType: typeName,
@@ -227,22 +227,22 @@ enum VoiceAccessibilityAudit {
         }
 
         if let button = view as? NSButton {
-            guard button.isAccessibilityElement() else { return }
+            guard isEffectiveElement(button) else { return }
             let expectedRole: NSAccessibility.Role = button is NSPopUpButton ? .popUpButton : .button
-            if button.accessibilityRole() != expectedRole {
+            if effectiveRole(button) != expectedRole {
                 violations.append(
                     Violation(
                         viewType: typeName,
                         identifier: id,
-                        reason: "expected role \(expectedRole.rawValue), got \(String(describing: button.accessibilityRole()))"
+                        reason: "expected role \(expectedRole.rawValue), got \(String(describing: effectiveRole(button)))"
                     )
                 )
             }
             let resolvedLabel: String?
-            if let explicit = button.accessibilityLabel() {
+            if let explicit = effectiveLabel(button) {
                 resolvedLabel = trimmedNonEmpty(explicit)
             } else if !(button is NSPopUpButton) {
-                resolvedLabel = trimmedNonEmpty(button.accessibilityTitle())
+                resolvedLabel = trimmedNonEmpty(effectiveTitle(button))
             } else {
                 resolvedLabel = nil
             }
@@ -259,17 +259,17 @@ enum VoiceAccessibilityAudit {
         }
 
         if let imageView = view as? NSImageView {
-            guard imageView.isAccessibilityElement() else { return }
-            if imageView.accessibilityRole() != .image {
+            guard isEffectiveElement(imageView) else { return }
+            if effectiveRole(imageView) != .image {
                 violations.append(
                     Violation(
                         viewType: typeName,
                         identifier: id,
-                        reason: "expected role .image, got \(String(describing: imageView.accessibilityRole()))"
+                        reason: "expected role .image, got \(String(describing: effectiveRole(imageView)))"
                     )
                 )
             }
-            let resolvedLabel = trimmedNonEmpty(imageView.accessibilityLabel())
+            let resolvedLabel = trimmedNonEmpty(effectiveLabel(imageView))
                 ?? trimmedNonEmpty(imageView.image?.accessibilityDescription)
             if resolvedLabel == nil {
                 violations.append(
@@ -281,6 +281,38 @@ enum VoiceAccessibilityAudit {
                 )
             }
         }
+    }
+
+    // MARK: - Effective accessibility semantics
+
+    // An NSControl is a proxy for its cell in the accessibility hierarchy: on current AppKit the
+    // control's own NSAccessibility getters can report defaults (AXUnknown, not an element) while
+    // the cell carries the real role and label. Resolve the way the hierarchy does: the control's
+    // explicit value first, then its cell's.
+
+    /// Exposed unless the object carrying the semantics opts out: a control counts as hidden only
+    /// when neither it nor its cell is an accessibility element.
+    private static func isEffectiveElement(_ view: NSView) -> Bool {
+        if view.isAccessibilityElement() { return true }
+        if let cell = (view as? NSControl)?.cell { return cell.isAccessibilityElement() }
+        return false
+    }
+
+    private static func effectiveRole(_ view: NSView) -> NSAccessibility.Role? {
+        let own = view.accessibilityRole()
+        if let own, own != .unknown { return own }
+        if let cellRole = (view as? NSControl)?.cell?.accessibilityRole(), cellRole != .unknown {
+            return cellRole
+        }
+        return own
+    }
+
+    private static func effectiveLabel(_ view: NSView) -> String? {
+        view.accessibilityLabel() ?? (view as? NSControl)?.cell?.accessibilityLabel()
+    }
+
+    private static func effectiveTitle(_ view: NSView) -> String? {
+        view.accessibilityTitle() ?? (view as? NSControl)?.cell?.accessibilityTitle()
     }
 
     private static func materializedCells(for tableView: NSTableView) -> [NSView] {

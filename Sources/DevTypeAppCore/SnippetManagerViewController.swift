@@ -357,7 +357,7 @@ final class SnippetManagerViewController:
         addGroupCaptionButton.imageScaling = .scaleProportionallyUpOrDown
         addGroupCaptionButton.imagePosition = .imageOnly
         addGroupCaptionButton.toolTip = loc.s("manager.group.add")
-        addGroupCaptionButton.setAccessibilityElement(true)
+        addGroupCaptionButton.dtSetAccessibilityElement(true)
         addGroupCaptionButton.setAccessibilityRole(.button)
         addGroupCaptionButton.setAccessibilityLabel(loc.s("manager.group.add"))
         addGroupCaptionButton.target = self

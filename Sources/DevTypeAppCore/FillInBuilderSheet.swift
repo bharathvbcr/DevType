@@ -436,7 +436,7 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
             color: DevTypeTheme.textPrimary
         )
         toggleLabel.translatesAutoresizingMaskIntoConstraints = false
-        toggleLabel.setAccessibilityElement(false)
+        toggleLabel.dtSetAccessibilityElement(false)
 
         partIncludeSwitch.translatesAutoresizingMaskIntoConstraints = false
         partIncludeSwitch.controlSize = .small

@@ -1192,7 +1192,7 @@ private final class DictationHistoryRowView: NSTableCellView {
         audioIndicator.translatesAutoresizingMaskIntoConstraints = false
         audioIndicator.image = NSImage(systemSymbolName: "waveform", accessibilityDescription: nil)
         audioIndicator.contentTintColor = DevTypeTheme.accent
-        audioIndicator.setAccessibilityElement(false)
+        audioIndicator.dtSetAccessibilityElement(false)
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
 
         previewLabel.translatesAutoresizingMaskIntoConstraints = false

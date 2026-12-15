@@ -293,17 +293,26 @@ extension NSView {
         help: String? = nil,
         isElement: Bool = true
     ) {
-        setAccessibilityElement(isElement)
+        dtSetAccessibilityElement(isElement)
         if let role { setAccessibilityRole(role) }
         if let label { setAccessibilityLabel(label) }
         if let value { setAccessibilityValue(value) }
         if let help { setAccessibilityHelp(help) }
     }
 
+    /// Sets accessibility-element status on the object that carries the semantics. An NSControl is
+    /// a proxy for its cell in the accessibility hierarchy, and setting the flag on the control
+    /// alone leaves the cell exposed (and an opted-in control's cell hidden), so a control gets the
+    /// flag on both.
+    func dtSetAccessibilityElement(_ isElement: Bool) {
+        setAccessibilityElement(isElement)
+        (self as? NSControl)?.cell?.setAccessibilityElement(isElement)
+    }
+
     /// Hides every descendant from AX so the container speaks as a single unit.
     func dtHideSubviewsFromAccessibility() {
         for subview in subviews {
-            subview.setAccessibilityElement(false)
+            subview.dtSetAccessibilityElement(false)
             subview.dtHideSubviewsFromAccessibility()
         }
     }
@@ -327,7 +336,7 @@ protocol AccessibleRadioChoiceControl: NSView {
 
 extension AccessibleRadioChoiceControl {
     func configureRadioChoiceAccessibility(label: String, isSelected: Bool = false) {
-        setAccessibilityElement(true)
+        dtSetAccessibilityElement(true)
         setAccessibilityRole(.radioButton)
         setAccessibilityLabel(label)
         updateRadioChoiceAccessibilitySelection(isSelected)
@@ -439,7 +448,7 @@ struct RowAccessibilityDescriptor {
             view.setAccessibilityChildren(nil)
         } else {
             for child in interactiveChildren {
-                child.setAccessibilityElement(true)
+                child.dtSetAccessibilityElement(true)
             }
             view.setAccessibilityChildren(interactiveChildren)
         }

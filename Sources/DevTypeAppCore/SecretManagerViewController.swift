@@ -84,7 +84,7 @@ private final class SecretRowView: NSView {
         titleLabel.textColor = secret.enabled ? DevTypeTheme.textPrimary : DevTypeTheme.textTertiary
         toolTip = secret.displayTitle
         // One spoken string per row: VoiceOver should not make the reader assemble four labels.
-        setAccessibilityElement(true)
+        dtSetAccessibilityElement(true)
         setAccessibilityRole(.staticText)
         setAccessibilityLabel(
             [secret.displayTitle,
@@ -531,7 +531,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         }
         keyEpochBannerIcon.contentTintColor = DevTypeTheme.statusOrange
         keyEpochBannerIcon.translatesAutoresizingMaskIntoConstraints = false
-        keyEpochBannerIcon.setAccessibilityElement(false)
+        keyEpochBannerIcon.dtSetAccessibilityElement(false)
         keyEpochBannerIcon.setContentHuggingPriority(.required, for: .horizontal)
         keyEpochBannerIcon.setContentCompressionResistancePriority(.required, for: .horizontal)
 
@@ -894,7 +894,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
 
         protectionStepIcon.translatesAutoresizingMaskIntoConstraints = false
         protectionStepIcon.imageScaling = .scaleProportionallyDown
-        protectionStepIcon.setAccessibilityElement(false)
+        protectionStepIcon.dtSetAccessibilityElement(false)
         protectionStepLabel.lineBreakMode = .byTruncatingTail
         protectionStepLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
@@ -919,7 +919,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
 
         secretStepIcon.translatesAutoresizingMaskIntoConstraints = false
         secretStepIcon.imageScaling = .scaleProportionallyDown
-        secretStepIcon.setAccessibilityElement(false)
+        secretStepIcon.dtSetAccessibilityElement(false)
         secretStepLabel.stringValue = loc.s("secrets.setup.step.addSecret")
         secretStepLabel.lineBreakMode = .byTruncatingTail
         secretStepLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)

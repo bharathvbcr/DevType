@@ -327,7 +327,7 @@ final class HomeViewController: NSViewController {
             observesDisplayOptions: true
         )
         iconBadge.translatesAutoresizingMaskIntoConstraints = false
-        iconBadge.setAccessibilityElement(false)
+        iconBadge.dtSetAccessibilityElement(false)
 
         let icon = NSImageView(
             image: DevTypeTheme.tintedSymbol(
@@ -338,7 +338,7 @@ final class HomeViewController: NSViewController {
             ) ?? NSImage()
         )
         icon.translatesAutoresizingMaskIntoConstraints = false
-        icon.setAccessibilityElement(false)
+        icon.dtSetAccessibilityElement(false)
         iconBadge.addSubview(icon)
 
         let title = DevTypeTheme.makeLabel(
@@ -427,7 +427,7 @@ final class HomeViewController: NSViewController {
             observesDisplayOptions: true
         )
         iconBadge.translatesAutoresizingMaskIntoConstraints = false
-        iconBadge.setAccessibilityElement(false)
+        iconBadge.dtSetAccessibilityElement(false)
 
         let icon = NSImageView(
             image: DevTypeTheme.tintedSymbol(
@@ -438,7 +438,7 @@ final class HomeViewController: NSViewController {
             ) ?? NSImage()
         )
         icon.translatesAutoresizingMaskIntoConstraints = false
-        icon.setAccessibilityElement(false)
+        icon.dtSetAccessibilityElement(false)
         iconBadge.addSubview(icon)
 
         let title = DevTypeTheme.makeLabel(
@@ -1524,7 +1524,7 @@ final class HomeConflictBannerView: NSView {
         layer?.cornerRadius = 8
         layer?.borderWidth = 1
 
-        setAccessibilityElement(true)
+        dtSetAccessibilityElement(true)
         setAccessibilityRole(.group)
 
         primaryButton.onHoverChanged = { [weak self] hovering in
@@ -1602,16 +1602,16 @@ final class HomeConflictBannerPrimaryButton: NSButton {
             image: DevTypeTheme.tintedSymbol("exclamationmark.triangle.fill", size: 14, color: DevTypeTheme.statusOrange) ?? NSImage()
         )
         icon.translatesAutoresizingMaskIntoConstraints = false
-        icon.setAccessibilityElement(false)
+        icon.dtSetAccessibilityElement(false)
 
         messageLabel.translatesAutoresizingMaskIntoConstraints = false
-        messageLabel.setAccessibilityElement(false)
+        messageLabel.dtSetAccessibilityElement(false)
 
         let chevron = NSImageView(
             image: DevTypeTheme.tintedSymbol("chevron.right", size: 11, weight: .semibold, color: DevTypeTheme.statusOrange) ?? NSImage()
         )
         chevron.translatesAutoresizingMaskIntoConstraints = false
-        chevron.setAccessibilityElement(false)
+        chevron.dtSetAccessibilityElement(false)
 
         addSubview(icon)
         addSubview(messageLabel)
@@ -1730,10 +1730,10 @@ final class HomeChecklistRowButton: NSButton, ThemeReactive {
             image: DevTypeTheme.tintedSymbol(symbolName, size: 16, weight: .medium, color: symbolColor) ?? NSImage()
         )
         icon.translatesAutoresizingMaskIntoConstraints = false
-        icon.setAccessibilityElement(false)
+        icon.dtSetAccessibilityElement(false)
 
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        titleLabel.setAccessibilityElement(false)
+        titleLabel.dtSetAccessibilityElement(false)
 
         let titleLine = NSStackView(views: [titleLabel])
         titleLine.orientation = .horizontal
@@ -1747,7 +1747,7 @@ final class HomeChecklistRowButton: NSButton, ThemeReactive {
                 style: .caption,
                 color: DevTypeTheme.textTertiary
             )
-            subLabel.setAccessibilityElement(false)
+            subLabel.dtSetAccessibilityElement(false)
             titleLine.addArrangedSubview(subLabel)
         }
 
@@ -1762,7 +1762,7 @@ final class HomeChecklistRowButton: NSButton, ThemeReactive {
                 wrapping: true
             )
             detailLabel.translatesAutoresizingMaskIntoConstraints = false
-            detailLabel.setAccessibilityElement(false)
+            detailLabel.dtSetAccessibilityElement(false)
             let textStack = NSStackView(views: [titleLine, detailLabel])
             textStack.orientation = .vertical
             textStack.alignment = .leading
@@ -1798,7 +1798,7 @@ final class HomeChecklistRowButton: NSButton, ThemeReactive {
                 family: actionBadgeFamily
             )
             badge.translatesAutoresizingMaskIntoConstraints = false
-            badge.setAccessibilityElement(false)
+            badge.dtSetAccessibilityElement(false)
             addSubview(badge)
             constraints.append(contentsOf: [
                 badge.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
@@ -1927,7 +1927,7 @@ final class HomeSnippetRowButton: NSButton {
         let pillText = snippet.triggerKeyword.isEmpty ? snippet.displayTitle : snippet.triggerKeyword
         let pill = PillBadgeView(text: pillText, tint: DevTypeTheme.accent, style: .micro, weight: .bold, family: .monospaced)
         pill.translatesAutoresizingMaskIntoConstraints = false
-        pill.setAccessibilityElement(false)
+        pill.dtSetAccessibilityElement(false)
 
         let titleLabel = DevTypeTheme.makeLabel(
             snippet.displayTitle,
@@ -1937,13 +1937,13 @@ final class HomeSnippetRowButton: NSButton {
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        titleLabel.setAccessibilityElement(false)
+        titleLabel.dtSetAccessibilityElement(false)
 
         let chevron = NSImageView(
             image: DevTypeTheme.tintedSymbol("chevron.right", size: 10, weight: .semibold, color: DevTypeTheme.textTertiary) ?? NSImage()
         )
         chevron.translatesAutoresizingMaskIntoConstraints = false
-        chevron.setAccessibilityElement(false)
+        chevron.dtSetAccessibilityElement(false)
 
         addSubview(pill)
         addSubview(titleLabel)
@@ -2035,7 +2035,7 @@ final class HomeShortcutPillButton: NSButton {
             super.init(frame: .zero)
             wantsLayer = true
             translatesAutoresizingMaskIntoConstraints = false
-            setAccessibilityElement(false)
+            dtSetAccessibilityElement(false)
         }
 
         @available(*, unavailable)
@@ -2088,7 +2088,7 @@ final class HomeShortcutPillButton: NSButton {
         updateAppearance()
 
         pill.translatesAutoresizingMaskIntoConstraints = false
-        pill.setAccessibilityElement(false)
+        pill.dtSetAccessibilityElement(false)
         addSubview(pill)
         addSubview(focusRingOverlay)
 

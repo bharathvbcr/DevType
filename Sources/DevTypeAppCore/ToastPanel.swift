@@ -429,7 +429,7 @@ enum ToastPanel {
         icon.image = DevTypeTheme.symbol(symbol, size: 18, weight: .semibold, color: toneColor)
         icon.imageScaling = .scaleProportionallyUpOrDown
         icon.contentTintColor = toneColor
-        icon.setAccessibilityElement(false)
+        icon.dtSetAccessibilityElement(false)
 
         let title = DevTypeTheme.makeLabel(
             clamped(message),

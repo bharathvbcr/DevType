@@ -923,7 +923,7 @@ private final class ConflictRowView: NSView, ThemeReactive {
         infoStack.alignment = .leading
         infoStack.spacing = 2
         infoStack.translatesAutoresizingMaskIntoConstraints = false
-        infoStack.setAccessibilityElement(false)
+        infoStack.dtSetAccessibilityElement(false)
         infoStack.dtHideSubviewsFromAccessibility()
 
         let renameTarget = ConflictSnippetActionTarget(target: item.target, handler: onBeginRename)

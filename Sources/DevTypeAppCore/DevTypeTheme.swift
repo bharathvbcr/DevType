@@ -1954,7 +1954,7 @@ final class SplitCapsuleButton: NSView, ThemeReactive {
         setContentCompressionResistancePriority(.required, for: .vertical)
         setContentCompressionResistancePriority(.required, for: .horizontal)
 
-        setAccessibilityElement(true)
+        dtSetAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityLabel(title)
 
@@ -2262,7 +2262,7 @@ final class PillBadgeView: NSView, ThemeReactive {
         statusIconView.translatesAutoresizingMaskIntoConstraints = false
         statusIconView.imageScaling = .scaleProportionallyUpOrDown
         statusIconView.isHidden = true
-        statusIconView.setAccessibilityElement(false)
+        statusIconView.dtSetAccessibilityElement(false)
         addSubview(dot)
         addSubview(statusIconView)
         addSubview(label)
@@ -2621,7 +2621,7 @@ final class KeyCapView: NSView, ThemeReactive {
         ])
         // §5.1: key caps are decorative hints — the enclosing row speaks for them.
         dtApplyAccessibility(isElement: false)
-        label.setAccessibilityElement(false)
+        label.dtSetAccessibilityElement(false)
         ThemeEngine.shared.register(self)
     }
 
@@ -2724,7 +2724,7 @@ final class IconBadgeView: NSView, ThemeReactive {
         // §5.1: an icon chip is decoration next to a labelled title in every
         // current call site — keep it out of the AX tree rather than announcing
         // an unlabeled image.
-        imageView.setAccessibilityElement(false)
+        imageView.dtSetAccessibilityElement(false)
         dtApplyAccessibility(isElement: false)
         applyTint()
     }
