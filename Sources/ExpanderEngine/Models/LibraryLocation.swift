@@ -69,6 +69,26 @@ public enum LibraryLocation: Equatable, Hashable {
         }
     }
 
+    /// The `Images/` directory to read and write on disk. Builds before `LibraryLocation` pointed
+    /// the active-library directory of a per-group directory library at the directory's *parent*,
+    /// so its images live in `<parent>/Images`. When that folder exists and the library's own
+    /// `Images/` does not, keep using it: an upgrade must not leave existing attachments behind.
+    /// Every other location (and a directory library with its own `Images/`) uses `imagesDirectory`.
+    public var effectiveImagesDirectory: URL {
+        guard case .directory(let root) = self else { return imagesDirectory }
+        let fileManager = FileManager.default
+        var isDirectory: ObjCBool = false
+        if fileManager.fileExists(atPath: imagesDirectory.path, isDirectory: &isDirectory), isDirectory.boolValue {
+            return imagesDirectory
+        }
+        let legacy = root.deletingLastPathComponent()
+            .appendingPathComponent(LibraryPackage.imagesDirectoryName, isDirectory: true)
+        if fileManager.fileExists(atPath: legacy.path, isDirectory: &isDirectory), isDirectory.boolValue {
+            return legacy
+        }
+        return imagesDirectory
+    }
+
     /// The `.devtype` package bundle URL when this location is a package, or `nil` otherwise.
     public var packageURL: URL? {
         if case .package(let packageURL) = self {

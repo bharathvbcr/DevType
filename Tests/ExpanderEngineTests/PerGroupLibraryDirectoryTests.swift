@@ -857,4 +857,53 @@ final class PerGroupLibraryDirectoryTests: XCTestCase {
         XCTAssertEqual(imageStore.imagesDirectory.standardizedFileURL, sourceImages.standardizedFileURL)
         XCTAssertEqual(try Data(contentsOf: file), originalData)
     }
+
+    /// Builds before #337 pointed the active-library directory of a per-group directory library at
+    /// its parent, so the images of an existing directory library live in `<parent>/Images`. After
+    /// upgrade the library must keep finding them there until it has its own `Images/` folder.
+    func testExistingDirectoryLibraryKeepsItsImagesBesideTheDirectoryAfterUpgrade() throws {
+        let fm = FileManager.default
+        let cloud = root.appendingPathComponent("Cloud", isDirectory: true)
+        let dirLib = cloud.appendingPathComponent("DevTypeLibrary", isDirectory: true)
+        _ = try LibraryDirectoryFormat.writeDirectory(
+            at: dirLib,
+            document: SnippetDocument(groups: sampleGroups())
+        )
+        let legacyImages = cloud.appendingPathComponent("Images", isDirectory: true)
+        try fm.createDirectory(at: legacyImages, withIntermediateDirectories: true)
+        let payload = Data([0x89, 0x50, 0x4E, 0x47])
+        try payload.write(to: legacyImages.appendingPathComponent("legacy.png"))
+        defaults.set(dirLib.path, forKey: SnippetStore.DeviceStateKey.storeLocationPath)
+
+        XCTAssertEqual(
+            LibraryLocation.directory(dirLib).effectiveImagesDirectory.standardizedFileURL,
+            legacyImages.standardizedFileURL
+        )
+
+        let store = SnippetStore(
+            location: SnippetStore.resolveLocation(environment: [:], defaults: defaults),
+            deviceDefaults: defaults,
+            localSupportDirectory: support,
+            watcherFactory: { _ in nil }
+        )
+        XCTAssertEqual(store.activeLibraryLocation, .directory(dirLib))
+        // Startup: a store following the active library resolves to the pre-#337 folder.
+        let following = ImageAttachmentStore()
+        XCTAssertEqual(following.imagesDirectory.standardizedFileURL, legacyImages.standardizedFileURL)
+        XCTAssertEqual(try Data(contentsOf: following.url(forImagePath: "legacy.png")), payload)
+
+        // Link / relocation commit adopts the same folder.
+        let adopting = ImageAttachmentStore(adoptedDirectory: support.appendingPathComponent("Images", isDirectory: true))
+        adopting.adoptLibraryLocation(.directory(dirLib), migrate: false)
+        XCTAssertEqual(adopting.imagesDirectory.standardizedFileURL, legacyImages.standardizedFileURL)
+
+        // Once the library has its own Images/ folder, that one wins.
+        let ownImages = dirLib.appendingPathComponent("Images", isDirectory: true)
+        try fm.createDirectory(at: ownImages, withIntermediateDirectories: true)
+        XCTAssertEqual(
+            LibraryLocation.directory(dirLib).effectiveImagesDirectory.standardizedFileURL,
+            ownImages.standardizedFileURL
+        )
+        XCTAssertEqual(ImageAttachmentStore().imagesDirectory.standardizedFileURL, ownImages.standardizedFileURL)
+    }
 }

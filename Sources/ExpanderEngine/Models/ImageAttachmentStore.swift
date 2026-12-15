@@ -192,6 +192,11 @@ public final class ImageAttachmentStore {
                 .appendingPathComponent("Images", isDirectory: true)
         }
         if let active = SnippetStore.activeLibraryDirectory {
+            // A per-group directory library may still keep its images in the pre-`LibraryLocation`
+            // place beside the directory; see `LibraryLocation.effectiveImagesDirectory`.
+            if LibraryDirectoryFormat.isDirectoryLibrary(at: active) {
+                return LibraryLocation.directory(active).effectiveImagesDirectory
+            }
             return active.appendingPathComponent("Images", isDirectory: true)
         }
         return SnippetStore.defaultLocalSupportDirectory
@@ -275,7 +280,7 @@ public final class ImageAttachmentStore {
         migrate: Bool = true
     ) -> ImageMigrationResult {
         adoptImagesDirectory(
-            location.imagesDirectory,
+            location.effectiveImagesDirectory,
             migratingFrom: oldImagesDirectory,
             migrate: migrate
         )
