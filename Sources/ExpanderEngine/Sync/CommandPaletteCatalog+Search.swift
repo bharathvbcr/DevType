@@ -23,6 +23,7 @@ extension CommandPaletteCatalog {
         let semanticBoostIDs: [String]
         let routedText: String?
         let context: PaletteContext
+        let copyMode: Bool
         /// Revision of whatever stores the caller's boost closures actually read. The two
         /// shared revisions above cannot stand in for them: a caller boosting from its own
         /// store would mutate that store without moving `shared.revision`, leaving the cache
@@ -137,6 +138,7 @@ extension CommandPaletteCatalog {
         aiDisabledReason: String? = nil,
         context: PaletteContext = .none,
         clipboardChangeCount: Int? = nil,
+        copyMode: Bool = false,
         limit: Int = 40
     ) -> [PaletteCommandHit] {
         guard limit > 0 else { return [] }
@@ -144,14 +146,17 @@ extension CommandPaletteCatalog {
         var hits: [PaletteCommandHit] = []
 
         if let typed = parseTypedQuery(trimmed) {
-            hits.append(contentsOf: hitsForTypedQuery(
+            let typedHits = hitsForTypedQuery(
                 typed,
                 loc: loc,
                 now: now,
                 locale: locale,
                 timeZone: timeZone,
                 aiDisabledReason: aiDisabledReason
-            ))
+            )
+            hits.append(contentsOf: copyMode
+                ? typedHits.filter(\.command.action.isAvailableInCopyMode)
+                : typedHits)
         }
 
         if trimmed.isEmpty {
@@ -174,6 +179,7 @@ extension CommandPaletteCatalog {
             let byID = commandsByID()
             for (index, id) in suggestedIDs.enumerated() {
                 guard let command = byID[id] else { continue }
+                if copyMode, !command.action.isAvailableInCopyMode { continue }
                 if case .undoAI = command.action, !AIUndoStore.hasUndo { continue }
                 var score = (id == "ai.undo" ? 100 : max(1, 40 - index))
                 if let boost = commandUsageBoost?(command.id) {
@@ -230,6 +236,7 @@ extension CommandPaletteCatalog {
         var scoresByID: [String: [Int?]] = [:]
         var discriminating = [Bool](repeating: false, count: scoredTerms.count)
         for entry in index.entries {
+            if copyMode, !entry.command.action.isAvailableInCopyMode { continue }
             if case .undoAI = entry.command.action, !AIUndoStore.hasUndo { continue }
             let scores = termScores(entry: entry, terms: scoredTerms)
             for (i, value) in scores.enumerated()
@@ -281,6 +288,7 @@ extension CommandPaletteCatalog {
             let byID = commandsByID()
             for (offset, id) in semanticBoostIDs.enumerated() {
                 guard !admitted.contains(id), let command = byID[id] else { continue }
+                if copyMode, !command.action.isAvailableInCopyMode { continue }
                 if case .undoAI = command.action, !AIUndoStore.hasUndo { continue }
                 // Same veto the lexical pass applies: a command that misses a term the
                 // catalogue understands is not a candidate, however close it looks in
@@ -343,7 +351,8 @@ extension CommandPaletteCatalog {
         libraryRevision: UInt64? = nil,
         libraryID: UUID? = nil,
         routedResult: PaletteToolRouter.Routed? = nil,
-        context: PaletteContext = .none
+        context: PaletteContext = .none,
+        copyMode: Bool = false
     ) -> [PaletteListRow] {
         guard queryIssue(for: query) == nil else { return [] }
         let trimmed = boundedQuery(query)
@@ -371,6 +380,7 @@ extension CommandPaletteCatalog {
             semanticBoostIDs: semanticBoostIDs,
             routedText: routedResult.flatMap { $0.query == trimmed ? $0.text : nil },
             context: context,
+            copyMode: copyMode,
             boostRevision: boostRevision ?? 0,
             boostSource: boostSource
         ) : nil
@@ -408,6 +418,7 @@ extension CommandPaletteCatalog {
             aiDisabledReason: aiDisabledReason,
             context: context,
             clipboardChangeCount: clipboardChangeCount,
+            copyMode: copyMode,
             limit: isExplicitCommandQuery ? max(commandLimit, 50) : commandLimit
         )
 

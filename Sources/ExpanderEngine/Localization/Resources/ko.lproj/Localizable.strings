@@ -13,6 +13,10 @@
 "common.revealInFinder" = "Finder에서 보기";
 "snippet.copied.toast" = "“%@” 복사됨 — ⌘V를 누르세요";
 "snippet.copied.empty" = "복사할 내용이 없습니다 — 빈 스니펫입니다";
+"snippet.copied.aiTransform" = "AI 스니펫은 다른 앱에서 선택한 텍스트에 실행됩니다";
+"snippet.ai.preview" = "AI 변환 · %@";
+"palette.copy.empty" = "복사할 내용이 없습니다 — 이 명령은 텍스트를 생성하지 않았습니다";
+"palette.copy.unavailable" = "이 명령은 다른 앱에서 선택한 텍스트가 필요합니다";
 "clipboard.write.failed" = "클립보드에 쓸 수 없습니다.";
 "updates.checking.title" = "업데이트 확인 중";
 "updates.available.title" = "DevType %@ 사용 가능";

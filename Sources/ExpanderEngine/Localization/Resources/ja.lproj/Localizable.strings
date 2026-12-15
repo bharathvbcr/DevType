@@ -13,6 +13,10 @@
 "common.revealInFinder" = "Finder で表示";
 "snippet.copied.toast" = "「%@」をコピーしました — ⌘V を押してください";
 "snippet.copied.empty" = "コピーする内容がありません — 空のスニペットです";
+"snippet.copied.aiTransform" = "AI スニペットは他のアプリで選択したテキストに対して実行されます";
+"snippet.ai.preview" = "AI 変換 · %@";
+"palette.copy.empty" = "コピーする内容がありません — このコマンドはテキストを生成しませんでした";
+"palette.copy.unavailable" = "このコマンドは他のアプリで選択したテキストが必要です";
 "clipboard.write.failed" = "クリップボードに書き込めませんでした。";
 "updates.checking.title" = "アップデートを確認中";
 "updates.available.title" = "DevType %@ が利用可能です";

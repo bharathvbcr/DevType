@@ -13,6 +13,10 @@
 "common.revealInFinder" = "Reveal in Finder";
 "snippet.copied.toast" = "Copied “%@” — press ⌘V";
 "snippet.copied.empty" = "Nothing to copy — this snippet is empty";
+"snippet.copied.aiTransform" = "AI snippets run on selected text in another app";
+"snippet.ai.preview" = "AI Transform · %@";
+"palette.copy.empty" = "Nothing to copy — this command produced no text";
+"palette.copy.unavailable" = "This command requires selected text in another app";
 "clipboard.write.failed" = "Could not write to the clipboard.";
 "updates.checking.title" = "Checking for Updates";
 "updates.available.title" = "DevType %@ is Available";

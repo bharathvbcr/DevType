@@ -91,6 +91,7 @@ enum InlineSearchPanel {
     enum CopyCommandDispatch: Equatable {
         case copyText(String)
         case navigate(PaletteNavigateAction)
+        case openTranscriptionStudio
         case togglePauseSpeaking
         case stopSpeaking
         case ignore
@@ -100,17 +101,21 @@ enum InlineSearchPanel {
         for command: PaletteCommand,
         insertText: String
     ) -> CopyCommandDispatch {
+        guard command.action.isAvailableInCopyMode else {
+            return .ignore
+        }
         switch command.action {
         case .date, .clipboard, .generate, .insert:
             return insertText.isEmpty ? .ignore : .copyText(insertText)
         case .navigate(let target):
             return .navigate(target)
+        case .openTranscriptionStudio:
+            return .openTranscriptionStudio
         case .togglePauseSpeaking:
             return .togglePauseSpeaking
         case .stopSpeaking:
             return .stopSpeaking
-        case .ai, .aiCustom, .textOp, .count, .undoAI, .voiceDictation, .speakSelection,
-             .openTranscriptionStudio:
+        case .ai, .aiCustom, .textOp, .count, .undoAI, .voiceDictation, .speakSelection:
             return .ignore
         }
     }
@@ -135,6 +140,9 @@ enum InlineSearchPanel {
         }
         if mode.copiesSelection {
             return [.copy, .togglePin, .edit, .duplicate, .delete]
+        }
+        if snippet.isAITransformSnippet {
+            return [.expand, .togglePin, .edit, .duplicate, .delete]
         }
         return [.expand, .copy, .togglePin, .edit, .duplicate, .delete]
     }
@@ -528,9 +536,18 @@ final class SearchHitCellView: NSView {
         let previewText: String
         if hit.snippet.isImageSnippet {
             previewText = "🖼 \(hit.snippet.imagePath)"
+            previewLabel.textColor = DevTypeTheme.textSecondary
             previewLabel.stringValue = previewText
         } else if hit.snippet.isSecret {
             previewText = "🔑 \(hit.snippet.maskedReplacement)"
+            previewLabel.textColor = DevTypeTheme.textSecondary
+            previewLabel.stringValue = previewText
+        } else if hit.snippet.isAITransformSnippet {
+            let trimmedTransform = hit.snippet.aiTransform.trimmingCharacters(in: .whitespacesAndNewlines)
+            let transformLabel = AITransformKind.named(trimmedTransform).map { loc.s($0.localizationKey) }
+                ?? trimmedTransform
+            previewText = "✨ \(loc.s("snippet.ai.preview", transformLabel))"
+            previewLabel.textColor = DevTypeTheme.textSecondary
             previewLabel.stringValue = previewText
         } else {
             previewText = MacroPreview.render(hit.snippet.replacementText)
@@ -1082,7 +1099,8 @@ final class InlineSearchController: NSViewController, NSTableViewDataSource, NST
             libraryRevision: groupsRevision,
             libraryID: store.searchCacheIdentity,
             routedResult: routedResult,
-            context: context
+            context: context,
+            copyMode: mode.copiesSelection
         )
 
         if selection < 0 || !rows.indices.contains(selection) || !rows[selection].isSelectable {
