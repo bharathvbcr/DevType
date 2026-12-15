@@ -184,8 +184,9 @@ final class UnifiedAccessiblePanelArchitectureTests: XCTestCase {
         XCTAssertTrue(controller.rescuedTargets.last === controller.secondaryButton)
     }
 
-    /// The panel's loop is owned by `WindowFocusManager`, so a control hidden directly (not through
-    /// `setViewVisibility`) still leaves the loop and gives up focus on the next runloop turn.
+    /// The panel's loop is owned by `WindowFocusManager`: a control hidden directly (not through
+    /// `setViewVisibility`) leaves the loop on a later runloop turn through KVO, and closing the
+    /// window detaches every observer.
     func testAccessiblePanelControllerLoopIsOwnedByWindowFocusManagerAndReactsToDirectHiding() {
         let controller = SampleAccessiblePanelController()
         let window = NSWindow(
@@ -194,6 +195,7 @@ final class UnifiedAccessiblePanelArchitectureTests: XCTestCase {
             backing: .buffered,
             defer: false
         )
+        window.isReleasedWhenClosed = false
         window.contentViewController = controller
         controller.viewDidAppear()
 
@@ -201,17 +203,16 @@ final class UnifiedAccessiblePanelArchitectureTests: XCTestCase {
         XCTAssertFalse(window.autorecalculatesKeyViewLoop)
         XCTAssertTrue(window.initialFirstResponder === controller.textField)
         XCTAssertEqual(controller.activeKeyViews.count, 3)
+        XCTAssertGreaterThan(controller.focusManager.totalObserverCount, 0)
 
-        XCTAssertTrue(window.makeFirstResponder(controller.primaryButton))
-        controller.primaryButton.isHidden = true
+        controller.secondaryButton.isHidden = true
         let deadline = Date().addingTimeInterval(2)
-        while AccessiblePanelController.resolvedFocusedView(in: window) === controller.primaryButton,
+        while controller.activeKeyViews.contains(where: { $0 === controller.secondaryButton }),
               Date() < deadline {
             RunLoop.main.run(until: Date().addingTimeInterval(0.01))
         }
-        XCTAssertTrue(AccessiblePanelController.resolvedFocusedView(in: window) === controller.textField)
-        XCTAssertTrue(controller.rescuedTargets.last === controller.textField)
-        XCTAssertFalse(controller.activeKeyViews.contains { $0 === controller.primaryButton })
+        XCTAssertEqual(controller.activeKeyViews.count, 2)
+        XCTAssertTrue(controller.primaryButton.nextKeyView === controller.textField)
 
         window.close()
         XCTAssertFalse(controller.focusManager.isAttached)

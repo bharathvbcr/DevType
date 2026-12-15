@@ -31,6 +31,9 @@ class AccessiblePanelController: NSViewController {
     /// Whether `viewDidAppear()` should automatically assign initial focus.
     var automaticallyFocusesOnAppear: Bool { true }
 
+    /// Set when `focusManager` repaired focus during the current rebuild.
+    private var rescuedDuringRebuild = false
+
     /// Views currently in the closed key-view loop.
     var activeKeyViews: [NSView] { focusManager.activeViews }
 
@@ -40,6 +43,7 @@ class AccessiblePanelController: NSViewController {
         self.announcementCoordinator = announcementCoordinator
         super.init(nibName: nil, bundle: nil)
         focusManager.onFocusRepaired = { [weak self] target in
+            self?.rescuedDuringRebuild = true
             self?.didRescueFocus(to: target)
         }
     }
@@ -109,16 +113,47 @@ class AccessiblePanelController: NSViewController {
     /// if the currently focused control is inside `target`).
     func setViewVisibility(_ target: NSView, isHidden: Bool) {
         guard target.isHidden != isHidden else { return }
+        let heldFocus = holdsFocus(target)
         target.isHidden = isHidden
-        rebuildKeyViewLoop()
+        rebuildRescuingFocus(departedFrom: heldFocus ? target : nil)
     }
 
     /// Updates `control.isEnabled` and immediately rebuilds the key-view loop (rescuing focus
     /// if `control` currently holds focus).
     func setControlEnabled(_ control: NSControl, isEnabled: Bool) {
         guard control.isEnabled != isEnabled else { return }
+        let heldFocus = holdsFocus(control)
         control.isEnabled = isEnabled
-        rebuildKeyViewLoop()
+        rebuildRescuingFocus(departedFrom: heldFocus ? control : nil)
+    }
+
+    /// Whether `target` (or a view inside it, such as a field editor) holds keyboard focus.
+    private func holdsFocus(_ target: NSView) -> Bool {
+        guard isViewLoaded, let window = view.window,
+              let focused = Self.resolvedFocusedView(in: window) else { return false }
+        return focused === target || focused.isDescendant(of: target)
+    }
+
+    /// Rebuilds the loop and, when `departed` held focus before it was hidden or disabled, makes
+    /// sure focus lands on the preferred (or first) eligible control and `didRescueFocus(to:)`
+    /// runs once. AppKit itself moves focus off a control that is disabled or hidden while focused
+    /// (to its next valid key view, or to the window), so by the time `WindowFocusManager` looks
+    /// the responder is often no longer the departed control and its own repair does not fire.
+    private func rebuildRescuingFocus(departedFrom departed: NSView?) {
+        rescuedDuringRebuild = false
+        let active = rebuildKeyViewLoop()
+        guard let departed, !rescuedDuringRebuild, isViewLoaded, let window = view.window else { return }
+        let fallback: NSView?
+        if let preferred = preferredInitialFocusView,
+           preferred !== departed,
+           active.contains(where: { $0 === preferred }) {
+            fallback = preferred
+        } else {
+            fallback = active.first { $0 !== departed }
+        }
+        if let fallback, window.makeFirstResponder(fallback) {
+            didRescueFocus(to: fallback)
+        }
     }
 
     // MARK: - VoiceOver Announcements
