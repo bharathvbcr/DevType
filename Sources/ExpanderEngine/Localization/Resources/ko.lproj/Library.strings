@@ -499,6 +499,7 @@
 "export.notice.espansoYAML" = "Espanso YAML에는 AI 변환 및 그룹 정책 등 DevType 전용 설정이 제외되며 이미지 파일이 포함되지 않습니다.";
 "export.notice.espansoDirectory" = "Espanso 폴더에는 AI 변환 및 그룹 정책 등 DevType 전용 설정이 제외됩니다.";
 "export.notice.csv" = "CSV에는 이미지 파일과 AI 변환, Markdown 서식, 대소문자 유지, 그룹 정책 등 DevType 전용 설정이 제외됩니다.";
+"export.notice.encryptedSyncVault" = "이 내보내기에는 암호화된 비밀 보관함(secrets.syncvault)이 포함됩니다. 동기화 암호 없이는 열 수 없지만, 파일을 공유받는 사람은 암호화된 사본을 받게 됩니다. 의도하지 않았다면 공유하기 전에 패키지에서 secrets.syncvault를 삭제하세요.";
 "manager.snippet.new" = "새 스니펫";
 "manager.context.duplicate" = "복제";
 "manager.context.delete" = "삭제";

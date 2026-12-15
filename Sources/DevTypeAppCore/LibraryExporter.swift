@@ -326,7 +326,12 @@ enum LibraryExporter {
                     protecting: store.activeLocationURL,
                     encryptedSyncVault: encryptedSyncVault
                 )
-                let notice = lossyFormatNotice(for: choice, groups: groups, loc: loc)
+                let notice = exportNotice(
+                    for: choice,
+                    groups: groups,
+                    includesEncryptedSyncVault: encryptedSyncVault != nil,
+                    loc: loc
+                )
                 return (count: count, notice: notice)
             }
             DispatchQueue.main.async {
@@ -404,6 +409,22 @@ enum LibraryExporter {
 
     /// Returns a concise, localized notice when exporting `groups` in `choice` omits DevType-only
     /// fields or image attachments, or `nil` when the export is lossless for the given library.
+    /// Everything the completion alert must tell the user about what the file does and does not
+    /// carry: the format's losses, and that a full-library package export also embeds the
+    /// encrypted `secrets.syncvault`, which a user sharing the export would not expect.
+    static func exportNotice(
+        for choice: Choice,
+        groups: [SnippetGroup],
+        includesEncryptedSyncVault: Bool,
+        loc: LocalizationManager = .shared
+    ) -> String? {
+        let notices = [
+            lossyFormatNotice(for: choice, groups: groups, loc: loc),
+            includesEncryptedSyncVault ? loc.s("export.notice.encryptedSyncVault") : nil
+        ].compactMap { $0 }
+        return notices.isEmpty ? nil : notices.joined(separator: "\n\n")
+    }
+
     static func lossyFormatNotice(
         for choice: Choice,
         groups: [SnippetGroup],

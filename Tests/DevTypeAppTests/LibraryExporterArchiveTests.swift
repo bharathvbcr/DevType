@@ -295,4 +295,38 @@ final class LibraryExporterArchiveTests: XCTestCase {
         let importedPartialZip = try DevTypeJSONImporter.importPackageZip(partialZipURL, imageStore: importImageStore)
         XCTAssertNil(importedPartialZip.encryptedSyncVault)
     }
+
+    /// #314 embeds the encrypted `secrets.syncvault` in a full-library package export. The
+    /// completion notice must say so, because a user sharing the export would not expect it.
+    func testExportNoticeMentionsTheEmbeddedEncryptedSyncVault() {
+        let loc = LocalizationManager()
+        loc.language = .en
+        let groups = [SnippetGroup(name: "G", snippets: [
+            SnippetModel(title: "A", triggerKeyword: ":a", replacementText: "a")
+        ])]
+
+        let withVault = LibraryExporter.exportNotice(
+            for: .devTypePackage,
+            groups: groups,
+            includesEncryptedSyncVault: true,
+            loc: loc
+        )
+        XCTAssertTrue(withVault?.contains("secrets.syncvault") == true, withVault ?? "nil")
+        XCTAssertNil(LibraryExporter.exportNotice(
+            for: .devTypePackageZip,
+            groups: groups,
+            includesEncryptedSyncVault: false,
+            loc: loc
+        ))
+
+        // Lossy-format notices are kept, and joined with the vault notice when both apply.
+        let imageGroups = [SnippetGroup(name: "G", snippets: [
+            SnippetModel(title: "Img", triggerKeyword: ":img", replacementText: "", imagePath: "a.png")
+        ])]
+        let csv = LibraryExporter.exportNotice(for: .csv, groups: imageGroups, includesEncryptedSyncVault: false, loc: loc)
+        XCTAssertEqual(csv, LibraryExporter.lossyFormatNotice(for: .csv, groups: imageGroups, loc: loc))
+        let both = LibraryExporter.exportNotice(for: .csv, groups: imageGroups, includesEncryptedSyncVault: true, loc: loc)
+        XCTAssertTrue(both?.hasPrefix(csv ?? "<none>") == true)
+        XCTAssertTrue(both?.contains("secrets.syncvault") == true)
+    }
 }
