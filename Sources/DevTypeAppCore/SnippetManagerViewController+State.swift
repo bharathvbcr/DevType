@@ -404,8 +404,8 @@ extension SnippetManagerViewController {
             newIDs: snippets.map(\.id),
             clampWhenRemoved: clampSelectionOnRemoval
         )
-        rebuildKeyViewLoop()
         updateBulkBar()
+        rebuildKeyViewLoop()
         if hasCompletedInitialLoad {
             listErgonomics.announceListUpdate(
                 count: snippets.count,
@@ -431,6 +431,10 @@ extension SnippetManagerViewController {
         let wasHidden = bulkBar.isHidden
         let previousLabel = selectedCountLabel.stringValue
         let count = tableView.selectedRowIndexes.count
+        let selectionActionsChanged = listErgonomics.updateSelectionActionControls(
+            singleSelectionActionControls,
+            isEnabled: count == 1
+        )
         if count > 1 {
             bulkBar.isHidden = false
             primaryActionBar?.isHidden = true
@@ -441,7 +445,7 @@ extension SnippetManagerViewController {
             primaryActionBar?.isHidden = false
             utilityActionBar?.isHidden = false
         }
-        if wasHidden != bulkBar.isHidden {
+        if wasHidden != bulkBar.isHidden || selectionActionsChanged {
             rebuildKeyViewLoop()
         }
         if hasCompletedInitialLoad {

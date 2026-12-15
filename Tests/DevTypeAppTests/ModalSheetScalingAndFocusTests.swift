@@ -24,9 +24,11 @@ final class ModalSheetScalingAndFocusTests: XCTestCase {
 
     override func tearDown() {
         TestExpansionLab.dismiss()
+        BulkTagEditSheet.dismiss()
         BulkTriggerEditSheet.dismiss()
         SnippetImportPreviewSheet.dismiss()
         SnippetEditorSheet.dismiss()
+        DevTypeAlert.presenterOverride = nil
         WindowContentSizeLock.visibleFrameOverride = nil
         DevTypeAccessibility.textScaleOverride = savedTextScaleOverride
         ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: savedTextScaleOverride ?? 1.0))
@@ -515,5 +517,136 @@ final class ModalSheetScalingAndFocusTests: XCTestCase {
         XCTAssertNotEqual(values[.en], values[.ja])
         XCTAssertNotEqual(values[.en], values[.ko])
         XCTAssertNotEqual(values[.ja], values[.ko])
+    }
+
+    // MARK: - 6. FormModalSheetScaffold & BulkTagEditSheet
+
+    func testFormModalSheetScaffoldAndBulkTagEditSheetKeyLoopDirtyCancelAndScaling() throws {
+        var alertCount = 0
+        var pendingHandler: ((Int) -> Void)?
+        DevTypeAlert.presenterOverride = { _, _, _, _, _, handler in
+            alertCount += 1
+            pendingHandler = handler
+        }
+
+        let snippets = [
+            SnippetModel(
+                title: "Alpha",
+                triggerKeyword: ";a",
+                replacementText: "alpha",
+                tags: ["work", "release", "engineering", "documentation", "automation", "quarterly"]
+            ),
+            SnippetModel(
+                title: "Beta",
+                triggerKeyword: ";b",
+                replacementText: "beta",
+                tags: ["ops", "oncall", "triage", "customer-support", "follow-up"]
+            )
+        ]
+
+        // 1. Clean dismissal closes immediately without a discard confirmation prompt.
+        var completions: [BulkTagEditOptions?] = []
+        BulkTagEditSheet.present(from: nil, snippets: snippets) { completions.append($0) }
+        XCTAssertTrue(BulkTagEditSheet.isOpen)
+
+        let cleanPanel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? BulkTagEditKeyablePanel }.first { $0.isVisible }
+        )
+        XCTAssertTrue(cleanPanel.performKeyEquivalent(with: try keyEvent(keyCode: 53, characters: "\u{1b}")))
+        XCTAssertEqual(alertCount, 0)
+        XCTAssertFalse(BulkTagEditSheet.isOpen)
+        XCTAssertEqual(completions.count, 1)
+        XCTAssertNil(completions[0])
+
+        // 2. Present again to inspect FormModalSheetScaffold chrome, key loop, 1.5x layout, and dirty cancel.
+        BulkTagEditSheet.present(from: nil, snippets: snippets) { completions.append($0) }
+        XCTAssertTrue(BulkTagEditSheet.isOpen)
+
+        let panel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? BulkTagEditKeyablePanel }.first { $0.isVisible }
+        )
+        let contentView = try XCTUnwrap(panel.contentView)
+        let addField = try XCTUnwrap(
+            descendants(of: contentView).compactMap { $0 as? NSTextField }.first {
+                $0.accessibilityLabel() == LocalizationManager.shared.s("manager.bulk.tags.ax.add")
+            }
+        )
+        let controller = try XCTUnwrap(addField.delegate as? BulkTagEditController)
+        let scaffold = try XCTUnwrap(controller.scaffold)
+
+        // Key equivalents and pinned footer structure.
+        XCTAssertEqual(controller.cancelButton.keyEquivalent, "\u{1b}")
+        XCTAssertEqual(controller.applyButton.keyEquivalent, "\r")
+        XCTAssertTrue(controller.summaryLabel.isDescendant(of: scaffold.footerView))
+        XCTAssertTrue(controller.cancelButton.isDescendant(of: scaffold.footerView))
+        XCTAssertTrue(controller.applyButton.isDescendant(of: scaffold.footerView))
+        XCTAssertTrue(controller.existingTagsLabel.isDescendant(of: scaffold.bodyView))
+
+        // Initial key-view loop excludes disabled applyButton.
+        XCTAssertFalse(panel.autorecalculatesKeyViewLoop)
+        XCTAssertTrue(panel.initialFirstResponder === controller.addTagsField)
+        XCTAssertFalse(controller.applyButton.isEnabled)
+        XCTAssertFalse(controller.hasUnsavedChanges)
+
+        let initialLoop = walkLoop(from: controller.addTagsField)
+        assertClosedLoop(initialLoop)
+        XCTAssertEqual(initialLoop.count, 3)
+        XCTAssertTrue(initialLoop[0] === controller.addTagsField)
+        XCTAssertTrue(initialLoop[1] === controller.removeTagsField)
+        XCTAssertTrue(initialLoop[2] === controller.cancelButton)
+        XCTAssertNil(controller.applyButton.nextKeyView)
+
+        // Entering non-empty tag input marks the controller dirty, enables applyButton, and adds it to the loop.
+        controller.addTagsField.stringValue = "urgent"
+        controller.controlTextDidChange(
+            Notification(name: NSControl.textDidChangeNotification, object: controller.addTagsField)
+        )
+        XCTAssertTrue(controller.hasUnsavedChanges)
+        XCTAssertTrue(controller.applyButton.isEnabled)
+
+        let enabledLoop = walkLoop(from: controller.addTagsField)
+        assertClosedLoop(enabledLoop)
+        XCTAssertEqual(enabledLoop.count, 4)
+        XCTAssertTrue(enabledLoop[3] === controller.applyButton)
+
+        // 1.5x Dynamic Type engages ThemedSheetScrollContainer with zero overlap between body and pinned footer.
+        WindowContentSizeLock.visibleFrameOverride = NSRect(x: 0, y: 0, width: 1_280, height: 320)
+        applyTextScale(1.5)
+        contentView.layoutSubtreeIfNeeded()
+        panel.layoutIfNeeded()
+
+        let scrollContainer = try XCTUnwrap(
+            descendants(of: contentView).compactMap { $0 as? ThemedSheetScrollContainer }.first
+        )
+        XCTAssertTrue(scrollContainer.isClamped)
+        let scrollFrame = scrollContainer.scrollView.convert(scrollContainer.scrollView.bounds, to: contentView)
+        let footerFrame = scaffold.footerView.convert(scaffold.footerView.bounds, to: contentView)
+        let summaryFrame = controller.summaryLabel.convert(controller.summaryLabel.bounds, to: contentView)
+        XCTAssertFalse(
+            scrollFrame.intersects(footerFrame),
+            "Scrollable body viewport must stay disjoint from the pinned footer at 1.5x Dynamic Type"
+        )
+        XCTAssertTrue(
+            footerFrame.contains(summaryFrame),
+            "summaryLabel must remain inside the pinned footer"
+        )
+
+        // Dirty cancel prompts before discarding; Keep Editing preserves input, Discard closes and calls completion(nil).
+        XCTAssertTrue(panel.performKeyEquivalent(with: try keyEvent(keyCode: 53, characters: "\u{1b}")))
+        XCTAssertEqual(alertCount, 1)
+        XCTAssertTrue(BulkTagEditSheet.isOpen)
+        XCTAssertEqual(completions.count, 1)
+
+        pendingHandler?(1)
+        XCTAssertTrue(BulkTagEditSheet.isOpen)
+        XCTAssertEqual(controller.addTagsField.stringValue, "urgent")
+        XCTAssertEqual(completions.count, 1)
+
+        XCTAssertTrue(panel.performKeyEquivalent(with: try keyEvent(keyCode: 53, characters: "\u{1b}")))
+        XCTAssertEqual(alertCount, 2)
+        pendingHandler?(0)
+        XCTAssertFalse(BulkTagEditSheet.isOpen)
+        XCTAssertEqual(completions.count, 2)
+        XCTAssertNil(completions[1])
     }
 }

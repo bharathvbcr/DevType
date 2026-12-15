@@ -89,8 +89,11 @@ final class SnippetManagerViewController:
     private var addGroupCaptionButtonHeightConstraint: NSLayoutConstraint?
     var keyLoopNewGroupButton: NSView?
     var keyLoopAddSnippetButton: SplitCapsuleButton?
-    var keyLoopEditSnippetButton: NSView?
-    var keyLoopDeleteSnippetButton: NSView?
+    var keyLoopEditSnippetButton: CapsuleButton?
+    var keyLoopDeleteSnippetButton: CapsuleButton?
+    var singleSelectionActionControls: [NSControl] {
+        [keyLoopEditSnippetButton, keyLoopDeleteSnippetButton].compactMap { $0 }
+    }
     var keyLoopStatsButton: NSView?
     var keyLoopUtilityOverflowButton: NSView?
     var keyLoopBulkSelectAllButton: NSView?
@@ -749,6 +752,10 @@ final class SnippetManagerViewController:
                 self.focusManager.detach()
             }
         }
+        listErgonomics.updateSelectionActionControls(
+            singleSelectionActionControls,
+            isEnabled: tableView.selectedRowIndexes.count == 1
+        )
 
         self.view = mainView
         rebuildKeyViewLoop()
