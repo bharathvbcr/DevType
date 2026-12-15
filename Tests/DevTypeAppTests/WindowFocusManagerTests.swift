@@ -383,4 +383,378 @@ final class WindowFocusManagerTests: XCTestCase {
         XCTAssertFalse(focusManager.isAttached)
         XCTAssertEqual(focusManager.totalObserverCount, 0)
     }
+
+    // MARK: - Unified Snippet Manager, Hotkeys, Home & Stats Focus Coverage
+
+    private func makeIsolatedSnippetStore(snippets: [SnippetModel]) throws -> SnippetStore {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("WindowFocusManagerTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let file = dir.appendingPathComponent("snippets.json")
+        let suite = "WindowFocusManagerTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let store = SnippetStore(
+            location: SnippetStore.Location(fileURL: file, expectsExistingLibrary: false),
+            deviceDefaults: defaults,
+            localSupportDirectory: dir
+        )
+        let groups = snippets.isEmpty ? [] : [SnippetGroup(name: "General", snippets: snippets)]
+        let document = SnippetDocument(groups: groups, secrets: [])
+        let outcome = store.saveGroups(document.transactionGroups)
+        XCTAssertTrue(outcome.didSave)
+        return store
+    }
+
+    private func descendants(of view: NSView) -> [NSView] {
+        [view] + view.subviews.flatMap { descendants(of: $0) }
+    }
+
+    func testSnippetManagerFocusManagerIncludesSplitAddButtonSegmentsAndClearsHiddenModeLinksOnBulkToggle() throws {
+        let store = try makeIsolatedSnippetStore(snippets: [
+            SnippetModel(title: "Alpha", triggerKeyword: ";a", replacementText: "alpha"),
+            SnippetModel(title: "Beta", triggerKeyword: ";b", replacementText: "beta")
+        ])
+        SnippetManagerViewController.libraryOverride = store
+        defer { SnippetManagerViewController.libraryOverride = nil }
+
+        let controller = SnippetManagerViewController()
+        let window = makeWindow(contentView: controller.view)
+        defer { window.close() }
+
+        XCTAssertTrue(controller.focusManager.isAttached)
+        XCTAssertFalse(window.autorecalculatesKeyViewLoop)
+        XCTAssertTrue(window.initialFirstResponder === controller.tableView)
+
+        let addButton = try XCTUnwrap(controller.keyLoopAddSnippetButton)
+        let editButton = try XCTUnwrap(controller.keyLoopEditSnippetButton)
+        let deleteButton = try XCTUnwrap(controller.keyLoopDeleteSnippetButton)
+        let statsButton = try XCTUnwrap(controller.keyLoopStatsButton)
+        let utilityButton = try XCTUnwrap(controller.keyLoopUtilityOverflowButton)
+        let bulkOverflow = try XCTUnwrap(controller.bulkOverflowButton)
+        let bulkSelectAll = try XCTUnwrap(controller.keyLoopBulkSelectAllButton)
+        let bulkDelete = try XCTUnwrap(controller.keyLoopBulkDeleteButton)
+
+        // Standard mode: walking nextKeyView from tableView visits primaryButton then disclosureButton.
+        XCTAssertTrue(controller.bulkBar.isHidden)
+        let standardLoop = walkClosedKeyViewLoop(startingAt: controller.tableView)
+        XCTAssertGreaterThan(standardLoop.count, 3)
+        XCTAssertTrue(
+            standardLoop[1] === addButton.primaryButton,
+            "Expected tableView.nextKeyView to be addButton.primaryButton"
+        )
+        XCTAssertTrue(
+            standardLoop[2] === addButton.disclosureButton,
+            "Expected addButton.primaryButton.nextKeyView to be addButton.disclosureButton"
+        )
+        XCTAssertFalse(
+            standardLoop.contains(where: { $0 === addButton }),
+            "Non-focusable SplitCapsuleButton container must not be in the key-view loop"
+        )
+        for standardControl in [statsButton, utilityButton] {
+            XCTAssertTrue(standardLoop.contains(where: { $0 === standardControl }))
+        }
+        // PR #302: Edit/Delete act on exactly one selected row, so they are disabled (and out of
+        // the loop) without one, and join the loop once a single row is selected.
+        XCTAssertNotEqual(controller.tableView.selectedRowIndexes.count, 1)
+        for selectionControl in [editButton, deleteButton] {
+            XCTAssertFalse(selectionControl.isEnabled)
+            XCTAssertFalse(standardLoop.contains(where: { $0 === selectionControl }))
+        }
+        controller.tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        controller.updateBulkBar()
+        XCTAssertTrue(controller.bulkBar.isHidden)
+        let singleSelectionLoop = walkClosedKeyViewLoop(startingAt: controller.tableView)
+        for selectionControl in [editButton, deleteButton] {
+            XCTAssertTrue(selectionControl.isEnabled)
+            XCTAssertTrue(singleSelectionLoop.contains(where: { $0 === selectionControl }))
+        }
+        for bulkControl in [bulkOverflow, bulkSelectAll, bulkDelete] {
+            XCTAssertFalse(standardLoop.contains(where: { $0 === bulkControl }))
+            XCTAssertNil(bulkControl.nextKeyView, "Hidden bulk buttons must have nil nextKeyView")
+        }
+
+        // Enter bulk mode: hidden standard buttons leave the loop and clear stale nextKeyView links.
+        controller.tableView.selectRowIndexes(IndexSet([0, 1]), byExtendingSelection: false)
+        controller.updateBulkBar()
+        XCTAssertFalse(controller.bulkBar.isHidden)
+
+        let bulkLoop = walkClosedKeyViewLoop(startingAt: controller.tableView)
+        for bulkControl in [bulkOverflow, bulkSelectAll, bulkDelete] {
+            XCTAssertTrue(bulkLoop.contains(where: { $0 === bulkControl }))
+        }
+        let standardControls: [NSView] = [
+            addButton.primaryButton,
+            addButton.disclosureButton,
+            editButton,
+            deleteButton,
+            statsButton,
+            utilityButton
+        ]
+        for standardControl in standardControls {
+            XCTAssertFalse(bulkLoop.contains(where: { $0 === standardControl }))
+            XCTAssertNil(standardControl.nextKeyView, "Hidden standard buttons must have nil nextKeyView")
+        }
+
+        // Return to standard mode: bulk buttons leave the loop with nil nextKeyView.
+        controller.tableView.deselectAll(nil)
+        controller.updateBulkBar()
+        XCTAssertTrue(controller.bulkBar.isHidden)
+
+        let restoredLoop = walkClosedKeyViewLoop(startingAt: controller.tableView)
+        XCTAssertTrue(restoredLoop[1] === addButton.primaryButton)
+        XCTAssertTrue(restoredLoop[2] === addButton.disclosureButton)
+        for bulkControl in [bulkOverflow, bulkSelectAll, bulkDelete] {
+            XCTAssertFalse(restoredLoop.contains(where: { $0 === bulkControl }))
+            XCTAssertNil(bulkControl.nextKeyView)
+        }
+
+        window.close()
+        XCTAssertFalse(controller.focusManager.isAttached)
+        XCTAssertEqual(controller.focusManager.totalObserverCount, 0)
+    }
+
+    func testHotkeysPreferencesPreservesSidebarReturnAcrossReloadAndMacroKindToggle() throws {
+        let controller = PreferencesViewController(hotkeyManager: nil)
+        let preferencesWindow = makeWindow(contentView: controller.view)
+        defer { preferencesWindow.close() }
+
+        controller.select(.hotkeys)
+        XCTAssertNotNil(controller.hostingController)
+
+        let hotkeys = HotkeysPreferencesViewController()
+        let window = makeWindow(contentView: hotkeys.view)
+        defer { window.close() }
+
+        let focusManager = WindowFocusManager()
+        focusManager.attach(to: window, rootView: hotkeys.view)
+        XCTAssertTrue(focusManager.isAttached)
+        XCTAssertFalse(window.autorecalculatesKeyViewLoop)
+
+        // Calling reload() must not install a competing local loop.
+        hotkeys.reload()
+        flushMainQueue()
+
+        let initialFirst = try XCTUnwrap(focusManager.activeViews.first)
+        let initialLoop = walkClosedKeyViewLoop(startingAt: initialFirst, limit: 128)
+        XCTAssertTrue(initialLoop.contains(where: { $0 === hotkeys.macroKindPopup }))
+        XCTAssertTrue(initialLoop.contains(where: { $0 === hotkeys.macroArgumentField }))
+        XCTAssertFalse(initialLoop.contains(where: { $0 === hotkeys.macroAITargetPopup }))
+        XCTAssertNil(hotkeys.macroAITargetPopup.nextKeyView)
+
+        // Toggle macroKindPopup to aiTransform and verify the single closed loop updates via KVO.
+        let aiItem = try XCTUnwrap(
+            hotkeys.macroKindPopup.itemArray.first {
+                ($0.representedObject as? String) == HotkeyMacroAction.Kind.aiTransform.rawValue
+            }
+        )
+        hotkeys.macroKindPopup.select(aiItem)
+        hotkeys.macroKindPopup.sendAction(hotkeys.macroKindPopup.action, to: hotkeys.macroKindPopup.target)
+        flushMainQueue()
+
+        let aiFirst = try XCTUnwrap(focusManager.activeViews.first)
+        let aiLoop = walkClosedKeyViewLoop(startingAt: aiFirst, limit: 128)
+        XCTAssertTrue(aiLoop.contains(where: { $0 === hotkeys.macroAITargetPopup }))
+        XCTAssertFalse(aiLoop.contains(where: { $0 === hotkeys.macroArgumentField }))
+        XCTAssertNil(hotkeys.macroArgumentField.nextKeyView)
+
+        // Toggle macroKindPopup back to insertText and verify macroArgumentField returns.
+        let insertItem = try XCTUnwrap(
+            hotkeys.macroKindPopup.itemArray.first {
+                ($0.representedObject as? String) == HotkeyMacroAction.Kind.insertText.rawValue
+            }
+        )
+        hotkeys.macroKindPopup.select(insertItem)
+        hotkeys.macroKindPopup.sendAction(hotkeys.macroKindPopup.action, to: hotkeys.macroKindPopup.target)
+        flushMainQueue()
+
+        let insertFirst = try XCTUnwrap(focusManager.activeViews.first)
+        let insertLoop = walkClosedKeyViewLoop(startingAt: insertFirst, limit: 128)
+        XCTAssertTrue(insertLoop.contains(where: { $0 === hotkeys.macroArgumentField }))
+        XCTAssertFalse(insertLoop.contains(where: { $0 === hotkeys.macroAITargetPopup }))
+        XCTAssertNil(hotkeys.macroAITargetPopup.nextKeyView)
+
+        window.close()
+        XCTAssertFalse(focusManager.isAttached)
+        XCTAssertEqual(focusManager.totalObserverCount, 0)
+    }
+
+    func testHomeAndStatsDynamicButtonRebuildsCoalesceAndJoinPreferencesFocusLoop() throws {
+        let previousDismissed = UserDefaults.standard.object(
+            forKey: OnboardingChecklistStore.dismissedDefaultsKey
+        )
+        UserDefaults.standard.set(false, forKey: OnboardingChecklistStore.dismissedDefaultsKey)
+        defer {
+            if let previousDismissed {
+                UserDefaults.standard.set(
+                    previousDismissed,
+                    forKey: OnboardingChecklistStore.dismissedDefaultsKey
+                )
+            } else {
+                UserDefaults.standard.removeObject(
+                    forKey: OnboardingChecklistStore.dismissedDefaultsKey
+                )
+            }
+        }
+
+        let controller = PreferencesViewController(hotkeyManager: nil)
+        let preferencesWindow = makeWindow(contentView: controller.view)
+        defer { preferencesWindow.close() }
+
+        controller.select(.home)
+        XCTAssertNotNil(controller.hostingController)
+
+        let homeVC = HomeViewController(store: SnippetStore.shared, hotkeyManager: nil)
+        let homeWindow = makeWindow(contentView: homeVC.view)
+        defer { homeWindow.close() }
+
+        let homeFocusManager = WindowFocusManager()
+        homeVC.onViewHierarchyDidChange = { [weak homeFocusManager] in
+            homeFocusManager?.scheduleRebuild()
+        }
+        homeFocusManager.attach(to: homeWindow, rootView: homeVC.view)
+        flushMainQueue()
+
+        let oldChecklistButtons = descendants(of: homeVC.view)
+            .compactMap { $0 as? HomeChecklistRowButton }
+        XCTAssertEqual(oldChecklistButtons.count, OnboardingChecklistStore.totalMilestoneCount)
+
+        let homeRebuildsBefore = homeFocusManager.rebuildCountForTesting
+        homeVC.refresh()
+        flushMainQueue()
+
+        XCTAssertEqual(
+            homeFocusManager.rebuildCountForTesting,
+            homeRebuildsBefore + 1,
+            "Home refresh dynamic stack rebuilds must coalesce into one focusManager rebuild"
+        )
+
+        let newChecklistButtons = descendants(of: homeVC.view)
+            .compactMap { $0 as? HomeChecklistRowButton }
+        XCTAssertEqual(newChecklistButtons.count, OnboardingChecklistStore.totalMilestoneCount)
+        let oldIDs = Set(oldChecklistButtons.map(ObjectIdentifier.init))
+        for button in newChecklistButtons {
+            XCTAssertFalse(oldIDs.contains(ObjectIdentifier(button)))
+        }
+
+        let firstHomeActive = try XCTUnwrap(homeFocusManager.activeViews.first)
+        let homeLoop = walkClosedKeyViewLoop(startingAt: firstHomeActive, limit: 128)
+        for button in newChecklistButtons {
+            XCTAssertTrue(
+                homeLoop.contains(where: { $0 === button }),
+                "Newly rebuilt HomeChecklistRowButton must join the active Home focus loop"
+            )
+        }
+
+        // Verify KVO observer was attached to the newly created checklist button.
+        let targetChecklistButton = try XCTUnwrap(newChecklistButtons.first)
+        let rebuildsBeforeDisable = homeFocusManager.rebuildCountForTesting
+        targetChecklistButton.isEnabled = false
+        flushMainQueue()
+        XCTAssertEqual(homeFocusManager.rebuildCountForTesting, rebuildsBeforeDisable + 1)
+        XCTAssertFalse(
+            homeFocusManager.activeViews.contains(where: { $0 === targetChecklistButton })
+        )
+
+        homeWindow.close()
+        XCTAssertFalse(homeFocusManager.isAttached)
+        XCTAssertEqual(homeFocusManager.totalObserverCount, 0)
+
+        // Verify StatsPreferencesViewController forwards StatsViewController.refresh() into a coalesced rebuild.
+        controller.select(.stats)
+        flushMainQueue()
+        let statsPane = StatsPreferencesViewController()
+        let statsWindow = makeWindow(contentView: statsPane.view)
+        defer { statsWindow.close() }
+
+        let statsFocusManager = WindowFocusManager()
+        statsPane.onViewHierarchyDidChange = { [weak statsFocusManager] in
+            statsFocusManager?.scheduleRebuild()
+        }
+        statsFocusManager.attach(to: statsWindow, rootView: statsPane.view)
+        let statsVC = try XCTUnwrap(
+            statsPane.children.compactMap { $0 as? StatsViewController }.first
+        )
+
+        let statsRebuildsBefore = statsFocusManager.rebuildCountForTesting
+        statsVC.refresh()
+        flushMainQueue()
+
+        XCTAssertEqual(
+            statsFocusManager.rebuildCountForTesting,
+            statsRebuildsBefore + 1,
+            "Stats refresh dynamic insight rebuild must schedule a single coalesced focusManager rebuild"
+        )
+
+        let firstStatsActive = try XCTUnwrap(statsFocusManager.activeViews.first)
+        let statsLoop = walkClosedKeyViewLoop(startingAt: firstStatsActive, limit: 128)
+        let visibleStatsButtons = descendants(of: statsVC.view)
+            .compactMap { $0 as? CapsuleButton }
+            .filter { !$0.isHiddenOrHasHiddenAncestor && $0.isEnabled }
+        for button in visibleStatsButtons {
+            XCTAssertTrue(
+                statsLoop.contains(where: { $0 === button }),
+                "Rebuilt Stats CapsuleButton must join the active Stats focus loop"
+            )
+        }
+
+        statsWindow.close()
+        XCTAssertFalse(statsFocusManager.isAttached)
+        XCTAssertEqual(statsFocusManager.totalObserverCount, 0)
+    }
+
+    func testStatsViewControllerDynamicInsightButtonsJoinFocusLoopAndAttachKVO() throws {
+        let store = try makeIsolatedSnippetStore(snippets: [
+            SnippetModel(title: "One", triggerKeyword: ";1", replacementText: "one"),
+            SnippetModel(title: "Two", triggerKeyword: ";2", replacementText: "two"),
+            SnippetModel(title: "Three", triggerKeyword: ";3", replacementText: "three"),
+            SnippetModel(title: "Four", triggerKeyword: ";4", replacementText: "four")
+        ])
+        let statsVC = StatsViewController(store: store)
+        let window = makeWindow(contentView: statsVC.view)
+        defer { window.close() }
+
+        let manager = WindowFocusManager()
+        statsVC.onViewHierarchyDidChange = { [weak manager] in
+            manager?.scheduleRebuild()
+        }
+        manager.attach(to: window, rootView: statsVC.view)
+
+        let oldButtons = descendants(of: statsVC.view).compactMap { $0 as? CapsuleButton }
+        let oldIDs = Set(oldButtons.map(ObjectIdentifier.init))
+
+        let rebuildsBefore = manager.rebuildCountForTesting
+        statsVC.refresh()
+        flushMainQueue()
+
+        XCTAssertEqual(manager.rebuildCountForTesting, rebuildsBefore + 1)
+
+        let newInsightButtons = descendants(of: statsVC.view)
+            .compactMap { $0 as? CapsuleButton }
+            .filter { !oldIDs.contains(ObjectIdentifier($0)) }
+        XCTAssertFalse(
+            newInsightButtons.isEmpty,
+            "Expected StatsViewController with 4 unused snippets to rebuild an insight CapsuleButton"
+        )
+
+        let firstActive = try XCTUnwrap(manager.activeViews.first)
+        let loop = walkClosedKeyViewLoop(startingAt: firstActive, limit: 64)
+        for button in newInsightButtons {
+            XCTAssertTrue(loop.contains(where: { $0 === button }))
+        }
+
+        let insightButton = try XCTUnwrap(newInsightButtons.first)
+        let rebuildsBeforeDisable = manager.rebuildCountForTesting
+        insightButton.isEnabled = false
+        flushMainQueue()
+        XCTAssertEqual(manager.rebuildCountForTesting, rebuildsBeforeDisable + 1)
+        XCTAssertFalse(manager.activeViews.contains(where: { $0 === insightButton }))
+
+        window.close()
+        XCTAssertFalse(manager.isAttached)
+        XCTAssertEqual(manager.totalObserverCount, 0)
+    }
 }

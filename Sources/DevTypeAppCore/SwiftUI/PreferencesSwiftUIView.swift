@@ -292,9 +292,16 @@ struct RelocationProgressSheetView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 12) {
-                ProgressView()
-                    .controlSize(.regular)
-                    .accessibilityHidden(true)
+                if snapshot.reduceMotion {
+                    Image(systemName: "hourglass")
+                        .font(.system(size: snapshot.scaled(16), weight: .medium))
+                        .foregroundStyle(DevTypeSwiftUIColors.textSecondary)
+                        .accessibilityHidden(true)
+                } else {
+                    ProgressView()
+                        .controlSize(.regular)
+                        .accessibilityHidden(true)
+                }
 
                 VStack(alignment: .leading, spacing: 6) {
                     Text(viewModel.title)

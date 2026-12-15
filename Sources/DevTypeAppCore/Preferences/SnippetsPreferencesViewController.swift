@@ -17,7 +17,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     private let secretSyncVaultSwitch = NSSwitch()
     private let scriptMacrosEnabledSwitch = NSSwitch()
     private let scriptMacrosBiometrySwitch = NSSwitch()
-    private let scriptMacrosTimeoutPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let scriptMacrosTimeoutPopup = DevTypeTheme.makePopUpButton()
     private let repetitionSwitch = NSSwitch()
     private static let scriptTimeoutOptions: [TimeInterval] = [1, 2, 5, 10, 15, 30]
     /// Only meaningful while the library lives somewhere the user chose; disabled otherwise.
@@ -760,7 +760,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
             )
             return
         }
-        let popup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 420, height: 26), pullsDown: false)
+        let popup = DevTypeTheme.makePopUpButton(frame: NSRect(x: 0, y: 0, width: 420, height: 26))
         for backup in backups {
             popup.addItem(withTitle: restoreItemTitle(for: backup))
             popup.lastItem?.isEnabled = backup.snippetCount != nil

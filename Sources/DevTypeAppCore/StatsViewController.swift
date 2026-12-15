@@ -232,8 +232,11 @@ final class StatsViewController: NSViewController {
     /// `UsageStatsStore.revision` as of the last `refresh()`. The poll skips recomputing when
     /// it has not moved.
     private var lastRefreshedUsageRevision: UInt64?
+    /// Invoked after dynamic insight cards are rebuilt so a hosting `WindowFocusManager` can
+    /// coalesce a key-view loop rebuild.
+    var onViewHierarchyDidChange: (() -> Void)?
 
-    private let periodControl = NSSegmentedControl()
+    private let periodControl = DevTypeTheme.makeSegmentedControl()
     private let expansionsValue = StatsViewController.makeValueLabel()
     private let charactersValue = StatsViewController.makeValueLabel()
     private let timeValue = StatsViewController.makeValueLabel()
@@ -545,6 +548,7 @@ final class StatsViewController: NSViewController {
             insightsStack.addArrangedSubview(unusedCard)
             unusedCard.widthAnchor.constraint(equalTo: insightsStack.widthAnchor).isActive = true
         }
+        onViewHierarchyDidChange?()
     }
 
     private func makeInsightCard(title: String, desc: String, actionTitle: String?, tint: NSColor, action: Selector?) -> NSView {
@@ -664,8 +668,8 @@ final class StatsViewController: NSViewController {
             role: NSAccessibility.Role.staticText,
             label: "\(snippet.displayTitle), \(detail)"
         )
-        trigger.setAccessibilityElement(false)
-        detailLabel.setAccessibilityElement(false)
+        trigger.dtSetAccessibilityElement(false)
+        detailLabel.dtSetAccessibilityElement(false)
         return row
     }
 
@@ -697,7 +701,7 @@ final class StatsViewController: NSViewController {
         icon.translatesAutoresizingMaskIntoConstraints = false
         icon.imageScaling = .scaleProportionallyUpOrDown
         icon.image = DevTypeTheme.tintedSymbol(symbol, size: 11, weight: .semibold, color: DevTypeTheme.accent)
-        icon.setAccessibilityElement(false)
+        icon.dtSetAccessibilityElement(false)
 
         content.addSubview(icon)
         content.addSubview(value)
@@ -786,7 +790,7 @@ final class StatsSparklineView: NSView {
     init(localization: LocalizationManager = .shared) {
         self.formatter = StatsLocalizedFormatter(localization: localization)
         super.init(frame: .zero)
-        setAccessibilityElement(true)
+        dtSetAccessibilityElement(true)
         setAccessibilityRole(.image)
         updateAccessibility()
     }

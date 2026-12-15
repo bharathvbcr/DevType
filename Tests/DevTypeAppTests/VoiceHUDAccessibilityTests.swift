@@ -100,6 +100,8 @@ final class VoiceHUDAccessibilityTests: XCTestCase {
         hud.updateState(.transcribing(modelName: "Apple Speech"))
         XCTAssertFalse(hud.canBecomeKey)
 
+        var stoppedSpeech = false
+        hud.onStopSpeaking = { stoppedSpeech = true }
         hud.updateState(.speaking(
             text: "Hello world",
             progress: SpeechSynthesisProgress(utf16Location: 0, utf16Length: 5, totalUTF16Length: 11),
@@ -108,13 +110,15 @@ final class VoiceHUDAccessibilityTests: XCTestCase {
         ))
         XCTAssertFalse(hud.canBecomeKey)
 
-        // Explicit focus enables key focus during active states and Escape releases it.
+        // Explicit focus enables key focus during speaking, and Escape stops speech and clears focus.
         XCTAssertTrue(hud.focusForKeyboardInteraction())
         XCTAssertTrue(hud.canBecomeKey)
         XCTAssertFalse(hud.canBecomeMain)
 
         hud.cancelOperation(nil)
+        XCTAssertTrue(stoppedSpeech, "Escape while focused in speaking mode must stop active speech")
         XCTAssertFalse(hud.canBecomeKey)
+        XCTAssertFalse(hud.isVisible)
 
         // Terminal states allow keyboard interaction and cancel auto-dismiss when focused.
         hud.updateState(.success(text: "Done"))
@@ -290,6 +294,70 @@ final class VoiceHUDAccessibilityTests: XCTestCase {
         XCTAssertTrue(activeErrorLoop.first === hud.recoverButtonForTesting)
         XCTAssertTrue(hud.initialFirstResponder === hud.recoverButtonForTesting)
         XCTAssertTrue(hud.cancelButtonForTesting.nextKeyView === hud.recoverButtonForTesting)
+
+        // Speaking text view is non-focusable and excluded from KeyViewLoopCoordinator.
+        hud.updateState(.speaking(
+            text: "Speaking passage for key loop verification",
+            progress: SpeechSynthesisProgress(utf16Location: 0, utf16Length: 8, totalUTF16Length: 42),
+            isPaused: false,
+            voiceName: "Samantha"
+        ))
+        XCTAssertFalse(hud.speakingTextViewForTesting.acceptsFirstResponder)
+        XCTAssertFalse(hud.speakingTextViewForTesting.isEditable)
+        XCTAssertFalse(hud.speakingTextViewForTesting.isSelectable)
+        XCTAssertFalse(
+            hud.keyViewLoopCoordinatorForTesting.activeViews.contains { $0 === hud.speakingTextViewForTesting },
+            "Speaking NSTextView must stay excluded from KeyViewLoopCoordinator"
+        )
+    }
+
+    func testSpeakingEscHintReflectsEventTapAvailabilityAndKeyFocus() {
+        _ = NSApplication.shared
+        var isTapAvailable = false
+        var stoppedSpeech = false
+        let hud = VoiceHUDPanel(
+            clipboardWriter: { _ in true },
+            isEscapeTapAvailableProvider: { isTapAvailable }
+        )
+        hud.onStopSpeaking = { stoppedSpeech = true }
+        defer { hud.hide() }
+
+        hud.updateState(.speaking(
+            text: "Testing escape hint gating during speech",
+            progress: SpeechSynthesisProgress(utf16Location: 0, utf16Length: 7, totalUTF16Length: 40),
+            isPaused: false,
+            voiceName: "Samantha"
+        ))
+        XCTAssertTrue(
+            hud.escHintBadgeForTesting.isHidden,
+            "escHintBadge must be hidden while unfocused when global Escape tap is unavailable"
+        )
+
+        // Focusing the HUD reveals escHintBadge because local cancelOperation stops speech.
+        XCTAssertTrue(hud.focusForKeyboardInteraction())
+        XCTAssertFalse(hud.escHintBadgeForTesting.isHidden)
+
+        // Resigning key hides escHintBadge again while tap remains unavailable.
+        hud.resignKey()
+        XCTAssertTrue(hud.escHintBadgeForTesting.isHidden)
+
+        // When global Escape tap is available, escHintBadge is visible even unfocused.
+        isTapAvailable = true
+        hud.updateState(.speaking(
+            text: "Testing escape hint gating during speech",
+            progress: SpeechSynthesisProgress(utf16Location: 8, utf16Length: 6, totalUTF16Length: 40),
+            isPaused: false,
+            voiceName: "Samantha"
+        ))
+        XCTAssertFalse(hud.escHintBadgeForTesting.isHidden)
+
+        // Focused Escape stops speech and clears canBecomeKey.
+        isTapAvailable = false
+        XCTAssertTrue(hud.focusForKeyboardInteraction())
+        XCTAssertFalse(hud.escHintBadgeForTesting.isHidden)
+        hud.cancelOperation(nil)
+        XCTAssertTrue(stoppedSpeech)
+        XCTAssertFalse(hud.canBecomeKey)
     }
 
     // MARK: - Requirement 3: 22x22 pt ThemedButton header controls & DevTypeFocusRing

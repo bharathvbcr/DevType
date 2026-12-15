@@ -192,8 +192,31 @@ final class ThemeEngineTests: XCTestCase {
         let row = RoundedSelectionRowView()
         row.isSelected = true
         let recorder = ShortcutRecorderView(shortcut: .inlineSearchDefault, accessibilityLabel: "Inline search shortcut")
+        let starterChip = StarterTriggerChipButton(
+            snippet: SnippetModel(title: "Signature", triggerKeyword: ";sig", replacementText: "Best"),
+            target: nil,
+            action: nil
+        )
+        let surface = ThemedSurfaceView(
+            background: { DevTypeTheme.editorWellBackground },
+            border: { DevTypeTheme.subtleControlBorder },
+            borderWidth: 1
+        )
+        let imageView = ThemedImageView(
+            border: { DevTypeTheme.subtleControlBorder },
+            borderWidth: 1
+        )
+        let button = ThemedButton(
+            background: { DevTypeTheme.subtleControlFill },
+            border: { DevTypeTheme.subtleControlBorder },
+            borderWidth: 1
+        )
+        let scrollView = ThemedScrollView(
+            border: { DevTypeTheme.hairline },
+            borderWidth: 1
+        )
 
-        let stack = NSStackView(views: [capsule, iconButton, splitButton, pill, keyCap, row, recorder])
+        let stack = NSStackView(views: [capsule, iconButton, splitButton, pill, keyCap, row, recorder, starterChip, surface, imageView, button, scrollView])
         let window = hostInWindow(stack)
         window.appearance = NSAppearance(named: .darkAqua)
 
@@ -208,9 +231,15 @@ final class ThemeEngineTests: XCTestCase {
         )
         let normalKeyCapBorder = keyCap.layer?.borderWidth ?? 0
         let normalRecorderHeight = recorder.intrinsicContentSize.height
+        XCTAssertEqual(starterChip.layer?.borderWidth ?? 0, 1.0, accuracy: 0.001)
+        XCTAssertEqual(surface.layer?.borderWidth ?? 0, 1.0, accuracy: 0.001)
+        XCTAssertEqual(imageView.layer?.borderWidth ?? 0, 1.0, accuracy: 0.001)
+        XCTAssertEqual(button.layer?.borderWidth ?? 0, 1.0, accuracy: 0.001)
+        XCTAssertEqual(scrollView.layer?.borderWidth ?? 0, 1.0, accuracy: 0.001)
         XCTAssertFalse(pill.isShowingNonColorGlyph)
         XCTAssertFalse(row.isShowingSelectionIndicatorBar)
 
+        window.appearance = NSAppearance(named: .accessibilityHighContrastDarkAqua)
         ThemeEngine.shared.applySimulatedSnapshot(
             ThemeSnapshot(
                 textScale: 1.25,
@@ -230,6 +259,11 @@ final class ThemeEngineTests: XCTestCase {
             "RoundedSelectionRowView must show its selection indicator bar under high contrast / differentiateWithoutColor"
         )
         XCTAssertGreaterThan(keyCap.layer?.borderWidth ?? 0, normalKeyCapBorder)
+        XCTAssertEqual(starterChip.layer?.borderWidth ?? 0, 1.5, accuracy: 0.001)
+        XCTAssertEqual(surface.layer?.borderWidth ?? 0, 1.5, accuracy: 0.001)
+        XCTAssertEqual(imageView.layer?.borderWidth ?? 0, 1.5, accuracy: 0.001)
+        XCTAssertEqual(button.layer?.borderWidth ?? 0, 1.5, accuracy: 0.001)
+        XCTAssertEqual(scrollView.layer?.borderWidth ?? 0, 1.5, accuracy: 0.001)
         XCTAssertGreaterThan(recorder.intrinsicContentSize.height, normalRecorderHeight)
         XCTAssertGreaterThan(capsule.intrinsicContentSize.height, 28)
         XCTAssertGreaterThan(iconButton.intrinsicContentSize.height, 26)
@@ -1018,6 +1052,7 @@ final class ThemeEngineTests: XCTestCase {
             reduceMotion: false,
             differentiateWithoutColor: true
         )
+        window.appearance = NSAppearance(named: .accessibilityHighContrastDarkAqua)
         ThemeEngine.shared.applySimulatedSnapshot(maximumSnapshot)
 
         XCTAssertGreaterThan(toggleChip.intrinsicContentSize.height, baseToggleHeight)
@@ -1150,5 +1185,312 @@ final class ThemeEngineTests: XCTestCase {
         let coordinatorSource = try SourceTree.text("Sources/DevTypeAppCore/AdaptivePanelContainer.swift")
         XCTAssertTrue(coordinatorSource.contains("NSGlassEffectView"))
         XCTAssertTrue(coordinatorSource.contains("DTSetValueForKeyCatching"))
+    }
+
+    // MARK: - Themed Control Factories, Reactive Spinners & Scaling Contracts
+
+    func testThemedControlFactoriesScaleLiveAndDeallocateCleanly() throws {
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.0))
+
+        weak var weakPopup: NSPopUpButton?
+        weak var weakSearch: NSSearchField?
+        weak var weakSegmented: NSSegmentedControl?
+        weak var weakButton: NSButton?
+        weak var weakCheckbox: NSButton?
+
+        try autoreleasepool {
+            let popup = DevTypeTheme.makePopUpButton(style: .footnote, weight: .medium)
+            let search = DevTypeTheme.makeSearchField(style: .body)
+            let segmented = DevTypeTheme.makeSegmentedControl(
+                labels: ["One", "Two"],
+                trackingMode: .selectOne,
+                target: nil,
+                action: nil,
+                style: .caption2
+            )
+            let button = DevTypeTheme.makeButton(title: "Action", target: nil, action: nil, style: .body)
+            let checkbox = DevTypeTheme.makeButton(checkboxWithTitle: "Enabled", target: nil, action: nil, style: .footnote)
+
+            let basePopupSize = try XCTUnwrap(popup.font?.pointSize)
+            let baseSearchSize = try XCTUnwrap(search.font?.pointSize)
+            let baseSegmentedSize = try XCTUnwrap(segmented.font?.pointSize)
+            let baseButtonSize = try XCTUnwrap(button.font?.pointSize)
+            let baseCheckboxSize = try XCTUnwrap(checkbox.font?.pointSize)
+
+            let maxSnapshot = ThemeSnapshot(textScale: ThemeSnapshot.maximumTextScale)
+            ThemeEngine.shared.applySimulatedSnapshot(maxSnapshot)
+
+            XCTAssertEqual(popup.font?.pointSize, maxSnapshot.font(for: .footnote, weight: .medium).pointSize)
+            XCTAssertEqual(search.font?.pointSize, maxSnapshot.font(for: .body).pointSize)
+            XCTAssertEqual(segmented.font?.pointSize, maxSnapshot.font(for: .caption2).pointSize)
+            XCTAssertEqual(button.font?.pointSize, maxSnapshot.font(for: .body).pointSize)
+            XCTAssertEqual(checkbox.font?.pointSize, maxSnapshot.font(for: .footnote).pointSize)
+
+            XCTAssertGreaterThan(try XCTUnwrap(popup.font?.pointSize), basePopupSize)
+            XCTAssertGreaterThan(try XCTUnwrap(search.font?.pointSize), baseSearchSize)
+            XCTAssertGreaterThan(try XCTUnwrap(segmented.font?.pointSize), baseSegmentedSize)
+            XCTAssertGreaterThan(try XCTUnwrap(button.font?.pointSize), baseButtonSize)
+            XCTAssertGreaterThan(try XCTUnwrap(checkbox.font?.pointSize), baseCheckboxSize)
+
+            weakPopup = popup
+            weakSearch = search
+            weakSegmented = segmented
+            weakButton = button
+            weakCheckbox = checkbox
+        }
+
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.0))
+
+        XCTAssertNil(weakPopup)
+        XCTAssertNil(weakSearch)
+        XCTAssertNil(weakSegmented)
+        XCTAssertNil(weakButton)
+        XCTAssertNil(weakCheckbox)
+    }
+
+    func testHomeChecklistRowPillBadgeScalesLiveAtMaximumTextScale() throws {
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.0))
+
+        let row = HomeChecklistRowButton(
+            title: "Open Search Palette",
+            subtitle: nil,
+            completed: false,
+            actionBadgeTitle: "⌥⌘K",
+            actionBadgeTint: DevTypeTheme.textSecondary,
+            actionBadgeStyle: .caption2,
+            actionBadgeWeight: .medium,
+            actionBadgeFamily: .monospaced,
+            target: nil,
+            action: #selector(NSObject.description)
+        )
+        let badge = try XCTUnwrap(findView(ofType: PillBadgeView.self, in: row))
+        let badgeLabel = try XCTUnwrap(findView(ofType: NSTextField.self, in: badge))
+        let baseFontSize = try XCTUnwrap(badgeLabel.font?.pointSize)
+
+        let maxSnapshot = ThemeSnapshot(textScale: ThemeSnapshot.maximumTextScale)
+        ThemeEngine.shared.applySimulatedSnapshot(maxSnapshot)
+
+        let scaledFontSize = try XCTUnwrap(badgeLabel.font?.pointSize)
+        XCTAssertGreaterThan(scaledFontSize, baseFontSize)
+        XCTAssertEqual(
+            scaledFontSize,
+            maxSnapshot.font(for: .caption2, weight: .medium, family: .monospaced).pointSize
+        )
+    }
+
+    func testStarterTriggerChipButtonScalesFontAndHeightAndDeallocatesCleanly() throws {
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.0))
+        let snippet = SnippetModel(title: "Greeting", triggerKeyword: ":hi", replacementText: "Hello")
+
+        weak var weakChip: StarterTriggerChipButton?
+
+        try autoreleasepool {
+            let chip = StarterTriggerChipButton(snippet: snippet, target: nil, action: nil)
+            let window = hostInWindow(chip)
+            _ = window
+
+            let baseHeight = chip.intrinsicContentSize.height
+            let baseAttributedFont = try XCTUnwrap(
+                chip.attributedTitle.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+            )
+            XCTAssertEqual(baseHeight, 24, accuracy: 0.5)
+
+            let maxSnapshot = ThemeSnapshot(textScale: ThemeSnapshot.maximumTextScale)
+            ThemeEngine.shared.applySimulatedSnapshot(maxSnapshot)
+
+            let scaledHeight = chip.intrinsicContentSize.height
+            let scaledAttributedFont = try XCTUnwrap(
+                chip.attributedTitle.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+            )
+            XCTAssertGreaterThan(scaledHeight, baseHeight)
+            XCTAssertGreaterThan(scaledAttributedFont.pointSize, baseAttributedFont.pointSize)
+            XCTAssertEqual(
+                scaledAttributedFont.pointSize,
+                maxSnapshot.font(for: .caption, weight: .medium, family: .monospaced).pointSize
+            )
+            weakChip = chip
+        }
+
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.0))
+        XCTAssertNil(weakChip)
+    }
+
+    func testSnippetRowViewPreservesCompactAndNormalTextStylesAcrossScaleChanges() throws {
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.0))
+        let snippet = SnippetModel(title: "Deploy Checklist", triggerKeyword: ":dep", replacementText: "Run tests")
+        let row = SnippetRowView(frame: .zero)
+
+        row.configure(with: snippet, usageCount: 3, isCompact: true)
+        let titleLabel = try XCTUnwrap(
+            findViews(ofType: ThemedLabel.self, in: row).first { $0.stringValue == snippet.displayTitle }
+        )
+
+        let maxSnapshot = ThemeSnapshot(textScale: ThemeSnapshot.maximumTextScale)
+        ThemeEngine.shared.applySimulatedSnapshot(maxSnapshot)
+        XCTAssertEqual(
+            titleLabel.font?.pointSize,
+            maxSnapshot.font(for: .footnote, weight: .semibold).pointSize,
+            "Compact SnippetRowView title must scale as .footnote semibold"
+        )
+
+        row.configure(with: snippet, usageCount: 3, isCompact: false)
+        XCTAssertEqual(
+            titleLabel.font?.pointSize,
+            maxSnapshot.font(for: .body, weight: .semibold).pointSize,
+            "Normal SnippetRowView title must scale as .body semibold"
+        )
+    }
+
+    func testThemedButtonAttributedTitleAndBoundHeightScaleAtMaximumTextScale() throws {
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.0))
+        let button = ThemedButton(
+            background: { DevTypeTheme.accent.withAlphaComponent(0.16) },
+            cornerRadius: 6
+        )
+        button.setThemedAttributedTitle(
+            "Remove",
+            style: .tiny,
+            weight: .semibold,
+            color: { DevTypeTheme.accentBright }
+        )
+        let heightConstraint = button.dtBindHeight(base: 22)
+        let baseFont = try XCTUnwrap(
+            button.attributedTitle.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+        )
+        XCTAssertEqual(heightConstraint.constant, 22, accuracy: 0.5)
+
+        let maxSnapshot = ThemeSnapshot(textScale: ThemeSnapshot.maximumTextScale)
+        ThemeEngine.shared.applySimulatedSnapshot(maxSnapshot)
+
+        let scaledFont = try XCTUnwrap(
+            button.attributedTitle.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+        )
+        XCTAssertGreaterThan(scaledFont.pointSize, baseFont.pointSize)
+        XCTAssertEqual(scaledFont.pointSize, maxSnapshot.font(for: .tiny, weight: .semibold).pointSize)
+        XCTAssertGreaterThan(heightConstraint.constant, 22)
+    }
+
+    func testIndeterminateProgressBindingRespectsReduceMotionAndDeallocatesCleanly() {
+        weak var weakSpinner: NSProgressIndicator?
+
+        autoreleasepool {
+            let spinner = NSProgressIndicator()
+            spinner.style = .spinning
+            spinner.isIndeterminate = true
+
+            DevTypeAccessibility.reduceMotionOverride = true
+            spinner.dtBindIndeterminateProgress(isRunning: true)
+            XCTAssertFalse(
+                spinner.dtIsIndeterminateAnimatingForTesting,
+                "Indeterminate spinner must remain idle when reduceMotionOverride is true"
+            )
+
+            ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(reduceMotion: false))
+            XCTAssertTrue(
+                spinner.dtIsIndeterminateAnimatingForTesting,
+                "Indeterminate spinner must start animating when Reduce Motion turns off"
+            )
+
+            ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(reduceMotion: true))
+            XCTAssertFalse(
+                spinner.dtIsIndeterminateAnimatingForTesting,
+                "Active indeterminate spinner must stop immediately when Reduce Motion turns on"
+            )
+
+            ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(reduceMotion: false))
+            spinner.dtBindIndeterminateProgress(isRunning: false)
+            XCTAssertFalse(
+                spinner.dtIsIndeterminateAnimatingForTesting,
+                "Indeterminate spinner must stop when isRunning is set to false"
+            )
+
+            weakSpinner = spinner
+        }
+
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(reduceMotion: false))
+        XCTAssertNil(weakSpinner)
+    }
+
+    func testNoRawUnboundNativeControlsInDevTypeAppCore() throws {
+        let rawControlPattern = try NSRegularExpression(
+            pattern: #"\b(?:NSPopUpButton|NSSearchField|NSSegmentedControl)\s*\(|\bNSButton\s*\(\s*(?:checkboxWithTitle|radioButtonWithTitle|title)\s*:"#
+        )
+        var violations: [String] = []
+        for url in try appCoreSwiftFiles() where url.lastPathComponent != "DevTypeTheme.swift" {
+            let text = try String(contentsOf: url, encoding: .utf8)
+            let range = NSRange(text.startIndex..<text.endIndex, in: text)
+            if rawControlPattern.firstMatch(in: text, range: range) != nil {
+                violations.append(url.lastPathComponent)
+            }
+        }
+        XCTAssertTrue(
+            violations.isEmpty,
+            "Raw NSPopUpButton/NSSearchField/NSSegmentedControl/NSButton(title:/checkboxWithTitle:/radioButtonWithTitle:) initializers are forbidden outside DevTypeTheme.swift; use DevTypeTheme.make* factories. Found in: \(violations.joined(separator: ", "))"
+        )
+    }
+
+    func testPillBadgeViewHasNoCustomFontOverride() throws {
+        let themeSource = try SourceTree.text("Sources/DevTypeAppCore/DevTypeTheme.swift")
+        XCTAssertFalse(
+            themeSource.contains("private let customFont: NSFont?"),
+            "PillBadgeView must not store a one-shot customFont override"
+        )
+
+        let callPattern = try NSRegularExpression(pattern: #"\bPillBadgeView\s*\([^)]*\bfont\s*:"#)
+        var violations: [String] = []
+        for url in try appCoreSwiftFiles() {
+            let text = try String(contentsOf: url, encoding: .utf8)
+            let range = NSRange(text.startIndex..<text.endIndex, in: text)
+            if callPattern.firstMatch(in: text, range: range) != nil {
+                violations.append(url.lastPathComponent)
+            }
+        }
+        XCTAssertTrue(
+            violations.isEmpty,
+            "PillBadgeView(font:) is forbidden; pass semantic style/weight/family instead. Found in: \(violations.joined(separator: ", "))"
+        )
+    }
+
+    func testSnippetRowViewDoesNotAssignTitleLabelFontDirectly() throws {
+        let source = try SourceTree.text("Sources/DevTypeAppCore/SnippetManagerViewController+Table.swift")
+        XCTAssertFalse(
+            source.contains("titleLabel.font ="),
+            "SnippetRowView.configure must call ThemedLabel.setTextStyle(...) instead of assigning titleLabel.font directly"
+        )
+    }
+
+    func testAllIndeterminateSpinnersAreGuardedOrBoundToThemeEngine() throws {
+        let migratedFiles = [
+            "Sources/DevTypeAppCore/DictationHistoryWindowController.swift",
+            "Sources/DevTypeAppCore/SecretManagerViewController.swift",
+            "Sources/DevTypeAppCore/VaultPassphraseSheetController.swift",
+            "Sources/DevTypeAppCore/VaultRecoverySheet.swift",
+            "Sources/DevTypeAppCore/SnippetConflictResolverSheet.swift"
+        ]
+        for file in migratedFiles {
+            let source = try SourceTree.text(file)
+            XCTAssertTrue(
+                source.contains("dtBindIndeterminateProgress(isRunning:"),
+                "\(file) must use NSProgressIndicator.dtBindIndeterminateProgress(isRunning:)"
+            )
+            XCTAssertFalse(
+                source.contains("startAnimation("),
+                "\(file) must not call raw startAnimation(_:) directly"
+            )
+        }
+
+        var unguarded: [String] = []
+        for url in try appCoreSwiftFiles() where url.lastPathComponent != "ThemeEngine.swift" {
+            let text = try String(contentsOf: url, encoding: .utf8)
+            if text.contains("startAnimation("),
+               !text.contains("DevTypeAccessibility.reduceMotion"),
+               !text.contains("snapshot.reduceMotion") {
+                unguarded.append(url.lastPathComponent)
+            }
+        }
+        XCTAssertTrue(
+            unguarded.isEmpty,
+            "Every startAnimation(_:) call in DevTypeAppCore must either use dtBindIndeterminateProgress(isRunning:) or guard with reduceMotion. Unguarded files: \(unguarded.joined(separator: ", "))"
+        )
     }
 }

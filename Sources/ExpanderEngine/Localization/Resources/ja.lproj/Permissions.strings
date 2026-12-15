@@ -82,6 +82,7 @@
 "ax.disabled" = "無効";
 "ax.status.item" = "DevType の状態";
 "ax.status.item.help" = "DevType テキストエキスパンダ。%@。クリックすると DevType メニューが開きます。";
+"ax.status.item.openMenu" = "DevType メニューを開く";
 "ax.menu.header" = "DevType バージョン %@、状態 %@";
 "ax.searchResults" = "検索結果";
 "ax.searchRow" = "%@、%@、グループ %@";
@@ -117,6 +118,8 @@
 "ax.announce.expansion.refused.inlineKey" = "展開がブロックされました：テキスト途中のキーマクロは挿入できません";
 "ax.announce.expansion.refused.userInput" = "展開をキャンセルしました：入力が続いています";
 "ax.announce.expansion.refused.fillInAborted" = "展開をキャンセルしました";
+"ax.announce.expansion.refused.pipelineRefused" = "展開が拒否されました：対象フィールドにテキストを挿入できませんでした";
+"ax.announce.expansion.refused.pipelineFailedSilent" = "展開に失敗しました：テキストを挿入できませんでした";
 "ax.announce.expansion.undoSucceeded" = "展開を取り消しました";
 "ax.announce.expansion.undoFailed" = "展開を取り消せませんでした";
 "ax.announce.expansion.secureInputPaused" = "セキュア入力のため展開を一時停止しました";

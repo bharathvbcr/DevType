@@ -96,7 +96,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     private let secondaryButtonProxy = CapsuleButton(title: "", style: .secondary)
     private let utilityButtonProxy = CapsuleButton(title: "", style: .secondary)
     private let backButtonProxy = CapsuleButton(title: "", style: .secondary)
-    private let cancelButtonProxy = NSButton(title: "", target: nil, action: nil)
+    private let cancelButtonProxy = DevTypeTheme.makeButton(title: "", target: nil, action: nil)
     private let limitedModeBannerProxy = NSView()
     private let limitedModeActionButtonProxy = CapsuleButton(title: "", style: .secondary)
     private let sandboxFieldProxy = NSTextField()

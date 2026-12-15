@@ -56,6 +56,7 @@ final class VaultPassphraseSheetController: NSViewController, NSTextFieldDelegat
     var confirmPassphraseFieldForTesting: NSSecureTextField { confirmPassphraseField }
     var submitButtonForTesting: NSButton? { submitButton }
     var cancelButtonForTesting: NSButton? { cancelButton }
+    var busySpinnerForTesting: NSProgressIndicator { busySpinner }
     var validationTextForTesting: String { validationLabel.stringValue }
     var isBusyForTesting: Bool { isBusy }
 
@@ -128,6 +129,15 @@ final class VaultPassphraseSheetController: NSViewController, NSTextFieldDelegat
         }
     }
 
+    static func titleKey(for mode: Mode) -> String {
+        switch mode {
+        case .createNew:
+            return "secrets.vault.passphrase.new.title"
+        case .unlockExisting:
+            return "secrets.vault.passphrase.enter.title"
+        }
+    }
+
     override func loadView() {
         let initialHeight: CGFloat = mode == .unlockExisting ? 236 : 276
         let root = ThemedSurfaceView(
@@ -136,16 +146,14 @@ final class VaultPassphraseSheetController: NSViewController, NSTextFieldDelegat
         )
         view = root
 
-        let titleKey: String
+        let titleKey = Self.titleKey(for: mode)
         let messageText: String
         let submitKey: String
         switch mode {
         case .createNew(let minimumLength):
-            titleKey = "secrets.vault.passphrase.new.title"
             messageText = loc.s("secrets.vault.passphrase.new.message", "\(minimumLength)")
             submitKey = "secrets.vault.passphrase.continue"
         case .unlockExisting:
-            titleKey = "secrets.vault.passphrase.enter.title"
             messageText = loc.s("secrets.vault.passphrase.enter.message")
             submitKey = "secrets.vault.passphrase.unlock"
         }
@@ -204,6 +212,7 @@ final class VaultPassphraseSheetController: NSViewController, NSTextFieldDelegat
         busySpinner.controlSize = .small
         busySpinner.isDisplayedWhenStopped = false
         busySpinner.translatesAutoresizingMaskIntoConstraints = false
+        busySpinner.setAccessibilityLabel(loc.s("secrets.vault.passphrase.busy"))
 
         busyStatusLabel.maximumNumberOfLines = 0
         busyStatusLabel.lineBreakMode = .byWordWrapping
@@ -307,23 +316,44 @@ final class VaultPassphraseSheetController: NSViewController, NSTextFieldDelegat
     /// and showing an inline spinning progress indicator.
     func setBusy(_ busy: Bool, statusMessage: String? = nil) {
         isBusy = busy
+        if busy, let window = view.window {
+            let disablingControls: [NSView] = [
+                passphraseField,
+                confirmPassphraseField,
+                cancelButton,
+                submitButton
+            ].compactMap { $0 }
+            if disablingControls.contains(where: { Self.ownsFirstResponder($0, in: window) }) {
+                _ = window.makeFirstResponder(nil)
+            }
+        }
         passphraseField.isEnabled = !busy
         confirmPassphraseField.isEnabled = !busy
         cancelButton?.isEnabled = !busy
         if busy {
             submitButton?.isEnabled = false
+            let trimmedStatus = statusMessage?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let spinnerLabel = trimmedStatus.isEmpty
+                ? loc.s("secrets.vault.passphrase.busy")
+                : trimmedStatus
+            busySpinner.setAccessibilityLabel(spinnerLabel)
             busyStatusLabel.stringValue = statusMessage ?? ""
             busyStatusLabel.isHidden = busyStatusLabel.stringValue.isEmpty
             busyRow.isHidden = false
-            busySpinner.startAnimation(nil)
-            if let statusMessage, !statusMessage.isEmpty {
-                announcementCoordinator.announceImmediate(statusMessage, priority: .medium, deduplicate: false)
+            busySpinner.dtBindIndeterminateProgress(isRunning: true)
+            if !trimmedStatus.isEmpty {
+                announcementCoordinator.announceImmediate(trimmedStatus, priority: .medium, deduplicate: false)
             }
         } else {
-            busySpinner.stopAnimation(nil)
+            busySpinner.dtBindIndeterminateProgress(isRunning: false)
+            busySpinner.setAccessibilityLabel(loc.s("secrets.vault.passphrase.busy"))
             busyRow.isHidden = true
             busyStatusLabel.stringValue = ""
             applyValidationState(announce: false)
+            if let window = view.window,
+               window.firstResponder == nil || window.firstResponder === window {
+                _ = window.makeFirstResponder(passphraseField)
+            }
         }
         rebuildKeyViewLoop()
     }
@@ -376,12 +406,34 @@ final class VaultPassphraseSheetController: NSViewController, NSTextFieldDelegat
         let message = externalErrorMessage ?? state.errorMessage ?? ""
         validationLabel.stringValue = message
         validationLabel.isHidden = message.isEmpty
-        submitButton?.isEnabled = !isBusy && state.isValid
+        let shouldEnableSubmit = !isBusy && state.isValid
+        if !shouldEnableSubmit,
+           let submitButton,
+           let window = isViewLoaded ? view.window : nil,
+           Self.ownsFirstResponder(submitButton, in: window) {
+            if passphraseField.isEnabled {
+                _ = window.makeFirstResponder(passphraseField)
+            } else if let cancelButton, cancelButton.isEnabled {
+                _ = window.makeFirstResponder(cancelButton)
+            } else {
+                _ = window.makeFirstResponder(nil)
+            }
+        }
+        submitButton?.isEnabled = shouldEnableSubmit
         rebuildKeyViewLoop()
 
         if announce, !message.isEmpty {
             announcementCoordinator.announceCoalesced(message, priority: .medium)
         }
+    }
+
+    private static func ownsFirstResponder(_ view: NSView, in window: NSWindow) -> Bool {
+        guard let responder = window.firstResponder else { return false }
+        if responder === view { return true }
+        if let responderView = responder as? NSView, responderView.isDescendant(of: view) {
+            return true
+        }
+        return false
     }
 
     @objc func submitTapped() {
@@ -435,6 +487,7 @@ enum VaultPassphraseSheet {
             backing: .buffered,
             defer: false
         )
+        panel.configureTitle(loc.s(VaultPassphraseSheetController.titleKey(for: mode)))
         panel.keyboardPolicy = .form
 
         let controller = VaultPassphraseSheetController(
