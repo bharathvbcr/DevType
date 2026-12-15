@@ -318,10 +318,10 @@ final class StatusItemPresentationTests: XCTestCase {
         let button = NSButton()
         let openMenuTitle = LocalizationManager.shared.s("ax.status.item.openMenu")
 
-        presentation(display: .secure, secure: true, speaking: false).apply(to: button)
+        presentation(display: .secure, secure: true, speechState: .idle).apply(to: button)
         XCTAssertTrue(button.accessibilityHelp()?.contains(openMenuTitle) == true)
 
-        presentation(display: .active, secure: false, speaking: true).apply(to: button)
+        presentation(display: .active, secure: false, speechState: .speaking).apply(to: button)
         XCTAssertTrue(button.accessibilityHelp()?.contains(openMenuTitle) == true)
     }
 
