@@ -97,18 +97,45 @@ extension InjectionPlanner {
     public static func insertAfterErase(
         bundleID: String?,
         text: String,
-        shellLike: Bool = false
+        shellLike: Bool = false,
+        isRichPaste: Bool = false,
+        policy: InjectionBackendMode = .auto
     ) -> AfterEraseInsert {
         if text.isEmpty { return .nothing }
-        // A terminal accepts ⌘V. A typed newline is not the Return key, so it would not
-        // submit a command and may not break the line in the pty.
-        if shellLike { return .clipboard }
-        let id = bundleID ?? ""
-        if AXWriteCapabilityStore.swallowsSyntheticPaste(bundleID: id),
-           HIDKeyPoster.unicodeInsertEvents(for: text) != nil {
-            return .unicode
+        switch policy {
+        case .unicode:
+            // Keep the control-scalar safety gate: unsafe scalars still fall back to clipboard.
+            return HIDKeyPoster.unicodeInsertEvents(for: text) != nil ? .unicode : .clipboard
+        case .clipboard:
+            return .clipboard
+        case .auto:
+            if isRichPaste { return .clipboard }
+            // A terminal accepts ⌘V. A typed newline is not the Return key, so it would not
+            // submit a command and may not break the line in the pty.
+            if shellLike { return .clipboard }
+            let id = bundleID ?? ""
+            if AXWriteCapabilityStore.swallowsSyntheticPaste(bundleID: id),
+               HIDKeyPoster.unicodeInsertEvents(for: text) != nil {
+                return .unicode
+            }
+            return .clipboard
         }
-        return .clipboard
+    }
+
+    public static func insertAfterErase(
+        bundleID: String?,
+        text: String,
+        shellLike: Bool = false,
+        isRichPaste: Bool = false,
+        policyStore: AppInjectionPolicyStore
+    ) -> AfterEraseInsert {
+        insertAfterErase(
+            bundleID: bundleID,
+            text: text,
+            shellLike: shellLike,
+            isRichPaste: isRichPaste,
+            policy: policyStore.resolvedPolicy(for: bundleID).backend
+        )
     }
 
     /// Whether this inject may touch the field through AX (range replace, then direct set) before

@@ -85,6 +85,7 @@ public final class TextInjectionPipeline {
     private let eraser: EraseExecutor
     private let timing: InjectTimingStore
     private let telemetry: InjectTelemetryLog
+    private let policyStore: AppInjectionPolicyStore
 
     /// §2.4 + §3.1: the undo record, the input revision and the current operation. One owner,
     /// one lock — the pipeline holds none of that state itself.
@@ -162,7 +163,8 @@ public final class TextInjectionPipeline {
         environment: Environment = .live,
         hid: HIDKeyPoster = .shared,
         eraser: EraseExecutor = .shared,
-        telemetry: InjectTelemetryLog = .shared
+        telemetry: InjectTelemetryLog = .shared,
+        policyStore: AppInjectionPolicyStore = .shared
     ) {
         self.focusQuery = focusQuery
         self.deliveryTrust = deliveryTrust
@@ -175,6 +177,7 @@ public final class TextInjectionPipeline {
         self.eraser = eraser
         timing = InjectTimingStore.shared
         self.telemetry = telemetry
+        self.policyStore = policyStore
         self.selectionConfirmer = selectionConfirmer
         self.keepRefusedReplacement = keepRefusedReplacement
     }
@@ -1848,7 +1851,8 @@ public final class TextInjectionPipeline {
         let focus = FocusedElementSource.resolved(context.focusedElement)
         let focusedRole = context.focusedRole
         let isRichPaste = !resolved.richRepresentations.isEmpty
-        var preferHID = eraseCheck.requiresHID || isRichPaste || AXWriteCapabilityStore.shared.shouldSkipAXSelectedText(
+        let resolvedBackend = policyStore.resolvedPolicy(for: context.frontBundleID).backend
+        var preferHID = eraseCheck.requiresHID || isRichPaste || resolvedBackend != .auto || AXWriteCapabilityStore.shared.shouldSkipAXSelectedText(
             bundleID: frontBundle,
             role: focusedRole
         )
@@ -2131,13 +2135,13 @@ public final class TextInjectionPipeline {
             // What the AX and clipboard recovery insert. A partial unicode post replaces this
             // with the events that did not land, so the prefix is not inserted twice.
             var recoveryText = textToInject
-            let afterEraseAction: InjectionPlanner.AfterEraseInsert = isRichPaste
-                ? (textToInject.isEmpty ? .nothing : .clipboard)
-                : InjectionPlanner.insertAfterErase(
-                    bundleID: context.frontBundleID,
-                    text: textToInject,
-                    shellLike: shellLike
-                )
+            let afterEraseAction = InjectionPlanner.insertAfterErase(
+                bundleID: context.frontBundleID,
+                text: textToInject,
+                shellLike: shellLike,
+                isRichPaste: isRichPaste,
+                policy: resolvedBackend
+            )
             switch afterEraseAction {
             case .nothing:
                 self.finishSucceeded(

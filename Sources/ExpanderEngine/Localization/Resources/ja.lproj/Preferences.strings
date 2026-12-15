@@ -514,3 +514,26 @@
 "prefs.scripts.timeout.option" = "%d 秒";
 "prefs.scripts.timeout.defaultOption" = "%d 秒（デフォルト）";
 "prefs.scripts.note" = "デフォルトでオフです。各スニペットのコマンドはこの Mac で個別に承認する必要があり、1文字でも編集すると承認が取り消されます。";
+
+/* Delivery Rules */
+"prefs.general.deliveryRules" = "入力方式ルール";
+"prefs.general.deliveryRules.hint" = "スニペットの挿入方式を全体またはアプリごとに上書きします。ターミナル、仮想マシン、リモートデスクトップ、⌘V を再割り当てしたエディタで便利です。";
+"prefs.general.deliveryRules.globalSection" = "全体のデフォルト";
+"prefs.general.deliveryRules.perAppSection" = "アプリ別の上書き";
+"prefs.general.deliveryRules.backend" = "方式";
+"prefs.general.deliveryRules.pasteShortcut" = "ペーストショートカット";
+"prefs.general.deliveryRules.globalBackend" = "全体の入力方式";
+"prefs.general.deliveryRules.globalShortcut" = "全体のペーストショートカット";
+"prefs.general.deliveryRules.appBackend" = "アプリの入力方式";
+"prefs.general.deliveryRules.appShortcut" = "アプリのペーストショートカット";
+"prefs.general.deliveryRules.backend.auto" = "自動";
+"prefs.general.deliveryRules.backend.unicode" = "Unicode 入力";
+"prefs.general.deliveryRules.backend.clipboard" = "クリップボード貼り付け";
+"prefs.general.deliveryRules.unicodeHint" = "Unicode 入力はクリップボードを使わずにプレーンテキストを直接入力するため、リッチテキストスニペットの書式は破棄されます。";
+"prefs.general.deliveryRules.resetShortcut" = "⌘V を使用";
+"prefs.general.deliveryRules.inheritShortcut" = "デフォルトを使用";
+"prefs.general.deliveryRules.defaultShortcutLabel" = "デフォルト";
+"prefs.general.deliveryRules.empty" = "アプリ別の入力方式ルールはありません。";
+"prefs.general.deliveryRules.useRecent" = "%@ を使用";
+"prefs.general.deliveryRules.saveRule" = "ルールを保存";
+"prefs.general.deliveryRules.error.emptyBundleID" = "ルールを保存する前にバンドル ID を入力してください。";

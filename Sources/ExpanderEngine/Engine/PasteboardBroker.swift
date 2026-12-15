@@ -196,6 +196,7 @@ public final class PasteboardBroker {
     private let hid: HIDKeyPoster
     private let verifier: DeliveryVerifier
     private let timing: InjectTimingStore
+    private let policyStore: AppInjectionPolicyStore
     private let now: () -> TimeInterval
     private let environment: Environment
 
@@ -246,21 +247,31 @@ public final class PasteboardBroker {
         hid: HIDKeyPoster = HIDKeyPoster.shared,
         verifier: DeliveryVerifier = DeliveryVerifier.shared,
         timing: InjectTimingStore = InjectTimingStore.shared,
+        policyStore: AppInjectionPolicyStore = AppInjectionPolicyStore.shared,
         now: @escaping () -> TimeInterval = InputClock.monotonicNow
     ) {
-        self.init(hid: hid, verifier: verifier, timing: timing, now: now, environment: .live)
+        self.init(
+            hid: hid,
+            verifier: verifier,
+            timing: timing,
+            policyStore: policyStore,
+            now: now,
+            environment: .live
+        )
     }
 
     init(
         hid: HIDKeyPoster,
         verifier: DeliveryVerifier = DeliveryVerifier.shared,
         timing: InjectTimingStore = InjectTimingStore.shared,
+        policyStore: AppInjectionPolicyStore = AppInjectionPolicyStore.shared,
         now: @escaping () -> TimeInterval = InputClock.monotonicNow,
         environment: Environment
     ) {
         self.hid = hid
         self.verifier = verifier
         self.timing = timing
+        self.policyStore = policyStore
         self.now = now
         self.environment = environment
     }
@@ -1204,8 +1215,9 @@ public final class PasteboardBroker {
         // speaks AX, the stall probe stays disarmed rather than firing on every expansion.
         let hostRespondedAtPaste = baseline != nil
 
+        let pasteShortcut = policyStore.resolvedPolicy(for: bundleID).pasteShortcut
         DispatchQueue.main.asyncAfter(deadline: .now() + InjectTiming.prePasteSettleDelay) {
-            self.hid.postCmdVKeyEventsAsync(shouldContinue: {
+            self.hid.postPasteChordAsync(shortcut: pasteShortcut, shouldContinue: {
                 self.pasteContinuation(ticket: ticket, target: target, checkRange: verifySelection,
                                        checkElement: checkElement, follower: follower,
                                        allowSecureInput: allowSecureInput, shouldContinue: shouldContinue)
@@ -1433,10 +1445,11 @@ public final class PasteboardBroker {
         let unverifiedHold = max(restoreDelayValue, InjectTiming.unverifiedPayloadResidencyFloor)
         let targetPID = target.pid
 
+        let pasteShortcut = policyStore.resolvedPolicy(for: bundleID).pasteShortcut
         DispatchQueue.main.asyncAfter(deadline: .now() + InjectTiming.prePasteSettleDelay) {
             // The target's own element: the pre-⌘V check below re-verifies it is still focused.
             let baseline = self.verifier.captureFocusedTextObservation(focus: .resolved(target.element))
-            self.hid.postCmdVKeyEventsAsync(shouldContinue: {
+            self.hid.postPasteChordAsync(shortcut: pasteShortcut, shouldContinue: {
                 self.pasteContinuation(ticket: ticket, target: target, checkRange: verifySelection,
                                        checkElement: checkElement,
                                        allowSecureInput: false, shouldContinue: shouldContinue)

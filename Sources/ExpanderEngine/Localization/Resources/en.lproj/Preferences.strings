@@ -518,3 +518,26 @@
 "prefs.scripts.timeout.option" = "%d seconds";
 "prefs.scripts.timeout.defaultOption" = "%d seconds (default)";
 "prefs.scripts.note" = "Off by default. Each snippet's exact command must be approved on this Mac; editing any character revokes approval.";
+
+/* Delivery Rules */
+"prefs.general.deliveryRules" = "Delivery Rules";
+"prefs.general.deliveryRules.hint" = "Override how DevType injects snippets globally or per app. Useful for terminals, virtual machines, remote desktops, and editors that remap ⌘V.";
+"prefs.general.deliveryRules.globalSection" = "Global Defaults";
+"prefs.general.deliveryRules.perAppSection" = "Per-App Overrides";
+"prefs.general.deliveryRules.backend" = "Backend";
+"prefs.general.deliveryRules.pasteShortcut" = "Paste Shortcut";
+"prefs.general.deliveryRules.globalBackend" = "Global delivery backend";
+"prefs.general.deliveryRules.globalShortcut" = "Global paste shortcut";
+"prefs.general.deliveryRules.appBackend" = "App delivery backend";
+"prefs.general.deliveryRules.appShortcut" = "App paste shortcut";
+"prefs.general.deliveryRules.backend.auto" = "Auto";
+"prefs.general.deliveryRules.backend.unicode" = "Unicode Typing";
+"prefs.general.deliveryRules.backend.clipboard" = "Clipboard Paste";
+"prefs.general.deliveryRules.unicodeHint" = "Unicode Typing sends plain text keystrokes directly without touching the clipboard, which drops rich formatting on rich snippets.";
+"prefs.general.deliveryRules.resetShortcut" = "Use ⌘V";
+"prefs.general.deliveryRules.inheritShortcut" = "Use Default";
+"prefs.general.deliveryRules.defaultShortcutLabel" = "Default";
+"prefs.general.deliveryRules.empty" = "No per-app delivery overrides.";
+"prefs.general.deliveryRules.useRecent" = "Use %@";
+"prefs.general.deliveryRules.saveRule" = "Save Rule";
+"prefs.general.deliveryRules.error.emptyBundleID" = "Enter a bundle ID before saving a delivery rule.";
