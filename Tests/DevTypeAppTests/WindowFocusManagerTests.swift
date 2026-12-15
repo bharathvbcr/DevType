@@ -491,8 +491,23 @@ final class WindowFocusManagerTests: XCTestCase {
             standardLoop.contains(where: { $0 === addButton }),
             "Non-focusable SplitCapsuleButton container must not be in the key-view loop"
         )
-        for standardControl in [editButton, deleteButton, statsButton, utilityButton] {
+        for standardControl in [statsButton, utilityButton] {
             XCTAssertTrue(standardLoop.contains(where: { $0 === standardControl }))
+        }
+        // PR #302: Edit/Delete act on exactly one selected row, so they are disabled (and out of
+        // the loop) without one, and join the loop once a single row is selected.
+        XCTAssertNotEqual(controller.tableView.selectedRowIndexes.count, 1)
+        for selectionControl in [editButton, deleteButton] {
+            XCTAssertFalse(selectionControl.isEnabled)
+            XCTAssertFalse(standardLoop.contains(where: { $0 === selectionControl }))
+        }
+        controller.tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        controller.updateBulkBar()
+        XCTAssertTrue(controller.bulkBar.isHidden)
+        let singleSelectionLoop = walkClosedKeyViewLoop(startingAt: controller.tableView)
+        for selectionControl in [editButton, deleteButton] {
+            XCTAssertTrue(selectionControl.isEnabled)
+            XCTAssertTrue(singleSelectionLoop.contains(where: { $0 === selectionControl }))
         }
         for bulkControl in [bulkOverflow, bulkSelectAll, bulkDelete] {
             XCTAssertFalse(standardLoop.contains(where: { $0 === bulkControl }))
