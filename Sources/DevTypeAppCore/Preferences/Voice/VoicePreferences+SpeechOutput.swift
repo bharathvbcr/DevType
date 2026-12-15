@@ -378,7 +378,9 @@ extension VoicePreferencesViewController {
 
     @objc func voiceSpeechEnabledSwitchChanged(_ sender: NSSwitch) {
         let isEnabled = sender.state == .on
-        VoicePreferences.isSpeechSynthesisEnabled = isEnabled
+        let controller = (speechSynthesizer as? SpeechPreviewControllerOwning)?.owningSpeechController
+            ?? VoiceSpeechController.shared
+        controller.setSpeechSynthesisEnabled(isEnabled)
         if !isEnabled {
             stopSpeechPreview()
         }

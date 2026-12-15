@@ -265,6 +265,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     weak var listenButton: ComposerPillButton?
     private(set) var isAuditioningSpeech = false
     private var speechObserverToken: UUID?
+    private var speechEnabledObserver: NSObjectProtocol?
     private var imageMaterializationObserver: NSObjectProtocol?
     var imagePreviewBar: NSView!
     let imagePreviewView = ThemedImageView(
@@ -387,6 +388,20 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             self.isAuditioningSpeech = false
             self.updateListenButtonState()
         }
+        self.speechEnabledObserver = NotificationCenter.default.addObserver(
+            forName: VoicePreferences.speechSynthesisEnabledDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            if !self.speechController.isSpeechSynthesisEnabled && self.isAuditioningSpeech {
+                self.isAuditioningSpeech = false
+                if self.speechController.isSpeaking {
+                    self.speechController.stop()
+                }
+            }
+            self.updateListenButtonState()
+        }
     }
 
     let initialGroupID: UUID?
@@ -397,6 +412,9 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     deinit {
         if let speechObserverToken {
             speechController.removeStateObserver(speechObserverToken)
+        }
+        if let speechEnabledObserver {
+            NotificationCenter.default.removeObserver(speechEnabledObserver)
         }
         if let imageMaterializationObserver {
             NotificationCenter.default.removeObserver(imageMaterializationObserver)
@@ -1139,6 +1157,10 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             stopAuditionSpeechIfNeeded()
             return
         }
+        guard speechController.isSpeechSynthesisEnabled else {
+            updateListenButtonState()
+            return
+        }
         let spokenText = renderedAuditionSpeechText()
         guard !spokenText.isEmpty else {
             updateListenButtonState()
@@ -1157,8 +1179,12 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     }
 
     func updateListenButtonState() {
+        let isSpeechEnabled = speechController.isSpeechSynthesisEnabled
+        if !isSpeechEnabled && isAuditioningSpeech {
+            isAuditioningSpeech = false
+        }
         let hasText = !renderedAuditionSpeechText().isEmpty
-        listenButton?.isEnabled = !isSaving && (isAuditioningSpeech || hasText)
+        listenButton?.isEnabled = !isSaving && isSpeechEnabled && (isAuditioningSpeech || hasText)
         listenButton?.update(
             title: loc.s(isAuditioningSpeech ? "editor.listen.stop" : "editor.listen"),
             symbol: isAuditioningSpeech ? "stop.fill" : "speaker.wave.2"

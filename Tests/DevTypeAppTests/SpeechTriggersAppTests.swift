@@ -32,12 +32,15 @@ private final class TriggerTestSpeechBackend: SpeechSynthesizingBackend, @unchec
 final class SpeechTriggersAppTests: XCTestCase {
     private var savedSpeakSelectionDefault: Any?
     private var savedPauseResumeDefault: Any?
+    private var savedSpeechEnabledDefault: Any?
 
     override func setUp() {
         super.setUp()
         _ = NSApplication.shared
         savedSpeakSelectionDefault = UserDefaults.standard.object(forKey: HotkeyPreferences.speakSelectionKey)
         savedPauseResumeDefault = UserDefaults.standard.object(forKey: HotkeyPreferences.pauseResumeSpeechKey)
+        savedSpeechEnabledDefault = UserDefaults.standard.object(forKey: VoicePreferences.ttsEnabledKey)
+        UserDefaults.standard.removeObject(forKey: VoicePreferences.ttsEnabledKey)
     }
 
     override func tearDown() {
@@ -51,10 +54,20 @@ final class SpeechTriggersAppTests: XCTestCase {
         } else {
             UserDefaults.standard.removeObject(forKey: HotkeyPreferences.pauseResumeSpeechKey)
         }
+        if let saved = savedSpeechEnabledDefault {
+            UserDefaults.standard.set(saved, forKey: VoicePreferences.ttsEnabledKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: VoicePreferences.ttsEnabledKey)
+        }
         super.tearDown()
     }
 
     private final class MockSpeechPlaybackController: SpeechPlaybackControlling {
+        var isSpeechSynthesisEnabledOverride: Bool?
+        var isSpeechSynthesisEnabled: Bool {
+            isSpeechSynthesisEnabledOverride ?? VoicePreferences.isSpeechSynthesisEnabled
+        }
+
         private(set) var isSpeaking = false
         private(set) var isPaused = false
         private(set) var spokenTexts: [String] = []
@@ -886,5 +899,136 @@ final class SpeechTriggersAppTests: XCTestCase {
         XCTAssertNil(HotkeyPreferences.pauseResumeSpeechShortcut)
         XCTAssertNil(pauseRecorder.shortcut)
         XCTAssertFalse(clearButton.isEnabled)
+    }
+
+    func testToggleSpeakSelectionWhenDisabledSkipsSelectionReaderAndShowsDisabledToast() {
+        let speech = MockSpeechPlaybackController()
+        var readerCallCount = 0
+        var shownToasts: [(message: String, symbol: String)] = []
+
+        let delegate = AppDelegate()
+        delegate.speechController = speech
+        delegate.speakSelectionReader = { _ in
+            readerCallCount += 1
+        }
+        delegate.speakSelectionToastPresenter = { message, symbol in
+            shownToasts.append((message: message, symbol: symbol))
+        }
+
+        VoicePreferences.isSpeechSynthesisEnabled = false
+        delegate.toggleSpeakSelection(nil)
+
+        XCTAssertEqual(readerCallCount, 0, "Disabled Read Aloud must never invoke speakSelectionReader")
+        XCTAssertTrue(speech.spokenTexts.isEmpty)
+        XCTAssertEqual(shownToasts.count, 1)
+        XCTAssertEqual(
+            shownToasts.first?.message,
+            LocalizationManager.shared.s(SpeechSynthesisFailure.disabled.localizationKey)
+        )
+        XCTAssertEqual(shownToasts.first?.symbol, "exclamationmark.triangle.fill")
+    }
+
+    func testPaletteSpeakSelectionAndFocusRetryWhenDisabledSkipReaderAndShowDisabledToast() {
+        let speech = MockSpeechPlaybackController()
+        var readerCallCount = 0
+        var shownToasts: [(message: String, symbol: String)] = []
+        let sourceApp = NSRunningApplication.current
+
+        let delegate = AppDelegate()
+        delegate.speechController = speech
+        delegate.frontmostPIDProvider = { sourceApp.processIdentifier }
+        delegate.speakSelectionReader = { _ in
+            readerCallCount += 1
+        }
+        delegate.speakSelectionToastPresenter = { message, symbol in
+            shownToasts.append((message: message, symbol: symbol))
+        }
+
+        VoicePreferences.isSpeechSynthesisEnabled = false
+
+        let selection = SelectionReader.Result(
+            text: "Should not be spoken",
+            bundleID: "com.example.editor",
+            isWeakAX: false,
+            source: .accessibility,
+            via: .accessibility
+        )
+        delegate.runPaletteSpeakSelection(sourceApp: nil, selection: .selection(selection))
+        delegate.retryPaletteSpeechSelectionAfterFocus(sourceApp: sourceApp)
+
+        XCTAssertEqual(readerCallCount, 0, "Disabled Command Palette Speak Selection must never call speakSelectionReader")
+        XCTAssertTrue(speech.spokenTexts.isEmpty)
+        XCTAssertEqual(shownToasts.count, 2)
+        XCTAssertEqual(
+            shownToasts[0].message,
+            LocalizationManager.shared.s(SpeechSynthesisFailure.disabled.localizationKey)
+        )
+        XCTAssertEqual(
+            shownToasts[1].message,
+            LocalizationManager.shared.s(SpeechSynthesisFailure.disabled.localizationKey)
+        )
+
+        // If playback is still active when disabled, palette trigger stops it instead of speaking.
+        speech.speak("Residual utterance")
+        delegate.runPaletteSpeakSelection(sourceApp: nil, selection: .selection(selection))
+        XCTAssertEqual(speech.stopCount, 1)
+        XCTAssertFalse(speech.isSpeaking)
+    }
+
+    func testStatusMenuSpeakSelectionItemTracksReadAloudEnabledSetting() throws {
+        let speech = MockSpeechPlaybackController()
+        let delegate = AppDelegate()
+        delegate.speechController = speech
+        delegate.rebuildMenuForTesting()
+        delegate.bindSpeechController()
+
+        let speakItem = try XCTUnwrap(delegate.speakSelectionMenuItem)
+        XCTAssertTrue(speakItem.isEnabled)
+
+        VoicePreferences.isSpeechSynthesisEnabled = false
+        XCTAssertFalse(speakItem.isEnabled)
+
+        VoicePreferences.isSpeechSynthesisEnabled = true
+        XCTAssertTrue(speakItem.isEnabled)
+    }
+
+    func testSnippetEditorListenButtonTracksReadAloudSettingAndRefusesAuditionWhenDisabled() throws {
+        let speech = MockSpeechPlaybackController()
+        let controller = SnippetEditorController(
+            existing: nil,
+            draft: nil,
+            groups: [SnippetGroup(name: "General")],
+            currentGroupID: nil,
+            loc: .shared,
+            speechController: speech,
+            persist: { _, _ in .refused(.failed("test")) },
+            onDismiss: {}
+        )
+        _ = controller.view
+
+        let listenButton = try XCTUnwrap(controller.listenButton)
+        controller.replacementView.string = "Snippet audition text"
+        controller.textDidChange(Notification(name: NSText.didChangeNotification, object: controller.replacementView))
+        XCTAssertTrue(listenButton.isEnabled)
+
+        listenButton.performClick(nil)
+        XCTAssertTrue(controller.isAuditioningSpeech)
+        XCTAssertEqual(speech.spokenTexts.count, 1)
+
+        // Turning Read Aloud off immediately clears auditioning state and disables Listen.
+        VoicePreferences.isSpeechSynthesisEnabled = false
+        XCTAssertFalse(controller.isAuditioningSpeech)
+        XCTAssertFalse(listenButton.isEnabled)
+        XCTAssertEqual(listenButton.title, LocalizationManager.shared.s("editor.listen"))
+
+        // Attempting to trigger audition while disabled refuses to start speech.
+        controller.toggleAuditionSpeech(nil)
+        XCTAssertEqual(speech.spokenTexts.count, 1)
+        XCTAssertFalse(controller.isAuditioningSpeech)
+        XCTAssertFalse(listenButton.isEnabled)
+
+        // Turning Read Aloud back on with non-empty text re-enables Listen.
+        VoicePreferences.isSpeechSynthesisEnabled = true
+        XCTAssertTrue(listenButton.isEnabled)
     }
 }

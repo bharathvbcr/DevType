@@ -115,6 +115,7 @@ extension AppDelegate {
 
     private func buildMenu() -> NSMenu {
         let menu = NSMenu()
+        menu.autoenablesItems = false
         let headerItem = NSMenuItem()
         headerItem.view = makeMenuHeaderView()
         menu.addItem(headerItem)
@@ -243,6 +244,7 @@ extension AppDelegate {
             key: hotkeyManager.speakSelectionShortcut?.menuKeyEquivalent ?? "",
             modifiers: hotkeyManager.speakSelectionShortcut?.menuModifierFlags ?? []
         )
+        speakItem.isEnabled = speechController.isSpeechSynthesisEnabled
         menu.addItem(speakItem)
         speakSelectionMenuItem = speakItem
         let undoAIItem = item(
@@ -500,6 +502,7 @@ extension AppDelegate {
 
         speakSelectionMenuItem?.keyEquivalent = hotkeyManager.speakSelectionShortcut?.menuKeyEquivalent ?? ""
         speakSelectionMenuItem?.keyEquivalentModifierMask = hotkeyManager.speakSelectionShortcut?.menuModifierFlags ?? []
+        speakSelectionMenuItem?.isEnabled = speechController.isSpeechSynthesisEnabled
 
         pauseResumeSpeakingMenuItem?.keyEquivalent = hotkeyManager.pauseResumeSpeechShortcut?.menuKeyEquivalent ?? ""
         pauseResumeSpeakingMenuItem?.keyEquivalentModifierMask = hotkeyManager.pauseResumeSpeechShortcut?.menuModifierFlags ?? []
@@ -730,10 +733,30 @@ extension AppDelegate {
             speechController.removeStateObserver(speechObserverToken)
             self.speechObserverToken = nil
         }
+        if let speechEnabledObserver {
+            NotificationCenter.default.removeObserver(speechEnabledObserver)
+            self.speechEnabledObserver = nil
+        }
         speechObserverToken = speechController.addStateObserver { [weak self] isSpeaking in
             self?.syncSpeakingStatus(isSpeaking)
         }
+        speechEnabledObserver = NotificationCenter.default.addObserver(
+            forName: VoicePreferences.speechSynthesisEnabledDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.updateSpeakSelectionMenuItemState()
+        }
         syncSpeakingStatus(speechController.isSpeaking)
+        updateSpeakSelectionMenuItemState()
+    }
+
+    func updateSpeakSelectionMenuItemState() {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in self?.updateSpeakSelectionMenuItemState() }
+            return
+        }
+        speakSelectionMenuItem?.isEnabled = speechController.isSpeechSynthesisEnabled
     }
 
     /// Mirrors one controller state into the menu bar. The handlers are passed by label: a trailing

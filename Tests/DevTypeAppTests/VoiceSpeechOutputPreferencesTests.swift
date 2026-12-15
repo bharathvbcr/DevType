@@ -724,4 +724,72 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
         XCTAssertTrue(VoicePreferences.isAutoDetectSpeechLanguageEnabled)
         XCTAssertEqual(reopened.voiceSpeechAutoDetectLanguageSwitch.state, .on)
     }
+
+    func testDisablingReadAloudStopsActiveLiveSpeechAndHidesHUD() async throws {
+        let backend = PreviewTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { VoicePreferences.isSpeechSynthesisEnabled },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+        let liveTask = speechController.speak("Live utterance while Read Aloud turns off")
+        await liveTask.value
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertTrue(speechController.isSpeaking)
+        XCTAssertTrue(hud.isVisible)
+
+        let previewSynth = speechController.makePreviewSynthesizer(
+            availableVoicesProvider: { backend.availableVoices() }
+        )
+        let controller = VoicePreferencesViewController(speechSynthesizer: previewSynth)
+        _ = controller.view
+        controller.reload()
+
+        XCTAssertFalse(previewSynth.isSpeaking, "Live speech does not mark previewSpeaking true")
+
+        final class ObservedFlags: @unchecked Sendable {
+            private let lock = UnfairLock()
+            private var storage: [Bool] = []
+            var values: [Bool] { lock.withLock { storage } }
+            func append(_ value: Bool) {
+                lock.withLock { storage.append(value) }
+            }
+        }
+
+        let observedEnabled = ObservedFlags()
+        let observer = NotificationCenter.default.addObserver(
+            forName: VoicePreferences.speechSynthesisEnabledDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { notification in
+            if let enabled = notification.userInfo?[VoicePreferences.speechSynthesisEnabledUserInfoKey] as? Bool {
+                observedEnabled.append(enabled)
+            }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        controller.voiceSpeechEnabledSwitch.state = .off
+        controller.voiceSpeechEnabledSwitchChanged(controller.voiceSpeechEnabledSwitch)
+
+        let deadline = Date().addingTimeInterval(2)
+        while await coordinator.currentState != .idle && Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        XCTAssertFalse(VoicePreferences.isSpeechSynthesisEnabled)
+        XCTAssertFalse(speechController.isSpeaking)
+        XCTAssertFalse(hud.isVisible)
+        XCTAssertGreaterThanOrEqual(backend.stopCount, 1)
+        let coordinatorState = await coordinator.currentState
+        XCTAssertEqual(coordinatorState, .idle)
+        XCTAssertEqual(observedEnabled.values, [false])
+    }
 }

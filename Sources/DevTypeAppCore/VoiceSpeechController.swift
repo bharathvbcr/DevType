@@ -4,6 +4,7 @@ import ExpanderEngine
 /// Minimal playback interface connecting speech trigger surfaces (global hotkey, Command Palette,
 /// Snippet Editor audition) to a speech synthesizer without coupling them to engine internals.
 protocol SpeechPlaybackControlling: AnyObject {
+    var isSpeechSynthesisEnabled: Bool { get }
     var isSpeaking: Bool { get }
     /// True while playback is active and paused. State observers are notified on pause and resume
     /// as well as start and stop, so they can read this.
@@ -32,6 +33,10 @@ public final class VoiceSpeechController: @unchecked Sendable {
     private let coordinator: SpeechSynthesisCoordinator
     private let hudProvider: @MainActor () -> VoiceHUDPanel?
     private let localization: LocalizationManager
+    private let isEnabledProvider: @Sendable () -> Bool
+    private let setEnabledHandler: @Sendable (Bool) -> Void
+    private let notificationCenter: NotificationCenter
+    private let broadcastsThroughPreferences: Bool
     private let lock = UnfairLock()
 
     private var activeText: String = ""
@@ -53,15 +58,83 @@ public final class VoiceSpeechController: @unchecked Sendable {
     init(
         coordinator: SpeechSynthesisCoordinator,
         hudProvider: @escaping @MainActor () -> VoiceHUDPanel? = { VoiceHUDPanel.shared },
-        localization: LocalizationManager = .shared
+        localization: LocalizationManager = .shared,
+        isEnabledProvider: (@Sendable () -> Bool)? = nil,
+        setEnabledHandler: (@Sendable (Bool) -> Void)? = nil,
+        notificationCenter: NotificationCenter = .default
     ) {
         self.coordinator = coordinator
         self.hudProvider = hudProvider
         self.localization = localization
+        self.isEnabledProvider = isEnabledProvider ?? { VoicePreferences.isSpeechSynthesisEnabled }
+        self.setEnabledHandler = setEnabledHandler ?? { VoicePreferences.isSpeechSynthesisEnabled = $0 }
+        self.notificationCenter = notificationCenter
+        self.broadcastsThroughPreferences = setEnabledHandler == nil && notificationCenter === NotificationCenter.default
     }
 
     /// The coordinator this controller drives; exposed so tests can check it is the shared one.
     var coordinatorForTesting: SpeechSynthesisCoordinator { coordinator }
+
+    /// True when Read Aloud is enabled in Voice Preferences.
+    public var isSpeechSynthesisEnabled: Bool {
+        isEnabledProvider()
+    }
+
+    /// Updates the Read Aloud enabled setting centrally. Disabling stops all active playback
+    /// (both preview and live), dismisses the Voice HUD when live playback was showing it,
+    /// and notifies open UI surfaces on the main thread.
+    public func setSpeechSynthesisEnabled(_ isEnabled: Bool) {
+        let previous = isEnabledProvider()
+        setEnabledHandler(isEnabled)
+        if !isEnabled {
+            let (wasActive, shouldHideHUD) = lock.withLock { () -> (Bool, Bool) in
+                let active = isActivePlayback
+                let hideHUD = active && !suppressHUDForActiveUtterance
+                isActivePlayback = false
+                isPlaybackPaused = false
+                activeGeneration = nil
+                activeText = ""
+                suppressHUDForActiveUtterance = false
+                return (active, hideHUD)
+            }
+            if wasActive {
+                notifyStateObservers(false)
+            }
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
+                    if shouldHideHUD {
+                        hudProvider()?.hide()
+                    }
+                }
+            } else {
+                Task { @MainActor [weak self] in
+                    DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
+                    if shouldHideHUD {
+                        self?.hudProvider()?.hide()
+                    }
+                }
+            }
+            Task { [weak self] in
+                await self?.coordinator.stop()
+            }
+        }
+        if previous != isEnabled, !broadcastsThroughPreferences {
+            let center = notificationCenter
+            let post = {
+                center.post(
+                    name: VoicePreferences.speechSynthesisEnabledDidChangeNotification,
+                    object: nil,
+                    userInfo: [VoicePreferences.speechSynthesisEnabledUserInfoKey: isEnabled]
+                )
+            }
+            if Thread.isMainThread {
+                post()
+            } else {
+                DispatchQueue.main.async(execute: post)
+            }
+        }
+    }
 
     /// True while speech synthesis is preparing, speaking, or paused.
     public var isSpeaking: Bool {
@@ -581,15 +654,23 @@ extension VoiceSpeechController: SpeechPlaybackControlling {
     }
 }
 
+/// Internal bridge allowing Voice Preferences to route Read Aloud toggle updates through the
+/// `VoiceSpeechController` backing a coordinator-owned preview synthesizer.
+protocol SpeechPreviewControllerOwning: AnyObject {
+    var owningSpeechController: VoiceSpeechController { get }
+}
+
 /// HUD-suppressed `SpeechSynthesizing` adapter used by Voice Preferences so preview playback
 /// shares `VoiceSpeechController` and `SpeechSynthesisCoordinator` without displaying `VoiceHUDPanel`.
-private final class VoiceSpeechPreviewSynthesizer: SpeechSynthesizing, @unchecked Sendable {
+private final class VoiceSpeechPreviewSynthesizer: SpeechSynthesizing, SpeechPreviewControllerOwning, @unchecked Sendable {
     private let controller: VoiceSpeechController
     private let availableVoicesProvider: @Sendable () -> [SynthesisVoiceCandidate]
     private let lock = UnfairLock()
     private var previewSpeaking = false
     private var stateHandler: ((Bool) -> Void)?
     private var observerToken: UUID?
+
+    var owningSpeechController: VoiceSpeechController { controller }
 
     init(
         controller: VoiceSpeechController,
