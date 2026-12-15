@@ -337,8 +337,9 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         statusLabel.textColor = DevTypeTheme.textSecondary
         statusLabel.preferredMaxLayoutWidth = 500
 
-        // Recessed limited-mode deferral strip — shown on Step 3 after an Accessibility request
-        // attempt when Text Replacement is still denied.
+        // Recessed deferral/bypass strip — shown on Step 2 after an Input Monitoring attempt when
+        // Keyboard Listening is still denied, and on Step 3/4 after an Accessibility attempt when
+        // Text Replacement is still denied.
         limitedModeBanner.translatesAutoresizingMaskIntoConstraints = false
         limitedModeBanner.isHidden = true
 
@@ -611,10 +612,12 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     /// Restarts a retained Setup window (`isReleasedWhenClosed = false`) when it is re-opened from
     /// the menu bar or the Home banner: the wizard begins again at the first actionable step for
     /// the current permissions instead of the step it was on when it was last closed, with no
-    /// leftover hint or Back-navigation pause.
+    /// leftover hint, attempt state, or Back-navigation pause.
     func prepareForPresentation() {
         autoAdvancePausedStep = nil
         transientHint = nil
+        didAttemptInputMonitoringRequest = false
+        didAttemptAccessibilityRequest = false
         let snapshot = permissionSnapshotProvider()
         lastObservedSnapshot = snapshot
         step = Self.nextActionableStep(after: nil, snapshot: snapshot)
@@ -726,6 +729,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
             String(cdHashLoadFinished),
             String(ProcessIdentity.shared.cachedDevelopmentBundlePresent),
             String(requestInFlight),
+            String(didAttemptInputMonitoringRequest),
             String(didAttemptAccessibilityRequest)
         ].joined(separator: "|")
     }
@@ -883,6 +887,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         limitedModeBanner.isHidden = true
         limitedModeActionButton.isHidden = true
         limitedModeActionButton.title = loc.s("onboarding.openHomeLimitedMode")
+        limitedModeActionButton.action = #selector(openHomeLimitedModeAction)
         limitedModeActionButton.keyEquivalent = ""
         statusLabel.isHidden = false
 
@@ -912,30 +917,25 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
             bodyLabel.stringValue = loc.s("onboarding.im.body")
             if snapshot.canListenTap {
                 statusLabel.stringValue = loc.s("onboarding.im.granted")
-            } else if didAttemptInputMonitoringRequest {
-                // Requested and refused — say that continuing is allowed and what it costs.
-                statusLabel.stringValue = loc.s("onboarding.im.missing")
-                    + "\n" + loc.s("onboarding.im.blocked")
             } else {
                 statusLabel.stringValue = loc.s("onboarding.im.missing")
             }
             statusLabel.textColor = snapshot.canListenTap ? DevTypeTheme.greenStatus : DevTypeTheme.redBright
             lastStatusSummaryForVoiceOver = statusLabel.stringValue
-            if snapshot.canListenTap {
-                primaryButton.title = loc.s("onboarding.continue")
-            } else if ProcessIdentity.canAdvanceFromInputMonitoring(
-                canListenTap: false,
-                didAttemptRequest: didAttemptInputMonitoringRequest
-            ) {
-                // Requested and still denied: offer to move on rather than trap the user here.
-                // Verify and Done already treat a missing Listen as non-blocking.
-                primaryButton.title = loc.s("onboarding.continueWithoutListen")
-            } else {
-                primaryButton.title = loc.s("onboarding.request")
-            }
+            primaryButton.title = snapshot.canListenTap
+                ? loc.s("onboarding.continue")
+                : loc.s("onboarding.request")
             primaryButton.isEnabled = !requestInFlight
             secondaryButton.title = loc.s("onboarding.openSettings")
             secondaryButton.isHidden = false
+            if isInputMonitoringBypassOfferAvailable(snapshot: snapshot) {
+                limitedModeLabel.stringValue = loc.s("onboarding.im.blocked")
+                limitedModeActionButton.title = loc.s("onboarding.continueWithoutListen")
+                limitedModeActionButton.action = #selector(continueWithoutInputMonitoringAction)
+                limitedModeBanner.isHidden = false
+                limitedModeActionButton.isHidden = false
+                limitedModeActionButton.isEnabled = true
+            }
             if !snapshot.canListenTap {
                 utilityButton.title = loc.s("onboarding.relaunch")
                 utilityButton.isHidden = false
@@ -1313,18 +1313,6 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
                 skippedInputMonitoringAutomatically = false
                 step = Self.nextActionableStep(after: .inputMonitoring, snapshot: snapshot)
                 lastObservedSnapshot = snapshot
-            } else if ProcessIdentity.canAdvanceFromInputMonitoring(
-                canListenTap: false,
-                didAttemptRequest: didAttemptInputMonitoringRequest
-            ) {
-                // Requested once and still denied — continue to Accessibility rather than dead-end.
-                // Done surfaces the missing Listen and the menu stays honest about it.
-                DevTypeLog.permission.notice(
-                    "[Permission] onboarding advancing past Input Monitoring without a grant (request already attempted)"
-                )
-                skippedInputMonitoringAutomatically = false
-                step = Self.nextActionableStep(after: .inputMonitoring, snapshot: snapshot)
-                lastObservedSnapshot = snapshot
             } else {
                 requestInputMonitoring()
                 return
@@ -1436,6 +1424,37 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         case .postEvent, .microphone, .speechRecognition:
             break
         }
+    }
+
+    /// The Input Monitoring bypass (banner + "Continue without Listening") is offered on Step 2
+    /// once a Request or Open Settings attempt occurred while Keyboard Listening is still denied,
+    /// and only while no request is settling.
+    private func isInputMonitoringBypassOfferAvailable(snapshot: PermissionSnapshot) -> Bool {
+        !snapshot.canListenTap
+            && ProcessIdentity.canAdvanceFromInputMonitoring(
+                canListenTap: false,
+                didAttemptRequest: didAttemptInputMonitoringRequest
+            )
+            && !requestInFlight
+    }
+
+    @objc private func continueWithoutInputMonitoringAction() {
+        let snapshot = permissionSnapshotProvider()
+        guard step == .inputMonitoring,
+              isInputMonitoringBypassOfferAvailable(snapshot: snapshot) else {
+            return
+        }
+        DevTypeLog.permission.notice(
+            "[Permission] onboarding advancing past Input Monitoring without a grant (request already attempted)"
+        )
+        autoAdvancePausedStep = nil
+        skippedInputMonitoringAutomatically = false
+        step = Self.nextActionableStep(after: .inputMonitoring, snapshot: snapshot)
+        lastObservedSnapshot = snapshot
+        clearDragCompanionTracking()
+        transientHint = nil
+        render()
+        PermissionCoordinator.shared.refresh()
     }
 
     /// The limited-mode deferral (banner + "Open Home (Limited Mode)") is offered on Step 3 only
