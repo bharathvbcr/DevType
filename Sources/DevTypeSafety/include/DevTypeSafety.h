@@ -42,6 +42,18 @@ NSException *_Nullable DTMakeKeyAndOrderFrontCatchingException(NSWindow *window)
 /// partial; the caller is expected to log what it caught.
 NSException *_Nullable DTOrderFrontRegardlessCatchingException(NSWindow *window);
 
+/// Makes an already-ordered `window` key without ordering it, returning any
+/// `NSException` raised while it does instead of letting the process abort.
+///
+/// Same constraint as `DTMakeKeyAndOrderFrontCatchingException`: the raiser
+/// must not cross a Swift frame. Its `@try` calls only `[window makeKeyWindow]`;
+/// it never orders. For a non-activating panel that takes key only on an explicit
+/// user request (the voice HUD's keyboard focus), after
+/// `DTOrderFrontRegardlessCatchingException` has ordered it.
+///
+/// Returns `nil` on success.
+NSException *_Nullable DTMakeKeyCatchingException(NSWindow *window);
+
 /// Key-value-codes `value` onto `object` for `key`, returning whether the write
 /// landed instead of letting the process abort.
 ///

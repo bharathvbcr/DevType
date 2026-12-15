@@ -1,5 +1,14 @@
 #import "DevTypeSafety.h"
 
+NSException *DTMakeKeyCatchingException(NSWindow *window) {
+    @try {
+        [window makeKeyWindow];
+    } @catch (NSException *exception) {
+        return exception;
+    }
+    return nil;
+}
+
 NSException *DTMakeKeyAndOrderFrontCatchingException(NSWindow *window) {
     @try {
         [window makeKeyAndOrderFront:nil];
