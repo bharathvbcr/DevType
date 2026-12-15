@@ -702,4 +702,109 @@ final class LibraryPackageTests: XCTestCase {
             atPath: looseFolder.appendingPathComponent(LibraryPackage.injectionPoliciesFileName).path
         ), "a loose synced .json library never receives delivery rules")
     }
+
+    func testSecretSyncVaultDigestTrackingAndExternalChangeReconcilesWithoutEchoLoop() throws {
+        let pkg = LibraryPackage.packageURL(in: try makeSubdir("external-syncvault-pkg"))
+        try LibraryPackage.ensurePackageStructure(at: pkg)
+        let passphrase = "correct-horse-battery-staple"
+        let fastIterations = SecretSyncVault.minimumIterations
+
+        let supportDir = try makeSubdir("external-syncvault-support")
+        let secretStore = SecretStore(backing: InMemorySecretBackingStore())
+        let store = SnippetStore(
+            location: .init(
+                fileURL: LibraryPackage.snippetsFileURL(in: pkg),
+                expectsExistingLibrary: false
+            ),
+            deviceDefaults: defaults,
+            localSupportDirectory: supportDir,
+            watcherFactory: { _ in nil },
+            secretStore: secretStore
+        )
+
+        let t1 = Date(timeIntervalSince1970: 1_700_000_000)
+        let t2 = Date(timeIntervalSince1970: 1_700_000_100)
+        let secret1 = SecretModel(id: UUID(), title: "API Key", label: "prod", createdAt: t1, updatedAt: t1)
+        let secret2 = SecretModel(id: UUID(), title: "Old Token", label: "legacy", createdAt: t1, updatedAt: t1)
+        _ = secretStore.store("value-v1", for: secret1.id)
+        _ = secretStore.store("delete-me", for: secret2.id)
+        _ = store.mutateGroups { groups in
+            var doc = SnippetDocument(groups: groups)
+            doc.secrets = [secret1, secret2]
+            groups = doc.transactionGroups
+            return true
+        }
+
+        // Enabling sync records the written vault digest so self-writes do not trigger echo reloads.
+        _ = try SecretSyncVault.enableSync(
+            in: pkg,
+            passphrase: passphrase,
+            snippetStore: store,
+            secretStore: secretStore,
+            iterations: fastIterations,
+            now: t1
+        )
+        let initialDigest = try XCTUnwrap(SecretSyncVault.currentVaultDigest(in: pkg))
+        XCTAssertEqual(SecretSyncVault.lastKnownVaultDigest(for: pkg), initialDigest)
+        XCTAssertFalse(SecretSyncVault.hasExternalVaultChange(in: pkg))
+
+        // Simulate another Mac delivering an updated secrets.syncvault into the synced package.
+        var rotatedSecret1 = secret1
+        rotatedSecret1.updatedAt = t2
+        let remoteBytes = try SecretSyncVault.encrypt(
+            records: [
+                .live(secret: rotatedSecret1, value: "value-v2"),
+                .tombstone(id: secret2.id, deletedAt: t2)
+            ],
+            passphrase: passphrase,
+            iterations: fastIterations,
+            now: t2
+        )
+        try FilePermissions.atomicWrite(remoteBytes, to: LibraryPackage.secretSyncVaultURL(in: pkg))
+        let remoteDigest = try XCTUnwrap(SecretSyncVault.currentVaultDigest(in: pkg))
+        XCTAssertNotEqual(remoteDigest, initialDigest)
+        XCTAssertTrue(SecretSyncVault.hasExternalVaultChange(in: pkg))
+
+        // Trigger external change detection on coalesceQueue; it must reconcile outside rmwLock.
+        store.externalChangeDetected()
+
+        let deadline = Date().addingTimeInterval(5.0)
+        while Date() < deadline {
+            if secretStore.secret(for: secret1.id) == "value-v2",
+               secretStore.secret(for: secret2.id) == nil,
+               store.loadSecrets().map(\.id) == [secret1.id],
+               !SecretSyncVault.hasExternalVaultChange(in: pkg) {
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+
+        XCTAssertEqual(secretStore.secret(for: secret1.id), "value-v2")
+        XCTAssertNil(secretStore.secret(for: secret2.id))
+        XCTAssertEqual(store.loadSecrets().map(\.id), [secret1.id])
+        XCTAssertEqual(SecretSyncVault.lastKnownVaultDigest(for: pkg), remoteDigest)
+        XCTAssertFalse(
+            SecretSyncVault.hasExternalVaultChange(in: pkg),
+            "Reconciled digest must match disk so subsequent watcher events do not loop."
+        )
+
+        // Locking clears the tracked digest and disables external vault reconciliation.
+        SecretSyncVault.lock(packageURL: pkg)
+        XCTAssertNil(SecretSyncVault.lastKnownVaultDigest(for: pkg))
+        XCTAssertFalse(SecretSyncVault.hasExternalVaultChange(in: pkg))
+
+        // Re-unlocking and disabling sync also clears the tracked digest.
+        _ = try SecretSyncVault.reconcileFromPackage(
+            at: pkg,
+            passphrase: passphrase,
+            snippetStore: store,
+            secretStore: secretStore,
+            iterations: fastIterations,
+            now: t2
+        )
+        XCTAssertEqual(SecretSyncVault.lastKnownVaultDigest(for: pkg), remoteDigest)
+        try SecretSyncVault.disableSync(in: pkg)
+        XCTAssertNil(SecretSyncVault.lastKnownVaultDigest(for: pkg))
+        XCTAssertFalse(SecretSyncVault.hasExternalVaultChange(in: pkg))
+    }
 }

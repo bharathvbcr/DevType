@@ -928,4 +928,114 @@ final class SnippetEditTransactionTests: XCTestCase {
         XCTAssertEqual(receipt.rollback(), .blockedByRemoteChange)
         XCTAssertEqual(store.loadGroups(), newer)
     }
+
+    func testSecretCreationAndRotationPushSyncAfterSecretTransactionExits() {
+        let resources = Resources()
+        var inSecretTransaction = false
+        var access = resources.access()
+        access.performSecretTransaction = { body in
+            inSecretTransaction = true
+            resources.events.append("secret.tx.begin")
+            body()
+            inSecretTransaction = false
+            resources.events.append("secret.tx.end")
+            return true
+        }
+        access.pushSecretSyncIfUnlocked = {
+            XCTAssertFalse(
+                inSecretTransaction,
+                "SecretSyncVault push must run outside performSecretTransaction."
+            )
+            resources.events.append("sync.push")
+        }
+
+        let transaction = SnippetEditTransaction(resources: access)
+        let secretID = UUID()
+        let created = snippet(id: secretID, isSecret: true, replacement: "")
+        let createOutcome = transaction.save(
+            snippet: created,
+            existing: nil,
+            pickedImageURL: nil,
+            secretIntent: .set("value-v1"),
+            groupID: nil,
+            persist: receipt(resources)
+        )
+        XCTAssertEqual(createOutcome, .committed)
+        XCTAssertEqual(resources.events.suffix(3), ["library.finalize", "secret.tx.end", "sync.push"])
+
+        resources.events.removeAll()
+        let rotateOutcome = transaction.save(
+            snippet: created,
+            existing: created,
+            pickedImageURL: nil,
+            secretIntent: .set("value-v2"),
+            groupID: nil,
+            persist: receipt(resources)
+        )
+        XCTAssertEqual(rotateOutcome, .committed)
+        XCTAssertEqual(resources.events.suffix(3), ["library.finalize", "secret.tx.end", "sync.push"])
+    }
+
+    func testSecretRemovalRecordsTombstoneAndPushesOnlyOnCommittedCleanup() {
+        let resources = Resources()
+        let secretID = UUID()
+        resources.secrets[secretID] = "secret-value"
+        var recordedDeletions: [UUID] = []
+        var pushCount = 0
+        var inSecretTransaction = false
+
+        var access = resources.access()
+        access.performSecretTransaction = { body in
+            inSecretTransaction = true
+            body()
+            inSecretTransaction = false
+            return true
+        }
+        access.recordSecretDeletion = { id in
+            recordedDeletions.append(id)
+            resources.events.append("sync.tombstone")
+        }
+        access.pushSecretSyncIfUnlocked = {
+            XCTAssertFalse(inSecretTransaction)
+            pushCount += 1
+            resources.events.append("sync.push")
+        }
+
+        // Failed secret removal rolls back and must neither record a tombstone nor push.
+        resources.failSecretRemove = true
+        let failingTransaction = SnippetEditTransaction(resources: access)
+        let existingSecret = snippet(id: secretID, isSecret: true, replacement: "")
+        let downgraded = snippet(id: secretID, isSecret: false, replacement: "plain")
+        let failedOutcome = failingTransaction.save(
+            snippet: downgraded,
+            existing: existingSecret,
+            pickedImageURL: nil,
+            secretIntent: .remove,
+            groupID: nil,
+            persist: receipt(resources)
+        )
+        XCTAssertEqual(failedOutcome, .failed(.commitCleanup))
+        XCTAssertTrue(recordedDeletions.isEmpty)
+        XCTAssertEqual(pushCount, 0)
+
+        // Committed removal records the deletion tombstone and pushes after the lock exits.
+        resources.failSecretRemove = false
+        resources.events.removeAll()
+        let succeedingTransaction = SnippetEditTransaction(resources: access)
+        let committedOutcome = succeedingTransaction.save(
+            snippet: downgraded,
+            existing: existingSecret,
+            pickedImageURL: nil,
+            secretIntent: .remove,
+            groupID: nil,
+            persist: receipt(resources)
+        )
+        XCTAssertEqual(committedOutcome, .committed)
+        XCTAssertEqual(recordedDeletions, [secretID])
+        XCTAssertEqual(pushCount, 1)
+        XCTAssertEqual(
+            resources.events.suffix(3),
+            ["sync.tombstone", "library.finalize", "sync.push"]
+        )
+    }
 }
