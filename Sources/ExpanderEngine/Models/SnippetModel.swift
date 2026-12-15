@@ -264,6 +264,12 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
     /// True when this snippet pastes an image instead of text.
     public var isImageSnippet: Bool { !isSecret && !imagePath.isEmpty }
 
+    /// True when this snippet runs an on-device AI transform on selected text rather than
+    /// expanding literal replacement text.
+    public var isAITransformSnippet: Bool {
+        !isSecret && !aiTransform.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     /// Effective format used during expansion and editor presentation.
     public var effectiveContentFormat: ContentFormat {
         isPlainText ? .plainText : (contentFormat ?? .plainText)

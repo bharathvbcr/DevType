@@ -128,8 +128,27 @@ extension AppDelegate {
             }
             handlePaletteNavigation(target, sourceApp: sourceApp, selection: selection)
 
+        case .openTranscriptionStudio:
+            if !command.isEphemeral {
+                CommandUsageStatsStore.shared.recordUsage(for: command.id)
+            }
+            openTranscriptionStudio(nil)
+
         case .ignore:
-            return
+            let message: String
+            switch command.action {
+            case .clipboard:
+                message = loc.s("palette.tool.clipboard.empty")
+            case .date, .generate, .insert:
+                message = loc.s("palette.copy.empty")
+            default:
+                message = loc.s("palette.copy.unavailable")
+            }
+            ToastPanel.show(
+                message,
+                symbol: "exclamationmark.triangle.fill",
+                preempt: true
+            )
         }
     }
 
