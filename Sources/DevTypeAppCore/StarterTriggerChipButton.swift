@@ -3,7 +3,7 @@ import ExpanderEngine
 
 /// Interactive monospace trigger chip used in the onboarding Done sandbox and the Home
 /// Try Typing scratchpad. Shows the trigger keyword and displays its expansion preview on hover.
-final class StarterTriggerChipButton: NSButton {
+final class StarterTriggerChipButton: NSButton, ThemeReactive {
     let snippet: SnippetModel
 
     // `dynamic`: see CapsuleButton.isEnabled.
@@ -33,11 +33,13 @@ final class StarterTriggerChipButton: NSButton {
 
     private var trackingAreaRef: NSTrackingArea?
     private let focusRing = DevTypeFocusRing()
+    private var lastSnapshot: ThemeSnapshot
 
     var isShowingFocusRing: Bool { focusRing.shouldDraw(for: self) }
 
     init(snippet: SnippetModel, target: AnyObject?, action: Selector?) {
         self.snippet = snippet
+        self.lastSnapshot = ThemeEngine.shared.snapshot
         super.init(frame: .zero)
         self.title = snippet.triggerKeyword
         self.target = target
@@ -45,7 +47,7 @@ final class StarterTriggerChipButton: NSButton {
         isBordered = false
         wantsLayer = true
         focusRingType = .none
-        font = DevTypeTheme.mono(.caption, .medium)
+        font = lastSnapshot.font(for: .caption, weight: .medium, family: .monospaced)
         translatesAutoresizingMaskIntoConstraints = false
 
         let preview = SnippetOneLinePreview.text(snippet.replacementText)
@@ -61,6 +63,7 @@ final class StarterTriggerChipButton: NSButton {
         setContentCompressionResistancePriority(.required, for: .horizontal)
         setContentCompressionResistancePriority(.required, for: .vertical)
 
+        ThemeEngine.shared.register(self, applyImmediately: false)
         updateAppearance()
     }
 
@@ -137,29 +140,37 @@ final class StarterTriggerChipButton: NSButton {
         layer?.cornerRadius = bounds.height / 2
     }
 
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        lastSnapshot = snapshot
+        font = snapshot.font(for: .caption, weight: .medium, family: .monospaced)
+        updateAppearance()
+        invalidateIntrinsicContentSize()
+        needsDisplay = true
+    }
+
     private func updateAppearance() {
         // swiftlint:disable no_raw_layer_cgcolor
         dtPerformWithEffectiveAppearance {
             layer?.cornerRadius = max(bounds.height / 2, 12)
-            layer?.borderWidth = 1
+            layer?.borderWidth = lastSnapshot.borderWidth
             alphaValue = isEnabled ? 1.0 : 0.45
 
             let textColor: NSColor
             if !isEnabled {
-                layer?.backgroundColor = DevTypeTheme.contrastOverlay(0.03).cgColor
+                layer?.backgroundColor = DevTypeTheme.subtleControlFill.cgColor
                 layer?.borderColor = DevTypeTheme.hairline.cgColor
                 textColor = DevTypeTheme.textTertiary
             } else if isChipSelected {
-                layer?.backgroundColor = DevTypeTheme.accent.withAlphaComponent(0.20).cgColor
+                layer?.backgroundColor = DevTypeTheme.starterChipSelectedFill.cgColor
                 layer?.borderColor = DevTypeTheme.accent.cgColor
                 textColor = DevTypeTheme.accentBright
             } else if isHovered {
-                layer?.backgroundColor = DevTypeTheme.contrastOverlay(0.08).cgColor
-                layer?.borderColor = DevTypeTheme.accent.withAlphaComponent(0.65).cgColor
+                layer?.backgroundColor = DevTypeTheme.subtleControlFillHover.cgColor
+                layer?.borderColor = DevTypeTheme.starterChipBorderHover.cgColor
                 textColor = DevTypeTheme.textPrimary
             } else {
-                layer?.backgroundColor = DevTypeTheme.contrastOverlay(0.05).cgColor
-                layer?.borderColor = DevTypeTheme.accent.withAlphaComponent(0.35).cgColor
+                layer?.backgroundColor = DevTypeTheme.subtleControlFill.cgColor
+                layer?.borderColor = DevTypeTheme.starterChipBorder.cgColor
                 textColor = DevTypeTheme.textSecondary
             }
 
@@ -168,7 +179,7 @@ final class StarterTriggerChipButton: NSButton {
             attributedTitle = NSAttributedString(
                 string: title,
                 attributes: [
-                    .font: DevTypeTheme.mono(.caption, .medium),
+                    .font: lastSnapshot.font(for: .caption, weight: .medium, family: .monospaced),
                     .foregroundColor: textColor,
                     .paragraphStyle: paragraph
                 ]

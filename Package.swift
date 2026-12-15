@@ -74,6 +74,9 @@ let package = Package(
         .target(
             name: "DevTypeAppCore",
             dependencies: ["ExpanderEngine", "DevTypeSafety"],
+            resources: [
+                .process("Resources")
+            ],
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("AVFoundation"),

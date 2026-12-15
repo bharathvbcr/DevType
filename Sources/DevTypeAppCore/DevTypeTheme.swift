@@ -40,6 +40,30 @@ enum DevTypeTheme {
     // track live should draw with NSColor, or rebuild on
     // `viewDidChangeEffectiveAppearance`.
 
+    /// Name of the SwiftPM resource bundle carrying `DevTypeAppCore`'s compiled Asset Catalog.
+    static let resourceBundleName = "DevType_DevTypeAppCore"
+
+    /// Locates `DevType_DevTypeAppCore.bundle` in both packaged `.app` builds (`Contents/Resources`)
+    /// and SwiftPM build/test trees (`Bundle.module`).
+    static func resourceBundle() -> Bundle {
+        let file = resourceBundleName + ".bundle"
+        let candidates = [Bundle.main.resourceURL, Bundle.main.bundleURL]
+        for candidate in candidates {
+            if let url = candidate?.appendingPathComponent(file), let bundle = Bundle(url: url) {
+                return bundle
+            }
+        }
+        return Bundle.module
+    }
+
+    private static let colorBundle: Bundle = resourceBundle()
+
+    /// Loads a four-appearance Asset Catalog color (Light, Dark, High Contrast Light,
+    /// High Contrast Dark) from `Colors.xcassets`, falling back if the resource is missing.
+    static func catalogColor(_ name: String, fallback: NSColor) -> NSColor {
+        NSColor(named: NSColor.Name(name), bundle: colorBundle) ?? fallback
+    }
+
     /// Builds a two-variant dynamic colour.
     static func dynamic(_ name: String, light: NSColor, dark: NSColor) -> NSColor {
         NSColor(name: NSColor.Name("devtype." + name)) { appearance in
@@ -58,164 +82,245 @@ enum DevTypeTheme {
         )
     }
 
-    static let accent = dynamic(
+    static let accent = catalogColor(
         "accent",
-        light: NSColor(calibratedRed: 0.73, green: 0.11, blue: 0.11, alpha: 1.0), // #BA1C1C — AA on white
-        dark: NSColor(calibratedRed: 0.86, green: 0.15, blue: 0.15, alpha: 1.0)   // #DC2626
+        fallback: dynamic(
+            "accent",
+            light: NSColor(calibratedRed: 0.73, green: 0.11, blue: 0.11, alpha: 1.0),
+            dark: NSColor(calibratedRed: 0.86, green: 0.15, blue: 0.15, alpha: 1.0)
+        )
     )
-    static let accentBright = dynamic(
+    static let accentBright = catalogColor(
         "accentBright",
-        light: NSColor(calibratedRed: 0.80, green: 0.13, blue: 0.11, alpha: 1.0),
-        dark: NSColor(calibratedRed: 0.95, green: 0.29, blue: 0.24, alpha: 1.0)   // #F24A3D
+        fallback: dynamic(
+            "accentBright",
+            light: NSColor(calibratedRed: 0.80, green: 0.13, blue: 0.11, alpha: 1.0),
+            dark: NSColor(calibratedRed: 0.95, green: 0.29, blue: 0.24, alpha: 1.0)
+        )
     )
-    static let accentDeep = dynamic(
+    static let accentDeep = catalogColor(
         "accentDeep",
-        light: NSColor(calibratedRed: 0.40, green: 0.05, blue: 0.05, alpha: 1.0),
-        dark: NSColor(calibratedRed: 0.48, green: 0.07, blue: 0.07, alpha: 1.0)   // #7A1212
+        fallback: dynamic(
+            "accentDeep",
+            light: NSColor(calibratedRed: 0.40, green: 0.05, blue: 0.05, alpha: 1.0),
+            dark: NSColor(calibratedRed: 0.48, green: 0.07, blue: 0.07, alpha: 1.0)
+        )
     )
-    static let accentMid = dynamic(
+    static let accentMid = catalogColor(
         "accentMid",
-        light: NSColor(calibratedRed: 0.58, green: 0.09, blue: 0.09, alpha: 1.0),
-        dark: NSColor(calibratedRed: 0.68, green: 0.11, blue: 0.10, alpha: 1.0)   // #AD1C1A
+        fallback: dynamic(
+            "accentMid",
+            light: NSColor(calibratedRed: 0.58, green: 0.09, blue: 0.09, alpha: 1.0),
+            dark: NSColor(calibratedRed: 0.68, green: 0.11, blue: 0.10, alpha: 1.0)
+        )
     )
 
-    static let windowBackground = dynamic(
+    static let windowBackground = catalogColor(
         "windowBackground",
-        light: NSColor(calibratedRed: 0.968, green: 0.960, blue: 0.956, alpha: 1.0), // #F7F5F4
-        dark: NSColor(calibratedRed: 0.055, green: 0.026, blue: 0.022, alpha: 1.0)   // #0E0706
+        fallback: dynamic(
+            "windowBackground",
+            light: NSColor(calibratedRed: 0.968, green: 0.960, blue: 0.956, alpha: 1.0),
+            dark: NSColor(calibratedRed: 0.055, green: 0.026, blue: 0.022, alpha: 1.0)
+        )
     )
-    static let cardBackground = dynamic(
+    static let cardBackground = catalogColor(
         "cardBackground",
-        light: NSColor(calibratedWhite: 0, alpha: 0.045),
-        dark: NSColor(calibratedWhite: 1, alpha: 0.055)
+        fallback: dynamic(
+            "cardBackground",
+            light: NSColor(calibratedWhite: 0, alpha: 0.045),
+            dark: NSColor(calibratedWhite: 1, alpha: 0.055)
+        )
     )
-    static let cardBackgroundSolid = dynamic(
+    static let cardBackgroundSolid = catalogColor(
         "cardBackgroundSolid",
-        light: NSColor(calibratedRed: 1.0, green: 0.995, blue: 0.99, alpha: 1.0),
-        dark: NSColor(calibratedRed: 0.125, green: 0.067, blue: 0.055, alpha: 1.0)   // #20110E
+        fallback: dynamic(
+            "cardBackgroundSolid",
+            light: NSColor(calibratedRed: 1.0, green: 0.995, blue: 0.99, alpha: 1.0),
+            dark: NSColor(calibratedRed: 0.125, green: 0.067, blue: 0.055, alpha: 1.0)
+        )
     )
-    /// §5.2: Increase Contrast strengthens the rule instead of ignoring the setting.
-    static var hairline: NSColor {
-        DevTypeAccessibility.increaseContrast
-            ? contrastOverlay(0.34)
-            : contrastOverlay(0.10)
-    }
+    /// §5.2: Increase Contrast strengthens the rule via Asset Catalog High Contrast appearances.
+    static let hairline = catalogColor(
+        "hairline",
+        fallback: contrastOverlay(0.10)
+    )
 
     /// Recessed surface fill for multiline text editors and inset preview blocks.
     /// Warm light inset in Light Mode; deep dark inset in Dark Mode.
-    static let editorWellBackground = dynamic(
+    static let editorWellBackground = catalogColor(
         "editorWellBackground",
-        light: NSColor(calibratedRed: 0.16, green: 0.11, blue: 0.09, alpha: 0.055),
-        dark: NSColor(calibratedWhite: 0, alpha: 0.24)
+        fallback: dynamic(
+            "editorWellBackground",
+            light: NSColor(calibratedRed: 0.16, green: 0.11, blue: 0.09, alpha: 0.055),
+            dark: NSColor(calibratedWhite: 0, alpha: 0.24)
+        )
     )
 
     /// Slightly stronger recessed fill for expansion preview strips, lab editors,
     /// and read-only diagnostic/identity blocks.
-    static let editorWellBackgroundStrong = dynamic(
+    static let editorWellBackgroundStrong = catalogColor(
         "editorWellBackgroundStrong",
-        light: NSColor(calibratedRed: 0.16, green: 0.11, blue: 0.09, alpha: 0.075),
-        dark: NSColor(calibratedWhite: 0, alpha: 0.28)
+        fallback: dynamic(
+            "editorWellBackgroundStrong",
+            light: NSColor(calibratedRed: 0.16, green: 0.11, blue: 0.09, alpha: 0.075),
+            dark: NSColor(calibratedWhite: 0, alpha: 0.28)
+        )
     )
 
     /// Subtle control fill for unselected toggle chips, icon picker cells,
     /// secondary icon buttons, and conflict item containers.
-    static let subtleControlFill = dynamic(
+    static let subtleControlFill = catalogColor(
         "subtleControlFill",
-        light: NSColor(calibratedWhite: 0, alpha: 0.055),
-        dark: NSColor(calibratedWhite: 1, alpha: 0.05)
+        fallback: dynamic(
+            "subtleControlFill",
+            light: NSColor(calibratedWhite: 0, alpha: 0.055),
+            dark: NSColor(calibratedWhite: 1, alpha: 0.05)
+        )
     )
 
     /// Hover fill paired with `subtleControlFill`.
-    static let subtleControlFillHover = dynamic(
+    static let subtleControlFillHover = catalogColor(
         "subtleControlFillHover",
-        light: NSColor(calibratedWhite: 0, alpha: 0.10),
-        dark: NSColor(calibratedWhite: 1, alpha: 0.085)
+        fallback: dynamic(
+            "subtleControlFillHover",
+            light: NSColor(calibratedWhite: 0, alpha: 0.10),
+            dark: NSColor(calibratedWhite: 1, alpha: 0.085)
+        )
     )
 
     /// Subtle control outline for unselected toggle chips and card items.
-    static let subtleControlBorder = dynamic(
+    static let subtleControlBorder = catalogColor(
         "subtleControlBorder",
-        light: NSColor(calibratedWhite: 0, alpha: 0.18),
-        dark: NSColor(calibratedWhite: 1, alpha: 0.13)
+        fallback: dynamic(
+            "subtleControlBorder",
+            light: NSColor(calibratedWhite: 0, alpha: 0.18),
+            dark: NSColor(calibratedWhite: 1, alpha: 0.13)
+        )
     )
 
     /// Hover outline paired with `subtleControlBorder`.
-    static let subtleControlBorderHover = dynamic(
+    static let subtleControlBorderHover = catalogColor(
         "subtleControlBorderHover",
-        light: NSColor(calibratedWhite: 0, alpha: 0.28),
-        dark: NSColor(calibratedWhite: 1, alpha: 0.20)
+        fallback: dynamic(
+            "subtleControlBorderHover",
+            light: NSColor(calibratedWhite: 0, alpha: 0.28),
+            dark: NSColor(calibratedWhite: 1, alpha: 0.20)
+        )
     )
 
     /// High-contrast ring around a selected color swatch so it stays legible
     /// against both light and dark card backgrounds.
-    static let swatchSelectionRing = dynamic(
+    static let swatchSelectionRing = catalogColor(
         "swatchSelectionRing",
-        light: NSColor(calibratedWhite: 0, alpha: 0.85),
-        dark: NSColor(calibratedWhite: 1, alpha: 0.90)
+        fallback: dynamic(
+            "swatchSelectionRing",
+            light: NSColor(calibratedWhite: 0, alpha: 0.85),
+            dark: NSColor(calibratedWhite: 1, alpha: 0.90)
+        )
     )
 
     /// High-contrast keyboard focus ring used when macOS Increase Contrast is enabled.
-    static let focusRingHighContrast = dynamic(
+    static let focusRingHighContrast = catalogColor(
         "focusRingHighContrast",
-        light: NSColor(calibratedWhite: 0, alpha: 0.94),
-        dark: NSColor(calibratedWhite: 1, alpha: 0.96)
+        fallback: dynamic(
+            "focusRingHighContrast",
+            light: NSColor(calibratedWhite: 0, alpha: 0.94),
+            dark: NSColor(calibratedWhite: 1, alpha: 0.96)
+        )
     )
 
     /// Subtle row divider inside snippet lists; strengthens under Increase Contrast.
-    static var rowSeparator: NSColor {
-        DevTypeAccessibility.increaseContrast
-            ? contrastOverlay(0.24)
-            : dynamic(
-                "rowSeparator",
-                light: NSColor(calibratedWhite: 0, alpha: 0.08),
-                dark: NSColor(calibratedWhite: 1, alpha: 0.06)
-            )
-    }
+    static let rowSeparator = catalogColor(
+        "rowSeparator",
+        fallback: dynamic(
+            "rowSeparator",
+            light: NSColor(calibratedWhite: 0, alpha: 0.08),
+            dark: NSColor(calibratedWhite: 1, alpha: 0.06)
+        )
+    )
 
     // §5.3: `textTertiary` was `white @ 0.40` over `#0E0706` ≈ 3:1 — below WCAG AA
     // 4.5:1 at the 10–11pt sizes it is used at (search rows, footer hints, group
     // counts). Raised to ~7:1 in both appearances.
-    static let textPrimary = dynamic(
+    static let textPrimary = catalogColor(
         "textPrimary",
-        light: NSColor(calibratedWhite: 0, alpha: 0.92),
-        dark: NSColor(calibratedWhite: 1, alpha: 0.96)
+        fallback: dynamic(
+            "textPrimary",
+            light: NSColor(calibratedWhite: 0, alpha: 0.92),
+            dark: NSColor(calibratedWhite: 1, alpha: 0.96)
+        )
     )
-    static let textSecondary = dynamic(
+    static let textSecondary = catalogColor(
         "textSecondary",
-        light: NSColor(calibratedWhite: 0, alpha: 0.70),
-        dark: NSColor(calibratedWhite: 1, alpha: 0.74)
+        fallback: dynamic(
+            "textSecondary",
+            light: NSColor(calibratedWhite: 0, alpha: 0.70),
+            dark: NSColor(calibratedWhite: 1, alpha: 0.74)
+        )
     )
-    static let textTertiary = dynamic(
+    static let textTertiary = catalogColor(
         "textTertiary",
-        light: NSColor(calibratedWhite: 0, alpha: 0.62),
-        dark: NSColor(calibratedWhite: 1, alpha: 0.60)
+        fallback: dynamic(
+            "textTertiary",
+            light: NSColor(calibratedWhite: 0, alpha: 0.62),
+            dark: NSColor(calibratedWhite: 1, alpha: 0.60)
+        )
     )
 
-    static let statusGreen = dynamic(
+    static let statusGreen = catalogColor(
         "statusGreen",
-        light: NSColor(calibratedRed: 0.09, green: 0.55, blue: 0.24, alpha: 1.0),
-        dark: NSColor(calibratedRed: 0.19, green: 0.82, blue: 0.35, alpha: 1.0)   // #30D159
+        fallback: dynamic(
+            "statusGreen",
+            light: NSColor(calibratedRed: 0.09, green: 0.55, blue: 0.24, alpha: 1.0),
+            dark: NSColor(calibratedRed: 0.19, green: 0.82, blue: 0.35, alpha: 1.0)
+        )
     )
-    static let statusOrange = dynamic(
+    static let statusOrange = catalogColor(
         "statusOrange",
-        light: NSColor(calibratedRed: 0.68, green: 0.40, blue: 0.02, alpha: 1.0),
-        dark: NSColor(calibratedRed: 1.00, green: 0.62, blue: 0.10, alpha: 1.0)
+        fallback: dynamic(
+            "statusOrange",
+            light: NSColor(calibratedRed: 0.68, green: 0.40, blue: 0.02, alpha: 1.0),
+            dark: NSColor(calibratedRed: 1.00, green: 0.62, blue: 0.10, alpha: 1.0)
+        )
     )
-    static let statusGray = dynamic(
+    static let statusGray = catalogColor(
         "statusGray",
-        light: NSColor(calibratedWhite: 0.42, alpha: 1.0),
-        dark: NSColor(calibratedWhite: 0.62, alpha: 1.0)
+        fallback: dynamic(
+            "statusGray",
+            light: NSColor(calibratedWhite: 0.42, alpha: 1.0),
+            dark: NSColor(calibratedWhite: 0.62, alpha: 1.0)
+        )
     )
     /// Blue used for the Secure Input state (was inlined in AppDelegate).
-    static let statusBlue = dynamic(
+    static let statusBlue = catalogColor(
         "statusBlue",
-        light: NSColor(calibratedRed: 0.06, green: 0.38, blue: 0.80, alpha: 1.0),
-        dark: NSColor(calibratedRed: 0.35, green: 0.65, blue: 1.0, alpha: 1.0)
+        fallback: dynamic(
+            "statusBlue",
+            light: NSColor(calibratedRed: 0.06, green: 0.38, blue: 0.80, alpha: 1.0),
+            dark: NSColor(calibratedRed: 0.35, green: 0.65, blue: 1.0, alpha: 1.0)
+        )
     )
-    static let statusPurple = dynamic(
+    static let statusPurple = catalogColor(
         "statusPurple",
-        light: NSColor(calibratedRed: 0.55, green: 0.20, blue: 0.85, alpha: 1.0),
-        dark: NSColor(calibratedRed: 0.75, green: 0.35, blue: 0.95, alpha: 1.0)
+        fallback: dynamic(
+            "statusPurple",
+            light: NSColor(calibratedRed: 0.55, green: 0.20, blue: 0.85, alpha: 1.0),
+            dark: NSColor(calibratedRed: 0.75, green: 0.35, blue: 0.95, alpha: 1.0)
+        )
+    )
+
+    /// Accent-tinted surface and border tokens for `StarterTriggerChipButton`.
+    static let starterChipSelectedFill = catalogColor(
+        "starterChipSelectedFill",
+        fallback: accent.withAlphaComponent(0.20)
+    )
+    static let starterChipBorder = catalogColor(
+        "starterChipBorder",
+        fallback: accent.withAlphaComponent(0.35)
+    )
+    static let starterChipBorderHover = catalogColor(
+        "starterChipBorderHover",
+        fallback: accent.withAlphaComponent(0.65)
     )
 
     // MARK: Legacy aliases (kept so older call sites compile)
@@ -228,7 +333,7 @@ enum DevTypeTheme {
     static let redGlow      = accent.withAlphaComponent(0.25)
     static let backgroundDark = windowBackground
     static let cardDark     = cardBackgroundSolid
-    static let cardBorder   = hairline
+    static var cardBorder: NSColor { hairline }
     static let textBright   = textPrimary
     static let textMuted    = textSecondary
     static let greenStatus  = statusGreen
@@ -798,12 +903,14 @@ class ThemedSurfaceView: NSView, ThemeReactive {
         borderWidth: CGFloat = 0,
         cornerRadius: CGFloat = 0,
         masksToBounds: Bool = false,
-        observesDisplayOptions: Bool = false
+        observesDisplayOptions: Bool = true
     ) {
         self.init(frame: frameRect)
         self.backgroundColorProvider = background
         self.borderColorProvider = border
-        self.borderWidthProvider = borderWidth > 0 ? { borderWidth } : nil
+        self.borderWidthProvider = borderWidth > 0 ? {
+            borderWidth * ThemeEngine.currentSnapshot.borderWidth
+        } : nil
         layer?.cornerRadius = cornerRadius
         layer?.masksToBounds = masksToBounds
         if observesDisplayOptions {
@@ -879,6 +986,9 @@ final class ThemedImageView: NSImageView, ThemeReactive {
     var borderColorProvider: (() -> NSColor?)? {
         didSet { applyThemeColors() }
     }
+    var borderWidthProvider: (() -> CGFloat)? {
+        didSet { applyThemeColors() }
+    }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -891,14 +1001,19 @@ final class ThemedImageView: NSImageView, ThemeReactive {
         borderWidth: CGFloat = 1,
         cornerRadius: CGFloat = 0,
         masksToBounds: Bool = false,
-        observesDisplayOptions: Bool = false
+        observesDisplayOptions: Bool = true
     ) {
         self.init(frame: .zero)
         self.backgroundColorProvider = background
         self.borderColorProvider = border
+        self.borderWidthProvider = borderWidth > 0 ? {
+            borderWidth * ThemeEngine.currentSnapshot.borderWidth
+        } : nil
         layer?.cornerRadius = cornerRadius
         layer?.masksToBounds = masksToBounds
-        layer?.borderWidth = borderWidth
+        if borderWidth <= 0 {
+            layer?.borderWidth = 0
+        }
         if observesDisplayOptions {
             ThemeEngine.shared.register(self, applyImmediately: false)
         }
@@ -922,6 +1037,9 @@ final class ThemedImageView: NSImageView, ThemeReactive {
             if let backgroundColorProvider {
                 layer?.backgroundColor = backgroundColorProvider()?.cgColor
             }
+            if let borderWidthProvider {
+                layer?.borderWidth = borderWidthProvider()
+            }
             if let borderColorProvider {
                 layer?.borderColor = borderColorProvider()?.cgColor
             }
@@ -941,6 +1059,9 @@ final class ThemedButton: NSButton, ThemeReactive {
     var borderColorProvider: (() -> NSColor?)? {
         didSet { applyThemeColors() }
     }
+    var borderWidthProvider: (() -> CGFloat)? {
+        didSet { applyThemeColors() }
+    }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -953,13 +1074,18 @@ final class ThemedButton: NSButton, ThemeReactive {
         border: (() -> NSColor?)? = nil,
         borderWidth: CGFloat = 0,
         cornerRadius: CGFloat = 0,
-        observesDisplayOptions: Bool = false
+        observesDisplayOptions: Bool = true
     ) {
         self.init(frame: .zero)
         self.backgroundColorProvider = background
         self.borderColorProvider = border
+        self.borderWidthProvider = borderWidth > 0 ? {
+            borderWidth * ThemeEngine.currentSnapshot.borderWidth
+        } : nil
         layer?.cornerRadius = cornerRadius
-        layer?.borderWidth = borderWidth
+        if borderWidth <= 0 {
+            layer?.borderWidth = 0
+        }
         if observesDisplayOptions {
             ThemeEngine.shared.register(self, applyImmediately: false)
         }
@@ -1010,6 +1136,9 @@ final class ThemedButton: NSButton, ThemeReactive {
             if let backgroundColorProvider {
                 layer?.backgroundColor = backgroundColorProvider()?.cgColor
             }
+            if let borderWidthProvider {
+                layer?.borderWidth = borderWidthProvider()
+            }
             if let borderColorProvider {
                 layer?.borderColor = borderColorProvider()?.cgColor
             }
@@ -1022,6 +1151,9 @@ final class ThemedScrollView: NSScrollView, ThemeReactive {
     var borderColorProvider: (() -> NSColor?)? {
         didSet { applyThemeColors() }
     }
+    var borderWidthProvider: (() -> CGFloat)? {
+        didSet { applyThemeColors() }
+    }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -1032,12 +1164,17 @@ final class ThemedScrollView: NSScrollView, ThemeReactive {
         border: (() -> NSColor?)?,
         borderWidth: CGFloat = 1,
         cornerRadius: CGFloat = 0,
-        observesDisplayOptions: Bool = false
+        observesDisplayOptions: Bool = true
     ) {
         self.init(frame: .zero)
         self.borderColorProvider = border
+        self.borderWidthProvider = borderWidth > 0 ? {
+            borderWidth * ThemeEngine.currentSnapshot.borderWidth
+        } : nil
         layer?.cornerRadius = cornerRadius
-        layer?.borderWidth = borderWidth
+        if borderWidth <= 0 {
+            layer?.borderWidth = 0
+        }
         if observesDisplayOptions {
             ThemeEngine.shared.register(self, applyImmediately: false)
         }
@@ -1058,6 +1195,9 @@ final class ThemedScrollView: NSScrollView, ThemeReactive {
 
     func applyThemeColors() {
         dtPerformWithEffectiveAppearance {
+            if let borderWidthProvider {
+                layer?.borderWidth = borderWidthProvider()
+            }
             if let borderColorProvider {
                 layer?.borderColor = borderColorProvider()?.cgColor
             }

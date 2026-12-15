@@ -731,7 +731,7 @@ final class InlineSearchController: NSViewController, NSTableViewDataSource, NST
         searchField.textColor = DevTypeTheme.textPrimary
         searchField.isBezeled = false
         searchField.drawsBackground = false
-        searchField.focusRingType = .none
+        searchField.focusRingType = .exterior
 
         let escCap = KeyCapView("esc")
         root.addSubview(magnifier)

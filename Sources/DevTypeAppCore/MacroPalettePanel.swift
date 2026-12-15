@@ -318,7 +318,7 @@ final class MacroPaletteController: AccessiblePanelController,
         searchField.textColor = DevTypeTheme.textPrimary
         searchField.isBezeled = false
         searchField.drawsBackground = false
-        searchField.focusRingType = .none
+        searchField.focusRingType = .exterior
         // §4: the visual caption is a separate view, so VoiceOver cannot infer it.
         searchField.setAccessibilityLabel(loc.s("ax.macroPalette.search"))
 
