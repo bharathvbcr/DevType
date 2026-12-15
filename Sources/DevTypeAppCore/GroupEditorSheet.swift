@@ -418,6 +418,7 @@ final class GroupEditorController: NSViewController, ModalSheetDirtyStateCheckin
         nameField.stringValue = existing?.name ?? ""
         // §4: the caption is a separate label, so VoiceOver cannot infer it.
         nameField.setAccessibilityLabel(loc.s("ax.groupeditor.name"))
+        nameField.identifier = NSUserInterfaceItemIdentifier("groupeditor.nameField")
         body.addSubview(nameCaption)
         body.addSubview(nameField)
 
@@ -920,10 +921,12 @@ final class GroupEditorController: NSViewController, ModalSheetDirtyStateCheckin
         // §4: a visually-only error is invisible to VoiceOver.
         errorLabel.setAccessibilityValue(message)
         view.layoutSubtreeIfNeeded()
-        let animation = CAKeyframeAnimation(keyPath: "transform.translation.x")
-        animation.values = [0, -6, 5, -3, 2, 0]
-        animation.duration = 0.32
-        nameField.wantsLayer = true
-        nameField.layer?.add(animation, forKey: "devtype.shake")
+        if !DevTypeAccessibility.reduceMotion {
+            let animation = CAKeyframeAnimation(keyPath: "transform.translation.x")
+            animation.values = [0, -6, 5, -3, 2, 0]
+            animation.duration = 0.32
+            nameField.wantsLayer = true
+            nameField.layer?.add(animation, forKey: "devtype.shake")
+        }
     }
 }

@@ -1,4 +1,5 @@
 import AppKit
+import ExpanderEngine
 import SourceTreeTestSupport
 import XCTest
 @testable import DevTypeAppCore
@@ -698,6 +699,182 @@ final class ThemeEngineTests: XCTestCase {
             "AIPreviewController.applyTheme must re-render plain result text at the updated text scale"
         )
         AIPreviewPanel.close()
+    }
+
+    // MARK: - Reduce Motion Guards
+
+    func testExpansionStageViewCaretAnimationRespectsReduceMotionLiveToggles() throws {
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(reduceMotion: false))
+        let stage = ExpansionStageView(frame: NSRect(x: 0, y: 0, width: 480, height: 60))
+        let window = hostInWindow(stage)
+        _ = window
+
+        let caret = try XCTUnwrap(
+            findViews(ofType: NSView.self, in: stage).first {
+                $0.identifier == NSUserInterfaceItemIdentifier("editor.stage.caret")
+            }
+        )
+        XCTAssertNotNil(
+            caret.layer?.animation(forKey: "devtype.caret"),
+            "ExpansionStageView caret should blink when Reduce Motion is off"
+        )
+
+        caret.layer?.opacity = 0.25
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(reduceMotion: true))
+        XCTAssertNil(
+            caret.layer?.animation(forKey: "devtype.caret"),
+            "ExpansionStageView must remove caret blink animation when Reduce Motion is enabled"
+        )
+        XCTAssertEqual(
+            caret.layer?.opacity ?? 0,
+            1.0,
+            accuracy: 0.001,
+            "ExpansionStageView must restore caret opacity to 1.0 when stopping blink mid-cycle"
+        )
+
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(reduceMotion: false))
+        XCTAssertNotNil(
+            caret.layer?.animation(forKey: "devtype.caret"),
+            "ExpansionStageView must restore caret blink animation when Reduce Motion is disabled"
+        )
+
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(reduceMotion: true))
+        let staticStage = ExpansionStageView(frame: NSRect(x: 0, y: 0, width: 480, height: 60))
+        let staticWindow = hostInWindow(staticStage)
+        _ = staticWindow
+        let staticCaret = try XCTUnwrap(
+            findViews(ofType: NSView.self, in: staticStage).first {
+                $0.identifier == NSUserInterfaceItemIdentifier("editor.stage.caret")
+            }
+        )
+        XCTAssertNil(staticCaret.layer?.animation(forKey: "devtype.caret"))
+        XCTAssertEqual(staticCaret.layer?.opacity ?? 0, 1.0, accuracy: 0.001)
+    }
+
+    func testGroupEditorControllerSuppressesShakeAnimationUnderReduceMotion() throws {
+        let controller = GroupEditorController(
+            existing: nil,
+            loc: .shared,
+            validate: { _ in nil },
+            onFinish: { _ in }
+        )
+        let window = hostInWindow(controller.view)
+        _ = window
+
+        let nameField = try XCTUnwrap(
+            findViews(ofType: GlassTextField.self, in: controller.view).first {
+                $0.identifier == NSUserInterfaceItemIdentifier("groupeditor.nameField")
+            }
+        )
+        let expectedError = LocalizationManager.shared.s("groupeditor.error.emptyName")
+
+        DevTypeAccessibility.reduceMotionOverride = true
+        controller.submitFromKeyboard()
+
+        XCTAssertNil(
+            nameField.layer?.animation(forKey: "devtype.shake"),
+            "GroupEditorController must suppress error shake when Reduce Motion is enabled"
+        )
+        let errorLabel = try XCTUnwrap(
+            findViews(ofType: NSTextField.self, in: controller.view).first {
+                $0.stringValue == expectedError
+            }
+        )
+        XCTAssertFalse(errorLabel.isHidden)
+        XCTAssertEqual(errorLabel.accessibilityValue() as? String, expectedError)
+
+        DevTypeAccessibility.reduceMotionOverride = false
+        controller.submitFromKeyboard()
+        XCTAssertNotNil(
+            nameField.layer?.animation(forKey: "devtype.shake"),
+            "GroupEditorController should attach error shake when Reduce Motion is off"
+        )
+    }
+
+    func testAIPreviewPanelPreservesSpinnerVisibilityAcrossReduceMotionToggles() throws {
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(reduceMotion: true))
+        var deliverPartial: (@Sendable (String?) -> Void)?
+        var deliverCompletion: (@Sendable (Result<String, AITransformError>) -> Void)?
+
+        AIPreviewPanel.present(
+            input: "Original input text",
+            kind: .rewrite,
+            sourceApp: nil,
+            onReplace: { _, _ in },
+            generationRunner: { _, _, _, _, onPartial, _, completion in
+                deliverPartial = onPartial
+                deliverCompletion = completion
+                return AITransformDiscardHandle.unattached()
+            }
+        )
+
+        let panel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? NSPanel }.first {
+                $0.isVisible && $0.canBecomeKey && $0.contentView is GlassContainerView
+            }
+        )
+        let root = try XCTUnwrap(panel.contentView)
+        let indicators = findViews(ofType: NSProgressIndicator.self, in: root)
+        let primarySpinner = try XCTUnwrap(indicators.first)
+        let streamingIndicator = try XCTUnwrap(
+            indicators.first { $0.identifier?.rawValue == "ai.preview.streamingIndicator" }
+        )
+
+        XCTAssertFalse(primarySpinner.isHidden)
+        XCTAssertTrue(streamingIndicator.isHidden)
+
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(reduceMotion: false))
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(reduceMotion: true))
+        XCTAssertFalse(primarySpinner.isHidden)
+        XCTAssertTrue(streamingIndicator.isHidden)
+
+        try XCTUnwrap(deliverPartial)("First streamed chunk")
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+
+        XCTAssertTrue(primarySpinner.isHidden)
+        XCTAssertFalse(streamingIndicator.isHidden)
+
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(reduceMotion: false))
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(reduceMotion: true))
+        XCTAssertTrue(primarySpinner.isHidden)
+        XCTAssertFalse(streamingIndicator.isHidden)
+
+        try XCTUnwrap(deliverCompletion)(.success("First streamed chunk complete"))
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+
+        XCTAssertTrue(primarySpinner.isHidden)
+        XCTAssertTrue(streamingIndicator.isHidden)
+        AIPreviewPanel.close()
+    }
+
+    func testIndeterminateSpinnersAreGuardedByReduceMotion() throws {
+        DevTypeAccessibility.reduceMotionOverride = true
+        let progress = DevTypeProgressPresentation.present(
+            title: "Working",
+            message: "Please wait",
+            window: nil
+        )
+        progress.dismiss()
+
+        let guardedFiles = [
+            "Sources/DevTypeAppCore/AIPreviewPanel.swift",
+            "Sources/DevTypeAppCore/SecretEditorSheet.swift",
+            "Sources/DevTypeAppCore/SnippetEditorSheet+Trigger.swift",
+            "Sources/DevTypeAppCore/AlertPresenter.swift"
+        ]
+        for file in guardedFiles {
+            let source = try SourceTree.text(file)
+            XCTAssertTrue(
+                source.contains("DevTypeAccessibility.reduceMotion"),
+                "\(file) must guard indeterminate spinner animation with DevTypeAccessibility.reduceMotion"
+            )
+        }
+
+        let aiPreviewSource = try SourceTree.text("Sources/DevTypeAppCore/AIPreviewPanel.swift")
+        XCTAssertTrue(
+            aiPreviewSource.contains("snapshot.reduceMotion"),
+            "AIPreviewController.applyTheme(_:) must react to live snapshot.reduceMotion toggles"
+        )
     }
 
     private func findView<T: NSView>(ofType type: T.Type, in root: NSView) -> T? {
