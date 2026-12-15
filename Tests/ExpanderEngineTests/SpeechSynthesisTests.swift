@@ -898,6 +898,254 @@ final class SpeechSynthesisTests: XCTestCase {
         XCTAssertEqual(diagnostics.first?.recoverability, .notRecoverable)
     }
 
+    private final class LockedSynthesisArray<Element: Sendable>: @unchecked Sendable {
+        private let lock = UnfairLock()
+        private var storage: [Element] = []
+
+        func append(_ element: Element) {
+            lock.withLock { storage.append(element) }
+        }
+
+        var values: [Element] {
+            lock.withLock { storage }
+        }
+    }
+
+    func testMissingOutputDeviceFiresPlaybackFailureBeforeIdleAndTerminalDiagnostic() async throws {
+        let recorder = makeIsolatedRecorder()
+        let inspector = SynthesisMockOutputDeviceInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let arbitrator = makeArbitrator(inspector: inspector, recorder: recorder)
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: arbitrator,
+            diagnosticsRecorder: recorder,
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" },
+            routeRecoveryDebounceNanoseconds: 10_000_000,
+            maximumRouteRecoveryAttempts: 3
+        )
+
+        let playbackFailures = LockedSynthesisArray<SpeechSynthesisFailure>()
+        let terminalDiagnostics = LockedSynthesisArray<VoiceTerminalDiagnostic>()
+        let timeline = LockedSynthesisArray<String>()
+        await coordinator.setOnPlaybackFailure { failure in
+            playbackFailures.append(failure)
+            timeline.append("failure")
+        }
+        await coordinator.setOnTerminalDiagnostic { diagnostic in
+            terminalDiagnostics.append(diagnostic)
+            timeline.append("diagnostic")
+        }
+        _ = await coordinator.addStateChangeObserver { state, _ in
+            if state == .idle {
+                timeline.append("idle")
+            }
+        }
+
+        _ = try await coordinator.speak("Audio route disconnect test")
+        inspector.emitRouteChange(AudioDeviceRoute(deviceID: nil, transportType: nil))
+
+        let deadline = Date().addingTimeInterval(2)
+        while await coordinator.currentState != .idle && Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        let state = await coordinator.currentState
+        XCTAssertEqual(state, .idle)
+        XCTAssertEqual(playbackFailures.values, [.outputDeviceUnavailable])
+        XCTAssertEqual(terminalDiagnostics.values.count, 1)
+        XCTAssertEqual(terminalDiagnostics.values.first?.stage, .synthesis)
+        XCTAssertEqual(terminalDiagnostics.values.first?.code, .failure(.deviceChangeInterrupted))
+        XCTAssertEqual(terminalDiagnostics.values.first?.recoverability, .userActionRequired)
+        XCTAssertEqual(
+            timeline.values,
+            ["failure", "diagnostic", "idle"],
+            "Mid-utterance failure and terminal diagnostic must fire before transitioning to .idle"
+        )
+        XCTAssertEqual(
+            SpeechSynthesisFailure.outputDeviceUnavailable.localizationKey,
+            "voice.error.synthesisOutputInterrupted"
+        )
+    }
+
+    func testExhaustedRouteRecoveryFiresPlaybackFailureBeforeIdleAndTerminalDiagnostic() async throws {
+        let recorder = makeIsolatedRecorder()
+        let inspector = SynthesisMockOutputDeviceInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let arbitrator = makeArbitrator(inspector: inspector, recorder: recorder)
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: arbitrator,
+            diagnosticsRecorder: recorder,
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" },
+            routeRecoveryDebounceNanoseconds: 10_000_000,
+            maximumRouteRecoveryAttempts: 1
+        )
+
+        let playbackFailures = LockedSynthesisArray<SpeechSynthesisFailure>()
+        let terminalDiagnostics = LockedSynthesisArray<VoiceTerminalDiagnostic>()
+        let timeline = LockedSynthesisArray<String>()
+        await coordinator.setOnPlaybackFailure { failure in
+            playbackFailures.append(failure)
+            timeline.append("failure")
+        }
+        await coordinator.setOnTerminalDiagnostic { diagnostic in
+            terminalDiagnostics.append(diagnostic)
+            timeline.append("diagnostic")
+        }
+        _ = await coordinator.addStateChangeObserver { state, _ in
+            if state == .idle {
+                timeline.append("idle")
+            }
+        }
+
+        _ = try await coordinator.speak("Retry exhaustion test utterance")
+
+        inspector.emitRouteChange(
+            AudioDeviceRoute(deviceID: 20, transportType: kAudioDeviceTransportTypeUSB)
+        )
+        let recoveryDeadline = Date().addingTimeInterval(2)
+        while backend.spokenCalls.count < 2 && Date() < recoveryDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(backend.spokenCalls.count, 2)
+
+        inspector.emitRouteChange(
+            AudioDeviceRoute(deviceID: 21, transportType: kAudioDeviceTransportTypeBluetooth)
+        )
+        let abortDeadline = Date().addingTimeInterval(2)
+        while await coordinator.currentState != .idle && Date() < abortDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        let state = await coordinator.currentState
+        XCTAssertEqual(state, .idle)
+        XCTAssertEqual(playbackFailures.values, [.routeRecoveryExhausted])
+        XCTAssertEqual(terminalDiagnostics.values.count, 1)
+        XCTAssertEqual(terminalDiagnostics.values.first?.stage, .synthesis)
+        XCTAssertEqual(terminalDiagnostics.values.first?.code, .failure(.deviceChangeInterrupted))
+        XCTAssertEqual(terminalDiagnostics.values.first?.recoverability, .notRecoverable)
+        XCTAssertEqual(timeline.values, ["failure", "diagnostic", "idle"])
+        XCTAssertEqual(
+            SpeechSynthesisFailure.routeRecoveryExhausted.localizationKey,
+            "voice.error.synthesisOutputInterrupted"
+        )
+    }
+
+    func testRecoverySpeakFailureFiresPlaybackFailureBeforeIdleAndTerminalDiagnostic() async throws {
+        let recorder = makeIsolatedRecorder()
+        let inspector = SynthesisMockOutputDeviceInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let arbitrator = makeArbitrator(inspector: inspector, recorder: recorder)
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: arbitrator,
+            diagnosticsRecorder: recorder,
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" },
+            routeRecoveryDebounceNanoseconds: 10_000_000,
+            maximumRouteRecoveryAttempts: 3
+        )
+
+        let playbackFailures = LockedSynthesisArray<SpeechSynthesisFailure>()
+        let terminalDiagnostics = LockedSynthesisArray<VoiceTerminalDiagnostic>()
+        let timeline = LockedSynthesisArray<String>()
+        await coordinator.setOnPlaybackFailure { failure in
+            playbackFailures.append(failure)
+            timeline.append("failure")
+        }
+        await coordinator.setOnTerminalDiagnostic { diagnostic in
+            terminalDiagnostics.append(diagnostic)
+            timeline.append("diagnostic")
+        }
+        _ = await coordinator.addStateChangeObserver { state, _ in
+            if state == .idle {
+                timeline.append("idle")
+            }
+        }
+
+        _ = try await coordinator.speak("Speak failure during route recovery")
+        backend.speakShouldSucceed = false
+        inspector.emitRouteChange(
+            AudioDeviceRoute(deviceID: 25, transportType: kAudioDeviceTransportTypeUSB)
+        )
+
+        let deadline = Date().addingTimeInterval(2)
+        while await coordinator.currentState != .idle && Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        let state = await coordinator.currentState
+        let leaseActive = await arbitrator.isOutputLeaseActive
+        XCTAssertEqual(state, .idle)
+        XCTAssertFalse(leaseActive)
+        XCTAssertEqual(playbackFailures.values, [.synthesizerUnavailable])
+        XCTAssertEqual(terminalDiagnostics.values.count, 1)
+        XCTAssertEqual(terminalDiagnostics.values.first?.stage, .synthesis)
+        XCTAssertEqual(terminalDiagnostics.values.first?.code, .failure(.synthesisFailed))
+        XCTAssertEqual(terminalDiagnostics.values.first?.recoverability, .notRecoverable)
+        XCTAssertEqual(timeline.values, ["failure", "diagnostic", "idle"])
+        XCTAssertEqual(
+            SpeechSynthesisFailure.synthesizerUnavailable.localizationKey,
+            "voice.error.synthesisFailed"
+        )
+    }
+
+    func testStartTimeFailuresPublishTerminalDiagnosticWithoutFiringPlaybackFailure() async {
+        let recorder = makeIsolatedRecorder()
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            diagnosticsRecorder: recorder,
+            isEnabledProvider: { false },
+            preferredLanguageProvider: { "en-US" }
+        )
+
+        let playbackFailures = LockedSynthesisArray<SpeechSynthesisFailure>()
+        let terminalDiagnostics = LockedSynthesisArray<VoiceTerminalDiagnostic>()
+        await coordinator.setOnPlaybackFailure { playbackFailures.append($0) }
+        await coordinator.setOnTerminalDiagnostic { terminalDiagnostics.append($0) }
+
+        do {
+            _ = try await coordinator.speak("Disabled speech")
+            XCTFail("Expected disabled failure")
+        } catch let failure as SpeechSynthesisFailure {
+            XCTAssertEqual(failure, .disabled)
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+
+        do {
+            _ = try await coordinator.speak(secret: SecretModel(title: "API Token"))
+            XCTFail("Expected secretRefused failure")
+        } catch let failure as SpeechSynthesisFailure {
+            XCTAssertEqual(failure, .secretRefused)
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+
+        XCTAssertTrue(
+            playbackFailures.values.isEmpty,
+            "Start-time thrown failures must not trigger the mid-utterance playback failure callback"
+        )
+        XCTAssertEqual(
+            terminalDiagnostics.values.map(\.code),
+            [.failure(.synthesisDisabled), .failure(.synthesisSecretRefused)]
+        )
+    }
+
     func testCoordinatorDefersBehindActiveCaptureAndStopsOnPreemption() async throws {
         let recorder = makeIsolatedRecorder()
         let inspector = SynthesisMockOutputDeviceInspector(

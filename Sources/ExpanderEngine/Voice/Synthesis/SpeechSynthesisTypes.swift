@@ -149,8 +149,9 @@ public enum SpeechSynthesisFailure: Error, Equatable, Sendable {
             return "voice.error.synthesisInputTooLarge"
         case .privacyRouteDenied, .noPermittedVoice, .voiceNotPermitted:
             return "voice.error.synthesisVoiceNotPermitted"
-        case .emptyText, .synthesizerUnavailable, .outputDeviceUnavailable,
-             .routeRecoveryExhausted, .invalidState:
+        case .outputDeviceUnavailable, .routeRecoveryExhausted:
+            return "voice.error.synthesisOutputInterrupted"
+        case .emptyText, .synthesizerUnavailable, .invalidState:
             return "voice.error.synthesisFailed"
         }
     }
