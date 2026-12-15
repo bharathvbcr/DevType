@@ -124,7 +124,7 @@ let package = Package(
             name: "BaselineBench",
             // DevTypeSafety: its AppKit surface orders its window through the ObjC catch, like
             // every other window in Sources (DevTypeSafetyTests scans them all).
-            dependencies: ["BaselineBenchCore", "SafariHarnessCore", "DevTypeSafety"],
+            dependencies: ["BaselineBenchCore", "ExpanderEngine", "SafariHarnessCore", "DevTypeSafety"],
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("ApplicationServices"),
