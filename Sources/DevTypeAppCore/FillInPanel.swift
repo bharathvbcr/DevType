@@ -782,7 +782,11 @@ final class FillInFormController: AccessiblePanelController,
             }
         }
         fieldsStack?.needsLayout = true
-        view.needsLayout = true
+        // `loadView` applies the initial visibility before it assigns `view`; reading `view`
+        // there would call `loadView` again and recurse until the stack overflows.
+        if isViewLoaded {
+            view.needsLayout = true
+        }
         if resize {
             sizeLock?.recalculateSize()
         }

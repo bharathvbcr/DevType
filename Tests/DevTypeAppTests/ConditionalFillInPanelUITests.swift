@@ -113,7 +113,9 @@ final class ConditionalFillInPanelUITests: XCTestCase {
         controller.saveButton.performClick(nil)
         XCTAssertEqual(
             savedTokens.last,
-            "%fillcond:name=Channel:default=Email%%fillbranch:Email%Send email%fillbranch:SMS%Send text%fillcondend%"
+            // FillInBuilder.fillConditional lists every branch label in the header, as
+            // ConditionalSectionsAndScriptBridgeTests pins.
+            "%fillcond:name=Channel:Email:SMS:default=Email%%fillbranch:Email%Send email%fillbranch:SMS%Send text%fillcondend%"
         )
     }
 
