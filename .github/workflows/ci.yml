@@ -152,20 +152,16 @@ jobs:
         run: ./Scripts/ci-swift-lint.sh
 
   benchmark:
-    name: Release benchmarks (macOS 26, advisory)
+    name: Release benchmarks (macOS 26)
     runs-on: macos-26
     timeout-minutes: 30
-    # Advisory until a hosted-runner baseline exists. docs/benchmarks/release-baseline.json
-    # holds local Apple Silicon numbers, and hosted runners share cores and throttle, so a
-    # 2x-over-baseline reading here is not evidence of a regression. The report and step
-    # summary still publish; the blocking gate is DEVTYPE_BENCH=1 ./Scripts/ci-local.sh.
-    # release.yml calls this workflow, so a blocking job here would also hold releases.
-    continue-on-error: true
+    # Blocking headless benchmark gate against the calibrated hosted macOS 26 baseline.
+    # Runs independently of the self-hosted GUI runner so runner maintenance never stalls PRs.
     if: >-
       github.event_name == 'workflow_call' ||
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-benchmarks'))
+      github.event_name == 'pull_request'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -180,11 +176,12 @@ jobs:
       - name: Run release benchmarks
         run: ./Scripts/run-benchmarks.sh --output .build/benchmark-report.json
 
-      - name: Compare against committed baseline
+      - name: Compare against committed hosted baseline
         run: >-
           python3 ./Scripts/check-benchmark-baseline.py
-          --baseline docs/benchmarks/release-baseline.json
+          --baseline docs/benchmarks/hosted-macos-26-baseline.json
           --current .build/benchmark-report.json
+          --strict-new
           --markdown-summary "${GITHUB_STEP_SUMMARY}"
 
       - name: Upload benchmark report
