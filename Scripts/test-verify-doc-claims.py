@@ -46,6 +46,11 @@ class DocClaimsTests(unittest.TestCase):
         swift_file.write_text(MINIMAL_SWIFT, encoding="utf-8")
         (self.repo / "docs/releases").mkdir(parents=True)
         (self.repo / "docs/ARCHITECTURE.md").write_text("# Architecture\n\nClean copy.\n", encoding="utf-8")
+        (self.repo / "docs/PERMISSIONS_GUIDE.md").write_text(
+            "# Permissions\n\nWelcome → Input Monitoring → Accessibility + Post Events → Done.\n"
+            "Click Status Menu → Troubleshooting → Diagnostics… or Permission Recovery….\n",
+            encoding="utf-8",
+        )
 
     def write_report(self, metrics: dict, git_sha: str = "c" * 40) -> Path:
         report = self.repo / "benchmark-report.json"
@@ -169,6 +174,17 @@ class DocClaimsTests(unittest.TestCase):
         self.assertTrue(any("in microseconds" in e for e in errors), errors)
         self.assertTrue(any("zero dropped keystrokes" in e for e in errors), errors)
         self.assertTrue(any("toTable" in e for e in errors), errors)
+
+    def test_retired_permissions_guide_claims_are_rejected(self):
+        self.emit_fixture("v1.2.0")
+        (self.repo / "docs/PERMISSIONS_GUIDE.md").write_text(
+            "Wizard: Welcome → Input Monitoring → Accessibility + Post Events → Verify → Done.\n"
+            "Click Status Menu → Permission Diagnostics for details.\n",
+            encoding="utf-8",
+        )
+        errors = VERIFY.verify_repo(self.repo)
+        self.assertTrue(any("Permission Diagnostics" in e for e in errors), errors)
+        self.assertTrue(any("Verify" in e for e in errors), errors)
 
     def write_manifest(self, version: str) -> None:
         (self.repo / "docs/capabilities.json").write_text(json.dumps({"version": version}), encoding="utf-8")
