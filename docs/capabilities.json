@@ -24,15 +24,18 @@
     ]
   },
   "importers": {
-    "count": 7,
+    "count": 10,
     "formats": [
       { "id": "textExpander", "name": "TextExpander" },
       { "id": "espanso", "name": "Espanso" },
+      { "id": "devTypePackage", "name": "DevType Package" },
       { "id": "devTypeArchive", "name": "DevType Archive" },
       { "id": "devTypeJSON", "name": "DevType JSON" },
       { "id": "raycastJSON", "name": "Raycast JSON" },
       { "id": "csv", "name": "CSV" },
-      { "id": "alfred", "name": "Alfred" }
+      { "id": "alfred", "name": "Alfred" },
+      { "id": "macOSTextReplacement", "name": "macOS Text Replacements" },
+      { "id": "batch", "name": "Multiple Sources" }
     ]
   }
 }

@@ -264,14 +264,17 @@ Values are AES-GCM encrypted with a master key in Keychain. Secret metadata occu
 
 Easily migrate your entire snippet library:
 1. Open **Preferences → Snippets** (or use the Snippet Manager or Command Palette) and choose **Import Snippets…**.
-2. Select your export file or folder from any of the 7 supported formats:
+2. Select your export file or folder from any of the 10 supported formats:
    - **TextExpander**: a settings bundle (`.textexpandersettings`) or backup (`.textexpanderbackup`) — DevType auto-detects common sync locations.
    - **Espanso**: a config folder, `match` directory, package, or any `.yml` match file.
+   - **DevType Package**: a DevType library package (`.devtype` or `.devtype.zip`).
    - **DevType Archive**: a DevType library archive (`.devtypelib`).
    - **DevType JSON**: a native DevType library export (`.json`).
    - **Raycast JSON**: exported Raycast snippet JSON files.
    - **CSV**: comma-separated snippet tables with trigger and replacement columns.
    - **Alfred**: Alfred snippet collections (`.alfredsnippets` or exported folders).
+   - **macOS Text Replacements**: a Text Replacements `.plist` dragged out of System Settings, or the live list on this Mac.
+   - **Multiple Sources**: select several files or folders at once; each is detected on its own and all of them land in one import review.
 3. DevType automatically translates triggers, macro tags, image attachments (`image_path`), per-app filters, and case propagation. Unsupported constructs are reported cleanly rather than silently dropped.
 
 ### Exporting
