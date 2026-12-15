@@ -221,7 +221,7 @@ final class AppInjectionPolicyStoreTests: XCTestCase {
           "version": 1,
           "globalPolicy": {
             "backend": "clipboard",
-            "pasteShortcut": { "keyCode": 9, "modifiers": { "rawValue": 0 } }
+            "pasteShortcut": { "keyCode": 9, "modifiers": 0 }
           },
           "appPolicies": {
             "com.google.Chrome.app.mjoklplbddabcmpepnokjaffbmgbkkgg": { "backend": "unicode" },
