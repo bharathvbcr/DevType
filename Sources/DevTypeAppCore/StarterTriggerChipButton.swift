@@ -6,7 +6,8 @@ import ExpanderEngine
 final class StarterTriggerChipButton: NSButton {
     let snippet: SnippetModel
 
-    override var isEnabled: Bool {
+    // `dynamic`: see CapsuleButton.isEnabled.
+    override dynamic var isEnabled: Bool {
         didSet {
             guard oldValue != isEnabled else { return }
             if !isEnabled {

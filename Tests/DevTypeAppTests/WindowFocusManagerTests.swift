@@ -204,6 +204,28 @@ final class WindowFocusManagerTests: XCTestCase {
         XCTAssertNil(weakButton)
     }
 
+    /// Custom-drawn controls override `isEnabled` to redraw; the override must stay `dynamic` or a
+    /// Swift call site bypasses the KVO-wrapped setter and the focus manager never rebuilds.
+    func testCustomDrawnControlsPublishEnabledChangesToKeyValueObservers() {
+        let capsule = CapsuleButton(title: "Remove")
+        let glass = GlassIconButton(symbol: "xmark", accessibilityLabel: "Close", target: nil, action: nil)
+        var capsuleChanges = 0
+        var glassChanges = 0
+        let capsuleObservation = capsule.observe(\.isEnabled) { _, _ in capsuleChanges += 1 }
+        let glassObservation = glass.observe(\.isEnabled) { _, _ in glassChanges += 1 }
+        defer {
+            capsuleObservation.invalidate()
+            glassObservation.invalidate()
+        }
+
+        capsule.isEnabled = false
+        capsule.isEnabled = true
+        glass.isEnabled = false
+
+        XCTAssertEqual(capsuleChanges, 2)
+        XCTAssertEqual(glassChanges, 1)
+    }
+
     // MARK: - Surface Integrations
 
     func testActivityCenterInitialFirstResponderIsTableViewAndDetachesOnClose() {

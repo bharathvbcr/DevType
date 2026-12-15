@@ -19,7 +19,8 @@ final class ComposerPillButton: NSButton, ThemeReactive {
     var isShowingFocusRing: Bool { focusRing.shouldDraw(for: self) }
     var activeBorderWidth: CGFloat { lastSnapshot.borderWidth }
 
-    override var isEnabled: Bool {
+    // `dynamic`: see CapsuleButton.isEnabled.
+    override dynamic var isEnabled: Bool {
         didSet {
             if !isEnabled { hovering = false }
             needsDisplay = true
