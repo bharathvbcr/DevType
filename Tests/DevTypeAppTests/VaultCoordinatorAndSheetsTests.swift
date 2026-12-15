@@ -79,8 +79,7 @@ final class VaultCoordinatorAndSheetsTests: XCTestCase {
 
     override func tearDown() {
         DevTypeAlert.presenterOverride = nil
-        DevTypeAccessibility.textScaleOverride = nil
-        MainActor.assumeIsolated { ThemeEngine.shared.refreshFromSystem() }
+        MainActor.assumeIsolated { ThemeEngine.shared.resetSimulation() }
         if let defaultsSuiteName {
             defaults?.removePersistentDomain(forName: defaultsSuiteName)
         }
@@ -267,6 +266,9 @@ final class VaultCoordinatorAndSheetsTests: XCTestCase {
 
         // Restore completion refreshes monitor, reload, and sync status.
         let restoreProbeExpectation = expectation(description: "monitor refreshed after restore")
+        // The monitor notifies on every probe and this observer stays registered through the
+        // reset below, so the condition holds for more than one notification.
+        restoreProbeExpectation.assertForOverFulfill = false
         let restoreToken = monitor.addObserver { _ in
             if backing.probeCount >= 1 {
                 restoreProbeExpectation.fulfill()
@@ -288,6 +290,7 @@ final class VaultCoordinatorAndSheetsTests: XCTestCase {
         // Reset completion also refreshes monitor, reload, and sync status.
         let baselineProbes = backing.probeCount
         let resetProbeExpectation = expectation(description: "monitor refreshed after reset")
+        resetProbeExpectation.assertForOverFulfill = false
         let resetToken = monitor.addObserver { _ in
             if backing.probeCount > baselineProbes {
                 resetProbeExpectation.fulfill()
@@ -439,8 +442,7 @@ final class VaultCoordinatorAndSheetsTests: XCTestCase {
         XCTAssertLessThan(syncSwitchIdx, recoverIdx, "Tab order must visit vaultSyncBar before Recover Vault banner")
 
         // Verify VaultHealthBannerView scales vertically beyond 44pt at 1.5x Dynamic Type without clipping.
-        DevTypeAccessibility.textScaleOverride = 1.5
-        MainActor.assumeIsolated { ThemeEngine.shared.refreshFromSystem() }
+        MainActor.assumeIsolated { ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.5)) }
         let banner = VaultHealthBannerView(frame: NSRect(x: 0, y: 0, width: 320, height: 44))
         banner.apply(.masterKeyACLMismatch(pendingAuthorizations: 2, quarantinedCount: 1)) {}
         let host = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 200))
@@ -526,8 +528,7 @@ final class VaultCoordinatorAndSheetsTests: XCTestCase {
         )
 
         // At 540pt sheet width and 1.5x Dynamic Type, repair action row wraps without horizontal clipping.
-        DevTypeAccessibility.textScaleOverride = 1.5
-        MainActor.assumeIsolated { ThemeEngine.shared.refreshFromSystem() }
+        MainActor.assumeIsolated { ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.5)) }
         controller.view.frame = NSRect(x: 0, y: 0, width: 540, height: 520)
         controller.view.layoutSubtreeIfNeeded()
         let repairRow = try XCTUnwrap(controller.repairActionRowForTesting)
