@@ -6,8 +6,8 @@ import ExpanderEngine
 /// `ToastPanel`).
 ///
 /// Secret isolation: this coordinator accepts only `BiometricGate.LockState`, localized keys,
-/// counts, non-secret system error descriptions, and `NSView` references. It never holds a
-/// `SecretStore` reference or plaintext secret material.
+/// counts, non-secret system error descriptions, and `NSView` references. It never holds the
+/// secret store or plaintext secret material.
 final class SecretVaultAccessibilityCoordinator: ToastAnnouncementObserver {
     /// The app-wide coordinator. It joins ToastPanel's generic announcement hook on creation, so
     /// toasts and vault speech dedupe against each other without ToastPanel knowing about vaults.

@@ -353,6 +353,9 @@ final class SecretVaultAccessibilityCoordinatorTests: XCTestCase {
             backing: .buffered,
             defer: false
         )
+        // An NSWindow made with init releases itself on close() unless told otherwise, which
+        // under ARC is an over-release that crashes the autorelease pool at the end of the test.
+        window.isReleasedWhenClosed = false
         window.contentViewController = manager
         defer { window.close() }
 
