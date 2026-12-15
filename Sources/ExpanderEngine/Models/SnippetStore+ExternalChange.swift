@@ -33,6 +33,7 @@ extension SnippetStore {
             if LibraryPackage.isPackageURL(self.fileURL.deletingLastPathComponent()) {
                 AppMuteStore.shared.reloadFromDisk()
                 SyncedPreferencesStore.shared.reloadFromDisk()
+                AppInjectionPolicyStore.shared.reloadFromDisk()
             }
 
             let onDisk = Self.currentDigest(at: self.fileURL)

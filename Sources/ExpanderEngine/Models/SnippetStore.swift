@@ -116,10 +116,12 @@ public final class SnippetStore {
     )
 
     public let secretStore: SecretStore
-    /// The mute list and portable preferences that travel inside a `.devtype` package. Injected so
-    /// a relocation moves this store's own sidecars (tests pass private instances, never `.shared`).
+    /// The mute list, portable preferences, and delivery rules that travel inside a `.devtype`
+    /// package. Injected so a relocation moves this store's own sidecars (tests pass private
+    /// instances, never `.shared`).
     let muteStore: AppMuteStore
     let preferencesStore: SyncedPreferencesStore
+    let injectionPolicyStore: AppInjectionPolicyStore
     /// See `purgeOrphanSecrets`: off for partial / scratch stores, on for `shared`.
     let secretPurgeEnabled: Bool
 
@@ -924,11 +926,13 @@ public final class SnippetStore {
         maintainsSecretCleanupHold: Bool? = nil,
         secretCleanupHoldDirectory: URL = SnippetStore.defaultSecretCleanupHoldDirectory,
         muteStore: AppMuteStore = .shared,
-        preferencesStore: SyncedPreferencesStore = .shared
+        preferencesStore: SyncedPreferencesStore = .shared,
+        injectionPolicyStore: AppInjectionPolicyStore = .shared
     ) {
         self.secretStore = secretStore
         self.muteStore = muteStore
         self.preferencesStore = preferencesStore
+        self.injectionPolicyStore = injectionPolicyStore
         self.secretPurgeEnabled = secretPurgeEnabled
         // Every store that owns the user's library keeps the record, whether or not it purges:
         // the CLI writes the library too, and the app must still see the hold afterwards.

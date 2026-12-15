@@ -983,14 +983,16 @@ extension SnippetStore {
         // Switch the active image directory without duplicating the migration pass.
         imageStore.adoptLibraryLocation(fileURL, migratingFrom: nil, migrate: false)
         let activeDir = fileURL.deletingLastPathComponent()
-        // Only a `.devtype` package carries the mute list and preferences. Any other target
-        // (a loose synced `.json`, the local default) leaves them in Application Support.
+        // Only a `.devtype` package carries the mute list, preferences, and delivery rules. Any
+        // other target (a loose synced `.json`, the local default) leaves them in Application Support.
         if LibraryPackage.isPackageURL(activeDir) {
             muteStore.adoptLibraryDirectory(activeDir, migrateExisting: migratePackageSidecars)
             preferencesStore.adoptLibraryDirectory(activeDir, migrateExisting: migratePackageSidecars)
+            injectionPolicyStore.adoptLibraryDirectory(activeDir, migrateExisting: migratePackageSidecars)
         } else {
             muteStore.releaseLibraryPackage()
             preferencesStore.releaseLibraryPackage()
+            injectionPolicyStore.releaseLibraryPackage()
         }
         if LibraryPackage.isPackageURL(activeDir), trustworthy, hardFailure() == nil {
             imageStore.prefetchReferencedImages(in: groups)

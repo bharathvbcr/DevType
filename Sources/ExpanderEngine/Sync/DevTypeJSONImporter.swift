@@ -169,6 +169,7 @@ public enum DevTypeJSONImporter {
         public var sourcePath: String
         public var mutedApps: [String]?
         public var preferences: SyncedPreferencesSnapshot?
+        public var injectionPolicies: AppInjectionPolicySnapshot?
         public var encryptedSyncVault: Data?
         public var skippedSecrets: Int
         public var clearedImagePaths: Int
@@ -240,6 +241,21 @@ public enum DevTypeJSONImporter {
             preferences = nil
         }
 
+        let injectionPolicies: AppInjectionPolicySnapshot?
+        let policiesURL = LibraryPackage.injectionPoliciesFileURL(in: packageURL)
+        if FileManager.default.fileExists(atPath: policiesURL.path) {
+            try budget.registerFile(policiesURL)
+            let data = try readBoundedPackageMember(
+                at: policiesURL,
+                maxBytes: LibraryPackage.maxSidecarBytes,
+                sourcePath: packageURL.path
+            )
+            try budget.consumeBytes(data.count, from: policiesURL)
+            injectionPolicies = try? AppInjectionPolicyStore.decodeSnapshot(from: data)
+        } else {
+            injectionPolicies = nil
+        }
+
         let encryptedSyncVault: Data?
         let vaultURL = LibraryPackage.secretSyncVaultURL(in: packageURL)
         if FileManager.default.fileExists(atPath: vaultURL.path) {
@@ -261,6 +277,7 @@ public enum DevTypeJSONImporter {
             sourcePath: packageURL.path,
             mutedApps: mutedApps,
             preferences: preferences,
+            injectionPolicies: injectionPolicies,
             encryptedSyncVault: encryptedSyncVault,
             imageStore: imageStore,
             budget: budget,
@@ -341,6 +358,14 @@ public enum DevTypeJSONImporter {
             preferences = nil
         }
 
+        let injectionPolicies: AppInjectionPolicySnapshot?
+        if let policiesData = entriesByMemberPath[LibraryPackage.injectionPoliciesFileName],
+           policiesData.count <= LibraryPackage.maxSidecarBytes {
+            injectionPolicies = try? AppInjectionPolicyStore.decodeSnapshot(from: policiesData)
+        } else {
+            injectionPolicies = nil
+        }
+
         let encryptedSyncVault: Data?
         if let vaultData = entriesByMemberPath[LibraryPackage.secretSyncVaultFileName],
            vaultData.count <= SecretSyncVault.maximumVaultBytes {
@@ -354,6 +379,7 @@ public enum DevTypeJSONImporter {
             sourcePath: zipURL.path,
             mutedApps: mutedApps,
             preferences: preferences,
+            injectionPolicies: injectionPolicies,
             encryptedSyncVault: encryptedSyncVault,
             imageStore: imageStore,
             budget: budget,
@@ -376,6 +402,7 @@ public enum DevTypeJSONImporter {
         sourcePath: String,
         mutedApps: [String]?,
         preferences: SyncedPreferencesSnapshot?,
+        injectionPolicies: AppInjectionPolicySnapshot?,
         encryptedSyncVault: Data?,
         imageStore: ImageAttachmentStore,
         budget: SnippetImporter.ResourceBudget,
@@ -539,6 +566,7 @@ public enum DevTypeJSONImporter {
             sourcePath: sourcePath,
             mutedApps: mutedApps,
             preferences: preferences,
+            injectionPolicies: injectionPolicies,
             encryptedSyncVault: encryptedSyncVault,
             skippedSecrets: skippedSecrets,
             clearedImagePaths: clearedImagePaths,
