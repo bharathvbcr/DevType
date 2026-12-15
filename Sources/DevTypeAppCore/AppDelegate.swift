@@ -84,6 +84,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var speechController: SpeechPlaybackControlling = VoiceSpeechController.shared
     /// Registration that mirrors `speechController` playback into the menu-bar speaking status.
     var speechObserverToken: UUID?
+    /// Notification observer syncing `speakSelectionMenuItem` when Read Aloud is toggled.
+    var speechEnabledObserver: NSObjectProtocol?
     /// Privacy-aware admission gate enforced before Speak Selection playback.
     var speechAdmissionGate: SpeechSynthesisAdmissionGate = .live()
     /// Selection reader closure used by Speak Selection triggers (injectable for tests).
@@ -387,6 +389,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         if let speechObserverToken {
             speechController.removeStateObserver(speechObserverToken)
             self.speechObserverToken = nil
+        }
+        if let speechEnabledObserver {
+            NotificationCenter.default.removeObserver(speechEnabledObserver)
+            self.speechEnabledObserver = nil
         }
 
         // Before anything else can fail: quitting must not be the way a copied secret outlives

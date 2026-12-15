@@ -349,6 +349,14 @@ public actor SpeechSynthesisCoordinator {
             throw CancellationError()
         }
 
+        guard isEnabledProvider() else {
+            clearVolatileState()
+            transition(to: .idle)
+            await audioArbitrator.releaseOutputLease(lease)
+            recordFailure(.disabled)
+            throw SpeechSynthesisFailure.disabled
+        }
+
         activeOutputLease = lease
         activeUtterance = ActiveUtterance(
             fullText: text,
@@ -410,6 +418,10 @@ public actor SpeechSynthesisCoordinator {
     public func resume() async -> Bool {
         guard case .paused(let activeGen, let progress) = state,
               activeGen == generation else {
+            return false
+        }
+        guard isEnabledProvider() else {
+            await stop()
             return false
         }
 
@@ -630,6 +642,11 @@ public actor SpeechSynthesisCoordinator {
 
     private func performRouteRecovery() async {
         routeRecoveryTask = nil
+        guard isEnabledProvider() else {
+            pendingRouteChange = nil
+            await stop()
+            return
+        }
         guard let route = pendingRouteChange,
               var utterance = activeUtterance,
               state.isActive,

@@ -370,6 +370,15 @@ extension AppDelegate {
         selection: SelectionReader.Outcome
     ) {
         speechSelectionGeneration &+= 1
+        guard speechController.isSpeechSynthesisEnabled else {
+            sourceApp?.activate()
+            if speechController.isSpeaking {
+                speechController.stop()
+            } else {
+                presentSpeechDisabledToast()
+            }
+            return
+        }
         switch selection {
         case .selection(let resolved):
             sourceApp?.activate()
@@ -399,6 +408,14 @@ extension AppDelegate {
         sourceApp: NSRunningApplication,
         remainingPolls: Int = SelectionReader.sourceFocusMaxPolls
     ) {
+        guard speechController.isSpeechSynthesisEnabled else {
+            if speechController.isSpeaking {
+                speechController.stop()
+            } else {
+                presentSpeechDisabledToast()
+            }
+            return
+        }
         let generation = speechSelectionGeneration
         switch SelectionReader.sourceFocusRetryDecision(
             sourcePID: sourceApp.processIdentifier,
@@ -420,6 +437,14 @@ extension AppDelegate {
         case .read:
             speakSelectionReader { [weak self] outcome in
                 guard let self, self.speechSelectionGeneration == generation else { return }
+                guard self.speechController.isSpeechSynthesisEnabled else {
+                    if self.speechController.isSpeaking {
+                        self.speechController.stop()
+                    } else {
+                        self.presentSpeechDisabledToast()
+                    }
+                    return
+                }
                 self.handleSpeakSelectionOutcome(outcome)
             }
 

@@ -2402,4 +2402,101 @@ final class SpeechSynthesisTests: XCTestCase {
 
         XCTAssertTrue(backend.spokenCalls.isEmpty)
     }
+
+    func testResumeWhileDisabledStopsReleasesLeaseAndTransitionsToIdle() async throws {
+        final class EnabledFlag: @unchecked Sendable {
+            private let lock = UnfairLock()
+            private var value = true
+            var isEnabled: Bool {
+                get { lock.withLock { value } }
+                set { lock.withLock { value = newValue } }
+            }
+        }
+
+        let enabledFlag = EnabledFlag()
+        let recorder = makeIsolatedRecorder()
+        let inspector = SynthesisMockOutputDeviceInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let arbitrator = makeArbitrator(inspector: inspector, recorder: recorder)
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: arbitrator,
+            diagnosticsRecorder: recorder,
+            isEnabledProvider: { enabledFlag.isEnabled },
+            preferredLanguageProvider: { "en-US" }
+        )
+
+        _ = try await coordinator.speak("Paused utterance before disabling Read Aloud")
+        let paused = await coordinator.pause()
+        XCTAssertTrue(paused)
+        let leaseActiveWhilePaused = await arbitrator.isOutputLeaseActive
+        XCTAssertTrue(leaseActiveWhilePaused)
+
+        enabledFlag.isEnabled = false
+
+        let resumed = await coordinator.resume()
+        XCTAssertFalse(resumed)
+        XCTAssertEqual(backend.resumeCount, 0, "Disabled resume() must never call backend.resume()")
+        XCTAssertEqual(backend.stopCount, 1)
+        let state = await coordinator.currentState
+        let leaseActiveAfterResume = await arbitrator.isOutputLeaseActive
+        let retainsUtterance = await coordinator.hasRetainedUtteranceForTesting
+        XCTAssertEqual(state, .idle)
+        XCTAssertFalse(leaseActiveAfterResume)
+        XCTAssertFalse(retainsUtterance)
+    }
+
+    func testRouteRecoveryWhileDisabledAbortsReleasesLeaseAndDoesNotRestartBackend() async throws {
+        final class EnabledFlag: @unchecked Sendable {
+            private let lock = UnfairLock()
+            private var value = true
+            var isEnabled: Bool {
+                get { lock.withLock { value } }
+                set { lock.withLock { value = newValue } }
+            }
+        }
+
+        let enabledFlag = EnabledFlag()
+        let recorder = makeIsolatedRecorder()
+        let inspector = SynthesisMockOutputDeviceInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let arbitrator = makeArbitrator(inspector: inspector, recorder: recorder)
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: arbitrator,
+            diagnosticsRecorder: recorder,
+            isEnabledProvider: { enabledFlag.isEnabled },
+            preferredLanguageProvider: { "en-US" },
+            routeRecoveryDebounceNanoseconds: 20_000_000,
+            maximumRouteRecoveryAttempts: 3
+        )
+
+        _ = try await coordinator.speak("Route change while Read Aloud turns off")
+        let leaseActiveBeforeRoute = await arbitrator.isOutputLeaseActive
+        XCTAssertTrue(leaseActiveBeforeRoute)
+
+        inspector.emitRouteChange(AudioDeviceRoute(deviceID: 20, transportType: kAudioDeviceTransportTypeBluetooth))
+        enabledFlag.isEnabled = false
+
+        let deadline = Date().addingTimeInterval(2)
+        while await coordinator.currentState != .idle && Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        XCTAssertEqual(backend.routeResetCount, 0, "Disabled route recovery must not reset or restart backend")
+        XCTAssertEqual(backend.spokenCalls.count, 1, "Disabled route recovery must not call backend.speak(...) again")
+        XCTAssertEqual(backend.stopCount, 1)
+        let state = await coordinator.currentState
+        let leaseActiveAfterRecovery = await arbitrator.isOutputLeaseActive
+        let retainsUtterance = await coordinator.hasRetainedUtteranceForTesting
+        XCTAssertEqual(state, .idle)
+        XCTAssertFalse(leaseActiveAfterRecovery)
+        XCTAssertFalse(retainsUtterance)
+    }
 }
