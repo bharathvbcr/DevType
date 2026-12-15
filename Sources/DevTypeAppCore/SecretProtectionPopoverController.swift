@@ -19,7 +19,7 @@ final class SecretProtectionPopoverController: NSViewController {
     private let biometricGate: BiometricGate
     private let defaults: UserDefaults
     private let loc: LocalizationManager
-    private let onBiometryChanged: (Bool) -> Void
+    private let coordinator: SecretVaultOperationCoordinator
     private let onOpenPreferences: () -> Void
     private let onDismiss: () -> Void
 
@@ -37,7 +37,7 @@ final class SecretProtectionPopoverController: NSViewController {
         wrapping: true
     )
     private let openPreferencesButton = NSButton(title: "", target: nil, action: nil)
-    private var isUpdating = false
+    private var coordinatorObserver: UUID?
 
     var toggleSwitchForTesting: NSSwitch { requireBiometrySwitch }
     var openPreferencesButtonForTesting: NSButton { openPreferencesButton }
@@ -45,17 +45,17 @@ final class SecretProtectionPopoverController: NSViewController {
     var scopeTextForTesting: String { scopeLabel.stringValue }
 
     init(
+        coordinator: SecretVaultOperationCoordinator,
         biometricGate: BiometricGate = .shared,
         defaults: UserDefaults = .standard,
         loc: LocalizationManager = .shared,
-        onBiometryChanged: @escaping (Bool) -> Void,
         onOpenPreferences: @escaping () -> Void,
         onDismiss: @escaping () -> Void
     ) {
+        self.coordinator = coordinator
         self.biometricGate = biometricGate
         self.defaults = defaults
         self.loc = loc
-        self.onBiometryChanged = onBiometryChanged
         self.onOpenPreferences = onOpenPreferences
         self.onDismiss = onDismiss
         super.init(nibName: nil, bundle: nil)
@@ -63,6 +63,12 @@ final class SecretProtectionPopoverController: NSViewController {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit {
+        if let coordinatorObserver {
+            coordinator.removeStateObserver(coordinatorObserver)
+        }
+    }
 
     override func loadView() {
         let root = PopoverRootView(frame: NSRect(x: 0, y: 0, width: 300, height: 196))
@@ -145,6 +151,9 @@ final class SecretProtectionPopoverController: NSViewController {
         ])
 
         KeyViewLoop.connect([requireBiometrySwitch, openPreferencesButton])
+        coordinatorObserver = coordinator.addStateObserver { [weak self] _ in
+            self?.refreshState()
+        }
         refreshState()
     }
 
@@ -159,7 +168,7 @@ final class SecretProtectionPopoverController: NSViewController {
             availability: availability
         )
         requireBiometrySwitch.state = required ? .on : .off
-        requireBiometrySwitch.isEnabled = availability.canGate && !isUpdating
+        requireBiometrySwitch.isEnabled = availability.canGate && !coordinator.isBusy
 
         switch availability {
         case .biometry(let name):
@@ -172,19 +181,11 @@ final class SecretProtectionPopoverController: NSViewController {
     }
 
     @objc private func requireBiometryToggled() {
-        guard !isUpdating else { return }
+        guard !coordinator.isBusy else { return }
         let requested = requireBiometrySwitch.state == .on
-        isUpdating = true
         requireBiometrySwitch.isEnabled = false
-        SecretPreferences.requestRequireBiometry(
-            requested,
-            defaults: defaults,
-            gate: biometricGate
-        ) { [weak self] inForce in
-            guard let self else { return }
-            self.isUpdating = false
-            self.refreshState()
-            self.onBiometryChanged(inForce)
+        coordinator.requestRequireBiometry(requested) { [weak self] _ in
+            self?.refreshState()
         }
     }
 
