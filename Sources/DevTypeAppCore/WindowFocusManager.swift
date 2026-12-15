@@ -38,6 +38,9 @@ final class WindowFocusManager {
 
     private(set) var rebuildCountForTesting = 0
 
+    /// Called after a rebuild moved focus off a control that became hidden or disabled.
+    var onFocusRepaired: ((NSView) -> Void)?
+
     deinit {
         detach()
     }
@@ -97,6 +100,33 @@ final class WindowFocusManager {
         }
 
         rebuildNow()
+    }
+
+    /// Rebuilds for an owner that may not be in a window yet: attaches when `window` is given (or
+    /// re-attaches with fresh providers), otherwise records the providers and wires the loop among
+    /// the views without observing anything, so the first attach finds them in place.
+    @discardableResult
+    func configure(
+        window: NSWindow?,
+        rootView: NSView?,
+        preferredInitialFirstResponder: (() -> NSView?)?,
+        sectionsProvider: (() -> [[NSView]])?
+    ) -> [NSView] {
+        if let window {
+            attach(
+                to: window,
+                rootView: rootView,
+                preferredInitialFirstResponder: preferredInitialFirstResponder,
+                sectionsProvider: sectionsProvider
+            )
+            return activeViews
+        }
+        if self.window == nil {
+            self.rootView = rootView
+        }
+        self.preferredInitialFirstResponderProvider = preferredInitialFirstResponder
+        self.sectionsProvider = sectionsProvider
+        return rebuildNow()
     }
 
     /// Cleanly invalidates all KVO observers, cancels pending rebuilds, and removes window observers.
@@ -331,8 +361,8 @@ final class WindowFocusManager {
             fallback = activeViews.first
         }
 
-        if let fallback {
-            window.makeFirstResponder(fallback)
+        if let fallback, window.makeFirstResponder(fallback) {
+            onFocusRepaired?(fallback)
         }
     }
 }

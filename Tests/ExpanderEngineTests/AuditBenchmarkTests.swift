@@ -27,6 +27,7 @@ final class AuditBenchmarkTests: XCTestCase {
         static let p4CachedSearch1kKeystrokes2000: Double = 60
         static let p6Localization200k: Double = 1_500
         static let r1RegexBound1kKeystrokes: Double = 5_000        // 2026-12-14 debug 1,492 ms (min of 5, loaded host) at 32 regexes; 64 measured 3,476 ms; release not measured
+        static let r2ParameterizedBound1kKeystrokes: Double = 250  // provisional ceiling at 128 parameterized triggers; release not measured (recalibrate to ~10x release min-of-5, 15 ms floor)
         static let b1SaveToSnapshot2000: Double = 3_000
     }
 
@@ -248,6 +249,39 @@ final class AuditBenchmarkTests: XCTestCase {
         BenchmarkGate.assertWithin(
             "R1 matcher x1k keystrokes, \(AbbreviationMatcher.maxCompiledRegexTriggers) regex triggers, 64-char buffer",
             ceilingMs: Ceiling.r1RegexBound1kKeystrokes
+        ) {
+            for _ in 0..<1_000 { _ = matcher.match(characters: chars) }
+        }
+    }
+
+    /// Parameterized triggers run on the CGEventTap thread after a literal miss on every
+    /// delimiter-terminated keystroke (and on every keystroke when custom delimiters are present).
+    /// This pins that cost at the per-snapshot compile bound on a 64-character delimiter-terminated
+    /// buffer so scanning covers every start position.
+    func testParameterizedTriggerKeystrokeCostAtTheSnapshotBound() throws {
+        try BenchmarkGate.requireBenchMode()
+        let bound = ParameterizedTriggerMatcher.maxCompiledParameterizedTriggers
+        var snippets = library(500)[0].snippets
+        for index in 0..<(bound + 8) {
+            let trigger = index.isMultiple(of: 2)
+                ? ":p\(index)-{a:alnum}"
+                : ":p\(index)-{a:word}/{b:digits}"
+            snippets.append(SnippetModel(
+                title: "Param \(index)",
+                triggerKeyword: trigger,
+                replacementText: "{{a}}",
+                isParameterizedTrigger: true
+            ))
+        }
+        let matcher = AbbreviationMatcher(snippets: snippets)
+        XCTAssertEqual(matcher.parameterizedMatcher.count, bound)
+        XCTAssertEqual(matcher.parameterizedMatcher.parameterizedTriggersOverBudget.count, 8)
+        let chars = Array("hello world this is what a user types while working on it now o ")
+        XCTAssertEqual(chars.count, 64)
+        XCTAssertNil(matcher.match(characters: chars))
+        BenchmarkGate.assertWithin(
+            "R2 matcher x1k keystrokes, \(bound) param triggers, 64-char buffer",
+            ceilingMs: Ceiling.r2ParameterizedBound1kKeystrokes
         ) {
             for _ in 0..<1_000 { _ = matcher.match(characters: chars) }
         }

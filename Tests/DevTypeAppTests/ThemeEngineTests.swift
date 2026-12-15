@@ -484,11 +484,8 @@ final class ThemeEngineTests: XCTestCase {
         let pattern = try NSRegularExpression(
             pattern: #"\b([A-Za-z0-9_]*(?:Field|Input|Bar|Toolbar|Overflow|ChipsStack))\.heightAnchor\.constraint\(\s*equalToConstant\s*:\s*([0-9]+(?:\.[0-9]+)?)\s*\)"#
         )
-        // Explicit allowlist for thin non-text progress tracks and legacy import preview chrome.
+        // Explicit allowlist for thin non-text progress tracks.
         let allowlistedReceivers: Set<String> = ["progressBar"]
-        let allowlistedFileReceivers: [String: Set<String>] = [
-            "SnippetImportPreviewSheet.swift": ["toolbarBar", "footerBar"]
-        ]
         let range = NSRange(text.startIndex..<text.endIndex, in: text)
         var findings: [String] = []
         for match in pattern.matches(in: text, range: range) {
@@ -498,7 +495,6 @@ final class ThemeEngineTests: XCTestCase {
                   constant > 0 else { continue }
             let receiver = String(text[receiverRange])
             if allowlistedReceivers.contains(receiver) { continue }
-            if allowlistedFileReceivers[fileName]?.contains(receiver) == true { continue }
             findings.append("\(fileName): \(receiver) (\(text[valueRange])pt)")
         }
         return findings
@@ -830,7 +826,12 @@ final class ThemeEngineTests: XCTestCase {
         XCTAssertTrue(streamingIndicator.isHidden)
 
         try XCTUnwrap(deliverPartial)("First streamed chunk")
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        // The partial is delivered asynchronously on the main queue; wait for its effect with a
+        // bounded deadline instead of a fixed 50 ms turn, which a loaded host can outrun.
+        let partialDeadline = Date().addingTimeInterval(5)
+        while !(primarySpinner.isHidden && !streamingIndicator.isHidden), Date() < partialDeadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
 
         XCTAssertTrue(primarySpinner.isHidden)
         XCTAssertFalse(streamingIndicator.isHidden)
@@ -841,7 +842,10 @@ final class ThemeEngineTests: XCTestCase {
         XCTAssertFalse(streamingIndicator.isHidden)
 
         try XCTUnwrap(deliverCompletion)(.success("First streamed chunk complete"))
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        let completionDeadline = Date().addingTimeInterval(5)
+        while !streamingIndicator.isHidden, Date() < completionDeadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
 
         XCTAssertTrue(primarySpinner.isHidden)
         XCTAssertTrue(streamingIndicator.isHidden)

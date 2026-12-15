@@ -104,6 +104,7 @@
 "ax.announce.bulkModeExited" = "일괄 작업 막대 숨겨짐";
 "ax.announce.actionsOpened" = "작업 메뉴 열림, %d개 항목. %@";
 "ax.announce.actionsClosed" = "작업 메뉴 닫힘";
+"ax.announce.activity.removed" = "활동 항목이 삭제되었습니다";
 "ax.announce.expansion.succeeded" = "스니펫이 확장되었습니다";
 "ax.announce.expansion.succeededWithTitle" = "%@ 확장됨";
 "ax.announce.expansion.secretSucceeded" = "보안 스니펫이 확장되었습니다";

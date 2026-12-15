@@ -93,6 +93,11 @@ enum KeyboardNavigation {
     static func isSpaceKey(_ event: NSEvent) -> Bool {
         matchesUnmodifiedKey(event, keyCodes: [kVK_Space])
     }
+
+    /// Returns `true` when `event` is unmodified Escape.
+    static func isEscapeKey(_ event: NSEvent) -> Bool {
+        matchesUnmodifiedKey(event, keyCodes: [kVK_Escape])
+    }
 }
 
 /// Shared `NSSearchFieldDelegate` that hands off keyboard focus between an `NSSearchField`

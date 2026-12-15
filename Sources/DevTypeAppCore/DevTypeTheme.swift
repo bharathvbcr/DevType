@@ -1315,7 +1315,9 @@ final class CapsuleButton: NSButton, ThemeReactive {
         isSyncingDefaultAccessibilityLabel = false
     }
 
-    override var isEnabled: Bool {
+    // `dynamic` so Swift call sites go through the Objective-C setter that KVO wraps; without it
+    // observers (WindowFocusManager's key-view-loop rebuilds) never hear the change.
+    override dynamic var isEnabled: Bool {
         didSet { needsDisplay = true }
     }
 
@@ -1400,11 +1402,16 @@ final class CapsuleButton: NSButton, ThemeReactive {
         }
     }
 
+    var symbol: String? {
+        get { symbolName }
+        set { setSymbol(newValue) }
+    }
+
     func setSymbol(_ name: String?) {
         symbolName = name
         rebuildSymbols(for: lastSnapshot)
-        needsDisplay = true
         invalidateIntrinsicContentSize()
+        needsDisplay = true
     }
 
     override var intrinsicContentSize: NSSize {
@@ -1613,7 +1620,9 @@ final class GlassIconButton: NSButton, ThemeReactive {
     private let baseDiameter: CGFloat
     private var lastSnapshot: ThemeSnapshot
 
-    override var isEnabled: Bool {
+    // `dynamic` so Swift call sites go through the Objective-C setter that KVO wraps; without it
+    // observers (WindowFocusManager's key-view-loop rebuilds) never hear the change.
+    override dynamic var isEnabled: Bool {
         didSet { needsDisplay = true }
     }
 
@@ -3278,7 +3287,8 @@ final class EmptyStateView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    override var isHidden: Bool {
+    // `dynamic`: see CapsuleButton.isEnabled.
+    override dynamic var isHidden: Bool {
         didSet {
             if isHidden {
                 ctaButton.nextKeyView = nil

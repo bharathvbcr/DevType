@@ -123,6 +123,7 @@
 "diagnostics.logs.filter" = "로그 필터…";
 "diagnostics.logs.filtered" = "%d/%d줄 표시 중";
 "lab.refused.title" = "확장 테스트 — 거부됨";
+"lab.refused.fillIn" = "확장 테스트를 사용하기 전에 이 스니펫의 입력 항목을 채워 주세요.";
 "lab.refused.body" = "플래너가 거부하여 삽입을 시도하지 않았습니다.\n\n트리거: %@\n계획: %@\n사유: %@\n\n수신=%@ AX=%@ 전송=%@ 탭=%@\n\n손쉬운 사용(필요하면 이벤트 전송도)을 허용한 뒤 다시 시도하세요.";
 "lab.caption" = "제어된 텍스트 뷰 — 삽입이 다른 앱이 아닌 이 필드로 실행됩니다. 계획: %@";
 "lab.focusing" = "테스트 필드에 포커스 중…";
@@ -245,6 +246,8 @@
 "support.bugReport.diagnosticsNote" = "필요한 경우 진단(⌘⇧D)에서 민감 정보가 가려진 로그를 내보내어 .txt 파일을 여기에 첨부해 주세요.";
 "activity.clear.failed.title" = "기록을 지울 수 없음";
 "activity.clear.failed.message" = "활동 기록 파일을 업데이트할 수 없습니다. 삭제된 항목이 없습니다.";
+"activity.remove.failed.title" = "활동 항목을 삭제할 수 없음";
+"activity.remove.failed.message" = "활동 기록 파일을 업데이트할 수 없습니다. 선택한 항목이 삭제되지 않았습니다.";
 "activity.clear.confirm.message" = "최근 활동 기록을 모두 지우시겠습니까? 이 작업은 취소할 수 없습니다.";
 "diagnostics.copy.failed.title" = "진단 정보를 복사할 수 없음";
 "diagnostics.copy.failed.message" = "클립보드가 진단 보고서를 거부했습니다. 다시 시도하거나 권한 복구에서 보고서를 직접 선택하세요.";

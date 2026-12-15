@@ -104,6 +104,7 @@
 "ax.announce.bulkModeExited" = "一括操作バーを非表示にしました";
 "ax.announce.actionsOpened" = "アクションメニューを開きました、%d件の項目。%@";
 "ax.announce.actionsClosed" = "アクションメニューを閉じました";
+"ax.announce.activity.removed" = "アクティビティ項目を削除しました";
 "ax.announce.expansion.succeeded" = "スニペットを展開しました";
 "ax.announce.expansion.succeededWithTitle" = "%@ を展開しました";
 "ax.announce.expansion.secretSucceeded" = "シークレットスニペットを展開しました";
