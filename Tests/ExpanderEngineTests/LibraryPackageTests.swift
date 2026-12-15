@@ -959,4 +959,99 @@ final class LibraryPackageTests: XCTestCase {
         XCTAssertFalse(wellFormed.notes.contains(.injectionPoliciesUnreadable))
         XCTAssertFalse(wellFormed.restoreInjectionPolicies)
     }
+
+    /// #314 starts vault pushes from the edit path, the external-change watcher, the Secrets
+    /// window and Preferences on different queues. Every read-merge-write of `secrets.syncvault`
+    /// must be serialized so one push cannot overwrite another's records.
+    func testConcurrentSecretSyncVaultPushesNeverOverlap() throws {
+        let pkg = LibraryPackage.packageURL(in: try makeSubdir("serialized-syncvault-pkg"))
+        try LibraryPackage.ensurePackageStructure(at: pkg)
+        let fastIterations = SecretSyncVault.minimumIterations
+        let secretStore = SecretStore(backing: InMemorySecretBackingStore())
+        let store = SnippetStore(
+            location: .init(fileURL: LibraryPackage.snippetsFileURL(in: pkg), expectsExistingLibrary: false),
+            deviceDefaults: defaults,
+            localSupportDirectory: try makeSubdir("serialized-syncvault-support"),
+            watcherFactory: { _ in nil },
+            secretStore: secretStore
+        )
+        defer {
+            SecretSyncVault.reconciliationProbe = nil
+            SecretSyncVault.lock(packageURL: pkg)
+        }
+
+        let t1 = Date(timeIntervalSince1970: 1_700_000_000)
+        let secrets = (0..<6).map { index in
+            SecretModel(id: UUID(), title: "Key \(index)", label: "l\(index)", createdAt: t1, updatedAt: t1)
+        }
+        _ = secretStore.store("seed", for: secrets[0].id)
+        _ = store.mutateGroups { groups in
+            var doc = SnippetDocument(groups: groups)
+            doc.secrets = [secrets[0]]
+            groups = doc.transactionGroups
+            return true
+        }
+        _ = try SecretSyncVault.enableSync(
+            in: pkg,
+            passphrase: "correct-horse-battery-staple",
+            snippetStore: store,
+            secretStore: secretStore,
+            iterations: fastIterations,
+            now: t1
+        )
+
+        // New local records give the concurrent pushes something to write.
+        for secret in secrets.dropFirst() {
+            _ = secretStore.store("value-\(secret.title)", for: secret.id)
+        }
+        _ = store.mutateGroups { groups in
+            var doc = SnippetDocument(groups: groups)
+            doc.secrets = secrets
+            groups = doc.transactionGroups
+            return true
+        }
+
+        let counterLock = NSLock()
+        var active = 0
+        var maximumActive = 0
+        var reconciliations = 0
+        SecretSyncVault.reconciliationProbe = { entering in
+            counterLock.lock()
+            if entering {
+                active += 1
+                reconciliations += 1
+                maximumActive = max(maximumActive, active)
+            } else {
+                active -= 1
+            }
+            counterLock.unlock()
+            if entering { Thread.sleep(forTimeInterval: 0.02) }
+        }
+
+        let failures = NSLock()
+        var errors: [Error] = []
+        DispatchQueue.concurrentPerform(iterations: 6) { _ in
+            do {
+                _ = try SecretSyncVault.pushLocalChangesIfUnlocked(
+                    in: pkg,
+                    snippetStore: store,
+                    secretStore: secretStore,
+                    iterations: fastIterations
+                )
+            } catch {
+                failures.lock()
+                errors.append(error)
+                failures.unlock()
+            }
+        }
+
+        XCTAssertTrue(errors.isEmpty, "\(errors)")
+        XCTAssertEqual(reconciliations, 6)
+        XCTAssertEqual(maximumActive, 1, "two vault reconciliations overlapped")
+        let payload = try SecretSyncVault.decrypt(
+            SecretSyncVault.readEncryptedVault(in: pkg),
+            passphrase: "correct-horse-battery-staple"
+        )
+        XCTAssertEqual(Set(payload.records.map(\.id)), Set(secrets.map(\.id)))
+    }
 }
