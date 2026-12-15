@@ -71,13 +71,14 @@ enum MacroPalettePanel {
         )
         panel.contentView = controller.view
         controller.attachFocusManager(to: panel)
-        let sizingPolicy = DynamicPanelSizingEngine.SizingPolicy(
-            baseWidth: panelSize.width,
-            minHeight: 360,
-            maxHeight: panelSize.height
-        )
-        panel.dtAttachDynamicSizing(
-            policy: sizingPolicy,
+        // Width and maximum height stay at the declared panel size (theme-scaled); the height
+        // follows the catalogue down to 360pt, and overflow scrolls inside the sheet container.
+        panel.dtLockContentSize(
+            fitting: WindowContentSizeLock.FittingPolicy(
+                baseWidth: panelSize.width,
+                minHeight: 360,
+                maxHeight: panelSize.height
+            ),
             scrollContainer: controller.sheetScrollContainer
         )
         panel.submitHandler = { [weak controller] in

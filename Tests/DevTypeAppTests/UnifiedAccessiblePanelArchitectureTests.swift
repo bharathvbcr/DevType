@@ -12,13 +12,11 @@ final class UnifiedAccessiblePanelArchitectureTests: XCTestCase {
         super.setUp()
         _ = NSApplication.shared
         LocalizationManager.shared.language = .en
-        DynamicPanelSizingEngine.visibleFrameOverride = nil
         WindowContentSizeLock.visibleFrameOverride = nil
         FillInDraftStore.shared.clearAll()
     }
 
     override func tearDown() {
-        DynamicPanelSizingEngine.visibleFrameOverride = nil
         WindowContentSizeLock.visibleFrameOverride = nil
         FillInDraftStore.shared.clearAll()
         if let window = ActivityCenterViewController.activeWindow {
@@ -205,17 +203,17 @@ final class UnifiedAccessiblePanelArchitectureTests: XCTestCase {
         XCTAssertEqual(recorder.entries.last?.priority, .high)
     }
 
-    // MARK: - DynamicPanelSizingEngine
+    // MARK: - Content-fitting WindowContentSizeLock (folded in from DynamicPanelSizingEngine)
 
     func testDynamicPanelSizingEngineComputesBoundsAcrossTextScalesAndCompactDisplay() {
-        let policy = DynamicPanelSizingEngine.SizingPolicy(
+        let policy = WindowContentSizeLock.FittingPolicy(
             baseWidth: 580,
             minHeight: 360,
             maxHeight: 440
         )
         let spaciousFrame = NSRect(x: 0, y: 0, width: 1_600, height: 1_000)
 
-        let scale10 = DynamicPanelSizingEngine.computeBounds(
+        let scale10 = WindowContentSizeLock.computeFittingBounds(
             fittingSize: NSSize(width: 580, height: 420),
             policy: policy,
             textScale: 1.0,
@@ -225,7 +223,7 @@ final class UnifiedAccessiblePanelArchitectureTests: XCTestCase {
         XCTAssertFalse(scale10.isHeightClamped)
         XCTAssertFalse(scale10.isWidthClamped)
 
-        let scale15 = DynamicPanelSizingEngine.computeBounds(
+        let scale15 = WindowContentSizeLock.computeFittingBounds(
             fittingSize: NSSize(width: 870, height: 600),
             policy: policy,
             textScale: 1.5,
@@ -235,7 +233,7 @@ final class UnifiedAccessiblePanelArchitectureTests: XCTestCase {
         XCTAssertEqual(scale15.size.height, 600)
         XCTAssertFalse(scale15.isHeightClamped)
 
-        let scale20Overflow = DynamicPanelSizingEngine.computeBounds(
+        let scale20Overflow = WindowContentSizeLock.computeFittingBounds(
             fittingSize: NSSize(width: 1_160, height: 1_100),
             policy: policy,
             textScale: 2.0,
@@ -246,7 +244,7 @@ final class UnifiedAccessiblePanelArchitectureTests: XCTestCase {
         XCTAssertTrue(scale20Overflow.isHeightClamped)
 
         let compactFrame = NSRect(x: 0, y: 0, width: 520, height: 340)
-        let compactBounds = DynamicPanelSizingEngine.computeBounds(
+        let compactBounds = WindowContentSizeLock.computeFittingBounds(
             fittingSize: NSSize(width: 580, height: 440),
             policy: policy,
             textScale: 1.0,
@@ -259,7 +257,7 @@ final class UnifiedAccessiblePanelArchitectureTests: XCTestCase {
     }
 
     func testDynamicPanelSizingEngineClampsThemedSheetScrollContainerOnCompactScreen() throws {
-        DynamicPanelSizingEngine.visibleFrameOverride = NSRect(x: 0, y: 0, width: 640, height: 360)
+        WindowContentSizeLock.visibleFrameOverride = NSRect(x: 0, y: 0, width: 640, height: 360)
 
         let container = ThemedSheetScrollContainer()
         let tallContent = NSView()
@@ -280,15 +278,15 @@ final class UnifiedAccessiblePanelArchitectureTests: XCTestCase {
             defer: false
         )
         window.contentView = container
-        let policy = DynamicPanelSizingEngine.SizingPolicy(
+        let policy = WindowContentSizeLock.FittingPolicy(
             baseWidth: 480,
             minHeight: 240,
             maxHeight: 540
         )
-        let engine = try XCTUnwrap(
-            window.dtAttachDynamicSizing(policy: policy, scrollContainer: container)
+        let lock = try XCTUnwrap(
+            window.dtLockContentSize(fitting: policy, scrollContainer: container)
         )
-        let bounds = try XCTUnwrap(engine.lastComputedBounds)
+        let bounds = try XCTUnwrap(lock.lastFittedBounds)
         XCTAssertTrue(bounds.isHeightClamped)
         XCTAssertLessThanOrEqual(bounds.size.height, 328)
         XCTAssertTrue(container.scrollView.hasVerticalScroller)

@@ -95,14 +95,13 @@ enum FillInPanel {
             }
         )
         panel.contentView = controller.view
-        let sizingEngine = panel.dtAttachDynamicSizing(
-            policy: controller.sizingPolicy,
+        controller.sizeLock = panel.dtLockContentSize(
+            fitting: controller.sizingPolicy,
             scrollContainer: controller.sheetScrollContainer,
             preferredBodyHeightProvider: { [weak controller] in
                 controller?.preferredBodyHeight() ?? 0
             }
         )
-        controller.sizingEngine = sizingEngine
         panel.submitHandler = { [weak controller] in
             controller?.submitFromKeyboard()
         }
@@ -200,7 +199,7 @@ final class FillInFormController: AccessiblePanelController,
     private var lastPreviewFailureMessage: String?
 
     let sheetScrollContainer = ThemedSheetScrollContainer()
-    weak var sizingEngine: DynamicPanelSizingEngine?
+    weak var sizeLock: WindowContentSizeLock?
 
     private var defaultValues: [Int: String] = [:]
     private var values: [Int: String] = [:]
@@ -262,8 +261,8 @@ final class FillInFormController: AccessiblePanelController,
         collectValues() != defaultValues
     }
 
-    var sizingPolicy: DynamicPanelSizingEngine.SizingPolicy {
-        DynamicPanelSizingEngine.SizingPolicy(
+    var sizingPolicy: WindowContentSizeLock.FittingPolicy {
+        WindowContentSizeLock.FittingPolicy(
             baseWidth: showsPreview ? FillInPanel.splitPaneWidth : FillInPanel.singlePaneWidth,
             minHeight: showsPreview ? 360 : 240,
             maxHeight: 540
@@ -715,7 +714,7 @@ final class FillInFormController: AccessiblePanelController,
             formScrollTopToHeader?.isActive = true
             rebuildKeyViewLoop()
             view.needsLayout = true
-            sizingEngine?.recalculateSize()
+            sizeLock?.recalculateSize()
         }
         refreshPreview()
         announceImmediate(loc.s("ax.announce.fillin.draftCleared"), deduplicate: false)
