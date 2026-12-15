@@ -256,6 +256,34 @@ class DocClaimsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             EMIT.build_claims_document(self.repo, tag="v1.6.2", commit="e" * 40)
 
+    def test_schema_v2_requires_measurement_coverage_and_retired_patterns(self):
+        doc = self.emit_fixture("v1.2.0")
+        self.assertEqual(doc["schemaVersion"], 2)
+        self.assertIn("measurementCoverage", doc)
+        self.assertTrue(doc["measurementCoverage"]["microbenchmarks"]["measured"])
+        for domain in ("endToEndExpansionLatency", "memoryRss", "aiLatencyQuality", "dictationLatency"):
+            self.assertFalse(doc["measurementCoverage"][domain]["measured"])
+        self.assertTrue(len(doc["retiredClaimPatterns"]) > 0)
+
+        claims_path = self.repo / "docs/benchmarks/devtype-claims.json"
+        broken = json.loads(claims_path.read_text(encoding="utf-8"))
+        del broken["measurementCoverage"]["memoryRss"]
+        broken["retiredClaimPatterns"] = []
+        claims_path.write_text(json.dumps(broken, indent=2) + "\n", encoding="utf-8")
+        errors = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+        self.assertTrue(any("measurementCoverage.memoryRss" in e for e in errors), errors)
+        self.assertTrue(any("retiredClaimPatterns must be a non-empty array" in e for e in errors), errors)
+
+    def test_expanded_public_docs_are_scanned_with_shared_patterns(self):
+        self.emit_fixture("v1.2.0")
+        (self.repo / "README.md").write_text("Fast, native macOS text expander.\n", encoding="utf-8")
+        (self.repo / "CHANGELOG.md").write_text("Wait on main thread (1.57 s measured).\n", encoding="utf-8")
+        (self.repo / "docs/BENCHMARKS.md").write_text("Zero-latency expansion guaranteed.\n", encoding="utf-8")
+        errors = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+        self.assertTrue(any("README.md:1" in e for e in errors), errors)
+        self.assertTrue(any("CHANGELOG.md:1" in e for e in errors), errors)
+        self.assertTrue(any("docs/BENCHMARKS.md:1" in e for e in errors), errors)
+
     def test_live_repository_passes_verification(self):
         self.assertEqual(VERIFY.verify_repo(ROOT), [])
 

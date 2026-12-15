@@ -287,7 +287,7 @@ class PublicationTests(unittest.TestCase):
         (claims_dir / CLAIMS).write_text(
             json.dumps(
                 {
-                    "schemaVersion": 1,
+                    "schemaVersion": 2,
                     "version": TAG[1:],
                     "tag": TAG,
                     "commit": "0" * 40,
@@ -302,6 +302,42 @@ class PublicationTests(unittest.TestCase):
                         "modelTransformCount": 1,
                         "requiresModelSource": "Sources/ExpanderEngine/AI/AITransformKind.swift",
                     },
+                    "measurementCoverage": {
+                        "microbenchmarks": {
+                            "measured": True,
+                            "source": "Scripts/run-benchmarks.sh",
+                            "notes": "Release XCTest microbenchmarks.",
+                        },
+                        "endToEndExpansionLatency": {
+                            "measured": False,
+                            "source": None,
+                            "notes": "Unmeasured in fixture.",
+                        },
+                        "memoryRss": {
+                            "measured": False,
+                            "source": None,
+                            "notes": "Unmeasured in fixture.",
+                        },
+                        "aiLatencyQuality": {
+                            "measured": False,
+                            "source": None,
+                            "notes": "Unmeasured in fixture.",
+                        },
+                        "dictationLatency": {
+                            "measured": False,
+                            "source": None,
+                            "notes": "Unmeasured in fixture.",
+                        },
+                    },
+                    "retiredClaimPatterns": [
+                        {
+                            "id": "unmeasured-microseconds",
+                            "pattern": r"\bin microseconds\b",
+                            "flags": "i",
+                            "domain": "microbenchmarks",
+                            "reason": "Unmeasured latency claim",
+                        }
+                    ],
                     "benchmarks": {
                         "configuration": "release",
                         "recordedDate": "2026-10-14",
