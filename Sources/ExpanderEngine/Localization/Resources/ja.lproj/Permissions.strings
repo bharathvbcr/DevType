@@ -29,6 +29,7 @@
 "ax.groupeditor.color" = "グループのカラータグ";
 "ax.groupeditor.name" = "グループ名";
 "ax.groupeditor.enabled" = "グループを有効にする";
+"ax.groupeditor.includeInQuickSearch" = "グループをインライン検索に含める";
 "ax.groupeditor.expansionMode" = "デフォルトの展開モード";
 "ax.groupeditor.delimiterSet" = "区切り文字";
 "ax.groupeditor.customDelimiters" = "カスタム区切り文字";

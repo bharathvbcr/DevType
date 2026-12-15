@@ -9,6 +9,7 @@ public enum PaletteSection: String, Sendable, CaseIterable, Equatable {
     case commands
     case ai
     case snippets
+    case otherApps
 
     public var titleKey: String {
         switch self {
@@ -16,6 +17,7 @@ public enum PaletteSection: String, Sendable, CaseIterable, Equatable {
         case .commands: return "palette.section.commands"
         case .ai: return "palette.section.ai"
         case .snippets: return "palette.section.snippets"
+        case .otherApps: return "palette.section.otherApps"
         }
     }
 }

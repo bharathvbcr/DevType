@@ -54,11 +54,20 @@ public struct SearchHit: Identifiable, Equatable {
     public let score: Int
     /// §4.7: match ranges for highlighting. Empty when built through the legacy initializer.
     public let highlights: [SearchHighlight]
+    /// True when the snippet or its group is excluded by the active `ScopeMatchContext`.
+    public let isOutOfScope: Bool
 
     public var id: UUID { snippet.id }
 
     public init(snippet: SnippetModel, groupID: UUID, groupName: String, score: Int) {
-        self.init(snippet: snippet, groupID: groupID, groupName: groupName, score: score, highlights: [])
+        self.init(
+            snippet: snippet,
+            groupID: groupID,
+            groupName: groupName,
+            score: score,
+            highlights: [],
+            isOutOfScope: false
+        )
     }
 
     public init(
@@ -66,13 +75,15 @@ public struct SearchHit: Identifiable, Equatable {
         groupID: UUID,
         groupName: String,
         score: Int,
-        highlights: [SearchHighlight]
+        highlights: [SearchHighlight],
+        isOutOfScope: Bool = false
     ) {
         self.snippet = snippet
         self.groupID = groupID
         self.groupName = groupName
         self.score = score
         self.highlights = highlights
+        self.isOutOfScope = isOutOfScope
     }
 }
 

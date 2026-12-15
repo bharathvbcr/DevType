@@ -46,7 +46,8 @@ extension SnippetManagerViewController {
                     excludeURLs: draft.scope.excludeURLs,
                     expansionPolicy: draft.expansionPolicy,
                     snippets: [],
-                    parentID: parentID
+                    parentID: parentID,
+                    includeInQuickSearch: draft.includeInQuickSearch
                 )
                 self.mutateValidated(
                     self.loc.s("manager.undo.addGroup"),
@@ -91,6 +92,7 @@ extension SnippetManagerViewController {
                     groups[index].symbol = draft.symbol
                     groups[index].colorHex = draft.colorHex
                     groups[index].enabled = draft.enabled
+                    groups[index].includeInQuickSearch = draft.includeInQuickSearch
                     groups[index].includeApps = draft.scope.includeApps
                     groups[index].excludeApps = draft.scope.excludeApps
                     groups[index].includeWindowTitles = draft.scope.includeWindowTitles

@@ -3,7 +3,7 @@ import Foundation
 /// Evaluation context passed into `AppScoped` and matchers.
 ///
 /// Built from `EventTapEngine.FrontmostContext` on the keystroke path with zero AppKit/AX/AE calls.
-public struct ScopeMatchContext: Equatable, Sendable {
+public struct ScopeMatchContext: Equatable, Hashable, Sendable {
     public var bundleID: String?
     public var windowTitle: String?
     public var browserURL: String?

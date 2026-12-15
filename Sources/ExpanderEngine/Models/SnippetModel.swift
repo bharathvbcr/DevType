@@ -678,6 +678,10 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
     /// Optional parent group ID for hierarchical sidebar nesting while keeping `SnippetDocument.groups` flat.
     /// Backward-compatible via `decodeIfPresent` (defaults to `nil`, meaning a root group).
     public var parentID: UUID?
+    /// Whether snippets in this group appear in Inline Search (Quick Search).
+    /// Affects only Inline Search; typed expansion is unaffected. Defaults to `true` for
+    /// backward compatibility with existing library files and sync payloads.
+    public var includeInQuickSearch: Bool
 
     /// Effective policy shown in editors when `expansionPolicy` has not been customized yet.
     public var effectiveExpansionPolicy: ExpansionPolicy {
@@ -698,7 +702,8 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
         excludeURLs: [String] = [],
         expansionPolicy: ExpansionPolicy? = nil,
         snippets: [SnippetModel] = [],
-        parentID: UUID? = nil
+        parentID: UUID? = nil,
+        includeInQuickSearch: Bool = true
     ) {
         self.id = id
         self.name = name
@@ -714,12 +719,13 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
         self.expansionPolicy = expansionPolicy
         self.snippets = snippets
         self.parentID = parentID
+        self.includeInQuickSearch = includeInQuickSearch
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, name, enabled, symbol, colorHex, includeApps, excludeApps
         case includeWindowTitles, excludeWindowTitles, includeURLs, excludeURLs
-        case expansionPolicy, snippets, parentID
+        case expansionPolicy, snippets, parentID, includeInQuickSearch
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -746,6 +752,7 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
         try c.encodeIfPresent(expansionPolicy, forKey: .expansionPolicy)
         try c.encode(snippets, forKey: .snippets)
         try c.encodeIfPresent(parentID, forKey: .parentID)
+        try c.encode(includeInQuickSearch, forKey: .includeInQuickSearch)
     }
 
     public init(from decoder: Decoder) throws {
@@ -764,6 +771,7 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
         expansionPolicy = try c.decodeIfPresent(ExpansionPolicy.self, forKey: .expansionPolicy)
         snippets = try c.decodeIfPresent([SnippetModel].self, forKey: .snippets) ?? []
         parentID = try c.decodeIfPresent(UUID.self, forKey: .parentID)
+        includeInQuickSearch = try c.decodeIfPresent(Bool.self, forKey: .includeInQuickSearch) ?? true
     }
 }
 

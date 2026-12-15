@@ -242,6 +242,7 @@
 "groupeditor.scope.label" = "アプリの適用範囲";
 "groupeditor.scope.help" = "このグループのすべてのスニペットを特定のアプリに限定するか、一部のアプリで無効にします。各スニペットの適用範囲と組み合わされ、無効化はどちらか一方が指定すれば適用され、限定は両方が許可する必要があります。";
 "groupeditor.enabled" = "有効";
+"groupeditor.includeInQuickSearch" = "インライン検索に含める";
 "groupeditor.expansionMode" = "デフォルトの展開モード";
 "groupeditor.expansionMode.immediate" = "即時展開";
 "groupeditor.expansionMode.keepDelimiter" = "区切り文字を保持";

@@ -11,6 +11,8 @@ struct GroupDraft: Equatable {
     var symbol: String
     var colorHex: String
     var enabled: Bool
+    /// Whether snippets in this group appear in Inline Search (Quick Search).
+    var includeInQuickSearch: Bool = true
     /// §4.4 at group level. Applies to every snippet in the group, composed with each
     /// snippet's own scope — see `SnippetStore.expandableSnippets`.
     var scope: SnippetAppScope = .unscoped
@@ -428,6 +430,7 @@ final class GroupEditorController: NSViewController, ModalSheetDirtyStateCheckin
 
     private let nameField = GlassTextField()
     private let enabledSwitch = NSSwitch()
+    private let quickSearchSwitch = NSSwitch()
     private let errorLabel = DevTypeTheme.makeLabel("", style: .caption2, weight: .medium, color: DevTypeTheme.accentBright, wrapping: true)
     private lazy var validationFeedback = InlineValidationFeedback(
         label: errorLabel,
@@ -627,6 +630,25 @@ final class GroupEditorController: NSViewController, ModalSheetDirtyStateCheckin
         toggleRow.translatesAutoresizingMaskIntoConstraints = false
         body.addSubview(toggleRow)
 
+        // Include in Inline Search toggle
+        quickSearchSwitch.state = (existing?.includeInQuickSearch ?? true) ? .on : .off
+        quickSearchSwitch.controlSize = .small
+        quickSearchSwitch.translatesAutoresizingMaskIntoConstraints = false
+        quickSearchSwitch.setAccessibilityLabel(loc.s("ax.groupeditor.includeInQuickSearch"))
+        let quickSearchLabel = DevTypeTheme.makeLabel(
+            loc.s("groupeditor.includeInQuickSearch"),
+            style: .caption, weight: .medium,
+            color: DevTypeTheme.textPrimary
+        )
+        quickSearchLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let quickSearchRow = NSStackView(views: [quickSearchSwitch, quickSearchLabel])
+        quickSearchRow.orientation = .horizontal
+        quickSearchRow.alignment = .centerY
+        quickSearchRow.spacing = 7
+        quickSearchRow.translatesAutoresizingMaskIntoConstraints = false
+        body.addSubview(quickSearchRow)
+
         // Expansion policy section
         let policyHairline = DevTypeTheme.makeHairline()
         body.addSubview(policyHairline)
@@ -771,7 +793,11 @@ final class GroupEditorController: NSViewController, ModalSheetDirtyStateCheckin
             toggleRow.leadingAnchor.constraint(equalTo: nameField.leadingAnchor, constant: 2),
             toggleRow.trailingAnchor.constraint(equalTo: nameField.trailingAnchor),
 
-            policyHairline.topAnchor.constraint(equalTo: toggleRow.bottomAnchor, constant: 12),
+            quickSearchRow.topAnchor.constraint(equalTo: toggleRow.bottomAnchor, constant: 10),
+            quickSearchRow.leadingAnchor.constraint(equalTo: nameField.leadingAnchor, constant: 2),
+            quickSearchRow.trailingAnchor.constraint(lessThanOrEqualTo: nameField.trailingAnchor),
+
+            policyHairline.topAnchor.constraint(equalTo: quickSearchRow.bottomAnchor, constant: 12),
             policyHairline.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 20),
             policyHairline.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -20),
 
@@ -820,7 +846,7 @@ final class GroupEditorController: NSViewController, ModalSheetDirtyStateCheckin
         guard let cancelButton, let saveButton else { return [] }
         let iconSection: [NSView] = iconButtons + [symbolField]
         let colorSection: [NSView] = swatchButtons + [colorWell]
-        let toggleSection: [NSView] = [enabledSwitch, scopeButton].compactMap { $0 }
+        let toggleSection: [NSView] = [enabledSwitch, scopeButton, quickSearchSwitch].compactMap { $0 }
         let policySection: [NSView] = [expansionModeControl, delimiterSetControl, customDelimitersField]
         let footerSection: [NSView] = [cancelButton, saveButton]
         let targetWindow = window ?? (isViewLoaded ? view.window : nil)
@@ -963,6 +989,7 @@ final class GroupEditorController: NSViewController, ModalSheetDirtyStateCheckin
             symbol: selectedSymbol,
             colorHex: selectedColorHex,
             enabled: enabledSwitch.state == .on,
+            includeInQuickSearch: quickSearchSwitch.state == .on,
             scope: groupScope,
             expansionPolicy: policy
         )
@@ -1002,6 +1029,7 @@ final class GroupEditorController: NSViewController, ModalSheetDirtyStateCheckin
             symbol: selectedSymbol,
             colorHex: selectedColorHex,
             enabled: enabledSwitch.state == .on,
+            includeInQuickSearch: quickSearchSwitch.state == .on,
             scope: groupScope,
             expansionPolicy: policy
         ))

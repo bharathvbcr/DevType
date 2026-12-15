@@ -41,6 +41,11 @@
 "palette.section.commands" = "Commands";
 "palette.section.ai" = "AI";
 "palette.section.snippets" = "Snippets";
+"palette.section.otherApps" = "Other Apps";
+"palette.muted.badge" = "Muted — Copy Only";
+"palette.muted.tooltip" = "This app is muted. Inline Search switches to Copy mode and will not inject text.";
+"palette.delivery.mutedRefused" = "Text injection blocked because this app is muted.";
+"palette.delivery.outOfScopeRefused" = "Text injection blocked because this snippet is scoped to other apps.";
 "palette.ai.subtitle" = "Transform the current selection on-device";
 "palette.ai.local.subtitle" = "Reformat the current selection locally — no model needed";
 "palette.date.today" = "Today’s Date";

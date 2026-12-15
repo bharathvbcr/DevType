@@ -41,6 +41,11 @@
 "palette.section.commands" = "명령";
 "palette.section.ai" = "AI";
 "palette.section.snippets" = "스니펫";
+"palette.section.otherApps" = "다른 앱";
+"palette.muted.badge" = "음소거됨 — 복사 전용";
+"palette.muted.tooltip" = "이 앱은 음소거되어 있습니다. 인라인 검색이 복사 모드로 전환되며 텍스트를 삽입하지 않습니다.";
+"palette.delivery.mutedRefused" = "이 앱이 음소거되어 있어 텍스트 삽입이 차단되었습니다.";
+"palette.delivery.outOfScopeRefused" = "이 스니펫은 다른 앱으로 제한되어 있어 텍스트 삽입이 차단되었습니다.";
 "palette.ai.subtitle" = "현재 선택 영역을 온디바이스로 변환";
 "palette.ai.local.subtitle" = "현재 선택 영역을 로컬에서 정리 — 모델 불필요";
 "palette.date.today" = "오늘 날짜";

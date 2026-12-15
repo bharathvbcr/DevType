@@ -29,6 +29,7 @@
 "ax.groupeditor.color" = "그룹 색상 태그";
 "ax.groupeditor.name" = "그룹 이름";
 "ax.groupeditor.enabled" = "그룹 활성화";
+"ax.groupeditor.includeInQuickSearch" = "인라인 검색에 그룹 포함";
 "ax.groupeditor.expansionMode" = "기본 확장 모드";
 "ax.groupeditor.delimiterSet" = "구분자 문자";
 "ax.groupeditor.customDelimiters" = "사용자 지정 구분자 문자";

@@ -243,6 +243,7 @@
 "groupeditor.scope.label" = "App scope";
 "groupeditor.scope.help" = "Limit every snippet in this group to certain apps, or block them in some. Composes with each snippet's own scope: blocking applies if either says so, and limits must both allow the app.";
 "groupeditor.enabled" = "Enabled";
+"groupeditor.includeInQuickSearch" = "Include in Inline Search";
 "groupeditor.expansionMode" = "Default Expansion Mode";
 "groupeditor.expansionMode.immediate" = "Immediately";
 "groupeditor.expansionMode.keepDelimiter" = "Keep Delimiter";
