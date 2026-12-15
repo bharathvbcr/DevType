@@ -139,6 +139,69 @@ final class VoiceHUDAccessibilityTests: XCTestCase {
         XCTAssertFalse(hud.canBecomeKey)
     }
 
+    // MARK: - Prior-app restore must not steal focus
+
+    private func twoOtherRunningApplications() throws -> (NSRunningApplication, NSRunningApplication) {
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        let others = NSWorkspace.shared.runningApplications.filter { $0.processIdentifier != ownPID }
+        guard others.count >= 2 else {
+            throw XCTSkip("Needs two other running applications to model an app switch")
+        }
+        return (others[0], others[1])
+    }
+
+    func testHideRestoresThePriorAppOnlyWhileDevTypeIsStillFrontmost() throws {
+        _ = NSApplication.shared
+        let (prior, _) = try twoOtherRunningApplications()
+        var frontmost: NSRunningApplication? = prior
+        var activated: [pid_t] = []
+        let hud = VoiceHUDPanel(
+            clipboardWriter: { _ in true },
+            frontmostApplicationProvider: { frontmost },
+            appActivator: { activated.append($0.processIdentifier) }
+        )
+        defer { hud.hide() }
+
+        hud.updateState(.success(text: "Done"))
+        XCTAssertTrue(hud.focusForKeyboardInteraction())
+        XCTAssertEqual(hud.priorFrontmostApplicationForTesting?.processIdentifier, prior.processIdentifier)
+
+        frontmost = NSRunningApplication.current
+        hud.hide()
+        XCTAssertEqual(activated, [prior.processIdentifier], "With DevType frontmost, hide hands focus back to the prior app")
+    }
+
+    func testHideDoesNotStealFocusAfterTheUserSwitchedToAnotherApp() throws {
+        _ = NSApplication.shared
+        let (prior, chosen) = try twoOtherRunningApplications()
+        var frontmost: NSRunningApplication? = prior
+        var activated: [pid_t] = []
+        let hud = VoiceHUDPanel(
+            clipboardWriter: { _ in true },
+            frontmostApplicationProvider: { frontmost },
+            appActivator: { activated.append($0.processIdentifier) }
+        )
+        defer { hud.hide() }
+
+        // Switch away while the HUD still holds key: hide() must not re-activate the old app.
+        hud.updateState(.success(text: "Done"))
+        XCTAssertTrue(hud.focusForKeyboardInteraction())
+        frontmost = chosen
+        hud.hide()
+        XCTAssertEqual(activated, [], "hide() must not pull the user out of the app they switched to")
+
+        // Switch away and the HUD resigns key: the stale capture is forgotten, so close() is inert too.
+        hud.updateState(.success(text: "Done again"))
+        frontmost = prior
+        XCTAssertTrue(hud.focusForKeyboardInteraction())
+        frontmost = chosen
+        hud.resignKey()
+        XCTAssertNil(hud.priorFrontmostApplicationForTesting, "resignKey after an app switch must clear the captured app")
+        frontmost = NSRunningApplication.current
+        hud.close()
+        XCTAssertEqual(activated, [], "A capture cleared on resignKey must not be restored later")
+    }
+
     // MARK: - Requirement 2: KeyViewLoopCoordinator in VoiceHUDPanel
 
     func testVoiceHUDKeyViewLoopUpdatesAcrossVisibilityAndEnablementChanges() {

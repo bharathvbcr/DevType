@@ -493,6 +493,13 @@ public final class VoiceHUDPanel: NSPanel {
     public override func resignKey() {
         super.resignKey()
         isExplicitFocusActive = false
+        // Key moved away from the HUD. If the user has since switched to another app, the
+        // captured app is no longer the one to give focus back to: forget it so hide()/close()
+        // cannot pull the user back out of the app they chose.
+        if let frontmost = frontmostApplicationProvider(),
+           frontmost.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+            priorFrontmostApplication = nil
+        }
         if !isPinned, isVisible, recoveryPopoverController?.isShown != true, let terminalDismissDelay {
             scheduleAutoDismiss(after: terminalDismissDelay)
         }
@@ -534,9 +541,12 @@ public final class VoiceHUDPanel: NSPanel {
     private func restorePriorFrontmostApplication() {
         guard let prior = priorFrontmostApplication else { return }
         priorFrontmostApplication = nil
-        if prior.processIdentifier != frontmostApplicationProvider()?.processIdentifier {
-            appActivator(prior)
-        }
+        // Only hand focus back while DevType itself is frontmost. If another app is frontmost the
+        // user already left (or never left) the prior app, and activating it would steal focus.
+        guard let frontmost = frontmostApplicationProvider(),
+              frontmost.processIdentifier == ProcessInfo.processInfo.processIdentifier,
+              prior.processIdentifier != frontmost.processIdentifier else { return }
+        appActivator(prior)
     }
 
     private func updateKeyViewLoop() {
