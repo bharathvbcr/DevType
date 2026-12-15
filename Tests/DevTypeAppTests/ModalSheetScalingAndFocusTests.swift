@@ -687,8 +687,10 @@ final class ModalSheetScalingAndFocusTests: XCTestCase {
             currentGroupID: group.id,
             loc: loc
         ) { _, _ in .refused(.failed("test host never persists")) }
+        // The add-mode panel closed above can still be alive in NSApp.windows (closed, not yet
+        // deallocated), so pick the panel the presenter has on screen.
         let editEditorPanel = try XCTUnwrap(
-            NSApp.windows.compactMap { $0 as? EditorKeyablePanel }.first
+            NSApp.windows.compactMap { $0 as? EditorKeyablePanel }.first { $0.isVisible }
         )
         let editTitle = loc.s("editor.edit")
         XCTAssertEqual(editEditorPanel.title, editTitle)
