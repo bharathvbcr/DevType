@@ -258,7 +258,6 @@ public struct ParameterizedTriggerMatcher {
     private let bucketsByTwoCharPrefix: [TwoCharKey: [CompiledTrigger]]
     private let hasCustomDelimiterSets: Bool
     public let count: Int
-    // swiftlint:disable:next empty_count
     public var isEmpty: Bool { count == 0 }
 
     public static let empty = ParameterizedTriggerMatcher(snippets: [])
@@ -269,7 +268,7 @@ public struct ParameterizedTriggerMatcher {
         var total = 0
 
         for (index, snippet) in snippets.enumerated()
-            where snippet.enabled
+        where snippet.enabled
             && !snippet.isSecret
             && snippet.isParameterizedTrigger
             && snippet.resolvedDelimiterMode.requiresDelimiter {
@@ -431,8 +430,10 @@ public struct ParameterizedTriggerMatcher {
         let slots = compiled.template.slots
         if slots.count == 1 {
             let slot = slots[0]
-            for index in slotRegionStart..<slotRegionEnd where !slot.kind.matches(chars[index]) {
-                return nil
+            for index in slotRegionStart..<slotRegionEnd {
+                if !slot.kind.matches(chars[index]) {
+                    return nil
+                }
             }
             return [slot.name: String(chars[slotRegionStart..<slotRegionEnd])]
         }

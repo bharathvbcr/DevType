@@ -28,6 +28,9 @@ public final class BrowserURLBridge {
     public static let defaultQueryTimeout: TimeInterval = 0.25
     /// Maximum cached `(processID, windowTitle) -> URL` entries retained in memory.
     public static let maxCacheEntries = 128
+    /// Scripts allowed in flight at once: the one running plus one waiting. A caller past that
+    /// bound gets `.timedOut` at once instead of queueing another script behind a stalled browser.
+    public static let maxOutstandingScripts = 2
 
     /// Browsers with native macOS Apple Events active-tab URL scripting dictionaries.
     public enum SupportedBrowser: String, CaseIterable, Hashable, Sendable {
@@ -115,12 +118,21 @@ public final class BrowserURLBridge {
     private var cacheOrder: [BrowserURLCacheKey] = []
     private var deniedBrowsers: Set<SupportedBrowser> = []
     private var inFlightKeys: Set<BrowserURLCacheKey> = []
+    private var outstandingScripts = 0
 
-    /// Concurrent background queue so a stalled browser Apple Event never blocks other work.
+    /// Concurrent queue for the callers that wait on a script, so `refreshAsync` never blocks
+    /// its caller. The scripts themselves run on `scriptQueue`.
     private let queryQueue = DispatchQueue(
         label: "com.devtype.browser-url-bridge",
         qos: .userInitiated,
         attributes: .concurrent
+    )
+    /// One serial queue for every script. `NSAppleScript` is not safe to run concurrently, and a
+    /// timed-out wait does not stop a script that is still running (AppleScript's own limit is 1 s),
+    /// so a concurrent queue would add a thread for every keystroke that hits a stalled browser.
+    private let scriptQueue = DispatchQueue(
+        label: "com.devtype.browser-url-bridge.script",
+        qos: .userInitiated
     )
 
     private let queryExecutor: (SupportedBrowser) -> QueryResult
@@ -265,13 +277,23 @@ public final class BrowserURLBridge {
     }
 
     private func executeWithTimeout(browser: SupportedBrowser, timeout: TimeInterval) -> QueryResult {
+        let admitted: Bool = lock.withLock {
+            guard outstandingScripts < Self.maxOutstandingScripts else { return false }
+            outstandingScripts += 1
+            return true
+        }
+        guard admitted else { return .timedOut }
+
         let semaphore = DispatchSemaphore(value: 0)
         let resultLock = UnfairLock()
         var captured: QueryResult = .timedOut
 
-        queryQueue.async { [queryExecutor] in
+        scriptQueue.async { [weak self, queryExecutor] in
             let outcome = queryExecutor(browser)
             resultLock.withLock { captured = outcome }
+            if let self {
+                self.lock.withLock { self.outstandingScripts -= 1 }
+            }
             semaphore.signal()
         }
 

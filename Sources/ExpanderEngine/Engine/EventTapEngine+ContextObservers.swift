@@ -257,22 +257,23 @@ extension EventTapEngine {
         return readAXTitle(of: windowElement)
     }
 
+    /// The observer fields are main-only state. The one off-main caller is `deinit`, where nothing
+    /// else holds the engine, so reading them is safe, but writing them for main's benefit is not
+    /// needed and hopping to main with `self` is impossible. The run-loop source goes first and at
+    /// once (`CFRunLoopRemoveSource` is thread-safe): the AX callback carries this engine as an
+    /// unretained refcon, so no callback may be delivered once `deinit` returns. The window's
+    /// title notification is then removed on main from captured values.
     func removeAXWindowObserver() {
         if Thread.isMainThread {
             removeAXWindowObserverOnMain()
             return
         }
-        let observer = axWindowObserver
-        axWindowObserver = nil
-        axObservedPID = nil
-        axObservedWindow = nil
-        if let observer {
+        guard let observer = axWindowObserver else { return }
+        let window = axObservedWindow
+        CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+        if let window {
             DispatchQueue.main.async {
-                CFRunLoopRemoveSource(
-                    CFRunLoopGetMain(),
-                    AXObserverGetRunLoopSource(observer),
-                    .commonModes
-                )
+                _ = AXObserverRemoveNotification(observer, window, kAXTitleChangedNotification as CFString)
             }
         }
     }

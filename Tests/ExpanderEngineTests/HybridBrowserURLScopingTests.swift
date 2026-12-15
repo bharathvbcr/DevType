@@ -1,3 +1,4 @@
+import ApplicationServices
 import Foundation
 import XCTest
 @testable import ExpanderEngine
@@ -7,7 +8,7 @@ final class HybridBrowserURLScopingTests: XCTestCase {
     // MARK: - FrontmostContext & Cache Key
 
     func testFrontmostContextCanonicalizesPWABundleIDAndDerivesURLCacheKey() {
-        let pwaBundle = "com.google.Chrome.app.abcdefghijklmnopqrstuvwxyz123456"
+        let pwaBundle = "com.google.Chrome.app.abcdefghijklmnopabcdefghijklmnop"
         let context = EventTapEngine.FrontmostContext(
             bundleID: pwaBundle,
             processID: 4_201,
@@ -34,7 +35,7 @@ final class HybridBrowserURLScopingTests: XCTestCase {
     // MARK: - Pattern Matching & PWA Canonicalization
 
     func testPWACanonicalizationMatchesHostBrowserRule() {
-        let chromePWA = "com.google.Chrome.app.abcdefghijklmnopqrstuvwxyz123456"
+        let chromePWA = "com.google.Chrome.app.abcdefghijklmnopabcdefghijklmnop"
         let safariWebApp = "com.apple.Safari.WebApp.12345678-1234-1234-1234-1234567890ab"
 
         var chromeSnippet = SnippetModel(title: "Chrome", triggerKeyword: ":ch", replacementText: "ok")
@@ -199,13 +200,14 @@ final class HybridBrowserURLScopingTests: XCTestCase {
             snippets: [snippet]
         )
 
-        let folded = SnippetStore.foldGroupScope(of: group, into: snippet)
+        var folded = snippet
+        SnippetStore.foldGroupScope(of: group, into: &folded)
         XCTAssertEqual(folded.includeApps, ["com.google.Chrome"])
         XCTAssertEqual(folded.includeWindowTitles, ["GitHub*"])
         XCTAssertEqual(folded.excludeWindowTitles, ["Draft*"])
         XCTAssertTrue(
             folded.appliesTo(
-                bundleID: "com.google.Chrome.app.abcdefghijklmnopqrstuvwxyz123456",
+                bundleID: "com.google.Chrome.app.abcdefghijklmnopabcdefghijklmnop",
                 windowTitle: "GitHub PR #7",
                 browserURL: "https://github.com/org/repo/pull/7"
             )
@@ -347,7 +349,10 @@ final class HybridBrowserURLScopingTests: XCTestCase {
     }
 
     func testWindowTitleUpdateRefreshesBrowserURLWhenURLScopedSnippetApplies() {
+        // Assigning URL-scoped snippets refreshes once for the untitled window and the title
+        // update refreshes again, so the executor legitimately runs more than once.
         let queried = expectation(description: "queried")
+        queried.assertForOverFulfill = false
         let bridge = BrowserURLBridge(
             queryExecutor: { _ in
                 queried.fulfill()
@@ -369,9 +374,10 @@ final class HybridBrowserURLScopingTests: XCTestCase {
 
         wait(for: [queried], timeout: 1.0)
 
-        let settled = expectation(description: "cache populated")
-        DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { settled.fulfill() }
-        wait(for: [settled], timeout: 1.0)
+        let deadline = Date().addingTimeInterval(1.0)
+        while engine.frontmostContext.browserURL == nil, Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+        }
 
         XCTAssertEqual(
             engine.frontmostContext.browserURL,
@@ -444,13 +450,19 @@ final class HybridBrowserURLScopingTests: XCTestCase {
         var terminalGH = SnippetModel(title: "Terminal GH", triggerKeyword: ":gh", replacementText: "term")
         terminalGH.includeApps = ["com.apple.Terminal"]
 
-        var terminalGHPR = SnippetModel(title: "Terminal GHPR", triggerKeyword: ":ghpr", replacementText: "termpr")
-        terminalGHPR.includeApps = ["com.apple.Terminal"]
+        var notesGHPR = SnippetModel(title: "Notes GHPR", triggerKeyword: ":ghpr", replacementText: "notespr")
+        notesGHPR.includeApps = ["com.apple.Notes"]
 
-        let group = SnippetGroup(name: "Scoped", snippets: [safariGH, terminalGH, terminalGHPR])
+        let group = SnippetGroup(name: "Scoped", snippets: [safariGH, terminalGH, notesGHPR])
         let conflicts = SnippetStore.triggerConflicts(in: [group])
 
         XCTAssertTrue(conflicts.isEmpty, "Disjoint app scopes must not raise duplicate or prefix conflicts")
+
+        // The same prefix inside one app still shadows: ":gh" fires before ":ghpr" can finish.
+        var terminalGHPR = SnippetModel(title: "Terminal GHPR", triggerKeyword: ":ghpr", replacementText: "termpr")
+        terminalGHPR.includeApps = ["com.apple.Terminal"]
+        let sameApp = SnippetGroup(name: "Terminal", snippets: [terminalGH, terminalGHPR])
+        XCTAssertFalse(SnippetStore.triggerConflicts(in: [sameApp]).isEmpty)
     }
 
     func testOverlappingAppScopesStillRaiseConflicts() {
@@ -490,8 +502,7 @@ final class HybridBrowserURLScopingTests: XCTestCase {
         )
         XCTAssertFalse(
             index.hasViableExtension(
-                of: ":gh",
-                caseSensitive: false,
+                after: ":gh",
                 bundleID: "com.apple.Safari"
             )
         )
@@ -509,10 +520,89 @@ final class HybridBrowserURLScopingTests: XCTestCase {
         )
         XCTAssertTrue(
             overlappingIndex.hasViableExtension(
-                of: ":gh",
-                caseSensitive: false,
+                after: ":gh",
                 bundleID: "com.apple.Safari"
             )
         )
+    }
+
+    func testBrowserURLBridgeRunsOneScriptAtATimeAndBoundsTheBacklog() {
+        let gate = DispatchSemaphore(value: 0)
+        let counterLock = NSLock()
+        var running = 0
+        var maxRunning = 0
+        var invocations = 0
+        let bridge = BrowserURLBridge(
+            queryExecutor: { _ in
+                counterLock.lock()
+                running += 1
+                invocations += 1
+                maxRunning = max(maxRunning, running)
+                counterLock.unlock()
+                gate.wait()
+                counterLock.lock()
+                running -= 1
+                counterLock.unlock()
+                return .timedOut
+            },
+            permissionProbe: { _ in .authorized }
+        )
+
+        let callers = 6
+        DispatchQueue.concurrentPerform(iterations: callers) { index in
+            _ = bridge.resolveBlocking(
+                key: BrowserURLCacheKey(processID: 900, windowTitle: "Tab \(index)"),
+                bundleID: "com.apple.Safari",
+                timeout: 0.05
+            )
+        }
+        for _ in 0..<callers { gate.signal() }
+
+        let drained = expectation(description: "scripts drained")
+        DispatchQueue.global().async {
+            let deadline = Date().addingTimeInterval(2)
+            while Date() < deadline {
+                counterLock.lock()
+                let idle = running == 0
+                counterLock.unlock()
+                if idle { break }
+                Thread.sleep(forTimeInterval: 0.01)
+            }
+            drained.fulfill()
+        }
+        wait(for: [drained], timeout: 3)
+
+        counterLock.lock()
+        defer { counterLock.unlock() }
+        XCTAssertEqual(maxRunning, 1, "AppleScript must never run concurrently")
+        XCTAssertLessThanOrEqual(invocations, BrowserURLBridge.maxOutstandingScripts)
+    }
+
+    func testOffMainObserverRemovalDetachesTheRunLoopSourceBeforeReturningAndLeavesMainStateAlone() throws {
+        var created: AXObserver?
+        let status = AXObserverCreate(getpid(), { _, _, _, _ in }, &created)
+        guard status == .success, let observer = created else {
+            throw XCTSkip("AXObserverCreate unavailable here (status \(status.rawValue))")
+        }
+        let source = AXObserverGetRunLoopSource(observer)
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        defer { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
+
+        let engine = EventTapEngine()
+        engine.axWindowObserver = observer
+        engine.axObservedPID = getpid()
+
+        var stillAttachedAfterReturn = true
+        let done = DispatchSemaphore(value: 0)
+        let worker = Thread {
+            engine.removeAXWindowObserver()
+            stillAttachedAfterReturn = CFRunLoopContainsSource(CFRunLoopGetMain(), source, .commonModes)
+            done.signal()
+        }
+        worker.start()
+        XCTAssertEqual(done.wait(timeout: .now() + 2), .success)
+
+        XCTAssertFalse(stillAttachedAfterReturn, "no AX callback may reach the engine after an off-main removal returns")
+        XCTAssertEqual(engine.axObservedPID, getpid(), "main-only observer state is not written off main")
     }
 }

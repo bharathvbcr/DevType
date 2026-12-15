@@ -53,6 +53,14 @@ typealias SnippetAppScopeEntryPlan = AppListEntryPlan
 /// apps, window titles, and URLs simultaneously; exclude lists always take precedence over include
 /// lists, and switching tabs or modes never discards entries from other lists.
 enum SnippetAppScopeSheet {
+    /// Whether the sheet offers browser-URL rules. Off until the owner approves Apple Events: a
+    /// URL rule needs the `com.apple.security.automation.apple-events` entitlement and an
+    /// `NSAppleEventsUsageDescription`, and `PermissionsSecurityRegressionTests` pins the
+    /// current entitlement set. Without both, every browser-URL query fails and a URL-scoped
+    /// snippet never fires, so the sheet does not let anyone write one. URL rules that arrive
+    /// by import are still kept on save and still enforced (failing closed).
+    static let offersURLRules = false
+
     /// Sized once here so the panel, its glass container and the size lock can never disagree.
     static let panelSize = NSSize(width: 440, height: 470)
 
@@ -143,6 +151,7 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
     private let announcement: (String) -> Void
     private let feedbackSound: () -> Void
     private let automationStatusProvider: (BrowserURLBridge.SupportedBrowser) -> BrowserURLBridge.AutomationPermissionStatus
+    private let offersURLRules: Bool
     private let onFinish: (SnippetAppScope?) -> Void
     private var validationFeedback: String?
 
@@ -173,6 +182,7 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
         automationStatusProvider: @escaping (BrowserURLBridge.SupportedBrowser) -> BrowserURLBridge.AutomationPermissionStatus = {
             BrowserURLBridge.shared.automationStatus(for: $0)
         },
+        offersURLRules: Bool = SnippetAppScopeSheet.offersURLRules,
         onFinish: @escaping (SnippetAppScope?) -> Void
     ) {
         self.initialScope = scope
@@ -186,6 +196,7 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
         self.announcement = announcement
         self.feedbackSound = feedbackSound
         self.automationStatusProvider = automationStatusProvider
+        self.offersURLRules = offersURLRules
         self.onFinish = onFinish
         super.init(nibName: nil, bundle: nil)
         // Open on whichever dimension and list already has entries, so an existing rule does not
@@ -196,7 +207,7 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
         } else if scope.hasWindowTitleScope {
             target = .windowTitles
             if scope.includeWindowTitles.isEmpty && !scope.excludeWindowTitles.isEmpty { mode = .never }
-        } else if scope.hasURLScope {
+        } else if offersURLRules, scope.hasURLScope {
             target = .urls
             if scope.includeURLs.isEmpty && !scope.excludeURLs.isEmpty { mode = .never }
         }
@@ -264,10 +275,13 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
         title.translatesAutoresizingMaskIntoConstraints = false
 
         targetControl.translatesAutoresizingMaskIntoConstraints = false
-        targetControl.segmentCount = 3
+        // The URL segment is last, so dropping it leaves the other indices equal to `Target`.
+        targetControl.segmentCount = offersURLRules ? 3 : 2
         targetControl.setLabel(loc.s("appscope.target.apps"), forSegment: 0)
         targetControl.setLabel(loc.s("appscope.target.windowTitles"), forSegment: 1)
-        targetControl.setLabel(loc.s("appscope.target.urls"), forSegment: 2)
+        if offersURLRules {
+            targetControl.setLabel(loc.s("appscope.target.urls"), forSegment: 2)
+        }
         targetControl.segmentStyle = .rounded
         targetControl.trackingMode = .selectOne
         targetControl.selectedSegment = target.rawValue
@@ -494,8 +508,12 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
         refresh()
     }
 
+    var targetSegmentCountForTesting: Int { targetControl.segmentCount }
+    var currentTargetForTesting: Target { target }
+
     /// Test helper to switch the active scope target without simulating a segmented control click.
     func selectTargetForTesting(_ newTarget: Target) {
+        guard offersURLRules || newTarget != .urls else { return }
         target = newTarget
         targetControl.selectedSegment = newTarget.rawValue
         validationFeedback = nil
@@ -560,7 +578,8 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
             summaryLabel.setAccessibilityHelp(nil)
         }
 
-        let showAutomationStatus = target == .urls || scope.hasURLScope
+        // The status probe is itself an Apple Event check, so it runs only where URL rules can be made.
+        let showAutomationStatus = offersURLRules && (target == .urls || scope.hasURLScope)
         automationStatusLabel.isHidden = !showAutomationStatus
         if showAutomationStatus {
             let statuses = BrowserURLBridge.SupportedBrowser.allCases.map { browser in

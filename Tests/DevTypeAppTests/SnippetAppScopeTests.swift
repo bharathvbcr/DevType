@@ -148,4 +148,25 @@ final class SnippetAppScopeSummaryTests: XCTestCase {
         XCTAssertTrue(summary.contains("Microsoft Edge"))
     }
 
+
+    func testTheSheetOffersNoURLRulesOrAutomationProbeWithoutAppleEventsApprovalButKeepsImportedOnes() {
+        var probes = 0
+        let imported = SnippetAppScope(includeURLs: ["github.com/*/pull/*"], excludeURLs: ["github.com/settings*"])
+        let controller = AppScopeController(
+            scope: imported,
+            loc: loc,
+            announcement: { _ in },
+            feedbackSound: {},
+            automationStatusProvider: { _ in probes += 1; return .authorized },
+            onFinish: { _ in }
+        )
+        _ = controller.view
+        controller.selectTargetForTesting(.urls)
+
+        XCTAssertFalse(SnippetAppScopeSheet.offersURLRules)
+        XCTAssertEqual(controller.targetSegmentCountForTesting, 2, "no URL segment without Apple Events approval")
+        XCTAssertNotEqual(controller.currentTargetForTesting, .urls)
+        XCTAssertEqual(probes, 0, "the Automation status probe is an Apple Event check and must not run")
+        XCTAssertEqual(controller.scope, imported, "imported URL rules survive an edit of the other lists")
+    }
 }
