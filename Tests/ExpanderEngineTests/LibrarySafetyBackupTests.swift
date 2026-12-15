@@ -303,7 +303,16 @@ final class LibraryWritePathContractTests: XCTestCase {
             source.components(separatedBy: "data.write(to: actualURL, options: .atomic)").count - 1, 1,
             "the coordinated replace must be the only place the library file is written"
         )
-        XCTAssertFalse(source.contains("raw.write(to:"), "a hand-rolled relocation write bypasses the backup step")
+        // PR #278's conflict resolution copies each losing version, byte for byte, into its own
+        // recovery folder before touching the library. That is the one `raw.write(to:` allowed,
+        // and only while its destination is built under that folder.
+        XCTAssertEqual(
+            source.components(separatedBy: "raw.write(to:").count - 1,
+            source.components(separatedBy: "raw.write(to: altURL,").count - 1,
+            "a hand-rolled relocation write bypasses the backup step"
+        )
+        XCTAssertTrue(source.contains("let altURL = recoveryFolder.appendingPathComponent("),
+                      "the raw copy must land in the conflict-recovery folder, never on the library")
         XCTAssertFalse(source.contains("copyItem("), "backups belong to LibraryBackupStore")
         XCTAssertFalse(source.contains(".moveItem("), "moving the live library aside drops it if the process dies before the overwrite")
         XCTAssertTrue(source.contains("[Store] No local backup before linking"),
