@@ -469,6 +469,147 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
         XCTAssertEqual(panel.frame.height, SnippetEditorSheet.panelHeight, accuracy: 0.5)
     }
 
+    func testSnippetEditorReplacementViewTabPlaceholdersKeyLoopOptionTabAndIMEDeferral() throws {
+        let group = SnippetGroup(name: "General")
+        let (panel, controller) = makeController(existing: nil, groups: [group])
+        defer { panel.close() }
+
+        let replacementTextView: NSTextView = controller.replacementView
+        XCTAssertTrue(replacementTextView is FormMultilineTextView)
+        XCTAssertTrue(panel.makeFirstResponder(controller.replacementView))
+
+        let initialBody = "A __FIRST__ B __SECOND__"
+        controller.replacementView.string = initialBody
+        controller.lastTextLength = (initialBody as NSString).length
+        let firstRange = (initialBody as NSString).range(of: "__FIRST__")
+        let secondRange = (initialBody as NSString).range(of: "__SECOND__")
+        controller.placeholderRanges = [firstRange, secondRange]
+        controller.placeholderCursor = 0
+
+        // Plain Tab selects the first pending macro placeholder without leaving the editor or inserting a tab.
+        XCTAssertTrue(
+            controller.handleReplacementTextViewCommand(
+                #selector(NSResponder.insertTab(_:)),
+                in: controller.replacementView,
+                modifierFlags: []
+            )
+        )
+        XCTAssertEqual(controller.replacementView.selectedRange(), firstRange)
+        XCTAssertEqual(controller.placeholderCursor, 1)
+        XCTAssertTrue(panel.firstResponder === controller.replacementView)
+        XCTAssertEqual(controller.replacementView.string, initialBody)
+
+        // Active IME marked text takes precedence over placeholder stepping, key-view loop movement, and Option-Tab.
+        let endLocation = (controller.replacementView.string as NSString).length
+        controller.replacementView.setSelectedRange(NSRange(location: endLocation, length: 0))
+        controller.replacementView.setMarkedText(
+            "ni",
+            selectedRange: NSRange(location: 2, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: 0)
+        )
+        XCTAssertTrue(controller.replacementView.hasMarkedText())
+        let markedBody = controller.replacementView.string
+
+        XCTAssertFalse(
+            controller.textView(
+                controller.replacementView,
+                doCommandBy: #selector(NSResponder.insertTab(_:))
+            )
+        )
+        XCTAssertFalse(
+            controller.textView(
+                controller.replacementView,
+                doCommandBy: #selector(NSResponder.insertBacktab(_:))
+            )
+        )
+        XCTAssertFalse(
+            controller.textView(
+                controller.replacementView,
+                doCommandBy: #selector(NSResponder.insertTabIgnoringFieldEditor(_:))
+            )
+        )
+        XCTAssertEqual(controller.placeholderCursor, 1)
+        XCTAssertTrue(panel.firstResponder === controller.replacementView)
+        XCTAssertEqual(controller.replacementView.string, markedBody)
+
+        controller.replacementView.unmarkText()
+        XCTAssertFalse(controller.replacementView.hasMarkedText())
+
+        // Option-Tab inserts a literal tab even while macro placeholders remain pending.
+        let beforeOptionTab = controller.replacementView.string
+        controller.replacementView.setSelectedRange(
+            NSRange(location: (beforeOptionTab as NSString).length, length: 0)
+        )
+        XCTAssertTrue(
+            controller.handleReplacementTextViewCommand(
+                #selector(NSResponder.insertTabIgnoringFieldEditor(_:)),
+                in: controller.replacementView,
+                modifierFlags: .option
+            )
+        )
+        XCTAssertEqual(controller.replacementView.string, beforeOptionTab + "\t")
+        XCTAssertEqual(controller.placeholderCursor, 1)
+        XCTAssertTrue(panel.firstResponder === controller.replacementView)
+
+        XCTAssertTrue(
+            controller.handleReplacementTextViewCommand(
+                #selector(NSResponder.insertTab(_:)),
+                in: controller.replacementView,
+                modifierFlags: .option
+            )
+        )
+        XCTAssertEqual(controller.replacementView.string, beforeOptionTab + "\t\t")
+        XCTAssertEqual(controller.placeholderCursor, 1)
+        XCTAssertTrue(panel.firstResponder === controller.replacementView)
+
+        // Plain Tab resumes stepping to the remaining placeholder span.
+        let bodyBeforeSecondTab = controller.replacementView.string
+        XCTAssertTrue(
+            controller.handleReplacementTextViewCommand(
+                #selector(NSResponder.insertTab(_:)),
+                in: controller.replacementView,
+                modifierFlags: []
+            )
+        )
+        XCTAssertEqual(controller.replacementView.selectedRange(), secondRange)
+        XCTAssertEqual(controller.placeholderCursor, 2)
+        XCTAssertTrue(panel.firstResponder === controller.replacementView)
+        XCTAssertEqual(controller.replacementView.string, bodyBeforeSecondTab)
+
+        // Once placeholders are exhausted, plain Tab moves focus forward along the key-view loop.
+        let expectedNext = try XCTUnwrap(controller.replacementView.nextValidKeyView)
+        XCTAssertFalse(expectedNext === controller.replacementView)
+        XCTAssertTrue(
+            controller.handleReplacementTextViewCommand(
+                #selector(NSResponder.insertTab(_:)),
+                in: controller.replacementView,
+                modifierFlags: []
+            )
+        )
+        XCTAssertTrue(
+            ModalSheetKeyboardPolicy.focusedControl(in: panel) === expectedNext ||
+                panel.firstResponder === expectedNext
+        )
+        XCTAssertEqual(controller.replacementView.string, bodyBeforeSecondTab)
+
+        // Shift-Tab moves focus backward along the key-view loop without inserting a tab.
+        XCTAssertTrue(panel.makeFirstResponder(controller.replacementView))
+        let expectedPrevious = try XCTUnwrap(controller.replacementView.previousValidKeyView)
+        XCTAssertFalse(expectedPrevious === controller.replacementView)
+        XCTAssertTrue(
+            controller.handleReplacementTextViewCommand(
+                #selector(NSResponder.insertBacktab(_:)),
+                in: controller.replacementView,
+                modifierFlags: .shift
+            )
+        )
+        XCTAssertTrue(
+            ModalSheetKeyboardPolicy.focusedControl(in: panel) === expectedPrevious ||
+                panel.firstResponder === expectedPrevious
+        )
+        XCTAssertEqual(controller.replacementView.string, bodyBeforeSecondTab)
+    }
+
     // MARK: - DevTypeFocusRing
 
     func testFocusRingGeometryNeverOverflowsBoundsAndAdaptsToIncreaseContrastAndAppearance() throws {

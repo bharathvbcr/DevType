@@ -156,6 +156,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         let enabled: Bool
         let isCaseSensitive: Bool
         let propagateCase: Bool
+        let isRegexTrigger: Bool
         let isPlainText: Bool
         let aiTransform: String
         let delimiterModeOverride: ExpansionDelimiterMode?
@@ -189,7 +190,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     let delimiterModePopup = NSPopUpButton()
     let delimiterInheritedBadge = PillBadgeView(text: "", tint: DevTypeTheme.statusBlue)
     let scriptStatusBadge = PillBadgeView(text: "", tint: DevTypeTheme.statusOrange, showsDot: true)
-    let replacementView = NSTextView()
+    let replacementView = FormMultilineTextView()
     let stage = ExpansionStageView()
     var enabledChip: ToggleChip!
     var caseChip: ToggleChip!
@@ -1098,16 +1099,38 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     }
 
 
-    /// §2: Tab hops to the next editable span of the macro that was just
-    /// inserted. With no pending span we return `false`, so AppKit's default
-    /// (inserting a literal tab, which snippet bodies legitimately need) is
-    /// unchanged.
+    /// §2: Plain Tab hops to the next editable span of the macro that was just
+    /// inserted; once no placeholder span remains, Tab and Shift-Tab traverse the
+    /// sheet's key-view loop and Option-Tab inserts a literal tab via
+    /// `ModalSheetKeyboardPolicy`. Active IME marked text always takes precedence.
     func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        handleReplacementTextViewCommand(
+            commandSelector,
+            in: textView,
+            modifierFlags: NSApp.currentEvent?.modifierFlags
+        )
+    }
+
+    func handleReplacementTextViewCommand(
+        _ commandSelector: Selector,
+        in textView: NSTextView,
+        modifierFlags: NSEvent.ModifierFlags? = NSApp.currentEvent?.modifierFlags
+    ) -> Bool {
         guard textView === replacementView else { return false }
-        if commandSelector == #selector(NSResponder.insertTab(_:)) {
-            return advanceToNextPlaceholder()
+        if textView.hasMarkedText() {
+            return false
         }
-        return false
+        let significant = (modifierFlags ?? []).intersection([.command, .option, .control, .shift])
+        if commandSelector == #selector(NSResponder.insertTab(_:)),
+           !significant.contains(.option),
+           advanceToNextPlaceholder() {
+            return true
+        }
+        return ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(
+            commandSelector,
+            in: textView,
+            modifierFlags: modifierFlags
+        )
     }
 
     func controlTextDidChange(_ notification: Notification) {
@@ -1198,6 +1221,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             enabled: enabledChip.isOn,
             isCaseSensitive: caseChip.isOn,
             propagateCase: !caseChip.isOn && propagateCaseChip.isOn,
+            isRegexTrigger: regexChip.isOn,
             isPlainText: plainChip.isOn,
             aiTransform: selectedAITransform,
             delimiterModeOverride: selectedDelimiterModeOverride,
