@@ -424,3 +424,4 @@
 "diagnostics.crashes.item" = "%@ — %@ (%@)";
 "diagnostics.crashes.export" = "Export Bundle…";
 "diagnostics.crashes.inspect" = "Inspect & Report…";
+"menu.focusVoiceHUD" = "Focus Voice HUD";

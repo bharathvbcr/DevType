@@ -31,6 +31,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var pauseResumeSpeakingMenuItem: NSMenuItem?
     /// Shown only while speech playback is active. See `refreshStatusItemUI`.
     var stopSpeakingMenuItem: NSMenuItem?
+    /// Status-menu entry that gives the Voice HUD explicit keyboard focus; shown only while the HUD is visible.
+    var focusVoiceHUDMenuItem: NSMenuItem?
     /// True while DevType is actively speaking playback audio. Main-thread only.
     var isSpeaking = false
     /// True while active speech playback is paused. Main-thread only.
@@ -86,6 +88,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Selection reader closure used by Speak Selection triggers (injectable for tests).
     var speakSelectionReader: (@escaping (SelectionReader.Outcome) -> Void) -> Void = { completion in
         SelectionReader.readSelectionForExplicitUserAction(completion: completion)
+    }
+    /// Whether the Voice HUD is on screen (injectable for tests); gates the Focus Voice HUD menu item.
+    var voiceHUDIsVisible: () -> Bool = { VoiceHUDPanel.shared.isVisible }
+    /// Gives the Voice HUD explicit keyboard focus (injectable for tests).
+    var voiceHUDKeyboardFocuser: () -> Bool = {
+        MainActor.assumeIsolated { VoiceHUDPanel.shared.focusForKeyboardInteraction() }
     }
     /// Error toast presenter used by Speak Selection triggers (injectable for tests).
     var speakSelectionToastPresenter: (_ message: String, _ symbol: String) -> Void = { message, symbol in
@@ -458,6 +466,7 @@ extension AppDelegate {
     var diagnosticsMenuItemForTesting: NSMenuItem? { diagnosticsMenuItem }
     var pauseResumeSpeakingMenuItemForTesting: NSMenuItem? { pauseResumeSpeakingMenuItem }
     var stopSpeakingMenuItemForTesting: NSMenuItem? { stopSpeakingMenuItem }
+    var focusVoiceHUDMenuItemForTesting: NSMenuItem? { focusVoiceHUDMenuItem }
     var menuHeaderStatusPillForTesting: PillBadgeView? { menuHeaderStatusPill }
     var checkForUpdatesMenuItemForTesting: NSMenuItem? { checkForUpdatesMenuItem }
     var undoAIMenuItemForTesting: NSMenuItem? { undoAIMenuItem }

@@ -415,3 +415,4 @@
 "diagnostics.crashes.item" = "%@ — %@ (%@)";
 "diagnostics.crashes.export" = "バンドルを書き出す…";
 "diagnostics.crashes.inspect" = "詳細確認と報告…";
+"menu.focusVoiceHUD" = "音声HUDにフォーカス";

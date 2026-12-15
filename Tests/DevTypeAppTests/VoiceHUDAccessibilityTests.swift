@@ -202,6 +202,36 @@ final class VoiceHUDAccessibilityTests: XCTestCase {
         XCTAssertEqual(activated, [], "A capture cleared on resignKey must not be restored later")
     }
 
+    func testFocusVoiceHUDMenuItemIsShownOnlyWhileTheHUDIsVisibleAndFocusesIt() throws {
+        var visible = false
+        var focusRequests = 0
+        let delegate = AppDelegate()
+        delegate.voiceHUDIsVisible = { visible }
+        delegate.voiceHUDKeyboardFocuser = {
+            focusRequests += 1
+            return true
+        }
+        delegate.rebuildMenuForTesting()
+
+        let item = try XCTUnwrap(delegate.focusVoiceHUDMenuItemForTesting)
+        XCTAssertEqual(item.title, LocalizationManager.shared.s("menu.focusVoiceHUD"))
+        XCTAssertTrue(item.isHidden, "No HUD on screen: nothing to focus")
+        XCTAssertEqual(item.action, #selector(AppDelegate.focusVoiceHUD(_:)))
+        XCTAssertTrue(item.target === delegate)
+
+        visible = true
+        delegate.refreshStatusItemUIForTesting()
+        XCTAssertFalse(item.isHidden, "A visible HUD must be reachable from the status menu")
+
+        let action = try XCTUnwrap(item.action)
+        XCTAssertTrue(NSApplication.shared.sendAction(action, to: item.target, from: item))
+        XCTAssertEqual(focusRequests, 1)
+
+        visible = false
+        delegate.refreshStatusItemUIForTesting()
+        XCTAssertTrue(item.isHidden)
+    }
+
     // MARK: - Requirement 2: KeyViewLoopCoordinator in VoiceHUDPanel
 
     func testVoiceHUDKeyViewLoopUpdatesAcrossVisibilityAndEnablementChanges() {

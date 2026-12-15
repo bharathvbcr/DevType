@@ -415,3 +415,4 @@
 "diagnostics.crashes.item" = "%@ — %@ (%@)";
 "diagnostics.crashes.export" = "번들 내보내기…";
 "diagnostics.crashes.inspect" = "검토 및 보고…";
+"menu.focusVoiceHUD" = "음성 HUD에 포커스";

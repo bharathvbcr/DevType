@@ -238,8 +238,10 @@ extension AppDelegate {
         VoiceDictationController.shared.toggleDictation()
     }
 
+    /// Status-menu action: moves keyboard focus into the visible Voice HUD so its controls are
+    /// reachable without the mouse. A no-op when the HUD is not on screen.
     @objc func focusVoiceHUD(_ sender: Any?) {
-        VoiceHUDPanel.shared.focusForKeyboardInteraction()
+        _ = voiceHUDKeyboardFocuser()
     }
 
     /// Focus-preserving global speech toggle: stops immediately when speaking, otherwise reads
