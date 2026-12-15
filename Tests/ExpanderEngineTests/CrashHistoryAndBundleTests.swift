@@ -532,29 +532,42 @@ final class CrashHistoryAndBundleTests: XCTestCase {
     }
 
     func testExcludedIPSStaysExcludedWhenRedactionFails() throws {
-        let malformedName = "DevType-malformed-excluded.ips"
-        let malformedPayload = Data("{\"app_name\":\"DevType\",\"procPath\":\"/Users/secretuser/x\"}\n{broken".utf8)
-        try malformedPayload.write(to: reports.appendingPathComponent(malformedName), options: .atomic)
+        // The disk reader validates with the same JSON decoder the redactor uses, so a file that
+        // passes validation always redacts; a failed redaction arrives as payloads whose
+        // redactedData is nil.
+        let ipsName = "DevType-redaction-failed.ips"
+        let raw = Data("{\"app_name\":\"DevType\",\"procPath\":\"/Users/secretuser/x\"}".utf8)
+        let payloads = CrashBundleIPSPayloads(filename: ipsName, rawData: raw, redactedData: nil)
         let incident = CrashIncidentRecord(
             appVersion: "1.4.0",
             macOSVersion: "Version 15.0",
-            ipsFilename: malformedName,
+            ipsFilename: ipsName,
             exceptionType: "EXC_CRASH"
         )
 
-        let preview = CrashBundleExporter.buildPreview(
+        let excluded = CrashBundleExporter.buildPreview(
             for: incident,
             options: CrashBundleOptions(includeIdentity: false, includeRecentLogs: false, includeIPSFile: false),
             context: sampleReportContext(),
             logLines: [],
-            diagnosticReportsDirectory: reports
+            diagnosticReportsDirectory: reports,
+            ipsSource: .preloaded(payloads)
         )
-        XCTAssertEqual(
-            preview.ipsStatus,
-            .excluded(filename: malformedName, byteCount: malformedPayload.count)
+        XCTAssertEqual(excluded.ipsStatus, .excluded(filename: ipsName, byteCount: raw.count))
+        XCTAssertTrue(excluded.renderedPreview.contains("(excluded by user: \(ipsName))"))
+        XCTAssertFalse(excluded.renderedPreview.contains("secretuser"))
+
+        // Included, it still fails closed: never the raw bytes.
+        let included = CrashBundleExporter.buildPreview(
+            for: incident,
+            options: CrashBundleOptions(includeIdentity: false, includeRecentLogs: false, includeIPSFile: true),
+            context: sampleReportContext(),
+            logLines: [],
+            diagnosticReportsDirectory: reports,
+            ipsSource: .preloaded(payloads)
         )
-        XCTAssertTrue(preview.renderedPreview.contains("(excluded by user: \(malformedName))"))
-        XCTAssertFalse(preview.renderedPreview.contains("secretuser"))
+        XCTAssertEqual(included.ipsStatus, .unavailable)
+        XCTAssertFalse(included.renderedPreview.contains("secretuser"))
     }
 
     func testBuildPreviewFromPreloadedPayloadsDoesNotReadTheDisk() throws {
