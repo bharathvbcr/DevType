@@ -152,16 +152,21 @@ jobs:
         run: ./Scripts/ci-swift-lint.sh
 
   benchmark:
-    name: Release benchmarks (macOS 26)
+    name: Release benchmarks (macOS 26, advisory)
     runs-on: macos-26
     timeout-minutes: 30
-    # Blocking headless benchmark gate against the calibrated hosted macOS 26 baseline.
-    # Runs independently of the self-hosted GUI runner so runner maintenance never stalls PRs.
+    # Headless benchmark comparison against docs/benchmarks/hosted-macos-26-baseline.json.
+    # Advisory until that baseline holds recorded hosted-runner runs: its numbers (and the
+    # tightened ExpansionHotPathBenchmarkTests ceilings) are not yet backed by measured
+    # macos-26 runs, and hosted runners share cores and throttle. release.yml calls this
+    # workflow, so a blocking job here would also hold releases. The report and step summary
+    # still publish; the blocking gate is DEVTYPE_BENCH=1 ./Scripts/ci-local.sh.
+    continue-on-error: true
     if: >-
       github.event_name == 'workflow_call' ||
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-      github.event_name == 'pull_request'
+      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-benchmarks'))
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

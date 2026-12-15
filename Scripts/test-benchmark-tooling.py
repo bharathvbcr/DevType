@@ -195,15 +195,20 @@ class BenchmarkBaselineCheckerTests(unittest.TestCase):
 
 
 class HostedBenchmarkJobTests(unittest.TestCase):
-    def test_hosted_job_is_blocking_against_hosted_baseline_with_strict_new(self) -> None:
+    def test_hosted_job_is_advisory_against_hosted_baseline_with_strict_new(self) -> None:
         """The hosted macos-26 job compares against docs/benchmarks/hosted-macos-26-baseline.json
-        with --strict-new and blocks pull requests, main, and releases on regressions."""
+        with --strict-new, but stays advisory (and label-gated on pull requests) until that
+        baseline holds recorded hosted runs: release.yml calls ci.yml, so a blocking job would
+        hold releases on unmeasured ceilings."""
         ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         job_body = ci.split("\n  benchmark:\n", 1)[1]
         job_header = job_body.split("\n    steps:\n", 1)[0]
         self.assertIn("runs-on: macos-26", job_header)
-        self.assertNotIn("continue-on-error: true", job_header)
-        self.assertIn("github.event_name == 'pull_request'", job_header)
+        self.assertIn("continue-on-error: true", job_header)
+        self.assertIn(
+            "(github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-benchmarks'))",
+            job_header,
+        )
         self.assertIn("--baseline docs/benchmarks/hosted-macos-26-baseline.json", job_body)
         self.assertIn("--strict-new", job_body)
 
