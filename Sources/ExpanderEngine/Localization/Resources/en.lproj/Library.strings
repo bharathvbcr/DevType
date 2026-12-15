@@ -803,6 +803,7 @@
 "script.error.timedOut" = "The script exceeded its execution timeout and was stopped.";
 "script.error.nonZeroExit" = "The script exited with an error; no text was inserted.";
 "script.error.outputTooLarge" = "The script output exceeded the maximum allowed size.";
+"script.error.inputTooLarge" = "Fill-in input exceeded the maximum allowed script payload size.";
 "script.error.invalidUTF8" = "The script output was not valid UTF-8 text.";
 "script.auth.reason" = "Approve executable script in \"%@\"";
 "script.approval.biometricReason" = "Approve this shell or script command for DevType expansion";
