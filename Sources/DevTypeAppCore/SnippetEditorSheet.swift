@@ -160,6 +160,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         let enabled: Bool
         let isCaseSensitive: Bool
         let propagateCase: Bool
+        let isRegexTrigger: Bool
         let isPlainText: Bool
         let aiTransform: String
         let delimiterModeOverride: ExpansionDelimiterMode?
@@ -1242,6 +1243,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             enabled: enabledChip.isOn,
             isCaseSensitive: caseChip.isOn,
             propagateCase: !caseChip.isOn && propagateCaseChip.isOn,
+            isRegexTrigger: regexChip.isOn,
             isPlainText: plainChip.isOn,
             aiTransform: selectedAITransform,
             delimiterModeOverride: selectedDelimiterModeOverride,
