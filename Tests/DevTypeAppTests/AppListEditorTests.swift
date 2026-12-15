@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import ExpanderEngine
 import XCTest
 @testable import DevTypeAppCore
@@ -159,6 +160,84 @@ final class AppListEditorTests: XCTestCase {
         XCTAssertTrue(stored.isEmpty)
         XCTAssertNil(editor.validationFeedback)
         XCTAssertFalse(editor.removeButton.isEnabled)
+    }
+
+    func testDeleteAndForwardDeleteKeysRemoveSelectedAppsWithoutHandlingModifiedChords() throws {
+        _ = NSApplication.shared
+        let tracker = LastExternalAppTracker(
+            notificationCenter: NotificationCenter(),
+            ownProcessIdentifier: { 4_242 },
+            ownBundleIdentifier: { "com.devtype.DevType" }
+        )
+        let editor = makeEditor(tracker: tracker)
+        var stored = ["com.apple.Safari", "com.microsoft.VSCode", "com.apple.Terminal"]
+        editor.setItems(stored)
+        editor.onRemove = { ids in
+            let removeSet = Set(ids.map { $0.lowercased() })
+            stored.removeAll { removeSet.contains($0.lowercased()) }
+            editor.setItems(stored)
+        }
+
+        let deleteEvent = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: "\u{7F}",
+                charactersIgnoringModifiers: "\u{7F}",
+                isARepeat: false,
+                keyCode: UInt16(kVK_Delete)
+            )
+        )
+        let forwardDeleteEvent = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: "\u{F728}",
+                charactersIgnoringModifiers: "\u{F728}",
+                isARepeat: false,
+                keyCode: UInt16(kVK_ForwardDelete)
+            )
+        )
+        let commandDeleteEvent = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [.command],
+                timestamp: 0,
+                windowNumber: 0,
+                context: nil,
+                characters: "\u{7F}",
+                charactersIgnoringModifiers: "\u{7F}",
+                isARepeat: false,
+                keyCode: UInt16(kVK_Delete)
+            )
+        )
+
+        // Empty selection is ignored cleanly.
+        editor.tableView.keyDown(with: deleteEvent)
+        XCTAssertEqual(stored, ["com.apple.Safari", "com.microsoft.VSCode", "com.apple.Terminal"])
+
+        // Modified Delete chord does not remove selected row.
+        editor.tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        editor.tableView.keyDown(with: commandDeleteEvent)
+        XCTAssertEqual(stored, ["com.apple.Safari", "com.microsoft.VSCode", "com.apple.Terminal"])
+
+        // Plain Delete removes selected row.
+        editor.tableView.keyDown(with: deleteEvent)
+        XCTAssertEqual(stored, ["com.microsoft.VSCode", "com.apple.Terminal"])
+
+        // Forward Delete removes selected row.
+        editor.tableView.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+        editor.tableView.keyDown(with: forwardDeleteEvent)
+        XCTAssertEqual(stored, ["com.microsoft.VSCode"])
     }
 
     // MARK: - Preferences integration & localization

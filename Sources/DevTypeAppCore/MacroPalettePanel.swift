@@ -69,6 +69,7 @@ enum MacroPalettePanel {
             onCancel: { presenter.dismiss() }
         )
         panel.contentView = controller.view
+        controller.attachFocusManager(to: panel)
         // Fixed-size sheet; the catalogue text inside truncates rather than resizing it.
         panel.dtLockContentSize(panelSize)
         panel.submitHandler = { [weak controller] in
@@ -244,6 +245,7 @@ final class MacroPaletteController: NSViewController,
     let searchField = ThemedTextField(style: .headline, weight: .light, minimumHeight: 24)
     let tableView = NSTableView()
     private let scrollView = NSScrollView()
+    private let focusManager = WindowFocusManager()
     private let countLabel = DevTypeTheme.makeLabel(
         "",
         style: .micro, weight: .medium,
@@ -443,9 +445,20 @@ final class MacroPaletteController: NSViewController,
 
     override func viewDidAppear() {
         super.viewDidAppear()
+        if let window = view.window {
+            attachFocusManager(to: window)
+        }
         announcementCoordinator.reset(clearHistory: true)
         rebuild(announce: false)
         hasLoadedInitialRows = true
+    }
+
+    func attachFocusManager(to window: NSWindow) {
+        focusManager.attach(
+            to: window,
+            rootView: view,
+            preferredInitialFirstResponder: { [weak self] in self?.searchField }
+        )
     }
 
     func focusSearch() {

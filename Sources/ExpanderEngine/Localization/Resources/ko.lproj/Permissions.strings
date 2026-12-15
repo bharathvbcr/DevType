@@ -368,6 +368,7 @@
 "permission.dragCompanion.granted.instruction" = "권한이 활성화되었습니다. 도우미를 닫는 중…";
 "permission.dragCompanion.revealInFinder" = "Finder에서 보기";
 "permission.dragCompanion.copyAppPath" = "앱 경로 복사";
+"permission.dragCompanion.copiedAppPath" = "앱 경로를 복사했습니다";
 "permission.dragCompanion.close" = "닫기";
 "permission.dragCompanion.dragHelp" = "DevType.app을 시스템 설정 목록으로 드래그하거나 Space 또는 Return 키를 눌러 Finder에서 표시합니다.";
 "permission.dragCompanion.relocated.dragHelp" = "드래그를 사용하려면 DevType.app을 /Applications로 이동한 뒤 다시 실행하세요";

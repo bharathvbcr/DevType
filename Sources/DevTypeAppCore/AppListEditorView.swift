@@ -132,6 +132,20 @@ struct AppListEditorConfiguration {
     }
 }
 
+/// Table view for `AppListEditorView` that removes selected bundle IDs on unmodified
+/// Delete or Forward Delete keystrokes.
+final class AppListTableView: NSTableView {
+    var onDelete: (() -> Void)?
+
+    override func keyDown(with event: NSEvent) {
+        if KeyboardNavigation.isDeleteKey(event), !selectedRowIndexes.isEmpty {
+            onDelete?()
+            return
+        }
+        super.keyDown(with: event)
+    }
+}
+
 /// Reusable app bundle-ID list editor shared across Preferences cards.
 ///
 /// Encapsulates the scrollable bundle ID table, empty-state label, inline bundle ID text field,
@@ -144,7 +158,7 @@ final class AppListEditorView: NSView, NSTableViewDataSource, NSTableViewDelegat
     private let announcement: (String) -> Void
     private let feedbackSound: () -> Void
 
-    let tableView = NSTableView()
+    let tableView = AppListTableView()
     let bundleIDField = NSTextField()
     private let tableContainer = PreferenceTableAreaView()
     private let emptyLabel = DevTypeTheme.makeLabel(
@@ -302,6 +316,9 @@ final class AppListEditorView: NSView, NSTableViewDataSource, NSTableViewDelegat
             identifier: NSUserInterfaceItemIdentifier(config.columnIdentifier)
         ))
         tableView.setAccessibilityLabel(config.tableAccessibilityLabel)
+        tableView.onDelete = { [weak self] in
+            self?.removeSelectedTapped()
+        }
 
         let scroll = NSScrollView()
         scroll.translatesAutoresizingMaskIntoConstraints = false

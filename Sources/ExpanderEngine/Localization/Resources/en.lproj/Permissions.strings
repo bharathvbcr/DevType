@@ -377,6 +377,7 @@
 "permission.dragCompanion.granted.instruction" = "Permission enabled. Closing helper…";
 "permission.dragCompanion.revealInFinder" = "Reveal in Finder";
 "permission.dragCompanion.copyAppPath" = "Copy App Path";
+"permission.dragCompanion.copiedAppPath" = "App path copied";
 "permission.dragCompanion.close" = "Close";
 "permission.dragCompanion.dragHelp" = "Drag DevType.app into the System Settings list, or press Space or Return to reveal it in Finder.";
 "permission.dragCompanion.relocated.dragHelp" = "Move DevType.app to /Applications and relaunch to enable dragging";

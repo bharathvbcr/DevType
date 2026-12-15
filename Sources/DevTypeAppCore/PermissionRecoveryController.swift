@@ -132,6 +132,7 @@ final class PermissionRecoveryController: NSViewController {
         PermissionCopy.localized(using: loc)
     }
     private let dragCompanion: PermissionDragCompanionController
+    let focusManager = WindowFocusManager()
     private var systemSettingsActivationObserver: NSObjectProtocol?
     private var activeDragCompanionKind: PermissionKind?
     private var liveRefresh: PermissionLiveRefreshController?
@@ -286,7 +287,23 @@ final class PermissionRecoveryController: NSViewController {
             tabs.selectedSegment = pendingTab.rawValue
             applyTab(pendingTab)
         }
+        mainView.onDidMoveToWindow = { [weak self] window in
+            guard let self else { return }
+            if let window {
+                self.attachFocusManager(to: window)
+            } else {
+                self.focusManager.detach()
+            }
+        }
         self.view = mainView
+    }
+
+    private func attachFocusManager(to window: NSWindow) {
+        focusManager.attach(
+            to: window,
+            rootView: view,
+            preferredInitialFirstResponder: { [weak self] in self?.tabControl }
+        )
     }
 
     /// Status tab: what is wrong, followed by every control that can fix it.
@@ -295,6 +312,7 @@ final class PermissionRecoveryController: NSViewController {
         pane.orientation = .vertical
         pane.alignment = .leading
         pane.spacing = 14
+        pane.detachesHiddenViews = true
         pane.translatesAutoresizingMaskIntoConstraints = false
         statusPane = pane
 
@@ -428,6 +446,7 @@ final class PermissionRecoveryController: NSViewController {
 
         pane.addArrangedSubview(statusCard)
         pane.addArrangedSubview(settingsFallbackLabel)
+        pane.addArrangedSubview(dragCompanion.drawerView)
         pane.addArrangedSubview(accessCard)
         pane.addArrangedSubview(inputCard)
         pane.addArrangedSubview(postCard)
@@ -435,7 +454,7 @@ final class PermissionRecoveryController: NSViewController {
         pane.addArrangedSubview(toggle)
         pane.addArrangedSubview(extendedGuidanceLabel)
 
-        for card in [statusCard, accessCard, inputCard, postCard] {
+        for card in [statusCard, dragCompanion.drawerView, accessCard, inputCard, postCard] {
             card.trailingAnchor.constraint(equalTo: pane.trailingAnchor).isActive = true
         }
         actionRow.trailingAnchor.constraint(equalTo: pane.trailingAnchor).isActive = true
@@ -459,6 +478,9 @@ final class PermissionRecoveryController: NSViewController {
 
     override func viewDidAppear() {
         super.viewDidAppear()
+        if let window = view.window {
+            attachFocusManager(to: window)
+        }
         WindowOrdering.makeKeyAndOrderFront(view.window, context: "PermissionRecovery")
         refreshPermissions(presentTapFailureAlert: false)
         liveRefresh?.start()
@@ -1394,6 +1416,9 @@ final class PermissionRecoveryController: NSViewController {
 
     // MARK: - Testing Hooks
 
+    var tabControlForTesting: NSSegmentedControl? { tabControl }
+    var diagnosticsForTesting: PermissionDiagnosticsController { diagnostics }
+    var focusManagerForTesting: WindowFocusManager { focusManager }
     var accessibilityStatusTextForTesting: String { accessibilityStatusLabel.stringValue }
     var inputMonitoringStatusTextForTesting: String { inputMonitoringStatusLabel.stringValue }
     var postEventStatusTextForTesting: String { postEventStatusLabel.stringValue }

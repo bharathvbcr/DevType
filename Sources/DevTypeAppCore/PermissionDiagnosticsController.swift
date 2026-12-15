@@ -130,6 +130,7 @@ final class PermissionDiagnosticsController: NSViewController {
 
     // §6.1: this file had zero `loc.s` calls.
     private let loc = LocalizationManager.shared
+    let focusManager = WindowFocusManager()
 
     init(crashHistoryStore: CrashHistoryStore = .shared) {
         self.crashHistoryStore = crashHistoryStore
@@ -144,8 +145,20 @@ final class PermissionDiagnosticsController: NSViewController {
     // MARK: - Layout
 
     override func loadView() {
-        let root = NSView()
+        let root = ThemedSurfaceView()
         root.translatesAutoresizingMaskIntoConstraints = false
+        root.onDidMoveToWindow = { [weak self] window in
+            guard let self else { return }
+            if let window, self.parent == nil {
+                self.focusManager.attach(
+                    to: window,
+                    rootView: self.view,
+                    preferredInitialFirstResponder: { [weak self] in self?.logFilterField }
+                )
+            } else if window == nil {
+                self.focusManager.detach()
+            }
+        }
 
         let scrollView = NSScrollView()
         scrollView.translatesAutoresizingMaskIntoConstraints = false
@@ -912,4 +925,11 @@ final class PermissionDiagnosticsController: NSViewController {
             panel.begin(completionHandler: finish)
         }
     }
+
+    // MARK: - Testing Hooks
+
+    var logFilterFieldForTesting: NSSearchField? { logFilterField }
+    var copyLogsButtonForTesting: CapsuleButton? { copyLogsButton }
+    var refreshLogsButtonForTesting: CapsuleButton? { refreshLogsButton }
+    var focusManagerForTesting: WindowFocusManager { focusManager }
 }
