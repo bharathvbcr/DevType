@@ -19,11 +19,12 @@ class PreferencesPaneViewController: NSViewController,
                                      NSTableViewDelegate {
 
     let loc = LocalizationManager.shared
-    let store = SnippetStore.shared
+    let store: SnippetStore
     var statusAnnouncer = PreferencesStatusAnnouncer()
     private var removalButtons: [ObjectIdentifier: CapsuleButton] = [:]
 
-    init() {
+    init(store: SnippetStore = .shared) {
+        self.store = store
         super.init(nibName: nil, bundle: nil)
     }
 

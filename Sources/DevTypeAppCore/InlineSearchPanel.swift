@@ -106,6 +106,7 @@ enum InlineSearchPanel {
             bundleID: bundleID,
             windowTitle: matchesCachedFrontmost ? frontmostContext.windowTitle : nil,
             browserURL: matchesCachedFrontmost ? frontmostContext.browserURL : nil,
+            executablePath: sourceApp?.executableURL?.path ?? (matchesCachedFrontmost ? frontmostContext.executablePath : nil),
             allowPendingURLVerification: false
         )
     }

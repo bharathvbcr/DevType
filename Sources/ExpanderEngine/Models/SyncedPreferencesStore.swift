@@ -20,6 +20,7 @@ public struct SyncedPreferencesSnapshot: Codable, Equatable {
     public var voiceSoundFeedback: Bool?
     public var voiceVerbatimMode: Bool?
     public var voiceActivationModeRawValue: String?
+    public var macroCounters: [String: Int]?
 
     public init(
         schemaVersion: Int = SyncedPreferencesSnapshot.currentSchemaVersion,
@@ -33,7 +34,8 @@ public struct SyncedPreferencesSnapshot: Codable, Equatable {
         voiceRemoveDisfluencies: Bool? = nil,
         voiceSoundFeedback: Bool? = nil,
         voiceVerbatimMode: Bool? = nil,
-        voiceActivationModeRawValue: String? = nil
+        voiceActivationModeRawValue: String? = nil,
+        macroCounters: [String: Int]? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.updatedAt = updatedAt
@@ -47,6 +49,7 @@ public struct SyncedPreferencesSnapshot: Codable, Equatable {
         self.voiceSoundFeedback = voiceSoundFeedback
         self.voiceVerbatimMode = voiceVerbatimMode
         self.voiceActivationModeRawValue = voiceActivationModeRawValue
+        self.macroCounters = macroCounters
     }
 }
 
@@ -67,7 +70,8 @@ public final class SyncedPreferencesStore {
         VoicePreferences.removeDisfluenciesKey,
         VoicePreferences.soundFeedbackKey,
         VoicePreferences.verbatimModeKey,
-        VoicePreferences.activationModeKey
+        VoicePreferences.activationModeKey,
+        MacroCounterStore.defaultDefaultsKey
     ]
 
     /// Explicitly excluded device-local keys that must never enter `preferences.json`.
@@ -91,6 +95,7 @@ public final class SyncedPreferencesStore {
     /// in every earlier build (`syncCurrentDefaultsToPackageIfActive` writes only into a package).
     private let localDirectory: URL
     private let defaults: UserDefaults
+    private let counterStore: MacroCounterStore
     private let lock = NSLock()
     private let persistenceQueue = DispatchQueue(label: "devtype.syncedprefs.persist", qos: .utility)
     private var adoptedDirectory: URL?
@@ -98,15 +103,18 @@ public final class SyncedPreferencesStore {
     private var watcher: StoreWatching?
     private var listeners: [() -> Void] = []
     private var preferencesObserver: NSObjectProtocol?
+    private var countersObserver: NSObjectProtocol?
 
     public init(
         fileURL: URL? = nil,
         defaults: UserDefaults = .standard,
-        localDirectory: URL = SupportDirectory.devType
+        localDirectory: URL = SupportDirectory.devType,
+        counterStore: MacroCounterStore = .shared
     ) {
         self.explicitFileURL = fileURL
         self.localDirectory = localDirectory
         self.defaults = defaults
+        self.counterStore = counterStore
         if let fileURL {
             try? FileManager.default.createDirectory(
                 at: fileURL.deletingLastPathComponent(),
@@ -123,11 +131,23 @@ public final class SyncedPreferencesStore {
         ) { [weak self] _ in
             self?.syncCurrentDefaultsToPackageIfActive()
         }
+        // Counter changes arrive on their own coalesced notification, posted off the expansion
+        // thread, so a burst of `%counter%` expansions costs one package write.
+        countersObserver = NotificationCenter.default.addObserver(
+            forName: .devTypeMacroCountersChanged,
+            object: counterStore,
+            queue: nil
+        ) { [weak self] _ in
+            self?.syncCurrentDefaultsToPackageIfActive()
+        }
     }
 
     deinit {
         if let preferencesObserver {
             NotificationCenter.default.removeObserver(preferencesObserver)
+        }
+        if let countersObserver {
+            NotificationCenter.default.removeObserver(countersObserver)
         }
         watcher?.stop()
     }
@@ -209,6 +229,12 @@ public final class SyncedPreferencesStore {
             ? defaults.bool(forKey: VoicePreferences.soundFeedbackKey) : nil
         let verbatimMode: Bool? = defaults.object(forKey: VoicePreferences.verbatimModeKey) != nil
             ? defaults.bool(forKey: VoicePreferences.verbatimModeKey) : nil
+        let macroCounters: [String: Int]?
+        if let rawCounters = defaults.dictionary(forKey: MacroCounterStore.defaultDefaultsKey) as? [String: Int] {
+            macroCounters = MacroCounterStore.normalizeCounters(rawCounters)
+        } else {
+            macroCounters = nil
+        }
 
         return SyncedPreferencesSnapshot(
             schemaVersion: SyncedPreferencesSnapshot.currentSchemaVersion,
@@ -222,7 +248,8 @@ public final class SyncedPreferencesStore {
             voiceRemoveDisfluencies: removeDisfluencies,
             voiceSoundFeedback: soundFeedback,
             voiceVerbatimMode: verbatimMode,
-            voiceActivationModeRawValue: defaults.string(forKey: VoicePreferences.activationModeKey)
+            voiceActivationModeRawValue: defaults.string(forKey: VoicePreferences.activationModeKey),
+            macroCounters: macroCounters
         )
     }
 
@@ -257,6 +284,15 @@ public final class SyncedPreferencesStore {
         }
         if let mode = snapshot.voiceActivationModeRawValue, VoicePreferences.ActivationMode(rawValue: mode) != nil {
             defaults.set(mode, forKey: VoicePreferences.activationModeKey)
+        }
+        if let counters = snapshot.macroCounters {
+            let normalized = MacroCounterStore.normalizeCounters(counters)
+            if normalized.isEmpty {
+                defaults.removeObject(forKey: MacroCounterStore.defaultDefaultsKey)
+            } else {
+                defaults.set(normalized, forKey: MacroCounterStore.defaultDefaultsKey)
+            }
+            counterStore.reloadFromDefaults()
         }
 
         lock.lock()
@@ -359,6 +395,7 @@ public final class SyncedPreferencesStore {
             && lhs.voiceSoundFeedback == rhs.voiceSoundFeedback
             && lhs.voiceVerbatimMode == rhs.voiceVerbatimMode
             && lhs.voiceActivationModeRawValue == rhs.voiceActivationModeRawValue
+            && lhs.macroCounters == rhs.macroCounters
     }
 
     private func restartWatcherIfNeeded(for directory: URL) {
