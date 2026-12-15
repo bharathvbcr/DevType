@@ -236,7 +236,7 @@ final class AccessibleWindowControllerAndFocusAuditTests: XCTestCase {
     }
 
     func testAccessibleWindowControllerDetachesObserversOnDeinit() {
-        var weakManager: WindowFocusManager?
+        weak var weakManager: WindowFocusManager?
         autoreleasepool {
             let controller = SampleAccessibleWindowController()
             weakManager = controller.focusManagerForTesting
