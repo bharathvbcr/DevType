@@ -131,22 +131,43 @@ public final class EventTapEngine {
     /// Everything the callback needs that would otherwise cost AppKit / Carbon IPC per keystroke.
     /// With §1.1 moving the callback off the main thread these caches are **mandatory**
     /// (`NSWorkspace` is AppKit), not merely an optimization.
-    public struct FrontmostContext: Equatable {
+    public struct FrontmostContext: Equatable, Sendable {
+        public typealias URLCacheKey = BrowserURLCacheKey
+
         public var bundleID: String?
+        /// PWA-canonicalized bundle ID (`AXWriteCapabilityStore.canonicalBundleID(_:)`).
+        public var canonicalBundleID: String?
         public var processID: pid_t?
+        /// Active window title tracked via `AXObserver` (`kAXTitleAttribute`, 50 ms timeout).
+        public var windowTitle: String?
+        /// Cached active browser tab URL resolved via `BrowserURLBridge`, if applicable.
+        public var browserURL: String?
         /// `AppMuteStore` verdict for `bundleID`; refreshed on app switch and mute-list change.
         public var isMuted: Bool
         /// Dedicated terminal app — a pure bundle-ID set lookup, no AX and no NSWorkspace.
         public var isTerminal: Bool
 
+        /// Cache key pairing `(processID, windowTitle)` for in-memory browser URL lookup.
+        public var urlCacheKey: URLCacheKey? {
+            guard let processID, processID > 0 else { return nil }
+            return URLCacheKey(processID: processID, windowTitle: windowTitle ?? "")
+        }
+
         public init(
             bundleID: String? = nil,
+            canonicalBundleID: String? = nil,
             processID: pid_t? = nil,
+            windowTitle: String? = nil,
+            browserURL: String? = nil,
             isMuted: Bool = false,
             isTerminal: Bool = false
         ) {
             self.bundleID = bundleID
+            self.canonicalBundleID = canonicalBundleID
+                ?? bundleID.map { AXWriteCapabilityStore.canonicalBundleID($0) }
             self.processID = processID
+            self.windowTitle = windowTitle
+            self.browserURL = browserURL
             self.isMuted = isMuted
             self.isTerminal = isTerminal
         }
@@ -154,6 +175,12 @@ public final class EventTapEngine {
 
     let contextLock = UnfairLock()
     var _frontmostContext = FrontmostContext()
+    /// Local-first Apple Events browser URL bridge (injectable for tests).
+    var browserURLBridge: BrowserURLBridge = .shared
+    /// Main-runloop `AXObserver` tracking focused window and title changes for the frontmost app.
+    var axWindowObserver: AXObserver?
+    var axObservedPID: pid_t?
+    var axObservedWindow: AXUIElement?
     /// Cached `KeyboardLayoutState.shared.snapshot().isTwoSetKorean`. The tap used to call
     /// `TISCopyCurrentKeyboardInputSource` + a CFString bridge per key just to test a constant.
     var _allowPhysicalFallback = false
@@ -464,6 +491,7 @@ public final class EventTapEngine {
             cancelVoiceHoldTimerLocked()
         }
         removeAppSwitchObserver()
+        removeAXWindowObserver()
         removeInputSourceObserver()
         // §1.1: the worker parks in `CFRunLoopRun()` and keeps itself alive; without this a
         // discarded engine (tests) would leak a running thread.
