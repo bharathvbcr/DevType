@@ -131,6 +131,8 @@
 "voice.history.retranscribe.done" = "Updated with %@";
 "voice.history.retranscribe.failed" = "Re-transcription failed. Check engine availability and try again.";
 "voice.history.retranscribe.consentRequired" = "Cloud audio consent is required to re-transcribe with this engine.";
+"voice.history.retranscribe.spinner.ax" = "Re-transcription progress";
+"voice.history.row.hasAudio.ax" = "Audio saved";
 "voice.history.deleteAudio" = "Delete Audio";
 "voice.history.deleteAudio.title" = "Delete Audio Recording?";
 "voice.history.deleteAudio.message" = "This permanently removes the saved audio recording while keeping the transcript.";
@@ -165,3 +167,11 @@
 "voice.studio.exportFailed.title" = "Export Failed";
 "voice.studio.exportFailed.message" = "Could not write the transcript file: %@";
 "voice.studio.unsupportedFiles" = "Some dropped files are not supported audio or video formats";
+"voice.studio.transcriptLabel" = "Transcript Segments";
+"voice.studio.cancelItem.ax" = "Cancel transcription for %@";
+"voice.studio.retryItem.ax" = "Retry transcription for %@";
+"voice.studio.progress.ax" = "Transcription progress for %@";
+"voice.studio.segment.ax" = "Segment %1$d at %2$@";
+"voice.studio.announced.completed" = "Transcription completed for %@";
+"voice.studio.announced.failed" = "Transcription failed for %@";
+"voice.studio.announced.cancelled" = "Transcription cancelled for %@";

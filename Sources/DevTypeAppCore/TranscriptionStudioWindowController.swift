@@ -75,6 +75,7 @@ final class TranscriptionDropZoneView: ThemedSurfaceView {
         )?.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 18, weight: .medium))
         iconView.contentTintColor = DevTypeTheme.textTertiary
         iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconView.setAccessibilityElement(false)
         backgroundColorProvider = { DevTypeTheme.editorWellBackground }
         layer?.cornerRadius = DevTypeTheme.Radius.control
         layer?.masksToBounds = true
@@ -162,10 +163,8 @@ private final class QueueItemCellView: NSTableCellView {
     private let titleLabel: NSTextField
     private let durationLabel: NSTextField
     private let statusLabel: NSTextField
-    private let progressTrack: ThemedSurfaceView
-    private let progressFill: ThemedSurfaceView
+    private let progressBar = AsyncProgressBarView()
     private let actionButton: GlassIconButton
-    private var progressWidthConstraint: NSLayoutConstraint?
 
     private var currentItemID: UUID?
     private var currentActionIsRetry = false
@@ -191,18 +190,6 @@ private final class QueueItemCellView: NSTableCellView {
             weight: .medium,
             color: DevTypeTheme.textSecondary
         )
-        self.progressTrack = ThemedSurfaceView(
-            background: { DevTypeTheme.editorWellBackgroundStrong },
-            border: { DevTypeTheme.hairline },
-            borderWidth: 0.5,
-            cornerRadius: 3,
-            masksToBounds: true
-        )
-        self.progressFill = ThemedSurfaceView(
-            background: { DevTypeTheme.accent },
-            cornerRadius: 3,
-            masksToBounds: true
-        )
         self.actionButton = GlassIconButton(
             symbol: "xmark",
             accessibilityLabel: LocalizationManager.shared.s("voice.studio.cancelItem"),
@@ -217,10 +204,6 @@ private final class QueueItemCellView: NSTableCellView {
         durationLabel.dtBindFont(style: .caption2, weight: .regular, family: .monospacedDigit)
         statusLabel.dtBindFont(style: .caption2, weight: .medium, family: .monospacedDigit)
 
-        progressTrack.translatesAutoresizingMaskIntoConstraints = false
-        progressFill.translatesAutoresizingMaskIntoConstraints = false
-        progressTrack.addSubview(progressFill)
-
         actionButton.target = self
         actionButton.action = #selector(handleActionButton)
 
@@ -229,7 +212,7 @@ private final class QueueItemCellView: NSTableCellView {
         metaRow.spacing = 8
         metaRow.translatesAutoresizingMaskIntoConstraints = false
 
-        let textColumn = NSStackView(views: [titleLabel, metaRow, progressTrack])
+        let textColumn = NSStackView(views: [titleLabel, metaRow, progressBar])
         textColumn.orientation = .vertical
         textColumn.alignment = .leading
         textColumn.spacing = 4
@@ -238,21 +221,14 @@ private final class QueueItemCellView: NSTableCellView {
         addSubview(textColumn)
         addSubview(actionButton)
 
-        let widthConstraint = progressFill.widthAnchor.constraint(equalTo: progressTrack.widthAnchor, multiplier: 0.01)
-        self.progressWidthConstraint = widthConstraint
-
         NSLayoutConstraint.activate([
             textColumn.topAnchor.constraint(equalTo: topAnchor, constant: 8),
             textColumn.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -8),
             textColumn.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
             textColumn.trailingAnchor.constraint(equalTo: actionButton.leadingAnchor, constant: -6),
 
-            progressTrack.heightAnchor.constraint(equalToConstant: 5),
-            progressTrack.widthAnchor.constraint(equalTo: textColumn.widthAnchor),
-            progressFill.topAnchor.constraint(equalTo: progressTrack.topAnchor),
-            progressFill.bottomAnchor.constraint(equalTo: progressTrack.bottomAnchor),
-            progressFill.leadingAnchor.constraint(equalTo: progressTrack.leadingAnchor),
-            widthConstraint,
+            progressBar.heightAnchor.constraint(equalToConstant: 5),
+            progressBar.widthAnchor.constraint(equalTo: textColumn.widthAnchor),
 
             actionButton.centerYAnchor.constraint(equalTo: centerYAnchor),
             actionButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8)
@@ -273,60 +249,83 @@ private final class QueueItemCellView: NSTableCellView {
             durationLabel.isHidden = true
         }
 
+        progressBar.setAccessibilityLabel(
+            VoiceWindowAccessibilityCoordinator.queueProgressLabel(
+                forFileName: item.fileName,
+                localization: loc
+            )
+        )
+
         switch item.status {
         case .queued:
             statusLabel.stringValue = loc.s("voice.studio.status.queued")
             statusLabel.textColor = DevTypeTheme.textTertiary
-            progressTrack.isHidden = true
-            configureActionButton(hidden: false, retry: false, loc: loc)
+            progressBar.isHidden = true
+            configureActionButton(hidden: false, retry: false, fileName: item.fileName, loc: loc)
 
         case .extracting:
             statusLabel.stringValue = loc.s("voice.studio.status.extracting")
             statusLabel.textColor = DevTypeTheme.accentBright
-            progressTrack.isHidden = false
-            setProgress(0.08)
-            configureActionButton(hidden: false, retry: false, loc: loc)
+            progressBar.isHidden = false
+            progressBar.fraction = 0.08
+            configureActionButton(hidden: false, retry: false, fileName: item.fileName, loc: loc)
 
         case .transcribing(let progress):
             let pct = Int((min(max(progress, 0), 1) * 100).rounded())
             statusLabel.stringValue = "\(pct)%"
             statusLabel.textColor = DevTypeTheme.accentBright
-            progressTrack.isHidden = false
-            setProgress(max(0.04, progress))
-            configureActionButton(hidden: false, retry: false, loc: loc)
+            progressBar.isHidden = false
+            progressBar.fraction = max(0.04, progress)
+            configureActionButton(hidden: false, retry: false, fileName: item.fileName, loc: loc)
 
         case .completed:
             statusLabel.stringValue = "✓ \(loc.s("voice.studio.status.done"))"
             statusLabel.textColor = DevTypeTheme.statusGreen
-            progressTrack.isHidden = true
-            configureActionButton(hidden: true, retry: false, loc: loc)
+            progressBar.isHidden = true
+            configureActionButton(hidden: true, retry: false, fileName: item.fileName, loc: loc)
 
         case .failed:
             statusLabel.stringValue = loc.s("voice.studio.status.failed")
             statusLabel.textColor = DevTypeTheme.accentBright
-            progressTrack.isHidden = true
-            configureActionButton(hidden: false, retry: true, loc: loc)
+            progressBar.isHidden = true
+            configureActionButton(hidden: false, retry: true, fileName: item.fileName, loc: loc)
 
         case .cancelled:
             statusLabel.stringValue = loc.s("voice.studio.status.cancelled")
             statusLabel.textColor = DevTypeTheme.textTertiary
-            progressTrack.isHidden = true
-            configureActionButton(hidden: false, retry: true, loc: loc)
+            progressBar.isHidden = true
+            configureActionButton(hidden: false, retry: true, fileName: item.fileName, loc: loc)
         }
+
+        var accessibleChildren: [NSView] = []
+        if !progressBar.isHidden {
+            accessibleChildren.append(progressBar)
+        }
+        if !actionButton.isHidden {
+            accessibleChildren.append(actionButton)
+        }
+        dtApplyRowAccessibility(
+            VoiceWindowAccessibilityCoordinator.queueItemRowDescriptor(
+                for: item,
+                interactiveChildren: accessibleChildren,
+                localization: loc
+            )
+        )
     }
 
-    private func setProgress(_ fraction: Double) {
-        progressWidthConstraint?.isActive = false
-        let clamped = CGFloat(min(max(fraction, 0.01), 1.0))
-        let updated = progressFill.widthAnchor.constraint(equalTo: progressTrack.widthAnchor, multiplier: clamped)
-        updated.isActive = true
-        progressWidthConstraint = updated
-    }
-
-    private func configureActionButton(hidden: Bool, retry: Bool, loc: LocalizationManager) {
+    private func configureActionButton(
+        hidden: Bool,
+        retry: Bool,
+        fileName: String,
+        loc: LocalizationManager
+    ) {
         currentActionIsRetry = retry
         actionButton.isHidden = hidden
-        let label = retry ? loc.s("voice.studio.retryItem") : loc.s("voice.studio.cancelItem")
+        let label = VoiceWindowAccessibilityCoordinator.queueActionLabel(
+            forFileName: fileName,
+            isRetry: retry,
+            localization: loc
+        )
         actionButton.toolTip = label
         actionButton.update(
             symbol: retry ? "arrow.clockwise" : "xmark",
@@ -397,10 +396,24 @@ private final class TranscriptSegmentCellView: NSTableCellView, NSTextFieldDeleg
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func configure(index: Int, segment: SpeechSegment) {
+    func configure(index: Int, segment: SpeechSegment, loc: LocalizationManager = .shared) {
         segmentIndex = index
         timestampLabel.stringValue = TranscriptExporter.formatClockTimestamp(segment.startSeconds)
         bodyField.stringValue = segment.text
+        let fieldLabel = VoiceWindowAccessibilityCoordinator.transcriptSegmentFieldLabel(
+            index: index,
+            startSeconds: segment.startSeconds,
+            localization: loc
+        )
+        bodyField.setAccessibilityLabel(fieldLabel)
+        dtApplyRowAccessibility(
+            VoiceWindowAccessibilityCoordinator.transcriptSegmentRowDescriptor(
+                index: index,
+                segment: segment,
+                bodyField: bodyField,
+                localization: loc
+            )
+        )
     }
 
     func controlTextDidEndEditing(_ obj: Notification) {
@@ -415,6 +428,7 @@ private final class TranscriptSegmentCellView: NSTableCellView, NSTextFieldDeleg
 final class TranscriptionStudioWindowController: NSWindowController {
     let queue: BatchTranscriptionQueue
     private let loc = LocalizationManager.shared
+    private let accessibilityCoordinator: VoiceWindowAccessibilityCoordinator
 
     private var items: [BatchTranscriptionItem] = []
     private var selectedItemID: UUID?
@@ -437,9 +451,14 @@ final class TranscriptionStudioWindowController: NSWindowController {
     private let footerExportButton: CapsuleButton
     private let footerTranscribeButton: CapsuleButton
 
-    init(queue: BatchTranscriptionQueue = BatchTranscriptionQueue()) {
+    init(
+        queue: BatchTranscriptionQueue = BatchTranscriptionQueue(),
+        accessibilityCoordinator: VoiceWindowAccessibilityCoordinator? = nil
+    ) {
         self.queue = queue
         let loc = LocalizationManager.shared
+        self.accessibilityCoordinator = accessibilityCoordinator
+            ?? VoiceWindowAccessibilityCoordinator(localization: loc)
 
         self.dropZoneView = TranscriptionDropZoneView(prompt: loc.s("voice.studio.dropPrompt"))
         self.queueTableView = NSTableView()
@@ -616,6 +635,7 @@ final class TranscriptionStudioWindowController: NSWindowController {
         transcriptTableView.selectionHighlightStyle = .none
         transcriptTableView.usesAutomaticRowHeights = true
         transcriptTableView.dtBindRowHeight(base: 56)
+        transcriptTableView.setAccessibilityLabel(loc.s("voice.studio.transcriptLabel"))
 
         transcriptScrollView.translatesAutoresizingMaskIntoConstraints = false
         transcriptScrollView.hasVerticalScroller = true
@@ -961,13 +981,17 @@ final class TranscriptionStudioWindowController: NSWindowController {
             }
             let initial = await self.queue.itemsSnapshot()
             await MainActor.run {
-                self.applyQueueSnapshot(initial)
+                self.accessibilityCoordinator.seedBatchStatuses(from: initial)
+                self.applyQueueSnapshot(initial, announceTransitions: false)
             }
         }
     }
 
     @MainActor
-    private func applyQueueSnapshot(_ snapshot: [BatchTranscriptionItem]) {
+    func applyQueueSnapshot(
+        _ snapshot: [BatchTranscriptionItem],
+        announceTransitions: Bool = true
+    ) {
         items = snapshot
         if let selectedItemID, !items.contains(where: { $0.id == selectedItemID }) {
             self.selectedItemID = items.first?.id
@@ -982,6 +1006,9 @@ final class TranscriptionStudioWindowController: NSWindowController {
             queueTableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
         }
         updateDetailPane()
+        if announceTransitions {
+            accessibilityCoordinator.announceBatchStatusTransitions(for: snapshot)
+        }
     }
 
     private func selectedItem() -> BatchTranscriptionItem? {
@@ -1172,6 +1199,7 @@ final class TranscriptionStudioWindowController: NSWindowController {
     }
 
     @objc private func handleWindowWillClose(_ notification: Notification) {
+        accessibilityCoordinator.reset()
         cancelActiveAndCleanup()
     }
 }
@@ -1217,7 +1245,7 @@ extension TranscriptionStudioWindowController: NSTableViewDataSource, NSTableVie
         let id = NSUserInterfaceItemIdentifier("studio.segmentCell")
         let cell = (tableView.makeView(withIdentifier: id, owner: self) as? TranscriptSegmentCellView)
             ?? TranscriptSegmentCellView()
-        cell.configure(index: row, segment: segment)
+        cell.configure(index: row, segment: segment, loc: loc)
         cell.onTextEdited = { [weak self] segmentIndex, updatedText in
             guard let self, let currentItemID = self.selectedItemID else { return }
             Task {
