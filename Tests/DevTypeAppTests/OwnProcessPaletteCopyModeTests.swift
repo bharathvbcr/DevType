@@ -149,6 +149,7 @@ final class OwnProcessPaletteCopyModeTests: XCTestCase {
 
     func testHandleCopyPaletteCommandExecutesTogglePauseAndStopSpeakingThroughSharedPath() throws {
         final class CopyModeMockSpeechController: SpeechPlaybackControlling {
+            var isSpeechSynthesisEnabled: Bool { true }
             private(set) var playbackState: SpeechPlaybackState = .idle
             private(set) var togglePauseCount = 0
             private(set) var stopCount = 0

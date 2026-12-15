@@ -1123,7 +1123,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
             activityPublisher: { publishedSignals.append($0) }
         )
 
-        var observedStates: [Bool] = []
+        var observedStates: [SpeechPlaybackState] = []
         let observerToken = speechController.addStateObserver { observedStates.append($0) }
         defer { speechController.removeStateObserver(observerToken) }
 
@@ -1145,7 +1145,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
         let expectedMessage = loc.s("voice.error.synthesisOutputInterrupted")
         XCTAssertFalse(speechController.isSpeaking)
         XCTAssertFalse(DevTypeAccessibility.isSpeechPlaybackActive)
-        XCTAssertEqual(observedStates, [true, false])
+        XCTAssertEqual(observedStates, [.speaking, .idle])
         XCTAssertTrue(hud.isVisible, "VoiceHUDPanel must stay visible with an error banner after route abort")
         // Main's state-gated focus contract (VoiceHUDAccessibilityTests) lets a terminal error HUD
         // accept key when the user explicitly focuses it, so canBecomeKey is true here; what must
