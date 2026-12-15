@@ -255,7 +255,7 @@ final class WindowFocusManagerTests: XCTestCase {
         defer { onboarding.dragCompanionForTesting.dismiss() }
         flushMainQueue()
 
-        let companion = onboarding.dragCompanionForTesting
+        XCTAssertTrue(onboarding.dragCompanionForTesting === companion)
         let companionPanel = companion.panelForTesting
         XCTAssertNotNil(companionPanel)
         XCTAssertFalse(companionPanel === window)
@@ -267,8 +267,7 @@ final class WindowFocusManagerTests: XCTestCase {
         ]
         let companionLoop = companion.keyViewLoopForTesting
         let active = onboarding.focusManagerForTesting.activeViews
-        for control in companionControls {
-            let control = try? XCTUnwrap(control)
+        for case let control? in companionControls {
             XCTAssertTrue(companionLoop.contains(where: { $0 === control }))
             XCTAssertFalse(active.contains(where: { $0 === control }))
         }
