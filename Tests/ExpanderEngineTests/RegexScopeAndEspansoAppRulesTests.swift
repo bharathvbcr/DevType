@@ -137,12 +137,32 @@ final class RegexScopeAndEspansoAppRulesTests: XCTestCase {
             excludeExecPatterns: ["1password"],
             snippets: [snippet]
         )
+        // A snippet with no include rules of its own takes the group's as its own, the same
+        // convention as window titles and URLs.
         var folded = snippet
         SnippetStore.foldGroupScope(of: group, into: &folded)
-        XCTAssertEqual(folded.foldedGroupIncludeWindowTitleRegexes, ["Jira|Linear"])
+        XCTAssertEqual(folded.includeWindowTitleRegexes, ["Jira|Linear"])
+        XCTAssertNil(folded.foldedGroupIncludeWindowTitleRegexes)
         XCTAssertEqual(folded.excludeWindowTitleRegexes, ["Incognito"])
-        XCTAssertEqual(folded.foldedGroupIncludeExecPatterns, ["wezterm"])
+        XCTAssertEqual(folded.includeExecPatterns, ["wezterm"])
+        XCTAssertNil(folded.foldedGroupIncludeExecPatterns)
         XCTAssertEqual(folded.excludeExecPatterns, ["1password"])
+
+        // A snippet with its own include rules keeps them and carries the group's separately,
+        // so both must match.
+        var scoped = SnippetModel(
+            title: "Scoped",
+            triggerKeyword: ";sc",
+            replacementText: "val",
+            includeWindowTitleRegexes: ["Linear"],
+            includeExecPatterns: ["kitty"]
+        )
+        SnippetStore.foldGroupScope(of: group, into: &scoped)
+        XCTAssertEqual(scoped.includeWindowTitleRegexes, ["Linear"])
+        XCTAssertEqual(scoped.foldedGroupIncludeWindowTitleRegexes, ["Jira|Linear"])
+        XCTAssertEqual(scoped.includeExecPatterns, ["kitty"])
+        XCTAssertEqual(scoped.foldedGroupIncludeExecPatterns, ["wezterm"])
+        XCTAssertEqual(scoped.excludeExecPatterns, ["1password"])
     }
 
     // MARK: - Espanso config/*.yml Parsing & Path Containment
