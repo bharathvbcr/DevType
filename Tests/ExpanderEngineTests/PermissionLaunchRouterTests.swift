@@ -312,4 +312,43 @@ final class PermissionLaunchRouterTests: XCTestCase {
         )
         XCTAssertEqual(ProcessIdentity.onboardingPosture(defaults: fullDefaults), .completedFull)
     }
+
+    func testAccessibilityOnlyPostureUpgradesToFullOnceInputMonitoringIsGranted() throws {
+        let suite = "devtype.tests.onboarding.upgrade.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        // Nothing to upgrade before onboarding completes, or while deferred.
+        XCTAssertFalse(ProcessIdentity.upgradeOnboardingPostureIfNeeded(canListenTap: true, defaults: defaults))
+        ProcessIdentity.markOnboardingDeferred(defaults: defaults)
+        XCTAssertFalse(ProcessIdentity.upgradeOnboardingPostureIfNeeded(canListenTap: true, defaults: defaults))
+        XCTAssertEqual(ProcessIdentity.onboardingPosture(defaults: defaults), .deferred)
+
+        ProcessIdentity.markOnboardingCompleted(
+            cdHash: "hash-ax-only",
+            path: "/Applications/DevType.app",
+            posture: .completedAccessibilityOnly,
+            defaults: defaults
+        )
+        // Input Monitoring still missing: the accepted Accessibility-only posture stays.
+        XCTAssertFalse(ProcessIdentity.upgradeOnboardingPostureIfNeeded(canListenTap: false, defaults: defaults))
+        XCTAssertEqual(ProcessIdentity.onboardingPosture(defaults: defaults), .completedAccessibilityOnly)
+
+        XCTAssertTrue(ProcessIdentity.upgradeOnboardingPostureIfNeeded(canListenTap: true, defaults: defaults))
+        XCTAssertEqual(ProcessIdentity.onboardingPosture(defaults: defaults), .completedFull)
+        XCTAssertFalse(ProcessIdentity.upgradeOnboardingPostureIfNeeded(canListenTap: true, defaults: defaults))
+
+        // A later Input Monitoring revocation now routes to Recovery again.
+        let revoked = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: true)
+        XCTAssertEqual(
+            PermissionLaunchRouter.decide(
+                snapshot: revoked,
+                posture: ProcessIdentity.onboardingPosture(defaults: defaults),
+                identityChanged: false,
+                versionChanged: false,
+                onboardingDismissedThisLaunch: false
+            ),
+            .openRecovery
+        )
+    }
 }

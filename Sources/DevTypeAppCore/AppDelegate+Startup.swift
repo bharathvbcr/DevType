@@ -328,6 +328,7 @@ extension AppDelegate {
                 PreferencesWindowController.shared.refreshPermissionState()
             }
         }
+        ProcessIdentity.upgradeOnboardingPostureIfNeeded(canListenTap: status.snapshot.canListenTap)
         if isPermissionRecoveryVisible,
            let recovery = permissionWindowController?.contentViewController as? PermissionRecoveryController {
             recovery.applyCoordinatorStatus(status)
@@ -354,6 +355,7 @@ extension AppDelegate {
                 PreferencesWindowController.shared.refreshPermissionState()
             }
         }
+        ProcessIdentity.upgradeOnboardingPostureIfNeeded(canListenTap: snapshot.canListenTap)
 
         let posture = ProcessIdentity.onboardingPosture()
         let onboardingDeferred = ProcessIdentity.isOnboardingDeferred()

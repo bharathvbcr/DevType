@@ -801,6 +801,25 @@ public final class ProcessIdentity {
         return .notStarted
     }
 
+    /// Upgrades a persisted `.completedAccessibilityOnly` posture to `.completedFull` once Input
+    /// Monitoring is granted, so a later Input Monitoring revocation routes to Recovery again
+    /// instead of only the Home banner. Returns `true` when the stored posture changed.
+    @discardableResult
+    public static func upgradeOnboardingPostureIfNeeded(
+        canListenTap: Bool,
+        defaults: UserDefaults = .standard
+    ) -> Bool {
+        guard canListenTap,
+              onboardingPosture(defaults: defaults) == .completedAccessibilityOnly else {
+            return false
+        }
+        defaults.set(OnboardingPosture.completedFull.rawValue, forKey: onboardingPostureDefaultsKey)
+        DevTypeLog.identity.info(
+            "[Identity] onboarding posture upgraded completedAccessibilityOnly → completedFull (Input Monitoring granted)"
+        )
+        return true
+    }
+
     /// Promotes a deferred onboarding state to completed once Accessibility is granted and
     /// binary identity loading has finished. Returns `true` when promotion occurred.
     @discardableResult
