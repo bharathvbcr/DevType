@@ -712,50 +712,44 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
 
         var arrangedViews: [NSView] = [titleLabel]
 
-        if plan.hasMutedAppsSidecar {
-            let mutedCount = plan.restorableMutedAppCount
-            let title = loc.p("import.preview.sidecars.mutedApps", count: mutedCount, mutedCount)
-            let checkbox = NSButton(
+        func makeSidecarCheckbox(title: String, isOn: Bool, action: Selector) -> NSButton {
+            let checkbox = DevTypeTheme.makeButton(
                 checkboxWithTitle: title,
                 target: self,
-                action: #selector(mutedAppsCheckboxChanged(_:))
+                action: action,
+                style: .caption,
+                weight: .medium
             )
-            checkbox.dtBindFont(style: .caption, weight: .medium)
-            checkbox.state = restoreMutedApps ? .on : .off
+            checkbox.state = isOn ? .on : .off
             checkbox.setAccessibilityLabel(title)
             checkbox.translatesAutoresizingMaskIntoConstraints = false
-            restoreMutedAppsCheckbox = checkbox
             arrangedViews.append(checkbox)
+            return checkbox
+        }
+
+        if plan.hasMutedAppsSidecar {
+            let mutedCount = plan.restorableMutedAppCount
+            restoreMutedAppsCheckbox = makeSidecarCheckbox(
+                title: loc.p("import.preview.sidecars.mutedApps", count: mutedCount, mutedCount),
+                isOn: restoreMutedApps,
+                action: #selector(mutedAppsCheckboxChanged(_:))
+            )
         }
 
         if plan.hasPreferencesSidecar {
-            let title = loc.s("import.preview.sidecars.preferences")
-            let checkbox = NSButton(
-                checkboxWithTitle: title,
-                target: self,
+            restorePreferencesCheckbox = makeSidecarCheckbox(
+                title: loc.s("import.preview.sidecars.preferences"),
+                isOn: restorePreferences,
                 action: #selector(preferencesCheckboxChanged(_:))
             )
-            checkbox.dtBindFont(style: .caption, weight: .medium)
-            checkbox.state = restorePreferences ? .on : .off
-            checkbox.setAccessibilityLabel(title)
-            checkbox.translatesAutoresizingMaskIntoConstraints = false
-            restorePreferencesCheckbox = checkbox
-            arrangedViews.append(checkbox)
         }
 
         if plan.hasInjectionPoliciesSidecar {
-            let title = loc.s("import.preview.sidecars.injectionPolicies")
-            let checkbox = NSButton(
-                checkboxWithTitle: title,
-                target: self,
+            restoreInjectionPoliciesCheckbox = makeSidecarCheckbox(
+                title: loc.s("import.preview.sidecars.injectionPolicies"),
+                isOn: restoreInjectionPolicies,
                 action: #selector(injectionPoliciesCheckboxChanged(_:))
             )
-            checkbox.dtBindFont(style: .caption, weight: .medium)
-            checkbox.state = restoreInjectionPolicies ? .on : .off
-            checkbox.setAccessibilityLabel(title)
-            checkbox.translatesAutoresizingMaskIntoConstraints = false
-            restoreInjectionPoliciesCheckbox = checkbox
-            arrangedViews.append(checkbox)
         }
 
         let row = NSStackView(views: arrangedViews)
