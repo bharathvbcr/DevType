@@ -397,19 +397,20 @@ final class AppInjectionPolicyStoreTests: XCTestCase {
         XCTAssertEqual(seeded.appPolicies["com.example.Local"]?.backend, .unicode)
     }
 
-    func testFreshInstallDefaultsPostPasteActionModeToCursorOnly() throws {
+    func testFreshInstallDefaultsPostPasteActionModeToDisabled() throws {
         let (dir, url) = try makeTempStoreURL()
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let store = AppInjectionPolicyStore(fileURL: url)
-        XCTAssertEqual(AppInjectionPolicyStore.persistenceSchemaVersion, 2)
-        XCTAssertEqual(store.resolvedPolicy(for: nil).postPasteActions, .cursorOnly)
-        XCTAssertEqual(store.resolvedPolicy(for: "com.google.Chrome").postPasteActions, .cursorOnly)
-        XCTAssertEqual(store.resolvedPolicy(for: "com.microsoft.VSCode").postPasteActions, .cursorOnly)
-        XCTAssertEqual(store.resolvedPolicy(for: "com.apple.Terminal").postPasteActions, .cursorOnly)
+        // Unverified pastes post nothing after them unless the user opts in (main's default).
+        XCTAssertEqual(AppInjectionPolicyStore.persistenceSchemaVersion, 1)
+        XCTAssertEqual(store.resolvedPolicy(for: nil).postPasteActions, .disabled)
+        XCTAssertEqual(store.resolvedPolicy(for: "com.google.Chrome").postPasteActions, .disabled)
+        XCTAssertEqual(store.resolvedPolicy(for: "com.microsoft.VSCode").postPasteActions, .disabled)
+        XCTAssertEqual(store.resolvedPolicy(for: "com.apple.Terminal").postPasteActions, .disabled)
     }
 
-    func testMigratesV1SchemaToV2WithoutDataLoss() throws {
+    func testV1FileWithoutPostPasteActionsLoadsAndStaysV1WithoutDataLoss() throws {
         let (dir, url) = try makeTempStoreURL()
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -418,7 +419,7 @@ final class AppInjectionPolicyStoreTests: XCTestCase {
           "version": 1,
           "globalPolicy": {
             "backend": "clipboard",
-            "pasteShortcut": { "keyCode": 9, "modifiers": { "rawValue": 10 } }
+            "pasteShortcut": { "keyCode": 9, "modifiers": 10 }
           },
           "appPolicies": {
             "com.utmapp.UTM": {
@@ -426,7 +427,7 @@ final class AppInjectionPolicyStoreTests: XCTestCase {
             },
             "com.googlecode.iterm2": {
               "backend": "clipboard",
-              "pasteShortcut": { "keyCode": 9, "modifiers": { "rawValue": 9 } }
+              "pasteShortcut": { "keyCode": 9, "modifiers": 9 }
             }
           }
         }
@@ -439,21 +440,22 @@ final class AppInjectionPolicyStoreTests: XCTestCase {
 
         XCTAssertEqual(store.globalPolicy().backend, .clipboard)
         XCTAssertEqual(store.globalPolicy().pasteShortcut, ctrlShiftV)
-        XCTAssertEqual(store.resolvedPolicy(for: nil).postPasteActions, .cursorOnly)
+        XCTAssertEqual(store.resolvedPolicy(for: nil).postPasteActions, .disabled)
         XCTAssertEqual(store.resolvedPolicy(for: "com.utmapp.UTM").backend, .unicode)
         XCTAssertEqual(store.resolvedPolicy(for: "com.utmapp.UTM").pasteShortcut, ctrlShiftV)
-        XCTAssertEqual(store.resolvedPolicy(for: "com.utmapp.UTM").postPasteActions, .cursorOnly)
+        XCTAssertEqual(store.resolvedPolicy(for: "com.utmapp.UTM").postPasteActions, .disabled)
         XCTAssertEqual(store.resolvedPolicy(for: "com.googlecode.iterm2").pasteShortcut, shiftCmdV)
-        XCTAssertEqual(store.resolvedPolicy(for: "com.googlecode.iterm2").postPasteActions, .cursorOnly)
+        XCTAssertEqual(store.resolvedPolicy(for: "com.googlecode.iterm2").postPasteActions, .disabled)
 
-        // Writing a new rule upgrades the persisted file to schema v2 while preserving existing rules.
+        // Writing a rule that uses the additive field keeps the file at v1, so older readers and
+        // package-synced Macs still load it, while preserving existing rules.
         store.setPolicy(
             AppInjectionPolicy(backend: .auto, postPasteActions: .cursorAndTrailingKeys),
             for: "com.microsoft.VSCode"
         )
         let writtenData = try Data(contentsOf: url)
         let jsonObject = try JSONSerialization.jsonObject(with: writtenData) as? [String: Any]
-        XCTAssertEqual(jsonObject?["version"] as? Int, 2)
+        XCTAssertEqual(jsonObject?["version"] as? Int, 1)
 
         let reloaded = AppInjectionPolicyStore(fileURL: url)
         XCTAssertEqual(reloaded.resolvedPolicy(for: "com.utmapp.UTM").backend, .unicode)
@@ -492,7 +494,7 @@ final class AppInjectionPolicyStoreTests: XCTestCase {
         XCTAssertEqual(store.resolvedPolicy(for: "com.google.Chrome").postPasteActions, .cursorOnly)
         // Chromium PWA canonicalizes to Chrome's per-app rule.
         XCTAssertEqual(
-            store.resolvedPolicy(for: "com.google.Chrome.app.abc123").postPasteActions,
+            store.resolvedPolicy(for: "com.google.Chrome.app.mjoklplbddabcmpepnokjaffbmgbkkgg").postPasteActions,
             .cursorOnly
         )
     }

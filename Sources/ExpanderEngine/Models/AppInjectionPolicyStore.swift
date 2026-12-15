@@ -107,7 +107,8 @@ public enum PostPasteActionMode: String, Codable, CaseIterable, Equatable, Senda
 public struct AppInjectionPolicy: Codable, Equatable, Sendable {
     public var backend: InjectionBackendMode
     public var pasteShortcut: PasteShortcut?
-    /// `nil` inherits the global policy on per-app rules, and resolves to `.cursorOnly` on the global policy.
+    /// `nil` inherits the global policy on per-app rules, and resolves to `.disabled` on the global
+    /// policy: an unverified paste posts nothing after it unless the user opts in.
     public var postPasteActions: PostPasteActionMode?
 
     public init(
@@ -144,13 +145,13 @@ public struct ResolvedInjectionPolicy: Equatable, Sendable {
     public let backend: InjectionBackendMode
     /// `nil` means default layout-aware Command+V.
     public let pasteShortcut: PasteShortcut?
-    /// Effective post-paste action mode for AX-unreadable pastes (defaults to `.cursorOnly`).
+    /// Effective post-paste action mode for AX-unreadable pastes (defaults to `.disabled`).
     public let postPasteActions: PostPasteActionMode
 
     public init(
         backend: InjectionBackendMode,
         pasteShortcut: PasteShortcut?,
-        postPasteActions: PostPasteActionMode = .cursorOnly
+        postPasteActions: PostPasteActionMode = .disabled
     ) {
         self.backend = backend
         self.pasteShortcut = pasteShortcut?.isValid == true ? pasteShortcut : nil
@@ -181,7 +182,10 @@ public struct AppInjectionPolicySnapshot: Codable, Equatable, Sendable {
 public final class AppInjectionPolicyStore {
     public static let shared = AppInjectionPolicyStore()
     public static let persistenceFileName = LibraryPackage.injectionPoliciesFileName
-    public static let persistenceSchemaVersion = 2
+    /// Stays 1: `postPasteActions` is an optional, additive field that v1 decoding already
+    /// tolerates. A bump would make every v1 reader (an older install, or a Mac receiving rules
+    /// through a synced `.devtype` package) reject the file and fall back to empty rules.
+    public static let persistenceSchemaVersion = 1
 
     private let explicitFileURL: URL?
     /// Where `injection-policies.json` lives whenever the library is not a `.devtype` package:
@@ -451,7 +455,7 @@ public final class AppInjectionPolicyStore {
     /// `.auto`: an app rule set to Auto means "use DevType's built-in heuristics for this app"
     /// even when the global default forces Unicode Typing or Clipboard Paste. Both `pasteShortcut`
     /// and `postPasteActions` inherit when `nil` on the per-app rule (with global `postPasteActions`
-    /// defaulting to `.cursorOnly`).
+    /// defaulting to `.disabled`).
     public func resolvedPolicy(for bundleID: String?) -> ResolvedInjectionPolicy {
         lock.lock()
         let global = document.globalPolicy
@@ -463,7 +467,7 @@ public final class AppInjectionPolicyStore {
         }
         lock.unlock()
 
-        let globalPostPaste = global.postPasteActions ?? .cursorOnly
+        let globalPostPaste = global.postPasteActions ?? .disabled
         if let appPolicy {
             return ResolvedInjectionPolicy(
                 backend: appPolicy.backend,

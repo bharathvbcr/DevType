@@ -9,8 +9,10 @@ import Foundation
 /// - AX-unreadable `.unavailable` pastes (Chrome, Electron, terminals) consult the resolved
 ///   `PostPasteActionMode` from `AppInjectionPolicyStore` (honoring the legacy
 ///   `actionsAfterUnverifiedPasteDefaultsKey` UserDefaults override when explicitly set):
-///   - `.disabled`: post nothing after the paste.
-///   - `.cursorOnly` (global default): wait the host-aware settle interval from `InjectTimingStore`,
+///   - `.disabled` (global default): post nothing after the paste. Without proof the text
+///     landed, a trailing `%key:enter%` or `%key:tab%` can submit or leave a field that never
+///     received the snippet, so this keeps the behaviour every earlier build had.
+///   - `.cursorOnly`: wait the host-aware settle interval from `InjectTimingStore`,
 ///     re-verify `canContinue`, and run bounded cursor placement while keeping trailing keys blocked.
 ///   - `.cursorAndTrailingKeys`: wait the host-aware settle interval, re-verify `canContinue`, and
 ///     dispatch both cursor placement and trailing keys.
@@ -100,7 +102,7 @@ public final class PostPasteActionCoordinator {
     /// Legacy override key (`defaults write <bundle-id> devtype.inject.actionsAfterUnverifiedPaste -bool YES|NO`).
     /// When explicitly set in `UserDefaults`, `YES` forces `.cursorAndTrailingKeys` and `NO` forces `.disabled`.
     /// When unset (the normal case), `PostPasteActionCoordinator` resolves `PostPasteActionMode` per bundle ID
-    /// from `AppInjectionPolicyStore` (defaulting to `.cursorOnly`).
+    /// from `AppInjectionPolicyStore` (defaulting to `.disabled`).
     public static let actionsAfterUnverifiedPasteDefaultsKey = "devtype.inject.actionsAfterUnverifiedPaste"
 
     private let timing: InjectTimingStore

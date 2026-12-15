@@ -514,9 +514,54 @@ final class PostPasteActionCoordinatorTests: XCTestCase {
         return (dir, AppInjectionPolicyStore(fileURL: dir.appendingPathComponent("injection-policies.json")))
     }
 
-    func testDefaultCursorOnlyRunsCursorPlacementAndBlocksTrailingKeysOnAXUnreadable() throws {
+    func testDefaultModeIsDisabledAndPostsNothingAfterAnAXUnreadablePaste() throws {
         let (dir, policyStore) = try makeTempPolicyStore()
         defer { try? FileManager.default.removeItem(at: dir) }
+
+        let queue = ScheduledWorkQueue()
+        let coordinator = PostPasteActionCoordinator(
+            timing: InjectTimingStore(),
+            policyStore: policyStore,
+            schedule: queue.schedule,
+            legacyActionsAfterUnverifiedPasteOverride: { nil }
+        )
+        XCTAssertEqual(coordinator.effectivePostPasteActionMode(for: "com.google.Chrome"), .disabled)
+
+        var terminalOutcome: PermissionCoordinator.InjectOutcome?
+        let request = PostPasteActionCoordinator.ActionRequest(
+            bundleID: "com.google.Chrome",
+            cursorOffset: 4,
+            totalUTF16Length: 10,
+            trailingKeys: ["enter"]
+        )
+        let hooks = PostPasteActionCoordinator.Hooks(
+            canContinue: { true },
+            operationIsCurrent: { true },
+            readDeferredDelivery: { self.makeReading(.unavailable, reason: .fieldUnreadable) },
+            positionCursor: { _, done in XCTFail("No cursor placement without an opt-in"); done() },
+            postTrailingKeys: { _, _ in XCTFail("No trailing keys without an opt-in") },
+            recordDeferredConfirmation: { _ in },
+            logDeferredUnconfirmed: { _ in },
+            finish: { outcome in terminalOutcome = outcome }
+        )
+
+        coordinator.handlePostedPaste(
+            report: PasteboardBroker.PasteDeliveryReport(result: .unavailable, unverifiedReason: .axUnreadable),
+            request: request,
+            hooks: hooks
+        )
+
+        XCTAssertEqual(terminalOutcome, .postedUnverified)
+        // Only the observation-only re-verify is scheduled; no settle wait precedes it.
+        XCTAssertEqual(queue.items.count, 1)
+        XCTAssertEqual(queue.items[0].delay, InjectTiming.pasteReverifyDelay, accuracy: 1e-9)
+        queue.runNext()
+    }
+
+    func testCursorOnlyRunsCursorPlacementAndBlocksTrailingKeysOnAXUnreadable() throws {
+        let (dir, policyStore) = try makeTempPolicyStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        policyStore.setGlobalPolicy(AppInjectionPolicy(backend: .auto, postPasteActions: .cursorOnly))
 
         let suiteName = "PostPasteCoordinatorDefaultCursorOnly.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
@@ -549,7 +594,7 @@ final class PostPasteActionCoordinatorTests: XCTestCase {
                 done()
             },
             postTrailingKeys: { _, _ in
-                XCTFail("Trailing keys must remain blocked under default .cursorOnly mode")
+                XCTFail("Trailing keys must remain blocked under .cursorOnly mode")
             },
             recordDeferredConfirmation: { _ in },
             logDeferredUnconfirmed: { _ in },
@@ -583,6 +628,7 @@ final class PostPasteActionCoordinatorTests: XCTestCase {
     func testCursorOnlySkipsSettleWaitWhenRequestHasOnlyTrailingKeys() throws {
         let (dir, policyStore) = try makeTempPolicyStore()
         defer { try? FileManager.default.removeItem(at: dir) }
+        policyStore.setGlobalPolicy(AppInjectionPolicy(backend: .auto, postPasteActions: .cursorOnly))
 
         let queue = ScheduledWorkQueue()
         let coordinator = PostPasteActionCoordinator(

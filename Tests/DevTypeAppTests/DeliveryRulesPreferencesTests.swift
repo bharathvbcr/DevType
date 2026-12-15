@@ -81,17 +81,17 @@ final class DeliveryRulesPreferencesTests: XCTestCase {
             feedbackSound: {}
         )
 
-        // Global default popup starts on .cursorOnly.
+        // Global default popup starts on .disabled: unverified pastes post nothing unless opted in.
         XCTAssertEqual(
             editor.globalPostPasteActionsPopup.selectedItem?.representedObject as? String,
-            PostPasteActionMode.cursorOnly.rawValue
+            PostPasteActionMode.disabled.rawValue
         )
 
         // Changing global post-paste mode persists to AppInjectionPolicyStore.
-        editor.globalPostPasteActionsPopup.selectItem(at: 0) // .disabled
+        editor.globalPostPasteActionsPopup.selectItem(at: 1) // .cursorOnly
         editor.globalPostPasteActionsChanged()
-        XCTAssertEqual(store.globalPolicy().postPasteActions, .disabled)
-        XCTAssertEqual(store.resolvedPolicy(for: nil).postPasteActions, .disabled)
+        XCTAssertEqual(store.globalPolicy().postPasteActions, .cursorOnly)
+        XCTAssertEqual(store.resolvedPolicy(for: nil).postPasteActions, .cursorOnly)
 
         // Invalid settle delay is rejected with inline feedback.
         editor.bundleIDField.stringValue = "com.microsoft.VSCode"

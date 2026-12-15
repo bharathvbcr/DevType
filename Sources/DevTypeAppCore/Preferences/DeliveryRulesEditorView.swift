@@ -145,7 +145,7 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
         selectBackend(global.backend, in: globalBackendPopup)
         globalShortcutRecorder.setShortcut(global.pasteShortcut?.devTypeShortcut)
         globalResetShortcutButton.isEnabled = global.pasteShortcut != nil
-        selectGlobalPostPasteActionMode(global.postPasteActions ?? .cursorOnly)
+        selectGlobalPostPasteActionMode(global.postPasteActions ?? .disabled)
 
         rules = policyStore.allAppPolicies()
         rulesTableView.reloadData()
@@ -557,7 +557,7 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
     private func selectedGlobalPostPasteActionMode() -> PostPasteActionMode {
         guard let raw = globalPostPasteActionsPopup.selectedItem?.representedObject as? String,
               let mode = PostPasteActionMode(rawValue: raw) else {
-            return .cursorOnly
+            return .disabled
         }
         return mode
     }
