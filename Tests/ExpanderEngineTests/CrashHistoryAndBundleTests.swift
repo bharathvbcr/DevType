@@ -531,6 +531,72 @@ final class CrashHistoryAndBundleTests: XCTestCase {
         XCTAssertEqual(objects[1]["procName"] as? String, "DevType")
     }
 
+    func testExcludedIPSStaysExcludedWhenRedactionFails() throws {
+        let malformedName = "DevType-malformed-excluded.ips"
+        let malformedPayload = Data("{\"app_name\":\"DevType\",\"procPath\":\"/Users/secretuser/x\"}\n{broken".utf8)
+        try malformedPayload.write(to: reports.appendingPathComponent(malformedName), options: .atomic)
+        let incident = CrashIncidentRecord(
+            appVersion: "1.4.0",
+            macOSVersion: "Version 15.0",
+            ipsFilename: malformedName,
+            exceptionType: "EXC_CRASH"
+        )
+
+        let preview = CrashBundleExporter.buildPreview(
+            for: incident,
+            options: CrashBundleOptions(includeIdentity: false, includeRecentLogs: false, includeIPSFile: false),
+            context: sampleReportContext(),
+            logLines: [],
+            diagnosticReportsDirectory: reports
+        )
+        XCTAssertEqual(
+            preview.ipsStatus,
+            .excluded(filename: malformedName, byteCount: malformedPayload.count)
+        )
+        XCTAssertTrue(preview.renderedPreview.contains("(excluded by user: \(malformedName))"))
+        XCTAssertFalse(preview.renderedPreview.contains("secretuser"))
+    }
+
+    func testBuildPreviewFromPreloadedPayloadsDoesNotReadTheDisk() throws {
+        let ipsName = "DevType-preloaded.ips"
+        let incident = CrashIncidentRecord(
+            appVersion: "1.4.0",
+            macOSVersion: "Version 15.0",
+            ipsFilename: ipsName,
+            exceptionType: "EXC_BREAKPOINT"
+        )
+        // Nothing exists on disk; the preview must come entirely from the preloaded bytes.
+        let payloads = CrashBundleIPSPayloads(
+            filename: ipsName,
+            rawData: Data("{\"procPath\":\"/Users/alice/x\"}".utf8),
+            redactedData: Data("{\"procPath\":\"/Users/<redacted>/x\"}".utf8)
+        )
+        let preview = CrashBundleExporter.buildPreview(
+            for: incident,
+            options: CrashBundleOptions(includeIdentity: false, includeRecentLogs: false, includeIPSFile: true),
+            context: sampleReportContext(),
+            logLines: [],
+            diagnosticReportsDirectory: reports,
+            ipsSource: .preloaded(payloads)
+        )
+        XCTAssertEqual(
+            preview.ipsStatus,
+            .available(filename: ipsName, byteCount: payloads.redactedData?.count ?? -1)
+        )
+        XCTAssertTrue(preview.renderedPreview.contains("/Users/<redacted>/x"))
+        XCTAssertFalse(preview.renderedPreview.contains("alice"))
+
+        let missing = CrashBundleExporter.buildPreview(
+            for: incident,
+            options: CrashBundleOptions(),
+            context: sampleReportContext(),
+            logLines: [],
+            diagnosticReportsDirectory: reports,
+            ipsSource: .preloaded(nil)
+        )
+        XCTAssertEqual(missing.ipsStatus, .unavailable)
+    }
+
     func testBuildPreviewIncludesBoundedRedactedAndUnredactedIPSExcerpts() throws {
         let ipsName = "DevType-2026-10-11-131000.ips"
         let rawIPS = twoObjectIPSJSON(

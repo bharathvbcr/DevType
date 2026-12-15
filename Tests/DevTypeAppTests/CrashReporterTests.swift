@@ -194,6 +194,47 @@ final class CrashReporterTests: XCTestCase {
         XCTAssertTrue(excludedPreview.contains("(excluded by user: \(ipsName))"))
     }
 
+    func testSectionTogglesRenderTheIPSFromTheLoadedPayloadsNotTheDisk() throws {
+        _ = NSApplication.shared
+        let ipsName = "DevType-2026-10-11-141500.ips"
+        let rawIPS = """
+        {"app_name":"DevType","app_version":"1.4.0","bundleID":"com.devtype.app"}
+        {
+          "procName": "DevType",
+          "procPath": "/Users/alice/Applications/DevType.app/Contents/MacOS/DevType",
+          "exception": { "type": "EXC_BREAKPOINT" }
+        }
+        """
+        let ipsURL = tempRoot.appendingPathComponent(ipsName)
+        try Data(rawIPS.utf8).write(to: ipsURL, options: .atomic)
+
+        let incident = CrashIncidentRecord(
+            appVersion: "1.4.0",
+            macOSVersion: "Version 15.0",
+            ipsFilename: ipsName,
+            exceptionType: "EXC_BREAKPOINT",
+            faultingQueue: "com.devtype.main"
+        )
+        let controller = CrashReporterWindowController(
+            incident: incident,
+            diagnosticReportsDirectory: tempRoot,
+            loadPreviewImmediately: false
+        )
+        controller.applyLoadedPreviewForTesting(context: sampleReportContext())
+        XCTAssertTrue((controller.previewTextView?.string ?? "").contains("redacted)"))
+
+        // Once loaded, a toggle re-renders from memory: removing the file must not change it.
+        try FileManager.default.removeItem(at: ipsURL)
+        let identityCheckbox = try XCTUnwrap(controller.includeIdentityCheckbox)
+        identityCheckbox.state = .on
+        controller.sectionToggleChanged(identityCheckbox)
+
+        let toggled = try XCTUnwrap(controller.previewTextView?.string)
+        XCTAssertTrue(toggled.contains("unredacted)"))
+        XCTAssertTrue(toggled.contains("/Users/alice/Applications/DevType.app/Contents/MacOS/DevType"))
+        XCTAssertFalse(toggled.contains("(no matching .ips file available)"))
+    }
+
     private func sampleReportContext() -> DiagnosticReport.Context {
         let gate = DiagnosticReport.ExpandGateSnapshot(
             canUseAX: true,

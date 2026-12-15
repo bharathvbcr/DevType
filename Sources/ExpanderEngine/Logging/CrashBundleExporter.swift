@@ -27,6 +27,30 @@ public enum CrashBundleIPSStatus: Equatable, Sendable {
     case unavailable
 }
 
+/// The validated `.ips` bytes for one incident, read and redacted once so that preview
+/// re-renders (every section toggle) never touch the disk or re-run the JSON redaction.
+public struct CrashBundleIPSPayloads: Equatable, Sendable {
+    public let filename: String
+    public let rawData: Data
+    /// `nil` when redaction failed; callers then fail closed and never attach `rawData` unredacted.
+    public let redactedData: Data?
+
+    public init(filename: String, rawData: Data, redactedData: Data?) {
+        self.filename = filename
+        self.rawData = rawData
+        self.redactedData = redactedData
+    }
+}
+
+/// Where `CrashBundleExporter.buildPreview` takes the `.ips` bytes from.
+public enum CrashBundleIPSSource: Equatable, Sendable {
+    /// Read and redact the incident's `.ips` now. Blocking: call off the main thread.
+    case readFromDisk
+    /// Payloads already loaded by `CrashBundleExporter.loadIPSPayloads`; `nil` means no
+    /// validated report exists.
+    case preloaded(CrashBundleIPSPayloads?)
+}
+
 /// Result returned after exporting a `.zip` diagnostic bundle to disk.
 public struct CrashBundleExportResult: Equatable, Sendable {
     public let destinationURL: URL
@@ -159,7 +183,8 @@ public enum CrashBundleExporter {
         options: CrashBundleOptions,
         context: DiagnosticReport.Context,
         logLines: [String],
-        diagnosticReportsDirectory: URL? = nil
+        diagnosticReportsDirectory: URL? = nil,
+        ipsSource: CrashBundleIPSSource = .readFromDisk
     ) -> CrashBundlePreview {
         let summaryText = formatSummaryText(for: incident)
         let diagnosticReportText = formatOptionalDiagnosticReport(
@@ -167,16 +192,26 @@ public enum CrashBundleExporter {
             context: context,
             logLines: logLines
         )
-        let preparedIPS = prepareIPSAttachment(
-            for: incident,
-            includeIdentity: options.includeIdentity,
-            diagnosticReportsDirectory: diagnosticReportsDirectory
-        )
+        let payloads: CrashBundleIPSPayloads?
+        switch ipsSource {
+        case .readFromDisk:
+            payloads = loadIPSPayloads(for: incident, diagnosticReportsDirectory: diagnosticReportsDirectory)
+        case .preloaded(let loaded):
+            payloads = loaded
+        }
+        let preparedIPS = payloads.flatMap {
+            prepareIPSAttachment(from: $0, includeIdentity: options.includeIdentity)
+        }
         let ipsStatus: CrashBundleIPSStatus
-        if let preparedIPS {
-            ipsStatus = options.includeIPSFile
-                ? .available(filename: preparedIPS.filename, byteCount: preparedIPS.data.count)
-                : .excluded(filename: preparedIPS.filename, byteCount: preparedIPS.data.count)
+        if let payloads, !options.includeIPSFile {
+            // The user left the file out. Say so even when redaction failed: the report exists,
+            // it just would not have been attached.
+            ipsStatus = .excluded(
+                filename: payloads.filename,
+                byteCount: preparedIPS?.data.count ?? payloads.rawData.count
+            )
+        } else if let preparedIPS {
+            ipsStatus = .available(filename: preparedIPS.filename, byteCount: preparedIPS.data.count)
         } else {
             ipsStatus = .unavailable
         }
@@ -216,20 +251,27 @@ public enum CrashBundleExporter {
         options: CrashBundleOptions,
         cdHash: String? = nil,
         diagnosticReportsDirectory: URL? = nil,
-        completion: @escaping (DiagnosticReport.Context, [String], CrashBundlePreview) -> Void
+        completion: @escaping (
+            DiagnosticReport.Context,
+            [String],
+            CrashBundleIPSPayloads?,
+            CrashBundlePreview
+        ) -> Void
     ) {
         DispatchQueue.global(qos: .userInitiated).async {
             let context = DiagnosticReport.captureContext(cdHash: cdHash)
             let logs = DiagnosticReport.fetchRecentLogLines()
+            let payloads = loadIPSPayloads(for: incident, diagnosticReportsDirectory: diagnosticReportsDirectory)
             let preview = buildPreview(
                 for: incident,
                 options: options,
                 context: context,
                 logLines: logs,
-                diagnosticReportsDirectory: diagnosticReportsDirectory
+                diagnosticReportsDirectory: diagnosticReportsDirectory,
+                ipsSource: .preloaded(payloads)
             )
             DispatchQueue.main.async {
-                completion(context, logs, preview)
+                completion(context, logs, payloads, preview)
             }
         }
     }
@@ -245,11 +287,12 @@ public enum CrashBundleExporter {
     ) throws -> (data: Data, entryNames: [String], ipsIncluded: Bool) {
         let rootFolder = suggestedFilename(for: incident).replacingOccurrences(of: ".zip", with: "")
         let preparedIPS: PreparedIPSAttachment? = options.includeIPSFile
-            ? prepareIPSAttachment(
+            ? loadIPSPayloads(
                 for: incident,
-                includeIdentity: options.includeIdentity,
-                diagnosticReportsDirectory: diagnosticReportsDirectory
+                diagnosticReportsDirectory: diagnosticReportsDirectory,
+                redact: !options.includeIdentity
             )
+                .flatMap { prepareIPSAttachment(from: $0, includeIdentity: options.includeIdentity) }
             : nil
 
         let manifest = BundleManifest(
@@ -396,11 +439,14 @@ public enum CrashBundleExporter {
 
     // MARK: - Helpers
 
-    private static func prepareIPSAttachment(
+    /// Reads the incident's validated `.ips` and redacts it once. Blocking (file read and JSON
+    /// redaction of up to the sentinel's size cap): call off the main thread.
+    /// Pass `redact: false` only when the caller will attach the unredacted bytes anyway.
+    public static func loadIPSPayloads(
         for incident: CrashIncidentRecord,
-        includeIdentity: Bool,
-        diagnosticReportsDirectory: URL?
-    ) -> PreparedIPSAttachment? {
+        diagnosticReportsDirectory: URL? = nil,
+        redact: Bool = true
+    ) -> CrashBundleIPSPayloads? {
         guard let candidate = incident.ipsFilename else { return nil }
         let directory = diagnosticReportsDirectory ?? UncleanExitSentinel.defaultDiagnosticReportsDirectory
         guard let validated = UncleanExitSentinel.readValidatedCrashReportData(
@@ -409,14 +455,25 @@ public enum CrashBundleExporter {
         ) else {
             return nil
         }
+        return CrashBundleIPSPayloads(
+            filename: candidate,
+            rawData: validated,
+            redactedData: redact ? DiagnosticPrivacy.redactIPSReportData(validated) : nil
+        )
+    }
+
+    private static func prepareIPSAttachment(
+        from payloads: CrashBundleIPSPayloads,
+        includeIdentity: Bool
+    ) -> PreparedIPSAttachment? {
         if includeIdentity {
-            return PreparedIPSAttachment(filename: candidate, data: validated, isRedacted: false)
+            return PreparedIPSAttachment(filename: payloads.filename, data: payloads.rawData, isRedacted: false)
         }
-        guard let redacted = DiagnosticPrivacy.redactIPSReportData(validated) else {
+        guard let redacted = payloads.redactedData else {
             // Fail closed: never attach raw bytes when redaction is required and fails.
             return nil
         }
-        return PreparedIPSAttachment(filename: candidate, data: redacted, isRedacted: true)
+        return PreparedIPSAttachment(filename: payloads.filename, data: redacted, isRedacted: true)
     }
 
     static func formatIPSPreviewExcerpt(
