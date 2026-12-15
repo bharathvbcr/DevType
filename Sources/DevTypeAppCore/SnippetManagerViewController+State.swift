@@ -132,17 +132,19 @@ extension SnippetManagerViewController {
             }
         }
         chain.append(tableView)
-        if bulkBar.isHidden {
-            if let add = keyLoopAddSnippetButton { chain.append(add) }
-            if let edit = keyLoopEditSnippetButton { chain.append(edit) }
-            if let delete = keyLoopDeleteSnippetButton { chain.append(delete) }
-            if let stats = keyLoopStatsButton { chain.append(stats) }
-            if let utility = keyLoopUtilityOverflowButton { chain.append(utility) }
-        } else {
-            if let overflow = bulkOverflowButton { chain.append(overflow) }
-            if let selectAll = keyLoopBulkSelectAllButton { chain.append(selectAll) }
-            if let delete = keyLoopBulkDeleteButton { chain.append(delete) }
+        if let split = keyLoopAddSnippetButton as? SplitCapsuleButton {
+            chain.append(split.primaryButton)
+            chain.append(split.disclosureButton)
+        } else if let add = keyLoopAddSnippetButton {
+            chain.append(add)
         }
+        if let edit = keyLoopEditSnippetButton { chain.append(edit) }
+        if let delete = keyLoopDeleteSnippetButton { chain.append(delete) }
+        if let stats = keyLoopStatsButton { chain.append(stats) }
+        if let utility = keyLoopUtilityOverflowButton { chain.append(utility) }
+        if let overflow = bulkOverflowButton { chain.append(overflow) }
+        if let selectAll = keyLoopBulkSelectAllButton { chain.append(selectAll) }
+        if let delete = keyLoopBulkDeleteButton { chain.append(delete) }
         listErgonomics.connectKeyViewLoop(chain, emptyState: emptyState, after: tableView)
     }
 
@@ -370,8 +372,8 @@ extension SnippetManagerViewController {
             newIDs: snippets.map(\.id),
             clampWhenRemoved: clampSelectionOnRemoval
         )
-        rebuildKeyViewLoop()
         updateBulkBar()
+        rebuildKeyViewLoop()
         if hasCompletedInitialLoad {
             listErgonomics.announceListUpdate(
                 count: snippets.count,
@@ -397,6 +399,10 @@ extension SnippetManagerViewController {
         let wasHidden = bulkBar.isHidden
         let previousLabel = selectedCountLabel.stringValue
         let count = tableView.selectedRowIndexes.count
+        let selectionActionsChanged = listErgonomics.updateSelectionActionControls(
+            singleSelectionActionControls,
+            isEnabled: count == 1
+        )
         if count > 1 {
             bulkBar.isHidden = false
             primaryActionBar?.isHidden = true
@@ -407,7 +413,7 @@ extension SnippetManagerViewController {
             primaryActionBar?.isHidden = false
             utilityActionBar?.isHidden = false
         }
-        if wasHidden != bulkBar.isHidden {
+        if wasHidden != bulkBar.isHidden || selectionActionsChanged {
             rebuildKeyViewLoop()
         }
         if hasCompletedInitialLoad {
