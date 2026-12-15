@@ -360,9 +360,33 @@ final class AIEvalCoreTests: XCTestCase {
         XCTAssertEqual(parsed.maxDeferralRetries, 4)
         XCTAssertEqual(parsed.deferralBackoffMilliseconds, 250)
         XCTAssertTrue(parsed.skipJudge)
+        XCTAssertEqual(parsed.backend, .apple)
+        XCTAssertNil(parsed.endpoint)
+        XCTAssertNil(parsed.model)
 
+        let localParsed = try EvalCLIOptions.parse([
+            "--backend", "local",
+            "--endpoint", "http://127.0.0.1:11434/api/chat",
+            "--model", "llama3.2:3b",
+            "--trials", "1"
+        ])
+        XCTAssertEqual(localParsed.backend, .local)
+        XCTAssertEqual(localParsed.endpoint, "http://127.0.0.1:11434/api/chat")
+        XCTAssertEqual(localParsed.model, "llama3.2:3b")
+
+        let routerParsed = try EvalCLIOptions.parse(["--backend", "router"])
+        XCTAssertEqual(routerParsed.backend, .router)
+
+        XCTAssertThrowsError(try EvalCLIOptions.parse(["--backend", "cloud"]))
         XCTAssertThrowsError(try EvalCLIOptions.parse(["--kind", "removemarkdown"]))
         XCTAssertThrowsError(try EvalCLIOptions.parse(["--trials", "0"]))
+    }
+
+    func testBackendAITransformExecutorDelegatesToAITransformBackend() async throws {
+        let backend = StubEvalBackend(response: .success("Thanks for your help."))
+        let executor = BackendAITransformExecutor(backend: backend)
+        let result = await executor.transform(kind: .proofread, input: "thanks for you're help")
+        XCTAssertEqual(try result.get(), "Thanks for your help.")
     }
 
     func testErrorLabelNamesLocalProviderFailures() {
@@ -373,6 +397,49 @@ final class AIEvalCoreTests: XCTestCase {
 }
 
 // MARK: - Test Doubles
+
+private final class StubEvalBackend: AITransformBackend, @unchecked Sendable {
+    let backendID = "stub.eval.backend"
+    let response: Result<String, AITransformError>
+
+    init(response: Result<String, AITransformError>) {
+        self.response = response
+    }
+
+    func availability() async -> AIModelAvailability {
+        .available
+    }
+
+    func prewarm(kind _: AITransformKind, customInstructions _: String?) async {}
+
+    func transform(
+        kind _: AITransformKind,
+        input _: String,
+        customInstructions _: String?
+    ) async -> Result<String, AITransformError> {
+        response
+    }
+
+    func transformStreaming(
+        kind _: AITransformKind,
+        input _: String,
+        customInstructions _: String?,
+        after previous: AITransformDiscardHandle?,
+        onPartial _: (@Sendable (String?) -> Void)?,
+        completionQueue: DispatchQueue,
+        completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle {
+        let once = AITransformOnceCompletion(queue: completionQueue, handler: completion)
+        let handle = AITransformDiscardHandle(once: once)
+        let output = response
+        let task = Task {
+            await previous?.settled()
+            once.complete(output)
+        }
+        handle.attach(task)
+        return handle
+    }
+}
 
 private actor MockTransformExecutor: AITransformExecutor {
     private var queue: [Result<String, AITransformError>]

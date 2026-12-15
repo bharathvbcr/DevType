@@ -152,6 +152,41 @@ public final class AIDiagnosticsStore {
         }
     }
 
+    /// Content-free timing and budget record for one local availability probe or interactive wait.
+    ///
+    /// **Privacy:** stores only whitelisted `outcome` labels and numeric timings. Endpoint URLs,
+    /// hostnames, and response payloads are never retained.
+    public struct AvailabilityProbe: Equatable, Sendable {
+        public let at: Date
+        /// Whitelisted outcome label (`"available"`, `"unavailable"`, `"budgetExceeded"`,
+        /// `"superseded"`, `"cacheHit"`, `"invalidEndpoint"`, or `"unknown"`).
+        public let outcome: String
+        /// Wall-clock duration of the probe or interactive wait in milliseconds.
+        public let elapsedMilliseconds: Int
+        /// Whether an interactive caller returned early because its probe budget elapsed.
+        public let hitInteractiveBudget: Bool
+        /// Whether this caller coalesced onto an already in-flight probe task.
+        public let coalesced: Bool
+        /// Configured interactive budget in milliseconds, or `nil` for unbounded probes.
+        public let interactiveBudgetMilliseconds: Int?
+
+        public init(
+            at: Date = Date(),
+            outcome: String,
+            elapsedMilliseconds: Int,
+            hitInteractiveBudget: Bool = false,
+            coalesced: Bool = false,
+            interactiveBudgetMilliseconds: Int? = nil
+        ) {
+            self.at = at
+            self.outcome = outcome
+            self.elapsedMilliseconds = elapsedMilliseconds
+            self.hitInteractiveBudget = hitInteractiveBudget
+            self.coalesced = coalesced
+            self.interactiveBudgetMilliseconds = interactiveBudgetMilliseconds
+        }
+    }
+
     private let lock = UnfairLock()
     private var failures: [Failure] = []
     private var failureObservedCount = 0
@@ -162,6 +197,8 @@ public final class AIDiagnosticsStore {
     private var selectionReadObservedCount = 0
     private var transformRuns: [TransformRun] = []
     private var transformRunObservedCount = 0
+    private var availabilityProbes: [AvailabilityProbe] = []
+    private var availabilityProbeObservedCount = 0
     private let activitySink: ((ActivitySignal) -> Void)?
 
     private static let allowedKinds: Set<String> = Set(AITransformKind.allCases.map(\.rawValue))
@@ -185,7 +222,7 @@ public final class AIDiagnosticsStore {
         "unexpectedRewrite",
         "unknown",
         "unsupportedGuide",
-        "unsupportedLanguageOrLocale",
+        "unsupportedLanguageOrLocale"
     ]
     private static let allowedOutcomes: Set<String> = allowedErrors.union([
         "busy",
@@ -197,6 +234,15 @@ public final class AIDiagnosticsStore {
         "success",
         "unavailable"
     ])
+    private static let allowedProbeOutcomes: Set<String> = [
+        "available",
+        "budgetExceeded",
+        "cacheHit",
+        "invalidEndpoint",
+        "superseded",
+        "unavailable",
+        "unknown"
+    ]
     private static let detailHashCharacterLimit = 4_096
 
     public init() {
@@ -320,6 +366,24 @@ public final class AIDiagnosticsStore {
         lock.unlock()
     }
 
+    public func recordAvailabilityProbe(_ probe: AvailabilityProbe) {
+        let sanitized = AvailabilityProbe(
+            at: probe.at,
+            outcome: Self.allowedProbeOutcomes.contains(probe.outcome) ? probe.outcome : "unknown",
+            elapsedMilliseconds: max(0, probe.elapsedMilliseconds),
+            hitInteractiveBudget: probe.hitInteractiveBudget,
+            coalesced: probe.coalesced,
+            interactiveBudgetMilliseconds: probe.interactiveBudgetMilliseconds.map { max(0, $0) }
+        )
+        lock.lock()
+        availabilityProbeObservedCount = Saturating.adding(availabilityProbeObservedCount, 1)
+        availabilityProbes.append(sanitized)
+        if availabilityProbes.count > Self.capacity {
+            availabilityProbes.removeFirst(availabilityProbes.count - Self.capacity)
+        }
+        lock.unlock()
+    }
+
     public func reset() {
         lock.lock()
         failures.removeAll()
@@ -331,6 +395,8 @@ public final class AIDiagnosticsStore {
         selectionReadObservedCount = 0
         transformRuns.removeAll()
         transformRunObservedCount = 0
+        availabilityProbes.removeAll()
+        availabilityProbeObservedCount = 0
         lock.unlock()
     }
 
@@ -353,6 +419,13 @@ public final class AIDiagnosticsStore {
     public func recentTransformRuns() -> [TransformRun] {
         lock.lock()
         let snapshot = transformRuns
+        lock.unlock()
+        return snapshot
+    }
+
+    public func recentAvailabilityProbes() -> [AvailabilityProbe] {
+        lock.lock()
+        let snapshot = availabilityProbes
         lock.unlock()
         return snapshot
     }
@@ -384,6 +457,8 @@ public final class AIDiagnosticsStore {
         let observedReads = selectionReadObservedCount
         let runs = transformRuns
         let observedRuns = transformRunObservedCount
+        let probes = availabilityProbes
+        let observedProbes = availabilityProbeObservedCount
         lock.unlock()
 
         var lines = [
@@ -415,6 +490,11 @@ public final class AIDiagnosticsStore {
                 observedCount: observedRuns,
                 iso: iso
             ))
+            lines.append(contentsOf: Self.availabilityProbeLines(
+                probes,
+                observedCount: observedProbes,
+                iso: iso
+            ))
             lines.append(contentsOf: Self.selectionReadLines(
                 reads,
                 observedCount: observedReads,
@@ -443,6 +523,11 @@ public final class AIDiagnosticsStore {
         lines.append(contentsOf: Self.transformRunLines(
             runs,
             observedCount: observedRuns,
+            iso: iso
+        ))
+        lines.append(contentsOf: Self.availabilityProbeLines(
+            probes,
+            observedCount: observedProbes,
             iso: iso
         ))
         lines.append(contentsOf: Self.selectionReadLines(
@@ -499,6 +584,41 @@ public final class AIDiagnosticsStore {
             "Transform timing summary: elapsedMs=p50:\(medianElapsed)/max:\(maxElapsed) "
                 + "\(ttftSummary) calls=\(totalCalls) policyRetries=\(totalRetries) "
                 + "lineRepairs=\(lineRepairRuns) prewarmed=\(prewarmedRuns)/\(runs.count)"
+        )
+        return lines
+    }
+
+    /// `-- On-device AI --` summary of recent local availability probes and interactive budget fallbacks.
+    static func availabilityProbeLines(
+        _ probes: [AvailabilityProbe],
+        observedCount: Int? = nil,
+        iso: ISO8601DateFormatter
+    ) -> [String] {
+        guard let last = probes.last else {
+            return ["Availability probes: (none this session)"]
+        }
+        let observed = max(probes.count, max(0, observedCount ?? probes.count))
+        var lines = [
+            "Availability probes: \(observed)"
+                + (observed > probes.count
+                    ? " (retained \(probes.count)/\(capacity); dropped \(observed - probes.count))"
+                    : "")
+        ]
+        let budgetSegment = last.interactiveBudgetMilliseconds.map { " budgetMs=\($0)" } ?? ""
+        lines.append(
+            "Last availability probe: \(iso.string(from: last.at)) outcome=\(last.outcome) "
+                + "elapsedMs=\(last.elapsedMilliseconds)"
+                + budgetSegment
+                + " hitBudget=\(last.hitInteractiveBudget) coalesced=\(last.coalesced)"
+        )
+        let sortedElapsed = probes.map(\.elapsedMilliseconds).sorted()
+        let medianElapsed = sortedElapsed[sortedElapsed.count / 2]
+        let maxElapsed = sortedElapsed.last ?? 0
+        let budgetHits = probes.filter(\.hitInteractiveBudget).count
+        let coalescedCount = probes.filter(\.coalesced).count
+        lines.append(
+            "Availability probe summary: elapsedMs=p50:\(medianElapsed)/max:\(maxElapsed) "
+                + "budgetExceeded=\(budgetHits) coalesced=\(coalescedCount)/\(probes.count)"
         )
         return lines
     }

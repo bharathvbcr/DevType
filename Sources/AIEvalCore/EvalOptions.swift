@@ -1,8 +1,18 @@
 import ExpanderEngine
 import Foundation
 
+/// Execution backend selected via `AIEvalHarness --backend`.
+public enum EvalBackendKind: String, Codable, Equatable, Sendable, CaseIterable {
+    case apple
+    case local
+    case router
+}
+
 /// Parsed CLI options for `AIEvalHarness`.
 public struct EvalCLIOptions: Equatable, Sendable {
+    public var backend: EvalBackendKind
+    public var endpoint: String?
+    public var model: String?
     public var trials: Int
     public var corpusPath: String?
     public var baselinePath: String?
@@ -15,6 +25,9 @@ public struct EvalCLIOptions: Equatable, Sendable {
     public var showHelp: Bool
 
     public init(
+        backend: EvalBackendKind = .apple,
+        endpoint: String? = nil,
+        model: String? = nil,
         trials: Int = 3,
         corpusPath: String? = nil,
         baselinePath: String? = nil,
@@ -26,6 +39,9 @@ public struct EvalCLIOptions: Equatable, Sendable {
         skipJudge: Bool = false,
         showHelp: Bool = false
     ) {
+        self.backend = backend
+        self.endpoint = endpoint
+        self.model = model
         self.trials = trials
         self.corpusPath = corpusPath
         self.baselinePath = baselinePath
@@ -42,6 +58,9 @@ public struct EvalCLIOptions: Equatable, Sendable {
         Usage: AIEvalHarness [options]
 
         Options:
+          --backend MODE             Transform backend: apple, local, or router (default: apple)
+          --endpoint URL             Loopback Ollama/OpenAI endpoint URL for --backend local|router
+          --model NAME               Local model identifier for --backend local|router
           --trials N                 Number of trials per corpus case (default: 3)
           --corpus PATH              Path to corpus JSON (default: bundled corpus.v1.json)
           --baseline PATH            Path to committed baseline JSON (default: strict built-in defaults)
@@ -71,6 +90,16 @@ public struct EvalCLIOptions: Equatable, Sendable {
             switch arg {
             case "-h", "--help":
                 options.showHelp = true
+            case "--backend":
+                let raw = try nextValue(for: arg)
+                guard let parsedBackend = EvalBackendKind(rawValue: raw.lowercased()) else {
+                    throw EvalCLIOptionsError.invalidBackend(raw)
+                }
+                options.backend = parsedBackend
+            case "--endpoint":
+                options.endpoint = try nextValue(for: arg)
+            case "--model":
+                options.model = try nextValue(for: arg)
             case "--trials":
                 let raw = try nextValue(for: arg)
                 guard let value = Int(raw), value >= 1 else {
@@ -120,6 +149,7 @@ public enum EvalCLIOptionsError: Error, LocalizedError, Equatable, Sendable {
     case missingValue(String)
     case invalidInteger(flag: String, value: String)
     case invalidKind(String)
+    case invalidBackend(String)
 
     public var errorDescription: String? {
         switch self {
@@ -131,6 +161,9 @@ public enum EvalCLIOptionsError: Error, LocalizedError, Equatable, Sendable {
             return "Invalid integer '\(value)' for option \(flag)"
         case .invalidKind(let raw):
             return "Unknown or non-model AITransformKind: '\(raw)'"
+        case .invalidBackend(let raw):
+            let allowed = EvalBackendKind.allCases.map(\.rawValue).joined(separator: ", ")
+            return "Invalid backend '\(raw)'. Expected one of: \(allowed)"
         }
     }
 }
