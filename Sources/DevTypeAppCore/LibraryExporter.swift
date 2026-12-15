@@ -314,7 +314,18 @@ enum LibraryExporter {
         DispatchQueue.global(qos: .userInitiated).async {
             let outcome = Result {
                 let groups = restrict(store.loadSnippetGroups(), to: selectedIDs)
-                let count = try write(choice: choice, groups: groups, to: url, protecting: store.activeLocationURL)
+                let encryptedSyncVault = try encryptedSyncVaultForExport(
+                    choice: choice,
+                    store: store,
+                    restrictedTo: selectedIDs
+                )
+                let count = try write(
+                    choice: choice,
+                    groups: groups,
+                    to: url,
+                    protecting: store.activeLocationURL,
+                    encryptedSyncVault: encryptedSyncVault
+                )
                 let notice = lossyFormatNotice(for: choice, groups: groups, loc: loc)
                 return (count: count, notice: notice)
             }
@@ -326,6 +337,23 @@ enum LibraryExporter {
         }
     }
 
+    /// Reads `secrets.syncvault` from the active `.devtype` package only for full-library
+    /// package exports (`selectedIDs == nil`). Partial snippet exports never carry the full
+    /// encrypted secret vault.
+    static func encryptedSyncVaultForExport(
+        choice: Choice,
+        store: SnippetStore,
+        restrictedTo selectedIDs: Set<UUID>?
+    ) throws -> Data? {
+        guard selectedIDs == nil,
+              choice == .devTypePackage || choice == .devTypePackageZip,
+              let packageURL = store.activePackageURL,
+              SecretSyncVault.hasSyncVault(in: packageURL) else {
+            return nil
+        }
+        return try SecretSyncVault.readEncryptedVault(in: packageURL)
+    }
+
     /// Synchronous filesystem seam used by the background operation and focused tests. A count is
     /// returned only after serialization and the atomic file/directory operation completes.
     @discardableResult
@@ -334,6 +362,7 @@ enum LibraryExporter {
         groups: [SnippetGroup],
         to url: URL,
         protecting libraryURL: URL? = nil,
+        encryptedSyncVault: Data? = nil,
         options: SnippetExporter.Options = .default
     ) throws -> Int {
         if let libraryURL, destination(url, overwrites: libraryURL) {
@@ -346,6 +375,7 @@ enum LibraryExporter {
                 to: url,
                 mutedApps: AppMuteStore.shared.allMuted(),
                 preferences: SyncedPreferencesStore.shared.currentSnapshot(),
+                encryptedSyncVault: encryptedSyncVault,
                 options: options
             )
         case .devTypePackageZip:
@@ -353,6 +383,7 @@ enum LibraryExporter {
                 from: groups,
                 mutedApps: AppMuteStore.shared.allMuted(),
                 preferences: SyncedPreferencesStore.shared.currentSnapshot(),
+                encryptedSyncVault: encryptedSyncVault,
                 options: options
             ).write(to: url, options: .atomic)
         case .devTypeArchive:

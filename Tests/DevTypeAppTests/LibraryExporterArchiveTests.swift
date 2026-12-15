@@ -172,4 +172,127 @@ final class LibraryExporterArchiveTests: XCTestCase {
         XCTAssertNotNil(LibraryExporter.lossyFormatNotice(for: .espansoDirectory, groups: richGroups, loc: loc))
         XCTAssertNotNil(LibraryExporter.lossyFormatNotice(for: .csv, groups: richGroups, loc: loc))
     }
+
+    func testFullPackageAndZipExportIncludesEncryptedSyncVaultWhilePartialExportOmitsIt() throws {
+        defer { SecretSyncVault.lock() }
+
+        let pkg = LibraryPackage.packageURL(in: root.appendingPathComponent("Active", isDirectory: true))
+        try LibraryPackage.ensurePackageStructure(at: pkg)
+        let supportDir = root.appendingPathComponent("Support", isDirectory: true)
+        try FileManager.default.createDirectory(at: supportDir, withIntermediateDirectories: true)
+        let suiteName = "com.devtype.tests.libexporter.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let snippetA = SnippetModel(title: "Alpha", triggerKeyword: ";alpha", replacementText: "A")
+        let snippetB = SnippetModel(title: "Beta", triggerKeyword: ";beta", replacementText: "B")
+        let groups = [SnippetGroup(name: "General", snippets: [snippetA, snippetB])]
+
+        let store = SnippetStore(
+            location: .init(fileURL: LibraryPackage.snippetsFileURL(in: pkg), expectsExistingLibrary: false),
+            deviceDefaults: defaults,
+            localSupportDirectory: supportDir,
+            watcherFactory: { _ in nil },
+            secretStore: SecretStore(backing: InMemorySecretBackingStore())
+        )
+        XCTAssertEqual(store.saveGroups(groups), .saved)
+
+        let secret = SecretModel(title: "Token", label: "prod")
+        let vaultBytes = try SecretSyncVault.encrypt(
+            records: [.live(secret: secret, value: "s3cr3t-value")],
+            passphrase: "export-test-passphrase",
+            iterations: SecretSyncVault.minimumIterations
+        )
+        try SecretSyncVault.writeEncryptedVault(vaultBytes, in: pkg)
+
+        // Full-library package exports include secrets.syncvault.
+        let fullPackageVault = try LibraryExporter.encryptedSyncVaultForExport(
+            choice: .devTypePackage,
+            store: store,
+            restrictedTo: nil
+        )
+        XCTAssertEqual(fullPackageVault, vaultBytes)
+
+        let fullZipVault = try LibraryExporter.encryptedSyncVaultForExport(
+            choice: .devTypePackageZip,
+            store: store,
+            restrictedTo: nil
+        )
+        XCTAssertEqual(fullZipVault, vaultBytes)
+
+        // Partial exports must never carry the full encrypted secret vault.
+        let partialIDs: Set<UUID> = [snippetA.id]
+        XCTAssertNil(try LibraryExporter.encryptedSyncVaultForExport(
+            choice: .devTypePackage,
+            store: store,
+            restrictedTo: partialIDs
+        ))
+        XCTAssertNil(try LibraryExporter.encryptedSyncVaultForExport(
+            choice: .devTypePackageZip,
+            store: store,
+            restrictedTo: partialIDs
+        ))
+        XCTAssertNil(try LibraryExporter.encryptedSyncVaultForExport(
+            choice: .json,
+            store: store,
+            restrictedTo: nil
+        ))
+
+        let exportImageStore = ImageAttachmentStore(
+            directory: root.appendingPathComponent("ExportImages", isDirectory: true)
+        )
+        let importImageStore = ImageAttachmentStore(
+            directory: root.appendingPathComponent("ImportImages", isDirectory: true)
+        )
+
+        // Verify .devtype package export includes vault when provided and omits it when nil.
+        let fullPkgURL = root.appendingPathComponent("Full.devtype", isDirectory: true)
+        try LibraryExporter.write(
+            choice: .devTypePackage,
+            groups: groups,
+            to: fullPkgURL,
+            protecting: store.activeLocationURL,
+            encryptedSyncVault: fullPackageVault,
+            options: SnippetExporter.Options(imageStore: exportImageStore)
+        )
+        let importedFullPkg = try DevTypeJSONImporter.importPackage(fullPkgURL, imageStore: importImageStore)
+        XCTAssertEqual(importedFullPkg.encryptedSyncVault, vaultBytes)
+
+        let partialPkgURL = root.appendingPathComponent("Partial.devtype", isDirectory: true)
+        try LibraryExporter.write(
+            choice: .devTypePackage,
+            groups: [SnippetGroup(name: "General", snippets: [snippetA])],
+            to: partialPkgURL,
+            protecting: store.activeLocationURL,
+            encryptedSyncVault: nil,
+            options: SnippetExporter.Options(imageStore: exportImageStore)
+        )
+        let importedPartialPkg = try DevTypeJSONImporter.importPackage(partialPkgURL, imageStore: importImageStore)
+        XCTAssertNil(importedPartialPkg.encryptedSyncVault)
+
+        // Verify .devtype.zip export includes vault when provided and omits it when nil.
+        let fullZipURL = root.appendingPathComponent("Full.devtype.zip")
+        try LibraryExporter.write(
+            choice: .devTypePackageZip,
+            groups: groups,
+            to: fullZipURL,
+            protecting: store.activeLocationURL,
+            encryptedSyncVault: fullZipVault,
+            options: SnippetExporter.Options(imageStore: exportImageStore)
+        )
+        let importedFullZip = try DevTypeJSONImporter.importPackageZip(fullZipURL, imageStore: importImageStore)
+        XCTAssertEqual(importedFullZip.encryptedSyncVault, vaultBytes)
+
+        let partialZipURL = root.appendingPathComponent("Partial.devtype.zip")
+        try LibraryExporter.write(
+            choice: .devTypePackageZip,
+            groups: [SnippetGroup(name: "General", snippets: [snippetA])],
+            to: partialZipURL,
+            protecting: store.activeLocationURL,
+            encryptedSyncVault: nil,
+            options: SnippetExporter.Options(imageStore: exportImageStore)
+        )
+        let importedPartialZip = try DevTypeJSONImporter.importPackageZip(partialZipURL, imageStore: importImageStore)
+        XCTAssertNil(importedPartialZip.encryptedSyncVault)
+    }
 }

@@ -22,7 +22,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     /// Only meaningful while the library lives somewhere the user chose; disabled otherwise.
     private var libraryStopSyncButton: CapsuleButton?
     private var libraryMigratePackageButton: CapsuleButton?
-    private var secretSyncVaultUnlockButton: CapsuleButton?
+    private(set) var secretSyncVaultUnlockButton: CapsuleButton?
     private let secretSyncVaultNoteLabel = DevTypeTheme.makeLabel(
         "",
         style: .micro,
@@ -46,14 +46,14 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         wrapping: true
     )
 
-    init(operationCenter: AsyncOperationCenter = .shared) {
+    init(operationCenter: AsyncOperationCenter = .shared, store: SnippetStore = .shared) {
         self.operationCenter = operationCenter
         self.restoreProgressRow = AsyncProgressRowView(
             operationCenter: operationCenter,
             kind: .libraryBackupRestore,
             symbol: "clock.arrow.circlepath"
         )
-        super.init()
+        super.init(store: store)
         operationObserverToken = operationCenter.addObserver(deliverInitial: false) { [weak self] _ in
             self?.refreshRestoreButtonState()
         }
@@ -303,12 +303,16 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         let isUnlocked = SecretSyncVault.isUnlocked(for: packageURL)
         secretSyncVaultSwitch.state = hasVault ? .on : .off
         secretSyncVaultSwitch.isEnabled = availability.canGate
-        secretSyncVaultUnlockButton?.isHidden = !(hasVault && !isUnlocked)
+        secretSyncVaultUnlockButton?.isHidden = !hasVault
         if !hasVault {
             secretSyncVaultNoteLabel.stringValue = loc.s("secrets.syncVault.note.off")
         } else if isUnlocked {
+            secretSyncVaultUnlockButton?.title = loc.s("secrets.syncVault.syncNowButton")
+            secretSyncVaultUnlockButton?.setSymbol("arrow.triangle.2.circlepath")
             secretSyncVaultNoteLabel.stringValue = loc.s("secrets.syncVault.note.unlocked")
         } else {
+            secretSyncVaultUnlockButton?.title = loc.s("secrets.syncVault.unlockButton")
+            secretSyncVaultUnlockButton?.setSymbol("lock.open")
             secretSyncVaultNoteLabel.stringValue = loc.s("secrets.syncVault.note.locked")
         }
     }
@@ -340,6 +344,19 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
 
     @objc private func secretSyncVaultUnlockClicked() {
         guard let packageURL = store.activePackageURL else { return }
+        if SecretSyncVault.isUnlocked(for: packageURL) {
+            secretSyncVaultUnlockButton?.isEnabled = false
+            SecretSyncVaultFlow.beginSyncNow(
+                in: packageURL,
+                from: view.window,
+                store: store,
+                loc: loc
+            ) { [weak self] in
+                self?.secretSyncVaultUnlockButton?.isEnabled = true
+                self?.refreshSecretSyncControls()
+            }
+            return
+        }
         SecretSyncVaultFlow.beginEnableOrUnlock(
             in: packageURL,
             from: view.window,

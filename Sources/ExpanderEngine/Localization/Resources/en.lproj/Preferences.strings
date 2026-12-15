@@ -75,6 +75,8 @@
 "secrets.syncVault.title" = "Encrypted Secret Sync";
 "secrets.syncVault.toggle" = "Sync Secrets in Package (Passphrase-Encrypted)";
 "secrets.syncVault.unlockButton" = "Unlock & Sync Secrets…";
+"secrets.syncVault.syncNowButton" = "Sync Now";
+"secrets.syncVault.syncNow.toast" = "Secrets synced";
 "secrets.syncVault.authUnavailable" = "Touch ID or a Mac login password is required to unlock or enable encrypted secret sync.";
 "secrets.syncVault.authReason" = "Authorize access to your secrets for encrypted package sync.";
 "secrets.syncVault.note.requiresPackage" = "Move or link your library as a .devtype package first to enable optional passphrase-encrypted secret sync.";
