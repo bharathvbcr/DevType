@@ -87,13 +87,27 @@ extension AppDelegate {
                     secureClipboardPaste: true,
                     shouldContinue: shouldContinue,
                     replacingSelection: replacing,
-                    completion: { _ in
+                    completion: { [weak self] outcome in
                         suspension.release()
-                        self.refreshStatusItemUI()
+                        self?.handleAIReplacementInjectOutcome(outcome, snippet: snippet)
+                        self?.refreshStatusItemUI()
                     }
                 )
             }
         )
+    }
+
+    func handleAIReplacementInjectOutcome(
+        _ outcome: PermissionCoordinator.InjectOutcome,
+        snippet: SnippetModel,
+        announcer: ExpansionAccessibilityAnnouncer? = nil
+    ) {
+        let targetAnnouncer = announcer ?? expansionAnnouncer
+        if outcome.isConfirmedSuccess {
+            targetAnnouncer.announceExpansionSucceeded(snippet)
+        } else if let refusalReason = outcome.expansionRefusalReason {
+            targetAnnouncer.announceExpansionRefused(refusalReason)
+        }
     }
 
     func expandFromSearch(
@@ -291,16 +305,27 @@ extension AppDelegate {
                     shouldContinue: shouldContinue,
                     completion: { [weak self] outcome in
                         suspension.release()
-                        if outcome.isConfirmedSuccess {
-                            SnippetStore.shared.incrementUsage(for: snippet.id)
-                            self?.recordRecent(snippet)
-                            self?.expansionAnnouncer.announceExpansionSucceeded(snippet)
-                        }
+                        self?.handleSearchExpansionInjectOutcome(outcome, snippet: snippet)
                         self?.refreshStatusItemUI()
                     }
                 )
             }
         )
+    }
+
+    func handleSearchExpansionInjectOutcome(
+        _ outcome: PermissionCoordinator.InjectOutcome,
+        snippet: SnippetModel,
+        announcer: ExpansionAccessibilityAnnouncer? = nil
+    ) {
+        let targetAnnouncer = announcer ?? expansionAnnouncer
+        if outcome.isConfirmedSuccess {
+            SnippetStore.shared.incrementUsage(for: snippet.id)
+            recordRecent(snippet)
+            targetAnnouncer.announceExpansionSucceeded(snippet)
+        } else if let refusalReason = outcome.expansionRefusalReason {
+            targetAnnouncer.announceExpansionRefused(refusalReason)
+        }
     }
 
     private func authorizeSearchExpansionDelivery(

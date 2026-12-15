@@ -114,6 +114,8 @@ enum InlineSearchPanel {
     enum CopyCommandDispatch: Equatable {
         case copyText(String)
         case navigate(PaletteNavigateAction)
+        case togglePauseSpeaking
+        case stopSpeaking
         case ignore
     }
 
@@ -126,8 +128,12 @@ enum InlineSearchPanel {
             return insertText.isEmpty ? .ignore : .copyText(insertText)
         case .navigate(let target):
             return .navigate(target)
-        case .ai, .aiCustom, .textOp, .count, .undoAI, .voiceDictation, .speakSelection, .stopSpeaking,
-             .togglePauseSpeaking, .openTranscriptionStudio:
+        case .togglePauseSpeaking:
+            return .togglePauseSpeaking
+        case .stopSpeaking:
+            return .stopSpeaking
+        case .ai, .aiCustom, .textOp, .count, .undoAI, .voiceDictation, .speakSelection,
+             .openTranscriptionStudio:
             return .ignore
         }
     }
@@ -399,7 +405,7 @@ private final class PaletteHeaderCellView: NSView {
             label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2)
         ])
         dtHideSubviewsFromAccessibility()
-        setAccessibilityElement(false)
+        dtSetAccessibilityElement(false)
     }
 
     @available(*, unavailable)
@@ -774,7 +780,7 @@ final class InlineSearchController: NSViewController, NSTableViewDataSource, NST
         searchField.textColor = DevTypeTheme.textPrimary
         searchField.isBezeled = false
         searchField.drawsBackground = false
-        searchField.focusRingType = .none
+        searchField.focusRingType = .exterior
 
         let escCap = KeyCapView("esc")
         root.addSubview(magnifier)
@@ -793,7 +799,7 @@ final class InlineSearchController: NSViewController, NSTableViewDataSource, NST
             )
             badge.identifier = NSUserInterfaceItemIdentifier("inlineSearch.mutedAppBadge")
             badge.toolTip = loc.s("palette.muted.tooltip")
-            badge.setAccessibilityElement(true)
+            badge.dtSetAccessibilityElement(true)
             badge.setAccessibilityRole(.staticText)
             badge.setAccessibilityLabel(loc.s("palette.muted.tooltip"))
             root.addSubview(badge)
@@ -824,7 +830,7 @@ final class InlineSearchController: NSViewController, NSTableViewDataSource, NST
         tableView.setAccessibilityLabel(loc.s("ax.searchResults"))
         searchField.setAccessibilityLabel(loc.s(mode.placeholderKey))
         searchField.toolTip = loc.s("search.syntax.hint")
-        magnifier.setAccessibilityElement(false)
+        magnifier.dtSetAccessibilityElement(false)
         scrollView.documentView = tableView
         root.addSubview(scrollView)
 
@@ -1629,8 +1635,8 @@ private final class PaletteFooterActionsButton: NSButton {
             stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3)
         ])
 
-        titleLabel.setAccessibilityElement(false)
-        shortcutLabel.setAccessibilityElement(false)
+        titleLabel.dtSetAccessibilityElement(false)
+        shortcutLabel.dtSetAccessibilityElement(false)
         setAccessibilityRole(.button)
         setAccessibilityLabel("\(title) ⌘K")
         setAccessibilityExpanded(false)
@@ -1742,7 +1748,7 @@ private final class PaletteActionPopoverView: NSView {
             stackView.bottomAnchor.constraint(equalTo: surfaceContainer.contentView.bottomAnchor, constant: -6)
         ])
 
-        setAccessibilityElement(true)
+        dtSetAccessibilityElement(true)
         setAccessibilityRole(.menu)
         setAccessibilityLabel(LocalizationManager.shared.s("search.hint.actions"))
     }
@@ -1903,10 +1909,10 @@ private final class PaletteActionRowView: NSButton, ThemeReactive {
 
         iconView.translatesAutoresizingMaskIntoConstraints = false
         iconView.imageScaling = .scaleProportionallyUpOrDown
-        iconView.setAccessibilityElement(false)
+        iconView.dtSetAccessibilityElement(false)
         label.translatesAutoresizingMaskIntoConstraints = false
         label.lineBreakMode = .byTruncatingTail
-        label.setAccessibilityElement(false)
+        label.dtSetAccessibilityElement(false)
 
         addSubview(iconView)
         addSubview(label)

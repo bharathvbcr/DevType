@@ -296,7 +296,7 @@ final class PermissionDiagnosticsController: NSViewController {
         emptyLabel.preferredMaxLayoutWidth = 520
         crashHistoryEmptyLabel = emptyLabel
 
-        let popup = NSPopUpButton(frame: .zero, pullsDown: false)
+        let popup = DevTypeTheme.makePopUpButton()
         popup.translatesAutoresizingMaskIntoConstraints = false
         popup.target = self
         popup.action = #selector(crashHistorySelectionChanged(_:))
@@ -404,10 +404,9 @@ final class PermissionDiagnosticsController: NSViewController {
 
         // Live filter — a full OSLog dump is long; substring filtering keeps the
         // one interesting subsystem in view without scrolling.
-        let filter = NSSearchField()
+        let filter = DevTypeTheme.makeSearchField(style: .caption)
         filter.translatesAutoresizingMaskIntoConstraints = false
         filter.placeholderString = loc.s("diagnostics.logs.filter")
-        filter.dtBindFont(style: .caption)
         filter.sendsSearchStringImmediately = true
         filter.sendsWholeSearchString = false
         filter.target = self

@@ -91,7 +91,11 @@ final class VoicePushToTalkTests: XCTestCase {
 
     func testVoiceHUDPanelModeBadgeLockButtonEscHintAndCancelSize() {
         _ = NSApplication.shared
-        let hud = VoiceHUDPanel(clipboardWriter: { _ in true })
+        var isEscapeTapAvailable = true
+        let hud = VoiceHUDPanel(
+            clipboardWriter: { _ in true },
+            isEscapeTapAvailableProvider: { isEscapeTapAvailable }
+        )
         defer { hud.hide() }
 
         XCTAssertFalse(hud.canBecomeKey, "VoiceHUDPanel must remain non-activating")
@@ -100,9 +104,11 @@ final class VoicePushToTalkTests: XCTestCase {
         // Hold capture shows mode badge, Lock button, and Esc hint.
         hud.updateState(.listening(modelName: "Apple Speech", mode: .hold))
         XCTAssertEqual(hud.currentDictationMode, .hold)
+        XCTAssertEqual(hud.currentModelNameForTesting, "Apple Speech")
         XCTAssertFalse(hud.modeBadgeViewForTesting.isHidden)
         XCTAssertFalse(hud.lockButtonForTesting.isHidden)
         XCTAssertFalse(hud.escHintBadgeForTesting.isHidden)
+        XCTAssertTrue(hud.voiceNameLabelForTesting.isHidden)
         XCTAssertEqual(hud.lockButtonForTesting.accessibilityRole(), .button)
 
         // Locking into Hands-Free hides Lock button while keeping mode badge and Esc hint.
@@ -117,8 +123,10 @@ final class VoicePushToTalkTests: XCTestCase {
         XCTAssertTrue(hud.modeBadgeViewForTesting.isHidden)
         XCTAssertTrue(hud.lockButtonForTesting.isHidden)
         XCTAssertFalse(hud.escHintBadgeForTesting.isHidden)
+        XCTAssertTrue(hud.voiceNameLabelForTesting.isHidden)
 
-        // Speaking hides mode badge and Lock button, keeps Esc hint.
+        // Speaking hides mode badge and Lock button, shows voiceNameLabel without mutating
+        // currentModelName or stateLabel, and shows Esc hint when the event tap is running.
         hud.updateState(.speaking(
             text: "Hello offline speech",
             progress: SpeechSynthesisProgress(),
@@ -127,11 +135,26 @@ final class VoicePushToTalkTests: XCTestCase {
         XCTAssertTrue(hud.modeBadgeViewForTesting.isHidden)
         XCTAssertTrue(hud.lockButtonForTesting.isHidden)
         XCTAssertFalse(hud.escHintBadgeForTesting.isHidden)
+        XCTAssertFalse(hud.voiceNameLabelForTesting.isHidden)
+        XCTAssertEqual(hud.voiceNameLabelForTesting.stringValue, "Samantha")
+        XCTAssertEqual(hud.currentModelNameForTesting, "Apple Speech")
+        XCTAssertEqual(hud.stateLabelForTesting.stringValue, LocalizationManager.shared.s("voice.hud.status.speaking"))
 
-        // Terminal state hides mode badge, Lock button, and Esc hint.
+        // Speaking with unavailable Escape tap hides Esc hint while unfocused.
+        isEscapeTapAvailable = false
+        hud.updateState(.speaking(
+            text: "Hello offline speech",
+            progress: SpeechSynthesisProgress(),
+            voiceName: ""
+        ))
+        XCTAssertTrue(hud.escHintBadgeForTesting.isHidden)
+        XCTAssertTrue(hud.voiceNameLabelForTesting.isHidden)
+
+        // Terminal state hides mode badge, Lock button, voiceNameLabel, and Esc hint.
         hud.updateState(.success(text: "Hello"))
         XCTAssertTrue(hud.modeBadgeViewForTesting.isHidden)
         XCTAssertTrue(hud.lockButtonForTesting.isHidden)
+        XCTAssertTrue(hud.voiceNameLabelForTesting.isHidden)
         XCTAssertTrue(hud.escHintBadgeForTesting.isHidden)
 
         // Cancel button is 22x22pt.

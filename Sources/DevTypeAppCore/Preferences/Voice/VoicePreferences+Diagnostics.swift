@@ -58,28 +58,31 @@ extension VoicePreferencesViewController {
             toggle: voiceTracingSwitch,
             action: #selector(voiceTracingChanged)
         )
-        let revealTraceButton = NSButton(
+        let revealTraceButton = DevTypeTheme.makeButton(
             title: loc.s("prefs.voice.tracing.reveal"),
             target: self,
-            action: #selector(revealVoiceTrace)
+            action: #selector(revealVoiceTrace),
+            style: .caption2
         )
         revealTraceButton.bezelStyle = .rounded
         revealTraceButton.controlSize = .small
         revealTraceButton.translatesAutoresizingMaskIntoConstraints = false
 
-        let deleteTraceButton = NSButton(
+        let deleteTraceButton = DevTypeTheme.makeButton(
             title: loc.s("prefs.voice.tracing.delete"),
             target: self,
-            action: #selector(deleteVoiceTrace)
+            action: #selector(deleteVoiceTrace),
+            style: .caption2
         )
         deleteTraceButton.bezelStyle = .rounded
         deleteTraceButton.controlSize = .small
         deleteTraceButton.translatesAutoresizingMaskIntoConstraints = false
 
-        let deleteTerminalDiagnosticsButton = NSButton(
+        let deleteTerminalDiagnosticsButton = DevTypeTheme.makeButton(
             title: loc.s("prefs.voice.terminalDiagnostics.delete"),
             target: self,
-            action: #selector(deleteVoiceTerminalDiagnostics)
+            action: #selector(deleteVoiceTerminalDiagnostics),
+            style: .caption2
         )
         deleteTerminalDiagnosticsButton.bezelStyle = .rounded
         deleteTerminalDiagnosticsButton.controlSize = .small

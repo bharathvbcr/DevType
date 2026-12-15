@@ -83,6 +83,7 @@
 "ax.disabled" = "비활성화됨";
 "ax.status.item" = "DevType 상태";
 "ax.status.item.help" = "DevType 텍스트 확장기. %@. 클릭하면 DevType 메뉴가 열립니다.";
+"ax.status.item.openMenu" = "DevType 메뉴 열기";
 "ax.menu.header" = "DevType 버전 %@, 상태 %@";
 "ax.searchResults" = "검색 결과";
 "ax.searchRow" = "%@, %@, 그룹 %@";
@@ -118,6 +119,8 @@
 "ax.announce.expansion.refused.inlineKey" = "확장 차단됨: 텍스트 중간에 키 매크로를 삽입할 수 없습니다";
 "ax.announce.expansion.refused.userInput" = "확장 취소됨: 입력이 계속되었습니다";
 "ax.announce.expansion.refused.fillInAborted" = "확장이 취소되었습니다";
+"ax.announce.expansion.refused.pipelineRefused" = "확장 거부됨: 대상 입력 필드에 텍스트를 삽입할 수 없습니다";
+"ax.announce.expansion.refused.pipelineFailedSilent" = "확장 실패: 텍스트를 삽입할 수 없습니다";
 "ax.announce.expansion.undoSucceeded" = "확장이 실행 취소되었습니다";
 "ax.announce.expansion.undoFailed" = "확장을 실행 취소할 수 없습니다";
 "ax.announce.expansion.secureInputPaused" = "보안 입력으로 인해 확장이 일시 중지되었습니다";

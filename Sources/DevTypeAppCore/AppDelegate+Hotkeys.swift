@@ -252,11 +252,26 @@ extension AppDelegate {
             speechController.stop()
             return
         }
+        guard speechController.isSpeechSynthesisEnabled else {
+            presentSpeechDisabledToast()
+            return
+        }
         let generation = speechSelectionGeneration
         speakSelectionReader { [weak self] outcome in
             guard let self, self.speechSelectionGeneration == generation else { return }
+            guard self.speechController.isSpeechSynthesisEnabled else {
+                self.presentSpeechDisabledToast()
+                return
+            }
             self.handleSpeakSelectionOutcome(outcome)
         }
+    }
+
+    func presentSpeechDisabledToast() {
+        speakSelectionToastPresenter(
+            loc.s(SpeechSynthesisFailure.disabled.localizationKey),
+            "exclamationmark.triangle.fill"
+        )
     }
 
     func handleSpeakSelectionOutcome(_ outcome: SelectionReader.Outcome) {

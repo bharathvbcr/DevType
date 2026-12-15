@@ -112,6 +112,16 @@
 "secrets.vault.passphrase.enter.title" = "Unlock Encrypted Vault";
 "secrets.vault.passphrase.enter.message" = "Enter the passphrase used when this .devtypevault backup was exported.";
 "secrets.vault.passphrase.unlock" = "Unlock";
+"secrets.vault.passphrase.busy" = "Processing vault passphrase";
+"secrets.vault.busy.idle" = "Vault operation status";
+"secrets.vault.busy.authorizingBiometry" = "Authenticating to update secret protection";
+"secrets.vault.busy.authorizingExport" = "Authenticating to export encrypted vault";
+"secrets.vault.busy.authorizingRestore" = "Authenticating to restore encrypted vault";
+"secrets.vault.busy.authorizingReset" = "Authenticating to reset secrets vault";
+"secrets.vault.busy.updatingBiometry" = "Updating secret protection";
+"secrets.vault.busy.exporting" = "Exporting encrypted vault";
+"secrets.vault.busy.restoring" = "Restoring encrypted vault";
+"secrets.vault.busy.resetting" = "Resetting secrets vault";
 "secrets.vault.error.authFailed" = "Incorrect passphrase or modified vault file. Your local vault was not changed.";
 "secrets.vault.error.invalidFormat" = "This file is not a valid DevType encrypted vault.";
 "secrets.vault.error.unsupportedVersion" = "This vault was created by a newer version of DevType.";
@@ -471,6 +481,11 @@
 "library.diff.filter.added" = "Added";
 "library.diff.filter.modified" = "Modified";
 "library.diff.filter.removed" = "Removed";
+"library.diff.filter.accessibility" = "Change filter";
+"library.diff.filter.announcement.one" = "%@, %d change shown";
+"library.diff.filter.announcement.other" = "%@, %d changes shown";
+"library.diff.row.groupHeader.one" = "%@, %d change";
+"library.diff.row.groupHeader.other" = "%@, %d changes";
 "library.banner.details" = "Details…";
 "library.banner.dismiss" = "Dismiss";
 
@@ -626,6 +641,9 @@
 "import.preview.filter.downgraded" = "Downgraded";
 "import.preview.filter.translated" = "Translated";
 "import.preview.filter.count" = "%@ (%d)";
+"import.preview.filter.accessibility" = "Diagnostic filter";
+"import.preview.filter.announcement.one" = "%@, %d diagnostic shown";
+"import.preview.filter.announcement.other" = "%@, %d diagnostics shown";
 "import.preview.diagnostics.empty" = "No warnings or skipped items.";
 "import.preview.exportReport" = "Export Report…";
 "import.preview.exportReport.title" = "Export Migration Report";
