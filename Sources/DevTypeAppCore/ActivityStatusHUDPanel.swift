@@ -531,12 +531,14 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
                 if let existingBar = progressBar {
                     bar = existingBar
                 } else {
-                    let createdBar = AsyncProgressBarView()
-                    rowStack.addArrangedSubview(createdBar)
-                    createdBar.widthAnchor.constraint(equalTo: rowStack.widthAnchor).isActive = true
-                    createdBar.heightAnchor.constraint(equalToConstant: 5).isActive = true
-                    progressBar = createdBar
-                    bar = createdBar
+                    // Thin non-text progress track: the fixed 5pt height is the one ThemeEngineTests'
+                    // unscaled-height contract allowlists for `progressBar`.
+                    let progressBar = AsyncProgressBarView()
+                    rowStack.addArrangedSubview(progressBar)
+                    progressBar.widthAnchor.constraint(equalTo: rowStack.widthAnchor).isActive = true
+                    progressBar.heightAnchor.constraint(equalToConstant: 5).isActive = true
+                    self.progressBar = progressBar
+                    bar = progressBar
                 }
                 bar.setAccessibilityLabel(operation.title)
                 if applyProgressFraction {
