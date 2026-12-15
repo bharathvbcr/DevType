@@ -303,6 +303,138 @@ final class PerGroupLibraryDirectoryTests: XCTestCase {
         XCTAssertTrue(dirStore.pendingConflicts().isEmpty)
     }
 
+    func testDistinctProviderConflictsFoldAllVersionsOnRemoteAndPreviewDiff() throws {
+        let store = makeStore()
+        let initial = sampleGroups()
+        XCTAssertTrue(store.saveGroups(initial).didSave)
+
+        let destination = root.appendingPathComponent("LibraryMultiRemote", isDirectory: true)
+        let migration = store.migrateToDirectoryLibrary(at: destination)
+        XCTAssertTrue(migration.success, migration.message ?? "Migration failed")
+
+        let dirStore = makeStore(at: destination, expectsExisting: true)
+        let loaded = dirStore.loadGroups()
+        let groupsDir = destination.appendingPathComponent(
+            LibraryDirectoryFormat.groupsDirectoryName,
+            isDirectory: true
+        )
+        let firstGroupFile = groupsDir.appendingPathComponent(
+            LibraryDirectoryFormat.fileName(for: loaded[0])
+        )
+        let stem = firstGroupFile.deletingPathExtension().lastPathComponent
+        let sharedID = loaded[0].snippets[0].id
+        let encoder = LibraryDirectoryFormat.deterministicEncoder()
+
+        var dropboxGroup = loaded[0]
+        dropboxGroup.snippets[0].replacementText = "dropbox edit"
+        dropboxGroup.snippets[0].updatedAt = Date(timeIntervalSince1970: 150)
+        dropboxGroup.snippets.append(
+            SnippetModel(title: "Dropbox Only", triggerKeyword: ":drop", replacementText: "from dropbox", updatedAt: Date(timeIntervalSince1970: 150))
+        )
+        let dropboxFile = groupsDir.appendingPathComponent("\(stem) (WorkMac's conflicted copy 2026-01-01).json")
+        try encoder.encode(dropboxGroup).write(to: dropboxFile)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 150)], ofItemAtPath: dropboxFile.path)
+
+        var syncthingGroup = loaded[0]
+        syncthingGroup.snippets[0].replacementText = "syncthing newest edit"
+        syncthingGroup.snippets[0].updatedAt = Date(timeIntervalSince1970: 350)
+        syncthingGroup.snippets.append(
+            SnippetModel(title: "Syncthing Only", triggerKeyword: ":sync", replacementText: "from syncthing", updatedAt: Date(timeIntervalSince1970: 350))
+        )
+        let syncthingFile = groupsDir.appendingPathComponent("\(stem).sync-conflict-20260101-120000-ABC.json")
+        try encoder.encode(syncthingGroup).write(to: syncthingFile)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 200)], ofItemAtPath: syncthingFile.path)
+
+        var onedriveGroup = loaded[0]
+        onedriveGroup.snippets[0].replacementText = "onedrive middle edit"
+        onedriveGroup.snippets[0].updatedAt = Date(timeIntervalSince1970: 250)
+        onedriveGroup.snippets.append(
+            SnippetModel(title: "OneDrive Only", triggerKeyword: ":one", replacementText: "from onedrive", updatedAt: Date(timeIntervalSince1970: 250))
+        )
+        let onedriveFile = groupsDir.appendingPathComponent("\(stem)-Copy.json")
+        try encoder.encode(onedriveGroup).write(to: onedriveFile)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 300)], ofItemAtPath: onedriveFile.path)
+
+        // Multi-version previewConflictDiff must include additions from all 3 provider copies.
+        let diff = try XCTUnwrap(dirStore.previewConflictDiff())
+        let addedTriggers = Set(diff.allChanges.filter { $0.kind == .added }.map(\.triggerKeyword))
+        XCTAssertEqual(addedTriggers, [":drop", ":sync", ":one"])
+
+        // Remote adoption folds all 3 provider copies chronologically with newest-updatedAt precedence.
+        let resolution = dirStore.resolveConflicts(keeping: .remote)
+        XCTAssertTrue(resolution.didAdopt)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dropboxFile.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: syncthingFile.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: onedriveFile.path))
+
+        let adoptedSnippets = dirStore.loadGroups().flatMap(\.snippets)
+        XCTAssertTrue(adoptedSnippets.contains { $0.triggerKeyword == ":drop" })
+        XCTAssertTrue(adoptedSnippets.contains { $0.triggerKeyword == ":sync" })
+        XCTAssertTrue(adoptedSnippets.contains { $0.triggerKeyword == ":one" })
+        XCTAssertEqual(adoptedSnippets.first(where: { $0.id == sharedID })?.replacementText, "syncthing newest edit")
+    }
+
+    func testMonolithicProviderConflictsFoldOnRemoteAndFailClosedOnCorruptCopy() throws {
+        let store = makeStore()
+        let groupID = UUID()
+        let localGroups = [SnippetGroup(id: groupID, name: "Engineering", snippets: [
+            SnippetModel(title: "Local", triggerKeyword: ":local", replacementText: "local only", updatedAt: Date(timeIntervalSince1970: 100))
+        ])]
+        XCTAssertTrue(store.saveGroups(localGroups).didSave)
+        let originalBytes = try Data(contentsOf: file)
+
+        let encoder = JSONEncoder()
+        let dropboxFile = support.appendingPathComponent("snippets (MacA's conflicted copy 2026-01-01).json")
+        let syncthingFile = support.appendingPathComponent("snippets.sync-conflict-20260101-120000-XYZ.json")
+        let onedriveFile = support.appendingPathComponent("snippets-Copy.json")
+        let corruptFile = support.appendingPathComponent("snippets (Broken's conflicted copy 2026-01-02).json")
+
+        try encoder.encode(SnippetDocument(groups: [
+            SnippetGroup(id: groupID, name: "Engineering", snippets: [
+                SnippetModel(title: "Dropbox", triggerKeyword: ":drop", replacementText: "d", updatedAt: Date(timeIntervalSince1970: 150))
+            ])
+        ])).write(to: dropboxFile)
+        try encoder.encode(SnippetDocument(groups: [
+            SnippetGroup(id: groupID, name: "Engineering", snippets: [
+                SnippetModel(title: "Syncthing", triggerKeyword: ":sync", replacementText: "s", updatedAt: Date(timeIntervalSince1970: 200))
+            ])
+        ])).write(to: syncthingFile)
+        try encoder.encode(SnippetDocument(groups: [
+            SnippetGroup(id: groupID, name: "Engineering", snippets: [
+                SnippetModel(title: "OneDrive", triggerKeyword: ":one", replacementText: "o", updatedAt: Date(timeIntervalSince1970: 250))
+            ])
+        ])).write(to: onedriveFile)
+        try Data("{\"schemaVersion\":999,\"groups\":[]}".utf8).write(to: corruptFile)
+
+        // Any undecodable or future-schema conflict copy must abort preview and resolution before touching disk.
+        XCTAssertNil(store.previewConflictDiff())
+        for choice in [SnippetStore.ConflictChoice.merge, .remote] {
+            let failed = store.resolveConflicts(keeping: choice)
+            guard case .adoptionFailed = failed else {
+                return XCTFail("Expected .adoptionFailed for \(choice), got \(failed)")
+            }
+            XCTAssertEqual(try Data(contentsOf: file), originalBytes)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: dropboxFile.path))
+            XCTAssertTrue(FileManager.default.fileExists(atPath: syncthingFile.path))
+            XCTAssertTrue(FileManager.default.fileExists(atPath: onedriveFile.path))
+            XCTAssertTrue(FileManager.default.fileExists(atPath: corruptFile.path))
+        }
+
+        // Removing the future-schema file allows all three distinct provider copies to fold on .remote.
+        try FileManager.default.removeItem(at: corruptFile)
+        let preview = try XCTUnwrap(store.previewConflictDiff())
+        XCTAssertEqual(Set(preview.allChanges.filter { $0.kind == .added }.map(\.triggerKeyword)), [":drop", ":sync", ":one"])
+
+        let resolution = store.resolveConflicts(keeping: .remote)
+        XCTAssertTrue(resolution.didAdopt)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dropboxFile.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: syncthingFile.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: onedriveFile.path))
+
+        let adoptedTriggers = Set(store.loadGroups().flatMap(\.snippets).map(\.triggerKeyword))
+        XCTAssertEqual(adoptedTriggers, [":drop", ":sync", ":one"])
+    }
+
     // MARK: - LibraryDiff & Secret Masking
 
     func testLibraryDiffComputesChangesAndMasksSecrets() {
