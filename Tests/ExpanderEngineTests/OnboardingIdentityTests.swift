@@ -435,6 +435,35 @@ final class OnboardingIdentityTests: XCTestCase {
         XCTAssertFalse(ProcessIdentity.isInstalledAtPreferredPath(bundlePath: "", homeDirectory: home))
     }
 
+    func testIsInstalledAtPreferredPathRejectsBundlesNestedInsideAnotherBundle() {
+        let home = "/Users/tester"
+        XCTAssertFalse(
+            ProcessIdentity.isInstalledAtPreferredPath(
+                bundlePath: "/Applications/Foo.app/Contents/DevType.app",
+                homeDirectory: home
+            )
+        )
+        XCTAssertFalse(
+            ProcessIdentity.isInstalledAtPreferredPath(
+                bundlePath: "/Applications/Foo.app/DevType.app",
+                homeDirectory: home
+            )
+        )
+        XCTAssertFalse(
+            ProcessIdentity.isInstalledAtPreferredPath(
+                bundlePath: "/Users/tester/Applications/Tools/Bar.APP/Contents/Library/DevType.app",
+                homeDirectory: home
+            )
+        )
+        // A folder whose name merely contains "app" is still an ordinary subfolder.
+        XCTAssertTrue(
+            ProcessIdentity.isInstalledAtPreferredPath(
+                bundlePath: "/Applications/apps/DevType.app",
+                homeDirectory: home
+            )
+        )
+    }
+
     func testIsInstalledAtPreferredPathRejectsSymlinkPointingToTransientFolder() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("devtype-preferred-path-symlink-\(UUID().uuidString)", isDirectory: true)

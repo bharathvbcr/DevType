@@ -58,6 +58,8 @@ public final class ProcessIdentity {
         Self.isPackagedAppBundle(bundlePath: bundlePath)
     }
 
+    /// True when the running bundle is installed under `/Applications` or `~/Applications`
+    /// (subfolders included). See `isInstalledAtPreferredPath(bundlePath:homeDirectory:)`.
     public var isInstalledAtPreferredPath: Bool {
         Self.isInstalledAtPreferredPath(bundlePath: bundlePath)
     }
@@ -254,6 +256,10 @@ public final class ProcessIdentity {
             || bundlePath.hasSuffix(".app/")
     }
 
+    /// True when `bundlePath` is a packaged `.app` under `/Applications` or
+    /// `<homeDirectory>/Applications`, including subfolders. Symlinks are resolved first, and
+    /// `.build` development bundles and bundles nested inside another `.app` are refused.
+    /// This only picks the drag-to-Settings companion's copy; it is not an authorization gate.
     public static func isInstalledAtPreferredPath(
         bundlePath: String,
         homeDirectory: String = FileManager.default.homeDirectoryForCurrentUser.path
@@ -272,7 +278,14 @@ public final class ProcessIdentity {
         return allowedRoots.contains { root in
             guard !root.isEmpty else { return false }
             let prefix = root.hasSuffix("/") ? root : root + "/"
-            return normalizedBundle.hasPrefix(prefix)
+            guard normalizedBundle.hasPrefix(prefix) else { return false }
+            // A bundle nested inside another bundle (`/Applications/Foo.app/Contents/DevType.app`)
+            // is a helper of that bundle, not an install: refuse when any folder between the root
+            // and the final component is itself a `.app`.
+            let intermediate = normalizedBundle.dropFirst(prefix.count)
+                .split(separator: "/")
+                .dropLast()
+            return !intermediate.contains { ($0 as Substring).lowercased().hasSuffix(".app") }
         }
     }
 
