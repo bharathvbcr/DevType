@@ -371,26 +371,43 @@ final class AdvancedPreferencesViewController: PreferencesPaneViewController {
         }
     }
 
-    @objc private func vaultSyncToggled() {
+    private func setMaintenanceStatus(
+        _ message: String,
+        color: NSColor,
+        announcePriority: NSAccessibilityPriorityLevel? = nil
+    ) {
+        maintenanceStatus.stringValue = message
+        maintenanceStatus.textColor = color
+        if let announcePriority {
+            statusAnnouncer.announce(message, priority: announcePriority, deduplicate: false)
+        }
+    }
+
+    @objc func vaultSyncToggled() {
         if vaultSyncSwitch.state == .on {
             switch secretStore.enableVaultSync() {
             case .migratedToICloud, .alreadySynced:
                 refreshVaultSyncState()
+                statusAnnouncer.announce(vaultSyncStatus.stringValue, priority: .medium, deduplicate: false)
             case .unavailable:
                 vaultSyncSwitch.state = .off
                 refreshVaultSyncState()
+                statusAnnouncer.announce(vaultSyncStatus.stringValue, priority: .high, deduplicate: false)
             case .failed(let osStatus):
                 vaultSyncSwitch.state = .off
-                vaultSyncStatus.stringValue = loc.s("prefs.advanced.vaultSync.enableFailed", "\(osStatus)")
+                let message = loc.s("prefs.advanced.vaultSync.enableFailed", "\(osStatus)")
+                vaultSyncStatus.stringValue = message
                 vaultSyncStatus.textColor = DevTypeTheme.statusOrange
+                statusAnnouncer.announce(message, priority: .high, deduplicate: false)
             }
+        } else if secretStore.disableVaultSync() {
+            refreshVaultSyncState()
+            statusAnnouncer.announce(vaultSyncStatus.stringValue, priority: .medium, deduplicate: false)
         } else {
-            if secretStore.disableVaultSync() {
-                refreshVaultSyncState()
-            } else {
-                vaultSyncStatus.stringValue = loc.s("prefs.advanced.vaultSync.disableFailed")
-                vaultSyncStatus.textColor = DevTypeTheme.statusOrange
-            }
+            let message = loc.s("prefs.advanced.vaultSync.disableFailed")
+            vaultSyncStatus.stringValue = message
+            vaultSyncStatus.textColor = DevTypeTheme.statusOrange
+            statusAnnouncer.announce(message, priority: .high, deduplicate: false)
         }
     }
 
@@ -415,13 +432,16 @@ final class AdvancedPreferencesViewController: PreferencesPaneViewController {
         reload()
     }
 
-    @objc private func copyAdvancedDiagnostics() {
+    @objc func copyAdvancedDiagnostics() {
         let didWrite = DiagnosticReport.copyToPasteboard(advancedReadout.stringValue)
         let presentation = AdvancedDiagnosticsCopyPresentation.resolve(didWrite: didWrite)
-        maintenanceStatus.stringValue = loc.s(presentation.statusKey)
-        maintenanceStatus.textColor = presentation.tintRole == .success
-            ? DevTypeTheme.statusGreen
-            : DevTypeTheme.accentBright
+        setMaintenanceStatus(
+            loc.s(presentation.statusKey),
+            color: presentation.tintRole == .success
+                ? DevTypeTheme.statusGreen
+                : DevTypeTheme.accentBright,
+            announcePriority: presentation.tintRole == .success ? .medium : .high
+        )
     }
 
     @objc private func collectOrphans() {
@@ -450,15 +470,18 @@ final class AdvancedPreferencesViewController: PreferencesPaneViewController {
         }
     }
 
-    private func applyOrphanCleanupResult(_ result: SnippetStore.OrphanImageCleanupResult) {
+    func applyOrphanCleanupResult(_ result: SnippetStore.OrphanImageCleanupResult) {
         let presentation = OrphanImageCleanupPresentation.resolve(result)
         if presentation.refreshesLibraryHealth {
             LibraryHealthMonitor.shared.refresh()
         }
-        maintenanceStatus.stringValue = presentation.formattedText(localization: loc)
-        maintenanceStatus.textColor = presentation.tintRole == .success
-            ? DevTypeTheme.statusGreen
-            : DevTypeTheme.accentBright
+        setMaintenanceStatus(
+            presentation.formattedText(localization: loc),
+            color: presentation.tintRole == .success
+                ? DevTypeTheme.statusGreen
+                : DevTypeTheme.accentBright,
+            announcePriority: presentation.tintRole == .success ? .medium : .high
+        )
     }
 
     private func refreshRepairButtonState() {
@@ -472,8 +495,11 @@ final class AdvancedPreferencesViewController: PreferencesPaneViewController {
         guard !operationCenter.isRunning(.secretStorageRepair) else { return }
         let pending = secretStore.accountsNeedingAuthorizationCount()
         guard pending > 0 else {
-            maintenanceStatus.stringValue = loc.s("prefs.advanced.secretRepair.none")
-            maintenanceStatus.textColor = DevTypeTheme.statusGreen
+            setMaintenanceStatus(
+                loc.s("prefs.advanced.secretRepair.none"),
+                color: DevTypeTheme.statusGreen,
+                announcePriority: .medium
+            )
             return
         }
         DevTypeAlert.present(
@@ -505,8 +531,10 @@ final class AdvancedPreferencesViewController: PreferencesPaneViewController {
             return
         }
         refreshRepairButtonState()
-        maintenanceStatus.stringValue = loc.s("prefs.advanced.secretRepair.running")
-        maintenanceStatus.textColor = DevTypeTheme.textSecondary
+        setMaintenanceStatus(
+            loc.s("prefs.advanced.secretRepair.running"),
+            color: DevTypeTheme.textSecondary
+        )
         let center = operationCenter
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let summary = runner()
@@ -522,17 +550,23 @@ final class AdvancedPreferencesViewController: PreferencesPaneViewController {
                     self.refreshRepairButtonState()
                     let outstanding = summary.needsUser + summary.failed
                     if outstanding > 0 {
-                        self.maintenanceStatus.stringValue = self.loc.s(
-                            "prefs.advanced.secretRepair.partial",
-                            "\(outstanding)"
+                        self.setMaintenanceStatus(
+                            self.loc.s(
+                                "prefs.advanced.secretRepair.partial",
+                                "\(outstanding)"
+                            ),
+                            color: DevTypeTheme.accentBright,
+                            announcePriority: .high
                         )
-                        self.maintenanceStatus.textColor = DevTypeTheme.accentBright
                     } else {
-                        self.maintenanceStatus.stringValue = self.loc.s(
-                            "prefs.advanced.secretRepair.result",
-                            "\(summary.migrated)"
+                        self.setMaintenanceStatus(
+                            self.loc.s(
+                                "prefs.advanced.secretRepair.result",
+                                "\(summary.migrated)"
+                            ),
+                            color: DevTypeTheme.statusGreen,
+                            announcePriority: .medium
                         )
-                        self.maintenanceStatus.textColor = DevTypeTheme.statusGreen
                     }
                     onFinished?(summary)
                 }
@@ -546,30 +580,41 @@ final class AdvancedPreferencesViewController: PreferencesPaneViewController {
 
     @objc private func retrySecretCleanup() {
         secretCleanupButton?.isEnabled = false
-        maintenanceStatus.stringValue = loc.s("prefs.advanced.secretCleanup.running")
-        maintenanceStatus.textColor = DevTypeTheme.textSecondary
+        setMaintenanceStatus(
+            loc.s("prefs.advanced.secretCleanup.running"),
+            color: DevTypeTheme.textSecondary
+        )
         let store = self.store
         store.requestOrphanSecretCleanupRetry { [weak self] summary in
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.secretCleanupButton?.isEnabled = true
                 if summary.pending > 0 {
-                    self.maintenanceStatus.stringValue = self.loc.s(
-                        "prefs.advanced.secretCleanup.failed",
-                        summary.pending
+                    self.setMaintenanceStatus(
+                        self.loc.s(
+                            "prefs.advanced.secretCleanup.failed",
+                            summary.pending
+                        ),
+                        color: DevTypeTheme.accentBright,
+                        announcePriority: .high
                     )
-                    self.maintenanceStatus.textColor = DevTypeTheme.accentBright
                 } else if summary.removed > 0 {
-                    self.maintenanceStatus.stringValue = self.loc.s(
-                        "prefs.advanced.secretCleanup.result",
-                        summary.removed
+                    self.setMaintenanceStatus(
+                        self.loc.s(
+                            "prefs.advanced.secretCleanup.result",
+                            summary.removed
+                        ),
+                        color: DevTypeTheme.statusGreen,
+                        announcePriority: .medium
                     )
-                    self.maintenanceStatus.textColor = DevTypeTheme.statusGreen
                 } else {
-                    self.maintenanceStatus.stringValue = self.loc.s(
-                        "prefs.advanced.secretCleanup.none"
+                    self.setMaintenanceStatus(
+                        self.loc.s(
+                            "prefs.advanced.secretCleanup.none"
+                        ),
+                        color: DevTypeTheme.statusGreen,
+                        announcePriority: .medium
                     )
-                    self.maintenanceStatus.textColor = DevTypeTheme.statusGreen
                 }
             }
         }
@@ -600,25 +645,40 @@ final class AdvancedPreferencesViewController: PreferencesPaneViewController {
             switch completion {
             case .committed(_, let cleanupFailures):
                 if cleanupFailures == 0 {
-                    self.maintenanceStatus.stringValue = self.loc.s("prefs.advanced.reset.done")
-                    self.maintenanceStatus.textColor = DevTypeTheme.statusGreen
-                } else {
-                    self.maintenanceStatus.stringValue = self.loc.s(
-                        "manager.resources.cleanupFailed.message",
-                        cleanupFailures
+                    self.setMaintenanceStatus(
+                        self.loc.s("prefs.advanced.reset.done"),
+                        color: DevTypeTheme.statusGreen,
+                        announcePriority: .medium
                     )
-                    self.maintenanceStatus.textColor = DevTypeTheme.accentBright
+                } else {
+                    self.setMaintenanceStatus(
+                        self.loc.s(
+                            "manager.resources.cleanupFailed.message",
+                            cleanupFailures
+                        ),
+                        color: DevTypeTheme.accentBright,
+                        announcePriority: .high
+                    )
                 }
             case .refused:
                 LibraryHealthMonitor.shared.refresh()
-                self.maintenanceStatus.stringValue = self.loc.s("library.save.banner")
-                self.maintenanceStatus.textColor = DevTypeTheme.accentBright
+                self.setMaintenanceStatus(
+                    self.loc.s("library.save.banner"),
+                    color: DevTypeTheme.accentBright,
+                    announcePriority: .high
+                )
             case .unchanged:
-                self.maintenanceStatus.stringValue = self.loc.s("prefs.advanced.reset.done")
-                self.maintenanceStatus.textColor = DevTypeTheme.statusGreen
+                self.setMaintenanceStatus(
+                    self.loc.s("prefs.advanced.reset.done"),
+                    color: DevTypeTheme.statusGreen,
+                    announcePriority: .medium
+                )
             case .stale:
-                self.maintenanceStatus.stringValue = self.loc.s("manager.action.stale.message")
-                self.maintenanceStatus.textColor = DevTypeTheme.accentBright
+                self.setMaintenanceStatus(
+                    self.loc.s("manager.action.stale.message"),
+                    color: DevTypeTheme.accentBright,
+                    announcePriority: .high
+                )
             }
             self.onLibraryReset?()
         }

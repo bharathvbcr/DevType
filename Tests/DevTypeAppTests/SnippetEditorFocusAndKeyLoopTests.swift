@@ -476,6 +476,7 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
 
         let replacementTextView: NSTextView = controller.replacementView
         XCTAssertTrue(replacementTextView is FormMultilineTextView)
+        XCTAssertTrue(controller.replacementView.plainTabInsertsLiteralTab)
         XCTAssertTrue(panel.makeFirstResponder(controller.replacementView))
 
         let initialBody = "A __FIRST__ B __SECOND__"
@@ -488,7 +489,7 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
 
         // Plain Tab selects the first pending macro placeholder without leaving the editor or inserting a tab.
         XCTAssertTrue(
-            controller.handleReplacementTextViewCommand(
+            ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(
                 #selector(NSResponder.insertTab(_:)),
                 in: controller.replacementView,
                 modifierFlags: []
@@ -541,7 +542,7 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
             NSRange(location: (beforeOptionTab as NSString).length, length: 0)
         )
         XCTAssertTrue(
-            controller.handleReplacementTextViewCommand(
+            ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(
                 #selector(NSResponder.insertTabIgnoringFieldEditor(_:)),
                 in: controller.replacementView,
                 modifierFlags: .option
@@ -552,7 +553,7 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
         XCTAssertTrue(panel.firstResponder === controller.replacementView)
 
         XCTAssertTrue(
-            controller.handleReplacementTextViewCommand(
+            ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(
                 #selector(NSResponder.insertTab(_:)),
                 in: controller.replacementView,
                 modifierFlags: .option
@@ -565,7 +566,7 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
         // Plain Tab resumes stepping to the remaining placeholder span.
         let bodyBeforeSecondTab = controller.replacementView.string
         XCTAssertTrue(
-            controller.handleReplacementTextViewCommand(
+            ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(
                 #selector(NSResponder.insertTab(_:)),
                 in: controller.replacementView,
                 modifierFlags: []
@@ -576,28 +577,43 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
         XCTAssertTrue(panel.firstResponder === controller.replacementView)
         XCTAssertEqual(controller.replacementView.string, bodyBeforeSecondTab)
 
-        // Once placeholders are exhausted, plain Tab moves focus forward along the key-view loop.
-        let expectedNext = try XCTUnwrap(controller.replacementView.nextValidKeyView)
-        XCTAssertFalse(expectedNext === controller.replacementView)
+        // Once placeholders are exhausted, plain Tab inserts a literal tab and keeps focus in the editor.
+        controller.replacementView.setSelectedRange(
+            NSRange(location: (bodyBeforeSecondTab as NSString).length, length: 0)
+        )
         XCTAssertTrue(
-            controller.handleReplacementTextViewCommand(
+            ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(
                 #selector(NSResponder.insertTab(_:)),
                 in: controller.replacementView,
                 modifierFlags: []
+            )
+        )
+        XCTAssertTrue(panel.firstResponder === controller.replacementView)
+        XCTAssertEqual(controller.replacementView.string, bodyBeforeSecondTab + "\t")
+
+        // Control-Tab moves focus forward along the key-view loop without inserting a tab.
+        let bodyBeforeControlTab = controller.replacementView.string
+        let expectedNext = try XCTUnwrap(controller.replacementView.nextValidKeyView)
+        XCTAssertFalse(expectedNext === controller.replacementView)
+        XCTAssertTrue(
+            ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(
+                #selector(NSResponder.insertTab(_:)),
+                in: controller.replacementView,
+                modifierFlags: .control
             )
         )
         XCTAssertTrue(
             ModalSheetKeyboardPolicy.focusedControl(in: panel) === expectedNext ||
                 panel.firstResponder === expectedNext
         )
-        XCTAssertEqual(controller.replacementView.string, bodyBeforeSecondTab)
+        XCTAssertEqual(controller.replacementView.string, bodyBeforeControlTab)
 
         // Shift-Tab moves focus backward along the key-view loop without inserting a tab.
         XCTAssertTrue(panel.makeFirstResponder(controller.replacementView))
         let expectedPrevious = try XCTUnwrap(controller.replacementView.previousValidKeyView)
         XCTAssertFalse(expectedPrevious === controller.replacementView)
         XCTAssertTrue(
-            controller.handleReplacementTextViewCommand(
+            ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(
                 #selector(NSResponder.insertBacktab(_:)),
                 in: controller.replacementView,
                 modifierFlags: .shift
@@ -607,7 +623,7 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
             ModalSheetKeyboardPolicy.focusedControl(in: panel) === expectedPrevious ||
                 panel.firstResponder === expectedPrevious
         )
-        XCTAssertEqual(controller.replacementView.string, bodyBeforeSecondTab)
+        XCTAssertEqual(controller.replacementView.string, bodyBeforeControlTab)
     }
 
     // MARK: - DevTypeFocusRing

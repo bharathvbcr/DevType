@@ -36,7 +36,7 @@ final class SecretProtectionPopoverController: NSViewController {
         color: DevTypeTheme.textTertiary,
         wrapping: true
     )
-    private let openPreferencesButton = NSButton(title: "", target: nil, action: nil)
+    private let openPreferencesButton = DevTypeTheme.makeButton(title: "", target: nil, action: nil)
     private var coordinatorObserver: UUID?
 
     var toggleSwitchForTesting: NSSwitch { requireBiometrySwitch }

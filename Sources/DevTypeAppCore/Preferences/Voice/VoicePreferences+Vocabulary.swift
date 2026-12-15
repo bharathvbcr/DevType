@@ -126,24 +126,23 @@ extension VoicePreferencesViewController {
         )
 
         // Quick-pick modifier chips (Fn, Right Option, Right Command)
+        let quickPickRow = AccessibleChipRadioGroup(
+            items: Self.voiceQuickPickKeys.map {
+                AccessibleChipRadioGroup.Item(id: $0.rawValue, title: $0.displayName)
+            },
+            accessibilityLabel: loc.s("prefs.voice.triggerKey"),
+            onSelect: { [weak self] raw in
+                guard let key = VoiceModifierKey(rawValue: raw) else { return }
+                self?.applyVoiceShortcut(.modifierOnly(key))
+            }
+        )
+        voiceQuickPickGroup = quickPickRow
         voiceQuickPickButtons.removeAll()
-        var chipViews: [NSView] = []
         for key in Self.voiceQuickPickKeys {
-            let chip = CapsuleButton(
-                title: key.displayName,
-                style: .secondary,
-                target: self,
-                action: #selector(voiceQuickPickSelected(_:))
-            )
-            chip.identifier = NSUserInterfaceItemIdentifier(key.rawValue)
-            chip.dtBindFont(style: .caption, weight: .medium)
-            voiceQuickPickButtons[key] = chip
-            chipViews.append(chip)
+            if let button = quickPickRow.buttonsByID[key.rawValue] {
+                voiceQuickPickButtons[key] = button
+            }
         }
-        let quickPickRow = NSStackView(views: chipViews)
-        quickPickRow.orientation = .horizontal
-        quickPickRow.spacing = 6
-        quickPickRow.translatesAutoresizingMaskIntoConstraints = false
 
         // Esc cancel info line
         let escHintLabel = DevTypeTheme.makeLabel(
@@ -191,9 +190,7 @@ extension VoicePreferencesViewController {
             voiceActivationModeControl.selectedSegment = index
         }
         let activeModifier = HotkeyPreferences.voiceShortcut?.modifierOnly
-        for (key, button) in voiceQuickPickButtons {
-            button.style = (activeModifier == key) ? .primary : .secondary
-        }
+        voiceQuickPickGroup?.select(activeModifier?.rawValue)
         voiceFnTipLabel.isHidden = activeModifier != .fn
         voiceEventTapBanner.isHidden = EventTapEngine.shared.isTapRunning
     }
@@ -206,12 +203,6 @@ extension VoicePreferencesViewController {
         syncVoiceEventTapTrigger()
         NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
         refreshVoiceTriggerControls()
-    }
-
-    @objc private func voiceQuickPickSelected(_ sender: CapsuleButton) {
-        guard let raw = sender.identifier?.rawValue,
-              let key = VoiceModifierKey(rawValue: raw) else { return }
-        applyVoiceShortcut(.modifierOnly(key))
     }
 
     private func syncVoiceEventTapTrigger() {
