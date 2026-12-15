@@ -30,6 +30,11 @@ extension SnippetStore {
             // Reentrancy guard: an apply in flight is generating these events itself.
             guard isCurrent, !applying else { return }
 
+            if LibraryPackage.isPackageURL(self.fileURL.deletingLastPathComponent()) {
+                AppMuteStore.shared.reloadFromDisk()
+                SyncedPreferencesStore.shared.reloadFromDisk()
+            }
+
             let onDisk = Self.currentDigest(at: self.fileURL)
             // Self-writes update `savedDigest` before the watcher fires, so they
             // are filtered out here and never round-trip through the cache.
@@ -54,10 +59,21 @@ extension SnippetStore {
     /// caller that resolves conflicts and immediately re-checks sees consistent
     /// answers.
     public func reloadFromDisk() {
+        _ = reloadLibraryFromDisk()
+    }
+
+    /// Serialized, disk-authoritative reload that bypasses `_cachedGroups`, validates all
+    /// group files on disk, clears failure latches ONLY after valid decoding, and reports
+    /// per-file failures accurately when any file cannot be read or decoded.
+    @discardableResult
+    public func reloadLibraryFromDisk() -> ReloadResult {
         externalStateLock.lock()
         if _isApplyingExternalState {
             externalStateLock.unlock()
-            return
+            lock.lock()
+            let current = _cachedGroups ?? []
+            lock.unlock()
+            return .reloaded(groups: current)
         }
         _isApplyingExternalState = true
         externalStateLock.unlock()
@@ -90,11 +106,11 @@ extension SnippetStore {
             lock.unlock()
         }
 
-        // §1.13: iCloud left more than one candidate. Do not pick a winner behind
+        // §1.13: sync provider left more than one candidate. Do not pick a winner behind
         // the user's back — block saving and let the UI resolve it.
         if !loaded.conflicts.isEmpty {
             DevTypeLog.store.error(
-                "[Store] \(loaded.conflicts.count, privacy: .public) unresolved iCloud conflict version(s) for \(self.fileURL.lastPathComponent, privacy: .public); cache left untouched"
+                "[Store] \(loaded.conflicts.count, privacy: .public) unresolved sync conflict version(s) for \(self.fileURL.lastPathComponent, privacy: .public); cache left untouched"
             )
             saveBlockLock.lock()
             _saveBlocked = .blockedByRemoteChange
@@ -102,7 +118,7 @@ extension SnippetStore {
             DispatchQueue.main.async { [weak self] in
                 self?.publishSaveFailure(.blockedByRemoteChange)
             }
-            return
+            return .conflicted(versions: loaded.conflicts)
         }
 
         if let hard = loaded.hardFailure {
@@ -114,7 +130,13 @@ extension SnippetStore {
             DispatchQueue.main.async { [weak self] in
                 self?.publishSaveFailure(hard)
             }
-            return
+            let reason: String
+            if case .failed(let message) = hard {
+                reason = message
+            } else {
+                reason = hard.diagnosticLabel
+            }
+            return .failed(reason: reason, failedFiles: loaded.failedFiles)
         }
 
         guard loaded.decodeSucceeded else {
@@ -133,7 +155,14 @@ extension SnippetStore {
             if Self.isPotentiallyMaterializing(fileURL) {
                 scheduleMaterializationReload()
             }
-            return
+            if loaded.isBlank {
+                return .empty
+            }
+            let reason = loaded.blocked.map { outcome -> String in
+                if case .failed(let message) = outcome { return message }
+                return outcome.diagnosticLabel
+            } ?? "Library not available at \(fileURL.path)"
+            return .failed(reason: reason, failedFiles: loaded.failedFiles)
         }
 
         saveBlockLock.lock()
@@ -149,6 +178,10 @@ extension SnippetStore {
         lock.unlock()
         invokeConcurrencyProbe(\.externalReloadDidAdopt)
 
+        if LibraryPackage.isPackageURL(fileURL.deletingLastPathComponent()) {
+            ImageAttachmentStore.shared.prefetchReferencedImages(in: loaded.groups)
+        }
+
         let flat = Self.expandableSnippets(in: loaded.groups)
         // `self` is only needed to prove the store is still alive — all listener tables were
         // already copied out above, so nothing here reads through it.
@@ -158,6 +191,7 @@ extension SnippetStore {
             for listener in snippetListeners.values { listener(flat) }
             for listener in groupListenersCopy.values { listener(loaded.groups) }
         }
+        return .reloaded(groups: loaded.groups)
     }
 
     /// Fires the conflict listeners with `pendingConflicts()`. Must NOT be called

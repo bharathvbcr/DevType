@@ -65,6 +65,24 @@
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>
+            <key>CFBundleTypeExtensions</key>
+            <array>
+                <string>devtype</string>
+            </array>
+            <key>CFBundleTypeName</key>
+            <string>DevType Library Package</string>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>LSHandlerRank</key>
+            <string>Owner</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>com.devtype.library-package</string>
+            </array>
+            <key>LSTypeIsPackage</key>
+            <true/>
+        </dict>
+        <dict>
             <key>CFBundleTypeName</key>
             <string>Audio and Video Media</string>
             <key>CFBundleTypeRole</key>
@@ -81,6 +99,26 @@
                 <string>public.mp3</string>
                 <string>com.microsoft.waveform-audio</string>
             </array>
+        </dict>
+    </array>
+    <key>UTExportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>com.apple.package</string>
+            </array>
+            <key>UTTypeDescription</key>
+            <string>DevType Library Package</string>
+            <key>UTTypeIdentifier</key>
+            <string>com.devtype.library-package</string>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>devtype</string>
+                </array>
+            </dict>
         </dict>
     </array>
     <key>CFBundleURLTypes</key>

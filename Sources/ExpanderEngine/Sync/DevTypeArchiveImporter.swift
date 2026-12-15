@@ -90,7 +90,15 @@ public enum DevTypeArchiveImporter {
         var imageCount = 0
         var totalSnippets = 0
         var importedGroups: [SnippetGroup] = []
-        var diagnostics: [SnippetImporter.ImportDiagnostic] = []
+        var diagnostics: [SnippetImporter.ImportDiagnostic] = document.secrets.map { secret in
+            SnippetImporter.ImportDiagnostic(
+                trigger: "",
+                title: secret.displayTitle,
+                groupName: "Secrets",
+                severity: .skipped,
+                reason: .secretSnippetSkipped
+            )
+        }
         var stagedAttachments: [SnippetImporter.StagedAttachment] = []
         var stagedByArchiveKey: [String: SnippetImporter.StagedAttachment] = [:]
         var savedNameByArchiveKey: [String: String] = [:]
@@ -100,10 +108,24 @@ public enum DevTypeArchiveImporter {
             for snippet in group.snippets {
                 if snippet.isSecret {
                     skippedSecrets += 1
+                    diagnostics.append(SnippetImporter.ImportDiagnostic(
+                        trigger: "",
+                        title: snippet.displayTitle,
+                        groupName: group.name,
+                        severity: .skipped,
+                        reason: .secretSnippetSkipped
+                    ))
                     continue
                 }
                 if snippet.triggerKeyword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     skippedEmptyTrigger += 1
+                    diagnostics.append(SnippetImporter.ImportDiagnostic(
+                        trigger: "",
+                        title: snippet.displayTitle,
+                        groupName: group.name,
+                        severity: .skipped,
+                        reason: .missingTrigger
+                    ))
                     continue
                 }
                 if SnippetImporter.SnippetImportLimits.isOversized(
@@ -111,6 +133,13 @@ public enum DevTypeArchiveImporter {
                     replacement: snippet.replacementText
                 ) {
                     skippedOversized += 1
+                    diagnostics.append(SnippetImporter.ImportDiagnostic(
+                        trigger: snippet.triggerKeyword,
+                        title: snippet.displayTitle,
+                        groupName: group.name,
+                        severity: .skipped,
+                        reason: .oversizedItem
+                    ))
                     continue
                 }
 
@@ -187,18 +216,26 @@ public enum DevTypeArchiveImporter {
                             }
                         }
                     } else {
-                        clearedImagePaths += 1
                         sanitized.imagePath = ""
-                        diagnostics.append(SnippetImporter.ImportDiagnostic(
-                            trigger: sanitized.triggerKeyword,
-                            title: sanitized.displayTitle,
-                            groupName: group.name,
-                            severity: .skipped,
-                            reason: .imageMissingOrUnsupported
-                        ))
                         if sanitized.replacementText.isEmpty {
                             skippedImage += 1
+                            diagnostics.append(SnippetImporter.ImportDiagnostic(
+                                trigger: sanitized.triggerKeyword,
+                                title: sanitized.displayTitle,
+                                groupName: group.name,
+                                severity: .skipped,
+                                reason: .imageMissingOrUnsupported
+                            ))
                             continue
+                        } else {
+                            clearedImagePaths += 1
+                            diagnostics.append(SnippetImporter.ImportDiagnostic(
+                                trigger: sanitized.triggerKeyword,
+                                title: sanitized.displayTitle,
+                                groupName: group.name,
+                                severity: .downgraded,
+                                reason: .externalImageCleared
+                            ))
                         }
                     }
                 }

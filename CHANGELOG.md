@@ -4,6 +4,25 @@ Curated notes for each tag live in `docs/releases/<tag>.md`. The publisher reads
 
 ## [Unreleased]
 
+### Library & sync
+
+- **`.devtype` library packages.** Save As, Move and "Migrate to package" write the library as a `DevTypeLibrary.devtype` Finder package holding `snippets.json`, `Images/`, `muted-apps.json`, `preferences.json` and, only when opted in, `secrets.syncvault`. The mute list and the allowlisted portable preferences travel only inside a package. While the library is the local default or a loose synced `.json` file, both stay in Application Support exactly as before, so an upgrade keeps the existing mute list. Leaving a package (Stop Syncing, or linking a loose `.json`) copies the package's mute list back to Application Support.
+- **Downgrade-safe location.** `devtype.storeFileURL` stores the `snippets.json` inside the package, not the package directory. A build without package support then still opens the same library. This build accepts either form.
+- **Security impact: opt-in encrypted secret sync.** Turning on secret sync exports Keychain-backed secret values into `secrets.syncvault` in the synced folder. The vault is sealed with AES-GCM (CryptoKit). The header (format, version, KDF algorithm, iteration count, salt) is authenticated as AAD. The key is derived from a user passphrase with PBKDF2-HMAC-SHA256 (`SecretVaultBackup.deriveKey`), 600,000 iterations by default; vaults claiming fewer than 100,000 or more than 5,000,000 are refused. The passphrase is never written to the package, the synced folder or `UserDefaults`. Unlocking requires the biometric gate. Anyone who obtains the synced folder can mount an offline guessing attack limited only by passphrase strength. The feature is off unless the user enables it.
+- **Per-group directory libraries never delete what they did not write.** Saving a per-group directory library removes a stale `groups/*.json` only when it is byte-identical to the version DevType last wrote or read. A group file another Mac synced in meanwhile is kept and loaded. A missing or evicted directory location is reported as missing, not treated as an empty library.
+
+### Scope rules
+
+- **Window-title scope.** A snippet or group can be limited to, or kept out of, windows whose title matches a pattern (substring or `*` glob). The title is read through Accessibility and cached per window, so matching never waits on it.
+- **Browser-URL rules are not offered yet.** The engine can match a snippet against the active tab's URL in Safari, Chrome, Arc, Brave and Edge, but the scope sheet does not offer URL rules. Reading a tab's URL needs Apple Events, which needs an entitlement and a usage string that DevType does not have yet. URL rules that arrive by import are kept. Without that access they fail closed: the snippet does not fire.
+- **Security impact.** This release requests no new permission and no new entitlement. Apple Events run only when an enabled snippet carries a URL rule for the frontmost supported browser, one script at a time with a bounded backlog. A cold-cache check waits at most 0.25 s before the trigger is erased. Turning URL rules on needs `com.apple.security.automation.apple-events`, `NSAppleEventsUsageDescription`, and an update to `PermissionsSecurityRegressionTests`.
+
+### Delivery
+
+- **Per-app delivery rules.** General > Delivery Rules picks the delivery backend (Auto, Unicode Typing, Clipboard Paste) and the paste shortcut, globally or per app. An app rule is authoritative for the backend, Auto included. A rule with no shortcut uses the global one. A rich snippet (formatting or images) always pastes through the clipboard, even under a Unicode Typing rule.
+- **No keys after a paste DevType cannot confirm.** After a paste Accessibility cannot read (Chrome, Electron, terminals), DevType still moves the caret or presses trailing `%key:` macros only if `devtype.inject.actionsAfterUnverifiedPaste` is on. It is a hidden default, off by default, matching earlier builds. The per-host settle delays it waits (`DevTypePostPasteSettleSeconds`, `DevTypePostPasteSettleOverrides`, and per-bundle profiles in `inject-timing.json`) are hidden tuning knobs with no UI.
+- **`inject-timing.json` schema 2.** The file now also stores per-bundle settle profiles. An older build sees a newer schema, moves the file aside, and starts measuring paste latency from scratch. Nothing else is lost.
+
 ### Expansion
 
 - **Inline `%key:` macros are refused instead of pressed at the end.** A snippet with a `%key:` macro before its text, caret or another macro (form-fill style such as `Jane%key:tab%Doe`) used to type all of its text and then press the keys at the end. It is now refused with a localized message, and nothing is typed or erased. Only `%key:` macros at the very end of a snippet are pressed. Every importer (TextExpander, Espanso, DevType JSON, Raycast, CSV, Alfred) flags such snippets, and keys DevType cannot press, as "Downgraded" in the import preview. Move the keys to the end, or split the snippet, to keep using it.

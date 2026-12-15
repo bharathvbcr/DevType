@@ -53,6 +53,10 @@ extension SnippetEditorController {
         // both importers round-trip them — this is the first path that can *write* one.
         snippet.includeApps = appScope.includeApps
         snippet.excludeApps = appScope.excludeApps
+        snippet.includeWindowTitles = appScope.includeWindowTitles
+        snippet.excludeWindowTitles = appScope.excludeWindowTitles
+        snippet.includeURLs = appScope.includeURLs
+        snippet.excludeURLs = appScope.excludeURLs
 
         if isBuiltInAI {
             snippet.imagePath = ""

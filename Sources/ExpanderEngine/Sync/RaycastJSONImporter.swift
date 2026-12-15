@@ -10,6 +10,25 @@ public enum RaycastJSONImporter {
         public var skippedEmptyKeyword: Int
         public var dynamicPlaceholderCount: Int
         public var skippedOversized: Int
+        public var diagnostics: [SnippetImporter.ImportDiagnostic]
+
+        public init(
+            groups: [SnippetGroup],
+            snippetCount: Int,
+            sourcePath: String,
+            skippedEmptyKeyword: Int,
+            dynamicPlaceholderCount: Int,
+            skippedOversized: Int,
+            diagnostics: [SnippetImporter.ImportDiagnostic] = []
+        ) {
+            self.groups = groups
+            self.snippetCount = snippetCount
+            self.sourcePath = sourcePath
+            self.skippedEmptyKeyword = skippedEmptyKeyword
+            self.dynamicPlaceholderCount = dynamicPlaceholderCount
+            self.skippedOversized = skippedOversized
+            self.diagnostics = diagnostics
+        }
     }
 
     private struct RaycastSnippet: Decodable {
@@ -50,20 +69,37 @@ public enum RaycastJSONImporter {
         var dynamicPlaceholderCount = 0
         var skippedOversized = 0
         var snippets: [SnippetModel] = []
+        var diagnostics: [SnippetImporter.ImportDiagnostic] = []
 
         for entry in entries {
+            let rawTitle = (entry.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let trigger = (entry.keyword ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trigger.isEmpty else {
                 skippedEmptyKeyword += 1
+                diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: "",
+                    title: rawTitle,
+                    groupName: groupName,
+                    severity: .skipped,
+                    reason: .missingTrigger
+                ))
                 continue
             }
 
-            let adapted = DynamicPlaceholderAdapter.adapt(entry.text)
+            let adapted = DynamicPlaceholderAdapter.adapt(entry.text, dialect: .raycast)
+            let resolvedTitle = rawTitle.isEmpty ? trigger : rawTitle
             if SnippetImporter.SnippetImportLimits.isOversized(
                 trigger: trigger,
                 replacement: adapted.text
             ) {
                 skippedOversized += 1
+                diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: trigger,
+                    title: resolvedTitle,
+                    groupName: groupName,
+                    severity: .skipped,
+                    reason: .oversizedItem
+                ))
                 continue
             }
 
@@ -72,16 +108,59 @@ public enum RaycastJSONImporter {
                 dynamicPlaceholderCount += 1
             }
 
-            let title = (entry.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            snippets.append(SnippetModel(
-                title: title.isEmpty ? trigger : title,
+            let snippet = SnippetModel(
+                title: resolvedTitle,
                 triggerKeyword: trigger,
                 replacementText: adapted.text,
                 isCaseSensitive: false,
                 requireWordBoundary: true,
                 isPlainText: true,
                 enabled: true
-            ))
+            )
+            snippets.append(snippet)
+
+            var seenUnsupportedTokens: Set<String> = []
+            for node in adapted.unsupportedNodes where seenUnsupportedTokens.insert(node.rawToken).inserted {
+                diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: trigger,
+                    title: resolvedTitle,
+                    groupName: groupName,
+                    severity: .downgraded,
+                    reason: .unsupportedPlaceholder,
+                    snippetID: snippet.id,
+                    sourceToken: node.rawToken,
+                    beforePreview: adapted.originalText,
+                    afterPreview: adapted.text
+                ))
+            }
+
+            var seenApproximateTokens: Set<String> = []
+            for node in adapted.approximateNodes where seenApproximateTokens.insert(node.rawToken).inserted {
+                diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: trigger,
+                    title: resolvedTitle,
+                    groupName: groupName,
+                    severity: .downgraded,
+                    reason: .placeholderApproximate,
+                    snippetID: snippet.id,
+                    sourceToken: node.rawToken,
+                    beforePreview: adapted.originalText,
+                    afterPreview: adapted.text
+                ))
+            }
+
+            if adapted.nodes.contains(where: { $0.confidence == .exact }) {
+                diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: trigger,
+                    title: resolvedTitle,
+                    groupName: groupName,
+                    severity: .translated,
+                    reason: .placeholderTranslated,
+                    snippetID: snippet.id,
+                    beforePreview: adapted.originalText,
+                    afterPreview: adapted.text
+                ))
+            }
         }
 
         let groups = snippets.isEmpty ? [] : [SnippetGroup(name: groupName, snippets: snippets)]
@@ -91,7 +170,8 @@ public enum RaycastJSONImporter {
             sourcePath: url.path,
             skippedEmptyKeyword: skippedEmptyKeyword,
             dynamicPlaceholderCount: dynamicPlaceholderCount,
-            skippedOversized: skippedOversized
+            skippedOversized: skippedOversized,
+            diagnostics: diagnostics
         )
     }
 }
