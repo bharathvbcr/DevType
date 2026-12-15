@@ -907,7 +907,10 @@ public final class VoiceHUDPanel: NSPanel {
                     }
                 }
                 transcriptLabel.attributedStringValue = attrStr
+                // NSTextField answers accessibilityValue from its cell's string, so the struck-out
+                // filler words would be read aloud; the canonical transcript goes on the cell too.
                 transcriptLabel.setAccessibilityValue(canonicalTranscript)
+                transcriptLabel.cell?.setAccessibilityValue(canonicalTranscript)
             } else {
                 let preview = text.count > 100 ? String(text.prefix(97)) + "…" : text
                 transcriptLabel.stringValue = preview
