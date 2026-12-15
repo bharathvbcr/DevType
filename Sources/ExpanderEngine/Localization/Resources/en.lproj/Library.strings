@@ -561,9 +561,16 @@
 "conflict.resolver.group" = "Group: %@";
 "conflict.resolver.stale.title" = "Snippet Changed Elsewhere";
 "conflict.resolver.stale.message" = "That snippet is no longer in the library. The conflict list has been refreshed.";
+"conflict.resolver.resolving" = "Updating conflicts…";
+"conflict.resolver.badge.winner" = "Wins";
+"conflict.resolver.badge.shadowed" = "Shadowed";
+"conflict.resolver.badge.unusable" = "Unusable";
 "conflict.resolver.ax.table" = "Trigger conflicts";
-"conflict.resolver.ax.item" = "%@, trigger %@, group %@";
+"conflict.resolver.ax.item" = "%@, %@, trigger %@, group %@";
 "conflict.resolver.ax.winner" = "Active winner";
+"conflict.resolver.ax.updated.one" = "Conflict list updated. %1$d conflict remaining across %2$d snippets.";
+"conflict.resolver.ax.updated.other" = "Conflict list updated. %1$d conflicts remaining across %2$d snippets.";
+"conflict.resolver.ax.resolvedAll" = "All trigger conflicts resolved.";
 "conflict.resolver.ax.rename" = "Rename trigger for %@";
 "conflict.resolver.ax.edit" = "Edit %@";
 "conflict.resolver.ax.renameField" = "New trigger for %@";
