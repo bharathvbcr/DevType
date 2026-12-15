@@ -5,6 +5,18 @@ import XCTest
 
 final class HybridBrowserURLScopingTests: XCTestCase {
 
+    // MARK: - Bundle rules
+
+    /// Trimming a typed rule must not cost the literal match a rule always had.
+    func testBundleRulesMatchLiterallyAndAfterTrimming() {
+        XCTAssertTrue(ScopePatternMatcher.matchesBundleID("   ", rule: "   "),
+                      "A bundle of only spaces is a real bundle; a rule naming it literally matches")
+        XCTAssertTrue(ScopePatternMatcher.matchesBundleID("com.apple.Safari", rule: " com.apple.safari "))
+        XCTAssertFalse(ScopePatternMatcher.matchesBundleID("com.apple.Notes", rule: "   "))
+        XCTAssertFalse(ScopePatternMatcher.matchesBundleID("com.apple.Notes", rule: ""))
+        XCTAssertFalse(ScopePatternMatcher.matchesBundleID("", rule: ""))
+    }
+
     // MARK: - FrontmostContext & Cache Key
 
     func testFrontmostContextCanonicalizesPWABundleIDAndDerivesURLCacheKey() {
