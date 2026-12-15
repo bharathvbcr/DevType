@@ -477,6 +477,7 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
             "prefs.voice.speech.hint",
             "prefs.voice.speech.voice",
             "prefs.voice.speech.voice.systemDefault",
+            "prefs.voice.speech.section.novelty",
             "prefs.voice.speech.quality.enhanced",
             "prefs.voice.speech.quality.premium",
             "prefs.voice.speech.autoDetectLanguage",
@@ -723,5 +724,73 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
         reopened.voiceSpeechResetButtonTapped()
         XCTAssertTrue(VoicePreferences.isAutoDetectSpeechLanguageEnabled)
         XCTAssertEqual(reopened.voiceSpeechAutoDetectLanguageSwitch.state, .on)
+    }
+
+    func testVoicePopupSeparatesNoveltyVoicesWithDividerAndHeaderAndSelectsByIdentifier() {
+        let albert = SpeechVoiceDescriptor(
+            identifier: "com.apple.speech.synthesis.voice.Albert",
+            name: "Albert",
+            language: "en-US",
+            quality: 1,
+            isNoveltyVoice: true
+        )
+        let badNews = SpeechVoiceDescriptor(
+            identifier: "com.apple.speech.synthesis.voice.BadNews",
+            name: "Bad News",
+            language: "en-US",
+            quality: 1,
+            isNoveltyVoice: true
+        )
+        let samantha = SpeechVoiceDescriptor(
+            identifier: "com.apple.voice.compact.en-US.Samantha",
+            name: "Samantha",
+            language: "en-US",
+            quality: 1,
+            isNoveltyVoice: false
+        )
+        let ava = SpeechVoiceDescriptor(
+            identifier: "com.apple.voice.premium.en-US.Ava",
+            name: "Ava",
+            language: "en-US",
+            quality: 3,
+            isNoveltyVoice: false
+        )
+
+        let mock = MockSpeechSynthesizer(voices: [albert, samantha, badNews, ava])
+        let controller = VoicePreferencesViewController(speechSynthesizer: mock)
+        _ = controller.view
+        controller.reload()
+
+        let items = controller.voiceSpeechVoicePopup.itemArray
+        // [0] System Default, [1] Ava, [2] Samantha, [3] separator, [4] Novelty header, [5] Albert, [6] Bad News
+        XCTAssertEqual(items.count, 7)
+        XCTAssertNil(items[0].representedObject)
+        XCTAssertEqual(items[1].representedObject as? String, ava.identifier)
+        XCTAssertEqual(items[2].representedObject as? String, samantha.identifier)
+        XCTAssertTrue(items[3].isSeparatorItem)
+        XCTAssertEqual(items[4].title, LocalizationManager.shared.s("prefs.voice.speech.section.novelty"))
+        XCTAssertFalse(items[4].isEnabled)
+        XCTAssertNil(items[4].representedObject)
+        XCTAssertEqual(items[5].representedObject as? String, albert.identifier)
+        XCTAssertEqual(items[6].representedObject as? String, badNews.identifier)
+
+        // Pinning a regular voice selects it accurately by representedObject.
+        VoicePreferences.speechVoiceIdentifier = samantha.identifier
+        controller.reload()
+        XCTAssertEqual(
+            controller.voiceSpeechVoicePopup.selectedItem?.representedObject as? String,
+            samantha.identifier
+        )
+        XCTAssertEqual(controller.voiceSpeechVoicePopup.indexOfSelectedItem, 2)
+
+        // Pinning a novelty voice selects it accurately past the divider and section header.
+        VoicePreferences.speechVoiceIdentifier = badNews.identifier
+        controller.reload()
+        XCTAssertEqual(
+            controller.voiceSpeechVoicePopup.selectedItem?.representedObject as? String,
+            badNews.identifier
+        )
+        XCTAssertEqual(controller.voiceSpeechVoicePopup.indexOfSelectedItem, 6)
+        XCTAssertEqual(VoicePreferences.speechVoiceIdentifier, badNews.identifier)
     }
 }

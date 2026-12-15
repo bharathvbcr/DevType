@@ -1488,6 +1488,284 @@ final class SpeechSynthesisTests: XCTestCase {
         XCTAssertEqual(voices.map(\.qualityTier), [.premium, .enhanced, .standard])
     }
 
+    func testVoiceResolutionPolicyPrefersInjectedDefaultVoiceAndDeprioritizesNoveltyVoices() {
+        let albert = SynthesisVoiceCandidate(
+            identifier: "com.apple.speech.synthesis.voice.Albert",
+            name: "Albert",
+            language: "en-US",
+            quality: 2,
+            isNoveltyVoice: true
+        )
+        let badNews = SynthesisVoiceCandidate(
+            identifier: "com.apple.speech.synthesis.voice.BadNews",
+            name: "Bad News",
+            language: "en-US",
+            quality: 1,
+            isNoveltyVoice: true
+        )
+        let aaron = SynthesisVoiceCandidate(
+            identifier: "com.apple.voice.compact.en-US.Aaron",
+            name: "Aaron",
+            language: "en-US",
+            quality: 1,
+            isNoveltyVoice: false
+        )
+        let samantha = SynthesisVoiceCandidate(
+            identifier: "com.apple.voice.compact.en-US.Samantha",
+            name: "Samantha",
+            language: "en-US",
+            quality: 1,
+            isNoveltyVoice: false
+        )
+
+        let policy = VoiceResolutionPolicy(
+            languageDetector: StubLanguageDetector(result: nil),
+            defaultVoiceIdentifierProvider: { language in
+                language.lowercased() == "en-us" ? samantha.identifier : nil
+            }
+        )
+
+        // Non-novelty voices always rank ahead of novelty voices regardless of quality or order.
+        let ranked = policy.admittedVoices(from: [albert, badNews, aaron, samantha])
+        XCTAssertEqual(ranked, [aaron, samantha, albert, badNews])
+
+        // System Default prefers the injected macOS default voice over earlier regular or novelty voices.
+        let defaultResult = policy.resolveVoice(
+            preferredIdentifier: nil,
+            candidates: [albert, badNews, aaron, samantha],
+            preferredLanguage: "en-US",
+            autoDetectLanguage: false
+        )
+        switch defaultResult {
+        case .success(let outcome):
+            XCTAssertEqual(outcome.voice, samantha)
+            XCTAssertEqual(outcome.reason, .languageRouted)
+        case .failure(let failure):
+            XCTFail("Expected success, got \(failure)")
+        }
+
+        // Even if the default voice provider returns a novelty voice, System Default picks a regular voice.
+        let noveltyDefaultPolicy = VoiceResolutionPolicy(
+            languageDetector: StubLanguageDetector(result: nil),
+            defaultVoiceIdentifierProvider: { _ in albert.identifier }
+        )
+        let nonNoveltyFallback = noveltyDefaultPolicy.resolveVoice(
+            preferredIdentifier: nil,
+            candidates: [albert, badNews, aaron],
+            preferredLanguage: "en-US",
+            autoDetectLanguage: false
+        )
+        switch nonNoveltyFallback {
+        case .success(let outcome):
+            XCTAssertEqual(outcome.voice, aaron)
+        case .failure(let failure):
+            XCTFail("Expected success, got \(failure)")
+        }
+
+        // Explicitly pinning a novelty voice is still honored.
+        let pinnedNovelty = policy.resolveVoice(
+            preferredIdentifier: albert.identifier,
+            candidates: [albert, aaron, samantha],
+            preferredLanguage: "en-US",
+            autoDetectLanguage: false
+        )
+        switch pinnedNovelty {
+        case .success(let outcome):
+            XCTAssertEqual(outcome.voice, albert)
+            XCTAssertEqual(outcome.reason, .explicit)
+        case .failure(let failure):
+            XCTFail("Expected success, got \(failure)")
+        }
+
+        // When only novelty voices exist, System Default falls back to an admitted novelty voice.
+        let noveltyOnly = policy.resolveVoice(
+            preferredIdentifier: nil,
+            candidates: [badNews, albert],
+            preferredLanguage: "en-US",
+            autoDetectLanguage: false
+        )
+        switch noveltyOnly {
+        case .success(let outcome):
+            XCTAssertEqual(outcome.voice, albert)
+        case .failure(let failure):
+            XCTFail("Expected success, got \(failure)")
+        }
+    }
+
+    func testVoiceResolutionPolicyRoutesChineseScriptsAndSeparatesDialects() {
+        let sinjiHK = SynthesisVoiceCandidate(
+            identifier: "com.apple.voice.compact.zh-HK.Sinji",
+            name: "Sinji",
+            language: "zh-HK",
+            quality: 1
+        )
+        let meijiaTW = SynthesisVoiceCandidate(
+            identifier: "com.apple.voice.compact.zh-TW.Meijia",
+            name: "Meijia",
+            language: "zh-TW",
+            quality: 1
+        )
+        let tingtingCN = SynthesisVoiceCandidate(
+            identifier: "com.apple.voice.compact.zh-CN.Tingting",
+            name: "Tingting",
+            language: "zh-CN",
+            quality: 1
+        )
+        let candidates = [sinjiHK, meijiaTW, tingtingCN]
+
+        let simplifiedPolicy = VoiceResolutionPolicy(
+            languageDetector: StubLanguageDetector(
+                result: DetectedLanguageResult(languageCode: "zh-Hans", confidence: 0.98)
+            ),
+            defaultVoiceIdentifierProvider: { _ in nil }
+        )
+
+        // zh-Hans selects zh-CN under System Default.
+        let simplifiedDefault = simplifiedPolicy.resolveVoice(
+            preferredIdentifier: nil,
+            text: "这是一段简体中文测试文本。",
+            candidates: candidates,
+            preferredLanguage: "en-US",
+            autoDetectLanguage: true
+        )
+        switch simplifiedDefault {
+        case .success(let outcome):
+            XCTAssertEqual(outcome.voice, tingtingCN)
+            XCTAssertEqual(outcome.reason, .languageRouted)
+        case .failure(let failure):
+            XCTFail("Expected zh-CN for zh-Hans, got \(failure)")
+        }
+
+        // Auto-detect switches away from a pinned zh-HK (Cantonese) voice for zh-Hans text.
+        let switchFromHK = simplifiedPolicy.resolveVoice(
+            preferredIdentifier: sinjiHK.identifier,
+            text: "这是一段简体中文测试文本。",
+            candidates: candidates,
+            preferredLanguage: "zh-HK",
+            autoDetectLanguage: true
+        )
+        switch switchFromHK {
+        case .success(let outcome):
+            XCTAssertEqual(outcome.voice, tingtingCN)
+            XCTAssertEqual(outcome.reason, .languageRouted)
+        case .failure(let failure):
+            XCTFail("Expected auto-detect switch from zh-HK to zh-CN, got \(failure)")
+        }
+
+        // Pinned zh-CN stays explicit for zh-Hans text.
+        let keepCN = simplifiedPolicy.resolveVoice(
+            preferredIdentifier: tingtingCN.identifier,
+            text: "这是一段简体中文测试文本。",
+            candidates: candidates,
+            preferredLanguage: "zh-CN",
+            autoDetectLanguage: true
+        )
+        switch keepCN {
+        case .success(let outcome):
+            XCTAssertEqual(outcome.voice, tingtingCN)
+            XCTAssertEqual(outcome.reason, .explicit)
+        case .failure(let failure):
+            XCTFail("Expected pinned zh-CN to stay explicit for zh-Hans, got \(failure)")
+        }
+
+        // zh-Hant selects zh-TW over zh-HK, and switches away from a pinned zh-HK Cantonese voice.
+        let traditionalPolicy = VoiceResolutionPolicy(
+            languageDetector: StubLanguageDetector(
+                result: DetectedLanguageResult(languageCode: "zh-Hant", confidence: 0.98)
+            ),
+            defaultVoiceIdentifierProvider: { _ in nil }
+        )
+        let traditionalDefault = traditionalPolicy.resolveVoice(
+            preferredIdentifier: nil,
+            text: "這是一段繁體中文測試文字。",
+            candidates: candidates,
+            preferredLanguage: "en-US",
+            autoDetectLanguage: true
+        )
+        switch traditionalDefault {
+        case .success(let outcome):
+            XCTAssertEqual(outcome.voice, meijiaTW)
+            XCTAssertEqual(outcome.reason, .languageRouted)
+        case .failure(let failure):
+            XCTFail("Expected zh-TW for zh-Hant, got \(failure)")
+        }
+
+        let switchFromHKToTW = traditionalPolicy.resolveVoice(
+            preferredIdentifier: sinjiHK.identifier,
+            text: "這是一段繁體中文測試文字。",
+            candidates: candidates,
+            preferredLanguage: "zh-HK",
+            autoDetectLanguage: true
+        )
+        switch switchFromHKToTW {
+        case .success(let outcome):
+            XCTAssertEqual(outcome.voice, meijiaTW)
+            XCTAssertEqual(outcome.reason, .languageRouted)
+        case .failure(let failure):
+            XCTFail("Expected auto-detect switch from zh-HK to zh-TW, got \(failure)")
+        }
+    }
+
+    func testVoiceResolutionPolicyNormalizesICULocaleModifiersAndRegionOverrides() {
+        let samanthaUS = SynthesisVoiceCandidate(
+            identifier: "com.apple.voice.compact.en-US.Samantha",
+            name: "Samantha",
+            language: "en-US",
+            quality: 1
+        )
+        let danielGB = SynthesisVoiceCandidate(
+            identifier: "com.apple.voice.compact.en-GB.Daniel",
+            name: "Daniel",
+            language: "en-GB",
+            quality: 1
+        )
+        let candidates = [samanthaUS, danielGB]
+        let policy = VoiceResolutionPolicy(
+            languageDetector: StubLanguageDetector(result: nil),
+            defaultVoiceIdentifierProvider: { _ in nil }
+        )
+
+        let hourCycleResult = policy.resolveVoice(
+            preferredIdentifier: nil,
+            candidates: candidates,
+            preferredLanguage: "en_GB@hc=h23",
+            autoDetectLanguage: false
+        )
+        switch hourCycleResult {
+        case .success(let outcome):
+            XCTAssertEqual(outcome.voice, danielGB)
+        case .failure(let failure):
+            XCTFail("Expected en-GB for en_GB@hc=h23, got \(failure)")
+        }
+
+        let regionOverrideResult = policy.resolveVoice(
+            preferredIdentifier: nil,
+            candidates: candidates,
+            preferredLanguage: "en@rg=gbzzzz",
+            autoDetectLanguage: false
+        )
+        switch regionOverrideResult {
+        case .success(let outcome):
+            XCTAssertEqual(outcome.voice, danielGB)
+        case .failure(let failure):
+            XCTFail("Expected en-GB for en@rg=gbzzzz, got \(failure)")
+        }
+
+        // An existing region subtag on the base locale is not overwritten by @rg=...
+        let explicitRegionPreserved = policy.resolveVoice(
+            preferredIdentifier: nil,
+            candidates: candidates,
+            preferredLanguage: "en_US@rg=gbzzzz",
+            autoDetectLanguage: false
+        )
+        switch explicitRegionPreserved {
+        case .success(let outcome):
+            XCTAssertEqual(outcome.voice, samanthaUS)
+        case .failure(let failure):
+            XCTFail("Expected en-US for en_US@rg=gbzzzz, got \(failure)")
+        }
+    }
+
     // MARK: - Speech Macro, Markdown & Snippet Rendering Pipeline
 
     func testSpeechMacroRendererDropsShellAndScriptMacrosWithoutSpeakingTheirCommands() {

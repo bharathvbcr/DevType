@@ -6,12 +6,20 @@ public struct SpeechVoiceDescriptor: Equatable, Hashable, Sendable {
     public let name: String
     public let language: String
     public let quality: Int
+    public let isNoveltyVoice: Bool
 
-    public init(identifier: String, name: String, language: String, quality: Int = 1) {
+    public init(
+        identifier: String,
+        name: String,
+        language: String,
+        quality: Int = 1,
+        isNoveltyVoice: Bool = false
+    ) {
         self.identifier = identifier
         self.name = name
         self.language = language
         self.quality = quality
+        self.isNoveltyVoice = isNoveltyVoice
     }
 
     public init(candidate: SynthesisVoiceCandidate) {
@@ -19,6 +27,7 @@ public struct SpeechVoiceDescriptor: Equatable, Hashable, Sendable {
         self.name = candidate.name
         self.language = candidate.language
         self.quality = candidate.quality
+        self.isNoveltyVoice = candidate.isNoveltyVoice
     }
 
     public var qualityTier: SpeechVoiceQualityTier {
@@ -31,7 +40,8 @@ public struct SpeechVoiceDescriptor: Equatable, Hashable, Sendable {
             name: name,
             language: language,
             quality: quality,
-            isThirdPartyAudioUnitExtension: !identifier.hasPrefix(OnDeviceVoiceFilter.appleVoicePrefix)
+            isThirdPartyAudioUnitExtension: !identifier.hasPrefix(OnDeviceVoiceFilter.appleVoicePrefix),
+            isNoveltyVoice: isNoveltyVoice
         )
     }
 

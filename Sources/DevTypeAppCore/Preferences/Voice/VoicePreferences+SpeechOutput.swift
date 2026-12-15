@@ -277,13 +277,34 @@ extension VoicePreferencesViewController {
         )
         voiceSpeechAvailableVoices = voices
 
+        voiceSpeechVoicePopup.autoenablesItems = false
         voiceSpeechVoicePopup.removeAllItems()
         voiceSpeechVoicePopup.addItem(withTitle: loc.s("prefs.voice.speech.voice.systemDefault"))
         voiceSpeechVoicePopup.lastItem?.representedObject = nil
 
-        for voice in voices {
+        let regularVoices = voices.filter { !$0.isNoveltyVoice }
+        let noveltyVoices = voices.filter(\.isNoveltyVoice)
+
+        for voice in regularVoices {
             voiceSpeechVoicePopup.addItem(withTitle: voice.displayName(localization: loc))
             voiceSpeechVoicePopup.lastItem?.representedObject = voice.identifier
+        }
+
+        if !noveltyVoices.isEmpty {
+            voiceSpeechVoicePopup.menu?.addItem(NSMenuItem.separator())
+            let noveltyHeader = NSMenuItem(
+                title: loc.s("prefs.voice.speech.section.novelty"),
+                action: nil,
+                keyEquivalent: ""
+            )
+            noveltyHeader.isEnabled = false
+            noveltyHeader.representedObject = nil
+            voiceSpeechVoicePopup.menu?.addItem(noveltyHeader)
+
+            for voice in noveltyVoices {
+                voiceSpeechVoicePopup.addItem(withTitle: voice.displayName(localization: loc))
+                voiceSpeechVoicePopup.lastItem?.representedObject = voice.identifier
+            }
         }
 
         let storedVoiceID = VoicePreferences.speechVoiceIdentifier
@@ -293,8 +314,10 @@ extension VoicePreferencesViewController {
             autoDetectLanguage: false
         ) {
         case .success(let outcome) where outcome.reason == .explicit:
-            if let matchIndex = voices.firstIndex(where: { $0.identifier == outcome.voice.identifier }) {
-                voiceSpeechVoicePopup.selectItem(at: matchIndex + 1)
+            if let matchItem = voiceSpeechVoicePopup.itemArray.first(where: {
+                ($0.representedObject as? String) == outcome.voice.identifier
+            }) {
+                voiceSpeechVoicePopup.select(matchItem)
             } else {
                 voiceSpeechVoicePopup.selectItem(at: 0)
             }
