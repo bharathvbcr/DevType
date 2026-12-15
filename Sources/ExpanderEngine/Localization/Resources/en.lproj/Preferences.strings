@@ -533,7 +533,7 @@
 "prefs.general.deliveryRules.backend.auto" = "Auto";
 "prefs.general.deliveryRules.backend.unicode" = "Unicode Typing";
 "prefs.general.deliveryRules.backend.clipboard" = "Clipboard Paste";
-"prefs.general.deliveryRules.unicodeHint" = "Unicode Typing sends plain text keystrokes directly without touching the clipboard, which drops rich formatting on rich snippets.";
+"prefs.general.deliveryRules.unicodeHint" = "Unicode Typing sends plain text keystrokes directly without touching the clipboard. Rich snippets still paste through the clipboard so their formatting and images are kept.";
 "prefs.general.deliveryRules.resetShortcut" = "Use ⌘V";
 "prefs.general.deliveryRules.inheritShortcut" = "Use Default";
 "prefs.general.deliveryRules.defaultShortcutLabel" = "Default";

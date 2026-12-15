@@ -529,7 +529,7 @@
 "prefs.general.deliveryRules.backend.auto" = "자동";
 "prefs.general.deliveryRules.backend.unicode" = "유니코드 입력";
 "prefs.general.deliveryRules.backend.clipboard" = "클립보드 붙여넣기";
-"prefs.general.deliveryRules.unicodeHint" = "유니코드 입력은 클립보드를 건드리지 않고 일반 텍스트 키 입력으로 직접 전달하며, 서식 있는 스니펫의 서식은 제거됩니다.";
+"prefs.general.deliveryRules.unicodeHint" = "유니코드 입력은 클립보드를 건드리지 않고 일반 텍스트 키 입력으로 직접 전달합니다. 서식 있는 스니펫은 서식과 이미지를 유지하도록 계속 클립보드로 붙여넣습니다.";
 "prefs.general.deliveryRules.resetShortcut" = "⌘V 사용";
 "prefs.general.deliveryRules.inheritShortcut" = "기본값 사용";
 "prefs.general.deliveryRules.defaultShortcutLabel" = "기본값";

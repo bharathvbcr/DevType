@@ -529,7 +529,7 @@
 "prefs.general.deliveryRules.backend.auto" = "自動";
 "prefs.general.deliveryRules.backend.unicode" = "Unicode 入力";
 "prefs.general.deliveryRules.backend.clipboard" = "クリップボード貼り付け";
-"prefs.general.deliveryRules.unicodeHint" = "Unicode 入力はクリップボードを使わずにプレーンテキストを直接入力するため、リッチテキストスニペットの書式は破棄されます。";
+"prefs.general.deliveryRules.unicodeHint" = "Unicode 入力はクリップボードを使わずにプレーンテキストを直接入力します。リッチテキストスニペットは書式と画像を保つため、引き続きクリップボード経由で貼り付けます。";
 "prefs.general.deliveryRules.resetShortcut" = "⌘V を使用";
 "prefs.general.deliveryRules.inheritShortcut" = "デフォルトを使用";
 "prefs.general.deliveryRules.defaultShortcutLabel" = "デフォルト";

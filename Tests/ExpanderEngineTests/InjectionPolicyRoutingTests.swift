@@ -20,7 +20,7 @@ final class InjectionPolicyRoutingTests: XCTestCase {
 
     // MARK: - InjectionPlanner policy evaluation
 
-    func testExplicitUnicodeOverridesShellLikeAndRichPasteWhileKeepingControlScalarGate() {
+    func testExplicitUnicodeOverridesShellLikeButNotRichPasteWhileKeepingControlScalarGate() {
         let terminal = "com.googlecode.iterm2"
         XCTAssertEqual(
             InjectionPlanner.insertAfterErase(
@@ -39,7 +39,8 @@ final class InjectionPolicyRoutingTests: XCTestCase {
                 isRichPaste: true,
                 policy: .unicode
             ),
-            .unicode
+            .clipboard,
+            "rich content exists only on the pasteboard; typing it would drop formatting and images"
         )
         // Unsafe control scalars still fall back to clipboard even under explicit unicode.
         XCTAssertEqual(
@@ -80,7 +81,7 @@ final class InjectionPolicyRoutingTests: XCTestCase {
 
         let cursor = "com.todesktop.230313mzl4w4u92"
         XCTAssertEqual(
-            InjectionPlanner.insertAfterErase(bundleID: cursor, text: "hello", policyStore: store),
+            InjectionPlanner.insertAfterErase(bundleID: cursor, text: "hello", policy: store.resolvedPolicy(for: cursor).backend),
             .unicode
         )
         XCTAssertEqual(
@@ -88,7 +89,7 @@ final class InjectionPolicyRoutingTests: XCTestCase {
                 bundleID: cursor,
                 text: "formatted",
                 isRichPaste: true,
-                policyStore: store
+                policy: store.resolvedPolicy(for: cursor).backend
             ),
             .clipboard
         )
@@ -97,7 +98,7 @@ final class InjectionPolicyRoutingTests: XCTestCase {
                 bundleID: cursor,
                 text: "ls\n",
                 shellLike: true,
-                policyStore: store
+                policy: store.resolvedPolicy(for: cursor).backend
             ),
             .clipboard
         )
@@ -106,12 +107,32 @@ final class InjectionPolicyRoutingTests: XCTestCase {
         XCTAssertEqual(
             InjectionPlanner.insertAfterErase(
                 bundleID: "com.utmapp.UTM",
-                text: "formatted",
-                isRichPaste: true,
-                policyStore: store
+                text: "plain",
+                policy: store.resolvedPolicy(for: "com.utmapp.UTM").backend
             ),
             .unicode
         )
+        XCTAssertEqual(
+            InjectionPlanner.insertAfterErase(
+                bundleID: "com.utmapp.UTM",
+                text: "formatted",
+                isRichPaste: true,
+                policy: store.resolvedPolicy(for: "com.utmapp.UTM").backend
+            ),
+            .clipboard,
+            "a Unicode rule never types a rich snippet"
+        )
+    }
+
+    func testPerAppAutoRuleIsAuthoritativeOverAForcedGlobalBackend() throws {
+        let (dir, store) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        store.setGlobalPolicy(AppInjectionPolicy(backend: .unicode))
+        store.setPolicy(AppInjectionPolicy(backend: .auto), for: "com.example.Editor")
+
+        XCTAssertEqual(store.resolvedPolicy(for: "com.example.Editor").backend, .auto,
+                       "an app rule set to Auto uses the built-in heuristics for that app")
+        XCTAssertEqual(store.resolvedPolicy(for: "com.example.Other").backend, .unicode)
     }
 
     // MARK: - HIDKeyPoster custom multi-modifier paste chord

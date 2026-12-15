@@ -225,6 +225,10 @@ public final class AppInjectionPolicyStore {
             .sorted { $0.bundleID.localizedCaseInsensitiveCompare($1.bundleID) == .orderedAscending }
     }
 
+    /// The policy for `bundleID`. A per-app entry is authoritative for the backend, including
+    /// `.auto`: an app rule set to Auto means "use DevType's built-in heuristics for this app"
+    /// even when the global default forces Unicode Typing or Clipboard Paste. Only the paste
+    /// shortcut inherits: a per-app `pasteShortcut` of `nil` falls back to the global one.
     public func resolvedPolicy(for bundleID: String?) -> ResolvedInjectionPolicy {
         lock.lock()
         let global = document.globalPolicy
