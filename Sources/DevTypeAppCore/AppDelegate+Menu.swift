@@ -34,7 +34,9 @@ extension AppDelegate {
                 },
                 openSearchSecrets: { [weak self] in self?.openSecretSearch(nil) },
                 stopSpeaking: { [weak self] in self?.stopSpeaking(nil) },
-                openMenu: { [weak self] button in self?.showStatusMenu(from: button) }
+                openMenu: { [weak self] button in self?.showStatusMenu(from: button) },
+                canOpenMenu: { [weak self] in self?.statusItemContext.menuIsOpen != true },
+                loc: loc
             )
         }
         // Do not refresh here — Listen+AX can already be granted while the tap is not
@@ -55,6 +57,7 @@ extension AppDelegate {
         }
         menuRebuildPending = false
         statusMenu = buildMenu()
+        statusItemInteraction?.refreshAccessibilityActions()
         refreshStatusItemUI()
     }
 
@@ -142,6 +145,17 @@ extension AppDelegate {
                 rowItem.view = rowView
                 menuOperationRowViews[operation.id] = rowView
                 menu.addItem(rowItem)
+                if operation.isCancellable {
+                    let cancelItem = NSMenuItem(
+                        title: loc.s("ax.activity.cancel", operation.title),
+                        action: #selector(cancelActiveOperation(_:)),
+                        keyEquivalent: ""
+                    )
+                    cancelItem.target = self
+                    cancelItem.image = DevTypeTheme.menuIcon("xmark.circle")
+                    cancelItem.representedObject = operation.id
+                    menu.addItem(cancelItem)
+                }
             }
             menu.addItem(NSMenuItem.separator())
         }
@@ -160,14 +174,15 @@ extension AppDelegate {
             return menuItem
         }
 
+        let isPaused = speechPlaybackState == .paused
         let pauseResumeItem = item(
-            loc.s(isSpeechPaused ? "menu.resumeSpeaking" : "menu.pauseSpeaking"),
-            isSpeechPaused ? "play.circle.fill" : "pause.circle.fill",
+            loc.s(isPaused ? "menu.resumeSpeaking" : "menu.pauseSpeaking"),
+            isPaused ? "play.circle.fill" : "pause.circle.fill",
             #selector(togglePauseSpeaking(_:)),
             key: hotkeyManager.pauseResumeSpeechShortcut?.menuKeyEquivalent ?? "",
             modifiers: hotkeyManager.pauseResumeSpeechShortcut?.menuModifierFlags ?? []
         )
-        pauseResumeItem.isHidden = !isSpeaking
+        pauseResumeItem.isHidden = !speechPlaybackState.isActive
         menu.addItem(pauseResumeItem)
         pauseResumeSpeakingMenuItem = pauseResumeItem
 
@@ -176,7 +191,7 @@ extension AppDelegate {
             "speaker.wave.2.fill",
             #selector(stopSpeaking(_:))
         )
-        stopSpeakingItem.isHidden = !isSpeaking
+        stopSpeakingItem.isHidden = !speechPlaybackState.isActive
         menu.addItem(stopSpeakingItem)
         stopSpeakingMenuItem = stopSpeakingItem
 
@@ -243,6 +258,7 @@ extension AppDelegate {
             key: hotkeyManager.speakSelectionShortcut?.menuKeyEquivalent ?? "",
             modifiers: hotkeyManager.speakSelectionShortcut?.menuModifierFlags ?? []
         )
+        speakItem.isEnabled = speechController.isSpeechSynthesisEnabled
         menu.addItem(speakItem)
         speakSelectionMenuItem = speakItem
         let undoAIItem = item(
@@ -500,6 +516,7 @@ extension AppDelegate {
 
         speakSelectionMenuItem?.keyEquivalent = hotkeyManager.speakSelectionShortcut?.menuKeyEquivalent ?? ""
         speakSelectionMenuItem?.keyEquivalentModifierMask = hotkeyManager.speakSelectionShortcut?.menuModifierFlags ?? []
+        speakSelectionMenuItem?.isEnabled = speechController.isSpeechSynthesisEnabled
 
         pauseResumeSpeakingMenuItem?.keyEquivalent = hotkeyManager.pauseResumeSpeechShortcut?.menuKeyEquivalent ?? ""
         pauseResumeSpeakingMenuItem?.keyEquivalentModifierMask = hotkeyManager.pauseResumeSpeechShortcut?.menuModifierFlags ?? []
@@ -612,7 +629,10 @@ extension AppDelegate {
             expansionAnnouncer.announceSecureInputChanged(active: secureInputActive)
         }
         EventTapEngine.shared.isSecureInputActive = secureInputActive
-        statusItemContext.refresh(secureInputActive: secureInputActive, isSpeaking: isSpeaking)
+        statusItemContext.refresh(
+            secureInputActive: secureInputActive,
+            speechState: speechPlaybackState
+        )
         let snapshot = PermissionProbe().snapshot()
         let display = EngineDisplayStatus.resolve(
             snapshot: snapshot,
@@ -657,14 +677,15 @@ extension AppDelegate {
         let vaultCondition = VaultHealthMonitor.shared.condition
         let vaultUnhealthy = vaultCondition != nil
         vaultRecoveryMenuItem?.isHidden = !vaultUnhealthy
-        pauseResumeSpeakingMenuItem?.isHidden = !statusItemContext.isSpeaking
+        let isSpeechPaused = statusItemContext.speechState == .paused
+        pauseResumeSpeakingMenuItem?.isHidden = !statusItemContext.speechState.isActive
         pauseResumeSpeakingMenuItem?.title = loc.s(isSpeechPaused ? "menu.resumeSpeaking" : "menu.pauseSpeaking")
         pauseResumeSpeakingMenuItem?.image = DevTypeTheme.menuIcon(
             isSpeechPaused ? "play.circle.fill" : "pause.circle.fill"
         )
         pauseResumeSpeakingMenuItem?.keyEquivalent = hotkeyManager.pauseResumeSpeechShortcut?.menuKeyEquivalent ?? ""
         pauseResumeSpeakingMenuItem?.keyEquivalentModifierMask = hotkeyManager.pauseResumeSpeechShortcut?.menuModifierFlags ?? []
-        stopSpeakingMenuItem?.isHidden = !statusItemContext.isSpeaking
+        stopSpeakingMenuItem?.isHidden = !statusItemContext.speechState.isActive
         focusVoiceHUDMenuItem?.isHidden = !voiceHUDIsVisible()
         completeSetupMenuItem?.isHidden = !shouldOfferCompleteSetupMenuItem
         undoAIMenuItem?.isHidden = !AIUndoStore.hasUndo
@@ -672,7 +693,7 @@ extension AppDelegate {
             display: display,
             snapshot: snapshot,
             isSecureInputActive: statusItemContext.offersCopySecret,
-            isSpeaking: statusItemContext.isSpeaking,
+            speechState: statusItemContext.speechState,
             urgentInject: urgentInject,
             libraryUnhealthy: LibraryHealthMonitor.shared.condition != nil,
             vaultUnhealthy: vaultUnhealthy,
@@ -730,34 +751,54 @@ extension AppDelegate {
             speechController.removeStateObserver(speechObserverToken)
             self.speechObserverToken = nil
         }
-        speechObserverToken = speechController.addStateObserver { [weak self] isSpeaking in
-            self?.syncSpeakingStatus(isSpeaking)
+        if let speechEnabledObserver {
+            NotificationCenter.default.removeObserver(speechEnabledObserver)
+            self.speechEnabledObserver = nil
         }
-        syncSpeakingStatus(speechController.isSpeaking)
+        speechObserverToken = speechController.addStateObserver { [weak self] state in
+            self?.syncSpeakingStatus(state)
+        }
+        speechEnabledObserver = NotificationCenter.default.addObserver(
+            forName: VoicePreferences.speechSynthesisEnabledDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.updateSpeakSelectionMenuItemState()
+        }
+        syncSpeakingStatus(speechController.playbackState)
+        updateSpeakSelectionMenuItemState()
+    }
+
+    /// Mirrors the Read Aloud setting into Speak Selection's `isEnabled` between menu openings.
+    /// The status menu keeps auto-validation on, so `validateMenuItem(_:)` is what decides the
+    /// item's state whenever the menu opens or a key equivalent is matched.
+    func updateSpeakSelectionMenuItemState() {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in self?.updateSpeakSelectionMenuItemState() }
+            return
+        }
+        speakSelectionMenuItem?.isEnabled = speechController.isSpeechSynthesisEnabled
     }
 
     /// Mirrors one controller state into the menu bar. The handlers are passed by label: a trailing
     /// closure here would bind to `onTogglePause`, leaving the menu's Stop with no handler.
-    private func syncSpeakingStatus(_ speaking: Bool) {
+    private func syncSpeakingStatus(_ state: SpeechPlaybackState) {
         setSpeakingStatus(
-            speaking,
-            isPaused: speaking && speechController.isPaused,
+            state,
             onStop: { [weak self] in self?.speechController.stop() },
             onTogglePause: { [weak self] in self?.speechController.togglePause() }
         )
     }
 
     func setSpeakingStatus(
-        _ speaking: Bool,
-        isPaused: Bool = false,
+        _ state: SpeechPlaybackState,
         onStop: (() -> Void)? = nil,
         onTogglePause: (() -> Void)? = nil
     ) {
         guard Thread.isMainThread else {
             DispatchQueue.main.async { [weak self] in
                 self?.setSpeakingStatus(
-                    speaking,
-                    isPaused: isPaused,
+                    state,
                     onStop: onStop,
                     onTogglePause: onTogglePause
                 )
@@ -765,9 +806,8 @@ extension AppDelegate {
             return
         }
         assertMainThread()
-        isSpeaking = speaking
-        if speaking {
-            isSpeechPaused = isPaused
+        speechPlaybackState = state
+        if state.isActive {
             if let onStop {
                 stopSpeakingHandler = onStop
             }
@@ -775,7 +815,6 @@ extension AppDelegate {
                 togglePauseSpeakingHandler = onTogglePause
             }
         } else {
-            isSpeechPaused = false
             stopSpeakingHandler = nil
             togglePauseSpeakingHandler = nil
         }
@@ -791,21 +830,17 @@ extension AppDelegate {
         }
         assertMainThread()
         if let handler = togglePauseSpeakingHandler {
-            isSpeechPaused.toggle()
             handler()
             // VoiceOver hears the pause or resume once, from VoiceHUDPanel as the controller's
             // state reaches it; announcing here as well spoke it twice.
-            refreshStatusItemUI()
             return
         }
-        if VoiceSpeechController.shared.isSpeaking {
-            VoiceSpeechController.shared.togglePause()
-            return
-        }
-        if speechController.isSpeaking {
+        if speechController.playbackState.isActive {
             speechController.togglePause()
-            isSpeechPaused = speechController.isPaused
-            refreshStatusItemUI()
+            return
+        }
+        if VoiceSpeechController.shared.playbackState.isActive {
+            VoiceSpeechController.shared.togglePause()
         }
     }
 
@@ -818,8 +853,7 @@ extension AppDelegate {
         }
         assertMainThread()
         let handler = stopSpeakingHandler
-        isSpeaking = false
-        isSpeechPaused = false
+        speechPlaybackState = .idle
         stopSpeakingHandler = nil
         togglePauseSpeakingHandler = nil
         handler?()
@@ -965,12 +999,19 @@ extension AppDelegate {
         NSApplication.shared.terminate(nil)
     }
 
+    @objc private func cancelActiveOperation(_ sender: NSMenuItem) {
+        guard let operationID = sender.representedObject as? UUID else { return }
+        MainActor.assumeIsolated {
+            AsyncOperationCenter.shared.cancel(id: operationID)
+        }
+    }
+
     private func showStatusMenu(from button: NSButton) {
         guard let menu = statusMenu, !statusItemContext.menuIsOpen else { return }
         updateDynamicMenuItems()
         statusItemContext.openMenu(
             secureInputActive: statusItemContext.offersCopySecret,
-            isSpeaking: isSpeaking
+            speechState: speechPlaybackState
         )
         button.highlight(true)
         refreshStatusItemUI()
@@ -980,7 +1021,7 @@ extension AppDelegate {
             button.highlight(false)
             statusItemContext.closeMenu(
                 secureInputActive: AXContextChecker.isSecureEventInputEnabledLive(),
-                isSpeaking: isSpeaking
+                speechState: speechPlaybackState
             )
             if menuRebuildPending {
                 rebuildMenu()
@@ -1004,14 +1045,21 @@ final class MenuBarOperationRowView: NSView {
 
     private let operationID: UUID
     private let loc: LocalizationManager
+    private let operationCenter: AsyncOperationCenter
     private let titleLabel: NSTextField
     private let detailLabel: NSTextField
     private let cancelButton: NSButton
     private let progressBar = AsyncProgressBarView()
+    private var rowCustomActions: [NSAccessibilityCustomAction] = []
 
-    init(operation: AsyncOperation, loc: LocalizationManager = .shared) {
+    init(
+        operation: AsyncOperation,
+        loc: LocalizationManager = .shared,
+        operationCenter: AsyncOperationCenter = .shared
+    ) {
         self.operationID = operation.id
         self.loc = loc
+        self.operationCenter = operationCenter
         self.titleLabel = DevTypeTheme.makeLabel(
             operation.title,
             style: .footnote, weight: .medium,
@@ -1024,10 +1072,11 @@ final class MenuBarOperationRowView: NSView {
             family: .monospacedDigit,
             color: DevTypeTheme.textSecondary
         )
-        self.cancelButton = NSButton(
+        self.cancelButton = DevTypeTheme.makeButton(
             title: loc.s("common.cancel"),
             target: nil,
-            action: nil
+            action: nil,
+            style: .caption2
         )
         super.init(frame: NSRect(x: 0, y: 0, width: Self.rowWidth, height: 48))
         setupLayout()
@@ -1085,30 +1134,76 @@ final class MenuBarOperationRowView: NSView {
     }
 
     func update(with operation: AsyncOperation) {
+        let trimmedDetail = (operation.detail ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         titleLabel.stringValue = operation.title
         detailLabel.stringValue = operation.detail ?? ""
-        detailLabel.isHidden = (operation.detail ?? "").isEmpty
+        detailLabel.isHidden = trimmedDetail.isEmpty
 
+        let cancelLabel = loc.s("ax.activity.cancel", operation.title)
         cancelButton.isHidden = !operation.isCancellable
         cancelButton.title = loc.s("common.cancel")
-        cancelButton.setAccessibilityLabel(loc.s("ax.activity.cancel", operation.title))
+        cancelButton.setAccessibilityLabel(cancelLabel)
 
+        let progressValue: String?
         if let fraction = operation.progress.clampedFraction {
             progressBar.isHidden = false
             progressBar.fraction = fraction
+            let percent = Int((fraction * 100).rounded())
+            progressValue = "\(percent)%"
         } else {
             progressBar.isHidden = true
+            progressValue = nil
         }
+
+        let accessibilityLabel = trimmedDetail.isEmpty
+            ? operation.title
+            : "\(operation.title), \(trimmedDetail)"
+        dtApplyRowAccessibility(
+            RowAccessibilityDescriptor(
+                role: .group,
+                label: accessibilityLabel,
+                value: progressValue,
+                interactiveChildren: operation.isCancellable ? [cancelButton] : []
+            )
+        )
+
+        if operation.isCancellable {
+            rowCustomActions = [
+                NSAccessibilityCustomAction(name: cancelLabel) { [weak self] in
+                    guard let self else { return false }
+                    self.cancelTapped()
+                    return true
+                }
+            ]
+        } else {
+            rowCustomActions = []
+        }
+        setAccessibilityCustomActions(rowCustomActions.isEmpty ? nil : rowCustomActions)
 
         layoutSubtreeIfNeeded()
         let targetHeight = max(36, fittingSize.height)
         frame = NSRect(x: 0, y: 0, width: Self.rowWidth, height: targetHeight)
     }
 
+    override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
+        rowCustomActions.isEmpty ? nil : rowCustomActions
+    }
+
     @objc private func cancelTapped() {
-        AsyncOperationCenter.shared.cancel(id: operationID)
+        operationCenter.cancel(id: operationID)
         enclosingMenuItem?.menu?.cancelTracking()
     }
 
     var cancelButtonForTesting: NSButton { cancelButton }
+}
+
+extension AppDelegate: NSMenuItemValidation {
+    /// Status-menu validation. Speak Selection is unavailable while Read Aloud is off; every other
+    /// item keeps AppKit's default (enabled when its target responds to its action).
+    public func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(toggleSpeakSelection(_:)) {
+            return speechController.isSpeechSynthesisEnabled
+        }
+        return true
+    }
 }

@@ -35,9 +35,16 @@ class AccessibleActionRowView: NSTableCellView {
         help: String? = nil,
         actions: [RowAction] = []
     ) {
-        // The shared row descriptor owns the collapse-and-label step; this view only adds actions.
+        // The shared row descriptor owns the collapse-and-label step; this view only adds actions
+        // via VoiceOver's Actions rotor, so collapsing child action buttons is intentional.
         dtApplyRowAccessibility(
-            RowAccessibilityDescriptor(role: .row, label: label, value: value, help: help)
+            RowAccessibilityDescriptor(
+                role: .row,
+                label: label,
+                value: value,
+                help: help,
+                allowsHiddenInteractiveControls: true
+            )
         )
 
         rowCustomActions = actions

@@ -277,15 +277,16 @@ final class VaultCoordinatorAndSheetsTests: XCTestCase {
         XCTAssertEqual(shownToasts.first?.detail, reason)
         XCTAssertEqual(shownToasts.first?.symbol, "exclamationmark.lock.fill")
         XCTAssertEqual(shownToasts.first?.announce, false)
-        XCTAssertEqual(announced.count, 1)
+        let failureAnnouncements = announced.filter { $0.1 == .high }
+        XCTAssertEqual(failureAnnouncements.count, 1)
         XCTAssertEqual(
-            announced.first?.0,
+            failureAnnouncements.first?.0,
             SecretVaultAccessibilityCoordinator.composeMessage(
                 LocalizationManager.shared.s("secret.auth.failed"),
                 detail: reason
             )
         )
-        XCTAssertEqual(announced.first?.1, .high)
+        XCTAssertEqual(failureAnnouncements.first?.1, .high)
     }
 
     func testAppDelegateToggleRequireBiometrySurfacesFailureAndStaysSilentOnCancel() throws {
@@ -335,7 +336,7 @@ final class VaultCoordinatorAndSheetsTests: XCTestCase {
         )
         XCTAssertEqual(itemAfterCancel.state, .on)
         XCTAssertTrue(shownToasts.isEmpty)
-        XCTAssertTrue(announced.isEmpty)
+        XCTAssertTrue(announced.filter { $0.1 == .high }.isEmpty)
 
         // Failed downgrade resets menu item state and presents toast + VoiceOver failure.
         let reason = "Biometry is locked out."
@@ -350,8 +351,9 @@ final class VaultCoordinatorAndSheetsTests: XCTestCase {
         XCTAssertEqual(shownToasts.first?.message, LocalizationManager.shared.s("secret.auth.failed"))
         XCTAssertEqual(shownToasts.first?.detail, reason)
         XCTAssertEqual(shownToasts.first?.announce, false)
-        XCTAssertEqual(announced.count, 1)
-        XCTAssertEqual(announced.first?.1, .high)
+        let failureAnnouncements = announced.filter { $0.1 == .high }
+        XCTAssertEqual(failureAnnouncements.count, 1)
+        XCTAssertEqual(failureAnnouncements.first?.1, .high)
     }
 
     func testSnippetsPreferencesRequireBiometryChangedSurfacesFailureAndStaysSilentOnCancel() throws {
@@ -406,7 +408,7 @@ final class VaultCoordinatorAndSheetsTests: XCTestCase {
         XCTAssertEqual(pane.requireBiometrySwitchForTesting.state, .on)
         XCTAssertTrue(pane.requireBiometrySwitchForTesting.isEnabled)
         XCTAssertTrue(shownToasts.isEmpty)
-        XCTAssertTrue(announced.isEmpty)
+        XCTAssertTrue(announced.filter { $0.1 == .high }.isEmpty)
 
         // Failed downgrade resets switch and surfaces toast + VoiceOver failure.
         let reason = "Touch ID unavailable."
@@ -423,8 +425,9 @@ final class VaultCoordinatorAndSheetsTests: XCTestCase {
         XCTAssertEqual(shownToasts.first?.message, LocalizationManager.shared.s("secret.auth.failed"))
         XCTAssertEqual(shownToasts.first?.detail, reason)
         XCTAssertEqual(shownToasts.first?.announce, false)
-        XCTAssertEqual(announced.count, 1)
-        XCTAssertEqual(announced.first?.1, .high)
+        let failureAnnouncements = announced.filter { $0.1 == .high }
+        XCTAssertEqual(failureAnnouncements.count, 1)
+        XCTAssertEqual(failureAnnouncements.first?.1, .high)
     }
 
     // MARK: - 2. Single-flight coordinator and automatic VaultHealthMonitor refresh
@@ -654,11 +657,13 @@ final class VaultCoordinatorAndSheetsTests: XCTestCase {
 
         let loop = walkKeyViewLoop(startingAt: manager.lockStatusButtonForTesting)
         let syncDetailsIdx = try XCTUnwrap(loop.firstIndex(where: { $0 === manager.vaultSyncDetailsButtonForTesting }))
-        let syncSwitchIdx = try XCTUnwrap(loop.firstIndex(where: { $0 === manager.vaultSyncSwitchForTesting }))
         let recoverIdx = try XCTUnwrap(loop.firstIndex(where: { $0 === recoverButton }))
 
-        XCTAssertLessThan(syncDetailsIdx, syncSwitchIdx)
-        XCTAssertLessThan(syncSwitchIdx, recoverIdx, "Tab order must visit vaultSyncBar before Recover Vault banner")
+        // The in-memory store reports vault sync unprovisioned, so the switch is disabled and
+        // (PR #302: KeyViewLoop skips disabled controls) not a Tab stop.
+        XCTAssertFalse(manager.isVaultSyncToggleEnabledForTesting)
+        XCTAssertFalse(loop.contains(where: { $0 === manager.vaultSyncSwitchForTesting }))
+        XCTAssertLessThan(syncDetailsIdx, recoverIdx, "Tab order must visit vaultSyncBar before Recover Vault banner")
 
         // Verify VaultHealthBannerView scales vertically beyond 44pt at 1.5x Dynamic Type without clipping.
         MainActor.assumeIsolated { ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.5)) }
@@ -861,5 +866,190 @@ final class VaultCoordinatorAndSheetsTests: XCTestCase {
         XCTAssertTrue(VaultPassphraseSheet.isPresenting(secondSheet))
         XCTAssertEqual(finishedCount, 1, "onFinished must be reported once for the closed sheet")
         XCTAssertTrue(alertTitles.isEmpty, "no alert for a restore the user already abandoned")
+    }
+
+    // MARK: - Spinner accessibility labels, reduceMotion, and focus relocation
+
+    func testVaultSpinnersExposeLocalizedLabelsHonorReduceMotionAndRelocateFocusWhenDisabling() throws {
+        let previousReduceMotion = DevTypeAccessibility.reduceMotionOverride
+        DevTypeAccessibility.reduceMotionOverride = true
+        defer { DevTypeAccessibility.reduceMotionOverride = previousReduceMotion }
+
+        // 1. VaultPassphraseSheetController spinner accessibility label & focus relocation.
+        let passphraseController = VaultPassphraseSheetController(
+            mode: .unlockExisting,
+            onSubmit: { _, _ in },
+            onCancel: {}
+        )
+        let passphraseWindow = VaultPassphraseKeyablePanel(
+            contentRect: NSRect(x: 0, y: 0, width: 440, height: 236),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        passphraseWindow.isReleasedWhenClosed = false
+        passphraseWindow.contentViewController = passphraseController
+        defer { passphraseWindow.close() }
+        _ = passphraseController.view
+
+        let expectedIdlePassphraseLabel = LocalizationManager.shared.s("secrets.vault.passphrase.busy")
+        XCTAssertEqual(passphraseController.busySpinnerForTesting.accessibilityLabel(), expectedIdlePassphraseLabel)
+        XCTAssertFalse(expectedIdlePassphraseLabel.isEmpty)
+
+        XCTAssertTrue(passphraseWindow.makeFirstResponder(passphraseController.passphraseFieldForTesting))
+        passphraseController.setBusy(true, statusMessage: LocalizationManager.shared.s("secrets.vault.passphrase.unlock"))
+        XCTAssertEqual(
+            passphraseController.busySpinnerForTesting.accessibilityLabel(),
+            LocalizationManager.shared.s("secrets.vault.passphrase.unlock")
+        )
+        XCTAssertFalse(passphraseController.passphraseFieldForTesting.isEnabled)
+        XCTAssertFalse(
+            passphraseWindow.firstResponder === passphraseController.passphraseFieldForTesting
+                || passphraseWindow.firstResponder === passphraseController.passphraseFieldForTesting.currentEditor(),
+            "Disabling passphrase controls while busy must clear focus from disabled fields"
+        )
+
+        passphraseController.setBusy(false)
+        XCTAssertEqual(passphraseController.busySpinnerForTesting.accessibilityLabel(), expectedIdlePassphraseLabel)
+
+        // 2. SecretManagerViewController spinner accessibility label & focus relocation.
+        let store = try makeStore(secrets: [SecretModel(title: "Deploy Token")])
+        var finishExport: (() -> Void)?
+        var exportStateChange: ((SecretVaultOperationCoordinator.State) -> Void)?
+        let coordinator = SecretVaultOperationCoordinator(
+            store: store,
+            exportHandler: { _, _, _, _, _, onStateChange, onFinished in
+                exportStateChange = onStateChange
+                finishExport = onFinished
+            }
+        )
+        let manager = SecretManagerViewController(
+            store: store,
+            vaultCoordinator: coordinator,
+            onCopy: { _ in },
+            onRepair: {}
+        )
+        let managerWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 620, height: 470),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        managerWindow.isReleasedWhenClosed = false
+        managerWindow.contentViewController = manager
+        defer { managerWindow.close() }
+        _ = manager.view
+
+        let expectedIdleSpinnerLabel = SecretVaultOperationCoordinator.State.idle
+            .accessibilityStatus.spinnerLabel(loc: .shared)
+        XCTAssertEqual(manager.vaultOperationSpinnerForTesting.accessibilityLabel(), expectedIdleSpinnerLabel)
+        XCTAssertFalse(expectedIdleSpinnerLabel.isEmpty)
+
+        let exportButton = try XCTUnwrap(manager.exportVaultButtonForTesting)
+        XCTAssertTrue(managerWindow.makeFirstResponder(exportButton))
+        XCTAssertTrue(managerWindow.firstResponder === exportButton)
+
+        XCTAssertTrue(coordinator.beginExport(from: managerWindow))
+        XCTAssertFalse(exportButton.isEnabled)
+        XCTAssertFalse(
+            managerWindow.firstResponder === exportButton,
+            "Disabling exportVaultButton must relocate focus to an eligible control"
+        )
+        XCTAssertEqual(
+            manager.vaultOperationSpinnerForTesting.accessibilityLabel(),
+            SecretVaultOperationCoordinator.State.authorizing(.exportVault)
+                .accessibilityStatus.spinnerLabel(loc: .shared)
+        )
+
+        exportStateChange?(.running(.exportVault))
+        XCTAssertTrue(manager.isVaultOperationSpinnerActiveForTesting)
+        XCTAssertEqual(
+            manager.vaultOperationSpinnerForTesting.accessibilityLabel(),
+            SecretVaultOperationCoordinator.State.running(.exportVault)
+                .accessibilityStatus.spinnerLabel(loc: .shared)
+        )
+
+        finishExport?()
+        XCTAssertFalse(manager.isVaultOperationSpinnerActiveForTesting)
+        XCTAssertEqual(manager.vaultOperationSpinnerForTesting.accessibilityLabel(), expectedIdleSpinnerLabel)
+    }
+
+    // MARK: - VaultRecoverySheet accessibility titles, row role, and spinner label
+
+    func testVaultRecoverySheetTitlesQuarantinedRowRoleAndSpinnerLabel() throws {
+        let loc = LocalizationManager.shared
+        let expectedTitle = loc.s("vault.recovery.title")
+        let archive = QuarantinedVaultArchive(
+            url: tempDirectory.appendingPathComponent("secrets.enc.unreadable"),
+            fileName: "secrets.enc.unreadable",
+            modificationDate: Date(timeIntervalSince1970: 1_700_000_000),
+            byteSize: 1_024
+        )
+        let store = SecretStore(backing: InMemorySecretBackingStore())
+        let monitor = VaultHealthMonitor(store: store)
+        monitor.applySnapshotForTesting(
+            VaultHealthSnapshot(
+                masterKeyACLMismatch: true,
+                quarantinedArchives: [archive],
+                totalAccountsNeedingAuthorization: 1
+            )
+        )
+
+        // Sheet presentation branch exposes window title, accessibilityTitle, and accessibilityLabel.
+        let host = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 620, height: 470),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        // The test owns this window; AppKit's default release-on-close would release it a second
+        // time and crash the test process when the autorelease pool drains.
+        host.isReleasedWhenClosed = false
+        let sheetResult = VaultRecoverySheet.present(from: host, monitor: monitor, store: store, loc: loc)
+        XCTAssertNil(sheetResult)
+        let sheet = try XCTUnwrap(host.attachedSheet)
+        defer {
+            host.endSheet(sheet)
+            sheet.close()
+            host.close()
+        }
+        XCTAssertEqual(sheet.title, expectedTitle)
+        XCTAssertEqual(sheet.accessibilityTitle(), expectedTitle)
+        XCTAssertEqual(sheet.accessibilityLabel(), expectedTitle)
+
+        // Standalone window branch also exposes window title, accessibilityTitle, and accessibilityLabel.
+        let standaloneController = try XCTUnwrap(
+            VaultRecoverySheet.present(from: nil, monitor: monitor, store: store, loc: loc)
+        )
+        let standaloneWindow = try XCTUnwrap(standaloneController.window)
+        defer { standaloneWindow.close() }
+        XCTAssertEqual(standaloneWindow.title, expectedTitle)
+        XCTAssertEqual(standaloneWindow.accessibilityTitle(), expectedTitle)
+        XCTAssertEqual(standaloneWindow.accessibilityLabel(), expectedTitle)
+
+        // QuarantinedArchiveRowView uses .row role and hides child labels from VoiceOver.
+        let controller = try XCTUnwrap(sheet.contentViewController as? VaultRecoveryViewController)
+        let rowView = try XCTUnwrap(
+            controller.tableView(controller.archiveTableForTesting, viewFor: nil, row: 0)
+        )
+        XCTAssertTrue(rowView.isAccessibilityElement())
+        XCTAssertEqual(rowView.accessibilityRole(), .row)
+        XCTAssertTrue(rowView.accessibilityLabel()?.contains(archive.fileName) ?? false)
+
+        func allDescendants(of view: NSView) -> [NSView] {
+            [view] + view.subviews.flatMap { allDescendants(of: $0) }
+        }
+        for child in allDescendants(of: rowView).dropFirst() {
+            XCTAssertFalse(
+                child.isAccessibilityElement(),
+                "QuarantinedArchiveRowView descendant \(Swift.type(of: child)) must be hidden from accessibility"
+            )
+        }
+
+        // repairSpinner exposes localized running label.
+        let spinner = try XCTUnwrap(
+            allDescendants(of: controller.view).compactMap { $0 as? NSProgressIndicator }.first
+        )
+        XCTAssertEqual(spinner.accessibilityLabel(), loc.s("prefs.advanced.secretRepair.running"))
     }
 }

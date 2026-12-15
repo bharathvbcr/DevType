@@ -32,12 +32,15 @@ private final class TriggerTestSpeechBackend: SpeechSynthesizingBackend, @unchec
 final class SpeechTriggersAppTests: XCTestCase {
     private var savedSpeakSelectionDefault: Any?
     private var savedPauseResumeDefault: Any?
+    private var savedSpeechEnabledDefault: Any?
 
     override func setUp() {
         super.setUp()
         _ = NSApplication.shared
         savedSpeakSelectionDefault = UserDefaults.standard.object(forKey: HotkeyPreferences.speakSelectionKey)
         savedPauseResumeDefault = UserDefaults.standard.object(forKey: HotkeyPreferences.pauseResumeSpeechKey)
+        savedSpeechEnabledDefault = UserDefaults.standard.object(forKey: VoicePreferences.ttsEnabledKey)
+        UserDefaults.standard.removeObject(forKey: VoicePreferences.ttsEnabledKey)
     }
 
     override func tearDown() {
@@ -51,23 +54,58 @@ final class SpeechTriggersAppTests: XCTestCase {
         } else {
             UserDefaults.standard.removeObject(forKey: HotkeyPreferences.pauseResumeSpeechKey)
         }
+        if let saved = savedSpeechEnabledDefault {
+            UserDefaults.standard.set(saved, forKey: VoicePreferences.ttsEnabledKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: VoicePreferences.ttsEnabledKey)
+        }
         super.tearDown()
     }
 
     private final class MockSpeechPlaybackController: SpeechPlaybackControlling {
-        private(set) var isSpeaking = false
-        private(set) var isPaused = false
+        var isSpeechSynthesisEnabledOverride: Bool?
+        var isSpeechSynthesisEnabled: Bool {
+            isSpeechSynthesisEnabledOverride ?? VoicePreferences.isSpeechSynthesisEnabled
+        }
+
+        private(set) var playbackState: SpeechPlaybackState = .idle
         private(set) var spokenTexts: [String] = []
         private(set) var stopCount = 0
         private(set) var togglePauseCount = 0
-        private var observers: [UUID: (Bool) -> Void] = [:]
+        private var observers: [UUID: (SpeechPlaybackState) -> Void] = [:]
+        private var activeHandle: SpeechPlaybackHandle?
 
         func speak(_ text: String) {
+            _ = speakHandle(text)
+        }
+
+        @discardableResult
+        func speakHandle(_ text: String) -> SpeechPlaybackHandle {
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { return }
+            guard !trimmed.isEmpty else {
+                let failed = SpeechPlaybackHandle(displayText: text, suppressHUD: false)
+                failed.transition(to: .failed(.emptyText))
+                return failed
+            }
+            if let previous = activeHandle {
+                previous.transition(to: .preempted)
+            }
+            let handle = SpeechPlaybackHandle(
+                displayText: trimmed,
+                suppressHUD: false,
+                stopHandler: { [weak self] target in
+                    guard let self, self.activeHandle === target else { return }
+                    self.activeHandle = nil
+                    target.transition(to: .finished)
+                    self.stopCount += 1
+                    self.setPlaybackState(.idle)
+                }
+            )
+            activeHandle = handle
             spokenTexts.append(trimmed)
-            isPaused = false
-            setSpeaking(true)
+            handle.transition(to: .speaking)
+            setPlaybackState(.speaking)
+            return handle
         }
 
         private(set) var spokenSelections: [SelectionReader.Result] = []
@@ -78,19 +116,21 @@ final class SpeechTriggersAppTests: XCTestCase {
         }
 
         func togglePause() {
-            guard isSpeaking else { return }
+            guard playbackState.isActive else { return }
             togglePauseCount += 1
-            isPaused.toggle()
+            setPlaybackState(playbackState == .paused ? .speaking : .paused)
         }
 
         func stop() {
             stopCount += 1
-            isPaused = false
-            setSpeaking(false)
+            let current = activeHandle
+            activeHandle = nil
+            current?.transition(to: .finished)
+            setPlaybackState(.idle)
         }
 
         @discardableResult
-        func addStateObserver(_ observer: @escaping (Bool) -> Void) -> UUID {
+        func addStateObserver(_ observer: @escaping (SpeechPlaybackState) -> Void) -> UUID {
             let token = UUID()
             observers[token] = observer
             return token
@@ -101,18 +141,19 @@ final class SpeechTriggersAppTests: XCTestCase {
         }
 
         func simulateFinishedSpeaking() {
-            isPaused = false
-            setSpeaking(false)
+            let current = activeHandle
+            activeHandle = nil
+            current?.transition(to: .finished)
+            setPlaybackState(.idle)
         }
 
         var observerCount: Int { observers.count }
 
-        private func setSpeaking(_ speaking: Bool) {
-            guard isSpeaking != speaking else { return }
-            isSpeaking = speaking
-            if !speaking { isPaused = false }
+        private func setPlaybackState(_ newState: SpeechPlaybackState) {
+            guard playbackState != newState else { return }
+            playbackState = newState
             for observer in observers.values {
-                observer(speaking)
+                observer(newState)
             }
         }
     }
@@ -662,6 +703,44 @@ final class SpeechTriggersAppTests: XCTestCase {
         )
     }
 
+    func testPostBindHUDPauseSyncsMenuBarAndMenuResumeDoesNotInvertLabel() throws {
+        LocalizationManager.shared.language = .en
+        let loc = LocalizationManager.shared
+        let speech = MockSpeechPlaybackController()
+        let delegate = AppDelegate()
+        delegate.speechController = speech
+        delegate.rebuildMenuForTesting()
+        delegate.bindSpeechController()
+
+        let pauseItem = try XCTUnwrap(delegate.pauseResumeSpeakingMenuItemForTesting)
+        speech.speak("Spoken passage paused from the Voice HUD")
+        XCTAssertEqual(delegate.speechPlaybackState, .speaking)
+        XCTAssertEqual(pauseItem.title, loc.s("menu.pauseSpeaking"))
+
+        // Pausing directly on the controller (as the Voice HUD does) must sync the menu bar.
+        speech.togglePause()
+        XCTAssertEqual(delegate.speechPlaybackState, .paused)
+        XCTAssertEqual(pauseItem.title, loc.s("menu.resumeSpeaking"))
+
+        // Resuming from the menu bar must not invert the label.
+        delegate.togglePauseSpeaking(nil)
+        XCTAssertEqual(speech.togglePauseCount, 2)
+        XCTAssertEqual(delegate.speechPlaybackState, .speaking)
+        XCTAssertEqual(pauseItem.title, loc.s("menu.pauseSpeaking"))
+
+        // Toggling from the Command Palette stays in lockstep with the controller and menu bar.
+        let command = try XCTUnwrap(
+            CommandPaletteCatalog.commands.first { $0.id == "speech.togglePause" }
+        )
+        delegate.handlePaletteCommand(command, insertText: "", sourceApp: nil, selection: .failure(.noFocusedElement))
+        XCTAssertEqual(delegate.speechPlaybackState, .paused)
+        XCTAssertEqual(pauseItem.title, loc.s("menu.resumeSpeaking"))
+
+        delegate.stopSpeaking(nil)
+        XCTAssertEqual(delegate.speechPlaybackState, .idle)
+        XCTAssertTrue(pauseItem.isHidden)
+    }
+
     func testAdmittedSpeakSelectionIsHandedToTheControllerAsASelectionForCoordinatorEnforcement() {
         let speech = MockSpeechPlaybackController()
         let delegate = AppDelegate()
@@ -816,11 +895,10 @@ final class SpeechTriggersAppTests: XCTestCase {
         XCTAssertTrue(pauseItem.isHidden, "Pause/Resume menu item must be hidden when idle")
 
         speech.speak("Reading long paragraph")
-        delegate.setSpeakingStatus(true, isPaused: false, onStop: { speech.stop() }, onTogglePause: {
+        delegate.setSpeakingStatus(.speaking, onStop: { speech.stop() }, onTogglePause: {
             speech.togglePause()
             delegate.setSpeakingStatus(
-                speech.isSpeaking,
-                isPaused: speech.isPaused,
+                speech.playbackState,
                 onStop: { speech.stop() }
             )
         })
@@ -886,5 +964,228 @@ final class SpeechTriggersAppTests: XCTestCase {
         XCTAssertNil(HotkeyPreferences.pauseResumeSpeechShortcut)
         XCTAssertNil(pauseRecorder.shortcut)
         XCTAssertFalse(clearButton.isEnabled)
+    }
+
+    func testToggleSpeakSelectionWhenDisabledSkipsSelectionReaderAndShowsDisabledToast() {
+        let speech = MockSpeechPlaybackController()
+        var readerCallCount = 0
+        var shownToasts: [(message: String, symbol: String)] = []
+
+        let delegate = AppDelegate()
+        delegate.speechController = speech
+        delegate.speakSelectionReader = { _ in
+            readerCallCount += 1
+        }
+        delegate.speakSelectionToastPresenter = { message, symbol in
+            shownToasts.append((message: message, symbol: symbol))
+        }
+
+        VoicePreferences.isSpeechSynthesisEnabled = false
+        delegate.toggleSpeakSelection(nil)
+
+        XCTAssertEqual(readerCallCount, 0, "Disabled Read Aloud must never invoke speakSelectionReader")
+        XCTAssertTrue(speech.spokenTexts.isEmpty)
+        XCTAssertEqual(shownToasts.count, 1)
+        XCTAssertEqual(
+            shownToasts.first?.message,
+            LocalizationManager.shared.s(SpeechSynthesisFailure.disabled.localizationKey)
+        )
+        XCTAssertEqual(shownToasts.first?.symbol, "exclamationmark.triangle.fill")
+    }
+
+    func testPaletteSpeakSelectionAndFocusRetryWhenDisabledSkipReaderAndShowDisabledToast() {
+        let speech = MockSpeechPlaybackController()
+        var readerCallCount = 0
+        var shownToasts: [(message: String, symbol: String)] = []
+        let sourceApp = NSRunningApplication.current
+
+        let delegate = AppDelegate()
+        delegate.speechController = speech
+        delegate.frontmostPIDProvider = { sourceApp.processIdentifier }
+        delegate.speakSelectionReader = { _ in
+            readerCallCount += 1
+        }
+        delegate.speakSelectionToastPresenter = { message, symbol in
+            shownToasts.append((message: message, symbol: symbol))
+        }
+
+        VoicePreferences.isSpeechSynthesisEnabled = false
+
+        let selection = SelectionReader.Result(
+            text: "Should not be spoken",
+            bundleID: "com.example.editor",
+            isWeakAX: false,
+            source: .live,
+            via: .selectedText
+        )
+        delegate.runPaletteSpeakSelection(sourceApp: nil, selection: .selection(selection))
+        delegate.retryPaletteSpeechSelectionAfterFocus(sourceApp: sourceApp)
+
+        XCTAssertEqual(readerCallCount, 0, "Disabled Command Palette Speak Selection must never call speakSelectionReader")
+        XCTAssertTrue(speech.spokenTexts.isEmpty)
+        XCTAssertEqual(shownToasts.count, 2)
+        XCTAssertEqual(
+            shownToasts[0].message,
+            LocalizationManager.shared.s(SpeechSynthesisFailure.disabled.localizationKey)
+        )
+        XCTAssertEqual(
+            shownToasts[1].message,
+            LocalizationManager.shared.s(SpeechSynthesisFailure.disabled.localizationKey)
+        )
+
+        // If playback is still active when disabled, palette trigger stops it instead of speaking.
+        speech.speak("Residual utterance")
+        delegate.runPaletteSpeakSelection(sourceApp: nil, selection: .selection(selection))
+        XCTAssertEqual(speech.stopCount, 1)
+        XCTAssertFalse(speech.isSpeaking)
+    }
+
+    func testStatusMenuSpeakSelectionItemTracksReadAloudEnabledSetting() throws {
+        let speech = MockSpeechPlaybackController()
+        let delegate = AppDelegate()
+        delegate.speechController = speech
+        delegate.rebuildMenuForTesting()
+        delegate.bindSpeechController()
+
+        let speakItem = try XCTUnwrap(delegate.speakSelectionMenuItem)
+        XCTAssertTrue(speakItem.isEnabled)
+
+        VoicePreferences.isSpeechSynthesisEnabled = false
+        XCTAssertFalse(speakItem.isEnabled)
+
+        VoicePreferences.isSpeechSynthesisEnabled = true
+        XCTAssertTrue(speakItem.isEnabled)
+    }
+
+    func testStatusMenuKeepsAutoValidationAndValidatesSpeakSelectionAgainstReadAloud() throws {
+        let speech = MockSpeechPlaybackController()
+        let delegate = AppDelegate()
+        delegate.speechController = speech
+        delegate.rebuildMenuForTesting()
+
+        let speakItem = try XCTUnwrap(delegate.speakSelectionMenuItem)
+        let menu = try XCTUnwrap(speakItem.menu)
+        XCTAssertTrue(
+            menu.autoenablesItems,
+            "Gating one item must not switch off AppKit validation for every status-menu item"
+        )
+
+        speech.isSpeechSynthesisEnabledOverride = false
+        XCTAssertFalse(delegate.validateMenuItem(speakItem))
+        menu.update()
+        XCTAssertFalse(speakItem.isEnabled, "Opening the menu while Read Aloud is off must leave Speak Selection disabled")
+
+        speech.isSpeechSynthesisEnabledOverride = true
+        XCTAssertTrue(delegate.validateMenuItem(speakItem))
+        menu.update()
+        XCTAssertTrue(speakItem.isEnabled)
+    }
+
+    func testSnippetEditorListenButtonTracksReadAloudSettingAndRefusesAuditionWhenDisabled() throws {
+        let speech = MockSpeechPlaybackController()
+        let controller = SnippetEditorController(
+            existing: nil,
+            draft: nil,
+            groups: [SnippetGroup(name: "General")],
+            currentGroupID: nil,
+            loc: .shared,
+            speechController: speech,
+            persist: { _, _ in .refused(.failed("test")) },
+            onDismiss: {}
+        )
+        _ = controller.view
+
+        let listenButton = try XCTUnwrap(controller.listenButton)
+        controller.replacementView.string = "Snippet audition text"
+        controller.textDidChange(Notification(name: NSText.didChangeNotification, object: controller.replacementView))
+        XCTAssertTrue(listenButton.isEnabled)
+
+        listenButton.performClick(nil)
+        XCTAssertTrue(controller.isAuditioningSpeech)
+        XCTAssertEqual(speech.spokenTexts.count, 1)
+
+        // Turning Read Aloud off immediately clears auditioning state and disables Listen.
+        VoicePreferences.isSpeechSynthesisEnabled = false
+        XCTAssertFalse(controller.isAuditioningSpeech)
+        XCTAssertFalse(listenButton.isEnabled)
+        XCTAssertEqual(listenButton.title, LocalizationManager.shared.s("editor.listen"))
+
+        // Attempting to trigger audition while disabled refuses to start speech.
+        controller.toggleAuditionSpeech(nil)
+        XCTAssertEqual(speech.spokenTexts.count, 1)
+        XCTAssertFalse(controller.isAuditioningSpeech)
+        XCTAssertFalse(listenButton.isEnabled)
+
+        // Turning Read Aloud back on with non-empty text re-enables Listen.
+        VoicePreferences.isSpeechSynthesisEnabled = true
+        XCTAssertTrue(listenButton.isEnabled)
+    }
+
+    func testSnippetEditorAuditionPreemptionResetsListenButtonAndDismissalNeverStopsLiveSpeech() async throws {
+        let backend = TriggerTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+
+        var editor: SnippetEditorController? = SnippetEditorController(
+            existing: nil,
+            draft: nil,
+            groups: [SnippetGroup(name: "General")],
+            currentGroupID: nil,
+            loc: .shared,
+            speechController: speechController,
+            persist: { _, _ in .refused(.failed("test")) },
+            onDismiss: {}
+        )
+        _ = editor?.view
+        let listenButton = try XCTUnwrap(editor?.listenButton)
+
+        editor?.replacementView.string = "Snippet audition sample"
+        if let textView = editor?.replacementView {
+            editor?.textDidChange(Notification(name: NSText.didChangeNotification, object: textView))
+        }
+        listenButton.performClick(nil)
+        try await Task.sleep(nanoseconds: 80_000_000)
+
+        XCTAssertEqual(editor?.isAuditioningSpeech, true)
+        XCTAssertEqual(listenButton.title, LocalizationManager.shared.s("editor.listen.stop"))
+
+        // Live speech from another surface preempts the snippet audition handle immediately.
+        let liveHandle = speechController.startPlayback("Live speech replacing audition")
+        await liveHandle.startupTask.value
+        try await Task.sleep(nanoseconds: 80_000_000)
+
+        XCTAssertEqual(liveHandle.state, .speaking)
+        XCTAssertEqual(
+            editor?.isAuditioningSpeech,
+            false,
+            "Preempting a snippet audition must transition its handle to .preempted immediately"
+        )
+        XCTAssertEqual(listenButton.title, LocalizationManager.shared.s("editor.listen"))
+        XCTAssertTrue(hud.isVisible)
+        XCTAssertEqual(hud.accessibilityValue() as? String, "Live speech replacing audition")
+
+        // Stopping or dismissing/deallocating the preempted editor sheet must not stop live speech.
+        editor?.stopAuditionSpeechIfNeeded()
+        editor = nil
+        try await Task.sleep(nanoseconds: 80_000_000)
+
+        XCTAssertEqual(liveHandle.state, .speaking)
+        XCTAssertTrue(speechController.isSpeaking)
+        XCTAssertTrue(hud.isVisible)
+        let coordState = await coordinator.currentState
+        XCTAssertTrue(coordState.isActive)
+
+        await speechController.stopForDictationHandoff()
     }
 }

@@ -81,7 +81,7 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
 
     private var selectedKind: FillInSpec.Kind
 
-    let kindControl = NSSegmentedControl()
+    let kindControl = DevTypeTheme.makeSegmentedControl()
     let nameField = GlassTextField()
     let defaultTextField = GlassTextField()
     let defaultAreaView = FormMultilineTextView()
@@ -436,7 +436,7 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
             color: DevTypeTheme.textPrimary
         )
         toggleLabel.translatesAutoresizingMaskIntoConstraints = false
-        toggleLabel.setAccessibilityElement(false)
+        toggleLabel.dtSetAccessibilityElement(false)
 
         partIncludeSwitch.translatesAutoresizingMaskIntoConstraints = false
         partIncludeSwitch.controlSize = .small
@@ -496,7 +496,7 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
     }
 
     private func makeTextViewBox(
-        textView: NSTextView,
+        textView: FormMultilineTextView,
         initialText: String,
         accessibilityLabel: String
     ) -> NSView {
@@ -509,37 +509,16 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
         )
         box.translatesAutoresizingMaskIntoConstraints = false
 
-        let scroll = NSScrollView()
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.borderType = .noBorder
-        scroll.drawsBackground = false
-
-        textView.string = initialText
-        textView.isRichText = false
-        textView.dtBindFont(style: .callout)
-        textView.textColor = DevTypeTheme.textPrimary
-        textView.backgroundColor = .clear
-        textView.insertionPointColor = DevTypeTheme.accentBright
-        textView.textContainerInset = NSSize(width: 6, height: 5)
-        textView.delegate = self
-        textView.minSize = NSSize(width: 0, height: 0)
-        textView.maxSize = NSSize(
-            width: CGFloat.greatestFiniteMagnitude,
-            height: CGFloat.greatestFiniteMagnitude
+        let (scroll, _) = FormMultilineTextView.makeScrollableEditor(
+            textView: textView,
+            accessibilityLabel: accessibilityLabel,
+            initialText: initialText,
+            fontStyle: .callout,
+            textContainerInset: NSSize(width: 6, height: 5),
+            initialContainerWidth: FillInBuilderSheet.panelSize.width - 52,
+            delegate: self
         )
-        textView.isVerticallyResizable = true
-        textView.isHorizontallyResizable = false
-        textView.autoresizingMask = [.width]
-        textView.textContainer?.containerSize = NSSize(
-            width: FillInBuilderSheet.panelSize.width - 52,
-            height: CGFloat.greatestFiniteMagnitude
-        )
-        textView.textContainer?.widthTracksTextView = true
-        textView.setAccessibilityLabel(accessibilityLabel)
 
-        scroll.documentView = textView
         box.addSubview(scroll)
         NSLayoutConstraint.activate([
             scroll.topAnchor.constraint(equalTo: box.topAnchor, constant: 3),
