@@ -136,6 +136,7 @@ enum BulkTagEditSheet {
             }
         )
         panel.contentView = controller.view
+        controller.rebuildKeyViewLoop(in: panel)
         panel.dtLockContentSize(panelSize)
         panel.submitHandler = { [weak controller] in
             controller?.submitFromKeyboard()
@@ -156,7 +157,7 @@ enum BulkTagEditSheet {
 
 // MARK: - Controller
 
-final class BulkTagEditController: NSViewController, NSTextFieldDelegate {
+final class BulkTagEditController: AccessiblePanelController, NSTextFieldDelegate {
     private let snippets: [SnippetModel]
     private let loc: LocalizationManager
     private let onFinish: (BulkTagEditOptions?) -> Void
@@ -179,6 +180,17 @@ final class BulkTagEditController: NSViewController, NSTextFieldDelegate {
     let applyButton: CapsuleButton
     private(set) var currentPlan: BulkTagEditPlan
 
+    override var keyViewLoopSections: [[NSView]] {
+        [
+            [addTagsField, removeTagsField],
+            [cancelButton, applyButton]
+        ]
+    }
+
+    override var preferredInitialFocusView: NSView? {
+        addTagsField
+    }
+
     init(
         snippets: [SnippetModel],
         loc: LocalizationManager,
@@ -190,7 +202,7 @@ final class BulkTagEditController: NSViewController, NSTextFieldDelegate {
         self.cancelButton = CapsuleButton(title: loc.s("common.cancel"), style: .secondary)
         self.applyButton = CapsuleButton(title: loc.s("manager.bulk.tags.applyDisabled"), style: .primary)
         self.currentPlan = BulkTagEditPlan.make(snippets: snippets, addInput: "", removeInput: "")
-        super.init(nibName: nil, bundle: nil)
+        super.init()
     }
 
     @available(*, unavailable)
@@ -306,12 +318,13 @@ final class BulkTagEditController: NSViewController, NSTextFieldDelegate {
             buttonStack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -18)
         ])
 
-        refreshPlan()
         self.view = glass
+        refreshPlan()
     }
 
     func focusAddField() {
-        view.window?.makeFirstResponder(addTagsField)
+        rebuildKeyViewLoop()
+        _ = focusInitialControl()
     }
 
     func controlTextDidChange(_ obj: Notification) {
@@ -333,7 +346,7 @@ final class BulkTagEditController: NSViewController, NSTextFieldDelegate {
             addInput: addTagsField.stringValue,
             removeInput: removeTagsField.stringValue
         )
-        applyButton.isEnabled = currentPlan.canApply
+        setControlEnabled(applyButton, isEnabled: currentPlan.canApply)
         if currentPlan.canApply {
             applyButton.title = loc.p("manager.bulk.tags.apply", count: currentPlan.changedCount, currentPlan.changedCount)
             summaryLabel.stringValue = loc.p("manager.bulk.tags.summary", count: currentPlan.changedCount, currentPlan.changedCount)

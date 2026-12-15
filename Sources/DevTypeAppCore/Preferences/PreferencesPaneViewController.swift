@@ -121,6 +121,9 @@ class PreferencesPaneViewController: NSViewController,
         if let draggable = view as? DraggableAppBundleView {
             return draggable.acceptsFirstResponder
         }
+        if let dropZone = view as? TranscriptionDropZoneView {
+            return dropZone.acceptsFirstResponder
+        }
         return false
     }
 
