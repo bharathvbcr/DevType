@@ -255,6 +255,18 @@ public struct ParameterizedTriggerMatcher {
         var minimumMatchedLength: Int { template.minimumMatchedLength }
     }
 
+    /// Upper bound on parameterized triggers compiled into one snapshot. Every delimiter-terminated
+    /// keystroke (or every keystroke when custom delimiters are present) that misses the literal
+    /// table scans the (≤ 64-character) buffer against compiled buckets on the `CGEventTap` thread,
+    /// so the per-keystroke worst-case cost grows with this count;
+    /// `AuditBenchmarkTests.testParameterizedTriggerKeystrokeCostAtTheSnapshotBound` pins it at the bound.
+    public static let maxCompiledParameterizedTriggers = 128
+
+    /// Enabled parameterized triggers past `maxCompiledParameterizedTriggers` (in library order).
+    /// They never fire, and `EventTapEngine.silentNoExpandDiagnostics` names them rather than
+    /// dropping them quietly.
+    public let parameterizedTriggersOverBudget: [String]
+
     private let bucketsByTwoCharPrefix: [TwoCharKey: [CompiledTrigger]]
     private let hasCustomDelimiterSets: Bool
     public let count: Int
@@ -266,12 +278,18 @@ public struct ParameterizedTriggerMatcher {
         var buckets: [TwoCharKey: [CompiledTrigger]] = [:]
         var hasCustomDelimiters = false
         var total = 0
+        var overBudget: [String] = []
 
         for (index, snippet) in snippets.enumerated()
         where snippet.enabled
             && !snippet.isSecret
+            && !snippet.triggerKeyword.isEmpty
             && snippet.isParameterizedTrigger
             && snippet.resolvedDelimiterMode.requiresDelimiter {
+            guard total < Self.maxCompiledParameterizedTriggers else {
+                overBudget.append(snippet.triggerKeyword)
+                continue
+            }
             guard case .success(let template) = ParameterizedTriggerParser.parse(snippet.triggerKeyword) else {
                 continue
             }
@@ -330,6 +348,7 @@ public struct ParameterizedTriggerMatcher {
         self.bucketsByTwoCharPrefix = buckets
         self.hasCustomDelimiterSets = hasCustomDelimiters
         self.count = total
+        self.parameterizedTriggersOverBudget = overBudget
     }
 
     /// Evaluates parameterized triggers on delimiter completion against `chars` (bounded by the
