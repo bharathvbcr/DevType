@@ -551,9 +551,15 @@ extension SnippetStore {
         return String(decoding: out, as: UTF8.self)
     }
 
+    /// Read through the same ceiling as a library load: a file over
+    /// `LibraryConflictRecovery.maximumCandidateBytes` cannot be a library this store read or
+    /// wrote, so it is `.unreadable` (never equal to a committed `.sha`) without being read. The
+    /// post-prune image sweep (#246) takes this digest in the background after every save, and an
+    /// unbounded read made that sweep page in a whole oversized or sparse file.
     static func currentFileDigest(at url: URL) -> FileDigest {
         guard FileManager.default.fileExists(atPath: url.path) else { return .absent }
-        guard let raw = try? Data(contentsOf: url) else { return .unreadable }
+        guard let raw = try? uncoordinatedBoundedRead(at: url),
+              raw.count <= LibraryConflictRecovery.maximumCandidateBytes else { return .unreadable }
         return .sha(sha256(of: raw))
     }
 

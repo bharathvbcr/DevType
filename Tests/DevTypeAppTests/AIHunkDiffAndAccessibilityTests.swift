@@ -234,6 +234,11 @@ final class AIHunkDiffAndAccessibilityTests: XCTestCase {
         let panel = try openFormKeyablePanel()
         let content = try XCTUnwrap(panel.contentView)
         let diffButton = try button(action: "diffTapped", in: panel)
+        // The stubbed result is delivered through DispatchQueue.main.async; on a busy host it
+        // is not always applied inside the 50 ms spin, and Diff stays disabled until it is.
+        let resultDeadline = Date().addingTimeInterval(5)
+        while !diffButton.isEnabled && Date() < resultDeadline { spin(0.01) }
+        XCTAssertTrue(diffButton.isEnabled, "the stubbed result never reached the preview panel")
         diffButton.performClick(nil)
         content.layoutSubtreeIfNeeded()
 
@@ -418,6 +423,16 @@ final class AIHunkDiffAndAccessibilityTests: XCTestCase {
         var announcements: [String] = []
         DevTypeAccessibility.announcementObserverForTesting = { message, _ in
             announcements.append(message)
+        }
+        // Restoring with no source app refuses delivery and records that refusal process-wide,
+        // which turns every later AppDelegate's status menu to "needs attention". Leave the
+        // shared coordinator and the announcement hook as this test found them.
+        let priorOutcome = PermissionCoordinator.shared.lastRecordedInjectOutcome
+        addTeardownBlock {
+            DevTypeAccessibility.announcementObserverForTesting = nil
+            if priorOutcome == nil {
+                PermissionCoordinator.shared.clearLastInjectOutcome()
+            }
         }
 
         let appDelegate = AppDelegate()

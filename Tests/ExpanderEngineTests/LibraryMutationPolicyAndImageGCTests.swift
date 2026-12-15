@@ -287,6 +287,35 @@ final class LibraryMutationPolicyAndImageGCTests: XCTestCase {
         )
     }
 
+    /// The sweep runs after every backup prune, i.e. right after ordinary saves. With nothing to
+    /// delete it must not take the library's mutation lock at all: while it held that lock across
+    /// the backup decode, every non-blocking authority check (`loadCurrentSecrets`, the orphan
+    /// secret purge, a secret copy's selection check) failed for the duration.
+    func testDeferredSweepWithNothingToCollectNeverWaitsForTheMutationLock() throws {
+        let store = makeStore()
+        let imageStore = makeImageStore()
+        XCTAssertTrue(store.saveGroups([SnippetGroup(name: "G", snippets: [snippet(":plain")])]).didSave)
+
+        let held = DispatchSemaphore(value: 0)
+        let released = expectation(description: "the holder releases the mutation lock")
+        Thread.detachNewThread {
+            store.rmwLock.lock()
+            held.signal()
+            Thread.sleep(forTimeInterval: 2)
+            store.rmwLock.unlock()
+            released.fulfill()
+        }
+        XCTAssertEqual(held.wait(timeout: .now() + 5), .success)
+
+        let started = Date()
+        let result = store.collectDeferredOrphanedImages(imageStore: imageStore)
+        let elapsed = Date().timeIntervalSince(started)
+        wait(for: [released], timeout: 5)
+
+        XCTAssertEqual(result, .completed(.init(removed: [])))
+        XCTAssertLessThan(elapsed, 1, "a sweep with nothing to delete waited \(elapsed)s for the mutation lock")
+    }
+
     func testDeferredPruneSweepNeverCollectsAFreshlyStagedAttachment() throws {
         let store = makeStore()
         let imageStore = makeImageStore()

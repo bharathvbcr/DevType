@@ -13,9 +13,24 @@ private final class MockWhisperBackend: WhisperInferenceBackend, @unchecked Send
     private(set) var recordedSampleCounts: [Int] = []
 
     var onTranscribe: (@Sendable () -> WhisperInferenceResult)?
+    /// When set, the next `loadContext` signals `started` and then blocks (on the inference
+    /// queue, never the cooperative pool) until `release` is signalled or a bounded wait lapses.
+    private var nextLoadGate: (started: DispatchSemaphore, release: DispatchSemaphore)?
+
+    func gateNextLoad(started: DispatchSemaphore, release: DispatchSemaphore) {
+        lock.withLock { nextLoadGate = (started, release) }
+    }
 
     func loadContext(modelPath: String) throws -> WhisperContextHandle {
-        lock.withLock {
+        let gate: (started: DispatchSemaphore, release: DispatchSemaphore)? = lock.withLock {
+            defer { nextLoadGate = nil }
+            return nextLoadGate
+        }
+        if let gate {
+            gate.started.signal()
+            _ = gate.release.wait(timeout: .now() + 10)
+        }
+        return lock.withLock {
             loadedPaths.append(modelPath)
             let token = nextToken
             nextToken += 1
@@ -195,6 +210,86 @@ final class InProcessWhisperTests: XCTestCase {
         }
     }
 
+    /// Runs `body` and fails after `seconds` instead of hanging the whole test bundle: a runtime
+    /// that spins or deadlocks must surface as one failed test, not a stalled `swift test`.
+    private func awaitBounded(
+        _ seconds: TimeInterval,
+        _ description: String,
+        file: StaticString = #filePath,
+        line: UInt = #line,
+        _ body: @escaping @Sendable () async throws -> Void
+    ) async -> Bool {
+        let finished = XCTestExpectation(description: description)
+        let work = Task {
+            defer { finished.fulfill() }
+            do {
+                try await body()
+            } catch {
+                XCTFail("\(description) threw \(error)", file: file, line: line)
+            }
+        }
+        let result = await XCTWaiter().fulfillment(of: [finished], timeout: seconds)
+        guard result == .completed else {
+            work.cancel()
+            XCTFail("\(description) did not finish within \(seconds)s", file: file, line: line)
+            return false
+        }
+        return true
+    }
+
+    /// Waits on a semaphore off the cooperative pool, bounded.
+    private func waitOffPool(_ semaphore: DispatchSemaphore, seconds: TimeInterval) async -> Bool {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                continuation.resume(returning: semaphore.wait(timeout: .now() + seconds) == .success)
+            }
+        }
+    }
+
+    func testCallerWaitingOnAnotherModelsLoadResumesOnceThatLoadCompletes() async throws {
+        let backend = MockWhisperBackend()
+        let (_, baseArtifact) = try writeModelFile(id: "base.en", contents: Data("base-bytes".utf8))
+        let (_, smallArtifact) = try writeModelFile(id: "small", contents: Data("small-bytes-data".utf8))
+        let artifacts = ["base.en": baseArtifact, "small": smallArtifact]
+        let waiterArrived = DispatchSemaphore(value: 0)
+        let runtime = WhisperRuntimeActor(
+            backend: backend,
+            modelDirectory: tempDir,
+            artifactProvider: { modelID in
+                if modelID == "base.en" { waiterArrived.signal() }
+                return artifacts[modelID]
+            },
+            minimumRAMProvider: { _ in 1024 },
+            availableMemoryProvider: { 1024 * 1024 },
+            idleTimeoutSeconds: 60
+        )
+        let loadStarted = DispatchSemaphore(value: 0)
+        let releaseLoad = DispatchSemaphore(value: 0)
+        backend.gateNextLoad(started: loadStarted, release: releaseLoad)
+
+        // "small" starts loading and blocks inside the backend; "base.en" arrives while that
+        // load is in flight and waits on it. When it completes, the "base.en" caller must start
+        // its own load rather than spin on the finished one (which used to hang forever).
+        let small = Task { try await runtime.transcribe(sessionID: VoiceSessionID(), modelID: "small", samples: [0.1]) }
+        let started = await waitOffPool(loadStarted, seconds: 10)
+        XCTAssertTrue(started, "The gated load never started")
+        let base = Task { try await runtime.transcribe(sessionID: VoiceSessionID(), modelID: "base.en", samples: [0.2]) }
+        let arrived = await waitOffPool(waiterArrived, seconds: 10)
+        XCTAssertTrue(arrived, "The second caller never reached the runtime")
+        releaseLoad.signal()
+
+        // Every later read goes through the actor, so it is bounded too: a spinning actor would
+        // otherwise hang it as well.
+        let finished = await awaitBounded(10, "both overlapping callers finish") {
+            _ = try await small.value
+            _ = try await base.value
+            let resident = await runtime.loadedModelIdentifier
+            XCTAssertEqual(resident, "base.en")
+        }
+        guard finished else { return }
+        XCTAssertEqual(backend.loadCount, 2)
+    }
+
     func testOverlappingLoadsShareOneContextAndNeverLeakADisplacedOne() async throws {
         let backend = MockWhisperBackend()
         let (_, baseArtifact) = try writeModelFile(id: "base.en", contents: Data("base-bytes".utf8))
@@ -211,16 +306,20 @@ final class InProcessWhisperTests: XCTestCase {
 
         // Same model, overlapping: the actor suspends inside the load, so both callers used to
         // load their own context and the second overwrote the first without freeing it.
-        async let first = runtime.transcribe(sessionID: VoiceSessionID(), modelID: "base.en", samples: [0.1])
-        async let second = runtime.transcribe(sessionID: VoiceSessionID(), modelID: "base.en", samples: [0.2])
-        _ = try await (first, second)
+        guard await awaitBounded(10, "overlapping same-model callers finish", {
+            async let first = runtime.transcribe(sessionID: VoiceSessionID(), modelID: "base.en", samples: [0.1])
+            async let second = runtime.transcribe(sessionID: VoiceSessionID(), modelID: "base.en", samples: [0.2])
+            _ = try await (first, second)
+        }) else { return }
         XCTAssertEqual(backend.loadCount, 1, "Overlapping callers for one model must share a single load")
         XCTAssertEqual(backend.freeCount, 0)
 
         // Different models, overlapping: every context except the resident one is freed.
-        async let third = runtime.transcribe(sessionID: VoiceSessionID(), modelID: "small", samples: [0.3])
-        async let fourth = runtime.transcribe(sessionID: VoiceSessionID(), modelID: "base.en", samples: [0.4])
-        _ = try await (third, fourth)
+        guard await awaitBounded(10, "overlapping different-model callers finish", {
+            async let third = runtime.transcribe(sessionID: VoiceSessionID(), modelID: "small", samples: [0.3])
+            async let fourth = runtime.transcribe(sessionID: VoiceSessionID(), modelID: "base.en", samples: [0.4])
+            _ = try await (third, fourth)
+        }) else { return }
         await runtime.unloadModel()
         let resident = await runtime.loadedModelIdentifier
         XCTAssertNil(resident)

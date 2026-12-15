@@ -47,6 +47,34 @@ final class IndependentSecretTests: XCTestCase {
                             secretStore: SecretStore(backing: backing), secretPurgeEnabled: true)
     }
 
+    /// The confirmation inside each delete may only *try* the library's mutation lock, so a pass
+    /// that runs while a save or the post-prune image sweep briefly holds it used to defer the
+    /// orphan and report it pending. The cleanup now waits that holder out and retries.
+    func testCleanupWaitsOutAMomentarilyHeldMutationLockInsteadOfLeavingTheOrphanPending() throws {
+        let orphan = UUID()
+        let backing = InMemorySecretBackingStore(seed: [orphan.uuidString: "synthetic"])
+        let store = try fixture(data: JSONEncoder().encode(SnippetDocument(groups: [])), backing: backing)
+        XCTAssertTrue(store.loadSecrets().isEmpty)
+
+        let held = DispatchSemaphore(value: 0)
+        let released = expectation(description: "the holder releases the mutation lock")
+        Thread.detachNewThread {
+            store.rmwLock.lock()
+            held.signal()
+            Thread.sleep(forTimeInterval: 0.2)
+            store.rmwLock.unlock()
+            released.fulfill()
+        }
+        XCTAssertEqual(held.wait(timeout: .now() + 5), .success)
+        let result = store.retryOrphanSecretCleanup()
+        wait(for: [released], timeout: 5)
+
+        XCTAssertEqual(result.removed, 1)
+        XCTAssertEqual(result.deferred, 0)
+        XCTAssertEqual(store.pendingSecretCleanupCount, 0)
+        XCTAssertFalse(backing.contains(account: orphan.uuidString))
+    }
+
     func testCleanupDoesNotTrustCacheAfterAnUnobservedExternalSecretReference() throws {
         let secret = SecretModel(title: "External")
         let backing = InMemorySecretBackingStore(seed: [secret.id.uuidString: "synthetic"])

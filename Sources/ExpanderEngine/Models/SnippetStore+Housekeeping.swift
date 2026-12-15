@@ -143,52 +143,61 @@ extension SnippetStore {
         imageStore: ImageAttachmentStore,
         modifiedBefore cutoff: Date?
     ) -> OrphanImageCleanupResult {
-        rmwLock.lock()
+        // Phase 1 runs without `rmwLock`. Decoding every retained backup and listing the image
+        // directory can take a while, and this sweep runs after every backup prune, i.e. right
+        // after ordinary saves; holding the mutation lock across it made every non-blocking
+        // authority check (`loadCurrentSecrets`, the orphan-secret purge) fail while it ran.
+        // Phase 2 takes the lock only when there is something to delete, and deletes only if
+        // the library is still exactly the one phase 1 measured.
         let groups = loadGroups()
         let knownDigest = lastKnownDigest()
+        let candidates: OrphanImageCleanupResult
+        var backupPaths: Set<String> = []
+        var livePaths: Set<String> = []
+        switch orphanImageCollectionGate(knownDigest: knownDigest) {
+        case .refuse(let refusal, let notify):
+            if notify { externalChangeDetected() }
+            return refusal
+        case .proceed:
+            switch backups.referencedImagePaths() {
+            case .failedUnreadableBackup:
+                return .refusedUnreadableBackup
+            case .failedUnsupportedBackup:
+                return .refusedUnsupportedBackup
+            case .scanned(let paths):
+                backupPaths = paths
+                livePaths = Set(groups.flatMap(\.snippets).map(\.imagePath).filter { !$0.isEmpty })
+                candidates = .completed(imageStore.collectOrphans(
+                    liveReferencedPaths: livePaths,
+                    backupReferencedPaths: backupPaths,
+                    dryRun: true,
+                    modifiedBefore: cutoff
+                ))
+            }
+        }
+        guard !dryRun, case .completed(let preview) = candidates, !preview.removed.isEmpty else {
+            return candidates
+        }
+
+        rmwLock.lock()
         let result: OrphanImageCleanupResult
         var shouldNotifyExternalChange = false
-
-        // Not gated on `isSecretCleanupHeld`: that hold is persisted and only lifts when a document
-        // DevType did not write is loaded, so it stays on for good for a library DevType created
-        // on this Mac. The states it stands for are refused here anyway: a blank file latches a
-        // save block (#237) and a missing or evicted one has no `.sha` digest.
-        if hardFailure() != nil || !pendingConflicts().isEmpty {
-            result = .refusedUnhealthy
-        } else if let blocked = blockedReason() {
-            if blocked == .blockedByRemoteChange {
-                result = .deferredRemoteChange
-                shouldNotifyExternalChange = true
-            } else {
-                result = .refusedUnhealthy
-            }
-        } else if case .sha = knownDigest {
-            if Self.currentDigest(at: fileURL) != knownDigest {
-                result = .deferredRemoteChange
-                shouldNotifyExternalChange = true
-            } else {
-                switch backups.referencedImagePaths() {
-                case .failedUnreadableBackup:
-                    result = .refusedUnreadableBackup
-                case .failedUnsupportedBackup:
-                    result = .refusedUnsupportedBackup
-                case .scanned(let backupPaths):
-                    let livePaths = Set(
-                        groups
-                            .flatMap(\.snippets)
-                            .map(\.imagePath)
-                            .filter { !$0.isEmpty }
-                    )
-                    result = .completed(imageStore.collectOrphans(
-                        liveReferencedPaths: livePaths,
-                        backupReferencedPaths: backupPaths,
-                        dryRun: dryRun,
-                        modifiedBefore: cutoff
-                    ))
-                }
-            }
+        if lastKnownDigest() != knownDigest {
+            // A commit landed since phase 1; its own prune schedules the next sweep.
+            result = .deferredRemoteChange
         } else {
-            result = .refusedUnhealthy
+            switch orphanImageCollectionGate(knownDigest: knownDigest) {
+            case .refuse(let refusal, let notify):
+                result = refusal
+                shouldNotifyExternalChange = notify
+            case .proceed:
+                result = .completed(imageStore.collectOrphans(
+                    liveReferencedPaths: livePaths,
+                    backupReferencedPaths: backupPaths,
+                    dryRun: false,
+                    modifiedBefore: cutoff
+                ))
+            }
         }
         rmwLock.unlock()
 
@@ -196,6 +205,32 @@ extension SnippetStore {
             externalChangeDetected()
         }
         return result
+    }
+
+    private enum OrphanImageCollectionGate {
+        case proceed
+        case refuse(OrphanImageCleanupResult, notifyExternalChange: Bool)
+    }
+
+    /// The health gates both phases of the orphan-image sweep apply. Not gated on
+    /// `isSecretCleanupHeld`: that hold is persisted and only lifts when a document DevType did
+    /// not write is loaded, so it stays on for good for a library DevType created on this Mac.
+    /// The states it stands for are refused here anyway: a blank file latches a save block
+    /// (#237) and a missing or evicted one has no `.sha` digest.
+    private func orphanImageCollectionGate(knownDigest: FileDigest) -> OrphanImageCollectionGate {
+        if hardFailure() != nil || !pendingConflicts().isEmpty {
+            return .refuse(.refusedUnhealthy, notifyExternalChange: false)
+        }
+        if let blocked = blockedReason() {
+            return blocked == .blockedByRemoteChange
+                ? .refuse(.deferredRemoteChange, notifyExternalChange: true)
+                : .refuse(.refusedUnhealthy, notifyExternalChange: false)
+        }
+        guard case .sha = knownDigest else { return .refuse(.refusedUnhealthy, notifyExternalChange: false) }
+        if Self.currentDigest(at: fileURL) != knownDigest {
+            return .refuse(.deferredRemoteChange, notifyExternalChange: true)
+        }
+        return .proceed
     }
 
     /// §3.7: thin adapter over `collectOrphanedImagesChecked`. Returns the file names removed

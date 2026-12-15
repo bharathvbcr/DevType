@@ -472,8 +472,11 @@ public final class VoiceHUDPanel: NSPanel {
         isExplicitFocusActive = true
         cancelAutoDismiss()
         updateKeyViewLoop()
+        // Explicit keyboard focus is the one time the HUD takes key (PR #272). Order it front and
+        // make it key through the ObjC catches; the panel is non-activating, so DevType itself
+        // stays inactive and `makeKeyAndOrderFront` (which would pull focus) is never sent.
         WindowOrdering.logCaught(DTOrderFrontRegardlessCatchingException(self), context: "VoiceHUD.focus")
-        makeKey()
+        WindowOrdering.logCaught(DTMakeKeyCatchingException(self), context: "VoiceHUD.focus")
         if let initial = initialFirstResponder {
             makeFirstResponder(initial)
         }
