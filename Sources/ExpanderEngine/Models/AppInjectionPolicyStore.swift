@@ -183,7 +183,10 @@ public final class AppInjectionPolicyStore {
         } else {
             self.explicitFileURL = nil
         }
-        let initialURL = resolvedFileURL()
+        // `document` is not initialized yet, so resolve without calling instance methods.
+        let initialURL = explicitFileURL
+            ?? Self.defaultDirectory(localDirectory: localDirectory)
+                .appendingPathComponent(LibraryPackage.injectionPoliciesFileName)
         if explicitFileURL == nil {
             try? FileManager.default.createDirectory(
                 at: initialURL.deletingLastPathComponent(),
@@ -203,6 +206,10 @@ public final class AppInjectionPolicyStore {
 
     /// The active library's `.devtype` package when there is one, otherwise `localDirectory`.
     private func defaultDirectory() -> URL {
+        Self.defaultDirectory(localDirectory: localDirectory)
+    }
+
+    private static func defaultDirectory(localDirectory: URL) -> URL {
         if let active = SnippetStore.activeLibraryDirectory, LibraryPackage.isPackageURL(active) {
             return active
         }
