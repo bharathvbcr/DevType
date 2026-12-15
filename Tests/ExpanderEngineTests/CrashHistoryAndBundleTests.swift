@@ -349,7 +349,268 @@ final class CrashHistoryAndBundleTests: XCTestCase {
         XCTAssertTrue(queryItems["body"]?.contains("com.devtype.selection-read") == true)
     }
 
+    func testDefaultZipBundleRedactsIPSPathsAndHostFieldsWhilePreservingFrames() throws {
+        let ipsName = "DevType-2026-10-11-130000.ips"
+        let currentHome = FileManager.default.homeDirectoryForCurrentUser.path
+        let rawIPS = twoObjectIPSJSON(
+            version: "1.4.0",
+            exception: "EXC_BREAKPOINT",
+            queue: "com.devtype.main",
+            currentHomePath: currentHome
+        )
+        try Data(rawIPS.utf8).write(to: reports.appendingPathComponent(ipsName), options: .atomic)
+
+        let incident = CrashIncidentRecord(
+            detectedAt: Date(timeIntervalSince1970: 1_791_720_000),
+            appVersion: "1.4.0",
+            macOSVersion: "Version 15.0",
+            ipsFilename: ipsName,
+            exceptionType: "EXC_BREAKPOINT",
+            faultingQueue: "com.devtype.main",
+            summaryLines: ["unclean: yes", "ips: \(ipsName)"]
+        )
+
+        let archive = try CrashBundleExporter.buildZipArchive(
+            for: incident,
+            options: CrashBundleOptions(),
+            context: sampleReportContext(),
+            logLines: [],
+            diagnosticReportsDirectory: reports
+        )
+        XCTAssertTrue(archive.ipsIncluded)
+
+        let entries = try InMemoryZipReader.readEntries(
+            from: archive.data,
+            sourcePath: "default-redacted.zip",
+            budget: SnippetImporter.ResourceBudget(limits: .production)
+        )
+
+        let manifestData = try XCTUnwrap(entries.first { $0.name.hasSuffix("crash-summary.json") }?.data)
+        let manifestJSON = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: manifestData) as? [String: Any]
+        )
+        XCTAssertEqual(manifestJSON["ipsIncluded"] as? Bool, true)
+        XCTAssertEqual(manifestJSON["ipsRedacted"] as? Bool, true)
+
+        let ipsEntry = try XCTUnwrap(entries.first { $0.name.hasSuffix(ipsName) })
+        let ipsText = try XCTUnwrap(String(bytes: ipsEntry.data, encoding: .utf8))
+
+        // Verify two-object format: single-line JSON header followed by pretty-printed body.
+        let decodedObjects = try XCTUnwrap(UncleanExitSentinel.decodeJSONObjects(ipsEntry.data))
+        XCTAssertEqual(decodedObjects.count, 2)
+        let firstLine = try XCTUnwrap(ipsText.split(separator: "\n", omittingEmptySubsequences: false).first)
+        XCTAssertTrue(firstLine.hasPrefix("{") && firstLine.hasSuffix("}"))
+
+        // Sensitive paths and host/user fields must be scrubbed.
+        XCTAssertFalse(ipsText.contains("alice"))
+        XCTAssertFalse(ipsText.contains("Alices-MacBook-Pro"))
+        XCTAssertFalse(ipsText.contains("AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"))
+        XCTAssertFalse(ipsText.contains(": 501"))
+        if currentHome.count > 1 && !currentHome.hasPrefix("/Users/<redacted>") {
+            XCTAssertFalse(ipsText.contains(currentHome))
+        }
+
+        // Redacted paths, stack frames, exception metadata, and binary names must remain.
+        XCTAssertTrue(ipsText.contains("/Users/<redacted>/Applications/DevType.app/Contents/MacOS/DevType"))
+        XCTAssertTrue(ipsText.contains("/Users/<redacted>/Library/CustomLib.dylib"))
+        XCTAssertTrue(ipsText.contains("EXC_BREAKPOINT"))
+        XCTAssertTrue(ipsText.contains("DevTypeEngine.expand()"))
+        XCTAssertTrue(ipsText.contains("CustomLib"))
+        XCTAssertEqual(decodedObjects[1]["userID"] as? String, "<redacted>")
+        XCTAssertEqual(decodedObjects[1]["hostName"] as? String, "<redacted>")
+    }
+
+    func testZipBundlePreservesUnredactedIPSWhenIncludeIdentityEnabled() throws {
+        let ipsName = "DevType-2026-10-11-130500.ips"
+        let rawIPS = twoObjectIPSJSON(
+            version: "1.4.0",
+            exception: "EXC_BREAKPOINT",
+            queue: "com.devtype.main",
+            currentHomePath: FileManager.default.homeDirectoryForCurrentUser.path
+        )
+        let rawData = Data(rawIPS.utf8)
+        try rawData.write(to: reports.appendingPathComponent(ipsName), options: .atomic)
+
+        let incident = CrashIncidentRecord(
+            detectedAt: Date(timeIntervalSince1970: 1_791_720_000),
+            appVersion: "1.4.0",
+            macOSVersion: "Version 15.0",
+            ipsFilename: ipsName,
+            exceptionType: "EXC_BREAKPOINT",
+            faultingQueue: "com.devtype.main"
+        )
+
+        let archive = try CrashBundleExporter.buildZipArchive(
+            for: incident,
+            options: CrashBundleOptions(includeIdentity: true, includeRecentLogs: false, includeIPSFile: true),
+            context: sampleReportContext(),
+            logLines: [],
+            diagnosticReportsDirectory: reports
+        )
+        XCTAssertTrue(archive.ipsIncluded)
+
+        let entries = try InMemoryZipReader.readEntries(
+            from: archive.data,
+            sourcePath: "unredacted.zip",
+            budget: SnippetImporter.ResourceBudget(limits: .production)
+        )
+        let manifestData = try XCTUnwrap(entries.first { $0.name.hasSuffix("crash-summary.json") }?.data)
+        let manifestJSON = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: manifestData) as? [String: Any]
+        )
+        XCTAssertEqual(manifestJSON["ipsIncluded"] as? Bool, true)
+        XCTAssertEqual(manifestJSON["ipsRedacted"] as? Bool, false)
+
+        let ipsEntry = try XCTUnwrap(entries.first { $0.name.hasSuffix(ipsName) })
+        XCTAssertEqual(ipsEntry.data, rawData)
+    }
+
+    func testMalformedIPSJSONFailsClosedOnRedactionExportAndPreview() throws {
+        XCTAssertNil(DiagnosticPrivacy.redactIPSReportData(Data("{not valid json".utf8)))
+        XCTAssertNil(DiagnosticPrivacy.redactIPSReportData(Data("{\"app_name\":\"DevType\"}\n{truncated".utf8)))
+
+        let malformedName = "DevType-malformed.ips"
+        let malformedPayload = "{\"app_name\":\"DevType\",\"procPath\":\"/Users/secretuser/private\"}\n{broken"
+        try Data(malformedPayload.utf8).write(
+            to: reports.appendingPathComponent(malformedName),
+            options: .atomic
+        )
+
+        let incident = CrashIncidentRecord(
+            appVersion: "1.4.0",
+            macOSVersion: "Version 15.0",
+            ipsFilename: malformedName,
+            exceptionType: "EXC_CRASH"
+        )
+
+        let archive = try CrashBundleExporter.buildZipArchive(
+            for: incident,
+            options: CrashBundleOptions(),
+            context: sampleReportContext(),
+            logLines: [],
+            diagnosticReportsDirectory: reports
+        )
+        XCTAssertFalse(archive.ipsIncluded)
+        let entries = try InMemoryZipReader.readEntries(
+            from: archive.data,
+            sourcePath: "malformed.zip",
+            budget: SnippetImporter.ResourceBudget(limits: .production)
+        )
+        XCTAssertFalse(entries.contains { $0.name.hasSuffix(malformedName) })
+
+        let preview = CrashBundleExporter.buildPreview(
+            for: incident,
+            options: CrashBundleOptions(),
+            context: sampleReportContext(),
+            logLines: [],
+            diagnosticReportsDirectory: reports
+        )
+        XCTAssertEqual(preview.ipsStatus, .unavailable)
+        XCTAssertTrue(preview.renderedPreview.contains("(no matching .ips file available)"))
+        XCTAssertFalse(preview.renderedPreview.contains("secretuser"))
+    }
+
+    func testBuildPreviewIncludesBoundedRedactedAndUnredactedIPSExcerpts() throws {
+        let ipsName = "DevType-2026-10-11-131000.ips"
+        let rawIPS = twoObjectIPSJSON(
+            version: "1.4.0",
+            exception: "EXC_BREAKPOINT",
+            queue: "com.devtype.main",
+            currentHomePath: FileManager.default.homeDirectoryForCurrentUser.path
+        )
+        let rawData = Data(rawIPS.utf8)
+        try rawData.write(to: reports.appendingPathComponent(ipsName), options: .atomic)
+        let expectedRedactedData = try XCTUnwrap(DiagnosticPrivacy.redactIPSReportData(rawData))
+
+        let incident = CrashIncidentRecord(
+            appVersion: "1.4.0",
+            macOSVersion: "Version 15.0",
+            ipsFilename: ipsName,
+            exceptionType: "EXC_BREAKPOINT",
+            faultingQueue: "com.devtype.main"
+        )
+
+        let redactedPreview = CrashBundleExporter.buildPreview(
+            for: incident,
+            options: CrashBundleOptions(includeIdentity: false, includeRecentLogs: false, includeIPSFile: true),
+            context: sampleReportContext(),
+            logLines: [],
+            diagnosticReportsDirectory: reports
+        )
+        XCTAssertEqual(
+            redactedPreview.ipsStatus,
+            .available(filename: ipsName, byteCount: expectedRedactedData.count)
+        )
+        XCTAssertTrue(redactedPreview.renderedPreview.contains("\(expectedRedactedData.count) bytes, redacted)"))
+        XCTAssertTrue(redactedPreview.renderedPreview.contains("/Users/<redacted>/Applications/DevType.app/Contents/MacOS/DevType"))
+        XCTAssertTrue(redactedPreview.renderedPreview.contains("DevTypeEngine.expand()"))
+        XCTAssertFalse(redactedPreview.renderedPreview.contains("alice"))
+        XCTAssertFalse(redactedPreview.renderedPreview.contains("Alices-MacBook-Pro"))
+
+        let unredactedPreview = CrashBundleExporter.buildPreview(
+            for: incident,
+            options: CrashBundleOptions(includeIdentity: true, includeRecentLogs: false, includeIPSFile: true),
+            context: sampleReportContext(),
+            logLines: [],
+            diagnosticReportsDirectory: reports
+        )
+        XCTAssertEqual(
+            unredactedPreview.ipsStatus,
+            .available(filename: ipsName, byteCount: rawData.count)
+        )
+        XCTAssertTrue(unredactedPreview.renderedPreview.contains("\(rawData.count) bytes, unredacted)"))
+        XCTAssertTrue(unredactedPreview.renderedPreview.contains("/Users/alice/Applications/DevType.app/Contents/MacOS/DevType"))
+
+        // Large payload preview must be bounded by line and byte caps.
+        let largeLine = String(repeating: "x", count: 200)
+        let largePayload = Data(Array(repeating: largeLine, count: 500).joined(separator: "\n").utf8)
+        let boundedExcerpt = CrashBundleExporter.formatIPSPreviewExcerpt(largePayload)
+        XCTAssertTrue(boundedExcerpt.contains("... (preview truncated:"))
+        XCTAssertLessThanOrEqual(boundedExcerpt.utf8.count, CrashBundleExporter.ipsPreviewByteLimit + 128)
+    }
+
     // MARK: - Helpers
+
+    private func twoObjectIPSJSON(
+        version: String,
+        exception: String,
+        queue: String,
+        currentHomePath: String
+    ) -> String {
+        let header = "{\"app_name\":\"DevType\",\"app_version\":\"\(version)\",\"bundleID\":\"com.devtype.app\",\"userID\":501}"
+        let body = """
+        {
+          "procName": "DevType",
+          "procPath": "/Users/alice/Applications/DevType.app/Contents/MacOS/DevType",
+          "userID": 501,
+          "hostName": "Alices-MacBook-Pro.local",
+          "bootSessionUUID": "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE",
+          "homeDirectory": "\(currentHomePath)",
+          "exception": { "type": "\(exception)", "signal": "SIGTRAP" },
+          "faultingThread": 0,
+          "threads": [
+            {
+              "triggered": true,
+              "queue": "\(queue)",
+              "frames": [
+                { "imageIndex": 0, "symbol": "DevTypeEngine.expand()" }
+              ]
+            }
+          ],
+          "usedImages": [
+            {
+              "name": "DevType",
+              "path": "/Users/alice/Applications/DevType.app/Contents/MacOS/DevType"
+            },
+            {
+              "name": "CustomLib",
+              "path": "\(currentHomePath)/Library/CustomLib.dylib"
+            }
+          ]
+        }
+        """
+        return header + "\n" + body
+    }
 
     private func writeIPS(
         named name: String,

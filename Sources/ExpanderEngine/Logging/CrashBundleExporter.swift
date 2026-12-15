@@ -78,12 +78,22 @@ public enum CrashBundleExporter {
         case archiveTooLarge
     }
 
+    static let ipsPreviewLineLimit = 80
+    static let ipsPreviewByteLimit = 8_192
+
+    private struct PreparedIPSAttachment {
+        let filename: String
+        let data: Data
+        let isRedacted: Bool
+    }
+
     private struct BundleManifest: Codable {
         let schemaVersion: Int
         let generatedAt: Date
         let incident: CrashIncidentRecord
         let includedSections: IncludedSections
         let ipsIncluded: Bool
+        let ipsRedacted: Bool
 
         struct IncludedSections: Codable {
             let identity: Bool
@@ -157,16 +167,32 @@ public enum CrashBundleExporter {
             context: context,
             logLines: logLines
         )
-        let ipsStatus = inspectIPSAttachment(
+        let preparedIPS = prepareIPSAttachment(
             for: incident,
-            includeIPSFile: options.includeIPSFile,
+            includeIdentity: options.includeIdentity,
             diagnosticReportsDirectory: diagnosticReportsDirectory
         )
+        let ipsStatus: CrashBundleIPSStatus
+        if let preparedIPS {
+            ipsStatus = options.includeIPSFile
+                ? .available(filename: preparedIPS.filename, byteCount: preparedIPS.data.count)
+                : .excluded(filename: preparedIPS.filename, byteCount: preparedIPS.data.count)
+        } else {
+            ipsStatus = .unavailable
+        }
 
         var sections: [String] = [summaryText]
         switch ipsStatus {
         case .available(let filename, let byteCount):
-            sections.append("-- Attached .ips file --\n\(filename) (\(byteCount) bytes)")
+            if let preparedIPS {
+                let redactionLabel = preparedIPS.isRedacted ? "redacted" : "unredacted"
+                let excerpt = formatIPSPreviewExcerpt(preparedIPS.data)
+                sections.append(
+                    "-- Attached .ips file --\n\(filename) (\(byteCount) bytes, \(redactionLabel))\n\(excerpt)"
+                )
+            } else {
+                sections.append("-- Attached .ips file --\n(no matching .ips file available)")
+            }
         case .excluded(let filename, _):
             sections.append("-- Attached .ips file --\n(excluded by user: \(filename))")
         case .unavailable:
@@ -218,19 +244,13 @@ public enum CrashBundleExporter {
         generatedAt: Date = Date()
     ) throws -> (data: Data, entryNames: [String], ipsIncluded: Bool) {
         let rootFolder = suggestedFilename(for: incident).replacingOccurrences(of: ".zip", with: "")
-        let directory = diagnosticReportsDirectory ?? UncleanExitSentinel.defaultDiagnosticReportsDirectory
-
-        var ipsData: Data?
-        var ipsFilename: String?
-        if options.includeIPSFile, let candidate = incident.ipsFilename {
-            if let validated = UncleanExitSentinel.readValidatedCrashReportData(
-                named: candidate,
-                in: directory
-            ) {
-                ipsData = validated
-                ipsFilename = candidate
-            }
-        }
+        let preparedIPS: PreparedIPSAttachment? = options.includeIPSFile
+            ? prepareIPSAttachment(
+                for: incident,
+                includeIdentity: options.includeIdentity,
+                diagnosticReportsDirectory: diagnosticReportsDirectory
+            )
+            : nil
 
         let manifest = BundleManifest(
             schemaVersion: 1,
@@ -241,7 +261,8 @@ public enum CrashBundleExporter {
                 recentLogs: options.includeRecentLogs,
                 ipsFile: options.includeIPSFile
             ),
-            ipsIncluded: ipsData != nil
+            ipsIncluded: preparedIPS != nil,
+            ipsRedacted: preparedIPS?.isRedacted ?? false
         )
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
@@ -261,8 +282,8 @@ public enum CrashBundleExporter {
             entries.append(("\(rootFolder)/diagnostic-report.txt", Data(diagnosticText.utf8)))
         }
 
-        if let ipsFilename, let ipsData {
-            entries.append(("\(rootFolder)/\(ipsFilename)", ipsData))
+        if let preparedIPS {
+            entries.append(("\(rootFolder)/\(preparedIPS.filename)", preparedIPS.data))
         }
 
         guard entries.count <= Int(UInt16.max) else {
@@ -280,7 +301,7 @@ public enum CrashBundleExporter {
         } catch {
             throw ExportError.archiveTooLarge
         }
-        return (archiveData, entries.map(\.name), ipsData != nil)
+        return (archiveData, entries.map(\.name), preparedIPS != nil)
     }
 
     /// Exports a `.zip` diagnostic bundle off the main thread and writes it atomically (`0o600`).
@@ -374,6 +395,93 @@ public enum CrashBundleExporter {
     }
 
     // MARK: - Helpers
+
+    private static func prepareIPSAttachment(
+        for incident: CrashIncidentRecord,
+        includeIdentity: Bool,
+        diagnosticReportsDirectory: URL?
+    ) -> PreparedIPSAttachment? {
+        guard let candidate = incident.ipsFilename else { return nil }
+        let directory = diagnosticReportsDirectory ?? UncleanExitSentinel.defaultDiagnosticReportsDirectory
+        guard let validated = UncleanExitSentinel.readValidatedCrashReportData(
+            named: candidate,
+            in: directory
+        ) else {
+            return nil
+        }
+        if includeIdentity {
+            return PreparedIPSAttachment(filename: candidate, data: validated, isRedacted: false)
+        }
+        guard let redacted = DiagnosticPrivacy.redactIPSReportData(validated) else {
+            // Fail closed: never attach raw bytes when redaction is required and fails.
+            return nil
+        }
+        return PreparedIPSAttachment(filename: candidate, data: redacted, isRedacted: true)
+    }
+
+    static func formatIPSPreviewExcerpt(
+        _ data: Data,
+        maxLines: Int = ipsPreviewLineLimit,
+        maxUTF8Bytes: Int = ipsPreviewByteLimit
+    ) -> String {
+        if data.isEmpty {
+            return "(empty .ips payload)"
+        }
+        guard let text = String(bytes: data, encoding: .utf8) else {
+            return "(non-UTF-8 .ips payload)"
+        }
+
+        let lineCap = max(1, maxLines)
+        let byteCap = max(1, maxUTF8Bytes)
+        let allLines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        var retainedLines: [String] = []
+        retainedLines.reserveCapacity(min(allLines.count, lineCap))
+        var retainedBytes = 0
+        var truncated = false
+
+        for lineSlice in allLines {
+            if retainedLines.count >= lineCap {
+                truncated = true
+                break
+            }
+            let line = String(lineSlice)
+            let separatorBytes = retainedLines.isEmpty ? 0 : 1
+            let lineBytes = line.utf8.count
+            if retainedBytes + separatorBytes + lineBytes <= byteCap {
+                retainedLines.append(line)
+                retainedBytes += separatorBytes + lineBytes
+            } else {
+                if retainedLines.isEmpty {
+                    let prefix = utf8Prefix(of: line, maxBytes: byteCap)
+                    retainedLines.append(prefix)
+                    retainedBytes = prefix.utf8.count
+                }
+                truncated = true
+                break
+            }
+        }
+
+        if truncated {
+            retainedLines.append(
+                "... (preview truncated: showing \(retainedBytes) of \(data.count) bytes)"
+            )
+        }
+        return retainedLines.joined(separator: "\n")
+    }
+
+    private static func utf8Prefix(of string: String, maxBytes: Int) -> String {
+        var result = ""
+        var usedBytes = 0
+        for character in string {
+            let charBytes = character.utf8.count
+            if usedBytes + charBytes > maxBytes {
+                break
+            }
+            result.append(character)
+            usedBytes += charBytes
+        }
+        return result
+    }
 
     private static func formatOptionalDiagnosticReport(
         options: CrashBundleOptions,
