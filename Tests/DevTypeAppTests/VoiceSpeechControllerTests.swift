@@ -1011,4 +1011,146 @@ final class VoiceSpeechControllerTests: XCTestCase {
         XCTAssertFalse(speechController.isPaused)
         XCTAssertEqual(backend.stopCount, 1)
     }
+
+    func testLongSpokenPassageLoadsOncePatchesHighlightsInPlaceAndAutoScrolls() throws {
+        _ = NSApplication.shared
+        DevTypeAccessibility.reduceMotionOverride = true
+        defer { DevTypeAccessibility.reduceMotionOverride = nil }
+
+        let hud = VoiceHUDPanel(clipboardWriter: { _ in true })
+        defer { hud.hide() }
+
+        let lines = (1...24).map { "Sentence number \($0) contains enough words to wrap across multiple lines in the HUD." }
+        let passage = lines.joined(separator: "\n")
+        let totalUTF16 = (passage as NSString).length
+
+        let firstRange = (passage as NSString).range(of: "Sentence")
+        hud.updateState(.speaking(
+            text: passage,
+            progress: SpeechSynthesisProgress(
+                utf16Location: firstRange.location,
+                utf16Length: firstRange.length,
+                totalUTF16Length: totalUTF16
+            ),
+            isPaused: false,
+            voiceName: "Samantha"
+        ))
+
+        XCTAssertFalse(hud.speakingScrollViewForTesting.isHidden)
+        XCTAssertTrue(hud.transcriptLabelForTesting.isHidden)
+        XCTAssertEqual(hud.speakingTextLoadCountForTesting, 1)
+
+        let textView = hud.speakingTextViewForTesting
+        let storage = try XCTUnwrap(textView.textStorage)
+        XCTAssertEqual(storage.string, passage)
+
+        // Advance to a word near the end of the passage via updateSpeakingProgress.
+        let lateRange = (passage as NSString).range(of: "number 23")
+        let keyLoopCountBefore = hud.keyViewLoopUpdateCountForTesting
+        let resizeCountBefore = hud.scheduledResizeCountForTesting
+
+        hud.updateSpeakingProgress(SpeechSynthesisProgress(
+            utf16Location: lateRange.location,
+            utf16Length: lateRange.length,
+            totalUTF16Length: totalUTF16
+        ))
+
+        XCTAssertEqual(hud.speakingTextLoadCountForTesting, 1, "Per-word updates must patch in place without reloading text storage")
+        XCTAssertEqual(hud.keyViewLoopUpdateCountForTesting, keyLoopCountBefore)
+        XCTAssertEqual(hud.scheduledResizeCountForTesting, resizeCountBefore)
+
+        // Previous range should be restored to regular font and textPrimary; new range should be semibold and accent.
+        let previousColor = storage.attribute(.foregroundColor, at: firstRange.location, effectiveRange: nil) as? NSColor
+        let currentColor = storage.attribute(.foregroundColor, at: lateRange.location, effectiveRange: nil) as? NSColor
+        XCTAssertEqual(previousColor, DevTypeTheme.textPrimary)
+        XCTAssertEqual(currentColor, DevTypeTheme.accent)
+
+        // Active range must be scrolled inside the visible rect.
+        let layoutManager = try XCTUnwrap(textView.layoutManager)
+        let textContainer = try XCTUnwrap(textView.textContainer)
+        let glyphRange = layoutManager.glyphRange(forCharacterRange: lateRange, actualCharacterRange: nil)
+        var targetRect = layoutManager.boundingRect(forGlyphRange: glyphRange, in: textContainer)
+        targetRect.origin.x += textView.textContainerOrigin.x
+        targetRect.origin.y += textView.textContainerOrigin.y
+        let visibleRect = hud.speakingScrollViewForTesting.documentVisibleRect
+        XCTAssertGreaterThan(visibleRect.origin.y, 0, "Long passage must scroll down to reveal later lines")
+        XCTAssertTrue(
+            visibleRect.intersects(targetRect),
+            "Active spoken range must remain inside the visible scroll rect"
+        )
+    }
+
+    func testCompactModeToggleHidesAndRestoresSpeakingScrollViewAndErrorRecoveryRestoresWaveform() {
+        _ = NSApplication.shared
+        let hud = VoiceHUDPanel(clipboardWriter: { _ in true })
+        defer { hud.hide() }
+
+        // Actionable error hides fluidWaveView.
+        hud.updateState(.error(
+            message: "Delivery failed",
+            action: .recoverTranscript(sessionID: VoiceSessionID(), characterCount: 20, recordedAt: Date())
+        ))
+        XCTAssertTrue(hud.fluidWaveViewForTesting.isHidden)
+
+        // Transitioning into .speaking restores fluidWaveView and shows speakingScrollView.
+        let text = "Recovered playback passage"
+        hud.updateState(.speaking(
+            text: text,
+            progress: SpeechSynthesisProgress(utf16Location: 0, utf16Length: 9, totalUTF16Length: text.utf16.count),
+            isPaused: false,
+            voiceName: "Samantha"
+        ))
+        XCTAssertFalse(hud.fluidWaveViewForTesting.isHidden, "Entering .speaking after an actionable .error must restore fluidWaveView")
+        XCTAssertFalse(hud.speakingScrollViewForTesting.isHidden)
+        XCTAssertTrue(hud.transcriptLabelForTesting.isHidden)
+
+        // Toggling compact mode hides speakingScrollView and keeps transcriptLabel hidden.
+        hud.compactButtonForTesting.performClick(nil)
+        XCTAssertTrue(hud.speakingScrollViewForTesting.isHidden)
+        XCTAssertTrue(hud.transcriptLabelForTesting.isHidden)
+
+        // Toggling compact mode back restores speakingScrollView while keeping transcriptLabel hidden.
+        hud.compactButtonForTesting.performClick(nil)
+        XCTAssertFalse(hud.speakingScrollViewForTesting.isHidden)
+        XCTAssertTrue(hud.transcriptLabelForTesting.isHidden)
+    }
+
+    func testConsecutiveSpeakingWordTicksAvoidKeyViewLoopAndResizeScheduling() async {
+        _ = NSApplication.shared
+        let backend = AppTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+
+        let text = "One two three four five"
+        await speechController.speak(text).value
+        let gen = await coordinator.currentGeneration
+        await coordinator.handleDelegateEvent(.willSpeak(utf16Location: 0, utf16Length: 3), generation: gen)
+        await yieldMainActor(for: 0.08)
+
+        XCTAssertTrue(hud.isVisible)
+        XCTAssertEqual(hud.speakingTextLoadCountForTesting, 1)
+        let keyLoopCountAfterStart = hud.keyViewLoopUpdateCountForTesting
+        let resizeCountAfterStart = hud.scheduledResizeCountForTesting
+
+        // Consecutive word ticks must use updateSpeakingProgress(_:) without key-loop or resize churn.
+        await coordinator.handleDelegateEvent(.willSpeak(utf16Location: 4, utf16Length: 3), generation: gen)
+        await coordinator.handleDelegateEvent(.willSpeak(utf16Location: 8, utf16Length: 5), generation: gen)
+        await coordinator.handleDelegateEvent(.willSpeak(utf16Location: 14, utf16Length: 4), generation: gen)
+        await yieldMainActor(for: 0.08)
+
+        XCTAssertEqual(hud.speakingTextLoadCountForTesting, 1)
+        XCTAssertEqual(hud.keyViewLoopUpdateCountForTesting, keyLoopCountAfterStart)
+        XCTAssertEqual(hud.scheduledResizeCountForTesting, resizeCountAfterStart)
+    }
 }

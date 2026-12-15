@@ -36,6 +36,9 @@ public final class VoiceSpeechController: @unchecked Sendable {
 
     private var activeText: String = ""
     private var activeGeneration: SessionGeneration?
+    private var hudPresentedGeneration: SessionGeneration?
+    private var hudPresentedPaused = false
+    private var hudPresentedVoiceName: String = ""
     private var isActivePlayback = false
     private var suppressHUDForActiveUtterance = false
     private var isPlaybackPaused = false
@@ -149,6 +152,9 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 let hide = suppressHUD && self.isActivePlayback && !self.suppressHUDForActiveUtterance
                 self.activeText = displayText
                 self.suppressHUDForActiveUtterance = suppressHUD
+                self.hudPresentedGeneration = nil
+                self.hudPresentedPaused = false
+                self.hudPresentedVoiceName = ""
                 return hide
             }
             if shouldHidePreviousHUD {
@@ -201,6 +207,9 @@ public final class VoiceSpeechController: @unchecked Sendable {
                     self.activeText = spokenText
                 }
                 self.suppressHUDForActiveUtterance = false
+                self.hudPresentedGeneration = nil
+                self.hudPresentedPaused = false
+                self.hudPresentedVoiceName = ""
             }
             do {
                 let generation = try await self.coordinator.speak(
@@ -299,6 +308,9 @@ public final class VoiceSpeechController: @unchecked Sendable {
             isActivePlayback = false
             isPlaybackPaused = false
             activeGeneration = nil
+            hudPresentedGeneration = nil
+            hudPresentedPaused = false
+            hudPresentedVoiceName = ""
             activeText = ""
             return true
         }
@@ -348,6 +360,9 @@ public final class VoiceSpeechController: @unchecked Sendable {
             isActivePlayback = false
             isPlaybackPaused = false
             activeGeneration = nil
+            hudPresentedGeneration = nil
+            hudPresentedPaused = false
+            hudPresentedVoiceName = ""
             activeText = ""
             suppressHUDForActiveUtterance = false
             return active
@@ -380,6 +395,9 @@ public final class VoiceSpeechController: @unchecked Sendable {
             isActivePlayback = false
             isPlaybackPaused = false
             activeGeneration = nil
+            hudPresentedGeneration = nil
+            hudPresentedPaused = false
+            hudPresentedVoiceName = ""
             activeText = ""
             suppressHUDForActiveUtterance = false
             return (active, hideHUD)
@@ -417,6 +435,9 @@ public final class VoiceSpeechController: @unchecked Sendable {
             let didBecomeActive = lock.withLock { () -> Bool in
                 let wasActive = isActivePlayback
                 activeGeneration = generation
+                hudPresentedGeneration = nil
+                hudPresentedPaused = false
+                hudPresentedVoiceName = ""
                 isActivePlayback = true
                 isPlaybackPaused = false
                 return !wasActive
@@ -426,12 +447,21 @@ public final class VoiceSpeechController: @unchecked Sendable {
             }
 
         case .speaking(let generation, let progress):
-            let (text, shouldUpdateHUD, didBecomeActive) = lock.withLock { () -> (String, Bool, Bool) in
+            let (text, shouldUpdateHUD, didBecomeActive, isSteadyStateProgress) = lock.withLock { () -> (String, Bool, Bool, Bool) in
                 let wasActive = isActivePlayback
+                let steadyState = !suppressHUDForActiveUtterance
+                    && hudPresentedGeneration == generation
+                    && !hudPresentedPaused
+                    && hudPresentedVoiceName == voiceName
                 activeGeneration = generation
+                if !suppressHUDForActiveUtterance {
+                    hudPresentedGeneration = generation
+                    hudPresentedPaused = false
+                    hudPresentedVoiceName = voiceName
+                }
                 isActivePlayback = true
                 isPlaybackPaused = false
-                return (activeText, !suppressHUDForActiveUtterance, !wasActive)
+                return (activeText, !suppressHUDForActiveUtterance, !wasActive, steadyState)
             }
             if didBecomeActive {
                 notifyStateObservers(true)
@@ -445,14 +475,18 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     guard let hud = self.hudProvider() else { return }
-                    hud.onStopSpeaking = { [weak self] in self?.stop() }
-                    hud.onTogglePause = { [weak self] in self?.togglePause() }
-                    hud.updateState(.speaking(
-                        text: text,
-                        progress: progress,
-                        isPaused: false,
-                        voiceName: voiceName
-                    ))
+                    if isSteadyStateProgress && hud.isShowingSpeakingUtterance(text) {
+                        hud.updateSpeakingProgress(progress)
+                    } else {
+                        hud.onStopSpeaking = { [weak self] in self?.stop() }
+                        hud.onTogglePause = { [weak self] in self?.togglePause() }
+                        hud.updateState(.speaking(
+                            text: text,
+                            progress: progress,
+                            isPaused: false,
+                            voiceName: voiceName
+                        ))
+                    }
                 }
             }
 
@@ -460,6 +494,11 @@ public final class VoiceSpeechController: @unchecked Sendable {
             let (text, shouldUpdateHUD, didBecomeActive) = lock.withLock { () -> (String, Bool, Bool) in
                 let wasActive = isActivePlayback
                 activeGeneration = generation
+                if !suppressHUDForActiveUtterance {
+                    hudPresentedGeneration = generation
+                    hudPresentedPaused = true
+                    hudPresentedVoiceName = voiceName
+                }
                 isActivePlayback = true
                 isPlaybackPaused = true
                 return (activeText, !suppressHUDForActiveUtterance, !wasActive)
@@ -495,6 +534,9 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 isActivePlayback = false
                 isPlaybackPaused = false
                 activeGeneration = nil
+                hudPresentedGeneration = nil
+                hudPresentedPaused = false
+                hudPresentedVoiceName = ""
                 activeText = ""
                 suppressHUDForActiveUtterance = false
                 return (active, hideHUD)
@@ -516,6 +558,9 @@ public final class VoiceSpeechController: @unchecked Sendable {
             isActivePlayback = false
             isPlaybackPaused = false
             activeGeneration = nil
+            hudPresentedGeneration = nil
+            hudPresentedPaused = false
+            hudPresentedVoiceName = ""
             activeText = ""
             suppressHUDForActiveUtterance = false
         }
@@ -531,6 +576,9 @@ public final class VoiceSpeechController: @unchecked Sendable {
             isActivePlayback = false
             isPlaybackPaused = false
             activeGeneration = nil
+            hudPresentedGeneration = nil
+            hudPresentedPaused = false
+            hudPresentedVoiceName = ""
             activeText = ""
             suppressHUDForActiveUtterance = false
             return showHUD
