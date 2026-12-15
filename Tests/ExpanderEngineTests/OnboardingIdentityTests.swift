@@ -372,4 +372,168 @@ final class OnboardingIdentityTests: XCTestCase {
         XCTAssertFalse(ProcessIdentity.isInstalledAtPreferredPath(bundlePath: "/tmp/build/DevType"))
         XCTAssertFalse(ProcessIdentity.isInstalledAtPreferredPath(bundlePath: ""))
     }
+
+    func testOnboardingPermissionPosturePersistenceAndLegacyDefault() throws {
+        let suite = "devtype.tests.onboarding.posture.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        // Fresh install has no posture yet.
+        XCTAssertNil(ProcessIdentity.onboardingPermissionPosture(defaults: defaults))
+
+        // Deferring onboarding persists deferredLimitedMode.
+        ProcessIdentity.markOnboardingDeferred(defaults: defaults)
+        XCTAssertEqual(
+            ProcessIdentity.onboardingPermissionPosture(defaults: defaults),
+            .deferredLimitedMode
+        )
+
+        // Finishing with Accessibility only persists accessibilityOnly and clears deferred.
+        ProcessIdentity.markOnboardingCompleted(
+            cdHash: "hash-ax-only",
+            path: "/Applications/DevType.app",
+            inputMonitoringGranted: false,
+            defaults: defaults
+        )
+        XCTAssertEqual(
+            ProcessIdentity.onboardingPermissionPosture(defaults: defaults),
+            .accessibilityOnly
+        )
+        XCTAssertFalse(ProcessIdentity.isOnboardingDeferred(defaults: defaults))
+
+        // Finishing with both permissions persists full posture.
+        ProcessIdentity.markOnboardingCompleted(
+            cdHash: "hash-full",
+            path: "/Applications/DevType.app",
+            inputMonitoringGranted: true,
+            defaults: defaults
+        )
+        XCTAssertEqual(
+            ProcessIdentity.onboardingPermissionPosture(defaults: defaults),
+            .full
+        )
+
+        // Legacy install: onboardingCompleted == true with no stored posture key defaults to .full.
+        let legacySuite = "devtype.tests.onboarding.posture.legacy.\(UUID().uuidString)"
+        let legacyDefaults = try XCTUnwrap(UserDefaults(suiteName: legacySuite))
+        defer { legacyDefaults.removePersistentDomain(forName: legacySuite) }
+
+        legacyDefaults.set(true, forKey: ProcessIdentity.onboardingCompletedDefaultsKey)
+        XCTAssertNil(legacyDefaults.string(forKey: ProcessIdentity.onboardingPermissionPostureDefaultsKey))
+        XCTAssertEqual(
+            ProcessIdentity.onboardingPermissionPosture(defaults: legacyDefaults),
+            .full
+        )
+    }
+
+    func testPromoteDeferredAndUpgradeAccessibilityOnlyPosture() throws {
+        let suite = "devtype.tests.onboarding.posture.upgrade.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        // Deferred -> Accessibility granted without Input Monitoring promotes to .accessibilityOnly.
+        ProcessIdentity.markOnboardingDeferred(defaults: defaults)
+        XCTAssertTrue(
+            ProcessIdentity.promoteDeferredOnboardingIfReady(
+                canUseAX: true,
+                canListenTap: false,
+                cdHash: "hash-promote-ax",
+                path: "/Applications/DevType.app",
+                cdHashLoadFinished: true,
+                defaults: defaults
+            )
+        )
+        XCTAssertEqual(
+            ProcessIdentity.onboardingPermissionPosture(defaults: defaults),
+            .accessibilityOnly
+        )
+
+        // Still no Input Monitoring -> upgrade is a no-op.
+        XCTAssertFalse(
+            ProcessIdentity.upgradeOnboardingPostureIfNeeded(
+                canListenTap: false,
+                defaults: defaults
+            )
+        )
+        XCTAssertEqual(
+            ProcessIdentity.onboardingPermissionPosture(defaults: defaults),
+            .accessibilityOnly
+        )
+
+        // Input Monitoring later granted -> upgrades posture to .full.
+        XCTAssertTrue(
+            ProcessIdentity.upgradeOnboardingPostureIfNeeded(
+                canListenTap: true,
+                defaults: defaults
+            )
+        )
+        XCTAssertEqual(
+            ProcessIdentity.onboardingPermissionPosture(defaults: defaults),
+            .full
+        )
+
+        // Subsequent call is a no-op once already .full.
+        XCTAssertFalse(
+            ProcessIdentity.upgradeOnboardingPostureIfNeeded(
+                canListenTap: true,
+                defaults: defaults
+            )
+        )
+
+        // Deferred -> both AX and Input Monitoring granted promotes directly to .full.
+        let fullSuite = "devtype.tests.onboarding.posture.promoteFull.\(UUID().uuidString)"
+        let fullDefaults = try XCTUnwrap(UserDefaults(suiteName: fullSuite))
+        defer { fullDefaults.removePersistentDomain(forName: fullSuite) }
+
+        ProcessIdentity.markOnboardingDeferred(defaults: fullDefaults)
+        XCTAssertTrue(
+            ProcessIdentity.promoteDeferredOnboardingIfReady(
+                canUseAX: true,
+                canListenTap: true,
+                cdHash: "hash-promote-full",
+                path: "/Applications/DevType.app",
+                cdHashLoadFinished: true,
+                defaults: fullDefaults
+            )
+        )
+        XCTAssertEqual(
+            ProcessIdentity.onboardingPermissionPosture(defaults: fullDefaults),
+            .full
+        )
+    }
+
+    func testSnapshotMissingRequiredPermissionsRespectsPostureWithoutWeakeningBlocksDefaultEventTap() {
+        let noneGranted = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        let axOnly = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: false)
+        let listenOnly = PermissionSnapshot(canListenTap: true, canUseAX: false, canPostEvents: false)
+        let bothGranted = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: false)
+
+        // blocksDefaultEventTap still requires both Input Monitoring and Accessibility.
+        XCTAssertTrue(noneGranted.blocksDefaultEventTap)
+        XCTAssertTrue(axOnly.blocksDefaultEventTap)
+        XCTAssertTrue(listenOnly.blocksDefaultEventTap)
+        XCTAssertFalse(bothGranted.blocksDefaultEventTap)
+
+        // Deferred Limited Mode and nil never trigger automatic recovery.
+        for snapshot in [noneGranted, axOnly, listenOnly, bothGranted] {
+            XCTAssertFalse(
+                ProcessIdentity.snapshotMissingRequiredPermissions(snapshot, for: .deferredLimitedMode)
+            )
+            XCTAssertFalse(
+                ProcessIdentity.snapshotMissingRequiredPermissions(snapshot, for: nil)
+            )
+        }
+
+        // Accessibility-only posture requires AX, not Input Monitoring.
+        XCTAssertTrue(ProcessIdentity.snapshotMissingRequiredPermissions(noneGranted, for: .accessibilityOnly))
+        XCTAssertFalse(ProcessIdentity.snapshotMissingRequiredPermissions(axOnly, for: .accessibilityOnly))
+        XCTAssertTrue(ProcessIdentity.snapshotMissingRequiredPermissions(listenOnly, for: .accessibilityOnly))
+        XCTAssertFalse(ProcessIdentity.snapshotMissingRequiredPermissions(bothGranted, for: .accessibilityOnly))
+
+        // Full posture requires both Input Monitoring and Accessibility.
+        XCTAssertTrue(ProcessIdentity.snapshotMissingRequiredPermissions(noneGranted, for: .full))
+        XCTAssertTrue(ProcessIdentity.snapshotMissingRequiredPermissions(axOnly, for: .full))
+        XCTAssertTrue(ProcessIdentity.snapshotMissingRequiredPermissions(listenOnly, for: .full))
+        XCTAssertFalse(ProcessIdentity.snapshotMissingRequiredPermissions(bothGranted, for: .full))
+    }
 }

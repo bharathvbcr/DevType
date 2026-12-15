@@ -299,6 +299,56 @@ extension AppDelegate {
         }
     }
 
+    enum StartupPermissionPresentation: Equatable {
+        case none
+        case onboarding
+        case recovery
+        case refreshOnboardingIdentity
+    }
+
+    static func resolveStartupPermissionPresentation(
+        snapshot: PermissionSnapshot,
+        onboardingDone: Bool,
+        onboardingDeferred: Bool,
+        posture: ProcessIdentity.OnboardingPermissionPosture?,
+        identityChanged: Bool,
+        launchedAfterVersionChange: Bool,
+        isOnboardingVisible: Bool,
+        onboardingPresentationInFlight: Bool,
+        onboardingDismissedThisLaunch: Bool,
+        isPermissionRecoveryVisible: Bool
+    ) -> StartupPermissionPresentation {
+        let missingRequiredPermissions = ProcessIdentity.snapshotMissingRequiredPermissions(
+            snapshot,
+            for: posture
+        )
+
+        if launchedAfterVersionChange && missingRequiredPermissions {
+            return isPermissionRecoveryVisible ? .none : .recovery
+        }
+
+        if !onboardingDone && !onboardingDeferred {
+            if isOnboardingVisible || onboardingPresentationInFlight || onboardingDismissedThisLaunch {
+                return .none
+            }
+            return .onboarding
+        }
+
+        if !onboardingDone && onboardingDeferred {
+            return .none
+        }
+
+        if identityChanged {
+            return missingRequiredPermissions ? .recovery : .refreshOnboardingIdentity
+        }
+
+        if missingRequiredPermissions {
+            return .recovery
+        }
+
+        return .none
+    }
+
     func handleCoordinatorStatus(_ status: PermissionCoordinator.Status) {
         guard Thread.isMainThread else {
             DispatchQueue.main.async { [weak self] in self?.handleCoordinatorStatus(status) }
@@ -315,10 +365,12 @@ extension AppDelegate {
         let identity = ProcessIdentity.shared
         if ProcessIdentity.promoteDeferredOnboardingIfReady(
             canUseAX: status.snapshot.canUseAX,
+            canListenTap: status.snapshot.canListenTap,
             cdHash: identity.cachedCodeDirectoryHash,
             path: identity.bundlePath,
             designatedRequirement: identity.cachedDesignatedRequirementString,
-            cdHashLoadFinished: identity.hasResolvedIdentityForCurrentPath
+            cdHashLoadFinished: identity.hasResolvedIdentityForCurrentPath,
+            defaults: onboardingDefaults
         ) {
             DevTypeLog.permission.info(
                 "[Permission] deferred onboarding promoted to completed after live status refresh"
@@ -326,6 +378,14 @@ extension AppDelegate {
             if PreferencesWindowController.shared.window?.isVisible == true {
                 PreferencesWindowController.shared.refreshPermissionState()
             }
+        }
+        if ProcessIdentity.upgradeOnboardingPostureIfNeeded(
+            canListenTap: status.snapshot.canListenTap,
+            defaults: onboardingDefaults
+        ) {
+            DevTypeLog.permission.info(
+                "[Permission] onboarding posture upgraded to full after live status refresh"
+            )
         }
         if isPermissionRecoveryVisible,
            let recovery = permissionWindowController?.contentViewController as? PermissionRecoveryController {
@@ -340,10 +400,12 @@ extension AppDelegate {
         let identity = ProcessIdentity.shared
         if ProcessIdentity.promoteDeferredOnboardingIfReady(
             canUseAX: snapshot.canUseAX,
+            canListenTap: snapshot.canListenTap,
             cdHash: identity.cachedCodeDirectoryHash,
             path: identity.bundlePath,
             designatedRequirement: identity.cachedDesignatedRequirementString,
-            cdHashLoadFinished: identity.hasResolvedIdentityForCurrentPath
+            cdHashLoadFinished: identity.hasResolvedIdentityForCurrentPath,
+            defaults: onboardingDefaults
         ) {
             DevTypeLog.permission.info(
                 "[Permission] deferred onboarding promoted to completed (Accessibility granted)"
@@ -352,111 +414,113 @@ extension AppDelegate {
                 PreferencesWindowController.shared.refreshPermissionState()
             }
         }
-        let onboardingDone = ProcessIdentity.isOnboardingCompleted()
-        let onboardingDeferred = ProcessIdentity.isOnboardingDeferred()
+        if ProcessIdentity.upgradeOnboardingPostureIfNeeded(
+            canListenTap: snapshot.canListenTap,
+            defaults: onboardingDefaults
+        ) {
+            DevTypeLog.permission.info(
+                "[Permission] onboarding posture upgraded to full on launch (Input Monitoring granted)"
+            )
+        }
+        let onboardingDone = ProcessIdentity.isOnboardingCompleted(defaults: onboardingDefaults)
+        let onboardingDeferred = onboardingDefaults === UserDefaults.standard
+            ? ProcessIdentity.isOnboardingDeferred()
+            : ProcessIdentity.isOnboardingDeferred(defaults: onboardingDefaults)
+        let posture = ProcessIdentity.onboardingPermissionPosture(defaults: onboardingDefaults)
         let identityChanged = ProcessIdentity.shouldReOnboardForIdentityChange(
+            defaults: onboardingDefaults,
             currentCDHash: identity.cachedCodeDirectoryHash,
             currentPath: identity.bundlePath,
             currentDesignatedRequirement: identity.cachedDesignatedRequirementString
         )
 
         DevTypeLog.permission.info(
-            "[Permission] launch UI decision onboardingDone=\(onboardingDone, privacy: .public) onboardingDeferred=\(onboardingDeferred, privacy: .public) identityChanged=\(identityChanged, privacy: .public) versionChanged=\(self.launchedAfterVersionChange, privacy: .public) \(DevTypeLog.snapshotSummary(snapshot), privacy: .public)"
+            "[Permission] launch UI decision onboardingDone=\(onboardingDone, privacy: .public) onboardingDeferred=\(onboardingDeferred, privacy: .public) posture=\(posture?.rawValue ?? "none", privacy: .public) identityChanged=\(identityChanged, privacy: .public) versionChanged=\(self.launchedAfterVersionChange, privacy: .public) \(DevTypeLog.snapshotSummary(snapshot), privacy: .public)"
         )
 
-        if launchedAfterVersionChange && snapshot.blocksDefaultEventTap {
-            if !isPermissionRecoveryVisible {
-                DevTypeLog.permission.notice(
-                    "[Permission] UI → version changed on launch and Listen/AX missing; presenting recovery (\(DevTypeLog.snapshotSummary(snapshot), privacy: .public))"
-                )
-                DispatchQueue.main.async { [weak self] in
-                    self?.openPermissionRecovery(nil)
-                }
-            }
-            return
-        }
+        let decision = Self.resolveStartupPermissionPresentation(
+            snapshot: snapshot,
+            onboardingDone: onboardingDone,
+            onboardingDeferred: onboardingDeferred,
+            posture: posture,
+            identityChanged: identityChanged,
+            launchedAfterVersionChange: launchedAfterVersionChange,
+            isOnboardingVisible: isOnboardingVisible,
+            onboardingPresentationInFlight: onboardingPresentationInFlight,
+            onboardingDismissedThisLaunch: onboardingDismissedThisLaunch,
+            isPermissionRecoveryVisible: isPermissionRecoveryVisible
+        )
 
-        if !onboardingDone && !onboardingDeferred {
-            // Avoid double-scheduling from launch + CDHash callback on the same run loop.
-            if isOnboardingVisible || onboardingPresentationInFlight {
-                DevTypeLog.permission.debug(
-                    "[Permission] UI → skip duplicate onboarding schedule (single-flight)"
-                )
-                return
-            }
-            // The user already said "not now" this launch — do not re-present over their work.
-            if onboardingDismissedThisLaunch {
+        switch decision {
+        case .none:
+            if !onboardingDone && !onboardingDeferred {
+                if isOnboardingVisible || onboardingPresentationInFlight {
+                    DevTypeLog.permission.debug(
+                        "[Permission] UI → skip duplicate onboarding schedule (single-flight)"
+                    )
+                } else if onboardingDismissedThisLaunch {
+                    DevTypeLog.permission.info(
+                        "[Permission] UI → onboarding dismissed this launch; not re-presenting"
+                    )
+                }
+            } else if !onboardingDone && onboardingDeferred {
                 DevTypeLog.permission.info(
-                    "[Permission] UI → onboarding dismissed this launch; not re-presenting"
+                    "[Permission] UI → onboarding deferred (Limited Mode); suppressing automatic recovery (\(DevTypeLog.snapshotSummary(snapshot), privacy: .public))"
                 )
-                return
             }
+        case .onboarding:
             DevTypeLog.permission.info("[Permission] UI → present onboarding")
             onboardingPresentationInFlight = true
             DispatchQueue.main.async { [weak self] in
                 self?.openOnboarding()
             }
-        } else if !onboardingDone && onboardingDeferred {
-            if onboardingDismissedThisLaunch {
-                DevTypeLog.permission.info(
-                    "[Permission] UI → onboarding deferred this launch; keeping Home in focus"
+        case .refreshOnboardingIdentity:
+            let path = identity.bundlePath
+            let hash = identity.cachedCodeDirectoryHash
+            let requirement = identity.cachedDesignatedRequirementString
+            let defaults = onboardingDefaults
+            if let hash, !hash.isEmpty {
+                ProcessIdentity.updateOnboardingIdentity(
+                    cdHash: hash,
+                    path: path,
+                    designatedRequirement: requirement,
+                    defaults: defaults
                 )
-                return
-            }
-            if snapshot.blocksDefaultEventTap {
-                DevTypeLog.permission.info(
-                    "[Permission] UI → onboarding deferred; presenting recovery (\(DevTypeLog.snapshotSummary(snapshot), privacy: .public))"
+                DevTypeLog.identity.info(
+                    "[Identity] identity marker changed but required permissions still granted — updated stored onboarding identity (no Recovery)"
                 )
-                DispatchQueue.main.async { [weak self] in
-                    self?.openPermissionRecovery(nil)
-                }
-            }
-        } else if identityChanged {
-            // Path or designated-requirement change. If Listen+AX still preflight granted
-            // (cert rebuild edge / Settings still valid), refresh stored identity quietly.
-            // Otherwise open Recovery so the user can re-grant for the new TCC identity.
-            if !snapshot.blocksDefaultEventTap {
-                let path = identity.bundlePath
-                let hash = identity.cachedCodeDirectoryHash
-                let requirement = identity.cachedDesignatedRequirementString
-                if let hash, !hash.isEmpty {
-                    ProcessIdentity.updateOnboardingIdentity(
-                        cdHash: hash,
-                        path: path,
-                        designatedRequirement: requirement
-                    )
-                    DevTypeLog.identity.info(
-                        "[Identity] identity marker changed but Listen+AX still granted — updated stored onboarding identity (no Recovery)"
-                    )
-                } else {
-                    DevTypeLog.identity.notice(
-                        "[Identity] identity marker changed; hash still loading — deferring stored identity update"
-                    )
-                    ProcessIdentity.shared.refreshCDHashAsync { resolved in
-                        guard let resolved, !resolved.isEmpty else { return }
-                        ProcessIdentity.updateOnboardingIdentity(
-                            cdHash: resolved,
-                            path: ProcessIdentity.shared.bundlePath,
-                            designatedRequirement: ProcessIdentity.shared.cachedDesignatedRequirementString
-                        )
-                        DevTypeLog.identity.info(
-                            "[Identity] deferred onboarding identity update after CDHash load"
-                        )
-                    }
-                }
-                PermissionCoordinator.shared.refresh(presentTapFailureAlert: true)
             } else {
                 DevTypeLog.identity.notice(
-                    "[Identity] path/requirement changed and Listen/AX missing — presenting Permission Recovery"
+                    "[Identity] identity marker changed; hash still loading — deferring stored identity update"
                 )
-                DispatchQueue.main.async { [weak self] in
-                    self?.openPermissionRecovery(nil)
+                ProcessIdentity.shared.refreshCDHashAsync { resolved in
+                    guard let resolved, !resolved.isEmpty else { return }
+                    ProcessIdentity.updateOnboardingIdentity(
+                        cdHash: resolved,
+                        path: ProcessIdentity.shared.bundlePath,
+                        designatedRequirement: ProcessIdentity.shared.cachedDesignatedRequirementString,
+                        defaults: defaults
+                    )
+                    DevTypeLog.identity.info(
+                        "[Identity] deferred onboarding identity update after CDHash load"
+                    )
                 }
             }
-        } else if snapshot.blocksDefaultEventTap {
-            DevTypeLog.permission.info(
-                "[Permission] UI → present recovery (\(DevTypeLog.snapshotSummary(snapshot), privacy: .public))"
-            )
+            PermissionCoordinator.shared.refresh(presentTapFailureAlert: true)
+        case .recovery:
+            if launchedAfterVersionChange {
+                DevTypeLog.permission.notice(
+                    "[Permission] UI → version changed on launch and required permission missing; presenting recovery (\(DevTypeLog.snapshotSummary(snapshot), privacy: .public))"
+                )
+            } else if identityChanged {
+                DevTypeLog.identity.notice(
+                    "[Identity] path/requirement changed and required permission missing — presenting Permission Recovery"
+                )
+            } else {
+                DevTypeLog.permission.info(
+                    "[Permission] UI → present recovery (\(DevTypeLog.snapshotSummary(snapshot), privacy: .public))"
+                )
+            }
             DispatchQueue.main.async { [weak self] in
                 self?.openPermissionRecovery(nil)
             }

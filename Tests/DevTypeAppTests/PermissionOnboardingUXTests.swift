@@ -1167,4 +1167,120 @@ final class PermissionOnboardingUXTests: XCTestCase {
         appDelegate.refreshStatusItemUIForTesting()
         XCTAssertFalse(completeSetupItem.isHidden)
     }
+
+    func testStep2OpenSettingsRecordsAttemptAndOffersContinueWithoutListening() throws {
+        _ = NSApplication.shared
+        let denied = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        var openedURLs: [URL] = []
+        let linker = SettingsDeepLinker(openURL: { url in
+            openedURLs.append(url)
+            return true
+        })
+        let controller = PermissionOnboardingController(
+            permissionSnapshotProvider: { denied },
+            settingsDeepLinker: linker,
+            onFinished: { _ in }
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.setContentSize(NSSize(width: 620, height: 640))
+        controller.setStepForTesting(.inputMonitoring)
+
+        let loc = LocalizationManager.shared
+        let primary = try XCTUnwrap(controller.primaryButtonForTesting)
+        let secondary = try XCTUnwrap(controller.secondaryButtonForTesting)
+        XCTAssertFalse(controller.didAttemptInputMonitoringRequestForTesting)
+        XCTAssertEqual(primary.title, loc.s("onboarding.request"))
+        XCTAssertEqual(secondary.title, loc.s("onboarding.openSettings"))
+
+        secondary.performClick(nil)
+
+        XCTAssertEqual(openedURLs, [SettingsDeepLinker.settingsURLs(for: .inputMonitoring).modern])
+        XCTAssertTrue(controller.didAttemptInputMonitoringRequestForTesting)
+        XCTAssertEqual(primary.title, loc.s("onboarding.continueWithoutListen"))
+    }
+
+    func testStep3OpenAccessibilityRecordsAttemptAndRevealsLimitedModeBanner() throws {
+        _ = NSApplication.shared
+        let denied = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        var openedURLs: [URL] = []
+        let linker = SettingsDeepLinker(openURL: { url in
+            openedURLs.append(url)
+            return true
+        })
+        let controller = PermissionOnboardingController(
+            permissionSnapshotProvider: { denied },
+            settingsDeepLinker: linker,
+            onFinished: { _ in }
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.setContentSize(NSSize(width: 620, height: 640))
+        controller.setStepForTesting(.accessibilityAndPost)
+
+        let loc = LocalizationManager.shared
+        let secondary = try XCTUnwrap(controller.secondaryButtonForTesting)
+        XCTAssertFalse(controller.didAttemptAccessibilityRequestForTesting)
+        XCTAssertTrue(controller.limitedModeBannerForTesting.isHidden)
+        XCTAssertTrue(controller.limitedModeActionButtonForTesting.isHidden)
+        XCTAssertEqual(secondary.title, loc.s("onboarding.openAccessibility"))
+
+        secondary.performClick(nil)
+
+        XCTAssertEqual(openedURLs, [SettingsDeepLinker.settingsURLs(for: .accessibility).modern])
+        XCTAssertTrue(controller.didAttemptAccessibilityRequestForTesting)
+        XCTAssertFalse(controller.limitedModeBannerForTesting.isHidden)
+        XCTAssertFalse(controller.limitedModeActionButtonForTesting.isHidden)
+        XCTAssertEqual(
+            controller.limitedModeActionButtonForTesting.title,
+            loc.s("onboarding.openHomeLimitedMode")
+        )
+
+        // Banner stays hidden while a request is in flight.
+        controller.setRequestInFlightForTesting(true)
+        XCTAssertTrue(controller.limitedModeBannerForTesting.isHidden)
+        XCTAssertTrue(controller.limitedModeActionButtonForTesting.isHidden)
+    }
+
+    func testFinishPersistsAccessibilityOnlyOrFullPostureAndLiveStatusUpgradesIt() throws {
+        _ = NSApplication.shared
+        let suite = "com.devtype.tests.onboarding.finishPosture.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let axOnlySnapshot = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: false)
+        var completedFlags: [Bool] = []
+        let controller = PermissionOnboardingController(
+            defaults: defaults,
+            permissionSnapshotProvider: { axOnlySnapshot },
+            isTapRunningProvider: { false },
+            onFinished: { completedFlags.append($0) }
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.setContentSize(NSSize(width: 620, height: 640))
+        controller.setStepForTesting(.done)
+
+        controller.primaryButtonForTesting?.performClick(nil)
+        XCTAssertEqual(completedFlags, [true])
+        XCTAssertTrue(ProcessIdentity.isOnboardingCompleted(defaults: defaults))
+        XCTAssertEqual(
+            ProcessIdentity.onboardingPermissionPosture(defaults: defaults),
+            .accessibilityOnly
+        )
+
+        // Granting Input Monitoring later upgrades the stored posture via handleCoordinatorStatus.
+        let appDelegate = AppDelegate()
+        appDelegate.onboardingDefaults = defaults
+        let fullStatus = PermissionCoordinator.Status(
+            snapshot: PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: false),
+            tapRunning: true,
+            recommendsRelaunchForAX: false
+        )
+        appDelegate.handleCoordinatorStatus(fullStatus)
+        XCTAssertEqual(
+            ProcessIdentity.onboardingPermissionPosture(defaults: defaults),
+            .full
+        )
+    }
 }

@@ -10,6 +10,7 @@ public final class ProcessIdentity {
 
     public static let onboardingCompletedDefaultsKey = "devtype.permissions.onboardingCompleted"
     public static let onboardingDeferredDefaultsKey = "devtype.permissions.onboardingDeferred"
+    public static let onboardingPermissionPostureDefaultsKey = "devtype.permissions.onboardingPermissionPosture"
     public static let onboardingCDHashDefaultsKey = "devtype.permissions.onboardingCDHash"
     public static let onboardingPathDefaultsKey = "devtype.permissions.onboardingPath"
     /// Designated requirement string from `codesign -d -r-`. TCC pins grants to this, not CDHash,
@@ -21,6 +22,15 @@ public final class ProcessIdentity {
     public static let accessibilityGrantedCDHashDefaultsKey = "devtype.permissions.accessibilityGrantedCDHash"
     /// Persisted inverse of `EventTapEngine.isEnabled` (user pause).
     public static let userPausedDefaultsKey = "devtype.engine.userPaused"
+
+    /// Accepted onboarding permission posture persisted across launches so startup routing
+    /// respects deliberate user choices (deferred Limited Mode, Accessibility-only completion)
+    /// while still detecting unexpected revocations of previously granted permissions.
+    public enum OnboardingPermissionPosture: String, Equatable, Sendable {
+        case deferredLimitedMode
+        case accessibilityOnly
+        case full
+    }
 
     /// Ceiling for `codesign` identity probes. Healthy runs are tens of milliseconds; this only
     /// bounds the pathological case (stalled network mount) that would otherwise strand Setup.
@@ -716,10 +726,13 @@ public final class ProcessIdentity {
         cdHash: String?,
         path: String,
         designatedRequirement: String? = nil,
+        inputMonitoringGranted: Bool = true,
         defaults: UserDefaults = .standard
     ) {
+        let posture: OnboardingPermissionPosture = inputMonitoringGranted ? .full : .accessibilityOnly
         defaults.set(true, forKey: onboardingCompletedDefaultsKey)
         defaults.set(false, forKey: onboardingDeferredDefaultsKey)
+        defaults.set(posture.rawValue, forKey: onboardingPermissionPostureDefaultsKey)
         defaults.set(normalizedBundlePath(path), forKey: onboardingPathDefaultsKey)
         if let cdHash, !cdHash.isEmpty {
             defaults.set(cdHash, forKey: onboardingCDHashDefaultsKey)
@@ -730,7 +743,7 @@ public final class ProcessIdentity {
             defaults.set(requirement, forKey: onboardingDesignatedRequirementDefaultsKey)
         }
         DevTypeLog.identity.info(
-            "[Identity] onboardingCompleted=true \(DevTypeLog.publicPathMetadata(normalizedBundlePath(path)), privacy: .public) cdHash=\(cdHash ?? "nil", privacy: .public)"
+            "[Identity] onboardingCompleted=true posture=\(posture.rawValue, privacy: .public) \(DevTypeLog.publicPathMetadata(normalizedBundlePath(path)), privacy: .public) cdHash=\(cdHash ?? "nil", privacy: .public)"
         )
     }
 
@@ -738,6 +751,12 @@ public final class ProcessIdentity {
     /// open Home in limited mode without repeating the full five-step wizard on the next launch.
     public static func markOnboardingDeferred(defaults: UserDefaults = .standard) {
         defaults.set(true, forKey: onboardingDeferredDefaultsKey)
+        if !isOnboardingCompleted(defaults: defaults) {
+            defaults.set(
+                OnboardingPermissionPosture.deferredLimitedMode.rawValue,
+                forKey: onboardingPermissionPostureDefaultsKey
+            )
+        }
         DevTypeLog.identity.info("[Identity] onboardingDeferred=true")
     }
 
@@ -745,11 +764,74 @@ public final class ProcessIdentity {
         defaults.bool(forKey: onboardingDeferredDefaultsKey)
     }
 
+    /// Returns the persisted onboarding permission posture, or `nil` on a fresh install.
+    ///
+    /// Existing installs with `onboardingCompleted == true` and no stored posture key default to
+    /// `.full` so unexpected permission revocations continue to trigger recovery on upgrade.
+    public static func onboardingPermissionPosture(
+        defaults: UserDefaults = .standard
+    ) -> OnboardingPermissionPosture? {
+        if isOnboardingCompleted(defaults: defaults) {
+            if let raw = defaults.string(forKey: onboardingPermissionPostureDefaultsKey),
+               let posture = OnboardingPermissionPosture(rawValue: raw),
+               posture != .deferredLimitedMode {
+                return posture
+            }
+            return .full
+        }
+        if isOnboardingDeferred(defaults: defaults) {
+            return .deferredLimitedMode
+        }
+        return nil
+    }
+
+    /// Returns `true` when `snapshot` is missing a permission required by `posture`.
+    ///
+    /// - `.full`: requires both Input Monitoring and Accessibility (`snapshot.blocksDefaultEventTap`).
+    /// - `.accessibilityOnly`: requires Accessibility (`!snapshot.canUseAX`).
+    /// - `.deferredLimitedMode` / `nil`: never triggers automatic recovery.
+    public static func snapshotMissingRequiredPermissions(
+        _ snapshot: PermissionSnapshot,
+        for posture: OnboardingPermissionPosture?
+    ) -> Bool {
+        switch posture {
+        case .full:
+            return snapshot.blocksDefaultEventTap
+        case .accessibilityOnly:
+            return !snapshot.canUseAX
+        case .deferredLimitedMode, nil:
+            return false
+        }
+    }
+
+    /// Upgrades a persisted `.accessibilityOnly` completion posture to `.full` once Input
+    /// Monitoring is granted so a later Input Monitoring revocation triggers automatic recovery.
+    /// Returns `true` when the stored posture was upgraded.
+    @discardableResult
+    public static func upgradeOnboardingPostureIfNeeded(
+        canListenTap: Bool,
+        defaults: UserDefaults = .standard
+    ) -> Bool {
+        guard canListenTap,
+              onboardingPermissionPosture(defaults: defaults) == .accessibilityOnly else {
+            return false
+        }
+        defaults.set(
+            OnboardingPermissionPosture.full.rawValue,
+            forKey: onboardingPermissionPostureDefaultsKey
+        )
+        DevTypeLog.identity.info(
+            "[Identity] upgraded onboarding permission posture accessibilityOnly → full"
+        )
+        return true
+    }
+
     /// Promotes a deferred onboarding state to completed once Accessibility is granted and
     /// binary identity loading has finished. Returns `true` when promotion occurred.
     @discardableResult
     public static func promoteDeferredOnboardingIfReady(
         canUseAX: Bool,
+        canListenTap: Bool = false,
         cdHash: String?,
         path: String,
         designatedRequirement: String? = nil,
@@ -766,6 +848,7 @@ public final class ProcessIdentity {
             cdHash: cdHash,
             path: path,
             designatedRequirement: designatedRequirement,
+            inputMonitoringGranted: canListenTap,
             defaults: defaults
         )
         return true

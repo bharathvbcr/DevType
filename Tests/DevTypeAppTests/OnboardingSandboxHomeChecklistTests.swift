@@ -1186,6 +1186,170 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         XCTAssertEqual(controller.refreshCount, hidden + 1, "revealing Home must catch it up")
     }
 
+    func testStartupRoutingRespectsPersistedPermissionPostureAcrossLaunches() throws {
+        let suite = "com.devtype.tests.startup.postureRouting.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let noneGranted = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        let axOnly = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: false)
+        let listenOnly = PermissionSnapshot(canListenTap: true, canUseAX: false, canPostEvents: false)
+        let bothGranted = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: false)
+
+        // 1. Deferred Limited Mode: never opens Recovery automatically, even after version change
+        //    and with onboardingDismissedThisLaunch == false and blocksDefaultEventTap == true.
+        ProcessIdentity.markOnboardingDeferred(defaults: defaults)
+        for versionChanged in [false, true] {
+            XCTAssertEqual(
+                AppDelegate.resolveStartupPermissionPresentation(
+                    snapshot: noneGranted,
+                    onboardingDone: ProcessIdentity.isOnboardingCompleted(defaults: defaults),
+                    onboardingDeferred: ProcessIdentity.isOnboardingDeferred(defaults: defaults),
+                    posture: ProcessIdentity.onboardingPermissionPosture(defaults: defaults),
+                    identityChanged: false,
+                    launchedAfterVersionChange: versionChanged,
+                    isOnboardingVisible: false,
+                    onboardingPresentationInFlight: false,
+                    onboardingDismissedThisLaunch: false,
+                    isPermissionRecoveryVisible: false
+                ),
+                .none,
+                "Deferred Limited Mode must suppress automatic recovery (versionChanged=\(versionChanged))"
+            )
+        }
+
+        // 2. Accessibility-only completion: skips Recovery while AX remains granted,
+        //    even when Input Monitoring is denied or version changed.
+        ProcessIdentity.markOnboardingCompleted(
+            cdHash: "hash-ax",
+            path: "/Applications/DevType.app",
+            inputMonitoringGranted: false,
+            defaults: defaults
+        )
+        for versionChanged in [false, true] {
+            XCTAssertEqual(
+                AppDelegate.resolveStartupPermissionPresentation(
+                    snapshot: axOnly,
+                    onboardingDone: ProcessIdentity.isOnboardingCompleted(defaults: defaults),
+                    onboardingDeferred: ProcessIdentity.isOnboardingDeferred(defaults: defaults),
+                    posture: ProcessIdentity.onboardingPermissionPosture(defaults: defaults),
+                    identityChanged: false,
+                    launchedAfterVersionChange: versionChanged,
+                    isOnboardingVisible: false,
+                    onboardingPresentationInFlight: false,
+                    onboardingDismissedThisLaunch: false,
+                    isPermissionRecoveryVisible: false
+                ),
+                .none,
+                "AX-only completion must not open recovery while AX stays granted (versionChanged=\(versionChanged))"
+            )
+        }
+        // Binary identity change with AX still granted refreshes identity quietly.
+        XCTAssertEqual(
+            AppDelegate.resolveStartupPermissionPresentation(
+                snapshot: axOnly,
+                onboardingDone: true,
+                onboardingDeferred: false,
+                posture: ProcessIdentity.onboardingPermissionPosture(defaults: defaults),
+                identityChanged: true,
+                launchedAfterVersionChange: false,
+                isOnboardingVisible: false,
+                onboardingPresentationInFlight: false,
+                onboardingDismissedThisLaunch: false,
+                isPermissionRecoveryVisible: false
+            ),
+            .refreshOnboardingIdentity
+        )
+        // Revoking Accessibility opens Recovery.
+        XCTAssertEqual(
+            AppDelegate.resolveStartupPermissionPresentation(
+                snapshot: noneGranted,
+                onboardingDone: true,
+                onboardingDeferred: false,
+                posture: ProcessIdentity.onboardingPermissionPosture(defaults: defaults),
+                identityChanged: false,
+                launchedAfterVersionChange: false,
+                isOnboardingVisible: false,
+                onboardingPresentationInFlight: false,
+                onboardingDismissedThisLaunch: false,
+                isPermissionRecoveryVisible: false
+            ),
+            .recovery
+        )
+
+        // 3. Upgrading AX-only -> full after Input Monitoring grant makes later IM revocation open Recovery.
+        XCTAssertTrue(
+            ProcessIdentity.upgradeOnboardingPostureIfNeeded(canListenTap: true, defaults: defaults)
+        )
+        XCTAssertEqual(
+            AppDelegate.resolveStartupPermissionPresentation(
+                snapshot: bothGranted,
+                onboardingDone: true,
+                onboardingDeferred: false,
+                posture: ProcessIdentity.onboardingPermissionPosture(defaults: defaults),
+                identityChanged: false,
+                launchedAfterVersionChange: false,
+                isOnboardingVisible: false,
+                onboardingPresentationInFlight: false,
+                onboardingDismissedThisLaunch: false,
+                isPermissionRecoveryVisible: false
+            ),
+            .none
+        )
+        XCTAssertEqual(
+            AppDelegate.resolveStartupPermissionPresentation(
+                snapshot: axOnly,
+                onboardingDone: true,
+                onboardingDeferred: false,
+                posture: ProcessIdentity.onboardingPermissionPosture(defaults: defaults),
+                identityChanged: false,
+                launchedAfterVersionChange: false,
+                isOnboardingVisible: false,
+                onboardingPresentationInFlight: false,
+                onboardingDismissedThisLaunch: false,
+                isPermissionRecoveryVisible: false
+            ),
+            .recovery
+        )
+        XCTAssertEqual(
+            AppDelegate.resolveStartupPermissionPresentation(
+                snapshot: listenOnly,
+                onboardingDone: true,
+                onboardingDeferred: false,
+                posture: ProcessIdentity.onboardingPermissionPosture(defaults: defaults),
+                identityChanged: false,
+                launchedAfterVersionChange: false,
+                isOnboardingVisible: false,
+                onboardingPresentationInFlight: false,
+                onboardingDismissedThisLaunch: false,
+                isPermissionRecoveryVisible: false
+            ),
+            .recovery
+        )
+
+        // 4. Legacy completed install without posture key defaults to .full so revocation still recovers.
+        let legacySuite = "com.devtype.tests.startup.legacyPosture.\(UUID().uuidString)"
+        let legacyDefaults = try XCTUnwrap(UserDefaults(suiteName: legacySuite))
+        defer { legacyDefaults.removePersistentDomain(forName: legacySuite) }
+
+        legacyDefaults.set(true, forKey: ProcessIdentity.onboardingCompletedDefaultsKey)
+        XCTAssertEqual(
+            AppDelegate.resolveStartupPermissionPresentation(
+                snapshot: axOnly,
+                onboardingDone: ProcessIdentity.isOnboardingCompleted(defaults: legacyDefaults),
+                onboardingDeferred: ProcessIdentity.isOnboardingDeferred(defaults: legacyDefaults),
+                posture: ProcessIdentity.onboardingPermissionPosture(defaults: legacyDefaults),
+                identityChanged: false,
+                launchedAfterVersionChange: false,
+                isOnboardingVisible: false,
+                onboardingPresentationInFlight: false,
+                onboardingDismissedThisLaunch: false,
+                isPermissionRecoveryVisible: false
+            ),
+            .recovery
+        )
+    }
+
     private func drainMainQueue() {
         let drained = expectation(description: "main queue drained")
         DispatchQueue.main.async { drained.fulfill() }

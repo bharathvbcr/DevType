@@ -67,6 +67,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     private let isTapRunningProvider: () -> Bool
     private let runTestExpansionHandler: ((NSWindow?) -> Void)?
     private let openSettingsHandler: ((PermissionKind) -> Void)?
+    private let settingsDeepLinker: SettingsDeepLinker
     private let relaunchHandler: (() -> Bool)?
     private let requestPermissionHandler: ((PermissionKind) -> Void)?
     private let requestSettleInterval: TimeInterval
@@ -211,6 +212,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         isTapRunningProvider: @escaping () -> Bool = { EventTapEngine.shared.isTapRunning },
         runTestExpansionHandler: ((NSWindow?) -> Void)? = nil,
         openSettingsHandler: ((PermissionKind) -> Void)? = nil,
+        settingsDeepLinker: SettingsDeepLinker = .shared,
         relaunchHandler: (() -> Bool)? = nil,
         requestPermissionHandler: ((PermissionKind) -> Void)? = nil,
         dragCompanion: PermissionDragCompanionController? = nil,
@@ -227,6 +229,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         self.isTapRunningProvider = isTapRunningProvider
         self.runTestExpansionHandler = runTestExpansionHandler
         self.openSettingsHandler = openSettingsHandler
+        self.settingsDeepLinker = settingsDeepLinker
         self.relaunchHandler = relaunchHandler
         self.requestPermissionHandler = requestPermissionHandler
         self.requestSettleInterval = requestSettleInterval
@@ -635,7 +638,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     override func viewDidDisappear() {
         super.viewDidDisappear()
         clearDragCompanionTracking()
-        SettingsDeepLinker.shared.cancelPendingOpen()
+        settingsDeepLinker.cancelPendingOpen()
         stopLiveRefresh()
         pendingRequestSettle?.cancel()
         pendingRequestSettle = nil
@@ -723,6 +726,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
             String(cdHashLoadFinished),
             String(ProcessIdentity.shared.cachedDevelopmentBundlePresent),
             String(requestInFlight),
+            String(didAttemptInputMonitoringRequest),
             String(didAttemptAccessibilityRequest)
         ].joined(separator: "|")
     }
@@ -1365,7 +1369,9 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
             )
             ProcessIdentity.markOnboardingCompleted(
                 cdHash: hash,
-                path: ProcessIdentity.shared.bundlePath
+                path: ProcessIdentity.shared.bundlePath,
+                inputMonitoringGranted: latest.canListenTap,
+                defaults: defaults
             )
             onFinished(true)
             closeWindowProgrammatically()
@@ -1869,8 +1875,16 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         DevTypeLog.permission.info(
             "[Permission] onboarding Open Settings kind=\(DevTypeLog.kindName(kind), privacy: .public)"
         )
-        SettingsDeepLinker.shared.open(for: kind) { [weak self] result in
+        settingsDeepLinker.open(for: kind) { [weak self] result in
             guard let self else { return }
+            switch kind {
+            case .inputMonitoring:
+                self.didAttemptInputMonitoringRequest = true
+            case .accessibility:
+                self.didAttemptAccessibilityRequest = true
+            case .postEvent, .microphone, .speechRecognition:
+                break
+            }
             if !result.didOpen {
                 DevTypeLog.permission.error(
                     "[Permission] onboarding Open Settings failed kind=\(DevTypeLog.kindName(kind), privacy: .public)"
@@ -1933,6 +1947,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     var limitedModeBannerForTesting: NSView { limitedModeBanner }
     var limitedModeActionButtonForTesting: NSButton { limitedModeActionButton }
     var limitedModeTextForTesting: String { limitedModeLabel.stringValue }
+    var didAttemptInputMonitoringRequestForTesting: Bool { didAttemptInputMonitoringRequest }
     var didAttemptAccessibilityRequestForTesting: Bool { didAttemptAccessibilityRequest }
     var isObservingSystemSettingsActivationForTesting: Bool { systemSettingsActivationObserver != nil }
 
