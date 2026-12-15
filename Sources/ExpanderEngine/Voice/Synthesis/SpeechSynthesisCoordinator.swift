@@ -63,6 +63,7 @@ public actor SpeechSynthesisCoordinator {
     private var onStateChange: (@Sendable (SpeechSynthesisState, String) -> Void)?
     private var stateChangeObservers: [UUID: @Sendable (SpeechSynthesisState, String) -> Void] = [:]
     private var onTerminalDiagnostic: (@Sendable (VoiceTerminalDiagnostic) -> Void)?
+    private var onPlaybackFailure: (@Sendable (SpeechSynthesisFailure) -> Void)?
 
     public init(
         backend: any SpeechSynthesizingBackend = AVSpeechSynthesizerBackend(),
@@ -118,6 +119,10 @@ public actor SpeechSynthesisCoordinator {
 
     public func setOnTerminalDiagnostic(_ handler: (@Sendable (VoiceTerminalDiagnostic) -> Void)?) {
         onTerminalDiagnostic = handler
+    }
+
+    public func setOnPlaybackFailure(_ handler: (@Sendable (SpeechSynthesisFailure) -> Void)?) {
+        onPlaybackFailure = handler
     }
 
     /// Returns all permitted built-in Apple voices from the backend ranked by quality descending.
@@ -746,11 +751,12 @@ public actor SpeechSynthesisCoordinator {
         _ = backend.stopImmediately()
         generation = generation.next()
         clearVolatileState()
+        onPlaybackFailure?(failure)
+        recordFailure(failure)
         transition(to: .idle)
         if let leaseToRelease {
             await audioArbitrator.releaseOutputLease(leaseToRelease)
         }
-        recordFailure(failure)
     }
 
     /// Computes the remaining text slice starting at or before `utf16Location`, aligned to

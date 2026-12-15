@@ -37,21 +37,24 @@ public final class VoiceSpeechController: @unchecked Sendable {
     private let setEnabledHandler: @Sendable (Bool) -> Void
     private let notificationCenter: NotificationCenter
     private let broadcastsThroughPreferences: Bool
+    private let activityPublisher: @Sendable (ActivitySignal) -> Void
     private let lock = UnfairLock()
 
     private var activeText: String = ""
     private var activeGeneration: SessionGeneration?
     private var isActivePlayback = false
     private var suppressHUDForActiveUtterance = false
+    private var didAbortActiveUtterance = false
     private var isPlaybackPaused = false
-    private var isCoordinatorWired = false
+    private var wiringTask: Task<Void, Never>?
     private var stateObservers: [UUID: (Bool) -> Void] = [:]
 
     private convenience init() {
         self.init(
             coordinator: .shared,
             hudProvider: { VoiceHUDPanel.shared },
-            localization: .shared
+            localization: .shared,
+            activityPublisher: { ActivityHistoryStore.publish($0) }
         )
     }
 
@@ -61,7 +64,8 @@ public final class VoiceSpeechController: @unchecked Sendable {
         localization: LocalizationManager = .shared,
         isEnabledProvider: (@Sendable () -> Bool)? = nil,
         setEnabledHandler: (@Sendable (Bool) -> Void)? = nil,
-        notificationCenter: NotificationCenter = .default
+        notificationCenter: NotificationCenter = .default,
+        activityPublisher: @escaping @Sendable (ActivitySignal) -> Void = { ActivityHistoryStore.publish($0) }
     ) {
         self.coordinator = coordinator
         self.hudProvider = hudProvider
@@ -70,6 +74,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
         self.setEnabledHandler = setEnabledHandler ?? { VoicePreferences.isSpeechSynthesisEnabled = $0 }
         self.notificationCenter = notificationCenter
         self.broadcastsThroughPreferences = setEnabledHandler == nil && notificationCenter === NotificationCenter.default
+        self.activityPublisher = activityPublisher
     }
 
     /// The coordinator this controller drives; exposed so tests can check it is the shared one.
@@ -222,6 +227,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 let hide = suppressHUD && self.isActivePlayback && !self.suppressHUDForActiveUtterance
                 self.activeText = displayText
                 self.suppressHUDForActiveUtterance = suppressHUD
+                self.didAbortActiveUtterance = false
                 return hide
             }
             if shouldHidePreviousHUD {
@@ -274,6 +280,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
                     self.activeText = spokenText
                 }
                 self.suppressHUDForActiveUtterance = false
+                self.didAbortActiveUtterance = false
             }
             do {
                 let generation = try await self.coordinator.speak(
@@ -311,6 +318,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
             await self.ensureWired()
             self.lock.withLock {
                 self.suppressHUDForActiveUtterance = false
+                self.didAbortActiveUtterance = false
             }
             do {
                 _ = try await self.coordinator.speak(secret: secret)
@@ -373,6 +381,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
             isPlaybackPaused = false
             activeGeneration = nil
             activeText = ""
+            didAbortActiveUtterance = false
             return true
         }
         guard wasActive else { return false }
@@ -423,6 +432,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
             activeGeneration = nil
             activeText = ""
             suppressHUDForActiveUtterance = false
+            didAbortActiveUtterance = false
             return active
         }
         DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
@@ -455,6 +465,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
             activeGeneration = nil
             activeText = ""
             suppressHUDForActiveUtterance = false
+            didAbortActiveUtterance = false
             return (active, hideHUD)
         }
         await coordinator.stop()
@@ -472,15 +483,28 @@ public final class VoiceSpeechController: @unchecked Sendable {
     // MARK: - Coordinator Wiring
 
     private func ensureWired() async {
-        let needsWire = lock.withLock { () -> Bool in
-            guard !isCoordinatorWired else { return false }
-            isCoordinatorWired = true
-            return true
+        let task = lock.withLock { () -> Task<Void, Never> in
+            if let wiringTask { return wiringTask }
+            let task = Task { [weak self] in
+                guard let self else { return }
+                await self.installCoordinatorCallbacks()
+            }
+            wiringTask = task
+            return task
         }
-        guard needsWire else { return }
+        await task.value
+    }
 
+    private func installCoordinatorCallbacks() async {
         _ = await coordinator.addStateChangeObserver { [weak self] state, voiceName in
             self?.handleCoordinatorState(state, voiceName: voiceName)
+        }
+        await coordinator.setOnPlaybackFailure { [weak self] failure in
+            self?.handleMidUtteranceFailure(failure)
+        }
+        let publishActivity = activityPublisher
+        await coordinator.setOnTerminalDiagnostic { diagnostic in
+            publishActivity(.voiceTerminal(diagnostic))
         }
     }
 
@@ -564,12 +588,14 @@ public final class VoiceSpeechController: @unchecked Sendable {
         case .idle:
             let (wasActive, shouldHideHUD) = lock.withLock { () -> (Bool, Bool) in
                 let active = isActivePlayback
-                let hideHUD = active && !suppressHUDForActiveUtterance
+                let aborted = didAbortActiveUtterance
+                let hideHUD = active && !suppressHUDForActiveUtterance && !aborted
                 isActivePlayback = false
                 isPlaybackPaused = false
                 activeGeneration = nil
                 activeText = ""
                 suppressHUDForActiveUtterance = false
+                didAbortActiveUtterance = false
                 return (active, hideHUD)
             }
             if wasActive {
@@ -584,6 +610,31 @@ public final class VoiceSpeechController: @unchecked Sendable {
         }
     }
 
+    private func handleMidUtteranceFailure(_ failure: SpeechSynthesisFailure) {
+        let (wasActive, shouldShowHUD) = lock.withLock { () -> (Bool, Bool) in
+            let active = isActivePlayback
+            let showHUD = !suppressHUDForActiveUtterance
+            isActivePlayback = false
+            isPlaybackPaused = false
+            activeGeneration = nil
+            activeText = ""
+            suppressHUDForActiveUtterance = false
+            didAbortActiveUtterance = true
+            return (active, showHUD)
+        }
+        if wasActive {
+            notifyStateObservers(false)
+        }
+        let message = localization.s(failure.localizationKey)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
+            if shouldShowHUD {
+                self.hudProvider()?.updateState(.error(message: message))
+            }
+        }
+    }
+
     private func handleCancellation() {
         lock.withLock {
             isActivePlayback = false
@@ -591,6 +642,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
             activeGeneration = nil
             activeText = ""
             suppressHUDForActiveUtterance = false
+            didAbortActiveUtterance = false
         }
         notifyStateObservers(false)
         Task { @MainActor in
@@ -606,6 +658,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
             activeGeneration = nil
             activeText = ""
             suppressHUDForActiveUtterance = false
+            didAbortActiveUtterance = false
             return showHUD
         }
         notifyStateObservers(false)

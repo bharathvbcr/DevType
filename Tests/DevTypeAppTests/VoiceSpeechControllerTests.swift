@@ -12,11 +12,16 @@ private final class AppTestSpeechBackend: SpeechSynthesizingBackend, @unchecked 
     private var pauseCountStorage = 0
     private var resumeCountStorage = 0
     private var stopCountStorage = 0
+    private var speakShouldSucceedStorage = true
 
     var speakCount: Int { lock.withLock { speakCountStorage } }
     var pauseCount: Int { lock.withLock { pauseCountStorage } }
     var resumeCount: Int { lock.withLock { resumeCountStorage } }
     var stopCount: Int { lock.withLock { stopCountStorage } }
+    var speakShouldSucceed: Bool {
+        get { lock.withLock { speakShouldSucceedStorage } }
+        set { lock.withLock { speakShouldSucceedStorage = newValue } }
+    }
 
     func setEventHandler(_ handler: (@Sendable (SessionGeneration, SpeechSynthesisDelegateEvent) -> Void)?) {
         lock.withLock { self.handler = handler }
@@ -40,8 +45,10 @@ private final class AppTestSpeechBackend: SpeechSynthesizingBackend, @unchecked 
         volume: Float,
         generation: SessionGeneration
     ) -> Bool {
-        lock.withLock { speakCountStorage += 1 }
-        return true
+        return lock.withLock {
+            speakCountStorage += 1
+            return speakShouldSucceedStorage
+        }
     }
 
     func pause() -> Bool {
@@ -83,6 +90,19 @@ private final class LockedSpeechCounter: @unchecked Sendable {
     }
 }
 
+private final class LockedSpeechValues<Element: Sendable>: @unchecked Sendable {
+    private let lock = UnfairLock()
+    private var storage: [Element] = []
+
+    func append(_ element: Element) {
+        lock.withLock { storage.append(element) }
+    }
+
+    var values: [Element] {
+        lock.withLock { storage }
+    }
+}
+
 @MainActor
 final class VoiceSpeechControllerTests: XCTestCase {
     /// Suspends the test so queued main-queue and main-actor work can run. A nested
@@ -116,15 +136,55 @@ final class VoiceSpeechControllerTests: XCTestCase {
         func stopObservingDefaultOutputChanges() {}
     }
 
+    private final class MutableOutputInspector: OutputDeviceInspecting, @unchecked Sendable {
+        private let lock = UnfairLock()
+        private var route: AudioDeviceRoute
+        private var onChange: (@Sendable (AudioDeviceRoute) -> Void)?
+
+        init(route: AudioDeviceRoute) {
+            self.route = route
+        }
+
+        func defaultOutputDevice() -> AudioObjectID? {
+            lock.withLock { route.deviceID }
+        }
+
+        func transportType(of device: AudioObjectID) -> UInt32? {
+            lock.withLock { route.deviceID == device ? route.transportType : nil }
+        }
+
+        func currentOutputRoute() -> AudioDeviceRoute {
+            lock.withLock { route }
+        }
+
+        func startObservingDefaultOutputChanges(_ onChange: @escaping @Sendable (AudioDeviceRoute) -> Void) {
+            lock.withLock { self.onChange = onChange }
+        }
+
+        func stopObservingDefaultOutputChanges() {
+            lock.withLock { self.onChange = nil }
+        }
+
+        func emitRouteChange(_ newRoute: AudioDeviceRoute) {
+            let callback = lock.withLock { () -> (@Sendable (AudioDeviceRoute) -> Void)? in
+                route = newRoute
+                return onChange
+            }
+            callback?(newRoute)
+        }
+    }
+
     private struct NoOpCuePlayer: VoiceSoundCuePlaying {
         func play(_ cue: VoiceSoundCue) async {
             _ = cue
         }
     }
 
-    private func makeArbitrator() -> VoiceAudioArbitrator {
+    private func makeArbitrator(
+        outputInspector: any OutputDeviceInspecting = StaticOutputInspector()
+    ) -> VoiceAudioArbitrator {
         VoiceAudioArbitrator(
-            outputInspector: StaticOutputInspector(),
+            outputInspector: outputInspector,
             readInputRoute: {
                 AudioDeviceRoute(deviceID: 11, transportType: kAudioDeviceTransportTypeBuiltIn)
             },
@@ -1010,5 +1070,302 @@ final class VoiceSpeechControllerTests: XCTestCase {
         XCTAssertFalse(speechController.isSpeaking)
         XCTAssertFalse(speechController.isPaused)
         XCTAssertEqual(backend.stopCount, 1)
+    }
+
+    func testOutputDeviceDisconnectShowsHUDErrorAnnouncesHighPriorityAndPublishesActivitySignal() async throws {
+        _ = NSApplication.shared
+        let savedLanguage = LocalizationManager.shared.language
+        LocalizationManager.shared.language = .en
+        defer {
+            LocalizationManager.shared.language = savedLanguage
+            DevTypeAccessibility.setSpeechPlaybackActive(false, source: "voiceSpeechController")
+        }
+        let loc = LocalizationManager.shared
+
+        let inspector = MutableOutputInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let arbitrator = makeArbitrator(outputInspector: inspector)
+        let backend = AppTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: arbitrator,
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" },
+            routeRecoveryDebounceNanoseconds: 10_000_000,
+            maximumRouteRecoveryAttempts: 2
+        )
+
+        var announcements: [(message: String, priority: NSAccessibilityPriorityLevel)] = []
+        let hud = VoiceHUDPanel(announcer: { message, priority in
+            announcements.append((message, priority))
+        })
+        defer { hud.hide() }
+
+        let publishedSignals = LockedSpeechValues<ActivitySignal>()
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud },
+            activityPublisher: { publishedSignals.append($0) }
+        )
+
+        var observedStates: [Bool] = []
+        let observerToken = speechController.addStateObserver { observedStates.append($0) }
+        defer { speechController.removeStateObserver(observerToken) }
+
+        let spokenText = "Confidential paragraph spoken while headphones are plugged in"
+        await speechController.speak(spokenText).value
+        await yieldMainActor(for: 0.08)
+
+        XCTAssertTrue(hud.isVisible)
+        XCTAssertTrue(speechController.isSpeaking)
+        XCTAssertTrue(DevTypeAccessibility.isSpeechPlaybackActive)
+
+        inspector.emitRouteChange(AudioDeviceRoute(deviceID: nil, transportType: nil))
+        let deadline = Date().addingTimeInterval(2)
+        while await coordinator.currentState != .idle && Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        await yieldMainActor(for: 0.1)
+
+        let expectedMessage = loc.s("voice.error.synthesisOutputInterrupted")
+        XCTAssertFalse(speechController.isSpeaking)
+        XCTAssertFalse(DevTypeAccessibility.isSpeechPlaybackActive)
+        XCTAssertEqual(observedStates, [true, false])
+        XCTAssertTrue(hud.isVisible, "VoiceHUDPanel must stay visible with an error banner after route abort")
+        XCTAssertFalse(hud.canBecomeKey, "Error banner must not steal key focus")
+        XCTAssertFalse(hud.canBecomeMain, "Error banner must not steal main window focus")
+        XCTAssertEqual(hud.accessibilityValue() as? String, expectedMessage)
+        XCTAssertTrue(
+            announcements.contains {
+                $0.message.contains(expectedMessage) && $0.priority == .high
+            },
+            "Route abort must trigger a high-priority VoiceOver announcement with the interruption message"
+        )
+
+        XCTAssertEqual(publishedSignals.values.count, 1)
+        guard case .voiceTerminal(let diagnostic) = publishedSignals.values.first else {
+            return XCTFail("Expected .voiceTerminal activity signal")
+        }
+        XCTAssertEqual(diagnostic.stage, .synthesis)
+        XCTAssertEqual(diagnostic.provider, .appleSpeechSynthesis)
+        XCTAssertEqual(diagnostic.code, .failure(.deviceChangeInterrupted))
+        XCTAssertEqual(diagnostic.recoverability, .userActionRequired)
+        XCTAssertFalse(
+            String(describing: diagnostic).contains(spokenText),
+            "Activity diagnostics must remain content-free"
+        )
+    }
+
+    func testRouteRecoveryExhaustionAndSpeakFailureShowLocalizedHUDErrorAndPublishDiagnostics() async throws {
+        _ = NSApplication.shared
+        let savedLanguage = LocalizationManager.shared.language
+        LocalizationManager.shared.language = .en
+        defer {
+            LocalizationManager.shared.language = savedLanguage
+            DevTypeAccessibility.setSpeechPlaybackActive(false, source: "voiceSpeechController")
+        }
+        let loc = LocalizationManager.shared
+
+        // 1. Exhausted route recovery retries -> voice.error.synthesisOutputInterrupted
+        let exhaustionInspector = MutableOutputInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let exhaustionCoordinator = SpeechSynthesisCoordinator(
+            backend: AppTestSpeechBackend(),
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makeArbitrator(outputInspector: exhaustionInspector),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" },
+            routeRecoveryDebounceNanoseconds: 10_000_000,
+            maximumRouteRecoveryAttempts: 0
+        )
+        let exhaustionHUD = VoiceHUDPanel()
+        defer { exhaustionHUD.hide() }
+        let exhaustionSignals = LockedSpeechValues<ActivitySignal>()
+        let exhaustionController = VoiceSpeechController(
+            coordinator: exhaustionCoordinator,
+            hudProvider: { exhaustionHUD },
+            activityPublisher: { exhaustionSignals.append($0) }
+        )
+
+        await exhaustionController.speak("Route retry exhaustion utterance").value
+        await yieldMainActor(for: 0.08)
+        exhaustionInspector.emitRouteChange(
+            AudioDeviceRoute(deviceID: 20, transportType: kAudioDeviceTransportTypeUSB)
+        )
+        let exhaustionDeadline = Date().addingTimeInterval(2)
+        while await exhaustionCoordinator.currentState != .idle && Date() < exhaustionDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        await yieldMainActor(for: 0.1)
+
+        XCTAssertTrue(exhaustionHUD.isVisible)
+        XCTAssertEqual(
+            exhaustionHUD.accessibilityValue() as? String,
+            loc.s("voice.error.synthesisOutputInterrupted")
+        )
+        XCTAssertEqual(exhaustionSignals.values.count, 1)
+        if case .voiceTerminal(let diagnostic) = exhaustionSignals.values.first {
+            XCTAssertEqual(diagnostic.stage, .synthesis)
+            XCTAssertEqual(diagnostic.code, .failure(.deviceChangeInterrupted))
+            XCTAssertEqual(diagnostic.recoverability, .notRecoverable)
+        } else {
+            XCTFail("Expected .voiceTerminal diagnostic on route recovery exhaustion")
+        }
+
+        // 2. Recovery backend.speak failure -> voice.error.synthesisFailed
+        let speakFailInspector = MutableOutputInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let speakFailBackend = AppTestSpeechBackend()
+        let speakFailCoordinator = SpeechSynthesisCoordinator(
+            backend: speakFailBackend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makeArbitrator(outputInspector: speakFailInspector),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" },
+            routeRecoveryDebounceNanoseconds: 10_000_000,
+            maximumRouteRecoveryAttempts: 2
+        )
+        let speakFailHUD = VoiceHUDPanel()
+        defer { speakFailHUD.hide() }
+        let speakFailSignals = LockedSpeechValues<ActivitySignal>()
+        let speakFailController = VoiceSpeechController(
+            coordinator: speakFailCoordinator,
+            hudProvider: { speakFailHUD },
+            activityPublisher: { speakFailSignals.append($0) }
+        )
+
+        await speakFailController.speak("Recovery backend speak failure utterance").value
+        await yieldMainActor(for: 0.08)
+        speakFailBackend.speakShouldSucceed = false
+        speakFailInspector.emitRouteChange(
+            AudioDeviceRoute(deviceID: 21, transportType: kAudioDeviceTransportTypeUSB)
+        )
+        let speakFailDeadline = Date().addingTimeInterval(2)
+        while await speakFailCoordinator.currentState != .idle && Date() < speakFailDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        await yieldMainActor(for: 0.1)
+
+        XCTAssertTrue(speakFailHUD.isVisible)
+        XCTAssertEqual(
+            speakFailHUD.accessibilityValue() as? String,
+            loc.s("voice.error.synthesisFailed")
+        )
+        XCTAssertEqual(speakFailSignals.values.count, 1)
+        if case .voiceTerminal(let diagnostic) = speakFailSignals.values.first {
+            XCTAssertEqual(diagnostic.stage, .synthesis)
+            XCTAssertEqual(diagnostic.code, .failure(.synthesisFailed))
+            XCTAssertEqual(diagnostic.recoverability, .notRecoverable)
+        } else {
+            XCTFail("Expected .voiceTerminal diagnostic on recovery speak failure")
+        }
+    }
+
+    func testRouteAbortDuringHUDSuppressedPreviewKeepsHUDHiddenAndPublishesTerminalDiagnostic() async throws {
+        _ = NSApplication.shared
+        defer { DevTypeAccessibility.setSpeechPlaybackActive(false, source: "voiceSpeechController") }
+
+        let inspector = MutableOutputInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let arbitrator = makeArbitrator(outputInspector: inspector)
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: AppTestSpeechBackend(),
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: arbitrator,
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" },
+            routeRecoveryDebounceNanoseconds: 10_000_000,
+            maximumRouteRecoveryAttempts: 2
+        )
+
+        var announcements: [String] = []
+        let hud = VoiceHUDPanel(announcer: { message, _ in
+            announcements.append(message)
+        })
+        defer { hud.hide() }
+
+        let publishedSignals = LockedSpeechValues<ActivitySignal>()
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud },
+            activityPublisher: { publishedSignals.append($0) }
+        )
+
+        await speechController.speak("Voice Preferences preview sample", suppressHUD: true).value
+        await yieldMainActor(for: 0.08)
+        XCTAssertFalse(hud.isVisible)
+        XCTAssertTrue(speechController.isSpeaking)
+
+        inspector.emitRouteChange(AudioDeviceRoute(deviceID: nil, transportType: nil))
+        let deadline = Date().addingTimeInterval(2)
+        while await coordinator.currentState != .idle && Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        await yieldMainActor(for: 0.1)
+
+        XCTAssertFalse(speechController.isSpeaking)
+        XCTAssertFalse(DevTypeAccessibility.isSpeechPlaybackActive)
+        XCTAssertFalse(hud.isVisible, "HUD must remain hidden during HUD-suppressed Preferences previews")
+        XCTAssertTrue(announcements.isEmpty)
+
+        let leaseActive = await arbitrator.isOutputLeaseActive
+        XCTAssertFalse(leaseActive)
+
+        XCTAssertEqual(publishedSignals.values.count, 1)
+        guard case .voiceTerminal(let diagnostic) = publishedSignals.values.first else {
+            return XCTFail("Expected .voiceTerminal diagnostic to be published even when HUD is suppressed")
+        }
+        XCTAssertEqual(diagnostic.stage, .synthesis)
+        XCTAssertEqual(diagnostic.code, .failure(.deviceChangeInterrupted))
+    }
+
+    func testStartTimeSecretRefusalPublishesSingleTerminalDiagnosticWithoutDuplicateHUDUpdates() async {
+        _ = NSApplication.shared
+        let savedLanguage = LocalizationManager.shared.language
+        LocalizationManager.shared.language = .en
+        defer { LocalizationManager.shared.language = savedLanguage }
+        let loc = LocalizationManager.shared
+
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: AppTestSpeechBackend(),
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+
+        var announcements: [(message: String, priority: NSAccessibilityPriorityLevel)] = []
+        let hud = VoiceHUDPanel(announcer: { message, priority in
+            announcements.append((message, priority))
+        })
+        defer { hud.hide() }
+
+        let publishedSignals = LockedSpeechValues<ActivitySignal>()
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud },
+            activityPublisher: { publishedSignals.append($0) }
+        )
+
+        await speechController.speak(secret: SecretModel(title: "Prod API Key")).value
+        await yieldMainActor(for: 0.08)
+
+        let expectedMessage = loc.s("voice.error.synthesisSecretRefused")
+        XCTAssertTrue(hud.isVisible)
+        XCTAssertEqual(hud.accessibilityValue() as? String, expectedMessage)
+        XCTAssertEqual(announcements.count, 1, "Start-time refusal must produce a single HUD error announcement")
+        XCTAssertEqual(announcements.first?.priority, .high)
+        XCTAssertTrue(announcements.first?.message.contains(expectedMessage) == true)
+
+        XCTAssertEqual(publishedSignals.values.count, 1)
+        guard case .voiceTerminal(let diagnostic) = publishedSignals.values.first else {
+            return XCTFail("Expected .voiceTerminal diagnostic on start-time refusal")
+        }
+        XCTAssertEqual(diagnostic.stage, .synthesis)
+        XCTAssertEqual(diagnostic.code, .failure(.synthesisSecretRefused))
     }
 }
