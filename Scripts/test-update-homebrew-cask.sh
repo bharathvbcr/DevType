@@ -36,7 +36,9 @@ SHIPPED_VERSION="$(sed -nE 's/^  version "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' "${SH
 if git -C "${ROOT}" rev-parse --git-dir >/dev/null 2>&1; then
   LATEST_TAG="$(git -C "${ROOT}" tag --merged HEAD --sort=-v:refname 'v[0-9]*.[0-9]*.[0-9]*' 2>/dev/null | sed -n '1p' || true)"
   if [[ -n "${LATEST_TAG}" && "${SHIPPED_VERSION}" != "${LATEST_TAG#v}" ]]; then
-    die "Casks/devtype.rb version (${SHIPPED_VERSION}) does not match latest reachable tag (${LATEST_TAG})"
+    # Advisory: the cask moves only after a tag's release DMG publishes
+    # (Scripts/verify-release-docs.sh --check-cask-parity is the fatal gate).
+    echo "warning: Casks/devtype.rb version (${SHIPPED_VERSION}) does not match latest reachable tag (${LATEST_TAG})" >&2
   fi
 fi
 
@@ -80,6 +82,9 @@ PARITY_REPO="${TMP}/parity-repo"
 mkdir -p "${PARITY_REPO}/Casks" \
          "${PARITY_REPO}/Sources/DevTypeAppCore" \
          "${PARITY_REPO}/Sources/ExpanderEngine/Sync" \
+         "${PARITY_REPO}/Sources/ExpanderEngine/Matching" \
+         "${PARITY_REPO}/Sources/ExpanderEngine/Updates" \
+         "${PARITY_REPO}/.github/workflows" \
          "${PARITY_REPO}/docs"
 cp "${ROOT}/Casks/devtype.rb" "${PARITY_REPO}/Casks/devtype.rb"
 cp "${ROOT}/docs/capabilities.json" "${PARITY_REPO}/docs/capabilities.json"
@@ -89,12 +94,23 @@ cp "${ROOT}/Sources/DevTypeAppCore/ShortcutReferenceWindowController.swift" \
    "${PARITY_REPO}/Sources/DevTypeAppCore/ShortcutReferenceWindowController.swift"
 cp "${ROOT}/Sources/DevTypeAppCore/ShortcutRecorder.swift" \
    "${PARITY_REPO}/Sources/DevTypeAppCore/ShortcutRecorder.swift"
+cp "${ROOT}/Sources/DevTypeAppCore/PermissionOnboardingController.swift" \
+   "${PARITY_REPO}/Sources/DevTypeAppCore/PermissionOnboardingController.swift"
 cp "${ROOT}/Sources/ExpanderEngine/Sync/SnippetImporter.swift" \
    "${PARITY_REPO}/Sources/ExpanderEngine/Sync/SnippetImporter.swift"
+cp "${ROOT}/Sources/ExpanderEngine/Matching/ParameterizedTrigger.swift" \
+   "${PARITY_REPO}/Sources/ExpanderEngine/Matching/ParameterizedTrigger.swift"
+cp "${ROOT}/Sources/ExpanderEngine/Updates/UpdatePreferences.swift" \
+   "${PARITY_REPO}/Sources/ExpanderEngine/Updates/UpdatePreferences.swift"
+cp "${ROOT}/.github/workflows/release.yml" "${PARITY_REPO}/.github/workflows/release.yml"
 cp "${ROOT}/README.md" "${PARITY_REPO}/README.md"
+cp "${ROOT}/SECURITY.md" "${PARITY_REPO}/SECURITY.md"
 cp "${ROOT}/SUPPORT.md" "${PARITY_REPO}/SUPPORT.md"
 cp "${ROOT}/CHANGELOG.md" "${PARITY_REPO}/CHANGELOG.md"
+cp "${ROOT}/docs/README.md" "${PARITY_REPO}/docs/README.md"
 cp "${ROOT}/docs/USER_GUIDE.md" "${PARITY_REPO}/docs/USER_GUIDE.md"
+cp "${ROOT}/docs/PERMISSIONS_GUIDE.md" "${PARITY_REPO}/docs/PERMISSIONS_GUIDE.md"
+cp "${ROOT}/docs/MACRO_REFERENCE.md" "${PARITY_REPO}/docs/MACRO_REFERENCE.md"
 cp "${ROOT}/docs/index.html" "${PARITY_REPO}/docs/index.html"
 
 CAP_VERSION="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["version"])' "${PARITY_REPO}/docs/capabilities.json")"
@@ -120,11 +136,13 @@ if [[ "${SHIPPED_VERSION}" != "${CAP_VERSION}" ]]; then
   fi
 fi
 
-# Default run fails if a newer reachable tag exists that Casks/devtype.rb does not match.
+# A newer reachable tag the cask does not match (its release DMG not yet published, or the
+# cask PR still open) warns on the default run instead of turning CI red.
 git -C "${PARITY_REPO}" tag "v9.9.9"
-if "${ROOT}/Scripts/verify-release-docs.sh" "${PARITY_REPO}" >/dev/null 2>&1; then
-  die "verify-release-docs.sh should fail when Casks/devtype.rb does not match latest reachable tag"
-fi
+TAG_LAG_OUT="$("${ROOT}/Scripts/verify-release-docs.sh" "${PARITY_REPO}" 2>&1)" \
+  || die "verify-release-docs.sh default run should only warn when Casks/devtype.rb lags the latest reachable tag"
+grep -q "warning: Casks/devtype.rb version '${SHIPPED_VERSION}' does not match latest reachable release tag 'v9.9.9'" <<<"${TAG_LAG_OUT}" \
+  || die "default run did not warn about Casks/devtype.rb lagging the latest reachable tag"
 git -C "${PARITY_REPO}" tag -d "v9.9.9" >/dev/null
 
 # Updating Casks/devtype.rb to match docs/capabilities.json makes --check-cask-parity pass.

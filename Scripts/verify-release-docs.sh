@@ -583,9 +583,15 @@ if check_cask_parity or (not tag and cask_path.is_file()):
                 if latest_tag and re.fullmatch(r"v\d+\.\d+\.\d+", latest_tag):
                     latest_tag_version = latest_tag[1:]
                     if cask_version != latest_tag_version:
-                        fail(
-                            f"Casks/devtype.rb version '{cask_version}' does not match "
-                            f"latest reachable release tag '{latest_tag}'"
+                        # Advisory on the default run: the cask can only move once a tagged
+                        # release's DMG is published, so a tag whose release has not
+                        # published (or whose cask PR is still open) must not turn CI red.
+                        # --check-cask-parity is the fatal gate.
+                        print(
+                            f"warning: Casks/devtype.rb version '{cask_version}' does not match "
+                            f"latest reachable release tag '{latest_tag}'; run with "
+                            "--check-cask-parity to enforce",
+                            file=sys.stderr,
                         )
                 if isinstance(version, str) and cask_version != version:
                     cask_tuple = tuple(int(p) for p in cask_version.split("."))
