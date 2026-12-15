@@ -116,10 +116,12 @@ public final class SnippetStore {
     )
 
     public let secretStore: SecretStore
-    /// The mute list and portable preferences that travel inside a `.devtype` package. Injected so
-    /// a relocation moves this store's own sidecars (tests pass private instances, never `.shared`).
+    /// The mute list, portable preferences, and delivery rules that travel inside a `.devtype`
+    /// package. Injected so a relocation moves this store's own sidecars (tests pass private
+    /// instances, never `.shared`).
     let muteStore: AppMuteStore
     let preferencesStore: SyncedPreferencesStore
+    let injectionPolicyStore: AppInjectionPolicyStore
     /// See `purgeOrphanSecrets`: off for partial / scratch stores, on for `shared`.
     let secretPurgeEnabled: Bool
 
@@ -551,12 +553,18 @@ public final class SnippetStore {
     }
 
     public struct Location: Equatable {
-        public let fileURL: URL
+        public let libraryLocation: LibraryLocation
+        public var fileURL: URL { libraryLocation.storageURL }
         /// User explicitly chose this path (iCloud sync folder, Link, Save As).
         public let expectsExistingLibrary: Bool
 
+        public init(libraryLocation: LibraryLocation, expectsExistingLibrary: Bool) {
+            self.libraryLocation = libraryLocation
+            self.expectsExistingLibrary = expectsExistingLibrary
+        }
+
         public init(fileURL: URL, expectsExistingLibrary: Bool) {
-            self.fileURL = fileURL
+            self.libraryLocation = LibraryLocation.resolve(from: fileURL)
             self.expectsExistingLibrary = expectsExistingLibrary
         }
     }
@@ -730,7 +738,8 @@ public final class SnippetStore {
     /// Count only: account identifiers and values never cross the SecretStore boundary.
     var _pendingSecretCleanupCount = 0
 
-    var fileURL: URL
+    var libraryLocation: LibraryLocation
+    var fileURL: URL { libraryLocation.storageURL }
     var expectsExistingLibrary: Bool
     /// Absent-library examples are written in `loadGroupsUnlocked` only when this is true.
     /// A caller that may reject its first mutation sets this false so the examples stay
@@ -751,6 +760,8 @@ public final class SnippetStore {
     )
     let conflictRecoveryPruneLock = NSLock()
     var _lastConflictRecoveryPrune: LibraryConflictRecovery.PruneReport?
+    /// Test seam for injecting synthetic `NSFileVersion` conflict snapshots in unit tests.
+    var iCloudConflictVersionsProvider: (URL) -> [CapturedICloudVersion] = SnippetStore.defaultICloudConflictVersions(at:)
 
     let watcherFactory: (URL) -> StoreWatching?
     var watcher: StoreWatching?
@@ -851,24 +862,28 @@ public final class SnippetStore {
         return _lastLoadIssue
     }
 
+    public var activeLibraryLocation: LibraryLocation { libraryLocation }
+
     public var activeLocationURL: URL { fileURL }
 
     public var layoutMode: LibraryLayoutMode {
-        LibraryDirectoryFormat.isDirectoryLibrary(at: fileURL) ? .directory : .monolithicFile
+        libraryLocation.isDirectory || LibraryDirectoryFormat.isDirectoryLibrary(at: fileURL)
+            ? .directory
+            : .monolithicFile
     }
 
     /// The active `.devtype` package directory when the store is backed by a package bundle,
     /// or `nil` for local default and legacy loose-file locations.
-    public var activePackageURL: URL? { LibraryPackage.packageURL(forLibraryFile: fileURL) }
+    public var activePackageURL: URL? { libraryLocation.packageURL }
 
     /// User-facing location URL: the `.devtype` package bundle when synced as a package,
     /// otherwise the raw `snippets.json` / legacy `.json` file URL.
-    public var activeDisplayLocationURL: URL { activePackageURL ?? fileURL }
+    public var activeDisplayLocationURL: URL { libraryLocation.displayURL }
 
     /// True when the store is currently linked to a legacy loose `snippets.json` / `DevType-snippets.json`
     /// sync file outside a `.devtype` package bundle and can be migrated.
     public var isUsingLegacyLooseSyncLocation: Bool {
-        expectsExistingLibrary && LibraryPackage.isLegacyLooseSnippetsLocation(fileURL)
+        expectsExistingLibrary && libraryLocation.isLegacyLooseSnippetsLocation
     }
 
     public var isUsingConfiguredLocation: Bool { expectsExistingLibrary }
@@ -886,35 +901,41 @@ public final class SnippetStore {
         defaults: UserDefaults = .standard
     ) -> Location {
         if let dir = environment[storeDirEnvKey], !dir.isEmpty {
+            let fileURL = URL(fileURLWithPath: dir, isDirectory: true)
+                .appendingPathComponent("snippets.json")
             return Location(
-                fileURL: URL(fileURLWithPath: dir, isDirectory: true)
-                    .appendingPathComponent("snippets.json"),
+                libraryLocation: .monolithicFile(fileURL),
                 expectsExistingLibrary: false
             )
         }
         if let path = defaults.string(forKey: DeviceStateKey.storeLocationPath), !path.isEmpty {
-            let resolved = LibraryPackage.resolveSnippetsFileURL(from: URL(fileURLWithPath: path))
-            return Location(fileURL: resolved, expectsExistingLibrary: true)
+            let resolved = LibraryLocation.resolve(from: URL(fileURLWithPath: path))
+            return Location(libraryLocation: resolved, expectsExistingLibrary: true)
         }
         return Location(
-            fileURL: defaultLocalSupportDirectory.appendingPathComponent("snippets.json"),
+            libraryLocation: .monolithicFile(
+                defaultLocalSupportDirectory.appendingPathComponent("snippets.json")
+            ),
             expectsExistingLibrary: false
         )
     }
 
     static func defaultWatcherFactory(_ fileURL: URL) -> StoreWatching? {
-        if LibraryDirectoryFormat.isDirectoryLibrary(at: fileURL) {
-            let rootWatcher = DirectoryWatcher(directoryURL: fileURL)
-            let groupsWatcher = DirectoryWatcher(directoryURL: LibraryDirectoryFormat.groupsDirectoryURL(in: fileURL))
+        let location = LibraryLocation.resolve(from: fileURL)
+        if location.isDirectory {
+            let rootWatcher = DirectoryWatcher(directoryURL: location.rootDirectory)
+            let groupsWatcher = DirectoryWatcher(
+                directoryURL: LibraryDirectoryFormat.groupsDirectoryURL(in: location.rootDirectory)
+            )
             var watchers: [StoreWatching] = [rootWatcher, groupsWatcher]
-            if isUbiquitousLocation(fileURL) {
-                watchers.append(MetadataQueryWatcher(fileURL: fileURL))
+            if isUbiquitousLocation(location.storageURL) {
+                watchers.append(MetadataQueryWatcher(fileURL: location.storageURL))
             }
             return CompositeWatcher(watchers)
         }
-        let directoryWatcher = DirectoryWatcher(directoryURL: fileURL.deletingLastPathComponent())
-        guard isUbiquitousLocation(fileURL) else { return directoryWatcher }
-        return CompositeWatcher([directoryWatcher, MetadataQueryWatcher(fileURL: fileURL)])
+        let directoryWatcher = DirectoryWatcher(directoryURL: location.rootDirectory)
+        guard isUbiquitousLocation(location.storageURL) else { return directoryWatcher }
+        return CompositeWatcher([directoryWatcher, MetadataQueryWatcher(fileURL: location.storageURL)])
     }
 
     static func isUbiquitousLocation(_ fileURL: URL) -> Bool {
@@ -938,10 +959,10 @@ public final class SnippetStore {
     /// Tests and harnesses: pass a temp-file URL; omit for default Application Support location.
     public convenience init(fileURL: URL? = nil, deviceDefaults: UserDefaults = .standard) {
         if let fileURL {
-            let parent = fileURL.deletingLastPathComponent()
-            try? FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+            let resolved = LibraryLocation.resolve(from: fileURL)
+            try? FileManager.default.createDirectory(at: resolved.rootDirectory, withIntermediateDirectories: true)
             self.init(
-                location: Location(fileURL: fileURL, expectsExistingLibrary: false),
+                location: Location(libraryLocation: resolved, expectsExistingLibrary: false),
                 deviceDefaults: deviceDefaults,
                 watcherFactory: { _ in nil }
             )
@@ -965,17 +986,19 @@ public final class SnippetStore {
         maintainsSecretCleanupHold: Bool? = nil,
         secretCleanupHoldDirectory: URL = SnippetStore.defaultSecretCleanupHoldDirectory,
         muteStore: AppMuteStore = .shared,
-        preferencesStore: SyncedPreferencesStore = .shared
+        preferencesStore: SyncedPreferencesStore = .shared,
+        injectionPolicyStore: AppInjectionPolicyStore = .shared
     ) {
         self.secretStore = secretStore
         self.muteStore = muteStore
         self.preferencesStore = preferencesStore
+        self.injectionPolicyStore = injectionPolicyStore
         self.secretPurgeEnabled = secretPurgeEnabled
         // Every store that owns the user's library keeps the record, whether or not it purges:
         // the CLI writes the library too, and the app must still see the hold afterwards.
         self.secretCleanupHoldDirectory = (maintainsSecretCleanupHold ?? secretPurgeEnabled)
             ? secretCleanupHoldDirectory : nil
-        self.fileURL = location.fileURL
+        self.libraryLocation = location.libraryLocation
         self.expectsExistingLibrary = location.expectsExistingLibrary
         self.persistAbsentLibrarySeed = persistAbsentLibrarySeed
         self.deviceDefaults = deviceDefaults
@@ -1015,8 +1038,8 @@ public final class SnippetStore {
 
         self.watcher = watcherFactory(fileURL)
         startWatching()
-        Self.setActiveLibraryDirectory(fileURL.deletingLastPathComponent())
-        if loaded.decodeSucceeded, LibraryPackage.isPackageURL(fileURL.deletingLastPathComponent()) {
+        Self.setActiveLibraryDirectory(libraryLocation.rootDirectory)
+        if loaded.decodeSucceeded, libraryLocation.packageURL != nil {
             ImageAttachmentStore.shared.prefetchReferencedImages(in: loaded.groups)
         }
         // Deferred, backup-aware image GC: once pruning drops the last backup that references an

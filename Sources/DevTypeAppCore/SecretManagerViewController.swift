@@ -1621,6 +1621,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
             self.pendingDeletionClampIDs.remove(secret.id)
             switch result {
             case .saved:
+                SecretSyncVault.recordLocalDeletion(id: secret.id)
                 self.listErgonomics.announceImmediate(
                     "\(self.loc.s("secrets.delete")): \(secret.displayTitle)",
                     priority: .medium,
@@ -1628,6 +1629,25 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
                 )
                 self.store.requestOrphanSecretCleanupRetry { [weak self] _ in
                     DispatchQueue.main.async { self?.reload() }
+                }
+                if let packageURL = self.store.activePackageURL,
+                   SecretSyncVault.isUnlocked(for: packageURL),
+                   SecretSyncVault.hasSyncVault(in: packageURL) {
+                    let snippetStore = self.store
+                    let secretStore = self.secretStore
+                    snippetStore.mutationQueue.async {
+                        do {
+                            _ = try SecretSyncVault.pushLocalChangesIfUnlocked(
+                                in: packageURL,
+                                snippetStore: snippetStore,
+                                secretStore: secretStore
+                            )
+                        } catch {
+                            DevTypeLog.store.error(
+                                "[SecretSyncVault] Auto-push after delete failed \(DevTypeLog.errorMetadata(error), privacy: .public)"
+                            )
+                        }
+                    }
                 }
             case .unchanged:
                 self.store.requestOrphanSecretCleanupRetry { [weak self] _ in

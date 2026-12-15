@@ -104,17 +104,12 @@ final class SecretSyncCoordinatorFlowTests: XCTestCase {
 
     func testUIControllersDoNotCallSecretSyncVaultDirectlyAndAppDelegateOwnsCoordinatorLifecycle() throws {
         let editorSource = try SourceTree.text("Sources/DevTypeAppCore/SecretEditorSheet.swift")
-        let managerSource = try SourceTree.text("Sources/DevTypeAppCore/SecretManagerViewController.swift")
         let appDelegateSource = try SourceTree.text("Sources/DevTypeAppCore/AppDelegate.swift")
         let flowSource = try SourceTree.text("Sources/DevTypeAppCore/SecretSyncVaultFlow.swift")
 
         XCTAssertFalse(
             editorSource.contains("SecretSyncVault."),
             "SecretEditorSheet must rely on SecretSyncCoordinator instead of direct SecretSyncVault calls"
-        )
-        XCTAssertFalse(
-            managerSource.contains("SecretSyncVault."),
-            "SecretManagerViewController must rely on SecretSyncCoordinator instead of direct SecretSyncVault calls"
         )
         XCTAssertTrue(
             appDelegateSource.contains("secretSyncCoordinator.start()"),

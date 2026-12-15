@@ -167,7 +167,23 @@ public enum SecretSyncVault {
     /// Process-memory-only state. Never persisted to disk, packages, or `UserDefaults`.
     private static let sessionLock = NSLock()
     private static var unlockedPassphrasesByPackagePath: [String: String] = [:]
+    private static var lastKnownVaultDigestByPackagePath: [String: Data] = [:]
     private static var localTombstonesByID: [UUID: Date] = [:]
+    /// Serializes every read-merge-write of `secrets.syncvault` in this process. Pushes start
+    /// from the edit path (`mutationQueue`), the external-change watcher (`coalesceQueue`), the
+    /// Secrets window and Preferences (global queues); without one owner two reconciles could read
+    /// the same vault and the second write would drop the first one's records. Recursive because
+    /// `pushLocalChangesIfUnlocked` reconciles through `reconcileFromPackage`. Never held while
+    /// waiting on the main thread; callers already run off-main and outside `rmwLock`.
+    private static let reconciliationLock = NSRecursiveLock()
+    /// Test seam: called with `true` when a vault reconciliation starts and `false` when it ends.
+    static var reconciliationProbe: ((_ entering: Bool) -> Void)?
+
+    private static func serializedReconciliation<T>(_ body: () throws -> T) rethrows -> T {
+        reconciliationLock.lock()
+        defer { reconciliationLock.unlock() }
+        return try body()
+    }
 
     public static func isUnlocked(for packageURL: URL) -> Bool {
         let key = packageURL.standardizedFileURL.path
@@ -180,9 +196,12 @@ public enum SecretSyncVault {
         sessionLock.lock()
         defer { sessionLock.unlock() }
         if let packageURL {
-            unlockedPassphrasesByPackagePath.removeValue(forKey: packageURL.standardizedFileURL.path)
+            let key = packageURL.standardizedFileURL.path
+            unlockedPassphrasesByPackagePath.removeValue(forKey: key)
+            lastKnownVaultDigestByPackagePath.removeValue(forKey: key)
         } else {
             unlockedPassphrasesByPackagePath.removeAll()
+            lastKnownVaultDigestByPackagePath.removeAll()
         }
     }
 
@@ -198,10 +217,49 @@ public enum SecretSyncVault {
         return localTombstonesByID
     }
 
+    public static func lastKnownVaultDigest(for packageURL: URL) -> Data? {
+        let key = packageURL.standardizedFileURL.path
+        sessionLock.lock()
+        defer { sessionLock.unlock() }
+        return lastKnownVaultDigestByPackagePath[key]
+    }
+
+    /// Returns the SHA256 digest of `secrets.syncvault` on disk in `packageURL`,
+    /// or `nil` if the vault file does not exist or cannot be read within `maximumVaultBytes`.
+    public static func currentVaultDigest(in packageURL: URL) -> Data? {
+        guard hasSyncVault(in: packageURL),
+              let data = try? readEncryptedVault(in: packageURL) else {
+            return nil
+        }
+        return sha256Digest(of: data)
+    }
+
+    /// Returns `true` when `packageURL` is unlocked in this session, has a `secrets.syncvault`
+    /// on disk, and its on-disk SHA256 digest differs from the last written or reconciled digest.
+    public static func hasExternalVaultChange(in packageURL: URL) -> Bool {
+        guard isUnlocked(for: packageURL),
+              let onDisk = currentVaultDigest(in: packageURL) else {
+            return false
+        }
+        return onDisk != lastKnownVaultDigest(for: packageURL)
+    }
+
     static func resetSessionForTesting() {
         sessionLock.lock()
         unlockedPassphrasesByPackagePath.removeAll()
+        lastKnownVaultDigestByPackagePath.removeAll()
         localTombstonesByID.removeAll()
+        sessionLock.unlock()
+    }
+
+    private static func sha256Digest(of data: Data) -> Data {
+        Data(SHA256.hash(data: data))
+    }
+
+    private static func rememberVaultDigest(_ digest: Data, for packageURL: URL) {
+        let key = packageURL.standardizedFileURL.path
+        sessionLock.lock()
+        lastKnownVaultDigestByPackagePath[key] = digest
         sessionLock.unlock()
     }
 
@@ -434,11 +492,16 @@ public enum SecretSyncVault {
         if coordinationError != nil || writeError != nil {
             throw SyncError.ioFailed
         }
+        rememberVaultDigest(sha256Digest(of: data), for: packageURL)
     }
 
     /// Removes `secrets.syncvault` from `packageURL` without touching any local secrets in
     /// `ConsolidatedSecretBackingStore` or `SnippetStore`.
     public static func disableSync(in packageURL: URL) throws {
+        try serializedReconciliation { try removeSyncVault(in: packageURL) }
+    }
+
+    private static func removeSyncVault(in packageURL: URL) throws {
         lock(packageURL: packageURL)
         let target = vaultURL(in: packageURL)
         let fm = FileManager.default
@@ -581,17 +644,42 @@ public enum SecretSyncVault {
         if resolvedSecretStore.vaultHealth().isKeyLossOrMismatch {
             throw SyncError.vaultRecoveryRequired
         }
+        return try serializedReconciliation {
+            try enableSyncSerialized(
+                in: packageURL,
+                passphrase: passphrase,
+                snippetStore: snippetStore,
+                secretStore: resolvedSecretStore,
+                iterations: iterations,
+                now: now,
+                additionalTombstones: additionalTombstones
+            )
+        }
+    }
 
+    private static func enableSyncSerialized(
+        in packageURL: URL,
+        passphrase: String,
+        snippetStore: SnippetStore,
+        secretStore resolvedSecretStore: SecretStore,
+        iterations: Int,
+        now: Date,
+        additionalTombstones: [UUID: Date]
+    ) throws -> ReconciliationResult {
         let remotePayload: SyncPayload?
+        let remoteVaultDigest: Data?
         if hasSyncVault(in: packageURL) {
             let existingData = try readEncryptedVault(in: packageURL)
             remotePayload = try decrypt(existingData, passphrase: passphrase)
+            remoteVaultDigest = sha256Digest(of: existingData)
         } else {
             remotePayload = nil
+            remoteVaultDigest = nil
         }
 
         let result = try applyAndPublish(
             remotePayload: remotePayload,
+            remoteVaultDigest: remoteVaultDigest,
             packageURL: packageURL,
             passphrase: passphrase,
             snippetStore: snippetStore,
@@ -624,21 +712,24 @@ public enum SecretSyncVault {
             throw SyncError.vaultRecoveryRequired
         }
 
-        let encrypted = try readEncryptedVault(in: packageURL)
-        let remotePayload = try decrypt(encrypted, passphrase: passphrase)
-        let result = try applyAndPublish(
-            remotePayload: remotePayload,
-            packageURL: packageURL,
-            passphrase: passphrase,
-            snippetStore: snippetStore,
-            secretStore: resolvedSecretStore,
-            iterations: iterations,
-            forceWrite: false,
-            now: now,
-            additionalTombstones: additionalTombstones
-        )
-        rememberPassphrase(passphrase, for: packageURL)
-        return result
+        return try serializedReconciliation {
+            let encrypted = try readEncryptedVault(in: packageURL)
+            let remotePayload = try decrypt(encrypted, passphrase: passphrase)
+            let result = try applyAndPublish(
+                remotePayload: remotePayload,
+                remoteVaultDigest: sha256Digest(of: encrypted),
+                packageURL: packageURL,
+                passphrase: passphrase,
+                snippetStore: snippetStore,
+                secretStore: resolvedSecretStore,
+                iterations: iterations,
+                forceWrite: false,
+                now: now,
+                additionalTombstones: additionalTombstones
+            )
+            rememberPassphrase(passphrase, for: packageURL)
+            return result
+        }
     }
 
     /// If `packageURL` is unlocked in process memory and has a `secrets.syncvault`, reconciles
@@ -653,19 +744,21 @@ public enum SecretSyncVault {
         now: Date = Date(),
         additionalTombstones: [UUID: Date] = [:]
     ) throws -> ReconciliationResult? {
-        guard hasSyncVault(in: packageURL),
-              let passphrase = cachedPassphrase(for: packageURL) else {
-            return nil
+        try serializedReconciliation {
+            guard hasSyncVault(in: packageURL),
+                  let passphrase = cachedPassphrase(for: packageURL) else {
+                return nil
+            }
+            return try reconcileFromPackage(
+                at: packageURL,
+                passphrase: passphrase,
+                snippetStore: snippetStore,
+                secretStore: secretStore,
+                iterations: iterations,
+                now: now,
+                additionalTombstones: additionalTombstones
+            )
         }
-        return try reconcileFromPackage(
-            at: packageURL,
-            passphrase: passphrase,
-            snippetStore: snippetStore,
-            secretStore: secretStore,
-            iterations: iterations,
-            now: now,
-            additionalTombstones: additionalTombstones
-        )
     }
 
     /// If `packageURL` is unlocked in process memory and has a `secrets.syncvault`, reconciles
@@ -693,6 +786,7 @@ public enum SecretSyncVault {
 
     private static func applyAndPublish(
         remotePayload: SyncPayload?,
+        remoteVaultDigest: Data?,
         packageURL: URL,
         passphrase: String,
         snippetStore: SnippetStore,
@@ -702,6 +796,9 @@ public enum SecretSyncVault {
         now: Date,
         additionalTombstones: [UUID: Date]
     ) throws -> ReconciliationResult {
+        let probe = reconciliationProbe
+        probe?(true)
+        defer { probe?(false) }
         let localSecrets = snippetStore.loadSecrets()
         let localValues = secretStore.exportVaultValues(for: localSecrets.map(\.id))
         var tombstones = localTombstones()
@@ -736,6 +833,8 @@ public enum SecretSyncVault {
                 now: now
             )
             try writeEncryptedVault(sealed, in: packageURL)
+        } else if let remoteVaultDigest {
+            rememberVaultDigest(remoteVaultDigest, for: packageURL)
         }
 
         return ReconciliationResult(

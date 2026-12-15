@@ -383,8 +383,10 @@ public final class SecretSyncCoordinator {
     public func syncNow(
         in packageURL: URL,
         secretStore: SecretStore? = nil,
+        iterations: Int? = nil,
         completion: @escaping (Result<SecretSyncVault.ReconciliationResult, Error>) -> Void
     ) {
+        let resolvedIterations = iterations ?? self.iterations
         cancelPendingDebouncedPush()
         syncQueue.async { [weak self] in
             guard let self else { return }
@@ -395,7 +397,7 @@ public final class SecretSyncCoordinator {
                     in: packageURL,
                     snippetStore: self.store,
                     secretStore: secretStore,
-                    iterations: self.iterations,
+                    iterations: resolvedIterations,
                     now: self.nowProvider(),
                     additionalTombstones: tombstones
                 ) else {

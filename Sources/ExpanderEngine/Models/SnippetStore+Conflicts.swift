@@ -12,9 +12,45 @@ extension SnippetStore {
         return _pendingConflicts
     }
 
+    /// Snapshot of an unresolved `NSFileVersion` conflict captured for folding and removal.
+    struct CapturedICloudVersion {
+        let url: URL
+        let modificationDate: Date?
+        let deviceName: String?
+        let remove: () throws -> Void
+    }
+
+    enum ConflictFoldError: LocalizedError, Equatable {
+        case unreadable(fileName: String)
+        case unsupportedSchemaVersion(fileName: String, version: Int, maxSupported: Int)
+        case invalidFormat(fileName: String)
+
+        var errorDescription: String? {
+            switch self {
+            case .unreadable(let fileName):
+                return "Could not read conflict version at \(fileName)."
+            case .unsupportedSchemaVersion(let fileName, let version, let maxSupported):
+                return "Conflict version at \(fileName) uses newer schema version \(version) (maximum supported is \(maxSupported))."
+            case .invalidFormat(let fileName):
+                return "Could not decode conflict version at \(fileName)."
+            }
+        }
+    }
+
+    static func defaultICloudConflictVersions(at url: URL) -> [CapturedICloudVersion] {
+        (NSFileVersion.unresolvedConflictVersionsOfItem(at: url) ?? []).map { version in
+            CapturedICloudVersion(
+                url: version.url,
+                modificationDate: version.modificationDate,
+                deviceName: version.localizedNameOfSavingComputer,
+                remove: { try version.remove() }
+            )
+        }
+    }
+
     /// Re-queries the file system rather than using the cached snapshot.
     public func unresolvedConflicts() -> [ConflictVersion] {
-        Self.unresolvedConflicts(at: fileURL)
+        Self.unresolvedConflicts(at: fileURL, iCloudVersions: iCloudConflictVersionsProvider)
     }
 
     public enum ConflictChoice { case local, remote, merge }
@@ -44,14 +80,21 @@ extension SnippetStore {
         resolveConflicts(keeping: .remote).didAdopt
     }
 
-    /// Computes a snippet-level diff between the active local library and the first unresolved
-    /// remote conflict candidate (iCloud version, provider conflict copy, or Git conflict
-    /// theirs-side). Safe to call off the main thread.
+    /// Computes a snippet-level diff between the active local library and the chronological fold
+    /// of all unresolved remote conflict candidates (iCloud versions, provider conflict copies,
+    /// or Git conflict theirs-sides). Returns `nil` if there are no unresolved conflicts or if
+    /// any conflict version fails to decode or exceeds `SnippetDocument.currentSchemaVersion`, so
+    /// callers fall back to an alert rather than presenting a partial diff. Safe to call off the
+    /// main thread.
     public func previewConflictDiff() -> LibraryDiff? {
         let conflicts = unresolvedConflicts()
-        guard let first = conflicts.first else { return nil }
+        guard !conflicts.isEmpty else { return nil }
         let localGroups = loadGroups()
-        guard let remoteDocument = decodeConflictCandidateDocument(for: first, baseline: localGroups) else {
+        guard let remoteDocument = try? foldConflictVersions(
+            conflicts,
+            initial: nil,
+            baseline: localGroups
+        ) else {
             return nil
         }
         return LibraryDiff.compute(from: localGroups, to: remoteDocument.transactionGroups)
@@ -88,7 +131,7 @@ extension SnippetStore {
     }
 
     private func resolveConflictsSerialized(keeping choice: ConflictChoice) -> ConflictResolutionOutcome {
-        let detected = Self.unresolvedConflicts(at: fileURL)
+        let detected = unresolvedConflicts()
         let isDirectory = LibraryDirectoryFormat.isDirectoryLibrary(at: fileURL)
         let hasOnlyMonolithicICloud = !isDirectory
             && !detected.isEmpty
@@ -99,36 +142,64 @@ extension SnippetStore {
         }
 
         let localDocument = SnippetDocument(groups: Self.sanitizeGroups(loadGroups()))
-        let local: Data?
-        do {
-            switch choice {
-            case .local:
-                local = try Self.encodeLibrary(localDocument.transactionGroups)
-            case .remote:
-                local = nil
-            case .merge:
-                if let first = detected.first,
-                   let remoteDoc = decodeConflictCandidateDocument(for: first, baseline: localDocument.transactionGroups) {
-                    let merged = LibraryDiff.merge(local: localDocument, remote: remoteDoc)
-                    local = try Self.encodeLibrary(merged.transactionGroups)
-                } else {
-                    local = try Self.encodeLibrary(localDocument.transactionGroups)
-                }
-            }
-        } catch { return .adoptionFailed(error.localizedDescription, recoveryURL: nil) }
-        // Keeping the local or merged version writes these exact bytes outside `coordinatedReplace`;
-        // fingerprint them first so the cleanup hold knows the file as DevType's own.
-        if let local { noteOwnLibraryWrite(local, at: fileURL) }
         var result: LibraryConflictRecovery.Outcome?
         var coordinationError: NSError?
         let coordinator = NSFileCoordinator(filePresenter: nil)
         coordinator.coordinate(writingItemAt: fileURL, options: [.forReplacing], error: &coordinationError) { url in
-            let versions = (NSFileVersion.unresolvedConflictVersionsOfItem(at: url) ?? []).map { version in
-                LibraryConflictRecovery.Version(url: version.url, remove: { try version.remove() })
+            let capturedVersions = iCloudConflictVersionsProvider(url)
+            let conflictVersions = capturedVersions.map { version in
+                ConflictVersion(
+                    url: version.url,
+                    modificationDate: version.modificationDate,
+                    deviceName: version.deviceName,
+                    source: .iCloud,
+                    groupName: nil,
+                    targetFileURL: url
+                )
+            }
+            let localCandidate: Data?
+            do {
+                switch choice {
+                case .local:
+                    localCandidate = try Self.encodeLibrary(localDocument.transactionGroups)
+                case .remote:
+                    if conflictVersions.isEmpty {
+                        localCandidate = nil
+                    } else if let folded = try foldConflictVersions(
+                        conflictVersions,
+                        initial: nil,
+                        baseline: localDocument.transactionGroups
+                    ) {
+                        localCandidate = try Self.encodeLibrary(folded.transactionGroups)
+                    } else {
+                        localCandidate = nil
+                    }
+                case .merge:
+                    if conflictVersions.isEmpty {
+                        localCandidate = try Self.encodeLibrary(localDocument.transactionGroups)
+                    } else if let folded = try foldConflictVersions(
+                        conflictVersions,
+                        initial: localDocument,
+                        baseline: localDocument.transactionGroups
+                    ) {
+                        localCandidate = try Self.encodeLibrary(folded.transactionGroups)
+                    } else {
+                        localCandidate = try Self.encodeLibrary(localDocument.transactionGroups)
+                    }
+                }
+            } catch {
+                result = .adoptionFailed(error.localizedDescription, recoveryURL: nil)
+                return
+            }
+            // Keeping the local, merged, or folded-remote version writes these exact bytes outside
+            // `coordinatedReplace`; fingerprint them first so the cleanup hold knows the file as DevType's own.
+            if let localCandidate { noteOwnLibraryWrite(localCandidate, at: url) }
+            let versions = capturedVersions.map { version in
+                LibraryConflictRecovery.Version(url: version.url, remove: version.remove)
             }
             result = LibraryConflictRecovery.resolve(
                 fileURL: url, recoveryRoot: conflictRecoveryRoot,
-                localCandidate: local, versions: versions
+                localCandidate: localCandidate, versions: versions
             ) { data in
                 let document = try Self.decodeDocument(from: data)
                 guard document.schemaVersion <= SnippetDocument.currentSchemaVersion else {
@@ -147,7 +218,7 @@ extension SnippetStore {
             let document: SnippetDocument
             do { document = try Self.decodeDocument(from: data) }
             catch { return .adoptionFailed(error.localizedDescription, recoveryURL: recoveryURL) }
-            let remaining = Self.unresolvedConflicts(at: fileURL)
+            let remaining = unresolvedConflicts()
             storePendingConflicts(remaining)
             let pending = cleanupPending ?? coordinationError?.localizedDescription
                 ?? (remaining.isEmpty ? nil : "Library adopted; additional conflict versions require review")
@@ -176,25 +247,33 @@ extension SnippetStore {
         let localGroups = Self.sanitizeGroups(loadGroups())
         let localDoc = SnippetDocument(groups: localGroups)
 
-        // Build target document based on user's choice.
-        var targetDoc = localDoc
-        for conflict in conflicts {
-            guard let remoteDoc = decodeConflictCandidateDocument(for: conflict, baseline: targetDoc.transactionGroups) else {
-                if choice == .remote || choice == .merge {
-                    return .adoptionFailed(
-                        "Could not decode conflict candidate at \(conflict.url.lastPathComponent).",
-                        recoveryURL: nil
-                    )
+        // Build target document based on user's choice with strict decode validation.
+        let targetDoc: SnippetDocument
+        switch choice {
+        case .local:
+            targetDoc = localDoc
+        case .remote:
+            do {
+                guard let folded = try foldConflictVersions(
+                    conflicts,
+                    initial: nil,
+                    baseline: localDoc.transactionGroups
+                ) else {
+                    return .adoptionFailed("No conflict versions available to adopt.", recoveryURL: nil)
                 }
-                continue
+                targetDoc = folded
+            } catch {
+                return .adoptionFailed(error.localizedDescription, recoveryURL: nil)
             }
-            switch choice {
-            case .local:
-                break
-            case .remote:
-                targetDoc = remoteDoc
-            case .merge:
-                targetDoc = LibraryDiff.merge(local: targetDoc, remote: remoteDoc)
+        case .merge:
+            do {
+                targetDoc = try foldConflictVersions(
+                    conflicts,
+                    initial: localDoc,
+                    baseline: localDoc.transactionGroups
+                ) ?? localDoc
+            } catch {
+                return .adoptionFailed(error.localizedDescription, recoveryURL: nil)
             }
         }
 
@@ -237,7 +316,28 @@ extension SnippetStore {
             } else {
                 let encoded = try Self.encodeLibrary(targetDoc.transactionGroups)
                 noteOwnLibraryWrite(encoded, at: fileURL)
-                try encoded.write(to: fileURL, options: .atomic)
+                var writeError: Error?
+                var coordinationError: NSError?
+                var didRun = false
+                let coordinator = NSFileCoordinator(filePresenter: nil)
+                coordinator.coordinate(
+                    writingItemAt: fileURL,
+                    options: [.forReplacing],
+                    error: &coordinationError
+                ) { coordinatedURL in
+                    didRun = true
+                    do {
+                        try encoded.write(to: coordinatedURL, options: .atomic)
+                        guard try LibraryConflictRecovery.boundedRead(coordinatedURL) == encoded else {
+                            throw LibraryConflictRecovery.Failure.adoptionMismatch
+                        }
+                    } catch {
+                        writeError = error
+                    }
+                }
+                if let writeError { throw writeError }
+                if let coordinationError { throw coordinationError }
+                guard didRun else { throw CocoaError(.fileWriteUnknown) }
                 setLastKnownDigest(.sha(Self.sha256(of: encoded)))
             }
         } catch {
@@ -250,7 +350,7 @@ extension SnippetStore {
             switch conflict.source {
             case .iCloud:
                 let target = conflict.targetFileURL ?? fileURL
-                for version in NSFileVersion.unresolvedConflictVersionsOfItem(at: target) ?? []
+                for version in iCloudConflictVersionsProvider(target)
                 where version.url == conflict.url {
                     do { try version.remove() }
                     catch { cleanupErrors.append(error.localizedDescription) }
@@ -277,7 +377,7 @@ extension SnippetStore {
             options: .atomic
         )
 
-        let remaining = Self.unresolvedConflicts(at: fileURL)
+        let remaining = unresolvedConflicts()
         storePendingConflicts(remaining)
         let pendingMessage: String? = !cleanupErrors.isEmpty
             ? "Library adopted; conflict copy cleanup is pending: \(cleanupErrors.joined(separator: "; "))"
@@ -299,11 +399,48 @@ extension SnippetStore {
         return .adopted(recoveryURL: recoveryFolder)
     }
 
-    private func decodeConflictCandidateDocument(
+    /// Sorts conflict versions deterministically by modification date (oldest first) and URL path,
+    /// strictly decodes every version (rejecting unreadable, corrupt, or future-schema files), and
+    /// folds them chronologically via `LibraryDiff.merge`.
+    func foldConflictVersions(
+        _ conflicts: [ConflictVersion],
+        initial: SnippetDocument?,
+        baseline: [SnippetGroup]
+    ) throws -> SnippetDocument? {
+        let sorted = conflicts.sorted { lhs, rhs in
+            let lhsDate = lhs.modificationDate ?? .distantPast
+            let rhsDate = rhs.modificationDate ?? .distantPast
+            if lhsDate != rhsDate { return lhsDate < rhsDate }
+            return lhs.url.path < rhs.url.path
+        }
+
+        var folded = initial
+        for conflict in sorted {
+            let spliceBaseline = folded?.transactionGroups ?? baseline
+            let remoteDoc = try decodeConflictCandidateDocumentStrict(
+                for: conflict,
+                baseline: spliceBaseline
+            )
+            if let current = folded {
+                folded = LibraryDiff.merge(local: current, remote: remoteDoc)
+            } else {
+                folded = remoteDoc
+            }
+        }
+        return folded
+    }
+
+    private func decodeConflictCandidateDocumentStrict(
         for conflict: ConflictVersion,
         baseline: [SnippetGroup]
-    ) -> SnippetDocument? {
-        guard let raw = try? LibraryConflictRecovery.boundedRead(conflict.url) else { return nil }
+    ) throws -> SnippetDocument {
+        let fileName = conflict.url.lastPathComponent
+        let raw: Data
+        do {
+            raw = try LibraryConflictRecovery.boundedRead(conflict.url)
+        } catch {
+            throw ConflictFoldError.unreadable(fileName: fileName)
+        }
         let payload: Data
         if conflict.source == .git,
            let text = String(data: raw, encoding: .utf8),
@@ -313,8 +450,14 @@ extension SnippetStore {
             payload = raw
         }
 
-        if let document = try? Self.decodeDocument(from: payload),
-           document.schemaVersion <= SnippetDocument.currentSchemaVersion {
+        if let document = try? Self.decodeDocument(from: payload) {
+            guard document.schemaVersion <= SnippetDocument.currentSchemaVersion else {
+                throw ConflictFoldError.unsupportedSchemaVersion(
+                    fileName: fileName,
+                    version: document.schemaVersion,
+                    maxSupported: SnippetDocument.currentSchemaVersion
+                )
+            }
             return document
         }
 
@@ -330,7 +473,7 @@ extension SnippetStore {
             }
             return SnippetDocument(groups: groups, secrets: baseDoc.secrets)
         }
-        return nil
+        throw ConflictFoldError.invalidFormat(fileName: fileName)
     }
 
     /// Launch-time housekeeping for everything the store keeps for recovery: rolling library
@@ -378,22 +521,26 @@ extension SnippetStore {
     /// Syncthing (`.sync-conflict-`), OneDrive (`-Copy` / ` - Copy`), and Git merge conflict
     /// markers (`<<<<<<<` / `=======` / `>>>>>>>`) for both monolithic files and per-group
     /// directory libraries.
-    static func unresolvedConflicts(at url: URL) -> [ConflictVersion] {
+    static func unresolvedConflicts(
+        at url: URL,
+        iCloudVersions: (URL) -> [CapturedICloudVersion] = defaultICloudConflictVersions(at:)
+    ) -> [ConflictVersion] {
         let fm = FileManager.default
         var isDirectory: ObjCBool = false
         guard fm.fileExists(atPath: url.path, isDirectory: &isDirectory) else { return [] }
 
         if isDirectory.boolValue {
-            return unresolvedDirectoryConflicts(at: url)
+            return unresolvedDirectoryConflicts(at: url, iCloudVersions: iCloudVersions)
         }
 
         var results: [ConflictVersion] = []
-        if let versions = NSFileVersion.unresolvedConflictVersionsOfItem(at: url), !versions.isEmpty {
+        let versions = iCloudVersions(url)
+        if !versions.isEmpty {
             results.append(contentsOf: versions.map {
                 ConflictVersion(
                     url: $0.url,
                     modificationDate: $0.modificationDate,
-                    deviceName: $0.localizedNameOfSavingComputer,
+                    deviceName: $0.deviceName,
                     source: .iCloud,
                     groupName: nil,
                     targetFileURL: url
@@ -440,7 +587,10 @@ extension SnippetStore {
         return results
     }
 
-    private static func unresolvedDirectoryConflicts(at root: URL) -> [ConflictVersion] {
+    private static func unresolvedDirectoryConflicts(
+        at root: URL,
+        iCloudVersions: (URL) -> [CapturedICloudVersion]
+    ) -> [ConflictVersion] {
         let fm = FileManager.default
         var results: [ConflictVersion] = []
 
@@ -491,12 +641,13 @@ extension SnippetStore {
 
         for item in filesToInspect {
             guard fm.fileExists(atPath: item.url.path) else { continue }
-            if let versions = NSFileVersion.unresolvedConflictVersionsOfItem(at: item.url), !versions.isEmpty {
+            let versions = iCloudVersions(item.url)
+            if !versions.isEmpty {
                 results.append(contentsOf: versions.map {
                     ConflictVersion(
                         url: $0.url,
                         modificationDate: $0.modificationDate,
-                        deviceName: $0.localizedNameOfSavingComputer,
+                        deviceName: $0.deviceName,
                         source: .iCloud,
                         groupName: item.groupName,
                         targetFileURL: item.url

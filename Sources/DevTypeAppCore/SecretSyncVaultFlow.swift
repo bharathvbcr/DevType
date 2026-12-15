@@ -77,35 +77,51 @@ enum SecretSyncVaultFlow {
         }
     }
 
-    /// Reconciles and pushes local secret changes immediately while `packageURL` is unlocked.
+    /// Reconciles and pushes local secret changes for an already-unlocked `secrets.syncvault`
+    /// through `SecretSyncCoordinator` off the main thread.
     static func beginSyncNow(
         in packageURL: URL,
         from window: NSWindow?,
         store: SnippetStore = .shared,
         secretStore: SecretStore? = nil,
-        coordinator: SecretSyncCoordinator = .shared,
+        coordinator: SecretSyncCoordinator? = nil,
+        iterations: Int? = nil,
         loc: LocalizationManager = .shared,
+        presentToast: @escaping (String, String) -> Void = { ToastPanel.show($0, symbol: $1) },
+        presentWarning: @escaping (String, String, NSWindow?) -> Void = { title, message, window in
+            DevTypeAlert.warn(title: title, message: message, window: window)
+        },
         onCompleted: @escaping () -> Void
     ) {
         let resolvedSecretStore = secretStore ?? store.secretStore
+        let coordinator = coordinator
+            ?? (store === SnippetStore.shared
+                ? .shared
+                : SecretSyncCoordinator(
+                    store: store,
+                    iterations: iterations ?? SecretSyncVault.defaultIterations
+                ))
         coordinator.syncNow(
             in: packageURL,
-            secretStore: resolvedSecretStore
+            secretStore: resolvedSecretStore,
+            iterations: iterations
         ) { outcome in
-            switch outcome {
-            case .success(let result):
-                ToastPanel.show(
-                    loc.s("secrets.syncVault.synced.toast", "\(result.totalRecords)"),
-                    symbol: "arrow.triangle.2.circlepath"
-                )
-            case .failure(let error):
-                DevTypeAlert.warn(
-                    title: loc.s("secrets.syncVault.title"),
-                    message: errorMessage(for: error, loc: loc),
-                    window: window
-                )
+            withExtendedLifetime(coordinator) {
+                switch outcome {
+                case .success:
+                    presentToast(
+                        loc.s("secrets.syncVault.syncNow.toast"),
+                        "arrow.triangle.2.circlepath"
+                    )
+                case .failure(let error):
+                    presentWarning(
+                        loc.s("secrets.syncVault.title"),
+                        errorMessage(for: error, loc: loc),
+                        window
+                    )
+                }
+                onCompleted()
             }
-            onCompleted()
         }
     }
 

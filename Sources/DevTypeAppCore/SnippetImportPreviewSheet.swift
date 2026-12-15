@@ -24,6 +24,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
     enum ActiveTab: Int {
         case importable = 0
         case diagnostics = 1
+        case appRules = 2
     }
 
     enum DiagnosticFilter: Int {
@@ -175,6 +176,10 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
 
     private let modeStrip = NSStackView()
     private var modeCards: [ImportModeCardView] = []
+    internal private(set) var sidecarStrip: NSView?
+    internal private(set) var restoreMutedAppsCheckbox: NSButton?
+    internal private(set) var restorePreferencesCheckbox: NSButton?
+    internal private(set) var restoreInjectionPoliciesCheckbox: NSButton?
     private var countLabel: NSTextField?
     private var confirmButton: CapsuleButton?
     private let tabControl: NSSegmentedControl = DevTypeTheme.makeSegmentedControl()
@@ -195,17 +200,47 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
     private(set) var activeFilter: DiagnosticFilter = .all
     private(set) var excludedSnippetIDs: Set<UUID> = []
     private(set) var tokenRemediations: [UUID: [String: SnippetImporter.ImportRemediationAction]] = [:]
+    private(set) var restoreMutedApps: Bool
+    private(set) var restorePreferences: Bool
+    /// Per-app delivery rules replace the local ones wholesale, so they are never pre-selected.
+    private(set) var restoreInjectionPolicies = false
+    private var hasCustomizedMutedApps = false
+    private var hasCustomizedPreferences = false
+    private(set) var appRuleRemediations: [UUID: SnippetImporter.AppRuleRemediation] = [:]
     private var rowActionControls: [NSView] = []
     private var rowActionHandlers: [ObjectIdentifier: () -> Void] = [:]
     private var didConfirm = false
     private var didCancel = false
 
-    /// Immutable plan snapshot derived from the user's current exclusions and quick-fix remediations.
+    static func defaultSidecarSelection(
+        for mode: SnippetImportMode,
+        plan: SnippetImporter.ImportPlan
+    ) -> (mutedApps: Bool, preferences: Bool) {
+        guard !plan.isBatchImport, mode == .merge else {
+            return (false, false)
+        }
+        return (plan.hasMutedAppsSidecar, plan.hasPreferencesSidecar)
+    }
+
+    /// Immutable plan snapshot derived from the user's current exclusions, quick-fix remediations,
+    /// and package sidecar restoration toggles.
     var currentPlan: SnippetImporter.ImportPlan {
         basePreviewSet.plan.applyingRemediations(
             excludedSnippetIDs: excludedSnippetIDs,
-            tokenRemediations: tokenRemediations
+            tokenRemediations: tokenRemediations,
+            appRuleRemediations: appRuleRemediations,
+            restoreMutedApps: restoreMutedApps,
+            restorePreferences: restorePreferences,
+            restoreInjectionPolicies: restoreInjectionPolicies
         )
+    }
+
+    var hasAppRuleProposals: Bool {
+        !basePreviewSet.plan.appRuleProposals.isEmpty
+    }
+
+    var appRuleProposals: [SnippetImporter.AppRuleProposal] {
+        preview.plan.appRuleProposals
     }
 
     var activePreview: SnippetStore.ImportPreview {
@@ -250,6 +285,9 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         self.onConfirmPlan = onConfirmPlan
         self.onCancel = onCancel
         self.onDismiss = onDismiss
+        let sidecarDefaults = Self.defaultSidecarSelection(for: .merge, plan: previewSet.plan)
+        self.restoreMutedApps = sidecarDefaults.mutedApps
+        self.restorePreferences = sidecarDefaults.preferences
         self.filterChipBar = AccessibleFilterChipBar<DiagnosticFilter>(
             accessibilityLabel: loc.s("import.preview.filter.accessibility")
         )
@@ -326,7 +364,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         // MARK: Tab Switcher + Diagnostic Filter Chips Toolbar
         toolbarBar.translatesAutoresizingMaskIntoConstraints = false
 
-        tabControl.segmentCount = 2
+        tabControl.segmentCount = hasAppRuleProposals ? 3 : 2
         tabControl.segmentStyle = .rounded
         tabControl.trackingMode = .selectOne
         tabControl.setLabel(
@@ -337,6 +375,12 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
             loc.s("import.preview.tab.diagnostics", preview.diagnostics.count),
             forSegment: ActiveTab.diagnostics.rawValue
         )
+        if hasAppRuleProposals {
+            tabControl.setLabel(
+                loc.s("import.preview.tab.appRules", appRuleProposals.count),
+                forSegment: ActiveTab.appRules.rawValue
+            )
+        }
         tabControl.selectedSegment = ActiveTab.importable.rawValue
         tabControl.target = self
         tabControl.action = #selector(tabChanged(_:))
@@ -516,22 +560,42 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
             actionButtonsRow.bottomAnchor.constraint(lessThanOrEqualTo: footerBar.bottomAnchor, constant: -10)
         ]
 
+        var previousTopAnchor = modeStrip.bottomAnchor
+        var hasInsertedStripAboveDivider = false
+
+        if basePreviewSet.plan.hasRestorableSidecars {
+            let strip = makeSidecarRestoreStrip(for: basePreviewSet.plan)
+            sidecarStrip = strip
+            root.addSubview(strip)
+            constraints.append(contentsOf: [
+                strip.topAnchor.constraint(equalTo: previousTopAnchor, constant: 10),
+                strip.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
+                strip.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20)
+            ])
+            previousTopAnchor = strip.bottomAnchor
+            hasInsertedStripAboveDivider = true
+        }
+
         // #41's aggregate-notes banner sits between the mode comparison strip and the tab toolbar,
         // so the summary stays visible whichever tab is selected.
         if !preview.plan.notes.isEmpty {
             let banner = Self.makeWarningBanner(notes: preview.plan.notes, loc: loc)
             root.addSubview(banner)
             constraints.append(contentsOf: [
-                banner.topAnchor.constraint(equalTo: modeStrip.bottomAnchor, constant: 10),
+                banner.topAnchor.constraint(equalTo: previousTopAnchor, constant: 10),
                 banner.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
-                banner.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
-                topDivider.topAnchor.constraint(equalTo: banner.bottomAnchor, constant: 10)
+                banner.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20)
             ])
-        } else {
-            constraints.append(
-                topDivider.topAnchor.constraint(equalTo: modeStrip.bottomAnchor, constant: 12)
-            )
+            previousTopAnchor = banner.bottomAnchor
+            hasInsertedStripAboveDivider = true
         }
+
+        constraints.append(
+            topDivider.topAnchor.constraint(
+                equalTo: previousTopAnchor,
+                constant: hasInsertedStripAboveDivider ? 10 : 12
+            )
+        )
 
         NSLayoutConstraint.activate(constraints)
 
@@ -587,6 +651,15 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         guard Self.selectableModes.contains(mode) else { return }
         let changed = (mode != selectedMode)
         selectedMode = mode
+        if changed {
+            let defaults = Self.defaultSidecarSelection(for: mode, plan: basePreviewSet.plan)
+            if !hasCustomizedMutedApps {
+                restoreMutedApps = defaults.mutedApps
+            }
+            if !hasCustomizedPreferences {
+                restorePreferences = defaults.preferences
+            }
+        }
         syncModeSelectionUI()
         if changed {
             announceModeChange(Self.modeAnnouncement(for: activePreview, loc: loc))
@@ -594,6 +667,118 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         if focusCard, let card = modeCards.first(where: { $0.mode == mode }) {
             view.window?.makeFirstResponder(card)
         }
+    }
+
+    func setRestoreMutedApps(_ enabled: Bool) {
+        hasCustomizedMutedApps = true
+        restoreMutedApps = enabled && basePreviewSet.plan.hasMutedAppsSidecar
+        syncSidecarCheckboxes()
+    }
+
+    func setRestorePreferences(_ enabled: Bool) {
+        hasCustomizedPreferences = true
+        restorePreferences = enabled && basePreviewSet.plan.hasPreferencesSidecar
+        syncSidecarCheckboxes()
+    }
+
+    func setRestoreInjectionPolicies(_ enabled: Bool) {
+        restoreInjectionPolicies = enabled && basePreviewSet.plan.hasInjectionPoliciesSidecar
+        syncSidecarCheckboxes()
+    }
+
+    private func syncSidecarCheckboxes() {
+        restoreMutedAppsCheckbox?.state = restoreMutedApps ? .on : .off
+        restorePreferencesCheckbox?.state = restorePreferences ? .on : .off
+        restoreInjectionPoliciesCheckbox?.state = restoreInjectionPolicies ? .on : .off
+    }
+
+    private func makeSidecarRestoreStrip(for plan: SnippetImporter.ImportPlan) -> NSView {
+        let container = ThemedSurfaceView(
+            background: { DevTypeTheme.cardBackground },
+            border: { DevTypeTheme.hairline },
+            borderWidth: 1,
+            cornerRadius: DevTypeTheme.Radius.control
+        )
+        container.translatesAutoresizingMaskIntoConstraints = false
+
+        let titleLabel = DevTypeTheme.makeLabel(
+            loc.s("import.preview.sidecars.title"),
+            style: .caption,
+            weight: .semibold,
+            color: DevTypeTheme.textSecondary
+        )
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.setContentHuggingPriority(.required, for: .horizontal)
+
+        var arrangedViews: [NSView] = [titleLabel]
+
+        func makeSidecarCheckbox(title: String, isOn: Bool, action: Selector) -> NSButton {
+            let checkbox = DevTypeTheme.makeButton(
+                checkboxWithTitle: title,
+                target: self,
+                action: action,
+                style: .caption,
+                weight: .medium
+            )
+            checkbox.state = isOn ? .on : .off
+            checkbox.setAccessibilityLabel(title)
+            checkbox.translatesAutoresizingMaskIntoConstraints = false
+            arrangedViews.append(checkbox)
+            return checkbox
+        }
+
+        if plan.hasMutedAppsSidecar {
+            let mutedCount = plan.restorableMutedAppCount
+            restoreMutedAppsCheckbox = makeSidecarCheckbox(
+                title: loc.p("import.preview.sidecars.mutedApps", count: mutedCount, mutedCount),
+                isOn: restoreMutedApps,
+                action: #selector(mutedAppsCheckboxChanged(_:))
+            )
+        }
+
+        if plan.hasPreferencesSidecar {
+            restorePreferencesCheckbox = makeSidecarCheckbox(
+                title: loc.s("import.preview.sidecars.preferences"),
+                isOn: restorePreferences,
+                action: #selector(preferencesCheckboxChanged(_:))
+            )
+        }
+
+        if plan.hasInjectionPoliciesSidecar {
+            restoreInjectionPoliciesCheckbox = makeSidecarCheckbox(
+                title: loc.s("import.preview.sidecars.injectionPolicies"),
+                isOn: restoreInjectionPolicies,
+                action: #selector(injectionPoliciesCheckboxChanged(_:))
+            )
+        }
+
+        let row = NSStackView(views: arrangedViews)
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 14
+        row.translatesAutoresizingMaskIntoConstraints = false
+
+        container.addSubview(row)
+        NSLayoutConstraint.activate([
+            row.topAnchor.constraint(equalTo: container.topAnchor, constant: 8),
+            row.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -8),
+            row.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 12),
+            row.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -12)
+        ])
+
+        return container
+    }
+
+    @objc private func mutedAppsCheckboxChanged(_ sender: NSButton) {
+        setRestoreMutedApps(sender.state == .on)
+    }
+
+    @objc private func preferencesCheckboxChanged(_ sender: NSButton) {
+        setRestorePreferences(sender.state == .on)
+    }
+
+    @objc private func injectionPoliciesCheckboxChanged(_ sender: NSButton) {
+        setRestoreInjectionPolicies(sender.state == .on)
     }
 
     private func navigateMode(by delta: Int) {
@@ -609,6 +794,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         for card in modeCards {
             card.isSelected = (card.mode == selectedMode)
         }
+        syncSidecarCheckboxes()
         confirmButton?.title = Self.confirmButtonTitle(for: current, loc: loc)
         confirmButton?.isEnabled = canConfirm
         confirmButton?.keyEquivalent = canConfirm ? "\r" : ""
@@ -620,7 +806,13 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
             loc.s("import.preview.tab.diagnostics", current.diagnostics.count),
             forSegment: ActiveTab.diagnostics.rawValue
         )
-        if activeTab == .importable {
+        if hasAppRuleProposals && tabControl.segmentCount > ActiveTab.appRules.rawValue {
+            tabControl.setLabel(
+                loc.s("import.preview.tab.appRules", current.plan.appRuleProposals.count),
+                forSegment: ActiveTab.appRules.rawValue
+            )
+        }
+        if activeTab == .importable || activeTab == .appRules {
             reloadTableAndLoop()
         }
         rebuildKeyViewLoop()
@@ -657,6 +849,50 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         refreshRemediatedPreview()
     }
 
+    /// Switches the active workbench tab programmatically.
+    func selectTab(_ tab: ActiveTab) {
+        if tab == .appRules && !hasAppRuleProposals { return }
+        activeTab = tab
+        if isViewLoaded && tabControl.segmentCount > tab.rawValue {
+            tabControl.selectedSegment = tab.rawValue
+        }
+        if isViewLoaded {
+            syncTabAndFilterUI()
+        }
+    }
+
+    /// Binds an unresolved (or previously resolved) app-rule proposal to explicit macOS bundle IDs.
+    func bindAppRule(_ proposalID: UUID, bundleIDs: [String]) {
+        let normalized = bundleIDs
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !normalized.isEmpty else { return }
+        var remediation = appRuleRemediations[proposalID] ?? SnippetImporter.AppRuleRemediation()
+        remediation.boundBundleIDs = normalized
+        remediation.isSkipped = false
+        appRuleRemediations[proposalID] = remediation
+        refreshRemediatedPreview()
+    }
+
+    /// Toggles whether an app-rule proposal is skipped during import.
+    func toggleSkipAppRule(_ proposalID: UUID) {
+        var remediation = appRuleRemediations[proposalID] ?? SnippetImporter.AppRuleRemediation()
+        remediation.isSkipped.toggle()
+        appRuleRemediations[proposalID] = remediation
+        refreshRemediatedPreview()
+    }
+
+    /// Toggles whether an `enable: false` app-rule proposal mutes its resolved apps globally via `AppMuteStore`.
+    func toggleGlobalMuteForAppRule(_ proposalID: UUID) {
+        let currentValue = currentPlan.appRuleProposals
+            .first(where: { $0.id == proposalID })?
+            .applyGlobalMute ?? false
+        var remediation = appRuleRemediations[proposalID] ?? SnippetImporter.AppRuleRemediation()
+        remediation.applyGlobalMute = !currentValue
+        appRuleRemediations[proposalID] = remediation
+        refreshRemediatedPreview()
+    }
+
     static func defaultFieldName(for token: String) -> String {
         let trimmed = token
             .trimmingCharacters(in: CharacterSet(charactersIn: "{}% "))
@@ -669,7 +905,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
 
     private func refreshRemediatedPreview() {
         let updatedPlan = currentPlan
-        if excludedSnippetIDs.isEmpty && tokenRemediations.isEmpty {
+        if excludedSnippetIDs.isEmpty && tokenRemediations.isEmpty && appRuleRemediations.isEmpty {
             previewSet = basePreviewSet
         } else if let recomputePreviewSet {
             previewSet = recomputePreviewSet(updatedPlan)
@@ -789,12 +1025,18 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
 
     @discardableResult
     func rebuildKeyViewLoop(in window: NSWindow? = nil) -> [NSView] {
+        let sidecarSection: [NSView] = [
+            restoreMutedAppsCheckbox,
+            restorePreferencesCheckbox,
+            restoreInjectionPoliciesCheckbox
+        ].compactMap { $0 }
         let toolbarSection: [NSView] = [tabControl] + filterChipBar.chipButtons
         let footerSection: [NSView] = [exportButton, restoreExcludedButton, cancelButton, confirmButton].compactMap { $0 }
         let targetWindow = window ?? (isViewLoaded ? view.window : nil)
         return keyViewLoopCoordinator.update(
             sections: [
                 modeCards,
+                sidecarSection,
                 toolbarSection,
                 [tableView],
                 rowActionControls,
@@ -978,6 +1220,8 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
             return preview.items.count
         case .diagnostics:
             return filteredDiagnostics.count
+        case .appRules:
+            return appRuleProposals.count
         }
     }
 
@@ -997,6 +1241,8 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
                 return snapshot.rowHeight(base: 72)
             }
             return snapshot.rowHeight(base: 52)
+        case .appRules:
+            return snapshot.rowHeight(base: 84)
         }
     }
 
@@ -1013,6 +1259,10 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
             let rows = filteredDiagnostics
             guard rows.indices.contains(row) else { return nil }
             return makeDiagnosticRowView(for: rows[row])
+        case .appRules:
+            let rows = appRuleProposals
+            guard rows.indices.contains(row) else { return nil }
+            return makeAppRuleRowView(for: rows[row])
         }
     }
 
@@ -1264,6 +1514,187 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
                 role: .row,
                 label: "\(triggerText), \(diagnostic.displayTitle), \(diagnostic.groupName), \(reasonText)",
                 interactiveChildren: quickFixButtons
+            )
+        )
+        return cell
+    }
+
+    private func makeAppRuleRowView(for proposal: SnippetImporter.AppRuleProposal) -> NSView {
+        let cell = makeRowCard()
+
+        let configPill = PillBadgeView(
+            text: proposal.configName,
+            tint: DevTypeTheme.accent,
+            style: .caption2, weight: .bold, family: .monospaced
+        )
+        configPill.maximumWidth = 140
+
+        let targetSummary: String
+        if !proposal.resolvedBundleIDs.isEmpty {
+            targetSummary = proposal.resolvedBundleIDs.joined(separator: ", ")
+        } else if let exec = proposal.filterExec, !exec.isEmpty {
+            targetSummary = exec
+        } else if let cls = proposal.filterClass, !cls.isEmpty {
+            targetSummary = cls
+        } else {
+            targetSummary = loc.s("import.preview.appRules.windowTitleOnly")
+        }
+
+        let titleLabel = DevTypeTheme.makeLabel(
+            targetSummary,
+            style: .callout, weight: .medium,
+            color: DevTypeTheme.textPrimary
+        )
+        titleLabel.lineBreakMode = .byTruncatingTail
+
+        var detailParts: [String] = []
+        if let regex = proposal.filterTitleRegex, !regex.isEmpty {
+            detailParts.append(loc.s("import.preview.appRules.titleRegex", regex))
+        }
+        if !proposal.activatedMatchFiles.isEmpty {
+            detailParts.append(
+                loc.s("import.preview.appRules.matchFiles", proposal.activatedMatchFiles.joined(separator: ", "))
+            )
+        }
+        if proposal.disablesExpansion {
+            detailParts.append(loc.s("import.preview.appRules.disablesExpansion"))
+        }
+        let detailText = detailParts.joined(separator: loc.s("import.preview.summary.separator"))
+
+        let detailLabel = DevTypeTheme.makeLabel(
+            detailText,
+            style: .caption2,
+            color: DevTypeTheme.textSecondary
+        )
+        detailLabel.lineBreakMode = .byTruncatingTail
+
+        let textStack = NSStackView(views: detailText.isEmpty ? [titleLabel] : [titleLabel, detailLabel])
+        textStack.orientation = .vertical
+        textStack.alignment = .leading
+        textStack.spacing = 2
+        textStack.translatesAutoresizingMaskIntoConstraints = false
+
+        let statusText: String
+        let statusTint: NSColor
+        let statusSymbol: String
+        switch proposal.status {
+        case .resolved:
+            statusText = loc.s("import.preview.appRules.status.resolved")
+            statusTint = DevTypeTheme.statusGreen
+            statusSymbol = "checkmark.circle"
+        case .unresolved:
+            statusText = loc.s("import.preview.appRules.status.unresolved")
+            statusTint = DevTypeTheme.statusOrange
+            statusSymbol = "questionmark.circle"
+        case .skipped:
+            statusText = loc.s("import.preview.appRules.status.skipped")
+            statusTint = DevTypeTheme.statusGray
+            statusSymbol = "minus.circle"
+        case .unsupportedRegex:
+            statusText = loc.s("import.preview.appRules.status.unsupportedRegex")
+            statusTint = DevTypeTheme.accentBright
+            statusSymbol = "exclamationmark.triangle"
+        }
+
+        let statusBadge = makeDiagnosticReasonBadge(
+            text: statusText,
+            symbolName: statusSymbol,
+            tint: statusTint
+        )
+
+        var actionButtons: [NSView] = []
+        if proposal.hasAppFilter && proposal.status != .unsupportedRegex {
+            let bindBtn = makeRowActionButton(
+                title: loc.s("import.preview.appRules.action.bindApp"),
+                accessibilityLabel: loc.s("import.preview.appRules.action.bindApp.accessibility", proposal.configName),
+                handler: { [weak self] in
+                    guard let self else { return }
+                    AppBundlePicker.present(
+                        from: self.view.window,
+                        prompt: self.loc.s("import.preview.appRules.action.bindApp")
+                    ) { [weak self] bundleIDs in
+                        self?.bindAppRule(proposal.id, bundleIDs: bundleIDs)
+                    }
+                }
+            )
+            actionButtons.append(bindBtn)
+        }
+
+        if proposal.canApplyGlobalMute {
+            let muteKey = proposal.applyGlobalMute
+                ? "import.preview.appRules.action.muteGlobally.on"
+                : "import.preview.appRules.action.muteGlobally.off"
+            let muteBtn = makeRowActionButton(
+                title: loc.s(muteKey),
+                accessibilityLabel: loc.s("import.preview.appRules.action.muteGlobally.accessibility", proposal.configName),
+                handler: { [weak self] in
+                    self?.toggleGlobalMuteForAppRule(proposal.id)
+                }
+            )
+            actionButtons.append(muteBtn)
+        }
+
+        if proposal.status != .unsupportedRegex {
+            let skipTitle = proposal.status == .skipped
+                ? loc.s("import.preview.appRules.action.restore")
+                : loc.s("import.preview.appRules.action.skip")
+            let skipBtn = makeRowActionButton(
+                title: skipTitle,
+                accessibilityLabel: loc.s("import.preview.appRules.action.skip.accessibility", proposal.configName),
+                handler: { [weak self] in
+                    self?.toggleSkipAppRule(proposal.id)
+                }
+            )
+            actionButtons.append(skipBtn)
+        }
+
+        cell.addSubview(configPill)
+        cell.addSubview(textStack)
+        cell.addSubview(statusBadge)
+
+        if !actionButtons.isEmpty {
+            rowActionControls.append(contentsOf: actionButtons)
+            let actionsStack = NSStackView(views: actionButtons)
+            actionsStack.orientation = .horizontal
+            actionsStack.spacing = 6
+            actionsStack.alignment = .centerY
+            actionsStack.translatesAutoresizingMaskIntoConstraints = false
+            cell.addSubview(actionsStack)
+
+            NSLayoutConstraint.activate([
+                configPill.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 12),
+                configPill.topAnchor.constraint(equalTo: cell.topAnchor, constant: 12),
+
+                textStack.leadingAnchor.constraint(equalTo: configPill.trailingAnchor, constant: 12),
+                textStack.topAnchor.constraint(equalTo: cell.topAnchor, constant: 8),
+                textStack.trailingAnchor.constraint(lessThanOrEqualTo: statusBadge.leadingAnchor, constant: -12),
+
+                statusBadge.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -12),
+                statusBadge.topAnchor.constraint(equalTo: cell.topAnchor, constant: 10),
+
+                actionsStack.leadingAnchor.constraint(equalTo: textStack.leadingAnchor),
+                actionsStack.trailingAnchor.constraint(lessThanOrEqualTo: cell.trailingAnchor, constant: -12),
+                actionsStack.bottomAnchor.constraint(equalTo: cell.bottomAnchor, constant: -8)
+            ])
+            rebuildKeyViewLoop()
+        } else {
+            NSLayoutConstraint.activate([
+                configPill.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 12),
+                configPill.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+
+                textStack.leadingAnchor.constraint(equalTo: configPill.trailingAnchor, constant: 12),
+                textStack.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+                textStack.trailingAnchor.constraint(lessThanOrEqualTo: statusBadge.leadingAnchor, constant: -12),
+
+                statusBadge.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -12),
+                statusBadge.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
+            ])
+        }
+
+        cell.dtApplyRowAccessibility(
+            RowAccessibilityDescriptor(
+                role: .row,
+                label: "\(proposal.configName), \(targetSummary), \(statusText)"
             )
         )
         return cell
