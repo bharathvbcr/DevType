@@ -973,14 +973,17 @@ extension SnippetStore {
         // §3.7: images were already staged before commit (or live beside the linked library).
         // Switch the active image directory without duplicating the migration pass.
         imageStore.adoptLibraryLocation(libraryLocation, migratingFrom: nil, migrate: false)
-        // Only a `.devtype` package carries the mute list and preferences. Any other target
-        // (a loose synced `.json`, a per-group directory, or the local default) leaves them in Application Support.
+        // Only a `.devtype` package carries the mute list, preferences, and delivery rules. Any other
+        // target (a loose synced `.json`, a per-group directory, or the local default) leaves them in
+        // Application Support.
         if let packageURL = libraryLocation.packageURL {
             muteStore.adoptLibraryDirectory(packageURL, migrateExisting: migratePackageSidecars)
             preferencesStore.adoptLibraryDirectory(packageURL, migrateExisting: migratePackageSidecars)
+            injectionPolicyStore.adoptLibraryDirectory(packageURL, migrateExisting: migratePackageSidecars)
         } else {
             muteStore.releaseLibraryPackage()
             preferencesStore.releaseLibraryPackage()
+            injectionPolicyStore.releaseLibraryPackage()
         }
         if libraryLocation.packageURL != nil, trustworthy, hardFailure() == nil {
             imageStore.prefetchReferencedImages(in: groups)

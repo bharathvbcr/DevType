@@ -346,6 +346,7 @@ enum LibraryExporter {
                 to: url,
                 mutedApps: AppMuteStore.shared.allMuted(),
                 preferences: SyncedPreferencesStore.shared.currentSnapshot(),
+                injectionPolicies: AppInjectionPolicyStore.shared.currentSnapshot(),
                 options: options
             )
         case .devTypePackageZip:
@@ -353,6 +354,7 @@ enum LibraryExporter {
                 from: groups,
                 mutedApps: AppMuteStore.shared.allMuted(),
                 preferences: SyncedPreferencesStore.shared.currentSnapshot(),
+                injectionPolicies: AppInjectionPolicyStore.shared.currentSnapshot(),
                 options: options
             ).write(to: url, options: .atomic)
         case .devTypeArchive:

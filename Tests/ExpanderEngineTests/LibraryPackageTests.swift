@@ -79,6 +79,13 @@ final class LibraryPackageTests: XCTestCase {
             XCTAssertEqual(error as? LibraryPackage.MemberReadError, .notRegularFile)
         }
 
+        let policySymlink = LibraryPackage.injectionPoliciesFileURL(in: pkg)
+        XCTAssertEqual(policySymlink.lastPathComponent, LibraryPackage.injectionPoliciesFileName)
+        try FileManager.default.createSymbolicLink(at: policySymlink, withDestinationURL: outside)
+        XCTAssertThrowsError(try LibraryPackage.readBoundedMember(at: policySymlink, maxBytes: 1_024)) { error in
+            XCTAssertEqual(error as? LibraryPackage.MemberReadError, .notRegularFile)
+        }
+
         let bigFile = LibraryPackage.preferencesFileURL(in: pkg)
         try Data(repeating: 0x41, count: 512).write(to: bigFile)
         XCTAssertThrowsError(try LibraryPackage.readBoundedMember(at: bigFile, maxBytes: 128)) { error in
@@ -152,21 +159,28 @@ final class LibraryPackageTests: XCTestCase {
         // Populate both portable and device-local keys in isolated UserDefaults.
         defaults.set(true, forKey: VoicePreferences.soundFeedbackKey)
         defaults.set("ko", forKey: LocalizationManager.deviceKey)
+        defaults.set(["invoice": 7, "ticket": 12], forKey: MacroCounterStore.defaultDefaultsKey)
         defaults.set("/should/never/sync/DevTypeLibrary.devtype", forKey: SnippetStore.DeviceStateKey.storeLocationPath)
         defaults.set(true, forKey: ScriptMacroPreferences.requireBiometryKey)
         defaults.set(true, forKey: "devtype.onboarding.completed")
         defaults.set(true, forKey: ScriptMacroPreferences.enabledKey)
 
         let localA = try makeSubdir("prefs-local-a")
-        let prefsStore = SyncedPreferencesStore(defaults: defaults, localDirectory: localA)
+        let countersA = MacroCounterStore(defaults: defaults)
+        let prefsStore = SyncedPreferencesStore(
+            defaults: defaults,
+            localDirectory: localA,
+            counterStore: countersA
+        )
         let snapshot = prefsStore.currentSnapshot()
         XCTAssertEqual(snapshot.voiceSoundFeedback, true)
         XCTAssertEqual(snapshot.appLanguageRawValue, "ko")
+        XCTAssertEqual(snapshot.macroCounters, ["invoice": 7, "ticket": 12])
 
         prefsStore.adoptLibraryDirectory(pkg, migrateExisting: true)
         let prefsFile = LibraryPackage.preferencesFileURL(in: pkg)
         XCTAssertTrue(FileManager.default.fileExists(atPath: prefsFile.path))
-        let written = String(decoding: try Data(contentsOf: prefsFile), as: UTF8.self)
+        let written = try XCTUnwrap(String(bytes: Data(contentsOf: prefsFile), encoding: .utf8))
         for deviceLocal in ["/should/never/sync", "requireBiometry", "onboarding", "scriptMacros.enabled", "storeLocationPath"] {
             XCTAssertFalse(written.contains(deviceLocal), "preferences.json leaked \(deviceLocal)")
         }
@@ -176,10 +190,17 @@ final class LibraryPackageTests: XCTestCase {
         let secondDefaults = try XCTUnwrap(UserDefaults(suiteName: secondSuite))
         defer { secondDefaults.removePersistentDomain(forName: secondSuite) }
 
-        let secondPrefsStore = SyncedPreferencesStore(defaults: secondDefaults, localDirectory: try makeSubdir("prefs-local-b"))
+        let secondCounters = MacroCounterStore(defaults: secondDefaults)
+        let secondPrefsStore = SyncedPreferencesStore(
+            defaults: secondDefaults,
+            localDirectory: try makeSubdir("prefs-local-b"),
+            counterStore: secondCounters
+        )
         secondPrefsStore.adoptLibraryDirectory(pkg, migrateExisting: false)
         XCTAssertTrue(secondDefaults.bool(forKey: VoicePreferences.soundFeedbackKey))
         XCTAssertEqual(secondDefaults.string(forKey: LocalizationManager.deviceKey), "ko")
+        XCTAssertEqual(secondCounters.value(for: "invoice"), 7)
+        XCTAssertEqual(secondCounters.value(for: "ticket"), 12)
         XCTAssertNil(secondDefaults.string(forKey: SnippetStore.DeviceStateKey.storeLocationPath))
         XCTAssertNil(secondDefaults.object(forKey: ScriptMacroPreferences.requireBiometryKey))
 
@@ -189,6 +210,15 @@ final class LibraryPackageTests: XCTestCase {
         muteStoreA.mute("com.example.SecretApp")
         let muteStoreB = AppMuteStore(fileURL: muteURL)
         XCTAssertEqual(muteStoreB.allMuted(), ["com.example.SecretApp"])
+
+        // AppInjectionPolicyStore inside the package.
+        let policyURL = LibraryPackage.injectionPoliciesFileURL(in: pkg)
+        let policyStoreA = AppInjectionPolicyStore(fileURL: policyURL)
+        policyStoreA.setGlobalPolicy(AppInjectionPolicy(backend: .clipboard))
+        policyStoreA.setPolicy(AppInjectionPolicy(backend: .unicode), for: "com.example.Terminal")
+        let policyStoreB = AppInjectionPolicyStore(fileURL: policyURL)
+        XCTAssertEqual(policyStoreB.globalPolicy().backend, .clipboard)
+        XCTAssertEqual(policyStoreB.policy(for: "com.example.Terminal")?.backend, .unicode)
     }
 
     // MARK: - 4. ImageAttachmentStore Evicted iCloud Prefetch
@@ -374,7 +404,16 @@ final class LibraryPackageTests: XCTestCase {
         )
         let groups = [SnippetGroup(name: "General", snippets: [imageOnlySnippet, textSnippet])]
         let mutedApps = ["com.apple.Terminal"]
-        let snapshot = SyncedPreferencesSnapshot(voiceSoundFeedback: true)
+        let snapshot = SyncedPreferencesSnapshot(
+            voiceSoundFeedback: true,
+            macroCounters: ["invoice": 42]
+        )
+        let injectionPolicies = AppInjectionPolicySnapshot(
+            globalPolicy: AppInjectionPolicy(backend: .clipboard),
+            appPolicies: [
+                "com.googlecode.iterm2": AppInjectionPolicy(backend: .unicode)
+            ]
+        )
 
         // 1. Export & import .devtype package bundle.
         let exportedPkg = root.appendingPathComponent("Exported.devtype", isDirectory: true)
@@ -383,6 +422,7 @@ final class LibraryPackageTests: XCTestCase {
             to: exportedPkg,
             mutedApps: mutedApps,
             preferences: snapshot,
+            injectionPolicies: injectionPolicies,
             options: .init(includeDisabled: true, imageStore: exportImageStore)
         )
         XCTAssertEqual(SnippetImporter.detectKind(at: exportedPkg), .devTypePackage)
@@ -394,6 +434,8 @@ final class LibraryPackageTests: XCTestCase {
         XCTAssertEqual(pkgResult.imageCount, 1)
         XCTAssertEqual(pkgResult.mutedApps, mutedApps)
         XCTAssertEqual(pkgResult.preferences, snapshot)
+        XCTAssertEqual(pkgResult.preferences?.macroCounters, ["invoice": 42])
+        XCTAssertEqual(pkgResult.injectionPolicies, injectionPolicies)
         let importedSig = try XCTUnwrap(pkgResult.groups.flatMap(\.snippets).first { $0.triggerKeyword == ":sig" })
         XCTAssertTrue(importedSig.replacementText.isEmpty)
         XCTAssertFalse(importedSig.imagePath.isEmpty)
@@ -403,6 +445,7 @@ final class LibraryPackageTests: XCTestCase {
             from: groups,
             mutedApps: mutedApps,
             preferences: snapshot,
+            injectionPolicies: injectionPolicies,
             options: .init(includeDisabled: true, imageStore: exportImageStore)
         )
         let zipURL = root.appendingPathComponent("Exported.devtype.zip")
@@ -411,10 +454,77 @@ final class LibraryPackageTests: XCTestCase {
 
         let importImagesB = try makeSubdir("import-dst-images-zip")
         let importStoreB = ImageAttachmentStore(directory: importImagesB)
-        let plan = try SnippetImporter.prepareImport(from: zipURL, imageStore: importStoreB)
+        let zipResult = try DevTypeJSONImporter.importPackageZip(zipURL, imageStore: importStoreB)
+        XCTAssertEqual(zipResult.injectionPolicies, injectionPolicies)
+        XCTAssertEqual(zipResult.preferences?.macroCounters, ["invoice": 42])
+
+        let importImagesC = try makeSubdir("import-dst-images-plan")
+        let importStoreC = ImageAttachmentStore(directory: importImagesC)
+        let plan = try SnippetImporter.prepareImport(from: zipURL, imageStore: importStoreC)
         XCTAssertEqual(plan.kind, .devTypePackage)
         XCTAssertEqual(plan.snippetCount, 2)
         XCTAssertEqual(plan.imageCount, 1)
+    }
+
+    func testImportOlderPackageWithoutInjectionPoliciesOrMacroCountersDecodesCleanly() throws {
+        let pkg = root.appendingPathComponent("Legacy.devtype", isDirectory: true)
+        try LibraryPackage.ensurePackageStructure(at: pkg)
+        let snippet = SnippetModel(title: "Hi", triggerKeyword: ":hi", replacementText: "Hello")
+        try SnippetStore.exportLibraryData(groups: [SnippetGroup(name: "General", snippets: [snippet])])
+            .write(to: LibraryPackage.snippetsFileURL(in: pkg))
+
+        // Legacy preferences.json written before macroCounters existed.
+        let legacyPrefsJSON = """
+        {
+          "schemaVersion": 1,
+          "updatedAt": 0,
+          "voiceSoundFeedback": true
+        }
+        """
+        try Data(legacyPrefsJSON.utf8).write(to: LibraryPackage.preferencesFileURL(in: pkg))
+
+        let pkgResult = try DevTypeJSONImporter.importPackage(
+            pkg,
+            imageStore: ImageAttachmentStore(directory: try makeSubdir("legacy-import-images"))
+        )
+        XCTAssertEqual(pkgResult.snippetCount, 1)
+        XCTAssertNil(pkgResult.injectionPolicies)
+        XCTAssertEqual(pkgResult.preferences?.voiceSoundFeedback, true)
+        XCTAssertNil(pkgResult.preferences?.macroCounters)
+
+        // Legacy .devtype.zip without injection-policies.json or macroCounters.
+        let zipData = try SnippetExporter.devTypePackageZipData(
+            from: [SnippetGroup(name: "General", snippets: [snippet])],
+            preferences: SyncedPreferencesSnapshot(voiceSoundFeedback: true)
+        )
+        let zipURL = root.appendingPathComponent("Legacy.devtype.zip")
+        try zipData.write(to: zipURL, options: .atomic)
+        let zipResult = try DevTypeJSONImporter.importPackageZip(
+            zipURL,
+            imageStore: ImageAttachmentStore(directory: try makeSubdir("legacy-zip-images"))
+        )
+        XCTAssertEqual(zipResult.snippetCount, 1)
+        XCTAssertNil(zipResult.injectionPolicies)
+        XCTAssertNil(zipResult.preferences?.macroCounters)
+    }
+
+    func testImportPackageRejectsSymlinkedInjectionPoliciesSidecar() throws {
+        let pkg = root.appendingPathComponent("SymlinkPolicy.devtype", isDirectory: true)
+        try LibraryPackage.ensurePackageStructure(at: pkg)
+        let snippet = SnippetModel(title: "Hi", triggerKeyword: ":hi", replacementText: "Hello")
+        try SnippetStore.exportLibraryData(groups: [SnippetGroup(name: "General", snippets: [snippet])])
+            .write(to: LibraryPackage.snippetsFileURL(in: pkg))
+
+        let outside = root.appendingPathComponent("outside-policies.json")
+        try AppInjectionPolicyStore.encodeSnapshot(AppInjectionPolicySnapshot()).write(to: outside)
+        try FileManager.default.createSymbolicLink(
+            at: LibraryPackage.injectionPoliciesFileURL(in: pkg),
+            withDestinationURL: outside
+        )
+
+        XCTAssertThrowsError(try DevTypeJSONImporter.importPackage(pkg)) { error in
+            XCTAssertEqual(error as? SnippetImporter.ImportError, .unsafeArchiveEntry)
+        }
     }
 
     func testImportPackageEnforcesResourceBudgetAndMaxImportedImageBytes() throws {
@@ -453,7 +563,8 @@ final class LibraryPackageTests: XCTestCase {
             localSupportDirectory: home,
             watcherFactory: { _ in nil },
             muteStore: AppMuteStore(localDirectory: home),
-            preferencesStore: SyncedPreferencesStore(defaults: defaults, localDirectory: home)
+            preferencesStore: SyncedPreferencesStore(defaults: defaults, localDirectory: home),
+            injectionPolicyStore: AppInjectionPolicyStore(localDirectory: home)
         )
         XCTAssertTrue(store.saveGroups([SnippetGroup(name: "General", snippets: [
             SnippetModel(title: "Keep", triggerKeyword: ":keep", replacementText: "kept")
@@ -497,54 +608,98 @@ final class LibraryPackageTests: XCTestCase {
 
         let prefs = SyncedPreferencesStore(defaults: defaults, localDirectory: local)
         XCTAssertFalse(prefs.isFollowingLibraryPackage)
+
+        let policySnapshot = AppInjectionPolicySnapshot(
+            globalPolicy: AppInjectionPolicy(backend: .unicode)
+        )
+        try AppInjectionPolicyStore.encodeSnapshot(policySnapshot)
+            .write(to: local.appendingPathComponent(LibraryPackage.injectionPoliciesFileName))
+        let policyStore = AppInjectionPolicyStore(localDirectory: local)
+        XCTAssertEqual(policyStore.globalPolicy().backend, .unicode)
+        XCTAssertFalse(policyStore.isFollowingLibraryPackage)
+        XCTAssertEqual(policyStore.activeFileURL.deletingLastPathComponent().standardizedFileURL,
+                       local.standardizedFileURL)
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: looseSyncFolder.appendingPathComponent(LibraryPackage.injectionPoliciesFileName).path
+        ))
     }
 
     func testRelocationMovesOnlyItsOwnSidecarsAndOnlyIntoAPackage() throws {
         let home = try makeSubdir("sidecar-home")
         try JSONEncoder().encode(["com.example.Local"])
             .write(to: home.appendingPathComponent(LibraryPackage.mutedAppsFileName))
+        try AppInjectionPolicyStore.encodeSnapshot(
+            AppInjectionPolicySnapshot(
+                globalPolicy: AppInjectionPolicy(backend: .clipboard),
+                appPolicies: ["com.example.LocalApp": AppInjectionPolicy(backend: .unicode)]
+            )
+        ).write(to: home.appendingPathComponent(LibraryPackage.injectionPoliciesFileName))
         let previous = SnippetStore.activeLibraryDirectory
         defer { SnippetStore.setActiveLibraryDirectory(previous) }
         // A local library, as at launch; an earlier test may have left a package active.
         SnippetStore.setActiveLibraryDirectory(home)
         let muteStore = AppMuteStore(localDirectory: home)
         let prefsStore = SyncedPreferencesStore(defaults: defaults, localDirectory: home)
+        let policyStore = AppInjectionPolicyStore(localDirectory: home)
         let store = SnippetStore(
             location: .init(fileURL: home.appendingPathComponent("snippets.json"), expectsExistingLibrary: false),
             deviceDefaults: defaults,
             localSupportDirectory: home,
             watcherFactory: { _ in nil },
             muteStore: muteStore,
-            preferencesStore: prefsStore
+            preferencesStore: prefsStore,
+            injectionPolicyStore: policyStore
         )
         XCTAssertEqual(muteStore.allMuted(), ["com.example.Local"])
+        XCTAssertEqual(policyStore.policy(for: "com.example.LocalApp")?.backend, .unicode)
         let sharedMuteFile = AppMuteStore.shared.activeFileURL
+        let sharedPolicyFile = AppInjectionPolicyStore.shared.activeFileURL
 
-        // Into a package: the injected stores follow it and carry the local list along.
+        // Into a package: the injected stores follow it and carry the local list and rules along.
         let cloud = try makeSubdir("sidecar-cloud")
         XCTAssertTrue(store.saveSnippetsAs(toDirectory: cloud).success)
         let package = LibraryPackage.packageURL(in: cloud)
         XCTAssertTrue(muteStore.isFollowingLibraryPackage)
         XCTAssertTrue(prefsStore.isFollowingLibraryPackage)
+        XCTAssertTrue(policyStore.isFollowingLibraryPackage)
         XCTAssertEqual(AppMuteStore(fileURL: LibraryPackage.mutedAppsFileURL(in: package)).allMuted(),
                        ["com.example.Local"])
+        XCTAssertEqual(
+            AppInjectionPolicyStore(fileURL: LibraryPackage.injectionPoliciesFileURL(in: package))
+                .policy(for: "com.example.LocalApp")?.backend,
+            .unicode
+        )
         XCTAssertEqual(AppMuteStore.shared.activeFileURL, sharedMuteFile,
                        "a relocation must not move the process-wide mute store")
+        XCTAssertEqual(AppInjectionPolicyStore.shared.activeFileURL, sharedPolicyFile,
+                       "a relocation must not move the process-wide injection policy store")
 
-        // A mute made while syncing comes back when the library leaves the package.
+        // Mutes and rules made while syncing come back when the library leaves the package.
         muteStore.mute("com.example.Synced")
+        policyStore.setPolicy(AppInjectionPolicy(backend: .clipboard), for: "com.example.SyncedApp")
         let looseFolder = try makeSubdir("sidecar-loose")
         let looseFile = looseFolder.appendingPathComponent(SnippetStore.syncedFileName)
         try SnippetStore.exportLibraryData(groups: [SnippetGroup(name: "Loose", snippets: [])]).write(to: looseFile)
         XCTAssertTrue(store.linkToSnippets(at: looseFile).success)
         XCTAssertFalse(muteStore.isFollowingLibraryPackage)
         XCTAssertFalse(prefsStore.isFollowingLibraryPackage)
+        XCTAssertFalse(policyStore.isFollowingLibraryPackage)
         XCTAssertEqual(muteStore.activeFileURL.deletingLastPathComponent().standardizedFileURL,
+                       home.standardizedFileURL)
+        XCTAssertEqual(policyStore.activeFileURL.deletingLastPathComponent().standardizedFileURL,
                        home.standardizedFileURL)
         XCTAssertEqual(AppMuteStore(fileURL: home.appendingPathComponent(LibraryPackage.mutedAppsFileName)).allMuted(),
                        ["com.example.Local", "com.example.Synced"])
+        let returnedPolicies = AppInjectionPolicyStore(
+            fileURL: home.appendingPathComponent(LibraryPackage.injectionPoliciesFileName)
+        )
+        XCTAssertEqual(returnedPolicies.policy(for: "com.example.LocalApp")?.backend, .unicode)
+        XCTAssertEqual(returnedPolicies.policy(for: "com.example.SyncedApp")?.backend, .clipboard)
         XCTAssertFalse(FileManager.default.fileExists(
             atPath: looseFolder.appendingPathComponent(LibraryPackage.mutedAppsFileName).path
         ), "a loose synced .json library never receives the mute list")
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: looseFolder.appendingPathComponent(LibraryPackage.injectionPoliciesFileName).path
+        ), "a loose synced .json library never receives delivery rules")
     }
 }

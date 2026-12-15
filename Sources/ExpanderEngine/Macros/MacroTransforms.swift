@@ -238,12 +238,38 @@ public final class MacroCounterStore: @unchecked Sendable {
     public init(defaults: UserDefaults = .standard, defaultsKey: String = MacroCounterStore.defaultDefaultsKey) {
         self.defaults = defaults
         self.defaultsKey = defaultsKey
-        self.values = (defaults.dictionary(forKey: defaultsKey) as? [String: Int]) ?? [:]
+        self.values = Self.normalizeCounters(
+            (defaults.dictionary(forKey: defaultsKey) as? [String: Int]) ?? [:]
+        )
     }
 
     private static func normalize(_ name: String) -> String {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return trimmed.isEmpty ? "default" : trimmed
+    }
+
+    public static func normalizeCounters(_ raw: [String: Int]) -> [String: Int] {
+        var normalized: [String: Int] = [:]
+        normalized.reserveCapacity(raw.count)
+        for key in raw.keys.sorted() {
+            if let value = raw[key] {
+                normalized[normalize(key)] = value
+            }
+        }
+        return normalized
+    }
+
+    /// Reloads in-memory counter values from `defaults` without posting change notifications
+    /// (used after `SyncedPreferencesStore` applies a remote snapshot to `UserDefaults`).
+    public func reloadFromDefaults() {
+        mutationLock.lock()
+        defer { mutationLock.unlock() }
+        let loaded = Self.normalizeCounters(
+            (defaults.dictionary(forKey: defaultsKey) as? [String: Int]) ?? [:]
+        )
+        lock.lock()
+        values = loaded
+        lock.unlock()
     }
 
     /// Current value without advancing. Used by previews so the editor never mutates state.
@@ -260,24 +286,27 @@ public final class MacroCounterStore: @unchecked Sendable {
     /// persisted to defaults.
     @discardableResult
     public func advance(_ name: String, by step: Int = 1) -> Int {
-        mutationLock.lock()
-        defer { mutationLock.unlock() }
-        let key = Self.normalize(name)
-        let snapshot: [String: Int]
-        let next: Int
-        lock.lock()
-        let (sum, overflow) = (values[key] ?? 0).addingReportingOverflow(step)
-        next = overflow ? (step > 0 ? Int.max : Int.min) : sum
-        values[key] = next
-        snapshot = values
-        lock.unlock()
-        defaults.set(snapshot, forKey: defaultsKey)
+        let next: Int = {
+            mutationLock.lock()
+            defer { mutationLock.unlock() }
+            let key = Self.normalize(name)
+            let snapshot: [String: Int]
+            let computed: Int
+            lock.lock()
+            let (sum, overflow) = (values[key] ?? 0).addingReportingOverflow(step)
+            computed = overflow ? (step > 0 ? Int.max : Int.min) : sum
+            values[key] = computed
+            snapshot = values
+            lock.unlock()
+            defaults.set(snapshot, forKey: defaultsKey)
+            return computed
+        }()
+        NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
         return next
     }
 
     public func set(_ name: String, to newValue: Int) {
         mutationLock.lock()
-        defer { mutationLock.unlock() }
         let key = Self.normalize(name)
         let snapshot: [String: Int]
         lock.lock()
@@ -285,6 +314,8 @@ public final class MacroCounterStore: @unchecked Sendable {
         snapshot = values
         lock.unlock()
         defaults.set(snapshot, forKey: defaultsKey)
+        mutationLock.unlock()
+        NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
     }
 
     public func reset(_ name: String) {
@@ -293,11 +324,12 @@ public final class MacroCounterStore: @unchecked Sendable {
 
     public func resetAll() {
         mutationLock.lock()
-        defer { mutationLock.unlock() }
         lock.lock()
         values.removeAll()
         lock.unlock()
         defaults.removeObject(forKey: defaultsKey)
+        mutationLock.unlock()
+        NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
     }
 }
 
