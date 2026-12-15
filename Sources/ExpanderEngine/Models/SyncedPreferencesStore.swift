@@ -103,6 +103,7 @@ public final class SyncedPreferencesStore {
     private var watcher: StoreWatching?
     private var listeners: [() -> Void] = []
     private var preferencesObserver: NSObjectProtocol?
+    private var countersObserver: NSObjectProtocol?
 
     public init(
         fileURL: URL? = nil,
@@ -130,11 +131,23 @@ public final class SyncedPreferencesStore {
         ) { [weak self] _ in
             self?.syncCurrentDefaultsToPackageIfActive()
         }
+        // Counter changes arrive on their own coalesced notification, posted off the expansion
+        // thread, so a burst of `%counter%` expansions costs one package write.
+        countersObserver = NotificationCenter.default.addObserver(
+            forName: .devTypeMacroCountersChanged,
+            object: counterStore,
+            queue: nil
+        ) { [weak self] _ in
+            self?.syncCurrentDefaultsToPackageIfActive()
+        }
     }
 
     deinit {
         if let preferencesObserver {
             NotificationCenter.default.removeObserver(preferencesObserver)
+        }
+        if let countersObserver {
+            NotificationCenter.default.removeObserver(countersObserver)
         }
         watcher?.stop()
     }

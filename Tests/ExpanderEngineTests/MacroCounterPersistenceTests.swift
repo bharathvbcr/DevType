@@ -94,28 +94,60 @@ final class MacroCounterPersistenceTests: XCTestCase {
         XCTAssertEqual(notificationCount, 0)
     }
 
-    func testLocalMutationsPostPreferencesChangedWithoutDeadlockingObservers() throws {
+    /// Counter mutations run on the expansion path. They must not post the app-wide
+    /// `.devTypePreferencesChanged` (menu rebuilds, Home refresh, secret reload, a synchronous
+    /// package write per expansion); a burst coalesces into one `.devTypeMacroCountersChanged`
+    /// posted off the calling thread, observed after the last value was persisted.
+    func testLocalMutationsPostOneCoalescedCountersNotificationAndNoPreferencesChanged() throws {
         let suite = "devtype.counter.notify.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        let store = MacroCounterStore(defaults: defaults)
-        var observedValues: [Int] = []
-        let token = NotificationCenter.default.addObserver(
+        let store = MacroCounterStore(defaults: defaults, changeNotificationDelay: 0.2)
+        let observationLock = NSLock()
+        var preferencesChangedCount = 0
+        var countersChangedValues: [Int] = []
+        var postedOnCallingThread = false
+        let callingThread = Thread.current
+        let prefsToken = NotificationCenter.default.addObserver(
             forName: .devTypePreferencesChanged,
             object: nil,
             queue: nil
         ) { _ in
-            observedValues.append(store.value(for: "x"))
+            observationLock.lock()
+            preferencesChangedCount += 1
+            observationLock.unlock()
         }
-        defer { NotificationCenter.default.removeObserver(token) }
+        let countersPosted = expectation(description: "coalesced counters notification")
+        let countersToken = NotificationCenter.default.addObserver(
+            forName: .devTypeMacroCountersChanged,
+            object: store,
+            queue: nil
+        ) { _ in
+            observationLock.lock()
+            countersChangedValues.append(store.value(for: "x"))
+            if Thread.current == callingThread { postedOnCallingThread = true }
+            observationLock.unlock()
+            countersPosted.fulfill()
+        }
+        defer {
+            NotificationCenter.default.removeObserver(prefsToken)
+            NotificationCenter.default.removeObserver(countersToken)
+        }
 
-        store.advance("x")
+        for _ in 0..<50 { store.advance("x") }
         store.set("x", to: 10)
         store.reset("x")
-        store.resetAll()
+        store.advance("x", by: 7)
 
-        XCTAssertEqual(observedValues, [1, 10, 0, 0])
+        wait(for: [countersPosted], timeout: 3)
+        // Leave time for a second (wrong) post before asserting there was only one.
+        Thread.sleep(forTimeInterval: 0.4)
+        observationLock.lock()
+        defer { observationLock.unlock() }
+        XCTAssertEqual(preferencesChangedCount, 0)
+        XCTAssertEqual(countersChangedValues, [7])
+        XCTAssertFalse(postedOnCallingThread)
     }
 
     func testSyncedPreferencesStoreSyncsMacroCountersWithoutNotificationLoop() throws {
@@ -138,18 +170,33 @@ final class MacroCounterPersistenceTests: XCTestCase {
             defaultsB.removePersistentDomain(forName: suiteB)
         }
 
-        let countersA = MacroCounterStore(defaults: defaultsA)
+        let countersA = MacroCounterStore(defaults: defaultsA, changeNotificationDelay: 0.05)
         let prefsA = SyncedPreferencesStore(defaults: defaultsA, localDirectory: localA, counterStore: countersA)
         prefsA.adoptLibraryDirectory(pkg, migrateExisting: true)
 
-        // Local counter mutation posts .devTypePreferencesChanged and persists into preferences.json.
-        countersA.advance("invoice", by: 5)
-        let prefsData = try LibraryPackage.coordinatedReadMember(
-            at: LibraryPackage.preferencesFileURL(in: pkg),
-            maxBytes: LibraryPackage.maxSidecarBytes
+        // A local counter mutation posts the coalesced counters notification, and only that
+        // notification carries the counters into preferences.json.
+        let countersSynced = expectation(
+            forNotification: .devTypeMacroCountersChanged,
+            object: countersA,
+            handler: nil
         )
-        let writtenSnapshot = try SyncedPreferencesStore.decodeSnapshot(from: prefsData)
-        XCTAssertEqual(writtenSnapshot.macroCounters, ["invoice": 5])
+        countersA.advance("invoice", by: 5)
+        wait(for: [countersSynced], timeout: 3)
+        var writtenSnapshot: SyncedPreferencesSnapshot?
+        let deadline = Date().addingTimeInterval(3)
+        repeat {
+            if let prefsData = try? LibraryPackage.coordinatedReadMember(
+                at: LibraryPackage.preferencesFileURL(in: pkg),
+                maxBytes: LibraryPackage.maxSidecarBytes
+            ), let decoded = try? SyncedPreferencesStore.decodeSnapshot(from: prefsData),
+               decoded.macroCounters != nil {
+                writtenSnapshot = decoded
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.02)
+        } while Date() < deadline
+        XCTAssertEqual(writtenSnapshot?.macroCounters, ["invoice": 5])
 
         // Applying remote snapshot on Mac B updates defaults and in-memory MacroCounterStore
         // without posting .devTypePreferencesChanged (avoiding notification loops).
