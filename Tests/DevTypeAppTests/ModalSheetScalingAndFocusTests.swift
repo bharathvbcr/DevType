@@ -118,7 +118,8 @@ final class ModalSheetScalingAndFocusTests: XCTestCase {
 
     private func makeImportPreviewSet(
         yaml: String,
-        existingGroups: [SnippetGroup] = []
+        existingGroups: [SnippetGroup] = [],
+        existingSnippetsInImportedGroup: [SnippetModel] = []
     ) throws -> SnippetStore.ImportPreviewSet {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("DevTypeSheetTests-\(UUID().uuidString)", isDirectory: true)
@@ -127,7 +128,13 @@ final class ModalSheetScalingAndFocusTests: XCTestCase {
         let fileURL = dir.appendingPathComponent("import.yml")
         try yaml.write(to: fileURL, atomically: true, encoding: .utf8)
         let plan = try SnippetImporter.prepareImport(from: fileURL)
-        return SnippetStore.previewImportAllModes(plan, against: existingGroups)
+        var groups = existingGroups
+        if !existingSnippetsInImportedGroup.isEmpty, let importedName = plan.groups.first?.name {
+            // A trigger only collides inside the same group (SnippetStore.previewImport), and the
+            // imported group is named after the temp file, so the existing side must use that name.
+            groups.append(SnippetGroup(name: importedName, snippets: existingSnippetsInImportedGroup))
+        }
+        return SnippetStore.previewImportAllModes(plan, against: groups)
     }
 
     // MARK: - 1. CapsuleButton.symbol
@@ -238,10 +245,7 @@ final class ModalSheetScalingAndFocusTests: XCTestCase {
     // MARK: - 3. SnippetImportPreviewSheet Scaling, Zero-Item Gating, Focus, and AX
 
     func testImportPreviewSheetZeroItemGatingFocusAndAccessibleRows() throws {
-        let existing = SnippetGroup(
-            name: "Existing",
-            snippets: [SnippetModel(title: "Greeting", triggerKeyword: ":hi", replacementText: "Existing Hi")]
-        )
+        let existing = SnippetModel(title: "Greeting", triggerKeyword: ":hi", replacementText: "Existing Hi")
         let yaml = """
         matches:
           - trigger: ":hi"
@@ -249,7 +253,8 @@ final class ModalSheetScalingAndFocusTests: XCTestCase {
           - trigger: ""
             replace: "Missing trigger diagnostic"
         """
-        let previewSet = try makeImportPreviewSet(yaml: yaml, existingGroups: [existing])
+        let previewSet = try makeImportPreviewSet(yaml: yaml, existingSnippetsInImportedGroup: [existing])
+        XCTAssertEqual(previewSet.preview(for: .skipConflicts).newCount, 0, "the fixture must collide")
 
         var confirmedModes: [SnippetStore.ImportMode] = []
         SnippetImportPreviewSheet.present(
