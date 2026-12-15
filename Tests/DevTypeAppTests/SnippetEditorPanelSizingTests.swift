@@ -82,7 +82,10 @@ final class SnippetEditorPanelSizingTests: XCTestCase {
             loc: loc,
             completion: { _, _ in .refused(.failed("test host never persists")) }
         )
-        let panel = try panel(named: "EditorKeyablePanel")
+        let panel: NSPanel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? EditorKeyablePanel }.first { $0.isVisible },
+            "EditorKeyablePanel must be on screen after present()"
+        )
         let contentView: NSView = try XCTUnwrap(panel.contentView)
         let views = descendants(of: contentView)
         let triggerLabel = loc.s("editor.trigger")
@@ -395,10 +398,11 @@ final class SnippetEditorPanelSizingTests: XCTestCase {
             completion: { _, _ in .refused(.failed("test host never persists")) }
         )
         RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        // Exactly the snippet editor's panel: since PR #236 a SecretEditorKeyablePanel (and the
+        // older GroupEditorKeyablePanel) also contain "EditorKeyablePanel" in their names, and
+        // one left open by an earlier test would otherwise be picked up here.
         let panel = try XCTUnwrap(
-            NSApp.windows.compactMap { $0 as? NSPanel }.first {
-                String(describing: type(of: $0)).contains("EditorKeyablePanel")
-            }
+            NSApp.windows.compactMap { $0 as? EditorKeyablePanel }.first { $0.isVisible }
         )
         let views = descendants(of: try XCTUnwrap(panel.contentView))
         let triggerLabel = loc.s("editor.trigger")
