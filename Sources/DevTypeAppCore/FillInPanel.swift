@@ -418,6 +418,7 @@ final class FillInFormController: AccessiblePanelController,
             weight: .semibold,
             color: DevTypeTheme.statusOrange
         )
+        errorIcon.identifier = NSUserInterfaceItemIdentifier("fillin.previewErrorIcon")
         errorIcon.isHidden = true
         errorIcon.setAccessibilityElement(false)
         previewErrorIcon = errorIcon

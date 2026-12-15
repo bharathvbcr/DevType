@@ -508,12 +508,16 @@ final class UnifiedAccessiblePanelArchitectureTests: XCTestCase {
                 .compactMap { $0 as? ThemedSurfaceView }
                 .first { $0.identifier?.rawValue == "fillin.previewBox" }
         )
+        // The icon sits in the preview header row beside the "Preview" caption (the PR's own layout),
+        // not inside the box; the box carries the failure through its border colour.
+        _ = previewBox
         let errorIcon = try XCTUnwrap(
-            descendants(of: previewBox)
+            descendants(of: controller.view)
                 .compactMap { $0 as? NSImageView }
                 .first { $0.identifier?.rawValue == "fillin.previewErrorIcon" }
         )
         XCTAssertFalse(errorIcon.isHidden)
+        XCTAssertFalse(errorIcon.isDescendant(of: previewBox))
 
         // Integration: main announces the failure message itself (KeyboardVoiceOverErgonomicsTests).
         let expectedAnnouncement = MacroRenderFailure.sizeLimit.message
