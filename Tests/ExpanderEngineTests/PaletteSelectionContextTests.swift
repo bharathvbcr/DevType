@@ -118,7 +118,7 @@ final class PaletteSelectionContextTests: XCTestCase {
     /// keystrokes.
     func testTiedSectionsKeepCanonicalOrder() {
         let ordered = PaletteSection.allCases
-        XCTAssertEqual(ordered, [.commands, .ai, .snippets], "Canonical tiebreak order.")
+        XCTAssertEqual(ordered, [.pinned, .commands, .ai, .snippets], "Canonical tiebreak order.")
     }
 
     // MARK: - Discoverability

@@ -121,6 +121,91 @@ enum SnippetImportFlow {
     /// committed; a second entry point can never race it with a second read-modify-write.
     private static let operationGate = SnippetOperationGate()
 
+    private final class ImportSourceMenuTarget: NSObject {
+        private let onFileImport: () -> Void
+        private let onLiveMacOSImport: () -> Void
+
+        init(
+            onFileImport: @escaping () -> Void,
+            onLiveMacOSImport: @escaping () -> Void
+        ) {
+            self.onFileImport = onFileImport
+            self.onLiveMacOSImport = onLiveMacOSImport
+        }
+
+        @objc func selectFile(_ sender: Any?) {
+            onFileImport()
+        }
+
+        @objc func selectLiveMacOS(_ sender: Any?) {
+            onLiveMacOSImport()
+        }
+    }
+
+    /// Presents a source menu anchored to `anchorView` offering either the standard file/folder
+    /// import panel or direct live import from macOS Text Replacements.
+    static func presentImportMenu(
+        from anchorView: NSView?,
+        window: NSWindow?,
+        store: SnippetStore = .shared,
+        completion: (() -> Void)? = nil
+    ) {
+        guard let anchorView else {
+            present(from: window, store: store, completion: completion)
+            return
+        }
+        let loc = LocalizationManager.shared
+        let target = ImportSourceMenuTarget(
+            onFileImport: {
+                present(from: window, store: store, completion: completion)
+            },
+            onLiveMacOSImport: {
+                presentLiveMacOSTextReplacements(from: window, store: store, completion: completion)
+            }
+        )
+        let menu = NSMenu()
+        let fileItem = NSMenuItem(
+            title: loc.s("import.source.file"),
+            action: #selector(ImportSourceMenuTarget.selectFile(_:)),
+            keyEquivalent: ""
+        )
+        fileItem.target = target
+        let liveMacOSItem = NSMenuItem(
+            title: loc.s("import.source.macOSTextReplacements"),
+            action: #selector(ImportSourceMenuTarget.selectLiveMacOS(_:)),
+            keyEquivalent: ""
+        )
+        liveMacOSItem.target = target
+        menu.addItem(fileItem)
+        menu.addItem(liveMacOSItem)
+        withExtendedLifetime(target) {
+            let location = NSPoint(x: 0, y: anchorView.bounds.height + 4)
+            _ = menu.popUp(positioning: nil, at: location, in: anchorView)
+        }
+    }
+
+    /// Directly imports live macOS Text Replacements from the local global preferences domain
+    /// and routes them through the standard preview sheet and commit flow.
+    static func presentLiveMacOSTextReplacements(
+        from window: NSWindow?,
+        store: SnippetStore = .shared,
+        completion: (() -> Void)? = nil
+    ) {
+        let loc = LocalizationManager.shared
+        guard operationGate.begin() else {
+            DevTypeAlert.info(
+                title: loc.s("alert.import.inprogress.title"),
+                message: loc.s("alert.import.inprogress.message"),
+                window: window
+            )
+            return
+        }
+
+        perform(store: store, window: window, completion: completion) { existingGroups in
+            try SnippetImporter.prepareLiveMacOSTextReplacementImport(existingGroups: existingGroups)
+        }
+    }
+
     /// Presents the open panel, imports with `.merge`, and reports the result.
     /// `window` makes both the panel and the result alert sheets.
     static func present(
@@ -141,22 +226,22 @@ enum SnippetImportFlow {
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = false
+        panel.allowsMultipleSelection = true
         panel.prompt = loc.s("alert.import.prompt")
         panel.message = loc.s("alert.import.message")
 
         if let first = SnippetImporter.detectedSources().first {
-            panel.directoryURL = first.kind == .textExpander
+            panel.directoryURL = (first.kind == .textExpander || first.kind == .macOSTextReplacement)
                 ? first.url.deletingLastPathComponent()
                 : first.url
         }
 
         let finish: (NSApplication.ModalResponse) -> Void = { response in
-            guard response == .OK, let url = panel.url else {
+            guard response == .OK, !panel.urls.isEmpty else {
                 resetImportState()
                 return
             }
-            perform(url: url, store: store, window: window, completion: completion)
+            perform(urls: panel.urls, store: store, window: window, completion: completion)
         }
 
         if let window {
@@ -168,10 +253,21 @@ enum SnippetImportFlow {
     }
 
     private static func perform(
-        url: URL,
+        urls: [URL],
         store: SnippetStore,
         window: NSWindow?,
         completion: (() -> Void)?
+    ) {
+        perform(store: store, window: window, completion: completion) { existingGroups in
+            try SnippetImporter.prepareImport(from: urls, existingGroups: existingGroups)
+        }
+    }
+
+    private static func perform(
+        store: SnippetStore,
+        window: NSWindow?,
+        completion: (() -> Void)?,
+        preparePlan: @escaping ([SnippetGroup]) throws -> SnippetImporter.ImportPlan
     ) {
         let loc = LocalizationManager.shared
         let parsingProgress = DevTypeProgressPresentation.present(
@@ -180,37 +276,43 @@ enum SnippetImportFlow {
             window: window
         )
 
-        // Parse once, precompute all mode previews against one snapshot, then commit the chosen mode.
+        // Parse once, precompute all mode previews against one snapshot, then commit the remediated plan.
         DispatchQueue.global(qos: .userInitiated).async { [store] in
             do {
-                let plan = try SnippetImporter.prepareImport(from: url)
+                let existingGroups = store.loadGroups()
+                let plan = try preparePlan(existingGroups)
                 let preview = store.previewImportAllModes(plan)
                 DispatchQueue.main.async {
                     parsingProgress.dismiss()
                     SnippetImportPreviewSheet.present(
                         from: window,
-                        previewSet: preview
-                    ) { mode in
-                        let committingProgress = DevTypeProgressPresentation.present(
-                            title: loc.s("alert.import.progress.committing.title"),
-                            message: loc.s("alert.import.progress.committing.message"),
-                            window: window
-                        )
-                        DispatchQueue.global(qos: .userInitiated).async {
-                            let outcome: Result<
-                                (result: SnippetImporter.ImportResult, summary: SnippetStore.ImportSummary),
-                                Error
-                            >
-                            outcome = .success(store.commitImport(preview.plan, mode: mode))
-                            DispatchQueue.main.async {
-                                committingProgress.dismiss()
-                                operationGate.finish()
-                                report(outcome, window: window, loc: loc, completion: completion)
+                        previewSet: preview,
+                        recomputePreviewSet: { updatedPlan in
+                            SnippetStore.previewImportAllModes(updatedPlan, against: existingGroups)
+                        },
+                        onConfirmPlan: { mode, remediatedPlan in
+                            let committingProgress = DevTypeProgressPresentation.present(
+                                title: loc.s("alert.import.progress.committing.title"),
+                                message: loc.s("alert.import.progress.committing.message"),
+                                window: window
+                            )
+                            DispatchQueue.global(qos: .userInitiated).async {
+                                let outcome: Result<
+                                    (result: SnippetImporter.ImportResult, summary: SnippetStore.ImportSummary),
+                                    Error
+                                >
+                                outcome = .success(store.commitImport(remediatedPlan, mode: mode))
+                                DispatchQueue.main.async {
+                                    committingProgress.dismiss()
+                                    operationGate.finish()
+                                    report(outcome, window: window, loc: loc, completion: completion)
+                                }
                             }
+                        },
+                        onCancel: {
+                            resetImportState()
                         }
-                    } onCancel: {
-                        resetImportState()
-                    }
+                    )
                 }
             } catch {
                 DispatchQueue.main.async {
@@ -285,16 +387,47 @@ enum SnippetImportFlow {
         operationGate.finish()
     }
 
-    private typealias ImportOutcome = Result<
+    internal typealias ImportOutcome = Result<
         (result: SnippetImporter.ImportResult, summary: SnippetStore.ImportSummary),
         Error
     >
 
-    private static func report(
+    #if DEBUG
+    static var exportReportOverride: ((_ result: SnippetImporter.ImportResult, _ window: NSWindow?, _ loc: LocalizationManager) -> Void)?
+    static var tagImportedLibraryOverride: ((_ window: NSWindow?, _ loc: LocalizationManager) -> Void)?
+    #endif
+
+    private static func exportMigrationReport(
+        for result: SnippetImporter.ImportResult,
+        window: NSWindow?,
+        loc: LocalizationManager
+    ) {
+        #if DEBUG
+        if let exportReportOverride {
+            exportReportOverride(result, window, loc)
+            return
+        }
+        #endif
+        SnippetImportPreviewSheet.presentExportReportPanel(for: result, from: window, loc: loc)
+    }
+
+    private static func runTagImportedLibrary(window: NSWindow?, loc: LocalizationManager) {
+        #if DEBUG
+        if let tagImportedLibraryOverride {
+            tagImportedLibraryOverride(window, loc)
+            return
+        }
+        #endif
+        tagImportedLibrary(window: window, loc: loc)
+    }
+
+    internal static func report(
         _ outcome: ImportOutcome,
         window: NSWindow?,
         loc: LocalizationManager,
-        completion: (() -> Void)?
+        completion: (() -> Void)?,
+        tagSuggesterActive: Bool? = nil,
+        eligibleForTagging: Int? = nil
     ) {
         switch outcome {
         case .success(let (result, summary)):
@@ -349,11 +482,36 @@ enum SnippetImportFlow {
             // An import is the one moment a whole library arrives untagged: unless the source
             // carried `search_terms`, none of it is findable by tag or visible to the Tagged
             // filter. Offered rather than done — it spends real model time per snippet.
-            let eligible = SnippetStore.shared.loadGroups()
+            let isTagSuggesterActive = tagSuggesterActive ?? SnippetTagSuggester.isActive
+            let eligible = eligibleForTagging ?? SnippetStore.shared.loadGroups()
                 .flatMap(\.snippets)
                 .filter(SnippetLibraryTagger.isEligible)
                 .count
-            if SnippetTagSuggester.isActive, eligible > 0 {
+            let offerTagging = isTagSuggesterActive && eligible > 0
+            let hasDiagnostics = !result.diagnostics.isEmpty
+
+            if offerTagging, hasDiagnostics {
+                DevTypeAlert.present(
+                    title: loc.s("alert.import.title"),
+                    message: body + "\n\n" + loc.p("alert.import.tagOffer", count: eligible, eligible),
+                    style: .informational,
+                    buttons: [
+                        loc.s("alert.import.tagOffer.confirm"),
+                        loc.s("import.preview.exportReport"),
+                        loc.s("common.notNow")
+                    ],
+                    window: window
+                ) { index in
+                    switch index {
+                    case 0:
+                        runTagImportedLibrary(window: window, loc: loc)
+                    case 1:
+                        exportMigrationReport(for: result, window: window, loc: loc)
+                    default:
+                        break
+                    }
+                }
+            } else if offerTagging {
                 DevTypeAlert.confirm(
                     title: loc.s("alert.import.title"),
                     message: body + "\n\n" + loc.p("alert.import.tagOffer", count: eligible, eligible),
@@ -362,7 +520,22 @@ enum SnippetImportFlow {
                     style: .informational,
                     window: window
                 ) {
-                    tagImportedLibrary(window: window, loc: loc)
+                    runTagImportedLibrary(window: window, loc: loc)
+                }
+            } else if hasDiagnostics {
+                DevTypeAlert.present(
+                    title: loc.s("alert.import.title"),
+                    message: body,
+                    style: .informational,
+                    buttons: [
+                        loc.s("common.ok"),
+                        loc.s("import.preview.exportReport")
+                    ],
+                    window: window
+                ) { index in
+                    if index == 1 {
+                        exportMigrationReport(for: result, window: window, loc: loc)
+                    }
                 }
             } else {
                 DevTypeAlert.info(
@@ -392,6 +565,11 @@ enum SnippetImportFlow {
             switch importError {
             case .pathNotFound: return loc.s("alert.import.failed.unavailable")
             case .unrecognizedSource: return loc.s("alert.import.failed.unsupported")
+            case .noImportableSnippets(let source)
+                where source == MacOSTextReplacementImporter.liveSourceIdentifier:
+                // Recent macOS keeps Text Replacements in a KeyboardServices database rather than
+                // the global preferences domain, so the live read can come back empty.
+                return loc.s("alert.import.failed.liveMacOSEmpty")
             case .noImportableSnippets: return loc.s("alert.import.failed.empty")
             case .resourceLimitExceeded(.fileCount):
                 return loc.s("alert.import.failed.limit.files")
@@ -443,40 +621,7 @@ enum SnippetImportFlow {
         _ note: SnippetImporter.ImportNote,
         loc: LocalizationManager
     ) -> String {
-        switch note {
-        case .richTextDowngraded(let count):
-            return loc.p("alert.import.note.richText", count: count, count)
-        case .scriptImportedLiterally(let count):
-            return loc.p("alert.import.note.script", count: count, count)
-        case .missingAbbreviationSkipped(let count):
-            return loc.p("alert.import.note.missingAbbreviation", count: count, count)
-        case .disabledGroupPreserved(let count):
-            return loc.p("alert.import.note.disabledGroup", count: count, count)
-        case .wordBoundaryPreserved(let count):
-            return loc.p("alert.import.note.wordBoundary", count: count, count)
-        case .oversizedItemSkipped(let count):
-            return loc.p("alert.import.note.oversized", count: count, count)
-        case .imageMatchImported(let count):
-            return loc.p("alert.import.note.imageImported", count: count, count)
-        case .imageMatchSkipped(let count):
-            return loc.p("alert.import.note.imageSkipped", count: count, count)
-        case .markdownImportedLiterally(let count):
-            return loc.p("alert.import.note.markdown", count: count, count)
-        case .appScopePreserved(let count):
-            return loc.p("alert.import.note.appScope", count: count, count)
-        case .uppercaseStyleNotAdapted(let count):
-            return loc.p("alert.import.note.uppercaseStyle", count: count, count)
-        case .unsupportedMatchSkipped(let count):
-            return loc.p("alert.import.note.unsupported", count: count, count)
-        case .secretSnippetSkipped(let count):
-            return loc.p("alert.import.note.secretSkipped", count: count, count)
-        case .externalImageCleared(let count):
-            return loc.p("alert.import.note.externalImageCleared", count: count, count)
-        case .dynamicPlaceholderNotAdapted(let count):
-            return loc.p("alert.import.note.dynamicPlaceholder", count: count, count)
-        case .executableSnippetsRequireApproval(let count):
-            return loc.p("alert.import.note.executableReview", count: count, count)
-        }
+        note.localizedDescription(using: loc)
     }
 
     /// A prepared plan is not an imported library until its serialized store commit reaches disk.

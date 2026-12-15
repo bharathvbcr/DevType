@@ -27,6 +27,11 @@ enum LibraryExporter {
 
     /// Formats offered in the save panel's accessory popup.
     enum Choice: Int, CaseIterable {
+        /// Lossless `.devtype` macOS package bundle holding `snippets.json`, `Images/`,
+        /// `muted-apps.json`, and portable `preferences.json`.
+        case devTypePackage
+        /// Lossless `.devtype.zip` portable archive of a `.devtype` package bundle.
+        case devTypePackageZip
         /// Lossless `.devtypelib` ZIP archive holding `library.json` and validated `images/`.
         case devTypeArchive
         case json
@@ -39,6 +44,8 @@ enum LibraryExporter {
 
         var displayName: String {
             switch self {
+            case .devTypePackage: return LocalizationManager.shared.s("export.package")
+            case .devTypePackageZip: return LocalizationManager.shared.s("export.packageZip")
             case .devTypeArchive: return LocalizationManager.shared.s("export.archive")
             case .json: return LocalizationManager.shared.s("export.json")
             case .espansoYAML: return SnippetExporter.Format.espansoYAML.displayName
@@ -49,6 +56,8 @@ enum LibraryExporter {
 
         var fileExtension: String {
             switch self {
+            case .devTypePackage: return LibraryPackage.fileExtension
+            case .devTypePackageZip: return "zip"
             case .devTypeArchive: return "devtypelib"
             case .json: return "json"
             case .espansoYAML: return SnippetExporter.Format.espansoYAML.fileExtension
@@ -59,6 +68,8 @@ enum LibraryExporter {
 
         var suggestedFileName: String {
             switch self {
+            case .devTypePackage: return LocalizationManager.shared.s("export.package.file")
+            case .devTypePackageZip: return LocalizationManager.shared.s("export.packageZip.file")
             case .devTypeArchive: return LocalizationManager.shared.s("export.archive.file")
             case .json: return LocalizationManager.shared.s("export.json.file")
             case .espansoYAML: return SnippetExporter.Format.espansoYAML.suggestedFileName
@@ -69,6 +80,10 @@ enum LibraryExporter {
 
         var contentType: UTType {
             switch self {
+            case .devTypePackage:
+                return UTType(exportedAs: LibraryPackage.utiIdentifier, conformingTo: .package)
+            case .devTypePackageZip:
+                return .zip
             case .devTypeArchive: return UTType(filenameExtension: "devtypelib") ?? .zip
             case .json: return .json
             case .espansoYAML: return UTType(filenameExtension: "yml") ?? .plainText
@@ -325,6 +340,21 @@ enum LibraryExporter {
             throw ExportError.destinationIsActiveLibrary
         }
         switch choice {
+        case .devTypePackage:
+            try SnippetExporter.writeDevTypePackage(
+                from: groups,
+                to: url,
+                mutedApps: AppMuteStore.shared.allMuted(),
+                preferences: SyncedPreferencesStore.shared.currentSnapshot(),
+                options: options
+            )
+        case .devTypePackageZip:
+            try SnippetExporter.devTypePackageZipData(
+                from: groups,
+                mutedApps: AppMuteStore.shared.allMuted(),
+                preferences: SyncedPreferencesStore.shared.currentSnapshot(),
+                options: options
+            ).write(to: url, options: .atomic)
         case .devTypeArchive:
             try SnippetExporter.devTypeArchiveData(from: groups, options: options).write(to: url, options: .atomic)
         case .json:
@@ -353,7 +383,7 @@ enum LibraryExporter {
         let hasCSVOnlyOmissions = snippets.contains(where: { $0.propagateCase || $0.isMarkdownFormatted })
 
         switch choice {
-        case .devTypeArchive:
+        case .devTypePackage, .devTypePackageZip, .devTypeArchive:
             return nil
         case .json:
             return hasImages ? loc.s("export.notice.jsonImages") : nil

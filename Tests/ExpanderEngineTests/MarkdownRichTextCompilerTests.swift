@@ -626,4 +626,160 @@ final class MarkdownRichTextCompilerTests: XCTestCase {
             }
         }
     }
+
+    // MARK: - Structural UTF-16 offset map
+
+    private func assertProjectedCursor(
+        template: String,
+        clipboardText: String? = nil,
+        expectedPlainText: String,
+        expectedPrefixBeforeCursor: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) throws {
+        let expanded = MacroRenderer.expand(content: template, clipboardText: clipboardText)
+        let rawCursor = try XCTUnwrap(expanded.cursorOffset, "Template must contain {{cursor}}", file: file, line: line)
+        let compiled = MarkdownRichTextCompiler.compile(expanded.text, literalRanges: expanded.literalRanges)
+        XCTAssertEqual(compiled.plainText, expectedPlainText, file: file, line: line)
+
+        let projected = compiled.projectCursorOffset(rawCursor)
+        let nsPlain = compiled.plainText as NSString
+        XCTAssertGreaterThanOrEqual(projected, 0, file: file, line: line)
+        XCTAssertLessThanOrEqual(projected, nsPlain.length, file: file, line: line)
+        XCTAssertEqual(
+            nsPlain.substring(to: projected),
+            expectedPrefixBeforeCursor,
+            "Projected offset \(projected) landed at wrong position in '\(compiled.plainText)'",
+            file: file,
+            line: line
+        )
+        // Standalone compileOffsetMap must match compile().offsetMap exactly.
+        XCTAssertEqual(
+            MarkdownRichTextCompiler.compileOffsetMap(expanded.text, literalRanges: expanded.literalRanges),
+            compiled.offsetMap,
+            file: file,
+            line: line
+        )
+    }
+
+    func testOffsetMapProjectsCursorAcrossBoldItalicCodeAndStrikethrough() throws {
+        try assertProjectedCursor(
+            template: "Hi **{{cursor}}team**!",
+            expectedPlainText: "Hi team!",
+            expectedPrefixBeforeCursor: "Hi "
+        )
+        try assertProjectedCursor(
+            template: "Hi **te{{cursor}}am**!",
+            expectedPlainText: "Hi team!",
+            expectedPrefixBeforeCursor: "Hi te"
+        )
+        try assertProjectedCursor(
+            template: "Hi **team{{cursor}}**!",
+            expectedPlainText: "Hi team!",
+            expectedPrefixBeforeCursor: "Hi team"
+        )
+        try assertProjectedCursor(
+            template: "Hi **team**{{cursor}}!",
+            expectedPlainText: "Hi team!",
+            expectedPrefixBeforeCursor: "Hi team"
+        )
+        try assertProjectedCursor(
+            template: "Use *it{{cursor}}alic* and ~~strike~~",
+            expectedPlainText: "Use italic and strike",
+            expectedPrefixBeforeCursor: "Use it"
+        )
+        try assertProjectedCursor(
+            template: "Use *italic* and ~~st{{cursor}}rike~~",
+            expectedPlainText: "Use italic and strike",
+            expectedPrefixBeforeCursor: "Use italic and st"
+        )
+        try assertProjectedCursor(
+            template: "Run `swift {{cursor}}test` now",
+            expectedPlainText: "Run swift test now",
+            expectedPrefixBeforeCursor: "Run swift "
+        )
+        try assertProjectedCursor(
+            template: "Run `` `cmd` `` {{cursor}}now",
+            expectedPlainText: "Run `cmd` now",
+            expectedPrefixBeforeCursor: "Run `cmd` "
+        )
+    }
+
+    func testOffsetMapProjectsCursorAcrossLinksWithoutMatchingDestinationURL() throws {
+        // Destination URL contains the same word "now" that follows the link.
+        try assertProjectedCursor(
+            template: "See [docs](https://now.example.com/now) {{cursor}}now",
+            expectedPlainText: "See docs now",
+            expectedPrefixBeforeCursor: "See docs "
+        )
+        try assertProjectedCursor(
+            template: "See [do{{cursor}}cs](https://example.com) now",
+            expectedPlainText: "See docs now",
+            expectedPrefixBeforeCursor: "See do"
+        )
+        try assertProjectedCursor(
+            template: "See [**bold** {{cursor}}docs](https://example.com) now",
+            expectedPlainText: "See bold docs now",
+            expectedPrefixBeforeCursor: "See bold "
+        )
+    }
+
+    func testOffsetMapProjectsCursorAcrossHeadingsListsBlockquotesAndCRLF() throws {
+        try assertProjectedCursor(
+            template: "## Release {{cursor}}**Notes**",
+            expectedPlainText: "Release Notes",
+            expectedPrefixBeforeCursor: "Release "
+        )
+        try assertProjectedCursor(
+            template: "- First item\n- {{cursor}}**Second** item",
+            expectedPlainText: "• First item\n• Second item",
+            expectedPrefixBeforeCursor: "• First item\n• "
+        )
+        try assertProjectedCursor(
+            template: "1. First\n2. Sec{{cursor}}ond",
+            expectedPlainText: "1. First\n2. Second",
+            expectedPrefixBeforeCursor: "1. First\n2. Sec"
+        )
+        try assertProjectedCursor(
+            template: "> Quoted **te{{cursor}}xt**\r\n> Next line",
+            expectedPlainText: "Quoted text\nNext line",
+            expectedPrefixBeforeCursor: "Quoted te"
+        )
+        try assertProjectedCursor(
+            template: "Line 1\r\n**🎉{{cursor}}** done",
+            expectedPlainText: "Line 1\n🎉 done",
+            expectedPrefixBeforeCursor: "Line 1\n🎉"
+        )
+    }
+
+    func testOffsetMapProjectsCursorAcrossEscapedLiteralRanges() throws {
+        try assertProjectedCursor(
+            template: "**Hello** {{clipboard}} {{cursor}}world",
+            clipboardText: "*not italic* and [not link](https://evil.test)",
+            expectedPlainText: "Hello *not italic* and [not link](https://evil.test) world",
+            expectedPrefixBeforeCursor: "Hello *not italic* and [not link](https://evil.test) "
+        )
+        try assertProjectedCursor(
+            template: "See {{clipboard}} {{cursor}}now",
+            clipboardText: "https://example.test/a_b",
+            expectedPlainText: "See https://example.test/a_b now",
+            expectedPrefixBeforeCursor: "See https://example.test/a_b "
+        )
+    }
+
+    func testEscapeMarkdownStringMatchesTheLiteralRangeEscaperOverTheWholeString() {
+        let samples = [
+            "", "plain", "*bold* _it_ `code` [x](y) ~s~ \\",
+            "see https://example.com and www.example.com", "awww.example.com", "emoji 👍🏽 *star*",
+            "a:b c.d ://", "www."
+        ]
+        for sample in samples {
+            let length = (sample as NSString).length
+            let viaRanges = MarkdownRichTextCompiler.escapeMarkdownLiterals(
+                in: sample,
+                literalRanges: length > 0 ? [NSRange(location: 0, length: length)] : []
+            )
+            XCTAssertEqual(MarkdownRichTextCompiler.escapeMarkdownString(sample), viaRanges, sample)
+        }
+    }
 }

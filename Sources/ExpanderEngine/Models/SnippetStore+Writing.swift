@@ -158,6 +158,14 @@ extension SnippetStore {
         if !bypassHardFailure, let hard = hardFailure() { return DiskWrite(outcome: hard, backupURL: nil) }
         if !force, let blocked = blockedReason() { return DiskWrite(outcome: blocked, backupURL: nil) }
 
+        if LibraryDirectoryFormat.isDirectoryLibrary(at: fileURL) {
+            return writeDirectoryGroupsToDisk(
+                groups,
+                force: force,
+                safetyKind: safetyKind
+            )
+        }
+
         let data: Data
         do {
             data = try Self.encodeLibrary(groups)
@@ -198,6 +206,289 @@ extension SnippetStore {
         return DiskWrite(outcome: outcome, backupURL: backupURL)
     }
 
+    private func writeDirectoryGroupsToDisk(
+        _ groups: [SnippetGroup],
+        force: Bool,
+        safetyKind: LibraryBackupStore.Kind?
+    ) -> DiskWrite {
+        let document = SnippetDocument(groups: groups)
+        let snapshotData: Data
+        do {
+            snapshotData = try Self.encodeLibrary(groups)
+        } catch {
+            DevTypeLog.store.error(
+                "[Store] Failed to encode directory snapshot \(DevTypeLog.errorMetadata(error), privacy: .public)"
+            )
+            return DiskWrite(outcome: .failed(error.localizedDescription), backupURL: nil)
+        }
+
+        let requirement: BackupRequirement = force || safetyKind != nil
+            ? .required(safetyKind ?? .preOverwrite)
+            : .rolling
+
+        let expectedDigest = force ? nil : lastKnownDigest()
+        let previousDigests = lastKnownFileDigests()
+        var coordinationError: NSError?
+        var outcome: SaveOutcome = .failed("File coordination did not run")
+        var backupURL: URL?
+        var newCompositeDigest: FileDigest?
+        var newFileDigests: [String: FileDigest]?
+
+        let coordinator = NSFileCoordinator(filePresenter: nil)
+        coordinator.coordinate(
+            writingItemAt: fileURL,
+            options: [.forReplacing],
+            error: &coordinationError
+        ) { actualRoot in
+            let currentScan = LibraryDirectoryFormat.scanDigests(at: actualRoot)
+            if let expectedDigest, currentScan.composite != expectedDigest {
+                outcome = .blockedByRemoteChange
+                return
+            }
+
+            // Snapshot the previous on-disk directory library as a compact backup envelope.
+            // Already inside the coordinated write of `actualRoot`: a nested coordinated read
+            // of a child file deadlocks against this claim.
+            let previousRead = LibraryDirectoryFormat.readDirectory(at: actualRoot, coordinated: false)
+            let previousSnapshotData = previousRead.document.flatMap { try? Self.encodeLibrary($0.transactionGroups) }
+
+            var backupFailure: String?
+            switch requirement {
+            case .required(let kind):
+                if previousRead.directoryWasPresent {
+                    do {
+                        if let previousSnapshotData, !previousSnapshotData.isEmpty {
+                            let copy = try self.backups.backUp(previousSnapshotData, kind: kind)
+                            backupURL = copy.url
+                            if copy.created, kind.isCappedSafety {
+                                self.backups.schedulePrune()
+                            }
+                        } else {
+                            let preserved = try self.backups.preserve(fileAt: actualRoot, bytes: nil, kind: kind)
+                            backupURL = preserved?.url
+                        }
+                    } catch {
+                        outcome = .failed(
+                            "The existing library was not replaced because a backup of it could not be saved: \(error.localizedDescription)"
+                        )
+                        return
+                    }
+                }
+            case .rolling:
+                if let previousSnapshotData, !previousSnapshotData.isEmpty {
+                    do {
+                        let copy = try self.backups.backUp(previousSnapshotData, kind: .save)
+                        backupURL = copy.url
+                        if copy.created { self.backups.schedulePrune() }
+                    } catch {
+                        backupFailure = error.localizedDescription
+                    }
+                }
+            }
+
+            do {
+                let writeResult = try LibraryDirectoryFormat.writeDirectory(
+                    at: actualRoot,
+                    document: document,
+                    previousDigests: previousDigests
+                )
+                newCompositeDigest = writeResult.compositeDigest
+                newFileDigests = writeResult.fileDigests
+                // Note write-ahead digest for cleanup hold using the new composite digest.
+                if case .sha(let compositeHex) = writeResult.compositeDigest {
+                    self.noteOwnLibraryDigest(compositeHex, at: actualRoot)
+                }
+                if writeResult.writtenRelativePaths.isEmpty && writeResult.removedRelativePaths.isEmpty {
+                    outcome = .saved
+                } else {
+                    outcome = backupFailure.map(SaveOutcome.savedWithoutBackup) ?? .saved
+                }
+            } catch {
+                DevTypeLog.store.error(
+                    "[Store] Failed to write directory library \(DevTypeLog.errorMetadata(error), privacy: .public)"
+                )
+                outcome = .failed(error.localizedDescription)
+            }
+        }
+
+        if let coordinationError {
+            return DiskWrite(outcome: .failed(coordinationError.localizedDescription), backupURL: nil)
+        }
+        if outcome == .blockedByRemoteChange {
+            saveBlockLock.lock()
+            _saveBlocked = .blockedByRemoteChange
+            saveBlockLock.unlock()
+            return DiskWrite(outcome: .blockedByRemoteChange, backupURL: nil)
+        }
+        guard outcome.didSave else {
+            return DiskWrite(outcome: outcome, backupURL: nil)
+        }
+
+        if let newCompositeDigest {
+            setLastKnownDigest(newCompositeDigest)
+        } else {
+            setLastKnownDigest(.sha(Self.sha256(of: snapshotData)))
+        }
+        if let newFileDigests {
+            setLastKnownFileDigests(newFileDigests)
+        }
+        saveBlockLock.lock()
+        _saveBlocked = nil
+        saveBlockLock.unlock()
+        return DiskWrite(outcome: outcome, backupURL: backupURL)
+    }
+
+    /// Migrates a monolithic `snippets.json` library into a verified per-group plain-text
+    /// directory layout (`manifest.json`, `secrets.json`, `groups/*.json`).
+    ///
+    /// Guardrails:
+    /// 1. Never deletes or overwrites the existing `snippets.json`.
+    /// 2. Always takes a required `pre-migration` backup before writing the directory.
+    /// 3. Reads back and verifies the written directory matches the exact document before switching.
+    @discardableResult
+    public func migrateToDirectoryLibrary(at destinationDirectory: URL? = nil) -> DirectoryMigrationResult {
+        withRMWLock {
+            if layoutMode == .directory {
+                return (
+                    DirectoryMigrationResult(
+                        success: true,
+                        directoryURL: fileURL,
+                        preMigrationBackupURL: nil,
+                        message: nil
+                    ),
+                    nil
+                )
+            }
+            if let hard = hardFailure() {
+                return (
+                    DirectoryMigrationResult(
+                        success: false,
+                        directoryURL: nil,
+                        preMigrationBackupURL: nil,
+                        message: "Library is unreadable (\(hard.diagnosticLabel)); resolve read errors before migrating."
+                    ),
+                    nil
+                )
+            }
+            if !pendingConflicts().isEmpty {
+                return (
+                    DirectoryMigrationResult(
+                        success: false,
+                        directoryURL: nil,
+                        preMigrationBackupURL: nil,
+                        message: "Resolve sync conflicts before migrating to the directory layout."
+                    ),
+                    nil
+                )
+            }
+
+            let sourceFile = fileURL
+            let targetDir = destinationDirectory
+                ?? sourceFile.deletingLastPathComponent().appendingPathComponent("DevTypeLibrary", isDirectory: true)
+
+            // 1. Read and back up the existing monolithic file as `pre-migration`.
+            let backupURL: URL?
+            do {
+                let rawBytes = FileManager.default.fileExists(atPath: sourceFile.path)
+                    ? try Self.coordinatedRead(at: sourceFile)
+                    : nil
+                if let rawBytes, !rawBytes.isEmpty {
+                    let preserved = try backups.preserve(fileAt: sourceFile, bytes: rawBytes, kind: .preMigration)
+                    backupURL = preserved?.url
+                } else {
+                    let encoded = try Self.encodeLibrary(loadGroups())
+                    backupURL = try backups.backUp(encoded, kind: .preMigration).url
+                }
+            } catch {
+                return (
+                    DirectoryMigrationResult(
+                        success: false,
+                        directoryURL: nil,
+                        preMigrationBackupURL: nil,
+                        message: "Could not create pre-migration backup: \(error.localizedDescription)"
+                    ),
+                    nil
+                )
+            }
+
+            guard let backupURL else {
+                return (
+                    DirectoryMigrationResult(
+                        success: false,
+                        directoryURL: nil,
+                        preMigrationBackupURL: nil,
+                        message: "Pre-migration backup was not created."
+                    ),
+                    nil
+                )
+            }
+
+            // 2. Write the new directory layout.
+            lock.lock()
+            let currentGroups = _cachedGroups ?? loadGroupsUnlocked()
+            lock.unlock()
+            let document = SnippetDocument(groups: Self.sanitizeGroups(currentGroups))
+
+            let writeResult: LibraryDirectoryFormat.WriteResult
+            do {
+                writeResult = try LibraryDirectoryFormat.writeDirectory(at: targetDir, document: document)
+            } catch {
+                return (
+                    DirectoryMigrationResult(
+                        success: false,
+                        directoryURL: nil,
+                        preMigrationBackupURL: backupURL,
+                        message: "Could not write directory library: \(error.localizedDescription)"
+                    ),
+                    nil
+                )
+            }
+
+            // 3. Read back and verify before switching.
+            guard LibraryDirectoryFormat.verifyDirectory(at: targetDir, expected: document) else {
+                return (
+                    DirectoryMigrationResult(
+                        success: false,
+                        directoryURL: nil,
+                        preMigrationBackupURL: backupURL,
+                        message: "Directory library verification failed; original snippets.json was left untouched."
+                    ),
+                    nil
+                )
+            }
+
+            // 4. Switch the store to the verified directory layout.
+            let previousURL = fileURL
+            fileURL = targetDir
+            setLastKnownDigest(writeResult.compositeDigest)
+            setLastKnownFileDigests(writeResult.fileDigests)
+            if case .sha(let compositeHex) = writeResult.compositeDigest {
+                noteOwnLibraryDigest(compositeHex, at: targetDir)
+            }
+            moveCleanupHoldRecord(from: previousURL)
+            if expectsExistingLibrary {
+                deviceDefaults.set(targetDir.path, forKey: DeviceStateKey.storeLocationPath)
+            }
+            watcher?.stop()
+            watcher = watcherFactory(targetDir)
+            startWatching()
+            Self.setActiveLibraryDirectory(targetDir)
+
+            DevTypeLog.store.notice(
+                "[Store] Migrated library to per-group directory at \(DevTypeLog.publicPathMetadata(targetDir.path), privacy: .public)"
+            )
+            return (
+                DirectoryMigrationResult(
+                    success: true,
+                    directoryURL: targetDir,
+                    preMigrationBackupURL: backupURL,
+                    message: nil
+                ),
+                nil
+            )
+        }
+    }
+
     func blockedReason() -> SaveOutcome? {
         saveBlockLock.lock()
         defer { saveBlockLock.unlock() }
@@ -222,10 +513,23 @@ extension SnippetStore {
         digestLock.unlock()
     }
 
+    func lastKnownFileDigests() -> [String: FileDigest] {
+        digestLock.lock()
+        defer { digestLock.unlock() }
+        return savedFileDigests
+    }
+
+    func setLastKnownFileDigests(_ digests: [String: FileDigest]) {
+        digestLock.lock()
+        savedFileDigests = digests
+        digestLock.unlock()
+    }
+
     /// Every load from disk records its digest here, then decides the orphan-secret cleanup
     /// hold (`SnippetStore+SecretCleanupHold.swift`).
     func recordLoadedDigest(_ loaded: Loaded) {
         setLastKnownDigest(loaded.digest)
+        setLastKnownFileDigests(loaded.fileDigests)
         updateCleanupHold(afterLoading: loaded)
     }
 
@@ -247,9 +551,16 @@ extension SnippetStore {
         return String(decoding: out, as: UTF8.self)
     }
 
-    static func currentDigest(at url: URL) -> FileDigest {
+    static func currentFileDigest(at url: URL) -> FileDigest {
         guard FileManager.default.fileExists(atPath: url.path) else { return .absent }
         guard let raw = try? Data(contentsOf: url) else { return .unreadable }
         return .sha(sha256(of: raw))
+    }
+
+    static func currentDigest(at url: URL) -> FileDigest {
+        if LibraryDirectoryFormat.isDirectoryLibrary(at: url) {
+            return LibraryDirectoryFormat.scanDigests(at: url).composite
+        }
+        return currentFileDigest(at: url)
     }
 }

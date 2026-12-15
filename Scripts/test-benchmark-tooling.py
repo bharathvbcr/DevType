@@ -1,0 +1,294 @@
+#!/usr/bin/env python3
+"""Unit tests for Scripts/run-benchmarks.sh and Scripts/check-benchmark-baseline.py."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+BASELINE_PATH = ROOT / "docs" / "benchmarks" / "release-baseline.json"
+CHECK_SCRIPT = ROOT / "Scripts" / "check-benchmark-baseline.py"
+RUN_SCRIPT = ROOT / "Scripts" / "run-benchmarks.sh"
+
+
+class BenchmarkBaselineCheckerTests(unittest.TestCase):
+    def _make_current_from_baseline(self, overrides: dict[str, float] | None = None) -> dict:
+        baseline = json.loads(BASELINE_PATH.read_text(encoding="utf-8"))
+        metrics = {}
+        for metric_id, entry in baseline["metrics"].items():
+            measured = entry["baseline_ms"]
+            if overrides and metric_id in overrides:
+                measured = overrides[metric_id]
+            metrics[metric_id] = {
+                "suite": entry["suite"],
+                "measured_ms": measured,
+                "ceiling_ms": entry["ceiling_ms"],
+            }
+        return {
+            "schema_version": 1,
+            "configuration": "release",
+            "executed_tests": len(metrics),
+            "suites": sorted({m["suite"] for m in metrics.values()}),
+            "metrics": metrics,
+        }
+
+    def _run_checker(self, current_doc: dict, *extra_args: str) -> subprocess.CompletedProcess[str]:
+        with tempfile.TemporaryDirectory(prefix="devtype-bench-check-") as directory:
+            current_path = Path(directory) / "current.json"
+            current_path.write_text(json.dumps(current_doc), encoding="utf-8")
+            return subprocess.run(
+                [
+                    "python3",
+                    str(CHECK_SCRIPT),
+                    "--baseline",
+                    str(BASELINE_PATH),
+                    "--current",
+                    str(current_path),
+                    *extra_args,
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10,
+            )
+
+    def test_committed_baseline_passes_against_itself(self) -> None:
+        result = self._run_checker(self._make_current_from_baseline())
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Baseline check passed", result.stdout)
+
+    def test_detects_simulated_2x_regression_against_committed_baseline(self) -> None:
+        baseline = json.loads(BASELINE_PATH.read_text(encoding="utf-8"))
+        base_b1 = baseline["metrics"]["audit.b1_save_to_snapshot_2000"]["baseline_ms"]
+        # 2.1x baseline: well below the 3000 ms ceiling, so only baseline ratio catches it.
+        regressed = self._make_current_from_baseline(
+            {"audit.b1_save_to_snapshot_2000": base_b1 * 2.1}
+        )
+        result = self._run_checker(regressed)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("audit.b1_save_to_snapshot_2000", result.stdout)
+        self.assertIn("FAIL", result.stdout)
+        self.assertIn("regressed", result.stdout)
+
+    def test_detects_ceiling_violation(self) -> None:
+        regressed = self._make_current_from_baseline({"snippet_store.async_dispatch_2000": 1.25})
+        result = self._run_checker(regressed)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("exceeds ceiling", result.stdout)
+
+    def test_sub_millisecond_noise_floor_avoids_false_positives(self) -> None:
+        # audit.b6_clip_window baseline is 0.01 ms; 0.05 ms is 5x but within the 1.0 ms noise floor.
+        noisy_ok = self._make_current_from_baseline({"audit.b6_clip_window": 0.05})
+        ok_result = self._run_checker(noisy_ok)
+        self.assertEqual(ok_result.returncode, 0, ok_result.stdout + ok_result.stderr)
+
+        # 2.0 ms exceeds baseline + noise_floor (1.01 ms) and must fail.
+        too_slow = self._make_current_from_baseline({"audit.b6_clip_window": 2.0})
+        fail_result = self._run_checker(too_slow)
+        self.assertEqual(fail_result.returncode, 1, fail_result.stdout + fail_result.stderr)
+
+    def test_missing_baseline_metric_fails(self) -> None:
+        current = self._make_current_from_baseline()
+        del current["metrics"]["voice_streaming.reconciler_500x3"]
+        result = self._run_checker(current)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("missing from current report", result.stdout)
+
+    def test_markdown_summary_output(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="devtype-bench-md-") as directory:
+            current_path = Path(directory) / "current.json"
+            summary_path = Path(directory) / "summary.md"
+            current_path.write_text(json.dumps(self._make_current_from_baseline()), encoding="utf-8")
+            result = subprocess.run(
+                [
+                    "python3",
+                    str(CHECK_SCRIPT),
+                    "--baseline",
+                    str(BASELINE_PATH),
+                    "--current",
+                    str(current_path),
+                    "--markdown-summary",
+                    str(summary_path),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            summary = summary_path.read_text(encoding="utf-8")
+            self.assertIn("## Release Benchmark Baseline Comparison", summary)
+            self.assertIn("`audit.b1_save_to_snapshot_2000`", summary)
+
+
+class HostedBenchmarkJobTests(unittest.TestCase):
+    def test_hosted_job_is_advisory_against_a_local_baseline(self) -> None:
+        """The committed baseline is local Apple Silicon timings. A hosted macos-26 job that
+        compares against it must not block main or (through workflow_call) releases."""
+        ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        job = ci.split("\n  benchmark:\n", 1)[1].split("\n    steps:\n", 1)[0]
+        self.assertIn("runs-on: macos-26", job)
+        self.assertIn("continue-on-error: true", job)
+
+
+class BenchmarkRunnerTests(unittest.TestCase):
+    REQUIRED_SUITES: tuple[str, ...] = (
+        "AuditBenchmarkTests",
+        "FollowThroughBenchmarkTests",
+        "PaletteSearchBenchmarkTests",
+        "SelectionMonitorBenchmarkTests",
+        "SnippetStoreAsyncMutationTests",
+        "TriggerConflictTests",
+        "VoiceStreamingBenchmarkTests",
+    )
+
+    def _metric_lines(self, suites: tuple[str, ...] | list[str] | None = None) -> str:
+        chosen = self.REQUIRED_SUITES if suites is None else suites
+        lines = []
+        for idx, suite in enumerate(chosen):
+            payload = {
+                "id": f"metric.{idx}",
+                "suite": suite,
+                "measured_ms": 1.25 + idx,
+                "ceiling_ms": 50.0,
+            }
+            lines.append(f"DEVTYPE_BENCH_RESULT {json.dumps(payload, sort_keys=True)}")
+        return "\n".join(lines)
+
+    @staticmethod
+    def _summary(count: int = 7, skipped: int = 0) -> str:
+        skip = f"{skipped} test skipped and " if skipped else ""
+        return (
+            "Test Suite 'Selected tests' passed at 2026-10-14 00:00:00.000.\n"
+            f"\t Executed {count} tests, with {skip}0 failures (0 unexpected) in 0.123 seconds\n"
+        )
+
+    def _run_fixture(
+        self,
+        output: str,
+        *,
+        status: int = 0,
+        extra_args: list[str] | None = None,
+    ) -> tuple[subprocess.CompletedProcess[str], dict | None]:
+        with tempfile.TemporaryDirectory(prefix="devtype-bench-runner-") as directory:
+            root = Path(directory)
+            scripts = root / "Scripts"
+            scripts.mkdir()
+            shutil.copy2(RUN_SCRIPT, scripts / "run-benchmarks.sh")
+            fake_swift = root / "fake-swift"
+            fake_swift.write_text(
+                "#!/usr/bin/env bash\n"
+                "if [[ \"${DEVTYPE_BENCH:-}\" != \"1\" ]]; then\n"
+                "  echo 'error: DEVTYPE_BENCH was not set to 1' >&2\n"
+                "  exit 99\n"
+                "fi\n"
+                "printf '%s\\n' \"$FIXTURE_OUTPUT\"\n"
+                "exit \"$FIXTURE_STATUS\"\n",
+                encoding="utf-8",
+            )
+            fake_swift.chmod(0o755)
+            report_path = root / "out" / "report.json"
+            cmd = [str(scripts / "run-benchmarks.sh"), "--output", str(report_path)]
+            if extra_args:
+                cmd.extend(extra_args)
+            result = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                env=dict(
+                    os.environ,
+                    DEVTYPE_SWIFT_BIN=str(fake_swift),
+                    FIXTURE_OUTPUT=output,
+                    FIXTURE_STATUS=str(status),
+                ),
+                timeout=10,
+                check=False,
+            )
+            parsed = (
+                json.loads(report_path.read_text(encoding="utf-8"))
+                if report_path.exists()
+                else None
+            )
+            return result, parsed
+
+    def test_valid_seven_suite_run_emits_json_report(self) -> None:
+        output = f"{self._metric_lines()}\n{self._summary(count=7)}"
+        result, report = self._run_fixture(output)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIsNotNone(report)
+        assert report is not None
+        self.assertEqual(report["executed_tests"], 7)
+        self.assertEqual(report["suites"], sorted(self.REQUIRED_SUITES))
+        self.assertEqual(len(report["metrics"]), 7)
+
+    def test_report_keeps_claim_context_fields(self) -> None:
+        labelled = {
+            "id": "ai_markdown.precomputed_constructs_30x",
+            "suite": "AIMarkdownStripperTests",
+            "measured_ms": 1.5,
+            "label": "AIMarkdownStripper precomputed constructs x30 snapshots",
+            "comparison_ms": 9.0,
+            "speedup": 6.0,
+        }
+        output = (
+            f"{self._metric_lines()}\n"
+            f"DEVTYPE_BENCH_RESULT {json.dumps(labelled, sort_keys=True)}\n"
+            f"{self._summary(count=8)}"
+        )
+        result, report = self._run_fixture(output)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        assert report is not None
+        entry = report["metrics"]["ai_markdown.precomputed_constructs_30x"]
+        self.assertEqual(entry["label"], "AIMarkdownStripper precomputed constructs x30 snapshots")
+        self.assertEqual(entry["comparison_ms"], 9.0)
+        self.assertEqual(entry["speedup"], 6.0)
+
+    def test_rejects_non_numeric_comparison(self) -> None:
+        bad = {"id": "x.y", "suite": "AuditBenchmarkTests", "measured_ms": 1.0, "comparison_ms": "fast"}
+        output = f"{self._metric_lines()}\nDEVTYPE_BENCH_RESULT {json.dumps(bad)}\n{self._summary(count=8)}"
+        result, _ = self._run_fixture(output)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("comparison_ms", result.stderr)
+
+    def test_rejects_skipped_tests_in_summary(self) -> None:
+        output = f"{self._metric_lines()}\n{self._summary(count=7, skipped=1)}"
+        result, _ = self._run_fixture(output)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("skipped", result.stderr)
+
+    def test_rejects_skipped_test_case_line(self) -> None:
+        output = (
+            f"{self._metric_lines()}\n"
+            "Test Case '-[AuditBenchmarkTests testP1ConflictDetection]' skipped (0.001 seconds).\n"
+            f"{self._summary(count=7)}"
+        )
+        result, _ = self._run_fixture(output)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("skipped", result.stderr)
+
+    def test_rejects_missing_required_suite(self) -> None:
+        output = f"{self._metric_lines(self.REQUIRED_SUITES[:-1])}\n{self._summary(count=6)}"
+        result, _ = self._run_fixture(output)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("VoiceStreamingBenchmarkTests", result.stderr)
+
+    def test_rejects_nonzero_swift_exit(self) -> None:
+        output = f"{self._metric_lines()}\n{self._summary(count=7)}"
+        result, _ = self._run_fixture(output, status=1)
+        self.assertEqual(result.returncode, 1)
+
+    def test_rejects_malformed_metric_json(self) -> None:
+        output = f"DEVTYPE_BENCH_RESULT {{not-valid-json}}\n{self._summary(count=7)}"
+        result, _ = self._run_fixture(output)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("malformed", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

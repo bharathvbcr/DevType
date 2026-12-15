@@ -260,16 +260,17 @@ extension AppDelegate {
         }
     }
 
-    /// Brief menu-bar hint when secure clipboard paste leaves the payload for a manual ⌘V.
+    /// Non-activating toast and VoiceOver cue when secure clipboard paste leaves the payload for a manual ⌘V.
     func wireSecureClipboardPasteHint() {
         TextInjectionPipeline.shared.onSecureClipboardManualPasteHint = { [weak self] in
-            guard let self, let button = self.statusItem?.button else { return }
             let message = LocalizationManager.shared.s(TextInjectionPipeline.secureClipboardManualPasteHintKey)
-            button.toolTip = message
             DevTypeLog.app.notice("[App] \(message, privacy: .public)")
-            DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
-                self?.refreshStatusItemUI()
-            }
+            ToastPanel.show(
+                message,
+                symbol: "doc.on.clipboard.fill",
+                preempt: true
+            )
+            self?.refreshStatusItemUI()
         }
         // A replace refused because its selection was gone. The pipeline already put the result on
         // the clipboard; without this toast the user would see nothing happen and assume the
@@ -360,8 +361,20 @@ extension AppDelegate {
         )
 
         DevTypeLog.permission.info(
-            "[Permission] launch UI decision onboardingDone=\(onboardingDone, privacy: .public) onboardingDeferred=\(onboardingDeferred, privacy: .public) identityChanged=\(identityChanged, privacy: .public) \(DevTypeLog.snapshotSummary(snapshot), privacy: .public)"
+            "[Permission] launch UI decision onboardingDone=\(onboardingDone, privacy: .public) onboardingDeferred=\(onboardingDeferred, privacy: .public) identityChanged=\(identityChanged, privacy: .public) versionChanged=\(self.launchedAfterVersionChange, privacy: .public) \(DevTypeLog.snapshotSummary(snapshot), privacy: .public)"
         )
+
+        if launchedAfterVersionChange && snapshot.blocksDefaultEventTap {
+            if !isPermissionRecoveryVisible {
+                DevTypeLog.permission.notice(
+                    "[Permission] UI → version changed on launch and Listen/AX missing; presenting recovery (\(DevTypeLog.snapshotSummary(snapshot), privacy: .public))"
+                )
+                DispatchQueue.main.async { [weak self] in
+                    self?.openPermissionRecovery(nil)
+                }
+            }
+            return
+        }
 
         if !onboardingDone && !onboardingDeferred {
             // Avoid double-scheduling from launch + CDHash callback on the same run loop.

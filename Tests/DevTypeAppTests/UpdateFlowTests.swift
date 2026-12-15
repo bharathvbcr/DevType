@@ -197,4 +197,56 @@ final class UpdateFlowTests: XCTestCase {
         UpdateFlow.present(.updateAvailable(release), window: nil, silentWhenNothingToReport: false)
         callback?(2) // exercises default: break
     }
+
+    func testBackgroundFailureRecordsPreferencesWithoutShowingModal() {
+        UpdatePreferences.reset()
+        defer { UpdatePreferences.reset() }
+
+        var alertPresented = false
+        DevTypeAlert.presenterOverride = { _, _, _, _, _, _ in
+            alertPresented = true
+        }
+
+        UpdateFlow.present(.failed(.offline), window: nil, silentWhenNothingToReport: true)
+
+        XCTAssertFalse(alertPresented)
+        XCTAssertEqual(
+            UpdatePreferences.lastAutomaticCheckFailureMessage,
+            UpdateCheckError.offline.userMessage
+        )
+        XCTAssertNotNil(UpdatePreferences.lastAutomaticCheckFailureDate)
+    }
+
+    func testPresentInstalledReleaseNotesShowsScrollableDialogOffline() {
+        var capturedTitle: String?
+        var capturedText: String?
+        DevTypeAlert.scrollablePresenterOverride = { title, _, _, text, _, _, _, _ in
+            capturedTitle = title
+            capturedText = text
+        }
+
+        UpdateFlow.presentInstalledReleaseNotes(window: nil)
+
+        XCTAssertNotNil(capturedTitle)
+        XCTAssertNotNil(capturedText)
+        XCTAssertFalse(capturedText?.isEmpty ?? true)
+    }
+
+    func testUpdateSchedulerTriggersOnWakeAndStopsAfterInvalidate() {
+        let center = NotificationCenter()
+        var triggerCount = 0
+        let scheduler = UpdateScheduler(
+            pollInterval: 3_600,
+            workspaceCenter: center
+        ) {
+            triggerCount += 1
+        }
+
+        center.post(name: NSWorkspace.didWakeNotification, object: nil)
+        XCTAssertEqual(triggerCount, 1)
+
+        scheduler.invalidate()
+        center.post(name: NSWorkspace.didWakeNotification, object: nil)
+        XCTAssertEqual(triggerCount, 1)
+    }
 }

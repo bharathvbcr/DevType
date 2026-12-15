@@ -14,4 +14,27 @@ struct SnippetManagerLocalizationState: Equatable {
     let sortMode: SnippetSortMode
     let groupScrollOrigin: NSPoint
     let snippetScrollOrigin: NSPoint
+    let sidebarSelection: SnippetManagerSidebarSelection?
+
+    init(
+        selectedGroupID: UUID?,
+        selectedSnippetIDs: Set<UUID>,
+        filterText: String,
+        filter: SnippetListFilter,
+        isCompactDensity: Bool,
+        sortMode: SnippetSortMode,
+        groupScrollOrigin: NSPoint,
+        snippetScrollOrigin: NSPoint,
+        sidebarSelection: SnippetManagerSidebarSelection? = nil
+    ) {
+        self.selectedGroupID = selectedGroupID
+        self.selectedSnippetIDs = selectedSnippetIDs
+        self.filterText = filterText
+        self.filter = filter
+        self.isCompactDensity = isCompactDensity
+        self.sortMode = sortMode
+        self.groupScrollOrigin = groupScrollOrigin
+        self.snippetScrollOrigin = snippetScrollOrigin
+        self.sidebarSelection = sidebarSelection
+    }
 }

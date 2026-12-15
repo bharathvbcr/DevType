@@ -109,6 +109,27 @@ let package = Package(
                 .linkedFramework("Carbon")
             ]
         ),
+        // Developer and release-gate tooling, not shipped: pure logic for the macOS built-in
+        // Text Replacement (`NSUserReplacementItems`) baseline benchmark (ABBA scheduler,
+        // latency/delivery/RSS statistics, regression-gate thresholds, plist snapshot/restore,
+        // and JSON/Markdown report rendering).
+        .target(
+            name: "BaselineBenchCore",
+            dependencies: ["ExpanderEngine", "SafariHarnessCore"]
+        ),
+        // `Scripts/baseline-bench.sh`. Runs interleaved ABBA HID benchmarks against macOS
+        // built-in Text Replacement on an isolated self-hosted macOS GUI runner. Not part of
+        // the app bundle and never executed on GitHub-hosted headless runners.
+        .executableTarget(
+            name: "BaselineBench",
+            dependencies: ["BaselineBenchCore", "SafariHarnessCore"],
+            linkerSettings: [
+                .linkedFramework("AppKit"),
+                .linkedFramework("ApplicationServices"),
+                .linkedFramework("Carbon"),
+                .linkedFramework("CoreGraphics")
+            ]
+        ),
         // Agent-facing command over the real library and macro renderer. A library so
         // `DevTypeCLITests` can call it without spawning the executable.
         .target(
@@ -148,6 +169,12 @@ let package = Package(
             name: "SourceTreeTestSupport",
             path: "Tests/SourceTreeTestSupport"
         ),
+        // Test support, not product code: shared benchmark timing, thread-CPU growth curves, and
+        // structured JSON metric emission used by both `ExpanderEngineTests` and `DevTypeAppTests`.
+        .target(
+            name: "BenchmarkTestSupport",
+            path: "Tests/BenchmarkTestSupport"
+        ),
         // Test support, not product code: keeps every window a test creates transparent at the
         // WindowServer so a test run never shows windows over the person's work. ObjC because it
         // must install from a load-time constructor, before the first test. Every test target
@@ -161,7 +188,7 @@ let package = Package(
         ),
         .testTarget(
             name: "ExpanderEngineTests",
-            dependencies: ["ExpanderEngine", "SourceTreeTestSupport", "TestWindowShield"],
+            dependencies: ["ExpanderEngine", "BenchmarkTestSupport", "SourceTreeTestSupport", "TestWindowShield"],
             resources: [
                 .copy("Fixtures")
             ]
@@ -176,11 +203,15 @@ let package = Package(
         ),
         .testTarget(
             name: "DevTypeAppTests",
-            dependencies: ["DevTypeAppCore", "SourceTreeTestSupport", "TestWindowShield"]
+            dependencies: ["DevTypeAppCore", "BenchmarkTestSupport", "SourceTreeTestSupport", "TestWindowShield"]
         ),
         .testTarget(
             name: "SafariHarnessCoreTests",
             dependencies: ["SafariHarnessCore", "SourceTreeTestSupport", "TestWindowShield"]
+        ),
+        .testTarget(
+            name: "BaselineBenchCoreTests",
+            dependencies: ["BaselineBenchCore", "TestWindowShield"]
         ),
         .testTarget(
             name: "DevTypeCLITests",

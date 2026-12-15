@@ -1,0 +1,608 @@
+import ApplicationServices
+import Foundation
+import XCTest
+@testable import ExpanderEngine
+
+final class HybridBrowserURLScopingTests: XCTestCase {
+
+    // MARK: - FrontmostContext & Cache Key
+
+    func testFrontmostContextCanonicalizesPWABundleIDAndDerivesURLCacheKey() {
+        let pwaBundle = "com.google.Chrome.app.abcdefghijklmnopabcdefghijklmnop"
+        let context = EventTapEngine.FrontmostContext(
+            bundleID: pwaBundle,
+            processID: 4_201,
+            windowTitle: "Pull Request #42 - GitHub",
+            browserURL: "https://github.com/bharathvbcr/DevType/pull/42"
+        )
+
+        XCTAssertEqual(context.canonicalBundleID, "com.google.Chrome")
+        XCTAssertEqual(
+            context.urlCacheKey,
+            BrowserURLCacheKey(processID: 4_201, windowTitle: "Pull Request #42 - GitHub")
+        )
+    }
+
+    func testFrontmostContextURLCacheKeyIsNilWithoutValidPID() {
+        let context = EventTapEngine.FrontmostContext(
+            bundleID: "com.apple.Safari",
+            processID: nil,
+            windowTitle: "Docs"
+        )
+        XCTAssertNil(context.urlCacheKey)
+    }
+
+    // MARK: - Pattern Matching & PWA Canonicalization
+
+    func testPWACanonicalizationMatchesHostBrowserRule() {
+        let chromePWA = "com.google.Chrome.app.abcdefghijklmnopabcdefghijklmnop"
+        let safariWebApp = "com.apple.Safari.WebApp.12345678-1234-1234-1234-1234567890ab"
+
+        var chromeSnippet = SnippetModel(title: "Chrome", triggerKeyword: ":ch", replacementText: "ok")
+        chromeSnippet.includeApps = ["com.google.Chrome"]
+        XCTAssertTrue(chromeSnippet.appliesTo(bundleID: "com.google.Chrome"))
+        XCTAssertTrue(chromeSnippet.appliesTo(bundleID: chromePWA))
+        XCTAssertFalse(chromeSnippet.appliesTo(bundleID: "com.apple.Safari"))
+
+        var safariSnippet = SnippetModel(title: "Safari", triggerKeyword: ":sf", replacementText: "ok")
+        safariSnippet.includeApps = ["com.apple.Safari"]
+        XCTAssertTrue(safariSnippet.appliesTo(bundleID: safariWebApp))
+    }
+
+    func testWindowTitleMatchingSupportsSubstringAndGlobs() {
+        var snippet = SnippetModel(title: "PR", triggerKeyword: ":pr", replacementText: "LGTM")
+        snippet.includeWindowTitles = ["Pull Request *", "Code Review"]
+        snippet.excludeWindowTitles = ["Draft*"]
+
+        XCTAssertTrue(
+            snippet.appliesTo(
+                bundleID: "com.apple.Safari",
+                windowTitle: "Pull Request #12 - DevType",
+                browserURL: nil
+            )
+        )
+        XCTAssertTrue(
+            snippet.appliesTo(
+                bundleID: "com.apple.Safari",
+                windowTitle: "Weekly Code Review Notes",
+                browserURL: nil
+            )
+        )
+        XCTAssertFalse(
+            snippet.appliesTo(
+                bundleID: "com.apple.Safari",
+                windowTitle: "Draft Pull Request #12",
+                browserURL: nil
+            )
+        )
+        XCTAssertFalse(
+            snippet.appliesTo(
+                bundleID: "com.apple.Safari",
+                windowTitle: "Inbox",
+                browserURL: nil
+            )
+        )
+        XCTAssertFalse(
+            snippet.appliesTo(
+                bundleID: "com.apple.Safari",
+                windowTitle: nil,
+                browserURL: nil
+            )
+        )
+    }
+
+    func testURLMatchingIsSchemeOptionalBoundaryAwareAndGlobCapable() {
+        XCTAssertTrue(
+            ScopePatternMatcher.matchesURL(
+                "https://github.com/bharathvbcr/DevType/pull/99",
+                pattern: "github.com/*/pull/*"
+            )
+        )
+        XCTAssertTrue(
+            ScopePatternMatcher.matchesURL(
+                "https://github.com/bharathvbcr/DevType",
+                pattern: "github.com"
+            )
+        )
+        // Boundary safety: github.com must not match lookalike hostnames.
+        XCTAssertFalse(
+            ScopePatternMatcher.matchesURL(
+                "https://github.com.example.org/repo",
+                pattern: "github.com"
+            )
+        )
+        XCTAssertTrue(
+            ScopePatternMatcher.matchesURL(
+                "https://docs.swift.org/swift-book/documentation",
+                pattern: "https://docs.swift.org"
+            )
+        )
+        XCTAssertFalse(
+            ScopePatternMatcher.matchesURL(
+                "http://docs.swift.org/swift-book",
+                pattern: "https://docs.swift.org"
+            )
+        )
+    }
+
+    func testSnippetExcludeURLWinsOverIncludeURL() {
+        var snippet = SnippetModel(title: "GH", triggerKeyword: ":gh", replacementText: "ok")
+        snippet.includeURLs = ["github.com"]
+        snippet.excludeURLs = ["github.com/settings*"]
+
+        XCTAssertTrue(
+            snippet.appliesTo(
+                bundleID: "com.google.Chrome",
+                windowTitle: "Repo",
+                browserURL: "https://github.com/bharathvbcr/DevType"
+            )
+        )
+        XCTAssertFalse(
+            snippet.appliesTo(
+                bundleID: "com.google.Chrome",
+                windowTitle: "Settings",
+                browserURL: "https://github.com/settings/profile"
+            )
+        )
+    }
+
+    // MARK: - Backward-Compatible Codable & Group Folding
+
+    func testLegacySnippetAndGroupJSONDecodeWithEmptyTitleAndURLScopes() throws {
+        let legacySnippetJSON = """
+        {
+            "id": "11111111-1111-1111-1111-111111111111",
+            "title": "Legacy",
+            "triggerKeyword": ":leg",
+            "replacementText": "hello",
+            "includeApps": ["com.apple.Safari"],
+            "excludeApps": []
+        }
+        """
+        let decodedSnippet = try JSONDecoder().decode(
+            SnippetModel.self,
+            from: Data(legacySnippetJSON.utf8)
+        )
+        XCTAssertEqual(decodedSnippet.includeApps, ["com.apple.Safari"])
+        XCTAssertTrue(decodedSnippet.includeWindowTitles.isEmpty)
+        XCTAssertTrue(decodedSnippet.excludeWindowTitles.isEmpty)
+        XCTAssertTrue(decodedSnippet.includeURLs.isEmpty)
+        XCTAssertTrue(decodedSnippet.excludeURLs.isEmpty)
+
+        let legacyGroupJSON = """
+        {
+            "id": "22222222-2222-2222-2222-222222222222",
+            "name": "Browser",
+            "snippets": []
+        }
+        """
+        let decodedGroup = try JSONDecoder().decode(
+            SnippetGroup.self,
+            from: Data(legacyGroupJSON.utf8)
+        )
+        XCTAssertTrue(decodedGroup.includeWindowTitles.isEmpty)
+        XCTAssertTrue(decodedGroup.excludeWindowTitles.isEmpty)
+        XCTAssertTrue(decodedGroup.includeURLs.isEmpty)
+        XCTAssertTrue(decodedGroup.excludeURLs.isEmpty)
+    }
+
+    func testGroupFoldingCombinesAppTitleAndURLScopes() {
+        var snippet = SnippetModel(title: "Review", triggerKeyword: ":rev", replacementText: "ok")
+        snippet.includeURLs = ["github.com/*/pull/*"]
+        snippet.excludeWindowTitles = ["Draft*"]
+
+        let group = SnippetGroup(
+            name: "GitHub",
+            includeApps: ["com.google.Chrome"],
+            includeWindowTitles: ["GitHub*"],
+            includeURLs: ["github.com"],
+            excludeURLs: ["github.com/settings*"],
+            snippets: [snippet]
+        )
+
+        var folded = snippet
+        SnippetStore.foldGroupScope(of: group, into: &folded)
+        XCTAssertEqual(folded.includeApps, ["com.google.Chrome"])
+        XCTAssertEqual(folded.includeWindowTitles, ["GitHub*"])
+        XCTAssertEqual(folded.excludeWindowTitles, ["Draft*"])
+        XCTAssertTrue(
+            folded.appliesTo(
+                bundleID: "com.google.Chrome.app.abcdefghijklmnopabcdefghijklmnop",
+                windowTitle: "GitHub PR #7",
+                browserURL: "https://github.com/org/repo/pull/7"
+            )
+        )
+        // Fails group's excludeURL even though snippet's includeURL matched.
+        XCTAssertFalse(
+            folded.appliesTo(
+                bundleID: "com.google.Chrome",
+                windowTitle: "GitHub Settings",
+                browserURL: "https://github.com/settings/pull/1"
+            )
+        )
+        // Fails snippet's includeURL even though group's includeURL matched.
+        XCTAssertFalse(
+            folded.appliesTo(
+                bundleID: "com.google.Chrome",
+                windowTitle: "GitHub Issues",
+                browserURL: "https://github.com/org/repo/issues/7"
+            )
+        )
+    }
+
+    // MARK: - BrowserURLBridge Cache, Timeout, Denial & Unsupported Browser
+
+    func testBrowserURLBridgeCachesByPIDAndWindowTitle() {
+        var queryCount = 0
+        let bridge = BrowserURLBridge(
+            queryExecutor: { browser in
+                queryCount += 1
+                return .url("https://example.com/\(browser.rawValue)/\(queryCount)")
+            },
+            permissionProbe: { _ in .authorized }
+        )
+
+        let keyA = BrowserURLCacheKey(processID: 100, windowTitle: "Tab A")
+        let keyB = BrowserURLCacheKey(processID: 100, windowTitle: "Tab B")
+
+        let first = bridge.resolveBlocking(key: keyA, bundleID: "com.apple.Safari", timeout: 0.2)
+        let second = bridge.resolveBlocking(key: keyA, bundleID: "com.apple.Safari", timeout: 0.2)
+        XCTAssertEqual(first, second)
+        XCTAssertEqual(queryCount, 1, "Cache hit for same (pid, windowTitle) must not re-query")
+
+        let third = bridge.resolveBlocking(key: keyB, bundleID: "com.apple.Safari", timeout: 0.2)
+        XCTAssertNotEqual(first, third)
+        XCTAssertEqual(queryCount, 2, "Different windowTitle must miss cache and query again")
+
+        bridge.invalidate(processID: 100)
+        XCTAssertNil(bridge.cachedURL(for: keyA))
+        XCTAssertNil(bridge.cachedURL(for: keyB))
+    }
+
+    func testBrowserURLBridgeEnforcesStrictTimeoutForStalledBrowser() {
+        let bridge = BrowserURLBridge(
+            queryExecutor: { _ in
+                Thread.sleep(forTimeInterval: 0.5)
+                return .url("https://slow.example.com")
+            },
+            permissionProbe: { _ in .authorized }
+        )
+
+        let start = Date()
+        let result = bridge.resolveBlocking(
+            key: BrowserURLCacheKey(processID: 200, windowTitle: "Slow"),
+            bundleID: "com.google.Chrome",
+            timeout: 0.05
+        )
+        let elapsed = Date().timeIntervalSince(start)
+
+        XCTAssertEqual(result, .timedOut)
+        XCTAssertLessThan(elapsed, 0.3, "Strict timeout must prevent stalled browser from blocking")
+    }
+
+    func testBrowserURLBridgeDegradesCleanlyOnPermissionDenialAndFirefox() {
+        var queryCount = 0
+        let bridge = BrowserURLBridge(
+            queryExecutor: { _ in
+                queryCount += 1
+                return .permissionDenied
+            },
+            permissionProbe: { _ in .denied }
+        )
+
+        // Firefox is unsupported: never queries Apple Events.
+        XCTAssertFalse(bridge.canResolveURL(for: "org.mozilla.firefox"))
+        let firefoxResult = bridge.resolveBlocking(
+            key: BrowserURLCacheKey(processID: 300, windowTitle: "Mozilla"),
+            bundleID: "org.mozilla.firefox",
+            timeout: 0.1
+        )
+        XCTAssertEqual(firefoxResult, .unsupported)
+        XCTAssertEqual(queryCount, 0)
+
+        // Denied browser stops querying after first denial.
+        XCTAssertTrue(bridge.canResolveURL(for: "com.apple.Safari"))
+        let first = bridge.resolveBlocking(
+            key: BrowserURLCacheKey(processID: 301, windowTitle: "Docs"),
+            bundleID: "com.apple.Safari",
+            timeout: 0.1
+        )
+        XCTAssertEqual(first, .permissionDenied)
+        XCTAssertFalse(bridge.canResolveURL(for: "com.apple.Safari"))
+
+        let second = bridge.resolveBlocking(
+            key: BrowserURLCacheKey(processID: 301, windowTitle: "Other Tab"),
+            bundleID: "com.apple.Safari",
+            timeout: 0.1
+        )
+        XCTAssertEqual(second, .permissionDenied)
+        XCTAssertEqual(queryCount, 1, "Subsequent queries after denial must short-circuit")
+    }
+
+    // MARK: - EventTapEngine Conditional Refresh & Deferred Cold-Miss Verification
+
+    func testNoAppleEventsRunWhenSnapshotHasNoURLScopedSnippets() {
+        var queryCount = 0
+        let bridge = BrowserURLBridge(
+            queryExecutor: { _ in
+                queryCount += 1
+                return .url("https://github.com/org/repo")
+            },
+            permissionProbe: { _ in .authorized }
+        )
+
+        let engine = EventTapEngine()
+        engine.browserURLBridge = bridge
+        engine.setFrontmostContextForTesting(
+            EventTapEngine.FrontmostContext(bundleID: "com.apple.Safari", processID: 500)
+        )
+        engine.snippets = [
+            SnippetModel(title: "Plain", triggerKeyword: ":pl", replacementText: "plain")
+        ]
+        engine.handleWindowTitleUpdate(pid: 500, title: "GitHub - Safari")
+
+        let settle = expectation(description: "settle")
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { settle.fulfill() }
+        wait(for: [settle], timeout: 1.0)
+
+        XCTAssertEqual(queryCount, 0, "Apple Events must never run without enabled URL-scoped snippets")
+    }
+
+    func testWindowTitleUpdateRefreshesBrowserURLWhenURLScopedSnippetApplies() {
+        // Assigning URL-scoped snippets refreshes once for the untitled window and the title
+        // update refreshes again, so the executor legitimately runs more than once.
+        let queried = expectation(description: "queried")
+        queried.assertForOverFulfill = false
+        let bridge = BrowserURLBridge(
+            queryExecutor: { _ in
+                queried.fulfill()
+                return .url("https://github.com/bharathvbcr/DevType/pull/1")
+            },
+            permissionProbe: { _ in .authorized }
+        )
+
+        let engine = EventTapEngine()
+        engine.browserURLBridge = bridge
+        engine.setFrontmostContextForTesting(
+            EventTapEngine.FrontmostContext(bundleID: "com.google.Chrome", processID: 600)
+        )
+
+        var urlSnippet = SnippetModel(title: "PR", triggerKeyword: ":pr", replacementText: "LGTM")
+        urlSnippet.includeURLs = ["github.com/*/pull/*"]
+        engine.snippets = [urlSnippet]
+        engine.handleWindowTitleUpdate(pid: 600, title: "Pull Request #1")
+
+        wait(for: [queried], timeout: 1.0)
+
+        let deadline = Date().addingTimeInterval(1.0)
+        while engine.frontmostContext.browserURL == nil, Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+        }
+
+        XCTAssertEqual(
+            engine.frontmostContext.browserURL,
+            "https://github.com/bharathvbcr/DevType/pull/1"
+        )
+    }
+
+    func testColdMissURLMismatchRefusesBeforeEraseAndReinjectsSwallowedKey() {
+        let bridge = BrowserURLBridge(
+            queryExecutor: { _ in .url("https://news.ycombinator.com") },
+            permissionProbe: { _ in .authorized }
+        )
+
+        let engine = EventTapEngine()
+        engine.browserURLBridge = bridge
+
+        let context = EventTapEngine.FrontmostContext(
+            bundleID: "com.apple.Safari",
+            processID: 700,
+            windowTitle: "Hacker News",
+            browserURL: nil
+        )
+        engine.setFrontmostContextForTesting(context)
+
+        var urlSnippet = SnippetModel(title: "GH", triggerKeyword: ":gh", replacementText: "GitHub")
+        urlSnippet.includeURLs = ["github.com"]
+        engine.snippets = [urlSnippet]
+
+        let scopeContext = ScopeMatchContext(
+            bundleID: context.bundleID,
+            windowTitle: context.windowTitle,
+            browserURL: nil,
+            allowPendingURLVerification: true
+        )
+        let match = engine.findMatch(
+            characters: Array(":gh"),
+            snapshot: engine.matchSnapshot,
+            scopeContext: scopeContext
+        )
+        XCTAssertNotNil(match)
+        XCTAssertEqual(match?.needsURLVerification, true)
+
+        XCTAssertTrue(engine.tryBeginExpansion())
+        let swallowed = SwallowedKey(didSwallow: true, unicode: "h", keyCode: 4, flags: [])
+        engine.pipeline.oweSwallowedKey(swallowed)
+
+        engine.performDeferredExpand(
+            snippet: urlSnippet,
+            triggerUTF16Length: 3,
+            lastEventUTF16Count: 1,
+            swallowed: swallowed,
+            terminator: "",
+            eraseCountOverride: nil,
+            erasePlan: ErasePlan(text: ":gh", caseInsensitive: true),
+            armedFocusPID: 700,
+            pendingURLContext: context
+        )
+
+        XCTAssertEqual(engine.matchDropCounters.urlScopeMismatch, 1)
+        XCTAssertFalse(engine.isExpanding)
+        XCTAssertEqual(engine.frontmostContext.browserURL, "https://news.ycombinator.com")
+    }
+
+    // MARK: - Scope-Aware Conflicts & TriggerPrefixIndex
+
+    func testDisjointAppScopesProduceZeroTriggerConflicts() {
+        var safariGH = SnippetModel(title: "Safari GH", triggerKeyword: ":gh", replacementText: "safari")
+        safariGH.includeApps = ["com.apple.Safari"]
+
+        var terminalGH = SnippetModel(title: "Terminal GH", triggerKeyword: ":gh", replacementText: "term")
+        terminalGH.includeApps = ["com.apple.Terminal"]
+
+        var notesGHPR = SnippetModel(title: "Notes GHPR", triggerKeyword: ":ghpr", replacementText: "notespr")
+        notesGHPR.includeApps = ["com.apple.Notes"]
+
+        let group = SnippetGroup(name: "Scoped", snippets: [safariGH, terminalGH, notesGHPR])
+        let conflicts = SnippetStore.triggerConflicts(in: [group])
+
+        XCTAssertTrue(conflicts.isEmpty, "Disjoint app scopes must not raise duplicate or prefix conflicts")
+
+        // The same prefix inside one app still shadows: ":gh" fires before ":ghpr" can finish.
+        var terminalGHPR = SnippetModel(title: "Terminal GHPR", triggerKeyword: ":ghpr", replacementText: "termpr")
+        terminalGHPR.includeApps = ["com.apple.Terminal"]
+        let sameApp = SnippetGroup(name: "Terminal", snippets: [terminalGH, terminalGHPR])
+        XCTAssertFalse(SnippetStore.triggerConflicts(in: [sameApp]).isEmpty)
+    }
+
+    func testOverlappingAppScopesStillRaiseConflicts() {
+        var unscoped = SnippetModel(title: "Global", triggerKeyword: ":gh", replacementText: "global")
+        var safari = SnippetModel(title: "Safari", triggerKeyword: ":gh", replacementText: "safari")
+        safari.includeApps = ["com.apple.Safari"]
+
+        let group = SnippetGroup(name: "Overlap", snippets: [unscoped, safari])
+        let conflicts = SnippetStore.triggerConflicts(in: [group])
+        XCTAssertEqual(conflicts.count, 1)
+        if case .duplicateTrigger = conflicts[0].kind {
+            // Expected
+        } else {
+            XCTFail("Expected duplicateTrigger for overlapping app scopes")
+        }
+
+        // Also ensure group-level disjoint apps suppress conflicts across groups.
+        unscoped.includeApps = []
+        let groupA = SnippetGroup(name: "A", includeApps: ["com.apple.Safari"], snippets: [unscoped])
+        let groupB = SnippetGroup(name: "B", includeApps: ["com.apple.Terminal"], snippets: [
+            SnippetModel(title: "Term", triggerKeyword: ":gh", replacementText: "term")
+        ])
+        XCTAssertTrue(SnippetStore.triggerConflicts(in: [groupA, groupB]).isEmpty)
+    }
+
+    func testTriggerPrefixIndexRespectsDisjointAppScopes() {
+        var safariShort = SnippetModel(title: "Short", triggerKeyword: ":gh", replacementText: "short")
+        safariShort.includeApps = ["com.apple.Safari"]
+
+        var terminalLong = SnippetModel(title: "Long", triggerKeyword: ":ghpr", replacementText: "long")
+        terminalLong.includeApps = ["com.apple.Terminal"]
+
+        let index = TriggerPrefixIndex(snippets: [safariShort, terminalLong])
+        XCTAssertFalse(
+            index.isAmbiguous(trigger: ":gh", caseSensitive: false, bundleID: "com.apple.Safari"),
+            "Disjoint longer trigger in Terminal must not force a 500 ms hold in Safari"
+        )
+        XCTAssertFalse(
+            index.hasViableExtension(
+                after: ":gh",
+                bundleID: "com.apple.Safari"
+            )
+        )
+
+        // When both share Safari, the hold must still engage.
+        var safariLong = SnippetModel(title: "Safari Long", triggerKeyword: ":ghpr", replacementText: "long")
+        safariLong.includeApps = ["com.apple.Safari"]
+        let overlappingIndex = TriggerPrefixIndex(snippets: [safariShort, safariLong])
+        XCTAssertTrue(
+            overlappingIndex.isAmbiguous(
+                trigger: ":gh",
+                caseSensitive: false,
+                bundleID: "com.apple.Safari"
+            )
+        )
+        XCTAssertTrue(
+            overlappingIndex.hasViableExtension(
+                after: ":gh",
+                bundleID: "com.apple.Safari"
+            )
+        )
+    }
+
+    func testBrowserURLBridgeRunsOneScriptAtATimeAndBoundsTheBacklog() {
+        let gate = DispatchSemaphore(value: 0)
+        let counterLock = NSLock()
+        var running = 0
+        var maxRunning = 0
+        var invocations = 0
+        let bridge = BrowserURLBridge(
+            queryExecutor: { _ in
+                counterLock.lock()
+                running += 1
+                invocations += 1
+                maxRunning = max(maxRunning, running)
+                counterLock.unlock()
+                gate.wait()
+                counterLock.lock()
+                running -= 1
+                counterLock.unlock()
+                return .timedOut
+            },
+            permissionProbe: { _ in .authorized }
+        )
+
+        let callers = 6
+        DispatchQueue.concurrentPerform(iterations: callers) { index in
+            _ = bridge.resolveBlocking(
+                key: BrowserURLCacheKey(processID: 900, windowTitle: "Tab \(index)"),
+                bundleID: "com.apple.Safari",
+                timeout: 0.05
+            )
+        }
+        for _ in 0..<callers { gate.signal() }
+
+        let drained = expectation(description: "scripts drained")
+        DispatchQueue.global().async {
+            let deadline = Date().addingTimeInterval(2)
+            while Date() < deadline {
+                counterLock.lock()
+                let idle = running == 0
+                counterLock.unlock()
+                if idle { break }
+                Thread.sleep(forTimeInterval: 0.01)
+            }
+            drained.fulfill()
+        }
+        wait(for: [drained], timeout: 3)
+
+        counterLock.lock()
+        defer { counterLock.unlock() }
+        XCTAssertEqual(maxRunning, 1, "AppleScript must never run concurrently")
+        XCTAssertLessThanOrEqual(invocations, BrowserURLBridge.maxOutstandingScripts)
+    }
+
+    func testOffMainObserverRemovalDetachesTheRunLoopSourceBeforeReturningAndLeavesMainStateAlone() throws {
+        var created: AXObserver?
+        let status = AXObserverCreate(getpid(), { _, _, _, _ in }, &created)
+        guard status == .success, let observer = created else {
+            throw XCTSkip("AXObserverCreate unavailable here (status \(status.rawValue))")
+        }
+        let source = AXObserverGetRunLoopSource(observer)
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        defer { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
+
+        let engine = EventTapEngine()
+        engine.axWindowObserver = observer
+        engine.axObservedPID = getpid()
+
+        var stillAttachedAfterReturn = true
+        let done = DispatchSemaphore(value: 0)
+        let worker = Thread {
+            engine.removeAXWindowObserver()
+            stillAttachedAfterReturn = CFRunLoopContainsSource(CFRunLoopGetMain(), source, .commonModes)
+            done.signal()
+        }
+        worker.start()
+        XCTAssertEqual(done.wait(timeout: .now() + 2), .success)
+
+        XCTAssertFalse(stillAttachedAfterReturn, "no AX callback may reach the engine after an off-main removal returns")
+        XCTAssertEqual(engine.axObservedPID, getpid(), "main-only observer state is not written off main")
+    }
+}

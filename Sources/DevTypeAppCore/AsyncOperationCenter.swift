@@ -7,6 +7,7 @@ enum AsyncOperationKind: String, Hashable, Sendable, CaseIterable {
     case whisperModelDownload
     case appleSpeechInstall
     case updateCheck
+    case updateInstall
     case libraryBackupRestore
     case secretStorageRepair
 }
@@ -226,11 +227,9 @@ final class AsyncOperationCenter {
     /// Cancels every active cancellable operation and clears all state.
     func cancelAll() {
         let activeIDs = operations.map(\.id)
-        for id in activeIDs {
-            if !cancel(id: id) {
-                ownedTasks.removeValue(forKey: id)?.cancel()
-                finish(id: id)
-            }
+        for id in activeIDs where !cancel(id: id) {
+            ownedTasks.removeValue(forKey: id)?.cancel()
+            finish(id: id)
         }
     }
 

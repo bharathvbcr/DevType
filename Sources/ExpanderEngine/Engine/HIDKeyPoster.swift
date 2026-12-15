@@ -250,8 +250,10 @@ public final class HIDKeyPoster: BackspacePosting {
         // This scheduler runs inline: neither the continuation nor completion escapes this call.
         withoutActuallyEscaping(shouldContinue) { continuation in
             var posted = false
-            postCommandChord(
-                character: "c", fallbackKey: CGKeyCode(kVK_ANSI_C),
+            let letter = virtualKeyCode(for: "c") ?? CGKeyCode(kVK_ANSI_C)
+            postKeyChord(
+                modifiers: [(CGKeyCode(kVK_Command), .maskCommand)],
+                keyCode: letter,
                 shouldContinue: continuation,
                 schedule: { action in self.commandEventIO.pause(); action() },
                 completion: { posted = $0 }
@@ -266,8 +268,34 @@ public final class HIDKeyPoster: BackspacePosting {
         shouldContinue: @escaping () -> Bool = { true },
         completion: @escaping (Bool) -> Void
     ) {
-        postCommandChord(
-            character: "v", fallbackKey: CGKeyCode(kVK_ANSI_V), shouldContinue: shouldContinue,
+        postPasteChordAsync(shortcut: nil, shouldContinue: shouldContinue, completion: completion)
+    }
+
+    /// Posts either a custom paste shortcut or the default layout-aware Command+V chord.
+    /// Every posted event carries `SyntheticEventMarker.magicUserData`, and any cancellation
+    /// mid-chord releases all pressed modifiers in reverse order before completing with `false`.
+    public func postPasteChordAsync(
+        shortcut: PasteShortcut?,
+        shouldContinue: @escaping () -> Bool = { true },
+        completion: @escaping (Bool) -> Void
+    ) {
+        let modifiers: [(keyCode: CGKeyCode, flag: CGEventFlags)]
+        let keyCode: CGKeyCode
+        if let shortcut {
+            guard shortcut.hasModifier else {
+                completion(false)
+                return
+            }
+            modifiers = shortcut.orderedModifierKeySpecs
+            keyCode = CGKeyCode(shortcut.keyCode)
+        } else {
+            modifiers = [(CGKeyCode(kVK_Command), .maskCommand)]
+            keyCode = virtualKeyCode(for: "v") ?? CGKeyCode(kVK_ANSI_V)
+        }
+        postKeyChord(
+            modifiers: modifiers,
+            keyCode: keyCode,
+            shouldContinue: shouldContinue,
             schedule: { action in
                 DispatchQueue.main.asyncAfter(deadline: .now() + InjectTiming.cmdVModifierGap, execute: action)
             },
@@ -275,42 +303,120 @@ public final class HIDKeyPoster: BackspacePosting {
         )
     }
 
-    /// One owner for copy and paste construction, permission checks, and modifier cleanup.
-    /// All events, including Command-up, exist before any key is posted.
-    private func postCommandChord(
-        character: Character,
-        fallbackKey: CGKeyCode,
+    /// One owner for copy and paste chord construction, permission checks, and modifier cleanup.
+    /// All events, including every modifier-up, exist before any key is posted.
+    private func postKeyChord(
+        modifiers: [(keyCode: CGKeyCode, flag: CGEventFlags)],
+        keyCode: CGKeyCode,
         shouldContinue: @escaping () -> Bool,
         schedule: @escaping (@escaping () -> Void) -> Void,
         completion: @escaping (Bool) -> Void
     ) {
-        guard commandEventIO.canPost(), shouldContinue(), let source = makeTaggedEventSource() else {
+        guard !modifiers.isEmpty, commandEventIO.canPost(), shouldContinue(),
+              let source = makeTaggedEventSource() else {
             completion(false)
             return
         }
-        let command = CGKeyCode(kVK_Command)
-        let letter = virtualKeyCode(for: character) ?? fallbackKey
-        guard let commandDown = CGEvent(keyboardEventSource: source, virtualKey: command, keyDown: true),
-              let commandUp = CGEvent(keyboardEventSource: source, virtualKey: command, keyDown: false),
-              let letterDown = CGEvent(keyboardEventSource: source, virtualKey: letter, keyDown: true),
-              let letterUp = CGEvent(keyboardEventSource: source, virtualKey: letter, keyDown: false) else {
+
+        var modifierDownEvents: [CGEvent] = []
+        var modifierUpEvents: [CGEvent] = []
+        modifierDownEvents.reserveCapacity(modifiers.count)
+        modifierUpEvents.reserveCapacity(modifiers.count)
+
+        var cumulativeFlags: CGEventFlags = []
+        for modifier in modifiers {
+            let flagsBeforeThisModifier = cumulativeFlags
+            cumulativeFlags.insert(modifier.flag)
+            guard let down = CGEvent(keyboardEventSource: source, virtualKey: modifier.keyCode, keyDown: true),
+                  let up = CGEvent(keyboardEventSource: source, virtualKey: modifier.keyCode, keyDown: false) else {
+                completion(false)
+                return
+            }
+            down.flags = cumulativeFlags
+            // When released in reverse order, all earlier modifiers (0..<index) remain held.
+            up.flags = flagsBeforeThisModifier
+            modifierDownEvents.append(down)
+            modifierUpEvents.append(up)
+        }
+
+        guard let keyDown = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
+              let keyUp = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false) else {
             completion(false)
             return
         }
-        commandDown.flags = .maskCommand
-        commandUp.flags = []
-        letterDown.flags = .maskCommand
-        letterUp.flags = .maskCommand
+        keyDown.flags = cumulativeFlags
+        keyUp.flags = cumulativeFlags
+
         let io = commandEventIO
-        Self.performCommandChord(
+        Self.performKeyChord(
+            modifierCount: modifiers.count,
             shouldContinue: shouldContinue,
             canPost: io.canPost,
-            postCommandDown: { io.post(commandDown); return true },
-            postLetter: { io.post(letterDown); io.post(letterUp); return true },
-            releaseCommand: { io.post(commandUp) },
+            postModifierDown: { index in
+                io.post(modifierDownEvents[index])
+                return true
+            },
+            postKey: {
+                io.post(keyDown)
+                io.post(keyUp)
+                return true
+            },
+            releaseModifier: { index in
+                io.post(modifierUpEvents[index])
+            },
             schedule: schedule,
             completion: completion
         )
+    }
+
+    /// Multi-modifier chord state machine driven by injected event/scheduler operations in tests.
+    /// Releases every pressed modifier in reverse order if `canPost` or `shouldContinue` fails.
+    static func performKeyChord(
+        modifierCount: Int,
+        shouldContinue: @escaping () -> Bool,
+        canPost: @escaping () -> Bool,
+        postModifierDown: @escaping (Int) -> Bool,
+        postKey: @escaping () -> Bool,
+        releaseModifier: @escaping (Int) -> Void,
+        schedule: @escaping (@escaping () -> Void) -> Void,
+        completion: @escaping (Bool) -> Void
+    ) {
+        guard modifierCount > 0 else {
+            completion(false)
+            return
+        }
+        var pressedCount = 0
+        for index in 0..<modifierCount {
+            guard canPost(), shouldContinue(), postModifierDown(index) else {
+                for releaseIndex in stride(from: pressedCount - 1, through: 0, by: -1) {
+                    releaseModifier(releaseIndex)
+                }
+                completion(false)
+                return
+            }
+            pressedCount += 1
+        }
+        let releaseAllPressed: () -> Void = {
+            for releaseIndex in stride(from: pressedCount - 1, through: 0, by: -1) {
+                releaseModifier(releaseIndex)
+            }
+        }
+        schedule {
+            guard canPost(), shouldContinue() else {
+                releaseAllPressed()
+                completion(false)
+                return
+            }
+            guard postKey() else {
+                releaseAllPressed()
+                completion(false)
+                return
+            }
+            schedule {
+                releaseAllPressed()
+                completion(true)
+            }
+        }
     }
 
     /// The same sequence is driven by injected event/scheduler operations in tests.
@@ -323,25 +429,17 @@ public final class HIDKeyPoster: BackspacePosting {
         schedule: @escaping (@escaping () -> Void) -> Void,
         completion: @escaping (Bool) -> Void
     ) {
-        guard canPost(), shouldContinue(), postCommandDown() else {
-            completion(false)
-            return
-        }
-        schedule {
-            guard canPost(), shouldContinue() else {
-                releaseCommand()
-                completion(false)
-                return
-            }
-            guard postLetter() else {
-                releaseCommand()
-                completion(false)
-                return
-            }
-            schedule {
-                releaseCommand()
-                completion(true)
-            }
+        withoutActuallyEscaping(postCommandDown) { escapedDown in
+            performKeyChord(
+                modifierCount: 1,
+                shouldContinue: shouldContinue,
+                canPost: canPost,
+                postModifierDown: { _ in escapedDown() },
+                postKey: postLetter,
+                releaseModifier: { _ in releaseCommand() },
+                schedule: schedule,
+                completion: completion
+            )
         }
     }
 

@@ -5,33 +5,64 @@ final class AppScopeKeyablePanel: FormKeyablePanel {
     override var canBecomeMain: Bool { false }
 }
 
-/// The two app lists on a snippet, as the editor hands them around.
+/// The app, window-title, and browser-URL scope lists on a snippet or group, as the editor hands them around.
 struct SnippetAppScope: Equatable {
     var includeApps: [String]
     var excludeApps: [String]
+    var includeWindowTitles: [String]
+    var excludeWindowTitles: [String]
+    var includeURLs: [String]
+    var excludeURLs: [String]
 
-    static let unscoped = SnippetAppScope(includeApps: [], excludeApps: [])
+    init(
+        includeApps: [String] = [],
+        excludeApps: [String] = [],
+        includeWindowTitles: [String] = [],
+        excludeWindowTitles: [String] = [],
+        includeURLs: [String] = [],
+        excludeURLs: [String] = []
+    ) {
+        self.includeApps = includeApps
+        self.excludeApps = excludeApps
+        self.includeWindowTitles = includeWindowTitles
+        self.excludeWindowTitles = excludeWindowTitles
+        self.includeURLs = includeURLs
+        self.excludeURLs = excludeURLs
+    }
 
-    var isScoped: Bool { !includeApps.isEmpty || !excludeApps.isEmpty }
+    static let unscoped = SnippetAppScope()
+
+    var hasAppScope: Bool { !includeApps.isEmpty || !excludeApps.isEmpty }
+    var hasWindowTitleScope: Bool { !includeWindowTitles.isEmpty || !excludeWindowTitles.isEmpty }
+    var hasURLScope: Bool { !includeURLs.isEmpty || !excludeURLs.isEmpty }
+    var isScoped: Bool { hasAppScope || hasWindowTitleScope || hasURLScope }
+
+    var totalRuleCount: Int {
+        includeApps.count + excludeApps.count
+            + includeWindowTitles.count + excludeWindowTitles.count
+            + includeURLs.count + excludeURLs.count
+    }
 }
 
 /// Shared entry normalization and duplicate detection extracted into `AppListEntryPlan`.
 typealias SnippetAppScopeEntryPlan = AppListEntryPlan
 
-/// Editor for `SnippetModel.includeApps` / `excludeApps`.
+/// Editor for `SnippetModel` / `SnippetGroup` app, window-title, and browser-URL scope rules.
 ///
-/// The matcher has honoured these lists on every keystroke since §4.4
-/// (`AbbreviationMatcher` calls `appliesTo(bundleID:)` at four sites), the exporter writes them
-/// as `apps:` / `exclude_apps:`, and `EspansoImporter` reads them back. The one thing missing
-/// was any way to create one without hand-editing the library JSON.
-///
-/// **Both lists are always preserved.** An imported snippet can carry both, and the model gives
-/// `excludeApps` precedence rather than treating them as exclusive modes. A UI that presented
-/// them as a single either/or choice would silently drop one on save, so the picker switches
-/// which list you are *looking at* and never discards the other.
+/// **All lists are always preserved.** A snippet or group can carry include and exclude rules across
+/// apps, window titles, and URLs simultaneously; exclude lists always take precedence over include
+/// lists, and switching tabs or modes never discards entries from other lists.
 enum SnippetAppScopeSheet {
+    /// Whether the sheet offers browser-URL rules. Off until the owner approves Apple Events: a
+    /// URL rule needs the `com.apple.security.automation.apple-events` entitlement and an
+    /// `NSAppleEventsUsageDescription`, and `PermissionsSecurityRegressionTests` pins the
+    /// current entitlement set. Without both, every browser-URL query fails and a URL-scoped
+    /// snippet never fires, so the sheet does not let anyone write one. URL rules that arrive
+    /// by import are still kept on save and still enforced (failing closed).
+    static let offersURLRules = false
+
     /// Sized once here so the panel, its glass container and the size lock can never disagree.
-    static let panelSize = NSSize(width: 420, height: 380)
+    static let panelSize = NSSize(width: 440, height: 470)
 
     private static let presenter = ModalSheetPresenter(context: "SnippetAppScope")
 
@@ -96,6 +127,13 @@ enum SnippetAppScopeSheet {
 
 final class AppScopeController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, ThemeReactive, ModalSheetDirtyStateChecking {
 
+    /// Which scope dimension is currently being edited.
+    enum Target: Int {
+        case apps
+        case windowTitles
+        case urls
+    }
+
     /// Which of the two lists is on screen. Both are kept in memory either way.
     private enum Mode: Int {
         case only
@@ -105,17 +143,28 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
     private let initialScope: SnippetAppScope
     private var includeApps: [String]
     private var excludeApps: [String]
+    private var includeWindowTitles: [String]
+    private var excludeWindowTitles: [String]
+    private var includeURLs: [String]
+    private var excludeURLs: [String]
     private let loc: LocalizationManager
     private let announcement: (String) -> Void
     private let feedbackSound: () -> Void
+    private let automationStatusProvider: (BrowserURLBridge.SupportedBrowser) -> BrowserURLBridge.AutomationPermissionStatus
+    private let offersURLRules: Bool
     private let onFinish: (SnippetAppScope?) -> Void
     private var validationFeedback: String?
 
+    private var target: Target = .apps
     private var mode: Mode = .only
+    private let targetControl = NSSegmentedControl()
     private let modeControl = NSSegmentedControl()
     private let tableView = NSTableView()
     let bundleField = GlassTextField(style: .footnote, minimumHeight: 24)
     private let summaryLabel = DevTypeTheme.makeLabel(
+        "", style: .micro, color: DevTypeTheme.textTertiary, wrapping: true
+    )
+    private let automationStatusLabel = DevTypeTheme.makeLabel(
         "", style: .micro, color: DevTypeTheme.textTertiary, wrapping: true
     )
     private var chooseButton: NSButton?
@@ -130,33 +179,75 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
         loc: LocalizationManager,
         announcement: @escaping (String) -> Void = DevTypeAccessibility.announce,
         feedbackSound: @escaping () -> Void = { NSSound.beep() },
+        automationStatusProvider: @escaping (BrowserURLBridge.SupportedBrowser) -> BrowserURLBridge.AutomationPermissionStatus = {
+            BrowserURLBridge.shared.automationStatus(for: $0)
+        },
+        offersURLRules: Bool = SnippetAppScopeSheet.offersURLRules,
         onFinish: @escaping (SnippetAppScope?) -> Void
     ) {
         self.initialScope = scope
         self.includeApps = scope.includeApps
         self.excludeApps = scope.excludeApps
+        self.includeWindowTitles = scope.includeWindowTitles
+        self.excludeWindowTitles = scope.excludeWindowTitles
+        self.includeURLs = scope.includeURLs
+        self.excludeURLs = scope.excludeURLs
         self.loc = loc
         self.announcement = announcement
         self.feedbackSound = feedbackSound
+        self.automationStatusProvider = automationStatusProvider
+        self.offersURLRules = offersURLRules
         self.onFinish = onFinish
         super.init(nibName: nil, bundle: nil)
-        // Open on whichever list already has entries, so an imported exclude-only snippet does
-        // not look unscoped.
-        if scope.includeApps.isEmpty && !scope.excludeApps.isEmpty { mode = .never }
+        // Open on whichever dimension and list already has entries, so an existing rule does not
+        // look unscoped on open.
+        if scope.hasAppScope {
+            target = .apps
+            if scope.includeApps.isEmpty && !scope.excludeApps.isEmpty { mode = .never }
+        } else if scope.hasWindowTitleScope {
+            target = .windowTitles
+            if scope.includeWindowTitles.isEmpty && !scope.excludeWindowTitles.isEmpty { mode = .never }
+        } else if offersURLRules, scope.hasURLScope {
+            target = .urls
+            if scope.includeURLs.isEmpty && !scope.excludeURLs.isEmpty { mode = .never }
+        }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
     private var currentList: [String] {
-        get { mode == .only ? includeApps : excludeApps }
+        get {
+            switch (target, mode) {
+            case (.apps, .only): return includeApps
+            case (.apps, .never): return excludeApps
+            case (.windowTitles, .only): return includeWindowTitles
+            case (.windowTitles, .never): return excludeWindowTitles
+            case (.urls, .only): return includeURLs
+            case (.urls, .never): return excludeURLs
+            }
+        }
         set {
-            if mode == .only { includeApps = newValue } else { excludeApps = newValue }
+            switch (target, mode) {
+            case (.apps, .only): includeApps = newValue
+            case (.apps, .never): excludeApps = newValue
+            case (.windowTitles, .only): includeWindowTitles = newValue
+            case (.windowTitles, .never): excludeWindowTitles = newValue
+            case (.urls, .only): includeURLs = newValue
+            case (.urls, .never): excludeURLs = newValue
+            }
         }
     }
 
     var scope: SnippetAppScope {
-        SnippetAppScope(includeApps: includeApps, excludeApps: excludeApps)
+        SnippetAppScope(
+            includeApps: includeApps,
+            excludeApps: excludeApps,
+            includeWindowTitles: includeWindowTitles,
+            excludeWindowTitles: excludeWindowTitles,
+            includeURLs: includeURLs,
+            excludeURLs: excludeURLs
+        )
     }
 
     var hasUnsavedChanges: Bool {
@@ -183,6 +274,21 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
         )
         title.translatesAutoresizingMaskIntoConstraints = false
 
+        targetControl.translatesAutoresizingMaskIntoConstraints = false
+        // The URL segment is last, so dropping it leaves the other indices equal to `Target`.
+        targetControl.segmentCount = offersURLRules ? 3 : 2
+        targetControl.setLabel(loc.s("appscope.target.apps"), forSegment: 0)
+        targetControl.setLabel(loc.s("appscope.target.windowTitles"), forSegment: 1)
+        if offersURLRules {
+            targetControl.setLabel(loc.s("appscope.target.urls"), forSegment: 2)
+        }
+        targetControl.segmentStyle = .rounded
+        targetControl.trackingMode = .selectOne
+        targetControl.selectedSegment = target.rawValue
+        targetControl.target = self
+        targetControl.action = #selector(targetChanged)
+        targetControl.setAccessibilityLabel(loc.s("appscope.target.label"))
+
         modeControl.translatesAutoresizingMaskIntoConstraints = false
         modeControl.segmentCount = 2
         modeControl.setLabel(loc.s("appscope.mode.only"), forSegment: 0)
@@ -199,6 +305,9 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
         // segmented control's width. Without this, feedback quoting a long bundle identifier
         // widened the panel instead of wrapping.
         summaryLabel.preferredMaxLayoutWidth = SnippetAppScopeSheet.panelSize.width - 40
+
+        automationStatusLabel.translatesAutoresizingMaskIntoConstraints = false
+        automationStatusLabel.preferredMaxLayoutWidth = SnippetAppScopeSheet.panelSize.width - 40
 
         let scroll = NSScrollView()
         scroll.translatesAutoresizingMaskIntoConstraints = false
@@ -223,7 +332,7 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
         bundleField.setAccessibilityLabel(loc.s("appscope.bundleID.placeholder"))
 
         let chooseButton = NSButton(
-            title: loc.s("appscope.chooseApp"), target: self, action: #selector(chooseApp)
+            title: loc.s("appscope.chooseApp"), target: self, action: #selector(primaryFieldAction)
         )
         chooseButton.translatesAutoresizingMaskIntoConstraints = false
         chooseButton.bezelStyle = .rounded
@@ -246,7 +355,10 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
         done.keyEquivalent = "\r"
         doneButton = done
 
-        for view in [badge, title, modeControl, summaryLabel, scroll, bundleField, chooseButton, remove] {
+        for view in [
+            badge, title, targetControl, modeControl, summaryLabel, scroll,
+            bundleField, chooseButton, remove, automationStatusLabel
+        ] {
             body.addSubview(view)
         }
         for view in [cancel, done] {
@@ -254,7 +366,7 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
         }
 
         let scrollHeight = scroll.heightAnchor.constraint(
-            equalToConstant: ThemeEngine.shared.snapshot.scaled(150)
+            equalToConstant: ThemeEngine.shared.snapshot.scaled(140)
         )
         listScrollHeightConstraint = scrollHeight
 
@@ -269,9 +381,13 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
             title.centerYAnchor.constraint(equalTo: badge.centerYAnchor),
             title.leadingAnchor.constraint(equalTo: badge.trailingAnchor, constant: 10),
 
-            modeControl.topAnchor.constraint(equalTo: badge.bottomAnchor, constant: 14),
-            modeControl.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 20),
-            modeControl.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -20),
+            targetControl.topAnchor.constraint(equalTo: badge.bottomAnchor, constant: 14),
+            targetControl.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 20),
+            targetControl.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -20),
+
+            modeControl.topAnchor.constraint(equalTo: targetControl.bottomAnchor, constant: 8),
+            modeControl.leadingAnchor.constraint(equalTo: targetControl.leadingAnchor),
+            modeControl.trailingAnchor.constraint(equalTo: targetControl.trailingAnchor),
 
             summaryLabel.topAnchor.constraint(equalTo: modeControl.bottomAnchor, constant: 8),
             summaryLabel.leadingAnchor.constraint(equalTo: modeControl.leadingAnchor),
@@ -292,7 +408,11 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
 
             remove.topAnchor.constraint(equalTo: bundleField.bottomAnchor, constant: 10),
             remove.leadingAnchor.constraint(equalTo: modeControl.leadingAnchor),
-            remove.bottomAnchor.constraint(equalTo: body.bottomAnchor, constant: -10),
+
+            automationStatusLabel.topAnchor.constraint(equalTo: remove.bottomAnchor, constant: 8),
+            automationStatusLabel.leadingAnchor.constraint(equalTo: modeControl.leadingAnchor),
+            automationStatusLabel.trailingAnchor.constraint(equalTo: modeControl.trailingAnchor),
+            automationStatusLabel.bottomAnchor.constraint(equalTo: body.bottomAnchor, constant: -10),
 
             done.topAnchor.constraint(equalTo: footer.topAnchor, constant: 6),
             done.bottomAnchor.constraint(equalTo: footer.bottomAnchor, constant: -16),
@@ -307,7 +427,7 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
     }
 
     func applyTheme(_ snapshot: ThemeSnapshot) {
-        listScrollHeightConstraint?.constant = snapshot.scaled(150)
+        listScrollHeightConstraint?.constant = snapshot.scaled(140)
         view.needsLayout = true
     }
 
@@ -323,6 +443,7 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
         let targetWindow = window ?? (isViewLoaded ? view.window : nil)
         return keyViewLoopCoordinator.update(
             sections: [
+                [targetControl],
                 [modeControl],
                 [tableView],
                 entrySection,
@@ -336,10 +457,24 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
 
     // MARK: - Actions
 
+    @objc private func targetChanged() {
+        target = Target(rawValue: targetControl.selectedSegment) ?? .apps
+        validationFeedback = nil
+        refresh()
+    }
+
     @objc private func modeChanged() {
         mode = Mode(rawValue: modeControl.selectedSegment) ?? .only
         validationFeedback = nil
         refresh()
+    }
+
+    @objc private func primaryFieldAction() {
+        if target == .apps {
+            chooseApp()
+        } else {
+            addTyped()
+        }
     }
 
     @objc private func addTyped() {
@@ -373,6 +508,18 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
         refresh()
     }
 
+    var targetSegmentCountForTesting: Int { targetControl.segmentCount }
+    var currentTargetForTesting: Target { target }
+
+    /// Test helper to switch the active scope target without simulating a segmented control click.
+    func selectTargetForTesting(_ newTarget: Target) {
+        guard offersURLRules || newTarget != .urls else { return }
+        target = newTarget
+        targetControl.selectedSegment = newTarget.rawValue
+        validationFeedback = nil
+        refresh()
+    }
+
     @objc private func removeSelected() {
         let rows = tableView.selectedRowIndexes
         guard !rows.isEmpty else { return }
@@ -398,6 +545,22 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
     private func refresh() {
         tableView.reloadData()
         removeButton?.isEnabled = !tableView.selectedRowIndexes.isEmpty
+
+        let placeholder: String
+        switch target {
+        case .apps:
+            placeholder = loc.s("appscope.bundleID.placeholder")
+            chooseButton?.title = loc.s("appscope.chooseApp")
+        case .windowTitles:
+            placeholder = loc.s("appscope.windowTitle.placeholder")
+            chooseButton?.title = loc.s("appscope.add")
+        case .urls:
+            placeholder = loc.s("appscope.url.placeholder")
+            chooseButton?.title = loc.s("appscope.add")
+        }
+        bundleField.placeholderString = placeholder
+        bundleField.setAccessibilityLabel(placeholder)
+
         if let validationFeedback {
             summaryLabel.stringValue = validationFeedback
             summaryLabel.textColor = DevTypeTheme.statusOrange
@@ -405,8 +568,8 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
             summaryLabel.setAccessibilityHelp(validationFeedback)
         } else {
             let explanation = SnippetAppScopeSummary.explanation(
-                include: includeApps,
-                exclude: excludeApps,
+                scope: scope,
+                target: target,
                 loc: loc
             )
             summaryLabel.stringValue = explanation
@@ -414,6 +577,25 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
             summaryLabel.setAccessibilityLabel(explanation)
             summaryLabel.setAccessibilityHelp(nil)
         }
+
+        // The status probe is itself an Apple Event check, so it runs only where URL rules can be made.
+        let showAutomationStatus = offersURLRules && (target == .urls || scope.hasURLScope)
+        automationStatusLabel.isHidden = !showAutomationStatus
+        if showAutomationStatus {
+            let statuses = BrowserURLBridge.SupportedBrowser.allCases.map { browser in
+                (browser, automationStatusProvider(browser))
+            }
+            let statusText = SnippetAppScopeSummary.automationStatusSummary(
+                statuses: statuses,
+                loc: loc
+            )
+            automationStatusLabel.stringValue = statusText
+            automationStatusLabel.setAccessibilityLabel(statusText)
+        } else {
+            automationStatusLabel.stringValue = ""
+            automationStatusLabel.setAccessibilityLabel(nil)
+        }
+
         rebuildKeyViewLoop()
     }
 
@@ -441,13 +623,22 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
 /// How a scope reads in one line. Pure, so the wording is testable without any UI.
 enum SnippetAppScopeSummary {
 
-    /// Chip title: short enough for the option row.
+    /// Chip title: short enough for the option row (app-only backward-compatible overload).
     static func chipTitle(include: [String], exclude: [String], loc: LocalizationManager) -> String {
         if include.isEmpty && exclude.isEmpty { return loc.s("appscope.chip.all") }
         if !include.isEmpty {
             return loc.p("appscope.chip.only", count: include.count, include.count)
         }
         return loc.p("appscope.chip.except", count: exclude.count, exclude.count)
+    }
+
+    /// Chip title across apps, window titles, and browser URLs.
+    static func chipTitle(scope: SnippetAppScope, loc: LocalizationManager) -> String {
+        guard scope.isScoped else { return loc.s("appscope.chip.all") }
+        if !scope.hasWindowTitleScope && !scope.hasURLScope {
+            return chipTitle(include: scope.includeApps, exclude: scope.excludeApps, loc: loc)
+        }
+        return loc.p("appscope.chip.rules", count: scope.totalRuleCount, scope.totalRuleCount)
     }
 
     /// The sentence in the sheet, which has to say what actually happens when both lists are
@@ -463,5 +654,50 @@ enum SnippetAppScopeSummary {
         case (false, false):
             return loc.s("appscope.explain.both")
         }
+    }
+
+    /// Dimension-specific explanation shown inside `SnippetAppScopeSheet`.
+    static func explanation(
+        scope: SnippetAppScope,
+        target: AppScopeController.Target,
+        loc: LocalizationManager
+    ) -> String {
+        switch target {
+        case .apps:
+            return explanation(include: scope.includeApps, exclude: scope.excludeApps, loc: loc)
+        case .windowTitles:
+            switch (scope.includeWindowTitles.isEmpty, scope.excludeWindowTitles.isEmpty) {
+            case (true, true): return loc.s("appscope.explain.windowTitle.all")
+            case (false, true): return loc.s("appscope.explain.windowTitle.only")
+            case (true, false): return loc.s("appscope.explain.windowTitle.except")
+            case (false, false): return loc.s("appscope.explain.windowTitle.both")
+            }
+        case .urls:
+            switch (scope.includeURLs.isEmpty, scope.excludeURLs.isEmpty) {
+            case (true, true): return loc.s("appscope.explain.url.all")
+            case (false, true): return loc.s("appscope.explain.url.only")
+            case (true, false): return loc.s("appscope.explain.url.except")
+            case (false, false): return loc.s("appscope.explain.url.both")
+            }
+        }
+    }
+
+    /// Formats non-prompting macOS Automation permission statuses for supported browsers.
+    static func automationStatusSummary(
+        statuses: [(BrowserURLBridge.SupportedBrowser, BrowserURLBridge.AutomationPermissionStatus)],
+        loc: LocalizationManager
+    ) -> String {
+        let items = statuses.map { browser, status -> String in
+            let statusWord: String
+            switch status {
+            case .authorized: statusWord = loc.s("appscope.automation.authorized")
+            case .denied: statusWord = loc.s("appscope.automation.denied")
+            case .notDetermined: statusWord = loc.s("appscope.automation.notDetermined")
+            case .notRunning: statusWord = loc.s("appscope.automation.notRunning")
+            case .unsupported: statusWord = loc.s("appscope.automation.unsupported")
+            }
+            return "\(browser.displayName) (\(statusWord))"
+        }
+        return loc.s("appscope.automation.status", items.joined(separator: ", "))
     }
 }

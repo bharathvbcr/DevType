@@ -95,15 +95,36 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
     /// Any write other than the load in `reloadGroups` (an optimistic local edit) drops the
     /// revision, because `groups` no longer is the library that revision names.
     var groups: [SnippetGroup] = [] {
-        didSet { groupsRevision = nil }
+        didSet {
+            groupsRevision = nil
+            groupTree = SnippetGroupTree(groups: groups)
+            sidebarTags = SidebarTagEntry.build(from: groups)
+        }
     }
+    var groupTree = SnippetGroupTree(groups: [])
+    var sidebarTags: [SidebarTagEntry] = []
+    var sidebarNodes: [SidebarNodeKey: SidebarNode] = [:]
+    var hasExpandedInitialSidebar = false
     /// `SnippetStore.libraryRevision` that `groups` was loaded at.
     var groupsRevision: UInt64?
     /// Set while `reloadGroups` re-selects the sidebar row itself. The outline's selection
     /// callback would otherwise re-filter the table without the mutation clamp (and clear the
     /// pending clamp) before `reloadGroups` applies it, dropping the selection after a delete.
     var isSyncingGroupOutline = false
-    var selectedGroupID: UUID?
+    var sidebarSelection: SnippetManagerSidebarSelection = .allSnippets
+    var selectedGroupID: UUID? {
+        get {
+            if case .group(let id) = sidebarSelection { return id }
+            return nil
+        }
+        set {
+            if let id = newValue {
+                sidebarSelection = .group(id)
+            } else {
+                sidebarSelection = .allSnippets
+            }
+        }
+    }
     var snippets: [SnippetModel] = []
     var statsPill = PillBadgeView(text: "", tint: DevTypeTheme.accent)
     let emptyState = EmptyStateView()
@@ -167,7 +188,11 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
         snippetUndoTarget.owner = self
 
         guard let restorationState else { return }
-        selectedGroupID = restorationState.selectedGroupID
+        if let restoredSidebar = restorationState.sidebarSelection {
+            sidebarSelection = restoredSidebar
+        } else {
+            selectedGroupID = restorationState.selectedGroupID
+        }
         pendingRestoredSnippetIDs = restorationState.selectedSnippetIDs
         activeFilter = restorationState.filter
         isCompactDensity = restorationState.isCompactDensity
@@ -341,8 +366,9 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
         groupOutline.intercellSpacing = NSSize(width: 0, height: 2)
         groupOutline.backgroundColor = .clear
         groupOutline.selectionHighlightStyle = .regular
-        groupOutline.indentationPerLevel = 0
-        groupOutline.registerForDraggedTypes([.string])
+        groupOutline.indentationPerLevel = 14
+        groupOutline.autoresizesOutlineColumn = true
+        groupOutline.registerForDraggedTypes([SnippetManagerDragType.group, SnippetManagerDragType.snippet])
         groupOutline.menu = groupContextMenu
         groupOutline.setAccessibilityLabel(loc.s("ax.groupsTable"))
         groupOutline.onKeyDown = { [weak self] event in
@@ -448,7 +474,7 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
         tableView.backgroundColor = .clear
         tableView.gridStyleMask = []
         tableView.headerView = nil
-        tableView.dtBindRowHeight(base: isCompactDensity ? 38 : 52)
+        tableView.dtBindRowHeight(base: isCompactDensity ? 38 : 58)
         tableView.intercellSpacing = NSSize(width: 0, height: 2)
         tableView.selectionHighlightStyle = .regular
         tableView.allowsEmptySelection = true
@@ -460,7 +486,7 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
         tableView.dataSource = self
         tableView.delegate = self
         tableView.setAccessibilityLabel(loc.s("ax.snippetsTable"))
-        tableView.registerForDraggedTypes([.string])
+        tableView.registerForDraggedTypes([SnippetManagerDragType.snippet])
         tableView.draggingDestinationFeedbackStyle = .gap
         tableView.onWillHandleInput = { [weak self] in self?.flushPendingFilter() }
         tableView.onKeyDown = { [weak self] event in
@@ -539,6 +565,7 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
             symbol: "ellipsis.circle",
             actions: [
                 (loc.s("manager.import"), #selector(importSnippets)),
+                (loc.s("import.source.macOSTextReplacements"), #selector(importMacOSTextReplacements)),
                 (loc.s("manager.export"), #selector(exportSnippets)),
                 (loc.s("manager.reset"), #selector(resetDefaults))
             ]
@@ -579,6 +606,9 @@ final class SnippetManagerViewController: NSViewController, NSTableViewDataSourc
             actions: [
                 (loc.s("manager.bulk.enable"), #selector(bulkEnableSelected)),
                 (loc.s("manager.bulk.disable"), #selector(bulkDisableSelected)),
+                (loc.s("manager.bulk.pin"), #selector(bulkPinSelected)),
+                (loc.s("manager.bulk.unpin"), #selector(bulkUnpinSelected)),
+                (loc.s("manager.bulk.manageTags"), #selector(bulkManageTagsSelected)),
                 (loc.s("manager.bulk.moveToGroup"), #selector(bulkMoveFromOverflow(_:))),
                 (loc.s("manager.bulk.duplicate"), #selector(bulkDuplicateSelected)),
                 (loc.s("manager.bulk.prefixSuffix"), #selector(bulkPrefixSuffixSelected)),

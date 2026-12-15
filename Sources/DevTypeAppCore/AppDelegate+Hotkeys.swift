@@ -100,6 +100,16 @@ extension AppDelegate {
             OnboardingChecklistStore.shared.markLiveExpansionCompleted(
                 inSetup: self?.isOnboardingVisible == true
             )
+            self?.expansionAnnouncer.announceExpansionSucceeded(snippet)
+        }
+        EventTapEngine.shared.onExpansionRefused = { [weak self] reason in
+            self?.expansionAnnouncer.announceExpansionRefused(reason)
+        }
+        EventTapEngine.shared.onMutedContextChanged = { [weak self] isMuted in
+            self?.expansionAnnouncer.announceMutedContextChanged(isMuted: isMuted)
+        }
+        TextInjectionPipeline.shared.onUndoCompleted = { [weak self] succeeded in
+            self?.expansionAnnouncer.announceUndoCompleted(succeeded: succeeded)
         }
         EventTapEngine.shared.presentFillIn = { title, fields, preview, completion in
             _ = FillInPanel.present(
@@ -346,12 +356,38 @@ extension AppDelegate {
             expandFromSearch(snippet, sourceApp: sourceApp, selection: selection)
         case .copy:
             copyToClipboard(snippet)
+        case .togglePin:
+            togglePinSnippetFromPalette(snippet)
         case .edit:
             editSnippetFromPalette(snippet)
         case .duplicate:
             duplicateSnippetFromPalette(snippet)
         case .delete:
             confirmDeleteSnippetFromPalette(snippet)
+        }
+    }
+
+    private func togglePinSnippetFromPalette(_ snippet: SnippetModel) {
+        guard !snippet.isSecret else { return }
+        let store = SnippetStore.shared
+        var nextPinned = !snippet.isPinned
+        let result = store.mutateGroups { latest in
+            for gi in latest.indices {
+                if let si = latest[gi].snippets.firstIndex(where: { $0.id == snippet.id }) {
+                    nextPinned = !latest[gi].snippets[si].isPinned
+                    latest[gi].snippets[si].isPinned = nextPinned
+                    return true
+                }
+            }
+            return false
+        }
+        if case .saved = result {
+            CommandPaletteCatalog.invalidateCache()
+            let key = nextPinned ? "palette.snippet.pinned.toast" : "palette.snippet.unpinned.toast"
+            ToastPanel.show(
+                loc.s(key, snippet.displayTitle),
+                symbol: nextPinned ? "pin.fill" : "pin.slash"
+            )
         }
     }
 

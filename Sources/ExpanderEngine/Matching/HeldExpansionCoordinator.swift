@@ -139,14 +139,20 @@ public final class HeldExpansionCoordinator<Payload> {
     public func resolveKeystroke(
         typedNow: String,
         isDelete: Bool,
-        prefixIndex: TriggerPrefixIndex
+        prefixIndex: TriggerPrefixIndex,
+        bundleID: String? = nil
     ) -> KeystrokeOutcome {
         lock.lock()
         guard let hold = _hold else {
             lock.unlock()
             return .noHold
         }
-        switch hold.state.advance(typedNow: typedNow, isDelete: isDelete, prefixIndex: prefixIndex) {
+        switch hold.state.advance(
+            typedNow: typedNow,
+            isDelete: isDelete,
+            prefixIndex: prefixIndex,
+            bundleID: bundleID
+        ) {
         case .cancel:
             _hold = nil
             _generation &+= 1
