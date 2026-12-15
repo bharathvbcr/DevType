@@ -264,6 +264,15 @@ final class PermissionDragCompanionTests: XCTestCase {
         )
     }
 
+    func testDefaultCopyAppPathGoesThroughThePasteboardBroker() throws {
+        let companion = try SourceTree.text("Sources/DevTypeAppCore/PermissionDragCompanionController.swift")
+        XCTAssertTrue(companion.contains("PasteboardBroker.shared.writeUserClipboardString(url.path)"))
+        XCTAssertFalse(
+            companion.contains("clearContents()"),
+            "User-clipboard writes go through PasteboardBroker, never a raw clearContents on .general"
+        )
+    }
+
     func testDoesNotShowWhenTargetPermissionAlreadyGrantedOrUnsupportedKind() {
         let controller = PermissionDragCompanionController(
             probe: {

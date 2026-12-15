@@ -85,10 +85,11 @@ final class PermissionDragCompanionController {
         bundleState == .installedAtPreferredPath && !isGranted
     }
 
+    /// A user-requested copy of the app's path: it goes through the broker like every other
+    /// user-clipboard write, so the write is checked and recoverable rather than a raw
+    /// `clearContents` on the general pasteboard.
     private static func defaultCopyPath(_ url: URL) {
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(url.path, forType: .string)
+        _ = PasteboardBroker.shared.writeUserClipboardString(url.path)
     }
 
     private static func defaultVisibleFrame() -> NSRect? {
