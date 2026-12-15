@@ -101,6 +101,11 @@
 "voice.error.synthesisInputTooLarge" = "テキストが長すぎるため読み上げできません";
 "voice.error.synthesisVoiceNotPermitted" = "許可されたオンデバイス Apple 音声が見つかりません";
 "voice.error.synthesisFailed" = "読み上げを開始できませんでした";
+"voice.hud.announced.lockedHandsFree" = "ハンズフリーモードにロックしました";
+"voice.hud.announced.dictationCancelled" = "音声入力をキャンセルしました";
+"voice.hud.announced.speechStopped" = "読み上げを停止しました";
+"voice.hud.announced.actionAvailable" = "%@が利用可能";
+"voice.recovery.announced.discarded" = "文字起こしを破棄しました";
 "voice.speech.macro.clipboard" = "クリップボード";
 "voice.speech.macro.uuid" = "UUID";
 "voice.speech.macro.random" = "ランダム値";

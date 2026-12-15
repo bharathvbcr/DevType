@@ -238,6 +238,10 @@ extension AppDelegate {
         VoiceDictationController.shared.toggleDictation()
     }
 
+    @objc func focusVoiceHUD(_ sender: Any?) {
+        VoiceHUDPanel.shared.focusForKeyboardInteraction()
+    }
+
     /// Focus-preserving global speech toggle: stops immediately when speaking, otherwise reads
     /// the current selection off the main thread without activating DevType and starts playback.
     @objc func toggleSpeakSelection(_ sender: Any?) {
