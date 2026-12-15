@@ -984,8 +984,8 @@ final class SpeechTriggersAppTests: XCTestCase {
             text: "Should not be spoken",
             bundleID: "com.example.editor",
             isWeakAX: false,
-            source: .accessibility,
-            via: .accessibility
+            source: .live,
+            via: .selectedText
         )
         delegate.runPaletteSpeakSelection(sourceApp: nil, selection: .selection(selection))
         delegate.retryPaletteSpeechSelectionAfterFocus(sourceApp: sourceApp)
