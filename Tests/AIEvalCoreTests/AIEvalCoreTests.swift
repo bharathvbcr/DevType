@@ -787,7 +787,7 @@ private actor MockStreamingBenchmarkExecutor: AIStreamingBenchmarkExecutor {
         self.shouldDeferNext = deferFirstCall
     }
 
-    func runStreamingTransform(
+    func runStreaming(
         kind: AITransformKind,
         input: String,
         prewarm: Bool
