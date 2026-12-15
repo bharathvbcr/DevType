@@ -254,6 +254,7 @@ enum EngineDisplayStatusKind {
     case needsPermissions
     case tapFailed
     case paused
+    case muted
     case secure
     case active
 }

@@ -352,6 +352,7 @@
 "appscope.bundleID.placeholder" = "com.example.App";
 "appscope.bundleID.duplicate" = "Already in this list.";
 "appscope.chooseApp" = "Choose App…";
+"applist.browseApplications" = "Browse Applications…";
 "appscope.remove" = "Remove";
 "appscope.chip.all" = "All apps";
 "appscope.chip.only.one" = "Only %d app";

@@ -529,6 +529,14 @@ enum DevTypeTheme {
                 x: cx + gap / 2, y: cy - barHeight / 2,
                 width: barWidth, height: barHeight
             )).fill()
+        case .muted:
+            let arm = 2.2 * unit
+            let slash = NSBezierPath()
+            slash.move(to: point(cx - arm, cy - arm))
+            slash.line(to: point(cx + arm, cy + arm))
+            slash.lineWidth = 1.6 * unit
+            slash.lineCapStyle = .round
+            slash.stroke()
         case .secure:
             let ring = NSBezierPath(ovalIn: NSRect(
                 x: cx - 2.6 * unit, y: cy - 2.6 * unit,

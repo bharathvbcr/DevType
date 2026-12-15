@@ -41,7 +41,13 @@
 "menu.hotkeys.toggle" = "キーボードショートカット";
 "menu.conflicts.toggle" = "トリガー競合の警告";
 "menu.mute.front" = "最前面のアプリをミュート";
+"menu.mute.front.named" = "%@ をミュート";
+"menu.unmute.front" = "最前面のアプリのミュートを解除";
+"menu.unmute.front.named" = "%@ のミュートを解除";
 "menu.mute.apps" = "ミュート中のアプリ…";
+"toast.appMuted" = "%@ でミュートしました";
+"toast.appUnmuted" = "%@ のミュートを解除しました";
+"toast.muteFrontmost.unavailable" = "ミュート対象の外部アプリがありません";
 "menu.quit" = "DevType を終了";
 "menu.checkForUpdates" = "アップデートを確認…";
 "menu.help" = "ヘルプ";
@@ -59,6 +65,7 @@
 "status.denied" = "拒否";
 "status.restricted" = "制限あり";
 "status.paused" = "一時停止";
+"status.muted" = "ミュート中";
 "status.secure" = "セキュア入力";
 "status.secure.copyHelp" = "セキュア入力が有効です。%@ をクリックしてシークレット検索を開き、シークレットを選んでからパスワード欄で ⌘V を押してください。右クリックまたは Control-クリックで DevType メニューが開きます。入力による展開は一時停止したままです。";
 "status.speaking" = "読み上げ中";
@@ -70,6 +77,7 @@
 "status.tooltip.needsPermissions" = "%@。権限の復旧（⌘⇧P）を開いてください。";
 "status.tooltip.eventTapRequirements" = "入力監視には、入力監視とアクセシビリティの両方が必要です。";
 "status.tooltip.paused" = "DevType は一時停止中です。";
+"status.tooltip.muted" = "最前面のアプリで DevType はミュートされています。";
 "status.tooltip.active" = "DevType ネイティブ macOS テキスト展開ツール。";
 "status.tooltip.degraded" = "%@。入力監視は動作中ですが、テキスト挿入機能が制限されています。権限の復旧（⌘⇧P）を開いてください。";
 "status.tooltip.injectIssue" = "DevType は実行中ですが、直前のテキスト挿入に失敗しました。権限の復旧（⌘⇧P）を開いてください。";
@@ -349,6 +357,8 @@
 "menu.resumeSpeaking" = "読み上げを再開";
 "home.hotkeys.speakSelection" = "選択テキストを読み上げ";
 "home.hotkeys.pauseResumeSpeech" = "読み上げを一時停止／再開";
+"home.hotkeys.toggleExpansion" = "展開を一時停止／再開";
+"home.hotkeys.toggleMuteFrontmostApp" = "最前面アプリのミュートを切り替え";
 
 /* Async Activity Coordinator */
 "activity.ops.header" = "実行中のタスク";

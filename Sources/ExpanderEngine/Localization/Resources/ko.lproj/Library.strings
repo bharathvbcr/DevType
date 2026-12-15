@@ -343,6 +343,7 @@
 "appscope.bundleID.placeholder" = "com.example.App";
 "appscope.bundleID.duplicate" = "이미 이 목록에 있습니다.";
 "appscope.chooseApp" = "앱 선택…";
+"applist.browseApplications" = "응용 프로그램 찾아보기…";
 "appscope.remove" = "제거";
 "appscope.chip.all" = "모든 앱";
 "appscope.chip.only.other" = "%d개 앱에서만";

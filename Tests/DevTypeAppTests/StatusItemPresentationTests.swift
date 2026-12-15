@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import XCTest
 import ExpanderEngine
 @testable import DevTypeAppCore
@@ -263,5 +264,172 @@ final class StatusItemPresentationTests: XCTestCase {
         XCTAssertFalse(context.offersCopySecret)
         XCTAssertFalse(context.isSpeaking)
         XCTAssertFalse(context.offersStopSpeaking)
+    }
+
+    func testMutedPresentationShowsGrayBadgeAndPreservesHigherPriorityStates() {
+        let loc = LocalizationManager()
+        loc.language = .en
+
+        let muted = StatusItemPresentation(
+            display: .active,
+            snapshot: snapshot,
+            isSecureInputActive: false,
+            isFrontmostAppMuted: true,
+            urgentInject: false,
+            libraryUnhealthy: false,
+            differentiateWithoutColor: false,
+            highlighted: false,
+            loc: loc
+        )
+        XCTAssertEqual(muted.statusName, loc.s("status.muted"))
+        XCTAssertEqual(muted.toolTip, loc.s("status.tooltip.muted"))
+        XCTAssertEqual(muted.statusColor, DevTypeTheme.statusGray)
+        XCTAssertEqual(muted.accessibilityValue, loc.s("status.muted"))
+        XCTAssertFalse(muted.needsAttention)
+        XCTAssertNotNil(muted.image.cgImage(forProposedRect: nil, context: nil, hints: nil))
+
+        // Higher-priority engine states must not be overwritten by muted status.
+        for state in [EngineDisplayStatus.secure, .paused, .needsPermissions, .tapFailed] {
+            let presentation = StatusItemPresentation(
+                display: state,
+                snapshot: snapshot,
+                isSecureInputActive: state == .secure,
+                isFrontmostAppMuted: true,
+                urgentInject: false,
+                libraryUnhealthy: false,
+                differentiateWithoutColor: false,
+                highlighted: false,
+                loc: loc
+            )
+            XCTAssertNotEqual(presentation.statusName, loc.s("status.muted"))
+            XCTAssertNotEqual(presentation.toolTip, loc.s("status.tooltip.muted"))
+        }
+
+        // Urgent injection issues also take precedence over muted status.
+        let urgent = StatusItemPresentation(
+            display: .active,
+            snapshot: snapshot,
+            isSecureInputActive: false,
+            isFrontmostAppMuted: true,
+            urgentInject: true,
+            libraryUnhealthy: false,
+            differentiateWithoutColor: false,
+            highlighted: false,
+            loc: loc
+        )
+        XCTAssertEqual(urgent.statusName, loc.s("status.injectIssue"))
+        XCTAssertEqual(urgent.statusColor, DevTypeTheme.statusOrange)
+        XCTAssertTrue(urgent.needsAttention)
+    }
+
+    @MainActor
+    func testTwoWayMuteToggleUpdatesStoreMenuItemAndShowsNonBlockingToast() throws {
+        _ = NSApplication.shared
+        LocalizationManager.shared.language = .en
+        let loc = LocalizationManager.shared
+
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-mute-toggle-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let store = AppMuteStore(fileURL: tempURL)
+        let tracker = LastExternalAppTracker(
+            notificationCenter: NotificationCenter(),
+            ownProcessIdentifier: { 4_242 },
+            ownBundleIdentifier: { "com.devtype.DevType" }
+        )
+
+        var toasts: [(message: String, symbol: String)] = []
+        let delegate = AppDelegate()
+        delegate.appMuteStore = store
+        delegate.lastExternalAppTracker = tracker
+        delegate.ownBundleIDProvider = { "com.devtype.DevType" }
+        delegate.frontmostAppBundleIDProvider = { "com.devtype.DevType" }
+        delegate.muteToastPresenter = { message, symbol in
+            toasts.append((message, symbol))
+        }
+        delegate.rebuildMenuForTesting()
+
+        // When DevType is frontmost and no external app was tracked, menu item is disabled.
+        let muteItem = try XCTUnwrap(delegate.muteFrontmostMenuItemForTesting)
+        XCTAssertFalse(muteItem.isEnabled)
+        XCTAssertEqual(muteItem.title, loc.s("menu.mute.front"))
+
+        // Once an external app is tracked, DevType frontmost falls back to it.
+        tracker.recordActivation(
+            bundleIdentifier: "com.microsoft.VSCode",
+            localizedName: "Visual Studio Code",
+            processIdentifier: 1_001
+        )
+        delegate.updateDynamicMenuItemsForTesting()
+        XCTAssertTrue(muteItem.isEnabled)
+        XCTAssertEqual(muteItem.title, loc.s("menu.mute.front.named", "Visual Studio Code"))
+
+        // First toggle mutes and emits a non-blocking toast.
+        delegate.muteFrontmostApp(nil)
+        XCTAssertTrue(store.isMuted("com.microsoft.VSCode"))
+        XCTAssertTrue(delegate.isFrontmostAppMuted)
+        XCTAssertEqual(muteItem.title, loc.s("menu.unmute.front.named", "Visual Studio Code"))
+        XCTAssertEqual(toasts.last?.message, loc.s("toast.appMuted", "Visual Studio Code"))
+        XCTAssertEqual(toasts.last?.symbol, "speaker.slash.fill")
+
+        // Second toggle unmutes and restores menu title.
+        delegate.muteFrontmostApp(nil)
+        XCTAssertFalse(store.isMuted("com.microsoft.VSCode"))
+        XCTAssertFalse(delegate.isFrontmostAppMuted)
+        XCTAssertEqual(muteItem.title, loc.s("menu.mute.front.named", "Visual Studio Code"))
+        XCTAssertEqual(toasts.last?.message, loc.s("toast.appUnmuted", "Visual Studio Code"))
+        XCTAssertEqual(toasts.last?.symbol, "speaker.wave.2.fill")
+    }
+
+    func testToggleExpansionAndMuteHotkeysAreUnboundByDefaultAndPersist() {
+        let savedExpansion = UserDefaults.standard.object(forKey: HotkeyPreferences.toggleExpansionKey)
+        let savedMute = UserDefaults.standard.object(forKey: HotkeyPreferences.toggleMuteFrontmostAppKey)
+        defer {
+            if let savedExpansion {
+                UserDefaults.standard.set(savedExpansion, forKey: HotkeyPreferences.toggleExpansionKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: HotkeyPreferences.toggleExpansionKey)
+            }
+            if let savedMute {
+                UserDefaults.standard.set(savedMute, forKey: HotkeyPreferences.toggleMuteFrontmostAppKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: HotkeyPreferences.toggleMuteFrontmostAppKey)
+            }
+        }
+
+        HotkeyPreferences.resetToggleExpansionShortcut()
+        HotkeyPreferences.resetToggleMuteFrontmostAppShortcut()
+
+        XCTAssertNil(BuiltInHotkey.toggleExpansion.fallback)
+        XCTAssertNil(BuiltInHotkey.toggleMuteFrontmostApp.fallback)
+        XCTAssertNil(HotkeyPreferences.toggleExpansionShortcut)
+        XCTAssertNil(HotkeyPreferences.toggleMuteFrontmostAppShortcut)
+
+        let manager = HotkeyManager()
+        XCTAssertNil(manager.toggleExpansionShortcut)
+        XCTAssertNil(manager.toggleMuteFrontmostAppShortcut)
+        XCTAssertFalse(manager.isBuiltInRegistered(.toggleExpansion))
+        XCTAssertFalse(manager.isBuiltInRegistered(.toggleMuteFrontmostApp))
+
+        let expansionChord = DevTypeShortcut(
+            keyCode: UInt32(kVK_ANSI_E),
+            carbonModifiers: UInt32(cmdKey | optionKey | shiftKey)
+        )
+        let muteChord = DevTypeShortcut(
+            keyCode: UInt32(kVK_ANSI_M),
+            carbonModifiers: UInt32(cmdKey | optionKey | shiftKey)
+        )
+        _ = manager.apply(expansionChord, to: .toggleExpansion)
+        _ = manager.apply(muteChord, to: .toggleMuteFrontmostApp)
+        XCTAssertEqual(HotkeyPreferences.toggleExpansionShortcut, expansionChord)
+        XCTAssertEqual(HotkeyPreferences.toggleMuteFrontmostAppShortcut, muteChord)
+        XCTAssertEqual(manager.toggleExpansionShortcut, expansionChord)
+        XCTAssertEqual(manager.toggleMuteFrontmostAppShortcut, muteChord)
+
+        manager.clear(.toggleExpansion)
+        manager.clear(.toggleMuteFrontmostApp)
+        XCTAssertNil(HotkeyPreferences.toggleExpansionShortcut)
+        XCTAssertNil(HotkeyPreferences.toggleMuteFrontmostAppShortcut)
     }
 }

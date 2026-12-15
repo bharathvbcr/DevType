@@ -73,7 +73,9 @@ enum ShortcutReferenceCatalog {
         aiPalette: DevTypeShortcut?,
         voice: DevTypeShortcut?,
         speakSelection: DevTypeShortcut? = HotkeyPreferences.speakSelectionShortcut,
-        pauseResumeSpeech: DevTypeShortcut? = HotkeyPreferences.pauseResumeSpeechShortcut
+        pauseResumeSpeech: DevTypeShortcut? = HotkeyPreferences.pauseResumeSpeechShortcut,
+        toggleExpansion: DevTypeShortcut? = HotkeyPreferences.toggleExpansionShortcut,
+        toggleMuteFrontmostApp: DevTypeShortcut? = HotkeyPreferences.toggleMuteFrontmostAppShortcut
     ) -> [ShortcutReferenceEntry] {
         let noneCap = [loc.s("shortcut.none")]
         return [
@@ -82,6 +84,8 @@ enum ShortcutReferenceCatalog {
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.global"), title: loc.s("home.hotkeys.dictation"), keyCaps: voice?.keyCaps ?? noneCap, note: nil),
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.global"), title: loc.s("home.hotkeys.speakSelection"), keyCaps: speakSelection?.keyCaps ?? noneCap, note: nil),
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.global"), title: loc.s("home.hotkeys.pauseResumeSpeech"), keyCaps: pauseResumeSpeech?.keyCaps ?? noneCap, note: nil),
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.global"), title: loc.s("home.hotkeys.toggleExpansion"), keyCaps: toggleExpansion?.keyCaps ?? noneCap, note: nil),
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.global"), title: loc.s("home.hotkeys.toggleMuteFrontmostApp"), keyCaps: toggleMuteFrontmostApp?.keyCaps ?? noneCap, note: nil),
 
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.manager"), title: loc.s("common.edit"), keyCaps: ["↩"], note: nil),
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.manager"), title: loc.s("manager.context.duplicate"), keyCaps: ["⌘", "D"], note: nil),
@@ -350,7 +354,9 @@ final class ShortcutReferenceViewController: NSViewController, NSTableViewDataSo
             aiPalette: HotkeyPreferences.aiPaletteShortcut,
             voice: HotkeyPreferences.voiceShortcut,
             speakSelection: HotkeyPreferences.speakSelectionShortcut,
-            pauseResumeSpeech: HotkeyPreferences.pauseResumeSpeechShortcut
+            pauseResumeSpeech: HotkeyPreferences.pauseResumeSpeechShortcut,
+            toggleExpansion: HotkeyPreferences.toggleExpansionShortcut,
+            toggleMuteFrontmostApp: HotkeyPreferences.toggleMuteFrontmostAppShortcut
         )
     }
 

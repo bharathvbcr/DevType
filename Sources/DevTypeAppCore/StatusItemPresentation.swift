@@ -20,9 +20,15 @@ struct EngineDisplayPresentation: Equatable {
         snapshot: PermissionSnapshot,
         urgentInject: Bool,
         injectIssueIsSafeRefusal: Bool = false,
+        isFrontmostAppMuted: Bool = false,
         loc: LocalizationManager = .shared
     ) {
-        statusName = Self.statusName(for: display, urgentInject: urgentInject, loc: loc)
+        statusName = Self.statusName(
+            for: display,
+            urgentInject: urgentInject,
+            isFrontmostAppMuted: isFrontmostAppMuted,
+            loc: loc
+        )
         let permissionCopy = PermissionCopy.localized(using: loc)
 
         switch display {
@@ -58,6 +64,8 @@ struct EngineDisplayPresentation: Equatable {
                     "status.tooltip.degraded",
                     permissionCopy.missingCapabilitiesSummary(snapshot)
                 )
+            } else if isFrontmostAppMuted {
+                toolTip = loc.s("status.tooltip.muted")
             } else {
                 toolTip = loc.s("status.tooltip.active")
             }
@@ -67,11 +75,12 @@ struct EngineDisplayPresentation: Equatable {
     static func statusName(
         for display: EngineDisplayStatus,
         urgentInject: Bool,
+        isFrontmostAppMuted: Bool = false,
         loc: LocalizationManager = .shared
     ) -> String {
         if urgentInject, display == .active { return loc.s("status.injectIssue") }
         switch display {
-        case .active: return loc.s("status.active")
+        case .active: return loc.s(isFrontmostAppMuted ? "status.muted" : "status.active")
         case .secure: return loc.s("status.secure")
         case .paused: return loc.s("status.paused")
         case .needsPermissions: return loc.s("status.needsPermissions")
@@ -102,6 +111,7 @@ struct StatusItemPresentation {
         snapshot: PermissionSnapshot,
         isSecureInputActive: Bool,
         isSpeaking: Bool = false,
+        isFrontmostAppMuted: Bool = false,
         urgentInject: Bool,
         libraryUnhealthy: Bool,
         vaultUnhealthy: Bool = false,
@@ -112,15 +122,17 @@ struct StatusItemPresentation {
         loc: LocalizationManager = .shared
     ) {
         let urgent = urgentInject || snapshot.isDegradedInject
+        let isMutedActive = display == .active && !urgent && isFrontmostAppMuted
         let enginePresentation = EngineDisplayPresentation(
             display: display,
             snapshot: snapshot,
             urgentInject: urgentInject,
             injectIssueIsSafeRefusal: injectIssueIsSafeRefusal,
+            isFrontmostAppMuted: isMutedActive,
             loc: loc
         )
         statusName = enginePresentation.statusName
-        statusColor = Self.statusColor(for: display, urgent: urgent)
+        statusColor = Self.statusColor(for: display, urgent: urgent, isFrontmostAppMuted: isMutedActive)
         headerStatusName = isSpeaking ? loc.s("status.speaking") : statusName
         headerStatusColor = isSpeaking ? DevTypeTheme.statusBlue : statusColor
         needsAttention = display.requiresAction || urgent
@@ -159,8 +171,8 @@ struct StatusItemPresentation {
                 ? "\(help) \(statusName). \(enginePresentation.toolTip)"
                 : help
         } else {
-            let kind = Self.statusKind(for: display)
-            let quiet = display == .active && !urgent && !vaultUnhealthy
+            let kind = Self.statusKind(for: display, isFrontmostAppMuted: isMutedActive)
+            let quiet = display == .active && !urgent && !vaultUnhealthy && !isMutedActive
             let badge: (EngineDisplayStatusKind, NSColor)?
             if quiet {
                 badge = nil
@@ -199,10 +211,15 @@ struct StatusItemPresentation {
         button.setAccessibilityHelp(accessibilityHelp)
     }
 
-    private static func statusColor(for display: EngineDisplayStatus, urgent: Bool) -> NSColor {
+    private static func statusColor(
+        for display: EngineDisplayStatus,
+        urgent: Bool,
+        isFrontmostAppMuted: Bool = false
+    ) -> NSColor {
         switch display {
         case .active:
-            return urgent ? DevTypeTheme.statusOrange : DevTypeTheme.statusGreen
+            if urgent { return DevTypeTheme.statusOrange }
+            return isFrontmostAppMuted ? DevTypeTheme.statusGray : DevTypeTheme.statusGreen
         case .secure:
             return DevTypeTheme.statusBlue
         case .paused:
@@ -216,9 +233,12 @@ struct StatusItemPresentation {
     /// These three helpers add the non-colour channels: a glyph stamped into the
     /// badge, a localized name spoken by VoiceOver, and an optional text title
     /// beside the icon.
-    private static func statusKind(for display: EngineDisplayStatus) -> EngineDisplayStatusKind {
+    private static func statusKind(
+        for display: EngineDisplayStatus,
+        isFrontmostAppMuted: Bool = false
+    ) -> EngineDisplayStatusKind {
         switch display {
-        case .active: return .active
+        case .active: return isFrontmostAppMuted ? .muted : .active
         case .secure: return .secure
         case .paused: return .paused
         case .needsPermissions: return .needsPermissions

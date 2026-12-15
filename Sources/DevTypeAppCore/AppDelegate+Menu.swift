@@ -397,7 +397,10 @@ extension AppDelegate {
 
         // Muting the frontmost app is contextual, so it stays in the menu bar.
         // The *list* of muted apps is a list, so it lives in Preferences (§4.8).
-        menu.addItem(item(loc.s("menu.mute.front"), "speaker.slash", #selector(muteFrontmostApp(_:))))
+        let muteItem = item(loc.s("menu.mute.front"), "speaker.slash", #selector(muteFrontmostApp(_:)))
+        menu.addItem(muteItem)
+        muteFrontmostMenuItem = muteItem
+        refreshMuteFrontmostMenuItem()
         menu.addItem(item(loc.s("menu.mute.apps"), "speaker.slash.fill", #selector(showMutedApps(_:))))
 
         menu.addItem(NSMenuItem.separator())
@@ -504,8 +507,12 @@ extension AppDelegate {
         pauseResumeSpeakingMenuItem?.keyEquivalent = hotkeyManager.pauseResumeSpeechShortcut?.menuKeyEquivalent ?? ""
         pauseResumeSpeakingMenuItem?.keyEquivalentModifierMask = hotkeyManager.pauseResumeSpeechShortcut?.menuModifierFlags ?? []
 
+        statusToggleMenuItem?.keyEquivalent = hotkeyManager.toggleExpansionShortcut?.menuKeyEquivalent ?? ""
+        statusToggleMenuItem?.keyEquivalentModifierMask = hotkeyManager.toggleExpansionShortcut?.menuModifierFlags ?? []
+
         shortcutsToggleMenuItem?.state = HotkeyPreferences.shortcutsDisabled ? .off : .on
         conflictsToggleMenuItem?.state = SnippetStore.isConflictDetectionEnabled ? .on : .off
+        refreshMuteFrontmostMenuItem()
         refreshCheckForUpdatesMenuItem()
         undoAIMenuItem?.isHidden = !AIUndoStore.hasUndo
 
@@ -673,6 +680,7 @@ extension AppDelegate {
             snapshot: snapshot,
             isSecureInputActive: statusItemContext.offersCopySecret,
             isSpeaking: statusItemContext.isSpeaking,
+            isFrontmostAppMuted: isFrontmostAppMuted,
             urgentInject: urgentInject,
             libraryUnhealthy: LibraryHealthMonitor.shared.condition != nil,
             vaultUnhealthy: vaultUnhealthy,
@@ -826,7 +834,7 @@ extension AppDelegate {
         refreshStatusItemUI()
     }
 
-    @objc func toggleEngine(_ sender: NSMenuItem) {
+    @objc func toggleEngine(_ sender: Any?) {
         let engine = EventTapEngine.shared
         engine.isEnabled.toggle()
         DevTypeLog.app.info(
@@ -925,18 +933,84 @@ extension AppDelegate {
         }
     }
 
-    @objc private func muteFrontmostApp(_ sender: NSMenuItem) {
-        guard let bundleID = AppMuteStore.shared.muteFrontmost() else {
-            DevTypeAlert.warn(
-                title: loc.s("alert.muteFrontmost.failed.title"),
-                message: loc.s("alert.muteFrontmost.failed.message")
-            )
+    private func isOwnBundleIdentifier(_ bundleID: String) -> Bool {
+        guard let ownID = ownBundleIDProvider()?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !ownID.isEmpty else {
+            return false
+        }
+        return bundleID.caseInsensitiveCompare(ownID) == .orderedSame
+    }
+
+    /// Resolves the target external app for muting/unmuting. When DevType itself is frontmost
+    /// (for example while clicking the status bar menu), falls back to `lastExternalAppTracker`.
+    func resolveMuteTargetApp() -> (bundleID: String, displayName: String)? {
+        if let rawFrontmost = frontmostAppBundleIDProvider()?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawFrontmost.isEmpty,
+           !isOwnBundleIdentifier(rawFrontmost) {
+            if let tracked = lastExternalAppTracker.lastExternalApp,
+               tracked.bundleIdentifier.caseInsensitiveCompare(rawFrontmost) == .orderedSame {
+                return (rawFrontmost, tracked.localizedName)
+            }
+            if let frontmostApp = NSWorkspace.shared.frontmostApplication,
+               let frontmostID = frontmostApp.bundleIdentifier,
+               frontmostID.caseInsensitiveCompare(rawFrontmost) == .orderedSame,
+               let localizedName = frontmostApp.localizedName?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !localizedName.isEmpty {
+                return (rawFrontmost, localizedName)
+            }
+            return (rawFrontmost, AppIdentityResolver.live.resolve(rawFrontmost).displayName)
+        }
+
+        if let tracked = lastExternalAppTracker.lastExternalApp {
+            let trimmedID = tracked.bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedID.isEmpty, !isOwnBundleIdentifier(trimmedID) {
+                return (trimmedID, tracked.localizedName)
+            }
+        }
+        return nil
+    }
+
+    func refreshMuteFrontmostMenuItem() {
+        assertMainThread()
+        guard let muteItem = muteFrontmostMenuItem else { return }
+        muteItem.keyEquivalent = hotkeyManager.toggleMuteFrontmostAppShortcut?.menuKeyEquivalent ?? ""
+        muteItem.keyEquivalentModifierMask = hotkeyManager.toggleMuteFrontmostAppShortcut?.menuModifierFlags ?? []
+
+        guard let target = resolveMuteTargetApp() else {
+            muteItem.isEnabled = false
+            muteItem.title = loc.s("menu.mute.front")
+            muteItem.image = DevTypeTheme.menuIcon("speaker.slash")
             return
         }
-        DevTypeAlert.info(
-            title: loc.s("alert.appMuted.title"),
-            message: loc.s("alert.appMuted.message", bundleID)
-        )
+
+        muteItem.isEnabled = true
+        let isMuted = appMuteStore.isMuted(target.bundleID)
+        if isMuted {
+            muteItem.title = loc.s("menu.unmute.front.named", target.displayName)
+            muteItem.image = DevTypeTheme.menuIcon("speaker.wave.2")
+        } else {
+            muteItem.title = loc.s("menu.mute.front.named", target.displayName)
+            muteItem.image = DevTypeTheme.menuIcon("speaker.slash")
+        }
+    }
+
+    @objc func muteFrontmostApp(_ sender: Any?) {
+        guard let target = resolveMuteTargetApp() else {
+            muteToastPresenter(loc.s("toast.muteFrontmost.unavailable"), "exclamationmark.triangle")
+            refreshMuteFrontmostMenuItem()
+            return
+        }
+        if appMuteStore.isMuted(target.bundleID) {
+            appMuteStore.unmute(target.bundleID)
+            isFrontmostAppMuted = false
+            muteToastPresenter(loc.s("toast.appUnmuted", target.displayName), "speaker.wave.2.fill")
+        } else {
+            appMuteStore.mute(target.bundleID)
+            isFrontmostAppMuted = true
+            muteToastPresenter(loc.s("toast.appMuted", target.displayName), "speaker.slash.fill")
+        }
+        refreshMuteFrontmostMenuItem()
+        refreshStatusItemUI()
     }
 
     /// §4.8: this used to add one alert button per muted app and decode the
