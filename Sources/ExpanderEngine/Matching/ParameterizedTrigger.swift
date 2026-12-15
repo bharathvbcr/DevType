@@ -286,15 +286,17 @@ public struct ParameterizedTriggerMatcher {
             && !snippet.triggerKeyword.isEmpty
             && snippet.isParameterizedTrigger
             && snippet.resolvedDelimiterMode.requiresDelimiter {
-            guard total < Self.maxCompiledParameterizedTriggers else {
-                overBudget.append(snippet.triggerKeyword)
-                continue
-            }
             guard case .success(let template) = ParameterizedTriggerParser.parse(snippet.triggerKeyword) else {
                 continue
             }
             let prefixChars = Array(template.prefix)
             guard prefixChars.count >= ParameterizedTriggerTemplate.minimumPrefixLength else {
+                continue
+            }
+            // Only triggers that would compile count against the budget: an invalid or
+            // short-prefix trigger past the cap is skipped as invalid, never reported as over budget.
+            guard total < Self.maxCompiledParameterizedTriggers else {
+                overBudget.append(snippet.triggerKeyword)
                 continue
             }
             let prefixLower = prefixChars.map(Self.foldedCharacter)

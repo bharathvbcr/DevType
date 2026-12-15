@@ -392,4 +392,40 @@ final class ParameterizedTriggerTests: XCTestCase {
             "diagnostics carry hashes, never trigger text"
         )
     }
+
+    func testInvalidTriggersPastTheBudgetAreSkippedAsInvalidNotReportedAsOverBudget() {
+        let bound = ParameterizedTriggerMatcher.maxCompiledParameterizedTriggers
+        var snippets: [SnippetModel] = (0..<bound).map { index in
+            SnippetModel(
+                title: "Param \(index)",
+                triggerKeyword: ":p\(index)-{num:digits}",
+                replacementText: "#{{num}}",
+                isParameterizedTrigger: true
+            )
+        }
+        // After the cap: an unparsable trigger and a one-character prefix trigger are invalid,
+        // not over budget, so diagnostics must not blame the budget for them.
+        snippets.append(SnippetModel(
+            title: "Broken",
+            triggerKeyword: ":bad",
+            replacementText: "never",
+            isParameterizedTrigger: true
+        ))
+        snippets.append(SnippetModel(
+            title: "Short prefix",
+            triggerKeyword: "x{num:digits}",
+            replacementText: "never",
+            isParameterizedTrigger: true
+        ))
+        snippets.append(SnippetModel(
+            title: "Valid overflow",
+            triggerKeyword: ":over-{num:digits}",
+            replacementText: "never",
+            isParameterizedTrigger: true
+        ))
+
+        let matcher = AbbreviationMatcher(snippets: snippets)
+        XCTAssertEqual(matcher.parameterizedMatcher.count, bound)
+        XCTAssertEqual(matcher.parameterizedMatcher.parameterizedTriggersOverBudget, [":over-{num:digits}"])
+    }
 }
