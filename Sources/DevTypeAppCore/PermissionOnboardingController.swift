@@ -59,6 +59,14 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     /// Settle before re-reading TCC after a Request — the daemon updates asynchronously.
     static let requestSettleInterval: TimeInterval = 1.0
 
+    typealias SandboxChipExpansionHandler = (
+        _ snippet: SnippetModel,
+        _ resolved: MacroExpansionResult,
+        _ plan: InjectionPlan,
+        _ targetField: NSTextField,
+        _ completion: @escaping (PermissionCoordinator.InjectOutcome) -> Void
+    ) -> Void
+
     private let onDeferred: (() -> Void)?
     private let onFinished: (Bool) -> Void
     private let store: SnippetStore
@@ -66,6 +74,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     private let permissionSnapshotProvider: () -> PermissionSnapshot
     private let isTapRunningProvider: () -> Bool
     private let runTestExpansionHandler: ((NSWindow?) -> Void)?
+    private let sandboxChipExpansionHandler: SandboxChipExpansionHandler?
     private let openSettingsHandler: ((PermissionKind) -> Void)?
     private let settingsDeepLinker: SettingsDeepLinker
     private let relaunchHandler: (() -> Bool)?
@@ -211,6 +220,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         permissionSnapshotProvider: @escaping () -> PermissionSnapshot = { PermissionProbe().snapshot() },
         isTapRunningProvider: @escaping () -> Bool = { EventTapEngine.shared.isTapRunning },
         runTestExpansionHandler: ((NSWindow?) -> Void)? = nil,
+        sandboxChipExpansionHandler: SandboxChipExpansionHandler? = nil,
         openSettingsHandler: ((PermissionKind) -> Void)? = nil,
         settingsDeepLinker: SettingsDeepLinker = .shared,
         relaunchHandler: (() -> Bool)? = nil,
@@ -228,6 +238,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         self.permissionSnapshotProvider = permissionSnapshotProvider
         self.isTapRunningProvider = isTapRunningProvider
         self.runTestExpansionHandler = runTestExpansionHandler
+        self.sandboxChipExpansionHandler = sandboxChipExpansionHandler
         self.openSettingsHandler = openSettingsHandler
         self.settingsDeepLinker = settingsDeepLinker
         self.relaunchHandler = relaunchHandler
@@ -1813,6 +1824,71 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         }
         updateSandboxPlaceholder()
         view.window?.makeFirstResponder(sandboxField)
+
+        let snippets = store.loadSnippets()
+        let resolved = MacroRenderer.expand(
+            content: sender.snippet.replacementText,
+            lookup: NestedSnippetResolver(snippets: snippets).lookup
+        )
+        guard resolved.failure == nil, !resolved.needsFillIn else {
+            return
+        }
+        let expected = resolved.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !expected.isEmpty else {
+            return
+        }
+        let plan = InjectionPlanner().plan(
+            snapshot: permissionSnapshotProvider(),
+            isTerminal: false,
+            needsCursorHID: InjectionPlanner.needsCursorHID(
+                cursorOffset: resolved.cursorOffset,
+                totalUTF16Length: resolved.text.utf16.count
+            ),
+            isMultiLine: resolved.text.contains(where: \.isNewline)
+        )
+        if case .refuse = plan {
+            return
+        }
+
+        sandboxField.stringValue = ""
+        view.window?.makeFirstResponder(sandboxField)
+
+        let handleOutcome: (PermissionCoordinator.InjectOutcome) -> Void = { [weak self] outcome in
+            guard let self, self.step == .done else { return }
+            guard outcome.isConfirmedSuccess else { return }
+            let current = self.sandboxField.stringValue
+            if current.contains(expected) {
+                self.checklistStore.markLiveExpansionCompleted(inSetup: true)
+                self.markSandboxVerified()
+            }
+        }
+
+        if let sandboxChipExpansionHandler {
+            sandboxChipExpansionHandler(sender.snippet, resolved, plan, sandboxField, handleOutcome)
+            return
+        }
+
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.step == .done, self.isSandboxLiveListeningActive else { return }
+            self.view.window?.makeFirstResponder(self.sandboxField)
+            TextInjectionPipeline.shared.inject(
+                snippet: sender.snippet,
+                triggerLength: 0,
+                swallowed: .notSwallowed,
+                clipboardOverride: nil,
+                lastEventCharacterCount: 0,
+                plan: plan,
+                preResolvedText: resolved.text,
+                preResolvedCursorOffset: resolved.cursorOffset,
+                preResolvedLiteralRanges: resolved.literalRanges,
+                trailingKeys: resolved.trailingKeys,
+                completion: { outcome in
+                    DispatchQueue.main.async {
+                        handleOutcome(outcome)
+                    }
+                }
+            )
+        }
     }
 
     private func checkSandboxFieldForExpansion() {
@@ -1851,6 +1927,9 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
             return false
         }
         if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            if didVerifySandboxExpansion, primaryButton?.isEnabled == true {
+                primaryButton?.performClick(nil)
+            }
             return true
         }
         return false

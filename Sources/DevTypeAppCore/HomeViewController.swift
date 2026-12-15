@@ -8,6 +8,14 @@ import ExpanderEngine
 /// active hotkeys summary, recent & top-used snippets, live test field,
 /// and health warnings.
 final class HomeViewController: NSViewController {
+    typealias StarterChipExpansionHandler = (
+        _ snippet: SnippetModel,
+        _ resolved: MacroExpansionResult,
+        _ plan: InjectionPlan,
+        _ targetField: NSTextField,
+        _ completion: @escaping (PermissionCoordinator.InjectOutcome) -> Void
+    ) -> Void
+
     private let loc = LocalizationManager.shared
     private let store: SnippetStore
     private let checklistStore: OnboardingChecklistStore
@@ -23,6 +31,7 @@ final class HomeViewController: NSViewController {
     private let biometricAvailabilityProvider: () -> BiometricGate.Availability
     private let requireBiometryProvider: (BiometricGate.Availability) -> Bool
     private let launchAISandbox: AISandboxSheet.SandboxTransformRunner?
+    private let starterChipExpansionHandler: StarterChipExpansionHandler?
     private let permissionSnapshotProvider: () -> PermissionSnapshot
     private let isTapRunningProvider: (() -> Bool)?
     private let openOnboarding: () -> Void
@@ -113,6 +122,7 @@ final class HomeViewController: NSViewController {
             SecretPreferences.requireBiometry(availability: availability)
         },
         launchAISandbox: AISandboxSheet.SandboxTransformRunner? = nil,
+        starterChipExpansionHandler: StarterChipExpansionHandler? = nil,
         permissionSnapshotProvider: @escaping () -> PermissionSnapshot = {
             PermissionProbe().snapshot()
         },
@@ -147,6 +157,7 @@ final class HomeViewController: NSViewController {
         self.biometricAvailabilityProvider = biometricAvailabilityProvider
         self.requireBiometryProvider = requireBiometryProvider
         self.launchAISandbox = launchAISandbox
+        self.starterChipExpansionHandler = starterChipExpansionHandler
         self.permissionSnapshotProvider = permissionSnapshotProvider
         self.isTapRunningProvider = isTapRunningProvider
         self.openOnboarding = openOnboarding
@@ -1017,6 +1028,70 @@ final class HomeViewController: NSViewController {
         }
         scratchField.placeholderString = loc.s("home.try.placeholder.single", sender.snippet.triggerKeyword)
         view.window?.makeFirstResponder(scratchField)
+
+        let snippets = store.loadSnippets()
+        let resolved = MacroRenderer.expand(
+            content: sender.snippet.replacementText,
+            lookup: NestedSnippetResolver(snippets: snippets).lookup
+        )
+        guard resolved.failure == nil, !resolved.needsFillIn else {
+            return
+        }
+        let expected = resolved.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !expected.isEmpty else {
+            return
+        }
+        let plan = InjectionPlanner().plan(
+            snapshot: permissionSnapshotProvider(),
+            isTerminal: false,
+            needsCursorHID: InjectionPlanner.needsCursorHID(
+                cursorOffset: resolved.cursorOffset,
+                totalUTF16Length: resolved.text.utf16.count
+            ),
+            isMultiLine: resolved.text.contains(where: \.isNewline)
+        )
+        if case .refuse = plan {
+            return
+        }
+
+        scratchField.stringValue = ""
+        view.window?.makeFirstResponder(scratchField)
+
+        let handleOutcome: (PermissionCoordinator.InjectOutcome) -> Void = { [weak self] outcome in
+            guard let self else { return }
+            guard outcome.isConfirmedSuccess else { return }
+            let current = self.scratchField.stringValue
+            if current.contains(expected) {
+                self.checklistStore.markLiveExpansionCompleted(inSetup: false)
+            }
+        }
+
+        if let starterChipExpansionHandler {
+            starterChipExpansionHandler(sender.snippet, resolved, plan, scratchField, handleOutcome)
+            return
+        }
+
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.isLiveExpansionReady else { return }
+            self.view.window?.makeFirstResponder(self.scratchField)
+            TextInjectionPipeline.shared.inject(
+                snippet: sender.snippet,
+                triggerLength: 0,
+                swallowed: .notSwallowed,
+                clipboardOverride: nil,
+                lastEventCharacterCount: 0,
+                plan: plan,
+                preResolvedText: resolved.text,
+                preResolvedCursorOffset: resolved.cursorOffset,
+                preResolvedLiteralRanges: resolved.literalRanges,
+                trailingKeys: resolved.trailingKeys,
+                completion: { outcome in
+                    DispatchQueue.main.async {
+                        handleOutcome(outcome)
+                    }
+                }
+            )
+        }
     }
 
     @objc private func newSnippetTapped() {
