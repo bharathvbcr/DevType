@@ -875,3 +875,32 @@
 "manager.bulk.tags.noChanges" = "No snippets will change.";
 "manager.bulk.tags.ax.add" = "Tags to add";
 "manager.bulk.tags.ax.remove" = "Tags to remove";
+
+/* Inline Snippet Inspector */
+"inspector.title" = "Inspector";
+"inspector.toggle" = "Toggle Inspector";
+"inspector.unsaved" = "Unsaved";
+"inspector.revert" = "Revert";
+"inspector.advancedEditor" = "Advanced Editor…";
+"inspector.externalConflict" = "This snippet changed elsewhere. Save to overwrite or reload the latest version.";
+"inspector.reload" = "Reload";
+"inspector.empty.title" = "No Snippet Selected";
+"inspector.empty.subtitle" = "Select a snippet to inspect its body, preview macros, or edit inline.";
+"inspector.multi.subtitle" = "Use the bulk action bar below to update multiple snippets at once.";
+"inspector.preview.caption" = "Live Preview";
+"inspector.preview.empty" = "Enter replacement text to preview output.";
+"inspector.discard.title" = "Discard invalid inline edits?";
+"inspector.discard.message" = "Your inline edits currently have validation errors and cannot be saved automatically. Discard them to continue?";
+"inspector.discard.confirm" = "Discard Edits";
+"inspector.discard.keepEditing" = "Keep Editing";
+"inspector.readonly.secret" = "Secret snippets are masked and managed in the Secrets window.";
+"inspector.readonly.image" = "Image attachments are read-only here. Use Advanced Editor to replace or remove the image.";
+"inspector.readonly.markdown" = "Rich Markdown snippets are read-only in the inspector. Open Advanced Editor to edit formatting.";
+"inspector.readonly.fillIns" = "Snippets with fill-in fields are read-only here. Open Advanced Editor to edit fill-in macros.";
+"inspector.readonly.regexTrigger" = "Regex triggers are read-only here. Open Advanced Editor to edit the pattern.";
+"inspector.readonly.parameterizedTrigger" = "Parameterized triggers are read-only here. Open Advanced Editor to edit placeholders.";
+"inspector.readonly.executableScript" = "Executable script snippets require trust review in Advanced Editor.";
+"inspector.readonly.aiTransform" = "AI transform snippets are read-only here. Open Advanced Editor to change AI settings.";
+"inspector.error.scriptRequiresAdvanced" = "Shell and script macros must be authored and approved in Advanced Editor.";
+"inspector.error.fillInRequiresAdvanced" = "Fill-in macros must be authored in Advanced Editor.";
+"inspector.error.parameterizedRequiresAdvanced" = "Parameterized trigger placeholders must be configured in Advanced Editor.";

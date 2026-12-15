@@ -678,7 +678,27 @@ extension SnippetManagerViewController {
               let nextSelection = node.key.selection else {
             return
         }
+        guard nextSelection != sidebarSelection else { return }
+        if inspectorController.hasUnsavedChanges, !flushPendingInspectorEditIfValid() {
+            let previousSelection = lastCommittedSidebarSelection
+            confirmDiscardInvalidInspectorDraft(
+                onProceed: { [weak self] in
+                    guard let self else { return }
+                    self.sidebarSelection = nextSelection
+                    self.lastCommittedSidebarSelection = nextSelection
+                    self.applyFilterAndReloadTable()
+                },
+                onCancel: { [weak self] in
+                    guard let self else { return }
+                    self.isSyncingGroupOutline = true
+                    self.selectSidebarRow(for: previousSelection)
+                    self.isSyncingGroupOutline = false
+                }
+            )
+            return
+        }
         sidebarSelection = nextSelection
+        lastCommittedSidebarSelection = nextSelection
         applyFilterAndReloadTable()
     }
 
@@ -961,7 +981,42 @@ extension SnippetManagerViewController {
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
+        guard !isRestoringSelectionForInspectorGuard else { return }
+        let nextSelection = tableView.selectedRowIndexes
+        let selectedSingleID: UUID? = {
+            guard nextSelection.count == 1,
+                  let row = nextSelection.first,
+                  snippets.indices.contains(row) else { return nil }
+            return snippets[row].id
+        }()
+
+        if inspectorController.hasUnsavedChanges,
+           selectedSingleID != inspectorController.inspectedSnippetID,
+           !flushPendingInspectorEditIfValid() {
+            let previousSelection = lastCommittedTableSelection
+            confirmDiscardInvalidInspectorDraft(
+                onProceed: { [weak self] in
+                    guard let self else { return }
+                    self.lastCommittedTableSelection = nextSelection
+                    self.updateBulkBar()
+                    self.syncInspectorToSelection(reconcilingExternalReload: false)
+                    self.rebuildKeyViewLoop()
+                },
+                onCancel: { [weak self] in
+                    guard let self else { return }
+                    self.isRestoringSelectionForInspectorGuard = true
+                    self.tableView.selectRowIndexes(previousSelection, byExtendingSelection: false)
+                    self.isRestoringSelectionForInspectorGuard = false
+                    self.updateBulkBar()
+                }
+            )
+            return
+        }
+
+        lastCommittedTableSelection = nextSelection
         updateBulkBar()
+        syncInspectorToSelection(reconcilingExternalReload: false)
+        rebuildKeyViewLoop()
     }
 
     @objc private func toggleSnippetEnabled(_ sender: NSSwitch) {

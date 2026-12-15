@@ -839,3 +839,32 @@
 "manager.bulk.tags.noChanges" = "変更されるスニペットはありません。";
 "manager.bulk.tags.ax.add" = "追加するタグ";
 "manager.bulk.tags.ax.remove" = "削除するタグ";
+
+/* Inline Snippet Inspector */
+"inspector.title" = "インスペクタ";
+"inspector.toggle" = "インスペクタを切り替え";
+"inspector.unsaved" = "未保存";
+"inspector.revert" = "元に戻す";
+"inspector.advancedEditor" = "詳細エディタ…";
+"inspector.externalConflict" = "このスニペットは別の場所で変更されました。保存して上書きするか、最新版を再読み込みしてください。";
+"inspector.reload" = "再読み込み";
+"inspector.empty.title" = "スニペットが選択されていません";
+"inspector.empty.subtitle" = "スニペットを選択すると本文の確認、マクロのプレビュー、インライン編集ができます。";
+"inspector.multi.subtitle" = "下部の一括操作バーから複数のスニペットをまとめて更新できます。";
+"inspector.preview.caption" = "ライブプレビュー";
+"inspector.preview.empty" = "置換テキストを入力すると出力をプレビューできます。";
+"inspector.discard.title" = "無効なインライン編集を破棄しますか？";
+"inspector.discard.message" = "現在のインライン編集には検証エラーがあるため自動保存できません。破棄して続行しますか？";
+"inspector.discard.confirm" = "編集を破棄";
+"inspector.discard.keepEditing" = "編集を続ける";
+"inspector.readonly.secret" = "シークレットスニペットはマスクされており、シークレットウィンドウで管理されます。";
+"inspector.readonly.image" = "画像添付はここでは読み取り専用です。詳細エディタで画像の変更や削除を行ってください。";
+"inspector.readonly.markdown" = "書式付き Markdown スニペットはインスペクタでは読み取り専用です。詳細エディタで書式を編集してください。";
+"inspector.readonly.fillIns" = "入力フィールドを含むスニペットはここでは読み取り専用です。詳細エディタで編集してください。";
+"inspector.readonly.regexTrigger" = "正規表現トリガーはここでは読み取り専用です。詳細エディタでパターンを編集してください。";
+"inspector.readonly.parameterizedTrigger" = "パラメータ付きトリガーはここでは読み取り専用です。詳細エディタでプレースホルダを編集してください。";
+"inspector.readonly.executableScript" = "実行可能スクリプトスニペットは詳細エディタで信頼レビューが必要です。";
+"inspector.readonly.aiTransform" = "AI 変換スニペットはここでは読み取り専用です。詳細エディタで AI 設定を変更してください。";
+"inspector.error.scriptRequiresAdvanced" = "シェルおよびスクリプトマクロは詳細エディタで作成・承認してください。";
+"inspector.error.fillInRequiresAdvanced" = "入力フィールドマクロは詳細エディタで作成してください。";
+"inspector.error.parameterizedRequiresAdvanced" = "パラメータ付きトリガーのプレースホルダは詳細エディタで設定してください。";
