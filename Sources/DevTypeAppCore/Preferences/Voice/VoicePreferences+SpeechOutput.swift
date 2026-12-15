@@ -332,18 +332,9 @@ extension VoicePreferencesViewController {
 
         voiceSpeechAutoDetectLanguageSwitch.state = VoicePreferences.isAutoDetectSpeechLanguageEnabled ? .on : .off
 
-        let rate = VoicePreferences.speechRate
-        voiceSpeechRateSlider.doubleValue = Double(rate)
-        voiceSpeechRateValueLabel.stringValue = Self.formatSpeechRate(rate)
-        syncSpeechRatePresetSelection(for: rate)
-
-        let pitch = VoicePreferences.speechPitch
-        voiceSpeechPitchSlider.doubleValue = Double(pitch)
-        voiceSpeechPitchValueLabel.stringValue = Self.formatSpeechPitch(pitch)
-
-        let volume = VoicePreferences.speechVolume
-        voiceSpeechVolumeSlider.doubleValue = Double(volume)
-        voiceSpeechVolumeValueLabel.stringValue = Self.formatSpeechVolume(volume)
+        applySpeechRatePresentation(VoicePreferences.speechRate)
+        applySpeechPitchPresentation(VoicePreferences.speechPitch)
+        applySpeechVolumePresentation(VoicePreferences.speechVolume)
 
         updateSpeechPreviewButton(isSpeaking: speechSynthesizer.isSpeaking)
     }
@@ -361,6 +352,28 @@ extension VoicePreferencesViewController {
         }
     }
 
+    private func applySpeechRatePresentation(_ rawRate: Float) {
+        let formatted = Self.formatSpeechRate(rawRate)
+        voiceSpeechRateSlider.doubleValue = Double(rawRate)
+        voiceSpeechRateSlider.setAccessibilityValueDescription(formatted)
+        voiceSpeechRateValueLabel.stringValue = formatted
+        syncSpeechRatePresetSelection(for: rawRate)
+    }
+
+    private func applySpeechPitchPresentation(_ pitch: Float) {
+        let formatted = Self.formatSpeechPitch(pitch)
+        voiceSpeechPitchSlider.doubleValue = Double(pitch)
+        voiceSpeechPitchSlider.setAccessibilityValueDescription(formatted)
+        voiceSpeechPitchValueLabel.stringValue = formatted
+    }
+
+    private func applySpeechVolumePresentation(_ volume: Float) {
+        let formatted = Self.formatSpeechVolume(volume)
+        voiceSpeechVolumeSlider.doubleValue = Double(volume)
+        voiceSpeechVolumeSlider.setAccessibilityValueDescription(formatted)
+        voiceSpeechVolumeValueLabel.stringValue = formatted
+    }
+
     private func syncSpeechRatePresetSelection(for rawRate: Float) {
         if let preset = SpeechRatePreset.matching(rawRate: rawRate),
            let index = SpeechRatePreset.allCases.firstIndex(of: preset) {
@@ -371,8 +384,87 @@ extension VoicePreferencesViewController {
     }
 
     func stopSpeechPreview() {
+        speechPreviewRestartWorkItem?.cancel()
+        speechPreviewRestartWorkItem = nil
         speechSynthesizer.stop()
         updateSpeechPreviewButton(isSpeaking: false)
+    }
+
+    func startSpeechPreview() {
+        guard VoicePreferences.isSpeechSynthesisEnabled else {
+            stopSpeechPreview()
+            return
+        }
+
+        speechPreviewRestartWorkItem?.cancel()
+        speechPreviewRestartWorkItem = nil
+
+        let storedVoiceID = VoicePreferences.speechVoiceIdentifier
+        let resolvedVoiceID: String?
+        switch VoiceResolutionPolicy.shared.resolveVoice(
+            preferredIdentifier: storedVoiceID,
+            candidates: voiceSpeechAvailableVoices.map(\.asSynthesisCandidate),
+            autoDetectLanguage: false
+        ) {
+        case .success(let outcome) where outcome.reason == .explicit:
+            resolvedVoiceID = outcome.voice.identifier
+        case .success(let outcome) where outcome.shouldClearPersistedPreference:
+            if let removedID = outcome.removedVoiceIdentifier, storedVoiceID == removedID {
+                VoicePreferences.speechVoiceIdentifier = nil
+            }
+            voiceSpeechVoicePopup.selectItem(at: 0)
+            resolvedVoiceID = nil
+        case .success:
+            resolvedVoiceID = nil
+        case .failure(.voiceNotPermitted), .failure(.privacyRouteDenied):
+            if speechSynthesizer.isSpeaking {
+                speechSynthesizer.stop()
+            }
+            updateSpeechPreviewButton(isSpeaking: false)
+            return
+        case .failure:
+            resolvedVoiceID = nil
+        }
+
+        let configuration = SpeechOutputConfiguration(
+            voiceIdentifier: resolvedVoiceID,
+            rate: VoicePreferences.speechRate,
+            pitch: VoicePreferences.speechPitch,
+            volume: VoicePreferences.speechVolume
+        )
+        let started = speechSynthesizer.speak(
+            loc.s("prefs.voice.speech.samplePhrase"),
+            configuration: configuration
+        )
+        updateSpeechPreviewButton(isSpeaking: started && speechSynthesizer.isSpeaking)
+    }
+
+    func restartSpeechPreviewIfActive(debounced: Bool) {
+        speechPreviewRestartWorkItem?.cancel()
+        speechPreviewRestartWorkItem = nil
+
+        guard VoicePreferences.isSpeechSynthesisEnabled, speechSynthesizer.isSpeaking else {
+            return
+        }
+
+        if !debounced {
+            startSpeechPreview()
+            return
+        }
+
+        let workItem = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.speechPreviewRestartWorkItem = nil
+            guard VoicePreferences.isSpeechSynthesisEnabled, self.speechSynthesizer.isSpeaking else {
+                return
+            }
+            self.startSpeechPreview()
+        }
+        speechPreviewRestartWorkItem = workItem
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + speechPreviewDebounceDelay,
+            execute: workItem
+        )
     }
 
     func updateSpeechPreviewButton(isSpeaking: Bool) {
@@ -410,17 +502,18 @@ extension VoicePreferencesViewController {
 
     @objc func voiceSpeechVoicePopupChanged(_ sender: NSPopUpButton) {
         let selectedIdentifier = sender.selectedItem?.representedObject as? String
-        guard let resolvedID = speechSynthesizer.resolveVoiceIdentifier(
+        if let resolvedID = speechSynthesizer.resolveVoiceIdentifier(
             selectedIdentifier,
             in: voiceSpeechAvailableVoices
-        ) else {
+        ) {
+            VoicePreferences.speechVoiceIdentifier = resolvedID
+        } else {
             VoicePreferences.speechVoiceIdentifier = nil
             if sender.numberOfItems > 0 {
                 sender.selectItem(at: 0)
             }
-            return
         }
-        VoicePreferences.speechVoiceIdentifier = resolvedID
+        restartSpeechPreviewIfActive(debounced: false)
     }
 
     @objc func voiceSpeechAutoDetectLanguageChanged() {
@@ -432,32 +525,26 @@ extension VoicePreferencesViewController {
         guard SpeechRatePreset.allCases.indices.contains(index) else { return }
         let preset = SpeechRatePreset.allCases[index]
         VoicePreferences.speechRate = preset.rawRate
-        let clamped = VoicePreferences.speechRate
-        voiceSpeechRateSlider.doubleValue = Double(clamped)
-        voiceSpeechRateValueLabel.stringValue = Self.formatSpeechRate(clamped)
-        syncSpeechRatePresetSelection(for: clamped)
+        applySpeechRatePresentation(VoicePreferences.speechRate)
+        restartSpeechPreviewIfActive(debounced: false)
     }
 
     @objc func voiceSpeechRateSliderChanged(_ sender: NSSlider) {
         VoicePreferences.speechRate = Float(sender.doubleValue)
-        let clamped = VoicePreferences.speechRate
-        sender.doubleValue = Double(clamped)
-        voiceSpeechRateValueLabel.stringValue = Self.formatSpeechRate(clamped)
-        syncSpeechRatePresetSelection(for: clamped)
+        applySpeechRatePresentation(VoicePreferences.speechRate)
+        restartSpeechPreviewIfActive(debounced: true)
     }
 
     @objc func voiceSpeechPitchSliderChanged(_ sender: NSSlider) {
         VoicePreferences.speechPitch = Float(sender.doubleValue)
-        let clamped = VoicePreferences.speechPitch
-        sender.doubleValue = Double(clamped)
-        voiceSpeechPitchValueLabel.stringValue = Self.formatSpeechPitch(clamped)
+        applySpeechPitchPresentation(VoicePreferences.speechPitch)
+        restartSpeechPreviewIfActive(debounced: true)
     }
 
     @objc func voiceSpeechVolumeSliderChanged(_ sender: NSSlider) {
         VoicePreferences.speechVolume = Float(sender.doubleValue)
-        let clamped = VoicePreferences.speechVolume
-        sender.doubleValue = Double(clamped)
-        voiceSpeechVolumeValueLabel.stringValue = Self.formatSpeechVolume(clamped)
+        applySpeechVolumePresentation(VoicePreferences.speechVolume)
+        restartSpeechPreviewIfActive(debounced: true)
     }
 
     @objc func voiceSpeechPreviewButtonTapped() {
@@ -470,41 +557,7 @@ extension VoicePreferencesViewController {
             return
         }
 
-        let storedVoiceID = VoicePreferences.speechVoiceIdentifier
-        let resolvedVoiceID: String?
-        switch VoiceResolutionPolicy.shared.resolveVoice(
-            preferredIdentifier: storedVoiceID,
-            candidates: voiceSpeechAvailableVoices.map(\.asSynthesisCandidate),
-            autoDetectLanguage: false
-        ) {
-        case .success(let outcome) where outcome.reason == .explicit:
-            resolvedVoiceID = outcome.voice.identifier
-        case .success(let outcome) where outcome.shouldClearPersistedPreference:
-            if let removedID = outcome.removedVoiceIdentifier, storedVoiceID == removedID {
-                VoicePreferences.speechVoiceIdentifier = nil
-            }
-            voiceSpeechVoicePopup.selectItem(at: 0)
-            resolvedVoiceID = nil
-        case .success:
-            resolvedVoiceID = nil
-        case .failure(.voiceNotPermitted), .failure(.privacyRouteDenied):
-            updateSpeechPreviewButton(isSpeaking: false)
-            return
-        case .failure:
-            resolvedVoiceID = nil
-        }
-
-        let configuration = SpeechOutputConfiguration(
-            voiceIdentifier: resolvedVoiceID,
-            rate: VoicePreferences.speechRate,
-            pitch: VoicePreferences.speechPitch,
-            volume: VoicePreferences.speechVolume
-        )
-        let started = speechSynthesizer.speak(
-            loc.s("prefs.voice.speech.samplePhrase"),
-            configuration: configuration
-        )
-        updateSpeechPreviewButton(isSpeaking: started && speechSynthesizer.isSpeaking)
+        startSpeechPreview()
     }
 
     @objc func voiceSpeechResetButtonTapped() {
