@@ -294,10 +294,12 @@ final class FloatingPanelAccessibilityCoordinator {
             }
         }
 
+        // Hiding a focused view makes AppKit resign it, leaving the window itself as first
+        // responder; while a preferred view is pending that is the same lost focus.
         if let window,
-           let responderView = window.firstResponder as? NSView,
-           responderView.isHiddenOrHasHiddenAncestor,
-           let fallback = active.first {
+           let fallback = active.first,
+           (window.firstResponder as? NSView)?.isHiddenOrHasHiddenAncestor == true
+            || (window.firstResponder === window && pendingPreferredResponder != nil) {
             window.makeFirstResponder(fallback)
             if pendingPreferredResponder != nil {
                 fallbackResponderAtDeferral = fallback
