@@ -148,6 +148,9 @@
 "home.setupIncomplete.message" = "macOS 권한이 허용될 때까지 DevType은 제한 모드로 실행됩니다.";
 "home.setupIncomplete.resume" = "설정 재개";
 "home.setupIncomplete.recovery" = "권한 복구";
+"home.axOnlyBanner.title" = "실시간 감지가 꺼져 있습니다";
+"home.axOnlyBanner.message" = "DevType가 손쉬운 사용 권한만으로 설정을 완료했습니다. 입력하는 동안 스니펫을 자동으로 확장하려면 입력 모니터링 권한을 허용하세요.";
+"home.axOnlyBanner.action" = "권한 수정";
 "home.status.title" = "엔진 상태";
 "home.status.active" = "DevType가 활성화되어 확장이 작동 중입니다";
 "home.status.paused" = "확장 일시 정지됨";

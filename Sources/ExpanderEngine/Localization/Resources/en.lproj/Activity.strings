@@ -157,6 +157,9 @@
 "home.setupIncomplete.message" = "DevType is running in Limited Mode until macOS permissions are granted.";
 "home.setupIncomplete.resume" = "Resume Setup";
 "home.setupIncomplete.recovery" = "Permission Recovery";
+"home.axOnlyBanner.title" = "Live Listening Is Off";
+"home.axOnlyBanner.message" = "DevType completed setup with Accessibility only. Grant Input Monitoring to expand snippets automatically as you type.";
+"home.axOnlyBanner.action" = "Fix Permissions";
 "home.status.title" = "Engine Status";
 "home.status.active" = "DevType is Active & Expanding";
 "home.status.paused" = "Expansion Paused";

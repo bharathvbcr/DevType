@@ -10,6 +10,7 @@ public final class ProcessIdentity {
 
     public static let onboardingCompletedDefaultsKey = "devtype.permissions.onboardingCompleted"
     public static let onboardingDeferredDefaultsKey = "devtype.permissions.onboardingDeferred"
+    public static let onboardingPostureDefaultsKey = "devtype.permissions.onboardingPosture"
     public static let onboardingCDHashDefaultsKey = "devtype.permissions.onboardingCDHash"
     public static let onboardingPathDefaultsKey = "devtype.permissions.onboardingPath"
     /// Designated requirement string from `codesign -d -r-`. TCC pins grants to this, not CDHash,
@@ -716,10 +717,15 @@ public final class ProcessIdentity {
         cdHash: String?,
         path: String,
         designatedRequirement: String? = nil,
+        posture: OnboardingPosture = .completedFull,
         defaults: UserDefaults = .standard
     ) {
+        let completedPosture: OnboardingPosture = posture == .completedAccessibilityOnly
+            ? .completedAccessibilityOnly
+            : .completedFull
         defaults.set(true, forKey: onboardingCompletedDefaultsKey)
         defaults.set(false, forKey: onboardingDeferredDefaultsKey)
+        defaults.set(completedPosture.rawValue, forKey: onboardingPostureDefaultsKey)
         defaults.set(normalizedBundlePath(path), forKey: onboardingPathDefaultsKey)
         if let cdHash, !cdHash.isEmpty {
             defaults.set(cdHash, forKey: onboardingCDHashDefaultsKey)
@@ -730,7 +736,7 @@ public final class ProcessIdentity {
             defaults.set(requirement, forKey: onboardingDesignatedRequirementDefaultsKey)
         }
         DevTypeLog.identity.info(
-            "[Identity] onboardingCompleted=true \(DevTypeLog.publicPathMetadata(normalizedBundlePath(path)), privacy: .public) cdHash=\(cdHash ?? "nil", privacy: .public)"
+            "[Identity] onboardingCompleted=true posture=\(completedPosture.rawValue, privacy: .public) \(DevTypeLog.publicPathMetadata(normalizedBundlePath(path)), privacy: .public) cdHash=\(cdHash ?? "nil", privacy: .public)"
         )
     }
 
@@ -738,6 +744,9 @@ public final class ProcessIdentity {
     /// open Home in limited mode without repeating the full five-step wizard on the next launch.
     public static func markOnboardingDeferred(defaults: UserDefaults = .standard) {
         defaults.set(true, forKey: onboardingDeferredDefaultsKey)
+        if !defaults.bool(forKey: onboardingCompletedDefaultsKey) {
+            defaults.set(OnboardingPosture.deferred.rawValue, forKey: onboardingPostureDefaultsKey)
+        }
         DevTypeLog.identity.info("[Identity] onboardingDeferred=true")
     }
 
@@ -745,11 +754,29 @@ public final class ProcessIdentity {
         defaults.bool(forKey: onboardingDeferredDefaultsKey)
     }
 
+    /// Returns the persisted onboarding posture, falling back gracefully for legacy defaults that
+    /// recorded only `onboardingCompleted` or `onboardingDeferred`.
+    public static func onboardingPosture(defaults: UserDefaults = .standard) -> OnboardingPosture {
+        if defaults.bool(forKey: onboardingCompletedDefaultsKey) {
+            if let raw = defaults.string(forKey: onboardingPostureDefaultsKey),
+               let stored = OnboardingPosture(rawValue: raw),
+               stored.isCompleted {
+                return stored
+            }
+            return .completedFull
+        }
+        if defaults.bool(forKey: onboardingDeferredDefaultsKey) {
+            return .deferred
+        }
+        return .notStarted
+    }
+
     /// Promotes a deferred onboarding state to completed once Accessibility is granted and
     /// binary identity loading has finished. Returns `true` when promotion occurred.
     @discardableResult
     public static func promoteDeferredOnboardingIfReady(
         canUseAX: Bool,
+        canListenTap: Bool = true,
         cdHash: String?,
         path: String,
         designatedRequirement: String? = nil,
@@ -766,6 +793,7 @@ public final class ProcessIdentity {
             cdHash: cdHash,
             path: path,
             designatedRequirement: designatedRequirement,
+            posture: canListenTap ? .completedFull : .completedAccessibilityOnly,
             defaults: defaults
         )
         return true

@@ -148,6 +148,9 @@
 "home.setupIncomplete.message" = "macOS の権限が許可されるまで、DevType は制限モードで動作します。";
 "home.setupIncomplete.resume" = "セットアップを再開";
 "home.setupIncomplete.recovery" = "権限の復旧";
+"home.axOnlyBanner.title" = "ライブ監視がオフです";
+"home.axOnlyBanner.message" = "DevType はアクセシビリティのみでセットアップを完了しました。入力中にスニペットを自動展開するには「入力監視」を許可してください。";
+"home.axOnlyBanner.action" = "権限を修正";
 "home.status.title" = "エンジンの状態";
 "home.status.active" = "DevType はアクティブで展開が機能しています";
 "home.status.paused" = "展開が一時停止中";
