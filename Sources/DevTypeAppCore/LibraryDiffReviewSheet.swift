@@ -286,8 +286,8 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
             btn.setAccessibilityRole(.radioButton)
             btn.setAccessibilityLabel(title)
             btn.translatesAutoresizingMaskIntoConstraints = false
+            btn.dtBindHeight(base: 24)
             NSLayoutConstraint.activate([
-                btn.heightAnchor.constraint(equalToConstant: 24),
                 btn.widthAnchor.constraint(greaterThanOrEqualToConstant: 64)
             ])
             filterStack.addArrangedSubview(btn)

@@ -74,7 +74,7 @@ final class DictationHistoryWindowController: NSWindowController,
 
     // MARK: - UI Controls
 
-    let searchField = NSSearchField()
+    let searchField = DevTypeTheme.makeSearchField()
     let tableView = NSTableView()
     private let listEmptyLabel = DevTypeTheme.makeLabel(
         "",
@@ -126,8 +126,8 @@ final class DictationHistoryWindowController: NSWindowController,
     )
 
     // Re-transcribe bar
-    let enginePopup = NSPopUpButton(frame: .zero, pullsDown: false)
-    let tonePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let enginePopup = DevTypeTheme.makePopUpButton()
+    let tonePopup = DevTypeTheme.makePopUpButton()
     private var retranscribeButton: CapsuleButton?
     private let retranscribeSpinner = NSProgressIndicator()
     private let retranscribeStatusLabel = DevTypeTheme.makeLabel(
@@ -802,7 +802,7 @@ final class DictationHistoryWindowController: NSWindowController,
         audioPlayer.stopPlaybackOnly()
 
         isRetranscribing = true
-        retranscribeSpinner.startAnimation(nil)
+        retranscribeSpinner.dtBindIndeterminateProgress(isRunning: true)
         setRetranscribeStatus(loc.s("voice.history.retranscribe.running"), isError: false)
         updateActionButtonStates()
 
@@ -812,7 +812,7 @@ final class DictationHistoryWindowController: NSWindowController,
                 let result = try await handler(session, engine, tone)
                 guard let self, !Task.isCancelled else { return }
                 self.isRetranscribing = false
-                self.retranscribeSpinner.stopAnimation(nil)
+                self.retranscribeSpinner.dtBindIndeterminateProgress(isRunning: false)
                 self.retranscriptionTask = nil
                 self.reloadHistory(preservingSelection: session.id)
                 self.transcriptTextView.string = result.finalTranscript.text
@@ -824,13 +824,13 @@ final class DictationHistoryWindowController: NSWindowController,
             } catch is CancellationError {
                 guard let self else { return }
                 self.isRetranscribing = false
-                self.retranscribeSpinner.stopAnimation(nil)
+                self.retranscribeSpinner.dtBindIndeterminateProgress(isRunning: false)
                 self.retranscriptionTask = nil
                 self.updateActionButtonStates()
             } catch is CloudAudioConsentRequiredError {
                 guard let self else { return }
                 self.isRetranscribing = false
-                self.retranscribeSpinner.stopAnimation(nil)
+                self.retranscribeSpinner.dtBindIndeterminateProgress(isRunning: false)
                 self.retranscriptionTask = nil
                 self.setRetranscribeStatus(
                     self.loc.s("voice.history.retranscribe.consentRequired"),
@@ -840,7 +840,7 @@ final class DictationHistoryWindowController: NSWindowController,
             } catch {
                 guard let self else { return }
                 self.isRetranscribing = false
-                self.retranscribeSpinner.stopAnimation(nil)
+                self.retranscribeSpinner.dtBindIndeterminateProgress(isRunning: false)
                 self.retranscriptionTask = nil
                 self.setRetranscribeStatus(
                     self.loc.s("voice.history.retranscribe.failed"),
@@ -856,7 +856,7 @@ final class DictationHistoryWindowController: NSWindowController,
         retranscriptionTask = nil
         if isRetranscribing {
             isRetranscribing = false
-            retranscribeSpinner.stopAnimation(nil)
+            retranscribeSpinner.dtBindIndeterminateProgress(isRunning: false)
             updateActionButtonStates()
         }
     }

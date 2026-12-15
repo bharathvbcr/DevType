@@ -368,10 +368,11 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
         topRow.addArrangedSubview(spacer)
 
         if operation.isCancellable {
-            let cancelButton = NSButton(
+            let cancelButton = DevTypeTheme.makeButton(
                 title: loc.s("common.cancel"),
                 target: self,
-                action: #selector(cancelOperationTapped(_:))
+                action: #selector(cancelOperationTapped(_:)),
+                style: .caption2
             )
             cancelButton.bezelStyle = .rounded
             cancelButton.controlSize = .small

@@ -60,12 +60,12 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
     private let lappiAskSwitch = NSSwitch()
     private let lappiRecordSwitch = NSSwitch()
     private var providerPill: PillBadgeView?
-    private let providerPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let providerPopup = DevTypeTheme.makePopUpButton()
     private let localLLMConfigContainer = NSStackView()
     private let localLLMEndpointField = NSTextField()
     private var localLLMScanButton: CapsuleButton?
     private var localLLMStatusPill: PillBadgeView?
-    private let localLLMModelPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let localLLMModelPopup = DevTypeTheme.makePopUpButton()
     private let localLLMModelField = NSTextField()
     private var localModelScanRefresh = EndpointBoundRefreshLifecycle()
     private var localModelScanTask: Task<Void, Never>?
@@ -410,7 +410,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
             groupedStack.addArrangedSubview(sectionHeader)
 
             for kind in AITransformKind.builtInPalette where Self.outputModeCategory(for: kind) == category {
-                let popup = NSPopUpButton(frame: .zero, pullsDown: false)
+                let popup = DevTypeTheme.makePopUpButton()
                 popup.translatesAutoresizingMaskIntoConstraints = false
                 popup.removeAllItems()
                 popup.addItem(withTitle: loc.s("prefs.ai.output.direct"))

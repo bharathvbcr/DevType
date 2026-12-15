@@ -444,8 +444,8 @@ final class TranscriptionStudioWindowController: NSWindowController {
         self.dropZoneView = TranscriptionDropZoneView(prompt: loc.s("voice.studio.dropPrompt"))
         self.queueTableView = NSTableView()
         self.transcriptTableView = NSTableView()
-        self.providerPopup = NSPopUpButton(frame: .zero, pullsDown: false)
-        self.exportSegmentedControl = NSSegmentedControl(
+        self.providerPopup = DevTypeTheme.makePopUpButton(style: .footnote, weight: .medium)
+        self.exportSegmentedControl = DevTypeTheme.makeSegmentedControl(
             labels: [
                 loc.s("voice.studio.copy"),
                 TranscriptExportFormat.txt.displayLabel,
@@ -532,7 +532,6 @@ final class TranscriptionStudioWindowController: NSWindowController {
         addFilesButton.identifier = NSUserInterfaceItemIdentifier("studio.addFilesButton")
 
         providerPopup.translatesAutoresizingMaskIntoConstraints = false
-        providerPopup.dtBindFont(style: .footnote, weight: .medium)
         providerPopup.setAccessibilityLabel(loc.s("voice.studio.providerLabel"))
         providerPopup.identifier = NSUserInterfaceItemIdentifier("studio.providerPopup")
 
@@ -663,6 +662,7 @@ final class TranscriptionStudioWindowController: NSWindowController {
         root.addSubview(footerDivider)
         root.addSubview(footerBar)
 
+        detailHeader.dtBindHeight(base: 46)
         NSLayoutConstraint.activate([
             topBar.topAnchor.constraint(equalTo: root.topAnchor),
             topBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
@@ -704,7 +704,6 @@ final class TranscriptionStudioWindowController: NSWindowController {
             detailHeader.topAnchor.constraint(equalTo: detailPane.topAnchor),
             detailHeader.leadingAnchor.constraint(equalTo: detailPane.leadingAnchor),
             detailHeader.trailingAnchor.constraint(equalTo: detailPane.trailingAnchor),
-            detailHeader.heightAnchor.constraint(equalToConstant: 46),
 
             detailMetaLabel.centerYAnchor.constraint(equalTo: detailHeader.centerYAnchor),
             detailMetaLabel.leadingAnchor.constraint(equalTo: detailHeader.leadingAnchor, constant: 16),

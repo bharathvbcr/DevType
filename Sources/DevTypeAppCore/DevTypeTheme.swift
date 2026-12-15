@@ -684,6 +684,93 @@ enum DevTypeTheme {
         )
     }
 
+    static func makePopUpButton(
+        frame: NSRect = .zero,
+        pullsDown: Bool = false,
+        style: DevTypeTextStyle = .body,
+        weight: NSFont.Weight = .regular,
+        family: DevTypeFontFamily = .system
+    ) -> NSPopUpButton {
+        let popup = NSPopUpButton(frame: frame, pullsDown: pullsDown)
+        popup.dtBindFont(style: style, weight: weight, family: family)
+        return popup
+    }
+
+    static func makeSearchField(
+        style: DevTypeTextStyle = .body,
+        weight: NSFont.Weight = .regular,
+        family: DevTypeFontFamily = .system
+    ) -> NSSearchField {
+        let field = NSSearchField()
+        field.dtBindFont(style: style, weight: weight, family: family)
+        return field
+    }
+
+    static func makeSegmentedControl(
+        style: DevTypeTextStyle = .body,
+        weight: NSFont.Weight = .regular,
+        family: DevTypeFontFamily = .system
+    ) -> NSSegmentedControl {
+        let control = NSSegmentedControl()
+        control.dtBindFont(style: style, weight: weight, family: family)
+        return control
+    }
+
+    static func makeSegmentedControl(
+        labels: [String],
+        trackingMode: NSSegmentedControl.SwitchTracking,
+        target: AnyObject?,
+        action: Selector?,
+        style: DevTypeTextStyle = .body,
+        weight: NSFont.Weight = .regular,
+        family: DevTypeFontFamily = .system
+    ) -> NSSegmentedControl {
+        let control = NSSegmentedControl(
+            labels: labels,
+            trackingMode: trackingMode,
+            target: target,
+            action: action
+        )
+        control.dtBindFont(style: style, weight: weight, family: family)
+        return control
+    }
+
+    static func makeButton(
+        title: String,
+        target: AnyObject?,
+        action: Selector?,
+        style: DevTypeTextStyle = .body,
+        weight: NSFont.Weight = .regular,
+        family: DevTypeFontFamily = .system
+    ) -> NSButton {
+        let button = NSButton(title: title, target: target, action: action)
+        button.dtBindFont(style: style, weight: weight, family: family)
+        return button
+    }
+
+    static func makeButton(
+        checkboxWithTitle title: String,
+        target: AnyObject?,
+        action: Selector?,
+        style: DevTypeTextStyle = .body,
+        weight: NSFont.Weight = .regular,
+        family: DevTypeFontFamily = .system
+    ) -> NSButton {
+        let button = NSButton(checkboxWithTitle: title, target: target, action: action)
+        button.dtBindFont(style: style, weight: weight, family: family)
+        return button
+    }
+
+    static func makeButton(
+        style: DevTypeTextStyle = .body,
+        weight: NSFont.Weight = .regular,
+        family: DevTypeFontFamily = .system
+    ) -> NSButton {
+        let button = NSButton()
+        button.dtBindFont(style: style, weight: weight, family: family)
+        return button
+    }
+
     /// The small semibold label above a field. Both editor sheets had a byte-identical
     /// private `caption(_:)`; it is one styling decision, not two.
     static func makeFieldCaption(_ text: String) -> NSTextField {
@@ -931,7 +1018,17 @@ final class ThemedImageView: NSImageView, ThemeReactive {
 
 /// Layer-backed `NSButton` that re-resolves dynamic `NSColor` fills/borders on appearance changes.
 final class ThemedButton: NSButton, ThemeReactive {
+    private struct ThemedAttributedTitleSpec {
+        let title: String
+        let style: DevTypeTextStyle
+        let weight: NSFont.Weight
+        let family: DevTypeFontFamily
+        let colorProvider: () -> NSColor
+    }
+
     private let focusRing = DevTypeFocusRing()
+    private var themedAttributedTitle: ThemedAttributedTitleSpec?
+    private var lastSnapshot: ThemeSnapshot = ThemeEngine.shared.snapshot
 
     var isShowingFocusRing: Bool { focusRing.shouldDraw(for: self) }
 
@@ -969,8 +1066,39 @@ final class ThemedButton: NSButton, ThemeReactive {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    func setThemedAttributedTitle(
+        _ title: String,
+        style: DevTypeTextStyle,
+        weight: NSFont.Weight = .regular,
+        family: DevTypeFontFamily = .system,
+        color: @escaping () -> NSColor
+    ) {
+        themedAttributedTitle = ThemedAttributedTitleSpec(
+            title: title,
+            style: style,
+            weight: weight,
+            family: family,
+            colorProvider: color
+        )
+        ThemeEngine.shared.register(self)
+    }
+
     func applyTheme(_ snapshot: ThemeSnapshot) {
+        lastSnapshot = snapshot
         applyThemeColors()
+        refreshThemedAttributedTitle(using: snapshot)
+    }
+
+    private func refreshThemedAttributedTitle(using snapshot: ThemeSnapshot) {
+        guard let spec = themedAttributedTitle else { return }
+        attributedTitle = NSAttributedString(
+            string: spec.title,
+            attributes: [
+                .font: snapshot.font(for: spec.style, weight: spec.weight, family: spec.family),
+                .foregroundColor: spec.colorProvider()
+            ]
+        )
+        invalidateIntrinsicContentSize()
     }
 
     override func viewDidMoveToWindow() {
@@ -981,6 +1109,7 @@ final class ThemedButton: NSButton, ThemeReactive {
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         applyThemeColors()
+        refreshThemedAttributedTitle(using: lastSnapshot)
         needsDisplay = true
     }
 
@@ -2070,7 +2199,6 @@ final class PillBadgeView: NSView, ThemeReactive {
     private let textStyle: DevTypeTextStyle
     private let fontWeight: NSFont.Weight
     private let fontFamily: DevTypeFontFamily
-    private let customFont: NSFont?
     private var statusSymbolName: String?
     private var lastSnapshot: ThemeSnapshot
 
@@ -2103,7 +2231,6 @@ final class PillBadgeView: NSView, ThemeReactive {
         style: DevTypeTextStyle = .micro,
         weight: NSFont.Weight = .semibold,
         family: DevTypeFontFamily = .system,
-        font: NSFont? = nil,
         statusSymbol: String? = nil,
         truncates: Bool = false
     ) {
@@ -2112,7 +2239,6 @@ final class PillBadgeView: NSView, ThemeReactive {
         self.textStyle = style
         self.fontWeight = weight
         self.fontFamily = family
-        self.customFont = font
         self.statusSymbolName = statusSymbol
         self.lastSnapshot = ThemeEngine.shared.snapshot
         label = NSTextField(labelWithString: text)
@@ -2180,7 +2306,7 @@ final class PillBadgeView: NSView, ThemeReactive {
 
     func applyTheme(_ snapshot: ThemeSnapshot) {
         lastSnapshot = snapshot
-        label.font = customFont ?? snapshot.font(for: textStyle, weight: fontWeight, family: fontFamily)
+        label.font = snapshot.font(for: textStyle, weight: fontWeight, family: fontFamily)
         applyTint()
         invalidateIntrinsicContentSize()
         needsLayout = true

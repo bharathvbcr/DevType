@@ -60,7 +60,7 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
     private let unchangedHint = NSTextField(wrappingLabelWithString: "")
     private let errorLabel = NSTextField(wrappingLabelWithString: "")
     private let recoveryButton = CapsuleButton(title: "", style: .secondary, target: nil, action: nil)
-    let enabledButton = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    let enabledButton = DevTypeTheme.makeButton(checkboxWithTitle: "", target: nil, action: nil)
     private let existing: SecretModel?
     private let draft: SecretModel
     private let store: SnippetStore

@@ -359,32 +359,32 @@ final class CrashReporterWindowController: NSWindowController {
         title.translatesAutoresizingMaskIntoConstraints = false
         sectionsTitleLabel = title
 
-        let identityBox = NSButton(
+        let identityBox = DevTypeTheme.makeButton(
             checkboxWithTitle: loc.s("crash.toggle.identity"),
             target: self,
-            action: #selector(sectionToggleChanged(_:))
+            action: #selector(sectionToggleChanged(_:)),
+            style: .caption
         )
         identityBox.state = options.includeIdentity ? .on : .off
-        identityBox.dtBindFont(style: .caption)
         includeIdentityCheckbox = identityBox
 
-        let logsBox = NSButton(
+        let logsBox = DevTypeTheme.makeButton(
             checkboxWithTitle: loc.s("crash.toggle.logs"),
             target: self,
-            action: #selector(sectionToggleChanged(_:))
+            action: #selector(sectionToggleChanged(_:)),
+            style: .caption
         )
         logsBox.state = options.includeRecentLogs ? .on : .off
-        logsBox.dtBindFont(style: .caption)
         includeLogsCheckbox = logsBox
 
-        let ipsBox = NSButton(
+        let ipsBox = DevTypeTheme.makeButton(
             checkboxWithTitle: loc.s("crash.toggle.ips"),
             target: self,
-            action: #selector(sectionToggleChanged(_:))
+            action: #selector(sectionToggleChanged(_:)),
+            style: .caption
         )
         ipsBox.state = options.includeIPSFile ? .on : .off
         ipsBox.isEnabled = ipsAvailableFilename != nil
-        ipsBox.dtBindFont(style: .caption)
         includeIPSCheckbox = ipsBox
 
         let privacy = DevTypeTheme.makeLabel(

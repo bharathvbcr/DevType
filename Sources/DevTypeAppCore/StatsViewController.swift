@@ -233,7 +233,7 @@ final class StatsViewController: NSViewController {
     /// it has not moved.
     private var lastRefreshedUsageRevision: UInt64?
 
-    private let periodControl = NSSegmentedControl()
+    private let periodControl = DevTypeTheme.makeSegmentedControl()
     private let expansionsValue = StatsViewController.makeValueLabel()
     private let charactersValue = StatsViewController.makeValueLabel()
     private let timeValue = StatsViewController.makeValueLabel()

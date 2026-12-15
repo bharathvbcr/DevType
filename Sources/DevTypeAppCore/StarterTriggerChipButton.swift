@@ -3,7 +3,7 @@ import ExpanderEngine
 
 /// Interactive monospace trigger chip used in the onboarding Done sandbox and the Home
 /// Try Typing scratchpad. Shows the trigger keyword and displays its expansion preview on hover.
-final class StarterTriggerChipButton: NSButton {
+final class StarterTriggerChipButton: NSButton, ThemeReactive {
     let snippet: SnippetModel
 
     // `dynamic`: see CapsuleButton.isEnabled.
@@ -33,6 +33,7 @@ final class StarterTriggerChipButton: NSButton {
 
     private var trackingAreaRef: NSTrackingArea?
     private let focusRing = DevTypeFocusRing()
+    private var lastSnapshot: ThemeSnapshot = ThemeEngine.shared.snapshot
 
     var isShowingFocusRing: Bool { focusRing.shouldDraw(for: self) }
 
@@ -45,7 +46,6 @@ final class StarterTriggerChipButton: NSButton {
         isBordered = false
         wantsLayer = true
         focusRingType = .none
-        font = DevTypeTheme.mono(.caption, .medium)
         translatesAutoresizingMaskIntoConstraints = false
 
         let preview = SnippetOneLinePreview.text(snippet.replacementText)
@@ -61,7 +61,7 @@ final class StarterTriggerChipButton: NSButton {
         setContentCompressionResistancePriority(.required, for: .horizontal)
         setContentCompressionResistancePriority(.required, for: .vertical)
 
-        updateAppearance()
+        ThemeEngine.shared.register(self)
     }
 
     @available(*, unavailable)
@@ -69,9 +69,21 @@ final class StarterTriggerChipButton: NSButton {
         fatalError("init(coder:) has not been implemented")
     }
 
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        lastSnapshot = snapshot
+        font = snapshot.font(for: .caption, weight: .medium, family: .monospaced)
+        updateAppearance()
+        invalidateIntrinsicContentSize()
+    }
+
     override var intrinsicContentSize: NSSize {
         let base = super.intrinsicContentSize
-        return NSSize(width: max(base.width + 20, 48), height: 24)
+        let resolvedFont = lastSnapshot.font(for: .caption, weight: .medium, family: .monospaced)
+        let textHeight = ceil(("Xg" as NSString).size(withAttributes: [.font: resolvedFont]).height)
+        let height = max(lastSnapshot.scaled(24), textHeight + 8)
+        let horizontalPadding = lastSnapshot.scaled(20)
+        let minWidth = lastSnapshot.scaled(48)
+        return NSSize(width: max(base.width + horizontalPadding, minWidth), height: height)
     }
 
     override func updateTrackingAreas() {
@@ -140,8 +152,8 @@ final class StarterTriggerChipButton: NSButton {
     private func updateAppearance() {
         // swiftlint:disable no_raw_layer_cgcolor
         dtPerformWithEffectiveAppearance {
-            layer?.cornerRadius = max(bounds.height / 2, 12)
-            layer?.borderWidth = 1
+            layer?.cornerRadius = max(bounds.height / 2, lastSnapshot.scaled(12))
+            layer?.borderWidth = lastSnapshot.borderWidth
             alphaValue = isEnabled ? 1.0 : 0.45
 
             let textColor: NSColor
@@ -165,10 +177,11 @@ final class StarterTriggerChipButton: NSButton {
 
             let paragraph = NSMutableParagraphStyle()
             paragraph.alignment = .center
+            let chipFont = lastSnapshot.font(for: .caption, weight: .medium, family: .monospaced)
             attributedTitle = NSAttributedString(
                 string: title,
                 attributes: [
-                    .font: DevTypeTheme.mono(.caption, .medium),
+                    .font: chipFont,
                     .foregroundColor: textColor,
                     .paragraphStyle: paragraph
                 ]

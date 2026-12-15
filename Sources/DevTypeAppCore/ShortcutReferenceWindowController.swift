@@ -122,7 +122,7 @@ enum ShortcutReferenceCatalog {
 final class ShortcutReferenceViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
 
     private let loc: LocalizationManager
-    let searchField = NSSearchField()
+    let searchField = DevTypeTheme.makeSearchField()
     let tableView = NSTableView()
     var searchFieldHandoff: SearchFieldTableHandoffDelegate?
     private let headerLabel = DevTypeTheme.makeLabel(

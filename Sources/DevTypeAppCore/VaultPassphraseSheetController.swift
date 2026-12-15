@@ -315,12 +315,12 @@ final class VaultPassphraseSheetController: NSViewController, NSTextFieldDelegat
             busyStatusLabel.stringValue = statusMessage ?? ""
             busyStatusLabel.isHidden = busyStatusLabel.stringValue.isEmpty
             busyRow.isHidden = false
-            busySpinner.startAnimation(nil)
+            busySpinner.dtBindIndeterminateProgress(isRunning: true)
             if let statusMessage, !statusMessage.isEmpty {
                 announcementCoordinator.announceImmediate(statusMessage, priority: .medium, deduplicate: false)
             }
         } else {
-            busySpinner.stopAnimation(nil)
+            busySpinner.dtBindIndeterminateProgress(isRunning: false)
             busyRow.isHidden = true
             busyStatusLabel.stringValue = ""
             applyValidationState(announce: false)

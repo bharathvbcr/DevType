@@ -1024,10 +1024,11 @@ final class MenuBarOperationRowView: NSView {
             family: .monospacedDigit,
             color: DevTypeTheme.textSecondary
         )
-        self.cancelButton = NSButton(
+        self.cancelButton = DevTypeTheme.makeButton(
             title: loc.s("common.cancel"),
             target: nil,
-            action: nil
+            action: nil,
+            style: .caption2
         )
         super.init(frame: NSRect(x: 0, y: 0, width: Self.rowWidth, height: 48))
         setupLayout()

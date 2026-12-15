@@ -184,9 +184,9 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
 
     let titleField = GlassTextField()
     let triggerField = GlassTextField()
-    let groupPopup = NSPopUpButton()
-    let aiTransformPopup = NSPopUpButton()
-    let delimiterModePopup = NSPopUpButton()
+    let groupPopup = DevTypeTheme.makePopUpButton()
+    let aiTransformPopup = DevTypeTheme.makePopUpButton()
+    let delimiterModePopup = DevTypeTheme.makePopUpButton()
     let delimiterInheritedBadge = PillBadgeView(text: "", tint: DevTypeTheme.statusBlue)
     let scriptStatusBadge = PillBadgeView(text: "", tint: DevTypeTheme.statusOrange, showsDot: true)
     let replacementView = NSTextView()

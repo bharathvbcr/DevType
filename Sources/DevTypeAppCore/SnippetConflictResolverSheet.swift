@@ -236,11 +236,7 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
     func setResolving(_ resolving: Bool) {
         guard isResolving != resolving else { return }
         isResolving = resolving
-        if resolving {
-            resolvingSpinner.startAnimation(nil)
-        } else {
-            resolvingSpinner.stopAnimation(nil)
-        }
+        resolvingSpinner.dtBindIndeterminateProgress(isRunning: resolving)
         if !snapshot.rows.isEmpty {
             for rowIndex in 0..<tableView.numberOfRows {
                 if let rowView = tableView.view(atColumn: 0, row: rowIndex, makeIfNecessary: false) as? ConflictRowView {

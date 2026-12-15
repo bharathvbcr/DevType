@@ -28,9 +28,9 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
     private var macros: [HotkeyMacroAction] = []
     private var cachedGroups: [SnippetGroup] = []
     private var macroRecorder: ShortcutRecorderView?
-    let macroKindPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let macroKindPopup = DevTypeTheme.makePopUpButton()
     let macroArgumentField = NSTextField()
-    let macroAITargetPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let macroAITargetPopup = DevTypeTheme.makePopUpButton()
 
     override func build(into stack: NSStackView) {
         let searchCard = makeCard(title: loc.s("prefs.hotkeys.inlineSearch"), symbol: "magnifyingglass")
