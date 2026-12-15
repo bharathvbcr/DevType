@@ -816,6 +816,7 @@ public enum SnippetSearch {
             groupID: UUID(),
             groupName: groupName,
             groupEnabled: groupEnabled,
+            effectiveTrigger: snippet.triggerKeyword,
             trigger: FoldedText.fold(snippet.triggerKeyword, locale: Locale.current),
             bareTrigger: FoldedText.fold(
                 String(snippet.triggerKeyword.dropFirst(leadingSigilCount(of: snippet.triggerKeyword))),
