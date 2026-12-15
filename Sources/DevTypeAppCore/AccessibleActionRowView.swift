@@ -35,13 +35,9 @@ class AccessibleActionRowView: NSTableCellView {
         help: String? = nil,
         actions: [RowAction] = []
     ) {
-        dtHideSubviewsFromAccessibility()
-        dtApplyAccessibility(
-            role: .row,
-            label: label,
-            value: value,
-            help: help,
-            isElement: true
+        // The shared row descriptor owns the collapse-and-label step; this view only adds actions.
+        dtApplyRowAccessibility(
+            RowAccessibilityDescriptor(role: .row, label: label, value: value, help: help)
         )
 
         rowCustomActions = actions
