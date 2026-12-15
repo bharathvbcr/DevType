@@ -21,14 +21,14 @@ A native macOS menu bar app for reusable snippets, voice dictation, on-device wr
 
 ## Start here
 
-1. **Install via Homebrew Cask** (recommended for CLI upgrades):
+1. **Install via Homebrew Cask** (recommended for CLI upgrades; tracks tagged GitHub Releases):
 
    ```sh
    brew tap bharathvbcr/devtype https://github.com/bharathvbcr/DevType
    brew install --cask devtype
    ```
 
-   Upgrade later with `brew upgrade --cask devtype`, which fetches the SHA-256 verified DMG automatically.
+   `brew install --cask devtype` delivers the latest published release DMG from GitHub Releases rather than unpublished local builds. Upgrade later with `brew upgrade --cask devtype`, which fetches the SHA-256 verified DMG automatically.
 2. **Or download directly from GitHub Releases**: download `DevType-<version>.dmg` (and its companion `DevType-<version>.dmg.sha256` checksum file) from [GitHub Releases](https://github.com/bharathvbcr/DevType/releases/latest), move **DevType.app** to **Applications**, and open it. Tagged releases are signed with a `Developer ID Application` certificate, notarized and stapled by Apple for macOS Gatekeeper, and attested with GitHub build provenance.
    - To verify download integrity, Gatekeeper notarization, and cryptographic build provenance before opening the disk image, place both files in the same directory and run:
 

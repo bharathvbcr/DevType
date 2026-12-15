@@ -14,6 +14,52 @@ final class ModalSheetCoordinatorTests: XCTestCase {
         }
     }
 
+    /// The focused view, resolving a field editor to its owning control. Unlike
+    /// `ModalSheetKeyboardPolicy.focusedControl(in:)` (NSControl only) this also reports a
+    /// focused multi-line `NSTextView` such as the snippet replacement editor.
+    private func focusedView(in window: NSWindow) -> NSView? {
+        if let textView = window.firstResponder as? NSTextView,
+           textView.isFieldEditor,
+           let owner = textView.delegate as? NSView {
+            return owner
+        }
+        return window.firstResponder as? NSView
+    }
+
+    /// The sheet key loop's next (or previous) stop from `view`: the first view along the
+    /// `nextKeyView` / `previousKeyView` chain that is a visible, enabled control or text view.
+    /// Unlike AppKit's `nextValidKeyView`, this does not depend on the host's Full Keyboard Access
+    /// setting, which decides whether buttons are valid key views at all.
+    private func keyLoopStop(from view: NSView, forward: Bool) -> NSView? {
+        var visited = Set<ObjectIdentifier>([ObjectIdentifier(view)])
+        var candidate = forward ? view.nextKeyView : view.previousKeyView
+        while let current = candidate, visited.insert(ObjectIdentifier(current)).inserted {
+            let focusable = (current is NSControl || current is NSTextView)
+                && !current.isHiddenOrHasHiddenAncestor
+                && (current as? NSControl)?.isEnabled != false
+            if focusable { return current }
+            candidate = forward ? current.nextKeyView : current.previousKeyView
+        }
+        return nil
+    }
+
+    /// Where Tab / Shift-Tab from `view` must put focus on this host: the key loop's stop when the
+    /// host lets it take focus (buttons only can with Full Keyboard Access on), otherwise where
+    /// AppKit's own key-view selection goes (`nextValidKeyView`, or `view` itself when the loop has
+    /// no other valid key view). Call before the Tab command, while `view` is focused.
+    private func expectedTabFocus(from view: NSView, stop: NSView, forward: Bool) -> NSView {
+        if stop.canBecomeKeyView { return stop }
+        return (forward ? view.nextValidKeyView : view.previousValidKeyView) ?? view
+    }
+
+    private final class MarkedTextFormView: FormMultilineTextView {
+        var simulatedHasMarkedText = false
+
+        override func hasMarkedText() -> Bool {
+            simulatedHasMarkedText
+        }
+    }
+
     private final class DirtyProbeController: ModalSheetDirtyStateChecking {
         var hasUnsavedChanges: Bool
 
@@ -30,6 +76,7 @@ final class ModalSheetCoordinatorTests: XCTestCase {
     override func tearDown() {
         DevTypeAlert.presenterOverride = nil
         FillInBuilderSheet.dismiss()
+        AISandboxSheet.dismiss()
         SnippetAppScopeSheet.dismiss()
         GroupEditorSheet.dismiss()
         SnippetEditorSheet.dismiss()
@@ -715,6 +762,288 @@ final class ModalSheetCoordinatorTests: XCTestCase {
         optionsView.setSelectedRange(NSRange(location: optionsView.string.count, length: 0))
         optionsView.doCommand(by: #selector(NSResponder.insertTabIgnoringFieldEditor(_:)))
         XCTAssertEqual(optionsView.string, "Low\nHigh\t")
+    }
+
+    func testAISandboxSheetEditorTraversesTabShiftTabOptionTabAndIME() throws {
+        AISandboxSheet.dismiss()
+        AISandboxSheet.present(
+            from: nil,
+            initialText: "Draft text",
+            readinessText: "Ready"
+        )
+        defer { AISandboxSheet.dismiss() }
+
+        let panel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? AISandboxKeyablePanel }.first
+        )
+        let sheet = try XCTUnwrap(AISandboxSheet.activeControllerForTesting)
+        let editor = sheet.editorTextView
+
+        XCTAssertEqual(editor.accessibilityLabel(), LocalizationManager.shared.s("home.aiSandbox.editor.axLabel"))
+        XCTAssertEqual(editor.autoresizingMask, [.width])
+        XCTAssertTrue(editor.isVerticallyResizable)
+        XCTAssertEqual(editor.textContainer?.widthTracksTextView, true)
+
+        // The key loop's stops either side of the editor are Reset Sample and the last footer
+        // action. Whether Tab can focus a button depends on the host's Full Keyboard Access
+        // setting, so focus is checked against `expectedTabFocus` (the stop itself whenever the
+        // host lets it take focus).
+        let resetStop = try XCTUnwrap(keyLoopStop(from: editor, forward: true))
+        XCTAssertEqual(
+            resetStop.identifier,
+            NSUserInterfaceItemIdentifier("home.aiSandbox.reset"),
+            "Tab inside AISandboxSheet editor must advance focus to Reset Sample"
+        )
+        let transformStop = try XCTUnwrap(keyLoopStop(from: editor, forward: false))
+        XCTAssertEqual(
+            transformStop.identifier,
+            NSUserInterfaceItemIdentifier("home.aiSandbox.transform"),
+            "Shift-Tab inside AISandboxSheet editor must reverse focus to the last footer action"
+        )
+
+        XCTAssertTrue(panel.makeFirstResponder(editor))
+        editor.setSelectedRange(NSRange(location: editor.string.count, length: 0))
+        let tabFocus = expectedTabFocus(from: editor, stop: resetStop, forward: true)
+        editor.doCommand(by: #selector(NSResponder.insertTab(_:)))
+        XCTAssertTrue(
+            focusedView(in: panel) === tabFocus,
+            "Tab inside AISandboxSheet editor must advance focus to Reset Sample"
+        )
+        XCTAssertEqual(editor.string, "Draft text")
+
+        XCTAssertTrue(panel.makeFirstResponder(editor))
+        let backtabFocus = expectedTabFocus(from: editor, stop: transformStop, forward: false)
+        editor.doCommand(by: #selector(NSResponder.insertBacktab(_:)))
+        XCTAssertTrue(
+            focusedView(in: panel) === backtabFocus,
+            "Shift-Tab inside AISandboxSheet editor must reverse focus to the last footer action"
+        )
+        XCTAssertEqual(editor.string, "Draft text")
+
+        XCTAssertTrue(panel.makeFirstResponder(editor))
+        editor.setSelectedRange(NSRange(location: editor.string.count, length: 0))
+        editor.doCommand(by: #selector(NSResponder.insertTabIgnoringFieldEditor(_:)))
+        XCTAssertEqual(editor.string, "Draft text\t", "Option-Tab must insert a literal tab")
+
+        XCTAssertTrue(
+            ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(
+                #selector(NSResponder.insertTab(_:)),
+                in: editor,
+                modifierFlags: [.option]
+            )
+        )
+        XCTAssertEqual(editor.string, "Draft text\t\t", "insertTab with .option must insert a literal tab")
+
+        // Active IME marked text must take precedence over both beforeTabTraversal and focus traversal.
+        let imePanel = FormKeyablePanel(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 180),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        imePanel.isReleasedWhenClosed = false
+        defer { imePanel.close() }
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 180))
+        imePanel.contentView = root
+        let imeView = MarkedTextFormView(frame: NSRect(x: 0, y: 40, width: 280, height: 100))
+        imeView.simulatedHasMarkedText = true
+        var hookInvocations = 0
+        imeView.beforeTabTraversal = { _ in
+            hookInvocations += 1
+            return true
+        }
+        let nextButton = NSButton(title: "Next", target: nil, action: nil)
+        root.addSubview(imeView)
+        root.addSubview(nextButton)
+        imeView.nextKeyView = nextButton
+        nextButton.nextKeyView = imeView
+        XCTAssertTrue(imePanel.makeFirstResponder(imeView))
+
+        XCTAssertFalse(
+            ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(
+                #selector(NSResponder.insertTab(_:)),
+                in: imeView,
+                modifierFlags: []
+            ),
+            "Active IME marked text must defer Tab to the input method"
+        )
+        XCTAssertEqual(hookInvocations, 0, "beforeTabTraversal must not run while IME has marked text")
+        XCTAssertTrue(focusedView(in: imePanel) === imeView)
+    }
+
+    func testSnippetEditorReplacementAndMarkdownPreviewTabTraversalAndPlaceholders() throws {
+        let panel = FormKeyablePanel(
+            contentRect: NSRect(x: 0, y: 0, width: SnippetEditorSheet.panelWidth, height: SnippetEditorSheet.panelHeight),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        panel.isReleasedWhenClosed = false
+        defer { panel.close() }
+
+        let loc = LocalizationManager.shared
+        let controller = SnippetEditorController(
+            existing: nil,
+            draft: nil,
+            groups: [SnippetGroup(name: "General")],
+            currentGroupID: nil,
+            loc: loc,
+            persist: { _, _ in .refused(.failed("test host")) },
+            onDismiss: {}
+        )
+        panel.contentView = controller.view
+        panel.dtLockContentSize(NSSize(width: SnippetEditorSheet.panelWidth, height: SnippetEditorSheet.panelHeight))
+        controller.rebuildKeyViewLoop(in: panel)
+        panel.contentView?.layoutSubtreeIfNeeded()
+        panel.layoutIfNeeded()
+
+        let replacement = controller.replacementView
+        let preview = controller.markdownPreviewView
+
+        XCTAssertEqual(replacement.accessibilityLabel(), loc.s("ax.editor.replacement"))
+        XCTAssertEqual(preview.accessibilityLabel(), loc.s("ax.editor.markdownPreview"))
+        XCTAssertEqual(replacement.autoresizingMask, [.width])
+        XCTAssertTrue(replacement.isVerticallyResizable)
+        XCTAssertEqual(replacement.textContainer?.widthTracksTextView, true)
+        XCTAssertEqual(preview.autoresizingMask, [.width])
+        XCTAssertTrue(preview.isVerticallyResizable)
+        XCTAssertEqual(preview.textContainer?.widthTracksTextView, true)
+
+        let nextAfterReplacement = try XCTUnwrap(keyLoopStop(from: replacement, forward: true))
+        let previousBeforeReplacement = try XCTUnwrap(keyLoopStop(from: replacement, forward: false))
+
+        // Plain Tab / Control-Tab / Shift-Tab / Option-Tab with no active macro placeholders.
+        // Owner decision: plain Tab in the snippet body inserts a literal tab (bodies need them);
+        // Control-Tab is the keyboard way out of the editor.
+        replacement.string = "Hello"
+        XCTAssertTrue(panel.makeFirstResponder(replacement))
+        replacement.setSelectedRange(NSRange(location: 5, length: 0))
+        XCTAssertTrue(
+            ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(
+                #selector(NSResponder.insertTab(_:)),
+                in: replacement,
+                modifierFlags: []
+            )
+        )
+        XCTAssertTrue(
+            focusedView(in: panel) === replacement,
+            "Plain Tab inside replacementView with no active placeholders must keep focus in the editor"
+        )
+        XCTAssertEqual(replacement.string, "Hello\t", "Plain Tab inside replacementView must insert a literal tab")
+
+        replacement.string = "Hello"
+        XCTAssertTrue(panel.makeFirstResponder(replacement))
+        replacement.setSelectedRange(NSRange(location: 5, length: 0))
+        let controlTabFocus = expectedTabFocus(from: replacement, stop: nextAfterReplacement, forward: true)
+        XCTAssertTrue(
+            ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(
+                #selector(NSResponder.insertTab(_:)),
+                in: replacement,
+                modifierFlags: [.control]
+            )
+        )
+        XCTAssertTrue(
+            focusedView(in: panel) === controlTabFocus,
+            "Control-Tab inside replacementView must advance focus"
+        )
+        XCTAssertEqual(replacement.string, "Hello")
+
+        XCTAssertTrue(panel.makeFirstResponder(replacement))
+        let replacementBacktabFocus = expectedTabFocus(from: replacement, stop: previousBeforeReplacement, forward: false)
+        replacement.doCommand(by: #selector(NSResponder.insertBacktab(_:)))
+        XCTAssertTrue(
+            focusedView(in: panel) === replacementBacktabFocus,
+            "Shift-Tab inside replacementView must reverse focus"
+        )
+
+        XCTAssertTrue(panel.makeFirstResponder(replacement))
+        replacement.setSelectedRange(NSRange(location: 5, length: 0))
+        replacement.doCommand(by: #selector(NSResponder.insertTabIgnoringFieldEditor(_:)))
+        XCTAssertEqual(replacement.string, "Hello\t", "Option-Tab in replacementView must insert a literal tab")
+
+        // Pending macro placeholders: Tab steps through each placeholder, then inserts a literal tab.
+        replacement.string = "%filltext:name=Name:default=Value%"
+        controller.placeholderRanges = [NSRange(location: 15, length: 4), NSRange(location: 28, length: 5)]
+        controller.placeholderCursor = 0
+        XCTAssertTrue(panel.makeFirstResponder(replacement))
+
+        replacement.doCommand(by: #selector(NSResponder.insertTab(_:)))
+        XCTAssertTrue(focusedView(in: panel) === replacement)
+        XCTAssertEqual(replacement.selectedRange(), NSRange(location: 15, length: 4))
+
+        replacement.doCommand(by: #selector(NSResponder.insertTab(_:)))
+        XCTAssertTrue(focusedView(in: panel) === replacement)
+        XCTAssertEqual(replacement.selectedRange(), NSRange(location: 28, length: 5))
+
+        let afterPlaceholders = replacement.string
+        replacement.setSelectedRange(NSRange(location: (afterPlaceholders as NSString).length, length: 0))
+        XCTAssertTrue(
+            ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(
+                #selector(NSResponder.insertTab(_:)),
+                in: replacement,
+                modifierFlags: []
+            )
+        )
+        XCTAssertTrue(
+            focusedView(in: panel) === replacement,
+            "Tab after final macro placeholder must stay in replacementView"
+        )
+        XCTAssertEqual(replacement.string, afterPlaceholders + "\t")
+        XCTAssertTrue(controller.placeholderRanges.isEmpty)
+
+        // Option-Tab inserts a literal tab even when placeholders are pending.
+        replacement.string = "AB"
+        controller.placeholderRanges = [NSRange(location: 0, length: 1)]
+        controller.placeholderCursor = 0
+        XCTAssertTrue(panel.makeFirstResponder(replacement))
+        replacement.setSelectedRange(NSRange(location: 2, length: 0))
+        XCTAssertTrue(
+            ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(
+                #selector(NSResponder.insertTab(_:)),
+                in: replacement,
+                modifierFlags: [.option]
+            )
+        )
+        XCTAssertEqual(replacement.string, "AB\t")
+        XCTAssertEqual(controller.placeholderCursor, 0)
+
+        // Non-editable markdownPreviewView traverses focus on Tab/Shift-Tab and ignores Option-Tab insertion.
+        controller.plainChip.isOn = false
+        controller.updateMarkdownBarVisibility()
+        controller.toggleMarkdownPreview(nil)
+        XCTAssertTrue(controller.isMarkdownPreviewActive)
+        XCTAssertFalse(preview.isEditable)
+
+        preview.textStorage?.setAttributedString(NSAttributedString(string: "Preview"))
+        let nextAfterPreview = try XCTUnwrap(keyLoopStop(from: preview, forward: true))
+        let previousBeforePreview = try XCTUnwrap(keyLoopStop(from: preview, forward: false))
+
+        XCTAssertTrue(panel.makeFirstResponder(preview))
+        preview.doCommand(by: #selector(NSResponder.insertTabIgnoringFieldEditor(_:)))
+        XCTAssertTrue(
+            ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(
+                #selector(NSResponder.insertTab(_:)),
+                in: preview,
+                modifierFlags: [.option]
+            )
+        )
+        XCTAssertEqual(preview.string, "Preview", "Option-Tab must not insert text into non-editable markdownPreviewView")
+
+        XCTAssertTrue(panel.makeFirstResponder(preview))
+        let previewTabFocus = expectedTabFocus(from: preview, stop: nextAfterPreview, forward: true)
+        preview.doCommand(by: #selector(NSResponder.insertTab(_:)))
+        XCTAssertTrue(
+            focusedView(in: panel) === previewTabFocus,
+            "Tab inside markdownPreviewView must advance focus"
+        )
+
+        XCTAssertTrue(panel.makeFirstResponder(preview))
+        let previewBacktabFocus = expectedTabFocus(from: preview, stop: previousBeforePreview, forward: false)
+        preview.doCommand(by: #selector(NSResponder.insertBacktab(_:)))
+        XCTAssertTrue(
+            focusedView(in: panel) === previewBacktabFocus,
+            "Shift-Tab inside markdownPreviewView must reverse focus"
+        )
     }
 
     func testFourModalSheetsSetImmediateInitialFirstResponderOnPresent() throws {

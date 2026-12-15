@@ -68,13 +68,21 @@ def git_output(repo_root: Path, *args: str) -> str:
     return result.stdout.strip()
 
 
-def manifest_version(repo_root: Path) -> str | None:
-    """The release version declared in docs/capabilities.json, when that manifest exists."""
+def load_manifest(repo_root: Path) -> dict | None:
+    """Load docs/capabilities.json when present."""
     path = repo_root / CAPABILITIES_REL
     if not path.is_file():
         return None
     manifest = json.loads(path.read_text(encoding="utf-8"))
-    version = manifest.get("version") if isinstance(manifest, dict) else None
+    return manifest if isinstance(manifest, dict) else None
+
+
+def manifest_version(repo_root: Path) -> str | None:
+    """The release version declared in docs/capabilities.json, when that manifest exists."""
+    manifest = load_manifest(repo_root)
+    if manifest is None:
+        return None
+    version = manifest.get("version")
     if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
         raise ValueError(f"{CAPABILITIES_REL} has no strict SemVer 'version' (got {version!r})")
     return version
@@ -165,6 +173,12 @@ def build_claims_document(
     metrics: dict[str, dict] = {}
     resolved_recorded_date = recorded_date
     measured_commit: str | None = None
+    live_gui_baseline: dict | None = None
+    if existing_path and existing_path.is_file():
+        existing = json.loads(existing_path.read_text(encoding="utf-8"))
+        existing_benchmarks = existing.get("benchmarks", {})
+        if isinstance(existing_benchmarks.get("liveGuiBaseline"), dict):
+            live_gui_baseline = existing_benchmarks["liveGuiBaseline"]
     if report_path is not None:
         # A fresh run replaces every metric. Merging it over the previous file kept numbers
         # that no longer had a test behind them.
@@ -187,6 +201,29 @@ def build_claims_document(
 
     now_iso = generated_at or datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
+    capabilities: dict = {
+        "localTransforms": local_transforms,
+        "modelTransforms": model_transforms,
+        "totalTransforms": len(local_transforms) + len(model_transforms),
+        "localTransformCount": len(local_transforms),
+        "modelTransformCount": len(model_transforms),
+        "requiresModelSource": str(REQUIRES_MODEL_REL),
+    }
+    manifest = load_manifest(repo_root)
+    if manifest is not None:
+        for section in ("updates", "releaseSigning"):
+            if isinstance(manifest.get(section), dict):
+                capabilities[section] = manifest[section]
+
+    benchmarks_block: dict = {
+        "configuration": "release",
+        "recordedDate": resolved_recorded_date,
+        "source": "Scripts/run-benchmarks.sh",
+        "metrics": dict(sorted(metrics.items())),
+    }
+    if live_gui_baseline is not None:
+        benchmarks_block["liveGuiBaseline"] = live_gui_baseline
+
     return {
         "schemaVersion": SCHEMA_VERSION,
         "version": resolved_version,
@@ -195,20 +232,8 @@ def build_claims_document(
         "generatedAt": now_iso,
         "minMacOS": DEFAULT_MIN_MACOS,
         "aiModelMinMacOS": DEFAULT_AI_MIN_MACOS,
-        "capabilities": {
-            "localTransforms": local_transforms,
-            "modelTransforms": model_transforms,
-            "totalTransforms": len(local_transforms) + len(model_transforms),
-            "localTransformCount": len(local_transforms),
-            "modelTransformCount": len(model_transforms),
-            "requiresModelSource": str(REQUIRES_MODEL_REL),
-        },
-        "benchmarks": {
-            "configuration": "release",
-            "recordedDate": resolved_recorded_date,
-            "source": "Scripts/run-benchmarks.sh",
-            "metrics": dict(sorted(metrics.items())),
-        },
+        "capabilities": capabilities,
+        "benchmarks": benchmarks_block,
     }
 
 

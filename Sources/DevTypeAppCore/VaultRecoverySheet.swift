@@ -201,9 +201,10 @@ private final class QuarantinedArchiveRowView: NSView {
         nameLabel.stringValue = archive.fileName
         detailLabel.stringValue = metadata
         toolTip = "\(archive.fileName)\n\(metadata)"
-        setAccessibilityElement(true)
-        setAccessibilityRole(.staticText)
-        setAccessibilityLabel("\(archive.fileName), \(metadata)")
+        dtApplyRowAccessibility(RowAccessibilityDescriptor(
+            role: .row,
+            label: "\(archive.fileName), \(metadata)"
+        ))
     }
 }
 
@@ -357,6 +358,7 @@ final class VaultRecoveryViewController: NSViewController, NSTableViewDataSource
         repairSpinner.controlSize = .small
         repairSpinner.isDisplayedWhenStopped = false
         repairSpinner.translatesAutoresizingMaskIntoConstraints = false
+        repairSpinner.setAccessibilityLabel(loc.s("prefs.advanced.secretRepair.running"))
 
         let repairBtn = CapsuleButton(
             title: loc.s("vault.recovery.repairKeychain"),
@@ -688,7 +690,7 @@ final class VaultRecoveryViewController: NSViewController, NSTableViewDataSource
 
     private func runInteractiveRepair() {
         isRepairRunning = true
-        repairSpinner.startAnimation(nil)
+        repairSpinner.dtBindIndeterminateProgress(isRunning: true)
         repairRowView?.invalidateWrappedLayout()
         let runningMessage = loc.s("prefs.advanced.secretRepair.running")
         feedbackLabel.stringValue = runningMessage
@@ -703,7 +705,7 @@ final class VaultRecoveryViewController: NSViewController, NSTableViewDataSource
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.isRepairRunning = false
-                self.repairSpinner.stopAnimation(nil)
+                self.repairSpinner.dtBindIndeterminateProgress(isRunning: false)
                 self.repairRowView?.invalidateWrappedLayout()
                 let outstanding = summary.needsUser + summary.failed
                 if outstanding > 0 {
@@ -831,6 +833,10 @@ enum VaultRecoverySheet {
                 defer: false
             )
             panel.keyboardPolicy = recoveryKeyboardPolicy
+            let panelTitle = loc.s("vault.recovery.title")
+            panel.title = panelTitle
+            panel.setAccessibilityTitle(panelTitle)
+            panel.setAccessibilityLabel(panelTitle)
             panel.minSize = NSSize(width: 540, height: 460)
             let controller = VaultRecoveryViewController(
                 monitor: monitor,
@@ -858,7 +864,10 @@ enum VaultRecoverySheet {
         )
         panel.takesMainWindowStatus = true
         panel.keyboardPolicy = recoveryKeyboardPolicy
-        panel.title = loc.s("vault.recovery.title")
+        let panelTitle = loc.s("vault.recovery.title")
+        panel.title = panelTitle
+        panel.setAccessibilityTitle(panelTitle)
+        panel.setAccessibilityLabel(panelTitle)
         panel.minSize = NSSize(width: 540, height: 460)
         let controller = VaultRecoveryViewController(
             monitor: monitor,
