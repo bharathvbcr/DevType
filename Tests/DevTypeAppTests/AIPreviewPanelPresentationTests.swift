@@ -634,6 +634,41 @@ final class AIPreviewPanelPresentationTests: XCTestCase {
 
     // MARK: - Header menu synchronization
 
+    /// Ported from #296: closing the panel must drop a still-pending availability probe.
+    func testPreviewPanelDropsStaleAsyncAvailabilityProbeAfterClose() throws {
+        LocalizationManager.shared.language = .en
+        let probeGate = PreviewStaleProbeGate()
+
+        AIPreviewPanel.present(
+            input: "**bold**",
+            kind: .removeMarkdown,
+            sourceApp: nil,
+            modelAvailable: false,
+            clipboardWriter: { _ in true },
+            onReplace: { _, _ in XCTFail("Presenting a preview must never replace on its own") },
+            availabilityProbe: { await probeGate.wait() }
+        )
+
+        let panel = try openPanel()
+        let (_, kindPopup) = try popups(in: panel)
+        let initialCount = kindPopup.itemArray.count
+        XCTAssertFalse(kindPopup.isEnabled)
+
+        AIPreviewPanel.close()
+        Task { await probeGate.resolve(with: .available) }
+        let settleDeadline = Date().addingTimeInterval(0.15)
+        while Date() < settleDeadline {
+            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        }
+
+        XCTAssertFalse(AIPreviewPanel.isOpen)
+        XCTAssertEqual(
+            kindPopup.itemArray.count,
+            initialCount,
+            "A closed preview panel must drop a stale async availability probe result"
+        )
+    }
+
     private func popups(in panel: NSPanel) throws -> (tone: NSPopUpButton, kind: NSPopUpButton) {
         let views = descendants(of: try XCTUnwrap(panel.contentView))
         let popups = views.compactMap { $0 as? NSPopUpButton }
@@ -894,5 +929,28 @@ final class AIPreviewPanelPresentationTests: XCTestCase {
         )
         XCTAssertEqual(kindPopup.selectedItem?.representedObject as? String, AITransformKind.proofread.rawValue)
         XCTAssertTrue(kindPopup.isEnabled)
+    }
+}
+
+private actor PreviewStaleProbeGate {
+    private var resolved: AIModelAvailability?
+    private var waiters: [CheckedContinuation<AIModelAvailability, Never>] = []
+
+    func wait() async -> AIModelAvailability {
+        if let resolved {
+            return resolved
+        }
+        return await withCheckedContinuation { continuation in
+            waiters.append(continuation)
+        }
+    }
+
+    func resolve(with availability: AIModelAvailability) {
+        resolved = availability
+        let pending = waiters
+        waiters.removeAll()
+        for continuation in pending {
+            continuation.resume(returning: availability)
+        }
     }
 }
