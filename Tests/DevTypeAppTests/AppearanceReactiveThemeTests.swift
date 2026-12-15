@@ -53,6 +53,20 @@ final class AppearanceReactiveThemeTests: XCTestCase {
         return try XCTUnwrap(captured)
     }
 
+    /// Resolves `color` the way the app sees Increased Contrast: under the high-contrast appearance
+    /// with ThemeEngine's snapshot reporting contrast. AppKit only honours a high-contrast
+    /// appearance requested by name while the system setting is on (otherwise it degrades to
+    /// Aqua / Dark Aqua), so the snapshot is what makes this independent of the host setting.
+    private func resolvedHighContrast(_ color: NSColor, appearance name: NSAppearance.Name) throws -> RGBA {
+        MainActor.assumeIsolated {
+            ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(increaseContrast: true))
+        }
+        defer {
+            MainActor.assumeIsolated { ThemeEngine.shared.resetSimulation() }
+        }
+        return try resolved(color, appearance: name)
+    }
+
     private func resolved(_ cgColor: CGColor?) throws -> RGBA {
         let unwrapped = try XCTUnwrap(cgColor)
         let nsColor = try XCTUnwrap(NSColor(cgColor: unwrapped))
@@ -135,8 +149,8 @@ final class AppearanceReactiveThemeTests: XCTestCase {
             )
             let light = try resolved(color, appearance: .aqua)
             let dark = try resolved(color, appearance: .darkAqua)
-            let highContrastLight = try resolved(color, appearance: .accessibilityHighContrastAqua)
-            let highContrastDark = try resolved(color, appearance: .accessibilityHighContrastDarkAqua)
+            let highContrastLight = try resolvedHighContrast(color, appearance: .accessibilityHighContrastAqua)
+            let highContrastDark = try resolvedHighContrast(color, appearance: .accessibilityHighContrastDarkAqua)
             XCTAssertNotEqual(
                 light,
                 dark,

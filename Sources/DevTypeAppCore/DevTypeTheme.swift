@@ -9,6 +9,19 @@ import ObjectiveC
 
 /// §5.3: appearance test used by every dynamic colour below.
 extension NSAppearance {
+    /// True only for an appearance AppKit really resolved as high contrast (system Increase
+    /// Contrast on). Requested by name while the setting is off, these appearances degrade to
+    /// Aqua / Dark Aqua, so this is not a substitute for ThemeEngine's contrast snapshot.
+    var dtIsHighContrast: Bool {
+        guard let match = bestMatch(from: [
+            NSAppearance.Name.aqua,
+            NSAppearance.Name.darkAqua,
+            NSAppearance.Name.accessibilityHighContrastAqua,
+            NSAppearance.Name.accessibilityHighContrastDarkAqua
+        ]) else { return false }
+        return match == .accessibilityHighContrastAqua || match == .accessibilityHighContrastDarkAqua
+    }
+
     /// True for Dark Aqua and its high-contrast variant.
     var dtIsDark: Bool {
         let darkNames: [NSAppearance.Name] = [
@@ -58,10 +71,34 @@ enum DevTypeTheme {
 
     private static let colorBundle: Bundle = resourceBundle()
 
-    /// Loads a four-appearance Asset Catalog color (Light, Dark, High Contrast Light,
-    /// High Contrast Dark) from `Colors.xcassets`, falling back if the resource is missing.
-    static func catalogColor(_ name: String, fallback: NSColor) -> NSColor {
-        NSColor(named: NSColor.Name(name), bundle: colorBundle) ?? fallback
+    /// A semantic colour from `Colors.xcassets` that follows both the appearance it is drawn
+    /// under and ThemeEngine's contrast snapshot.
+    ///
+    /// The catalog alone only tracks the drawing appearance, and AppKit hands out a high-contrast
+    /// appearance only while the system Increase Contrast setting is on: `NSAppearance(named:
+    /// .accessibilityHighContrast…)` otherwise degrades to plain Aqua / Dark Aqua. So a contrast
+    /// state that comes from ThemeEngine rather than the system (`applySimulatedSnapshot`,
+    /// `DevTypeAccessibility.increaseContrastOverride`) would never reach a catalog colour. Under a
+    /// genuinely high-contrast appearance, or with contrast off, the catalog colour is returned and
+    /// AppKit resolves it; when the snapshot asks for contrast the appearance cannot express, the
+    /// colorset's high-contrast variant comes from `palette` (kept equal to the catalog by
+    /// `ThemePaletteCatalogParityTests`). The result is an `NSColor(name:dynamicProvider:)`, so
+    /// `withAlphaComponent` and `.cgColor` taken from it keep tracking the appearance.
+    static func catalogColor(_ name: String) -> NSColor {
+        guard let variants = palette[name] else {
+            preconditionFailure("DevTypeTheme.palette has no entry for colorset \(name)")
+        }
+        let catalog = NSColor(named: NSColor.Name(name), bundle: colorBundle)
+        return NSColor(name: NSColor.Name("devtype." + name)) { appearance in
+            let dark = appearance.dtIsDark
+            if appearance.dtIsHighContrast {
+                return catalog ?? (dark ? variants.highContrastDark : variants.highContrastLight)
+            }
+            if ThemeEngine.currentSnapshot.increaseContrast {
+                return dark ? variants.highContrastDark : variants.highContrastLight
+            }
+            return catalog ?? (dark ? variants.dark : variants.light)
+        }
     }
 
     /// Builds a two-variant dynamic colour.
@@ -82,246 +119,66 @@ enum DevTypeTheme {
         )
     }
 
-    static let accent = catalogColor(
-        "accent",
-        fallback: dynamic(
-            "accent",
-            light: NSColor(calibratedRed: 0.73, green: 0.11, blue: 0.11, alpha: 1.0),
-            dark: NSColor(calibratedRed: 0.86, green: 0.15, blue: 0.15, alpha: 1.0)
-        )
-    )
-    static let accentBright = catalogColor(
-        "accentBright",
-        fallback: dynamic(
-            "accentBright",
-            light: NSColor(calibratedRed: 0.80, green: 0.13, blue: 0.11, alpha: 1.0),
-            dark: NSColor(calibratedRed: 0.95, green: 0.29, blue: 0.24, alpha: 1.0)
-        )
-    )
-    static let accentDeep = catalogColor(
-        "accentDeep",
-        fallback: dynamic(
-            "accentDeep",
-            light: NSColor(calibratedRed: 0.40, green: 0.05, blue: 0.05, alpha: 1.0),
-            dark: NSColor(calibratedRed: 0.48, green: 0.07, blue: 0.07, alpha: 1.0)
-        )
-    )
-    static let accentMid = catalogColor(
-        "accentMid",
-        fallback: dynamic(
-            "accentMid",
-            light: NSColor(calibratedRed: 0.58, green: 0.09, blue: 0.09, alpha: 1.0),
-            dark: NSColor(calibratedRed: 0.68, green: 0.11, blue: 0.10, alpha: 1.0)
-        )
-    )
+    static let accent = catalogColor("accent")
+    static let accentBright = catalogColor("accentBright")
+    static let accentDeep = catalogColor("accentDeep")
+    static let accentMid = catalogColor("accentMid")
 
-    static let windowBackground = catalogColor(
-        "windowBackground",
-        fallback: dynamic(
-            "windowBackground",
-            light: NSColor(calibratedRed: 0.968, green: 0.960, blue: 0.956, alpha: 1.0),
-            dark: NSColor(calibratedRed: 0.055, green: 0.026, blue: 0.022, alpha: 1.0)
-        )
-    )
-    static let cardBackground = catalogColor(
-        "cardBackground",
-        fallback: dynamic(
-            "cardBackground",
-            light: NSColor(calibratedWhite: 0, alpha: 0.045),
-            dark: NSColor(calibratedWhite: 1, alpha: 0.055)
-        )
-    )
-    static let cardBackgroundSolid = catalogColor(
-        "cardBackgroundSolid",
-        fallback: dynamic(
-            "cardBackgroundSolid",
-            light: NSColor(calibratedRed: 1.0, green: 0.995, blue: 0.99, alpha: 1.0),
-            dark: NSColor(calibratedRed: 0.125, green: 0.067, blue: 0.055, alpha: 1.0)
-        )
-    )
+    static let windowBackground = catalogColor("windowBackground")
+    static let cardBackground = catalogColor("cardBackground")
+    static let cardBackgroundSolid = catalogColor("cardBackgroundSolid")
     /// §5.2: Increase Contrast strengthens the rule via Asset Catalog High Contrast appearances.
-    static let hairline = catalogColor(
-        "hairline",
-        fallback: contrastOverlay(0.10)
-    )
+    static let hairline = catalogColor("hairline")
 
     /// Recessed surface fill for multiline text editors and inset preview blocks.
     /// Warm light inset in Light Mode; deep dark inset in Dark Mode.
-    static let editorWellBackground = catalogColor(
-        "editorWellBackground",
-        fallback: dynamic(
-            "editorWellBackground",
-            light: NSColor(calibratedRed: 0.16, green: 0.11, blue: 0.09, alpha: 0.055),
-            dark: NSColor(calibratedWhite: 0, alpha: 0.24)
-        )
-    )
+    static let editorWellBackground = catalogColor("editorWellBackground")
 
     /// Slightly stronger recessed fill for expansion preview strips, lab editors,
     /// and read-only diagnostic/identity blocks.
-    static let editorWellBackgroundStrong = catalogColor(
-        "editorWellBackgroundStrong",
-        fallback: dynamic(
-            "editorWellBackgroundStrong",
-            light: NSColor(calibratedRed: 0.16, green: 0.11, blue: 0.09, alpha: 0.075),
-            dark: NSColor(calibratedWhite: 0, alpha: 0.28)
-        )
-    )
+    static let editorWellBackgroundStrong = catalogColor("editorWellBackgroundStrong")
 
     /// Subtle control fill for unselected toggle chips, icon picker cells,
     /// secondary icon buttons, and conflict item containers.
-    static let subtleControlFill = catalogColor(
-        "subtleControlFill",
-        fallback: dynamic(
-            "subtleControlFill",
-            light: NSColor(calibratedWhite: 0, alpha: 0.055),
-            dark: NSColor(calibratedWhite: 1, alpha: 0.05)
-        )
-    )
+    static let subtleControlFill = catalogColor("subtleControlFill")
 
     /// Hover fill paired with `subtleControlFill`.
-    static let subtleControlFillHover = catalogColor(
-        "subtleControlFillHover",
-        fallback: dynamic(
-            "subtleControlFillHover",
-            light: NSColor(calibratedWhite: 0, alpha: 0.10),
-            dark: NSColor(calibratedWhite: 1, alpha: 0.085)
-        )
-    )
+    static let subtleControlFillHover = catalogColor("subtleControlFillHover")
 
     /// Subtle control outline for unselected toggle chips and card items.
-    static let subtleControlBorder = catalogColor(
-        "subtleControlBorder",
-        fallback: dynamic(
-            "subtleControlBorder",
-            light: NSColor(calibratedWhite: 0, alpha: 0.18),
-            dark: NSColor(calibratedWhite: 1, alpha: 0.13)
-        )
-    )
+    static let subtleControlBorder = catalogColor("subtleControlBorder")
 
     /// Hover outline paired with `subtleControlBorder`.
-    static let subtleControlBorderHover = catalogColor(
-        "subtleControlBorderHover",
-        fallback: dynamic(
-            "subtleControlBorderHover",
-            light: NSColor(calibratedWhite: 0, alpha: 0.28),
-            dark: NSColor(calibratedWhite: 1, alpha: 0.20)
-        )
-    )
+    static let subtleControlBorderHover = catalogColor("subtleControlBorderHover")
 
     /// High-contrast ring around a selected color swatch so it stays legible
     /// against both light and dark card backgrounds.
-    static let swatchSelectionRing = catalogColor(
-        "swatchSelectionRing",
-        fallback: dynamic(
-            "swatchSelectionRing",
-            light: NSColor(calibratedWhite: 0, alpha: 0.85),
-            dark: NSColor(calibratedWhite: 1, alpha: 0.90)
-        )
-    )
+    static let swatchSelectionRing = catalogColor("swatchSelectionRing")
 
     /// High-contrast keyboard focus ring used when macOS Increase Contrast is enabled.
-    static let focusRingHighContrast = catalogColor(
-        "focusRingHighContrast",
-        fallback: dynamic(
-            "focusRingHighContrast",
-            light: NSColor(calibratedWhite: 0, alpha: 0.94),
-            dark: NSColor(calibratedWhite: 1, alpha: 0.96)
-        )
-    )
+    static let focusRingHighContrast = catalogColor("focusRingHighContrast")
 
     /// Subtle row divider inside snippet lists; strengthens under Increase Contrast.
-    static let rowSeparator = catalogColor(
-        "rowSeparator",
-        fallback: dynamic(
-            "rowSeparator",
-            light: NSColor(calibratedWhite: 0, alpha: 0.08),
-            dark: NSColor(calibratedWhite: 1, alpha: 0.06)
-        )
-    )
+    static let rowSeparator = catalogColor("rowSeparator")
 
     // §5.3: `textTertiary` was `white @ 0.40` over `#0E0706` ≈ 3:1 — below WCAG AA
     // 4.5:1 at the 10–11pt sizes it is used at (search rows, footer hints, group
     // counts). Raised to ~7:1 in both appearances.
-    static let textPrimary = catalogColor(
-        "textPrimary",
-        fallback: dynamic(
-            "textPrimary",
-            light: NSColor(calibratedWhite: 0, alpha: 0.92),
-            dark: NSColor(calibratedWhite: 1, alpha: 0.96)
-        )
-    )
-    static let textSecondary = catalogColor(
-        "textSecondary",
-        fallback: dynamic(
-            "textSecondary",
-            light: NSColor(calibratedWhite: 0, alpha: 0.70),
-            dark: NSColor(calibratedWhite: 1, alpha: 0.74)
-        )
-    )
-    static let textTertiary = catalogColor(
-        "textTertiary",
-        fallback: dynamic(
-            "textTertiary",
-            light: NSColor(calibratedWhite: 0, alpha: 0.62),
-            dark: NSColor(calibratedWhite: 1, alpha: 0.60)
-        )
-    )
+    static let textPrimary = catalogColor("textPrimary")
+    static let textSecondary = catalogColor("textSecondary")
+    static let textTertiary = catalogColor("textTertiary")
 
-    static let statusGreen = catalogColor(
-        "statusGreen",
-        fallback: dynamic(
-            "statusGreen",
-            light: NSColor(calibratedRed: 0.09, green: 0.55, blue: 0.24, alpha: 1.0),
-            dark: NSColor(calibratedRed: 0.19, green: 0.82, blue: 0.35, alpha: 1.0)
-        )
-    )
-    static let statusOrange = catalogColor(
-        "statusOrange",
-        fallback: dynamic(
-            "statusOrange",
-            light: NSColor(calibratedRed: 0.68, green: 0.40, blue: 0.02, alpha: 1.0),
-            dark: NSColor(calibratedRed: 1.00, green: 0.62, blue: 0.10, alpha: 1.0)
-        )
-    )
-    static let statusGray = catalogColor(
-        "statusGray",
-        fallback: dynamic(
-            "statusGray",
-            light: NSColor(calibratedWhite: 0.42, alpha: 1.0),
-            dark: NSColor(calibratedWhite: 0.62, alpha: 1.0)
-        )
-    )
+    static let statusGreen = catalogColor("statusGreen")
+    static let statusOrange = catalogColor("statusOrange")
+    static let statusGray = catalogColor("statusGray")
     /// Blue used for the Secure Input state (was inlined in AppDelegate).
-    static let statusBlue = catalogColor(
-        "statusBlue",
-        fallback: dynamic(
-            "statusBlue",
-            light: NSColor(calibratedRed: 0.06, green: 0.38, blue: 0.80, alpha: 1.0),
-            dark: NSColor(calibratedRed: 0.35, green: 0.65, blue: 1.0, alpha: 1.0)
-        )
-    )
-    static let statusPurple = catalogColor(
-        "statusPurple",
-        fallback: dynamic(
-            "statusPurple",
-            light: NSColor(calibratedRed: 0.55, green: 0.20, blue: 0.85, alpha: 1.0),
-            dark: NSColor(calibratedRed: 0.75, green: 0.35, blue: 0.95, alpha: 1.0)
-        )
-    )
+    static let statusBlue = catalogColor("statusBlue")
+    static let statusPurple = catalogColor("statusPurple")
 
     /// Accent-tinted surface and border tokens for `StarterTriggerChipButton`.
-    static let starterChipSelectedFill = catalogColor(
-        "starterChipSelectedFill",
-        fallback: accent.withAlphaComponent(0.20)
-    )
-    static let starterChipBorder = catalogColor(
-        "starterChipBorder",
-        fallback: accent.withAlphaComponent(0.35)
-    )
-    static let starterChipBorderHover = catalogColor(
-        "starterChipBorderHover",
-        fallback: accent.withAlphaComponent(0.65)
-    )
+    static let starterChipSelectedFill = catalogColor("starterChipSelectedFill")
+    static let starterChipBorder = catalogColor("starterChipBorder")
+    static let starterChipBorderHover = catalogColor("starterChipBorderHover")
 
     // MARK: Legacy aliases (kept so older call sites compile)
 
