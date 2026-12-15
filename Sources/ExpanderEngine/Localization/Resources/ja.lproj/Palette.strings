@@ -15,6 +15,7 @@
 "fillin.builder.type.area" = "複数行";
 "fillin.builder.type.popup" = "ポップアップ";
 "fillin.builder.type.part" = "セクション";
+"fillin.builder.type.conditional" = "条件分岐";
 "fillin.builder.name" = "フィールド名";
 "fillin.builder.name.placeholder" = "例: 宛先名";
 "fillin.builder.default" = "デフォルト値";
@@ -23,6 +24,8 @@
 "fillin.builder.includeByDefault" = "デフォルトでセクションを含める";
 "fillin.builder.partContent" = "セクションの内容";
 "fillin.builder.partWarning" = "セクションの内容に予約マーカー（%@）は含められません。";
+"fillin.builder.branches" = "分岐（ラベル: 内容、1行に1つ）";
+"fillin.builder.defaultBranch" = "デフォルトの分岐";
 "fillin.builder.preview" = "生成されたマクロ";
 "fillin.builder.update" = "更新";
 "editor.fillin" = "入力欄";

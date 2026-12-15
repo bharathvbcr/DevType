@@ -736,6 +736,7 @@
 "script.error.timedOut" = "スクリプトがタイムアウトを超過したため停止しました。";
 "script.error.nonZeroExit" = "スクリプトがエラーで終了したため、テキストは挿入されませんでした。";
 "script.error.outputTooLarge" = "スクリプト出力が許容サイズの上限を超えました。";
+"script.error.inputTooLarge" = "入力値がスクリプトに渡せる最大サイズを超えました。";
 "script.error.invalidUTF8" = "スクリプト出力が有効な UTF-8 テキストではありませんでした。";
 "script.auth.reason" = "「%@」内の実行可能スクリプトを承認";
 "script.approval.biometricReason" = "DevType の展開用にこのシェルまたはスクリプトコマンドを承認";

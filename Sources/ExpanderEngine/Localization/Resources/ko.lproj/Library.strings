@@ -736,6 +736,7 @@
 "script.error.timedOut" = "스크립트가 실행 시간 제한을 초과하여 중지되었습니다.";
 "script.error.nonZeroExit" = "스크립트가 오류로 종료되어 텍스트가 삽입되지 않았습니다.";
 "script.error.outputTooLarge" = "스크립트 출력이 허용된 최대 크기를 초과했습니다.";
+"script.error.inputTooLarge" = "입력 값이 스크립트에 전달할 수 있는 최대 크기를 초과했습니다.";
 "script.error.invalidUTF8" = "스크립트 출력이 올바른 UTF-8 텍스트가 아닙니다.";
 "script.auth.reason" = "\"%@\"의 실행 가능한 스크립트 승인";
 "script.approval.biometricReason" = "DevType 확장을 위해 이 셸 또는 스크립트 명령 승인";

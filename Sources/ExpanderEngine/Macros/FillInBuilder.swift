@@ -2,6 +2,17 @@
 
 import Foundation
 
+/// A single named branch inside a conditional fill-in section (`%fillcond:` ... `%fillcondend%`).
+public struct FillInBranch: Equatable {
+    public var label: String
+    public var content: String
+
+    public init(label: String, content: String = "") {
+        self.label = label
+        self.content = content
+    }
+}
+
 /// Editable model for a single fill-in macro used by the visual Fill-In Builder.
 public struct FillInSpec: Equatable {
     public enum Kind: String, CaseIterable, Equatable {
@@ -9,6 +20,7 @@ public struct FillInSpec: Equatable {
         case area
         case popup
         case part
+        case conditional
     }
 
     public var kind: Kind
@@ -17,6 +29,7 @@ public struct FillInSpec: Equatable {
     public var options: [String]
     public var includeByDefault: Bool
     public var content: String
+    public var branches: [FillInBranch]
 
     public init(
         kind: Kind = .text,
@@ -24,7 +37,8 @@ public struct FillInSpec: Equatable {
         defaultValue: String = "",
         options: [String] = [],
         includeByDefault: Bool = true,
-        content: String = ""
+        content: String = "",
+        branches: [FillInBranch] = []
     ) {
         self.kind = kind
         self.name = name
@@ -32,6 +46,7 @@ public struct FillInSpec: Equatable {
         self.options = options
         self.includeByDefault = includeByDefault
         self.content = content
+        self.branches = branches
     }
 
     public func buildToken() throws -> String {
@@ -47,6 +62,12 @@ public struct FillInSpec: Equatable {
                 name: name,
                 includeByDefault: includeByDefault,
                 content: content
+            )
+        case .conditional:
+            return try FillInBuilder.fillConditional(
+                name: name,
+                branches: branches,
+                defaultBranch: defaultValue
             )
         }
     }
@@ -91,7 +112,7 @@ public enum FillInBuilder {
     /// The refused markers in display order, for UI copy that names them. Localized strings
     /// take them as a `%@` argument: a literal `%` in a table value reads as a format specifier.
     public static let reservedContentMarkers: [String] = [
-        "%fillpartend%", "%fillpart:", "%case:", "%caseend%",
+        "%fillpartend%", "%fillpart:", "%fillcondend%", "%fillcond:", "%fillbranch:", "%case:", "%caseend%"
     ]
 
     /// Names and options cannot carry `:` or `%` — both are clause structure inside a
@@ -176,6 +197,41 @@ public enum FillInBuilder {
         return "%fillpart:name=\(n):default=\(flag)%\(content)%fillpartend%"
     }
 
+    /// Builds a multi-branch conditional section (`%fillcond:...%` ... `%fillbranch:...%` ... `%fillcondend%`).
+    ///
+    /// - Throws: `BuilderError.contentNotRepresentable` when any branch's `content` contains
+    ///   a structural marker from `reservedContentMarkers`.
+    public static func fillConditional(
+        name: String,
+        branches: [FillInBranch],
+        defaultBranch: String = ""
+    ) throws -> String {
+        var sanitizedBranches: [FillInBranch] = []
+        for branch in branches {
+            guard contentIsRepresentable(branch.content) else {
+                throw BuilderError.contentNotRepresentable
+            }
+            let label = sanitizeToken(branch.label)
+            guard !label.isEmpty else { continue }
+            sanitizedBranches.append(FillInBranch(label: label, content: branch.content))
+        }
+        let n = sanitizeToken(name)
+        var header = "name=\(n)"
+        for branch in sanitizedBranches {
+            header += ":\(branch.label)"
+        }
+        let defaultLabel = sanitizeDefault(defaultBranch)
+        if !defaultLabel.isEmpty {
+            header += ":default=\(defaultLabel)"
+        }
+        var result = "%fillcond:\(header)%"
+        for branch in sanitizedBranches {
+            result += "%fillbranch:\(branch.label)%\(branch.content)"
+        }
+        result += "%fillcondend%"
+        return result
+    }
+
     // MARK: - Token locating for visual editing
 
     /// Locates the innermost fill-in macro token containing `caretUTF16` (inclusive of boundaries)
@@ -184,14 +240,23 @@ public enum FillInBuilder {
     public static func locateToken(in text: String, caretUTF16: Int) -> LocatedFillInToken? {
         guard caretUTF16 >= 0, caretUTF16 <= text.utf16.count else { return nil }
 
-        let fillKeywords = ["filltext", "fillarea", "fillpopup", "fillpart"]
+        let fillKeywords = ["filltext", "fillarea", "fillpopup", "fillpart", "fillcond", "fillbranch"]
         let partEndLiteral = "%fillpartend%"
+        let condEndLiteral = "%fillcondend%"
         var candidates: [LocatedFillInToken] = []
         var openParts: [(
             start: String.Index,
             headerEnd: String.Index,
             name: String,
             includeByDefault: Bool
+        )] = []
+        var openConds: [(
+            start: String.Index,
+            headerEnd: String.Index,
+            name: String,
+            defaultValue: String,
+            options: [String],
+            branches: [(label: String, bodyStart: String.Index, bodyEnd: String.Index?)]
         )] = []
 
         var i = text.startIndex
@@ -219,30 +284,64 @@ public enum FillInBuilder {
                 i = endIndex
                 continue
             }
+            if rest.hasPrefix(condEndLiteral) {
+                let endIndex = text.index(i, offsetBy: condEndLiteral.count)
+                if var open = openConds.popLast() {
+                    if !open.branches.isEmpty, open.branches[open.branches.count - 1].bodyEnd == nil {
+                        open.branches[open.branches.count - 1].bodyEnd = i
+                    }
+                    let extractedBranches = open.branches.map { branch in
+                        let bodyEnd = branch.bodyEnd ?? i
+                        return FillInBranch(
+                            label: branch.label,
+                            content: String(text[branch.bodyStart..<bodyEnd])
+                        )
+                    }
+                    let range = NSRange(open.start..<endIndex, in: text)
+                    let spec = FillInSpec(
+                        kind: .conditional,
+                        name: open.name,
+                        defaultValue: open.defaultValue,
+                        options: open.options,
+                        branches: extractedBranches
+                    )
+                    candidates.append(LocatedFillInToken(range: range, spec: spec))
+                }
+                i = endIndex
+                continue
+            }
 
             var matched = false
             for keyword in fillKeywords {
                 let prefix = "%\(keyword):"
                 guard rest.hasPrefix(prefix) else { continue }
                 let bodyStart = text.index(i, offsetBy: prefix.count)
-                guard let (body, afterClose) = scanFillBody(in: text, from: bodyStart, allowance: &allowance) else {
+                let honorsEscapes = keyword != "fillcond" && keyword != "fillbranch"
+                guard let (body, afterClose) = scanFillBody(
+                    in: text,
+                    from: bodyStart,
+                    allowance: &allowance,
+                    honorsEscapes: honorsEscapes
+                ) else {
                     break
                 }
-                let parsed = parseFillBody(body)
                 switch keyword {
                 case "filltext":
+                    let parsed = parseFillBody(body)
                     let range = NSRange(i..<afterClose, in: text)
                     candidates.append(LocatedFillInToken(
                         range: range,
                         spec: FillInSpec(kind: .text, name: parsed.name, defaultValue: parsed.defaultValue)
                     ))
                 case "fillarea":
+                    let parsed = parseFillBody(body)
                     let range = NSRange(i..<afterClose, in: text)
                     candidates.append(LocatedFillInToken(
                         range: range,
                         spec: FillInSpec(kind: .area, name: parsed.name, defaultValue: parsed.defaultValue)
                     ))
                 case "fillpopup":
+                    let parsed = parseFillBody(body)
                     let range = NSRange(i..<afterClose, in: text)
                     candidates.append(LocatedFillInToken(
                         range: range,
@@ -254,8 +353,30 @@ public enum FillInBuilder {
                         )
                     ))
                 case "fillpart":
+                    let parsed = parseFillBody(body)
                     let on = parsed.defaultValue.lowercased() != "no"
                     openParts.append((start: i, headerEnd: afterClose, name: parsed.name, includeByDefault: on))
+                case "fillcond":
+                    let parsed = parseFillBody(body)
+                    openConds.append((
+                        start: i,
+                        headerEnd: afterClose,
+                        name: parsed.name,
+                        defaultValue: parsed.defaultValue,
+                        options: parsed.options,
+                        branches: []
+                    ))
+                case "fillbranch":
+                    if !openConds.isEmpty {
+                        let condIdx = openConds.count - 1
+                        if !openConds[condIdx].branches.isEmpty {
+                            let lastBranchIdx = openConds[condIdx].branches.count - 1
+                            if openConds[condIdx].branches[lastBranchIdx].bodyEnd == nil {
+                                openConds[condIdx].branches[lastBranchIdx].bodyEnd = i
+                            }
+                        }
+                        openConds[condIdx].branches.append((label: body, bodyStart: afterClose, bodyEnd: nil))
+                    }
                 default:
                     break
                 }
@@ -280,6 +401,19 @@ public enum FillInBuilder {
             candidates.append(LocatedFillInToken(range: range, spec: spec))
         }
 
+        // Unclosed `%fillcond:...%` header: editable without swallowing the rest of the snippet.
+        for open in openConds {
+            let range = NSRange(open.start..<open.headerEnd, in: text)
+            let spec = FillInSpec(
+                kind: .conditional,
+                name: open.name,
+                defaultValue: open.defaultValue,
+                options: open.options,
+                branches: open.options.map { FillInBranch(label: $0) }
+            )
+            candidates.append(LocatedFillInToken(range: range, spec: spec))
+        }
+
         return candidates
             .filter { caretUTF16 >= $0.range.location && caretUTF16 <= $0.range.location + $0.range.length }
             .min { $0.range.length < $1.range.length }
@@ -288,7 +422,8 @@ public enum FillInBuilder {
     private static func scanFillBody(
         in text: String,
         from bodyStart: String.Index,
-        allowance: inout Int
+        allowance: inout Int,
+        honorsEscapes: Bool = true
     ) -> (body: String, afterClose: String.Index)? {
         var body = ""
         var index = bodyStart
@@ -298,7 +433,7 @@ public enum FillInBuilder {
             let character = text[index]
             if character == "%" {
                 let next = text.index(after: index)
-                if next < text.endIndex, text[next] == "%" {
+                if honorsEscapes, next < text.endIndex, text[next] == "%" {
                     body.append("%")
                     index = text.index(after: next)
                     continue

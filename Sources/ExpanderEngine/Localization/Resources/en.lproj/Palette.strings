@@ -15,6 +15,7 @@
 "fillin.builder.type.area" = "Multi-Line";
 "fillin.builder.type.popup" = "Popup";
 "fillin.builder.type.part" = "Section";
+"fillin.builder.type.conditional" = "Conditional";
 "fillin.builder.name" = "Field Name";
 "fillin.builder.name.placeholder" = "e.g. Recipient Name";
 "fillin.builder.default" = "Default Value";
@@ -23,6 +24,8 @@
 "fillin.builder.includeByDefault" = "Include section by default";
 "fillin.builder.partContent" = "Section Content";
 "fillin.builder.partWarning" = "Section content cannot contain reserved markers (%@).";
+"fillin.builder.branches" = "Branches (Label: Content, one per line)";
+"fillin.builder.defaultBranch" = "Default Branch";
 "fillin.builder.preview" = "Generated macro";
 "fillin.builder.update" = "Update";
 "editor.fillin" = "Fill-In";
