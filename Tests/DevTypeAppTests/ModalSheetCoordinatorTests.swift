@@ -14,6 +14,18 @@ final class ModalSheetCoordinatorTests: XCTestCase {
         }
     }
 
+    /// The focused view, resolving a field editor to its owning control. Unlike
+    /// `ModalSheetKeyboardPolicy.focusedControl(in:)` (NSControl only) this also reports a
+    /// focused multi-line `NSTextView` such as the snippet replacement editor.
+    private func focusedView(in window: NSWindow) -> NSView? {
+        if let textView = window.firstResponder as? NSTextView,
+           textView.isFieldEditor,
+           let owner = textView.delegate as? NSView {
+            return owner
+        }
+        return window.firstResponder as? NSView
+    }
+
     private final class MarkedTextFormView: FormMultilineTextView {
         var simulatedHasMarkedText = false
 
@@ -812,7 +824,7 @@ final class ModalSheetCoordinatorTests: XCTestCase {
             "Active IME marked text must defer Tab to the input method"
         )
         XCTAssertEqual(hookInvocations, 0, "beforeTabTraversal must not run while IME has marked text")
-        XCTAssertTrue(ModalSheetKeyboardPolicy.focusedControl(in: imePanel) === imeView)
+        XCTAssertTrue(focusedView(in: imePanel) === imeView)
     }
 
     func testSnippetEditorReplacementAndMarkdownPreviewTabTraversalAndPlaceholders() throws {
@@ -870,7 +882,7 @@ final class ModalSheetCoordinatorTests: XCTestCase {
             )
         )
         XCTAssertTrue(
-            ModalSheetKeyboardPolicy.focusedControl(in: panel) === replacement,
+            focusedView(in: panel) === replacement,
             "Plain Tab inside replacementView with no active placeholders must keep focus in the editor"
         )
         XCTAssertEqual(replacement.string, "Hello\t", "Plain Tab inside replacementView must insert a literal tab")
@@ -886,7 +898,7 @@ final class ModalSheetCoordinatorTests: XCTestCase {
             )
         )
         XCTAssertTrue(
-            ModalSheetKeyboardPolicy.focusedControl(in: panel) === nextAfterReplacement,
+            focusedView(in: panel) === nextAfterReplacement,
             "Control-Tab inside replacementView must advance focus"
         )
         XCTAssertEqual(replacement.string, "Hello")
@@ -894,7 +906,7 @@ final class ModalSheetCoordinatorTests: XCTestCase {
         XCTAssertTrue(panel.makeFirstResponder(replacement))
         replacement.doCommand(by: #selector(NSResponder.insertBacktab(_:)))
         XCTAssertTrue(
-            ModalSheetKeyboardPolicy.focusedControl(in: panel) === previousBeforeReplacement,
+            focusedView(in: panel) === previousBeforeReplacement,
             "Shift-Tab inside replacementView must reverse focus"
         )
 
@@ -910,11 +922,11 @@ final class ModalSheetCoordinatorTests: XCTestCase {
         XCTAssertTrue(panel.makeFirstResponder(replacement))
 
         replacement.doCommand(by: #selector(NSResponder.insertTab(_:)))
-        XCTAssertTrue(ModalSheetKeyboardPolicy.focusedControl(in: panel) === replacement)
+        XCTAssertTrue(focusedView(in: panel) === replacement)
         XCTAssertEqual(replacement.selectedRange(), NSRange(location: 15, length: 4))
 
         replacement.doCommand(by: #selector(NSResponder.insertTab(_:)))
-        XCTAssertTrue(ModalSheetKeyboardPolicy.focusedControl(in: panel) === replacement)
+        XCTAssertTrue(focusedView(in: panel) === replacement)
         XCTAssertEqual(replacement.selectedRange(), NSRange(location: 28, length: 5))
 
         let afterPlaceholders = replacement.string
@@ -927,7 +939,7 @@ final class ModalSheetCoordinatorTests: XCTestCase {
             )
         )
         XCTAssertTrue(
-            ModalSheetKeyboardPolicy.focusedControl(in: panel) === replacement,
+            focusedView(in: panel) === replacement,
             "Tab after final macro placeholder must stay in replacementView"
         )
         XCTAssertEqual(replacement.string, afterPlaceholders + "\t")
@@ -973,14 +985,14 @@ final class ModalSheetCoordinatorTests: XCTestCase {
 
         preview.doCommand(by: #selector(NSResponder.insertTab(_:)))
         XCTAssertTrue(
-            ModalSheetKeyboardPolicy.focusedControl(in: panel) === nextAfterPreview,
+            focusedView(in: panel) === nextAfterPreview,
             "Tab inside markdownPreviewView must advance focus"
         )
 
         XCTAssertTrue(panel.makeFirstResponder(preview))
         preview.doCommand(by: #selector(NSResponder.insertBacktab(_:)))
         XCTAssertTrue(
-            ModalSheetKeyboardPolicy.focusedControl(in: panel) === previousBeforePreview,
+            focusedView(in: panel) === previousBeforePreview,
             "Shift-Tab inside markdownPreviewView must reverse focus"
         )
     }
