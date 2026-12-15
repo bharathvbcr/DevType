@@ -57,6 +57,7 @@ jobs:
     environment: release
     permissions:
       contents: write
+      pull-requests: write
       id-token: write
       attestations: write
     # Every step below assumes a strict tag ref (release name, notes file,
@@ -262,8 +263,8 @@ jobs:
 
       - name: Update Homebrew Cask
         # Advisory: the release is already public when this runs. A refused write to main
-        # (branch protection, a concurrent cask edit answering 409) must not turn a published
-        # release red; rerun Scripts/update-homebrew-cask.sh against main's cask instead.
+        # (branch protection, a concurrent cask edit answering 409) falls back to a pull
+        # request on chore/cask-<tag> and must not turn a published release red.
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -284,17 +285,52 @@ jobs:
           fi
           ./Scripts/update-homebrew-cask.sh "${GITHUB_REF_NAME}" dist "${CASK}"
           ENCODED="$(base64 < "${CASK}" | tr -d '\n')"
+          COMMIT_MSG="chore(cask): update devtype to ${GITHUB_REF_NAME}"
           PUT_ARGS=(
-            -f message="chore(cask): update devtype to ${GITHUB_REF_NAME}"
+            -f message="${COMMIT_MSG}"
             -f content="${ENCODED}"
             -f branch="main"
           )
           if [[ -n "${CURRENT_SHA}" ]]; then
             PUT_ARGS+=(-f sha="${CURRENT_SHA}")
           fi
-          if ! gh api --method PUT "repos/${GH_REPO}/contents/Casks/devtype.rb" "${PUT_ARGS[@]}" > /dev/null; then
-            echo "::warning::could not update Casks/devtype.rb on main; the published release is unaffected"
-            exit 1
+          if gh api --method PUT "repos/${GH_REPO}/contents/Casks/devtype.rb" "${PUT_ARGS[@]}" > /dev/null; then
+            exit 0
+          fi
+
+          PR_BRANCH="chore/cask-${GITHUB_REF_NAME}"
+          echo "::warning::could not update Casks/devtype.rb directly on main; falling back to pull request branch ${PR_BRANCH}"
+          if ! gh api "repos/${GH_REPO}/git/ref/heads/${PR_BRANCH}" > /dev/null 2>&1; then
+            MAIN_SHA="$(gh api "repos/${GH_REPO}/git/ref/heads/main" --jq '.object.sha')"
+            gh api --method POST "repos/${GH_REPO}/git/refs" \
+              -f ref="refs/heads/${PR_BRANCH}" \
+              -f sha="${MAIN_SHA}" > /dev/null
+          fi
+
+          BRANCH_SHA=""
+          if BRANCH_JSON="$(gh api "repos/${GH_REPO}/contents/Casks/devtype.rb?ref=${PR_BRANCH}" 2>/dev/null)"; then
+            BRANCH_SHA="$(jq -r '.sha // empty' <<<"${BRANCH_JSON}")"
+          fi
+          BRANCH_PUT_ARGS=(
+            -f message="${COMMIT_MSG}"
+            -f content="${ENCODED}"
+            -f branch="${PR_BRANCH}"
+          )
+          if [[ -n "${BRANCH_SHA}" ]]; then
+            BRANCH_PUT_ARGS+=(-f sha="${BRANCH_SHA}")
+          fi
+          gh api --method PUT "repos/${GH_REPO}/contents/Casks/devtype.rb" "${BRANCH_PUT_ARGS[@]}" > /dev/null
+
+          EXISTING_PR="$(gh pr list --repo "${GH_REPO}" --head "${PR_BRANCH}" --base main --state open --json url --jq '.[0].url // empty')"
+          if [[ -n "${EXISTING_PR}" ]]; then
+            echo "updated existing Homebrew Cask pull request: ${EXISTING_PR}"
+          else
+            gh pr create \
+              --repo "${GH_REPO}" \
+              --base main \
+              --head "${PR_BRANCH}" \
+              --title "${COMMIT_MSG}" \
+              --body "Automated Homebrew Cask update for published release \`${GITHUB_REF_NAME}\` after direct write to \`main\` was rejected."
           fi
 
       - name: Clean up signing keychain and credentials

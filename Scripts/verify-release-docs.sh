@@ -3,17 +3,18 @@
 # docs/capabilities.json. Runs completely offline using POSIX tools + Python 3.
 #
 # Usage:
-#   Scripts/verify-release-docs.sh [--tag vMAJOR.MINOR.PATCH] [repo-root]
+#   Scripts/verify-release-docs.sh [--tag vMAJOR.MINOR.PATCH] [--check-cask-parity] [repo-root]
 set -euo pipefail
 
 die() { echo "error: $*" >&2; exit 1; }
 
 usage() {
-  echo "usage: $0 [--tag vMAJOR.MINOR.PATCH] [repo-root]" >&2
+  echo "usage: $0 [--tag vMAJOR.MINOR.PATCH] [--check-cask-parity] [repo-root]" >&2
   exit 64
 }
 
 TAG=""
+CHECK_CASK_PARITY="0"
 ROOT=""
 
 while [[ $# -gt 0 ]]; do
@@ -22,6 +23,10 @@ while [[ $# -gt 0 ]]; do
       [[ $# -ge 2 ]] || usage
       TAG="$2"
       shift 2
+      ;;
+    --check-cask-parity)
+      CHECK_CASK_PARITY="1"
+      shift
       ;;
     -h|--help)
       usage
@@ -43,7 +48,12 @@ ROOT="${ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 MANIFEST="${ROOT}/docs/capabilities.json"
 [[ -f "${MANIFEST}" ]] || die "capabilities manifest not found: ${MANIFEST}"
 
-python3 - "${ROOT}" "${TAG}" <<'PY'
+LATEST_TAG=""
+if git -C "${ROOT}" rev-parse --git-dir >/dev/null 2>&1; then
+  LATEST_TAG="$(git -C "${ROOT}" tag --merged HEAD --sort=-v:refname 'v[0-9]*.[0-9]*.[0-9]*' 2>/dev/null | sed -n '1p' || true)"
+fi
+
+python3 - "${ROOT}" "${TAG}" "${CHECK_CASK_PARITY}" "${LATEST_TAG}" <<'PY'
 from __future__ import annotations
 
 import json
@@ -53,6 +63,8 @@ import sys
 
 root = pathlib.Path(sys.argv[1])
 tag = sys.argv[2]
+check_cask_parity = sys.argv[3] == "1"
+latest_tag = sys.argv[4]
 errors: list[str] = []
 
 
@@ -261,6 +273,47 @@ if changelog_path.is_file():
     changelog = changelog_path.read_text(encoding="utf-8")
     if f"## [{version}]" not in changelog:
         fail(f"CHANGELOG.md omits release heading '## [{version}]'")
+
+# 4. Validate Homebrew Cask version parity
+cask_path = root / "Casks/devtype.rb"
+if check_cask_parity or (not tag and cask_path.is_file()):
+    cask_text = read_text("Casks/devtype.rb")
+    if cask_text is not None:
+        cask_match = re.search(r'^\s*version\s+"(\d+\.\d+\.\d+)"\s*$', cask_text, re.MULTILINE)
+        if not cask_match:
+            fail("Casks/devtype.rb: missing or invalid SemVer version stanza")
+        else:
+            cask_version = cask_match.group(1)
+            if check_cask_parity:
+                if isinstance(version, str) and cask_version != version:
+                    fail(
+                        f"Casks/devtype.rb version '{cask_version}' does not match "
+                        f"docs/capabilities.json version '{version}'"
+                    )
+            else:
+                if latest_tag and re.fullmatch(r"v\d+\.\d+\.\d+", latest_tag):
+                    latest_tag_version = latest_tag[1:]
+                    if cask_version != latest_tag_version:
+                        fail(
+                            f"Casks/devtype.rb version '{cask_version}' does not match "
+                            f"latest reachable release tag '{latest_tag}'"
+                        )
+                if isinstance(version, str) and cask_version != version:
+                    cask_tuple = tuple(int(p) for p in cask_version.split("."))
+                    manifest_tuple = tuple(int(p) for p in version.split("."))
+                    if cask_tuple < manifest_tuple:
+                        print(
+                            f"warning: Casks/devtype.rb ({cask_version}) lags "
+                            f"docs/capabilities.json ({version}); Homebrew Cask updates "
+                            "after a tagged GitHub Release publishes",
+                            file=sys.stderr,
+                        )
+                    else:
+                        print(
+                            f"warning: Casks/devtype.rb ({cask_version}) differs from "
+                            f"docs/capabilities.json ({version})",
+                            file=sys.stderr,
+                        )
 
 if errors:
     for err in errors:
