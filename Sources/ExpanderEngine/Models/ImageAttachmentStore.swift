@@ -264,30 +264,42 @@ public final class ImageAttachmentStore {
         lock.unlock()
     }
 
-    /// §3.7: point the store at the directory beside `libraryFileURL`, optionally
+    /// §3.7: point the store at the `Images/` directory for `location`, optionally
     /// copying any images that lived beside the previous library. Called by
-    /// `SnippetStore.relocate` so images follow the library to and from iCloud.
+    /// `SnippetStore` during relocation and migration so images follow the library.
     /// A store constructed with an explicit directory ignores this.
     @discardableResult
     public func adoptLibraryLocation(
-        _ libraryFileURL: URL,
+        _ location: LibraryLocation,
         migratingFrom oldImagesDirectory: URL? = nil,
         migrate: Bool = true
     ) -> ImageMigrationResult {
-        let target = libraryFileURL
-            .deletingLastPathComponent()
-            .appendingPathComponent("Images", isDirectory: true)
+        adoptImagesDirectory(
+            location.imagesDirectory,
+            migratingFrom: oldImagesDirectory,
+            migrate: migrate
+        )
+    }
+
+    /// Points the store at an explicit `Images/` directory, optionally copying
+    /// images from `oldImagesDirectory`.
+    @discardableResult
+    public func adoptImagesDirectory(
+        _ targetImagesDirectory: URL,
+        migratingFrom oldImagesDirectory: URL? = nil,
+        migrate: Bool = true
+    ) -> ImageMigrationResult {
         let previous = oldImagesDirectory ?? resolvedDirectory()
 
         lock.lock()
         let isPinned = explicitDirectory != nil
-        if !isPinned { overrideDirectory = target }
+        if !isPinned { overrideDirectory = targetImagesDirectory }
         lock.unlock()
         guard !isPinned else { return ImageMigrationResult() }
 
         let migration: ImageMigrationResult
-        if migrate && previous.standardizedFileURL.path != target.standardizedFileURL.path {
-            migration = stageImageMigration(from: previous, to: target)
+        if migrate && previous.standardizedFileURL.path != targetImagesDirectory.standardizedFileURL.path {
+            migration = stageImageMigration(from: previous, to: targetImagesDirectory)
         } else {
             migration = ImageMigrationResult()
         }
@@ -295,9 +307,26 @@ public final class ImageAttachmentStore {
         NotificationCenter.default.post(
             name: Self.didChangeDirectoryNotification,
             object: self,
-            userInfo: ["directory": target]
+            userInfo: ["directory": targetImagesDirectory]
         )
         return migration
+    }
+
+    /// Source-compatible forwarding overload for callers passing a raw library URL.
+    /// Resolves through `LibraryLocation.resolve(from:)` so directory libraries and
+    /// `.devtype` packages keep their own `Images/` folder instead of stripping the
+    /// last path component.
+    @discardableResult
+    public func adoptLibraryLocation(
+        _ libraryFileURL: URL,
+        migratingFrom oldImagesDirectory: URL? = nil,
+        migrate: Bool = true
+    ) -> ImageMigrationResult {
+        adoptLibraryLocation(
+            LibraryLocation.resolve(from: libraryFileURL),
+            migratingFrom: oldImagesDirectory,
+            migrate: migrate
+        )
     }
 
     /// Stages image copies into `target` before relocation commits. Rolls back any
