@@ -28,6 +28,8 @@
 "secrets.lockStatus.disabled" = "認証オフ";
 "secrets.lockStatus.unavailable" = "認証を利用できません";
 "secrets.lockStatus.axLabel" = "認証ステータス";
+"secrets.ax.vaultUnlocked" = "シークレットボールトのロックを %@ 秒間解除しました。";
+"secrets.ax.vaultLocked" = "シークレットボールトがロックされました。";
 "secrets.protection.title" = "ボールト保護";
 "secrets.protection.openPreferences" = "環境設定を開く…";
 "secrets.setup.title" = "ボールトのセットアップを完了";
@@ -60,6 +62,8 @@
 "secrets.value.revealed" = "値が画面に表示されています。";
 "secrets.value.concealed" = "シークレットの値は非表示です。";
 "secrets.value.keep" = "空欄のままにすると保存済みの値が維持されます。";
+"secrets.value.reveal.biometryHelp" = "保存されたシークレットの値を表示するには %@ が必要です。";
+"secrets.value.reveal.passwordHelp" = "保存されたシークレットの値を表示するにはログインパスワードが必要です。";
 "secrets.empty.title" = "シークレットがありません";
 "secrets.empty.subtitle" = "パスワードやトークンをここに保管し、このウインドウまたはメニューバーからコピーします。";
 "secrets.empty.noMatch.title" = "一致するシークレットがありません";

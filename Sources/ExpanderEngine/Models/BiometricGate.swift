@@ -409,8 +409,9 @@ public final class LocalAuthenticationAuthenticator: BiometricAuthenticating {
         case .userCancel, .appCancel, .systemCancel:
             return .cancelled
         case .authenticationFailed:
-            // The finger did not match and macOS already said so in its own UI.
-            return .cancelled
+            // Biometric retries exhausted or failed: surface as a failure so VoiceOver and the UI
+            // report why authentication did not succeed, while user dismissals stay silent.
+            return .failed(error.localizedDescription)
         case .userFallback:
             // Reached only when the password escalation itself was declined or unavailable;
             // treated as a cancel so it cannot be mistaken for an authorization.

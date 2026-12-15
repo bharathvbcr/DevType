@@ -150,7 +150,8 @@ enum ToastPanel {
         symbol: String = "checkmark.circle.fill",
         tone: Tone = .info,
         duration: TimeInterval? = nil,
-        preempt: Bool = false
+        preempt: Bool = false,
+        announce: Bool = true
     ) {
         let resolved = duration ?? self.duration(for: message, detail: detail)
         guard Thread.isMainThread else {
@@ -161,7 +162,8 @@ enum ToastPanel {
                     symbol: symbol,
                     tone: tone,
                     duration: resolved,
-                    preempt: preempt
+                    preempt: preempt,
+                    announce: announce
                 )
             }
             return
@@ -171,7 +173,13 @@ enum ToastPanel {
         // non-activating and `ignoresMouseEvents`, so VoiceOver never moves focus to it — an
         // announcement is the only way a screen-reader user learns the action succeeded, and
         // toasts are the app's primary transient feedback across every surface.
-        DevTypeAccessibility.announce([message, detail].compactMap { $0 }.joined(separator: ". "))
+        if announce {
+            let spoken = SecretVaultAccessibilityCoordinator.composeMessage(message, detail: detail)
+            if !SecretVaultAccessibilityCoordinator.shared.shouldSuppressToastAnnouncement(spoken) {
+                DevTypeAccessibility.announce(spoken)
+            }
+            SecretVaultAccessibilityCoordinator.shared.noteToastAnnouncement(spoken)
+        }
 
         let pending = Pending(
             message: message,

@@ -3197,7 +3197,7 @@ final class EmptyStateView: NSView {
     private let badge: IconBadgeView
     private let titleLabel = DevTypeTheme.makeLabel("", style: .body, weight: .semibold, color: DevTypeTheme.textSecondary)
     private let subtitleLabel = DevTypeTheme.makeLabel("", style: .caption2, color: DevTypeTheme.textTertiary, wrapping: true)
-    private let ctaButton = CapsuleButton(title: "", symbol: "plus", style: .primary, target: nil, action: nil)
+    let ctaButton = CapsuleButton(title: "", symbol: "plus", style: .primary, target: nil, action: nil)
 
     /// - Parameters:
     ///   - symbol: the badge glyph. The only thing the two managers disagree about.

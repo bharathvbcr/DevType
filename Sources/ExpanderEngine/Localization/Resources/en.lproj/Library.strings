@@ -28,6 +28,8 @@
 "secrets.lockStatus.disabled" = "Auth off";
 "secrets.lockStatus.unavailable" = "Auth unavailable";
 "secrets.lockStatus.axLabel" = "Authentication status";
+"secrets.ax.vaultUnlocked" = "Secrets vault unlocked for %@ seconds.";
+"secrets.ax.vaultLocked" = "Secrets vault locked.";
 "secrets.protection.title" = "Vault Protection";
 "secrets.protection.openPreferences" = "Open Preferences…";
 "secrets.setup.title" = "Finish Vault Setup";
@@ -60,6 +62,8 @@
 "secrets.value.revealed" = "The value is visible on screen.";
 "secrets.value.concealed" = "The secret value is hidden.";
 "secrets.value.keep" = "Leave this blank to keep the stored value.";
+"secrets.value.reveal.biometryHelp" = "Requires %@ to reveal the stored secret value.";
+"secrets.value.reveal.passwordHelp" = "Requires your login password to reveal the stored secret value.";
 "secrets.empty.title" = "No secrets yet";
 "secrets.empty.subtitle" = "Keep a password or token here, then copy it from this window or the menu bar.";
 "secrets.empty.noMatch.title" = "No matching secrets";
