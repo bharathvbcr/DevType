@@ -347,4 +347,88 @@ final class FillInLivePreviewAndBuilderTests: XCTestCase {
         XCTAssertNil(expanded.failure)
         XCTAssertEqual(expanded.text, "typed / free / typed")
     }
+
+    func testLocateTokenParsesInlineDefaultFillPopupsAndRoundTripsWithoutDuplicates() throws {
+        let samples: [(token: String, expected: FillInSpec, canonical: String)] = [
+            (
+                "%fillpopup:name=When:default=today:tomorrow:next week%",
+                FillInSpec(kind: .popup, name: "When", defaultValue: "today", options: ["today", "tomorrow", "next week"]),
+                "%fillpopup:name=When:today:tomorrow:next week:default=today%"
+            ),
+            (
+                "%fillpopup:name=When:yesterday:default=today:tomorrow%",
+                FillInSpec(kind: .popup, name: "When", defaultValue: "today", options: ["yesterday", "today", "tomorrow"]),
+                "%fillpopup:name=When:yesterday:today:tomorrow:default=today%"
+            ),
+            (
+                "%fillpopup:default=today:tomorrow%",
+                FillInSpec(kind: .popup, name: "", defaultValue: "today", options: ["today", "tomorrow"]),
+                "%fillpopup:name=:today:tomorrow:default=today%"
+            )
+        ]
+
+        for sample in samples {
+            let body = "Ship \(sample.token)!"
+            let prefixLen = ("Ship " as NSString).length
+            let tokenLen = (sample.token as NSString).length
+
+            let located = try XCTUnwrap(
+                FillInBuilder.locateToken(in: body, caretUTF16: prefixLen + tokenLen / 2),
+                "Expected to locate \(sample.token)"
+            )
+            XCTAssertEqual(located.range, NSRange(location: prefixLen, length: tokenLen))
+            XCTAssertEqual(located.spec, sample.expected)
+            let rebuilt = try located.spec.buildToken()
+            XCTAssertEqual(rebuilt, sample.canonical)
+            XCTAssertEqual(
+                MacroParser.parse(rebuilt),
+                [.fillPopup(name: sample.expected.name, options: sample.expected.options, defaultValue: sample.expected.defaultValue)]
+            )
+        }
+    }
+
+    func testTEImporterRoundTripsInlineDefaultFillPopupSnippet() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-te-inline-popup-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+
+        let plist: [String: Any] = [
+            "name": "TextExpander Popups",
+            "uuidString": UUID().uuidString,
+            "snippetPlists": [
+                [
+                    "uuidString": UUID().uuidString,
+                    "abbreviation": ";ship",
+                    "plainText": "Shipping %fillpopup:name=When:yesterday:default=today:tomorrow%.",
+                    "label": "Shipping ETA",
+                    "snippetType": 0,
+                    "abbreviationMode": 0,
+                    "creationDate": Date(),
+                    "modificationDate": Date()
+                ]
+            ]
+        ]
+        let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        try data.write(to: dir.appendingPathComponent("group_1.xml"))
+
+        let imported = try TEImporter.importFolder(dir)
+        let snippet = try XCTUnwrap(imported.groups.flatMap(\.snippets).first { $0.triggerKeyword == ";ship" })
+        let context = MacroRenderContext(clipboardText: "")
+
+        let probe = MacroRenderer.expand(content: snippet.replacementText, context: context)
+        XCTAssertTrue(probe.needsFillIn)
+        XCTAssertEqual(
+            probe.fillFields,
+            [FillField(id: 0, name: "When", kind: .popup(options: ["yesterday", "today", "tomorrow"]), defaultValue: "today")]
+        )
+
+        let defaultPreview = MacroRenderer.preview(content: snippet.replacementText, fillValues: [:], context: context)
+        XCTAssertNil(defaultPreview.failure)
+        XCTAssertEqual(defaultPreview.text, "Shipping today.")
+
+        let expanded = MacroRenderer.expand(content: snippet.replacementText, fillValues: [0: "tomorrow"], context: context)
+        XCTAssertNil(expanded.failure)
+        XCTAssertEqual(expanded.text, "Shipping tomorrow.")
+    }
 }
