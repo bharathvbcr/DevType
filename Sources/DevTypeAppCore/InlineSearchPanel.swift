@@ -91,6 +91,8 @@ enum InlineSearchPanel {
     enum CopyCommandDispatch: Equatable {
         case copyText(String)
         case navigate(PaletteNavigateAction)
+        case togglePauseSpeaking
+        case stopSpeaking
         case ignore
     }
 
@@ -103,8 +105,12 @@ enum InlineSearchPanel {
             return insertText.isEmpty ? .ignore : .copyText(insertText)
         case .navigate(let target):
             return .navigate(target)
-        case .ai, .aiCustom, .textOp, .count, .undoAI, .voiceDictation, .speakSelection, .stopSpeaking,
-             .togglePauseSpeaking, .openTranscriptionStudio:
+        case .togglePauseSpeaking:
+            return .togglePauseSpeaking
+        case .stopSpeaking:
+            return .stopSpeaking
+        case .ai, .aiCustom, .textOp, .count, .undoAI, .voiceDictation, .speakSelection,
+             .openTranscriptionStudio:
             return .ignore
         }
     }

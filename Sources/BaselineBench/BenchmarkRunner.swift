@@ -53,6 +53,11 @@ enum BenchmarkRunner {
             warmupRounds: options.warmupRounds,
             measuredRounds: options.rounds
         )
+        let liveSchedule = LiveExpansionPlanner.schedule(
+            surfaces: options.surfaces,
+            warmupRounds: options.warmupRounds,
+            measuredRounds: options.rounds
+        )
         let env = SystemProbe.environmentMetadata(isolationLabel: "dry-run")
         let sha = SystemProbe.gitCommitSHA(repoPath: options.repoPath)
         print("BaselineBench DRY RUN")
@@ -62,6 +67,7 @@ enum BenchmarkRunner {
         print("  layout:   \(env.keyboardLayout)")
         print("  surfaces: \(options.surfaces.map(\.rawValue).joined(separator: ", "))")
         print("  trials:   \(schedule.count) total (\(options.warmupRounds) warmup + \(options.rounds) measured ABBA rounds/surface)")
+        print("  scenarios: \(LiveExpansionScenarioID.allCases.map(\.rawValue).joined(separator: ", ")) (\(liveSchedule.count) live expansion trials)")
         print("  gui:      windowServer=\(SystemProbe.hasInteractiveWindowServer()) tcc=\(SystemProbe.hasAccessibilityAndPostAccess())")
         return 0
     }
@@ -177,6 +183,27 @@ enum BenchmarkRunner {
             ))
         }
 
+        let liveExpansionResults: [LiveExpansionScenarioResult]
+        do {
+            liveExpansionResults = try LiveExpansionDriver.run(
+                surfaces: options.surfaces,
+                warmupRounds: options.warmupRounds,
+                measuredRounds: options.rounds,
+                poster: poster,
+                rng: &rng,
+                driverFactory: makeDriver(for:)
+            )
+        } catch {
+            fputs("error: live expansion benchmark failed: \(error)\n", stderr)
+            return 1
+        }
+        let liveMetrics = LiveExpansionMetricsBuilder.buildMetrics(from: liveExpansionResults)
+        for metricID in liveMetrics.keys.sorted() {
+            if let metric = liveMetrics[metricID] {
+                print(metric.formatBenchResultLine(id: metricID))
+            }
+        }
+
         let devRss = SystemProbe.devTypePID().flatMap(SystemProbe.residentMemoryMB) ?? 0.0
         let baselineRss = SystemProbe.baselineDaemonRSSMB()
         let memory = MemoryMetrics(
@@ -184,11 +211,25 @@ enum BenchmarkRunner {
             macOSBaselineDaemonRssMB: baselineRss
         )
 
-        let (scoredSurfaces, summary) = RegressionGate.summarize(
+        var (scoredSurfaces, summary) = RegressionGate.summarize(
             surfaces: surfaceResults,
             memory: memory,
             thresholds: options.thresholds
         )
+        for scenarioResult in liveExpansionResults {
+            if scenarioResult.attempted <= 0 || scenarioResult.deliveryRate < options.thresholds.minDevTypeDeliveryRate {
+                summary.gatePassed = false
+                summary.violations.append(
+                    "[live_scenario_delivery] \(scenarioResult.surface.rawValue)/\(scenarioResult.scenario.rawValue): delivery \(scenarioResult.delivered)/\(scenarioResult.attempted)"
+                )
+            }
+            if scenarioResult.stageLatenciesMs.p50.total <= 0 {
+                summary.gatePassed = false
+                summary.violations.append(
+                    "[live_scenario_no_trace] \(scenarioResult.surface.rawValue)/\(scenarioResult.scenario.rawValue): missing ExpansionTrace.StageDurations"
+                )
+            }
+        }
 
         let iso = ISO8601DateFormatter()
         let report = BaselineBenchmarkReport(
@@ -207,7 +248,9 @@ enum BenchmarkRunner {
             thresholds: options.thresholds,
             surfaces: scoredSurfaces,
             memory: memory,
-            summary: summary
+            summary: summary,
+            liveExpansions: liveExpansionResults,
+            metrics: liveMetrics
         )
 
         do {

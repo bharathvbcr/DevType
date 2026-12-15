@@ -72,6 +72,7 @@
 "status.secure.copyHelp" = "Secure Input is active. Click %@ to open Search Secrets, choose a secret, then press ⌘V in the password field. Right-click or Control-click for the DevType menu. Typed expansion stays paused.";
 "status.speaking" = "Speaking";
 "status.speaking.stopHelp" = "DevType is speaking. Click %@ to stop playback immediately. Right-click or Control-click for the DevType menu.";
+"status.speaking.pausedStopHelp" = "Speech playback is paused. Click %@ to stop playback immediately. Right-click or Control-click for the DevType menu.";
 "status.needsPermissions" = "Needs Permissions";
 "status.tapFailed" = "Tap Failed";
 "status.injectIssue" = "Inject Issue";

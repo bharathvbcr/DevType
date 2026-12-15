@@ -446,6 +446,7 @@
 "prefs.voice.speech.hint" = "オンデバイス音声出力に使用するローカル macOS 音声と話し方を設定します。ネットワークには何も送信されません。";
 "prefs.voice.speech.voice" = "音声";
 "prefs.voice.speech.voice.systemDefault" = "システムデフォルト";
+"prefs.voice.speech.section.novelty" = "ノベルティ音声";
 "prefs.voice.speech.quality.enhanced" = "拡張";
 "prefs.voice.speech.quality.premium" = "プレミアム";
 "prefs.voice.speech.autoDetectLanguage" = "言語に応じて音声を自動切り替え";

@@ -101,6 +101,7 @@
 "voice.error.synthesisInputTooLarge" = "Text is too long to read aloud";
 "voice.error.synthesisVoiceNotPermitted" = "No permitted on-device Apple voice is available";
 "voice.error.synthesisFailed" = "Could not start Read Aloud";
+"voice.error.synthesisOutputInterrupted" = "Read Aloud stopped because the audio output changed";
 "voice.hud.announced.lockedHandsFree" = "Locked in Hands-Free mode";
 "voice.hud.announced.dictationCancelled" = "Dictation cancelled";
 "voice.hud.announced.speechStopped" = "Speech stopped";

@@ -110,7 +110,7 @@ struct StatusItemPresentation {
         display: EngineDisplayStatus,
         snapshot: PermissionSnapshot,
         isSecureInputActive: Bool,
-        isSpeaking: Bool = false,
+        speechState: SpeechPlaybackState = .idle,
         isFrontmostAppMuted: Bool = false,
         urgentInject: Bool,
         libraryUnhealthy: Bool,
@@ -133,11 +133,20 @@ struct StatusItemPresentation {
         )
         statusName = enginePresentation.statusName
         statusColor = Self.statusColor(for: display, urgent: urgent, isFrontmostAppMuted: isMutedActive)
-        headerStatusName = isSpeaking ? loc.s("status.speaking") : statusName
-        headerStatusColor = isSpeaking ? DevTypeTheme.statusBlue : statusColor
+        switch speechState {
+        case .idle:
+            headerStatusName = statusName
+            headerStatusColor = statusColor
+        case .speaking:
+            headerStatusName = loc.s("status.speaking")
+            headerStatusColor = DevTypeTheme.statusBlue
+        case .paused:
+            headerStatusName = loc.s("status.paused")
+            headerStatusColor = DevTypeTheme.statusGray
+        }
         needsAttention = display.requiresAction || urgent
         offersCopySecret = isSecureInputActive
-        offersStopSpeaking = !isSecureInputActive && isSpeaking
+        offersStopSpeaking = !isSecureInputActive && speechState.isActive
         accessibilityLabel = loc.s("ax.status.item")
 
         if offersCopySecret {
@@ -160,10 +169,15 @@ struct StatusItemPresentation {
                 : help
         } else if offersStopSpeaking {
             let action = loc.s("menu.stopSpeaking")
+            let isPaused = speechState == .paused
+            let symbolName = isPaused ? "pause.circle" : "speaker.wave.2.fill"
             title = " \(action)"
-            image = DevTypeTheme.menuIcon("speaker.wave.2.fill", description: action)
+            image = DevTypeTheme.menuIcon(symbolName, description: action)
                 ?? DevTypeTheme.statusItemImage(badge: nil, highlighted: highlighted, accessibilityLabel: action)
-            let help = loc.s("status.speaking.stopHelp", action)
+            let help = loc.s(
+                isPaused ? "status.speaking.pausedStopHelp" : "status.speaking.stopHelp",
+                action
+            )
             let showsSeparateDiagnosis = needsAttention && enginePresentation.toolTip != help
             toolTip = showsSeparateDiagnosis ? "\(help)\n\(enginePresentation.toolTip)" : help
             accessibilityValue = action
@@ -253,26 +267,26 @@ struct StatusItemPresentation {
 struct StatusItemContext {
     private(set) var menuIsOpen = false
     private(set) var offersCopySecret = false
-    private(set) var isSpeaking = false
+    private(set) var speechState: SpeechPlaybackState = .idle
 
     /// Copy Secret retains priority over Stop Speaking when Secure Input is active.
     var offersStopSpeaking: Bool {
-        !offersCopySecret && isSpeaking
+        !offersCopySecret && speechState.isActive
     }
 
-    mutating func refresh(secureInputActive: Bool, isSpeaking: Bool = false) {
+    mutating func refresh(secureInputActive: Bool, speechState: SpeechPlaybackState = .idle) {
         offersCopySecret = secureInputActive || (menuIsOpen && offersCopySecret)
-        self.isSpeaking = isSpeaking
+        self.speechState = speechState
     }
 
-    mutating func openMenu(secureInputActive: Bool, isSpeaking: Bool = false) {
+    mutating func openMenu(secureInputActive: Bool, speechState: SpeechPlaybackState = .idle) {
         menuIsOpen = true
-        refresh(secureInputActive: secureInputActive, isSpeaking: isSpeaking)
+        refresh(secureInputActive: secureInputActive, speechState: speechState)
     }
 
-    mutating func closeMenu(secureInputActive: Bool, isSpeaking: Bool = false) {
+    mutating func closeMenu(secureInputActive: Bool, speechState: SpeechPlaybackState = .idle) {
         menuIsOpen = false
-        refresh(secureInputActive: secureInputActive, isSpeaking: isSpeaking)
+        refresh(secureInputActive: secureInputActive, speechState: speechState)
     }
 }
 
