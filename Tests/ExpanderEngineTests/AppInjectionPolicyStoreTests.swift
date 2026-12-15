@@ -144,4 +144,104 @@ final class AppInjectionPolicyStoreTests: XCTestCase {
         store.removePolicy(for: "com.example.App")
         XCTAssertEqual(notifications, 3)
     }
+
+    func testFreshInstallDefaultsPostPasteActionModeToCursorOnly() throws {
+        let (dir, url) = try makeTempStoreURL()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = AppInjectionPolicyStore(fileURL: url)
+        XCTAssertEqual(AppInjectionPolicyStore.persistenceSchemaVersion, 2)
+        XCTAssertEqual(store.resolvedPolicy(for: nil).postPasteActions, .cursorOnly)
+        XCTAssertEqual(store.resolvedPolicy(for: "com.google.Chrome").postPasteActions, .cursorOnly)
+        XCTAssertEqual(store.resolvedPolicy(for: "com.microsoft.VSCode").postPasteActions, .cursorOnly)
+        XCTAssertEqual(store.resolvedPolicy(for: "com.apple.Terminal").postPasteActions, .cursorOnly)
+    }
+
+    func testMigratesV1SchemaToV2WithoutDataLoss() throws {
+        let (dir, url) = try makeTempStoreURL()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let v1JSON = """
+        {
+          "version": 1,
+          "globalPolicy": {
+            "backend": "clipboard",
+            "pasteShortcut": { "keyCode": 9, "modifiers": { "rawValue": 10 } }
+          },
+          "appPolicies": {
+            "com.utmapp.UTM": {
+              "backend": "unicode"
+            },
+            "com.googlecode.iterm2": {
+              "backend": "clipboard",
+              "pasteShortcut": { "keyCode": 9, "modifiers": { "rawValue": 9 } }
+            }
+          }
+        }
+        """
+        try Data(v1JSON.utf8).write(to: url, options: .atomic)
+
+        let store = AppInjectionPolicyStore(fileURL: url)
+        let ctrlShiftV = PasteShortcut(keyCode: UInt32(kVK_ANSI_V), modifiers: [.control, .shift])
+        let shiftCmdV = PasteShortcut(keyCode: UInt32(kVK_ANSI_V), modifiers: [.shift, .command])
+
+        XCTAssertEqual(store.globalPolicy().backend, .clipboard)
+        XCTAssertEqual(store.globalPolicy().pasteShortcut, ctrlShiftV)
+        XCTAssertEqual(store.resolvedPolicy(for: nil).postPasteActions, .cursorOnly)
+        XCTAssertEqual(store.resolvedPolicy(for: "com.utmapp.UTM").backend, .unicode)
+        XCTAssertEqual(store.resolvedPolicy(for: "com.utmapp.UTM").pasteShortcut, ctrlShiftV)
+        XCTAssertEqual(store.resolvedPolicy(for: "com.utmapp.UTM").postPasteActions, .cursorOnly)
+        XCTAssertEqual(store.resolvedPolicy(for: "com.googlecode.iterm2").pasteShortcut, shiftCmdV)
+        XCTAssertEqual(store.resolvedPolicy(for: "com.googlecode.iterm2").postPasteActions, .cursorOnly)
+
+        // Writing a new rule upgrades the persisted file to schema v2 while preserving existing rules.
+        store.setPolicy(
+            AppInjectionPolicy(backend: .auto, postPasteActions: .cursorAndTrailingKeys),
+            for: "com.microsoft.VSCode"
+        )
+        let writtenData = try Data(contentsOf: url)
+        let jsonObject = try JSONSerialization.jsonObject(with: writtenData) as? [String: Any]
+        XCTAssertEqual(jsonObject?["version"] as? Int, 2)
+
+        let reloaded = AppInjectionPolicyStore(fileURL: url)
+        XCTAssertEqual(reloaded.resolvedPolicy(for: "com.utmapp.UTM").backend, .unicode)
+        XCTAssertEqual(reloaded.resolvedPolicy(for: "com.googlecode.iterm2").pasteShortcut, shiftCmdV)
+        XCTAssertEqual(
+            reloaded.resolvedPolicy(for: "com.microsoft.VSCode").postPasteActions,
+            .cursorAndTrailingKeys
+        )
+    }
+
+    func testPerAppPostPasteActionModeResolutionPrecedence() throws {
+        let (dir, url) = try makeTempStoreURL()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = AppInjectionPolicyStore(fileURL: url)
+        store.setGlobalPolicy(AppInjectionPolicy(backend: .auto, postPasteActions: .disabled))
+        store.setPolicy(
+            AppInjectionPolicy(backend: .unicode, postPasteActions: nil),
+            for: "com.utmapp.UTM"
+        )
+        store.setPolicy(
+            AppInjectionPolicy(backend: .auto, postPasteActions: .cursorAndTrailingKeys),
+            for: "com.apple.Terminal"
+        )
+        store.setPolicy(
+            AppInjectionPolicy(backend: .auto, postPasteActions: .cursorOnly),
+            for: "com.google.Chrome"
+        )
+
+        // Unconfigured app inherits global (.disabled).
+        XCTAssertEqual(store.resolvedPolicy(for: "com.tinyspeck.slackmacgap").postPasteActions, .disabled)
+        // Per-app rule with nil postPasteActions inherits global (.disabled).
+        XCTAssertEqual(store.resolvedPolicy(for: "com.utmapp.UTM").postPasteActions, .disabled)
+        // Explicit per-app overrides take precedence over global.
+        XCTAssertEqual(store.resolvedPolicy(for: "com.apple.Terminal").postPasteActions, .cursorAndTrailingKeys)
+        XCTAssertEqual(store.resolvedPolicy(for: "com.google.Chrome").postPasteActions, .cursorOnly)
+        // Chromium PWA canonicalizes to Chrome's per-app rule.
+        XCTAssertEqual(
+            store.resolvedPolicy(for: "com.google.Chrome.app.abc123").postPasteActions,
+            .cursorOnly
+        )
+    }
 }

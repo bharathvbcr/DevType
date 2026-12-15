@@ -6,10 +6,14 @@ import Foundation
 /// Unifies what used to be split between `TextInjectionPipeline.finishPasteDelivery` and
 /// `TextInjectionPipeline.scheduleDeferredPasteReverify`:
 /// - Confirmed `.delivered` pastes dispatch cursor placement and trailing keys immediately.
-/// - AX-unreadable `.unavailable` pastes (Chrome, Electron, terminals) post nothing after the
-///   paste unless `actionsAfterUnverifiedPasteDefaultsKey` is on. With it on, they wait a
-///   host-aware settle interval from `InjectTimingStore`, re-verify `canContinue`, and then
-///   dispatch cursor placement and trailing keys.
+/// - AX-unreadable `.unavailable` pastes (Chrome, Electron, terminals) consult the resolved
+///   `PostPasteActionMode` from `AppInjectionPolicyStore` (honoring the legacy
+///   `actionsAfterUnverifiedPasteDefaultsKey` UserDefaults override when explicitly set):
+///   - `.disabled`: post nothing after the paste.
+///   - `.cursorOnly` (global default): wait the host-aware settle interval from `InjectTimingStore`,
+///     re-verify `canContinue`, and run bounded cursor placement while keeping trailing keys blocked.
+///   - `.cursorAndTrailingKeys`: wait the host-aware settle interval, re-verify `canContinue`, and
+///     dispatch both cursor placement and trailing keys.
 /// - AX-readable misses (`.axReadableMiss`) hold cursor placement and trailing keys until the
 ///   deferred re-verification check (`InjectTiming.pasteReverifyDelay`), executing them only if
 ///   late AX verification confirms delivery while `canContinue` still holds.
@@ -35,15 +39,20 @@ public final class PostPasteActionCoordinator {
             self.trailingKeys = trailingKeys
         }
 
+        /// True when the expansion requested a mid-text caret move.
+        public var needsCursorPlacement: Bool {
+            guard let offset = cursorOffset else { return false }
+            return offset >= 0 && offset < totalUTF16Length
+        }
+
+        /// True when the expansion requested trailing key macros.
+        public var hasTrailingKeys: Bool {
+            !trailingKeys.isEmpty
+        }
+
         /// True when the expansion requested either a mid-text caret move or trailing key macros.
         public var hasDeferredActions: Bool {
-            let needsCursor: Bool
-            if let offset = cursorOffset, offset >= 0, offset < totalUTF16Length {
-                needsCursor = true
-            } else {
-                needsCursor = false
-            }
-            return needsCursor || !trailingKeys.isEmpty
+            needsCursorPlacement || hasTrailingKeys
         }
     }
 
@@ -88,30 +97,58 @@ public final class PostPasteActionCoordinator {
         }
     }
 
-    /// Opt-in (hidden, default off) for moving the caret and pressing trailing keys after a paste
-    /// whose delivery Accessibility cannot read. Without proof the text landed, a trailing
-    /// `%key:enter%` or `%key:tab%` can submit or leave a field that never received the snippet,
-    /// so the default keeps the behaviour every earlier build had: the paste is reported
-    /// unverified and no synthetic keys follow it. Set with
-    /// `defaults write <bundle-id> devtype.inject.actionsAfterUnverifiedPaste -bool YES`.
+    /// Legacy override key (`defaults write <bundle-id> devtype.inject.actionsAfterUnverifiedPaste -bool YES|NO`).
+    /// When explicitly set in `UserDefaults`, `YES` forces `.cursorAndTrailingKeys` and `NO` forces `.disabled`.
+    /// When unset (the normal case), `PostPasteActionCoordinator` resolves `PostPasteActionMode` per bundle ID
+    /// from `AppInjectionPolicyStore` (defaulting to `.cursorOnly`).
     public static let actionsAfterUnverifiedPasteDefaultsKey = "devtype.inject.actionsAfterUnverifiedPaste"
 
     private let timing: InjectTimingStore
+    private let policyStore: AppInjectionPolicyStore
     private let schedule: DelayedScheduler
-    private let allowsActionsAfterUnverifiedPaste: () -> Bool
+    private let legacyActionsAfterUnverifiedPasteOverride: () -> Bool?
 
     public init(
         timing: InjectTimingStore = .shared,
+        policyStore: AppInjectionPolicyStore = .shared,
         schedule: @escaping DelayedScheduler = { delay, work in
             DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
         },
-        allowsActionsAfterUnverifiedPaste: @escaping () -> Bool = {
-            UserDefaults.standard.bool(forKey: PostPasteActionCoordinator.actionsAfterUnverifiedPasteDefaultsKey)
+        legacyActionsAfterUnverifiedPasteOverride: @escaping () -> Bool? = {
+            UserDefaults.standard.object(forKey: PostPasteActionCoordinator.actionsAfterUnverifiedPasteDefaultsKey) != nil
+                ? UserDefaults.standard.bool(forKey: PostPasteActionCoordinator.actionsAfterUnverifiedPasteDefaultsKey)
+                : nil
         }
     ) {
         self.timing = timing
+        self.policyStore = policyStore
         self.schedule = schedule
-        self.allowsActionsAfterUnverifiedPaste = allowsActionsAfterUnverifiedPaste
+        self.legacyActionsAfterUnverifiedPasteOverride = legacyActionsAfterUnverifiedPasteOverride
+    }
+
+    /// Convenience initializer for callers supplying an explicit legacy boolean override.
+    public convenience init(
+        timing: InjectTimingStore = .shared,
+        policyStore: AppInjectionPolicyStore = .shared,
+        schedule: @escaping DelayedScheduler = { delay, work in
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        },
+        allowsActionsAfterUnverifiedPaste: @escaping () -> Bool
+    ) {
+        self.init(
+            timing: timing,
+            policyStore: policyStore,
+            schedule: schedule,
+            legacyActionsAfterUnverifiedPasteOverride: { allowsActionsAfterUnverifiedPaste() }
+        )
+    }
+
+    /// Resolves the effective `PostPasteActionMode` for an `.axUnreadable` paste.
+    public func effectivePostPasteActionMode(for bundleID: String?) -> PostPasteActionMode {
+        if let legacyOverride = legacyActionsAfterUnverifiedPasteOverride() {
+            return legacyOverride ? .cursorAndTrailingKeys : .disabled
+        }
+        return policyStore.resolvedPolicy(for: bundleID).postPasteActions
     }
 
     /// Coordinates post-paste cursor placement, trailing key dispatch, and deferred AX
@@ -147,8 +184,9 @@ public final class PostPasteActionCoordinator {
 
             switch effectiveReason {
             case .axUnreadable:
-                guard allowsActionsAfterUnverifiedPaste() else {
-                    // No evidence the paste landed and no opt-in: post nothing after it.
+                let mode = effectivePostPasteActionMode(for: request.bundleID)
+                switch mode {
+                case .disabled:
                     hooks.finish(.postedUnverified)
                     scheduleObservationReverify(
                         operationIsCurrent: hooks.operationIsCurrent,
@@ -156,9 +194,21 @@ public final class PostPasteActionCoordinator {
                         recordDeferredConfirmation: hooks.recordDeferredConfirmation,
                         logDeferredUnconfirmed: hooks.logDeferredUnconfirmed
                     )
-                    return
+                case .cursorOnly:
+                    guard request.needsCursorPlacement else {
+                        hooks.finish(.postedUnverified)
+                        scheduleObservationReverify(
+                            operationIsCurrent: hooks.operationIsCurrent,
+                            readDeferredDelivery: hooks.readDeferredDelivery,
+                            recordDeferredConfirmation: hooks.recordDeferredConfirmation,
+                            logDeferredUnconfirmed: hooks.logDeferredUnconfirmed
+                        )
+                        return
+                    }
+                    handleAXUnreadableActions(request: request, hooks: hooks, includeTrailingKeys: false)
+                case .cursorAndTrailingKeys:
+                    handleAXUnreadableActions(request: request, hooks: hooks, includeTrailingKeys: true)
                 }
-                handleAXUnreadableActions(request: request, hooks: hooks)
             case .axReadableMiss:
                 handleAXReadableMissActions(request: request, hooks: hooks)
             }
@@ -191,8 +241,12 @@ public final class PostPasteActionCoordinator {
     // MARK: - Private state machine branches
 
     /// AX-unreadable host (Chrome, Electron, terminals): wait the host-aware settle interval,
-    /// re-verify `canContinue`, dispatch cursor placement + trailing keys, then finish.
-    private func handleAXUnreadableActions(request: ActionRequest, hooks: Hooks) {
+    /// re-verify `canContinue`, dispatch cursor placement (and trailing keys when permitted), then finish.
+    private func handleAXUnreadableActions(
+        request: ActionRequest,
+        hooks: Hooks,
+        includeTrailingKeys: Bool
+    ) {
         let settleDelay = timing.postPasteSettleDelay(bundleID: request.bundleID)
         schedule(settleDelay) {
             guard hooks.canContinue() else {
@@ -201,7 +255,7 @@ public final class PostPasteActionCoordinator {
                 hooks.finish(.postedUnverified)
                 return
             }
-            self.dispatchActions(request: request, hooks: hooks) {
+            self.dispatchActions(request: request, hooks: hooks, includeTrailingKeys: includeTrailingKeys) {
                 hooks.finish(.postedUnverified)
                 self.scheduleObservationReverify(
                     operationIsCurrent: hooks.operationIsCurrent,
@@ -242,6 +296,7 @@ public final class PostPasteActionCoordinator {
     private func dispatchActions(
         request: ActionRequest,
         hooks: Hooks,
+        includeTrailingKeys: Bool = true,
         completion: @escaping () -> Void
     ) {
         guard hooks.canContinue() else {
@@ -249,7 +304,7 @@ public final class PostPasteActionCoordinator {
             return
         }
         hooks.positionCursor(hooks.canContinue) {
-            if !request.trailingKeys.isEmpty, hooks.canContinue() {
+            if includeTrailingKeys, !request.trailingKeys.isEmpty, hooks.canContinue() {
                 hooks.postTrailingKeys(request.trailingKeys, hooks.canContinue)
             }
             completion()

@@ -41,11 +41,15 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
 
     init(
         operationCenter: AsyncOperationCenter = .shared,
-        policyStore: AppInjectionPolicyStore = .shared
+        policyStore: AppInjectionPolicyStore = .shared,
+        timingStore: InjectTimingStore = .shared
     ) {
         self.operationCenter = operationCenter
         let loc = LocalizationManager.shared
-        deliveryRulesEditor = DeliveryRulesEditorView(policyStore: policyStore)
+        deliveryRulesEditor = DeliveryRulesEditorView(
+            policyStore: policyStore,
+            timingStore: timingStore
+        )
         mutedAppsEditor = AppListEditorView(
             configuration: AppListEditorConfiguration(
                 columnIdentifier: "muted",
