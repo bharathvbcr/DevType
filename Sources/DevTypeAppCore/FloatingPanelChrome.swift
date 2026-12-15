@@ -64,6 +64,13 @@ class FormKeyablePanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { takesMainWindowStatus }
 
+    /// Synchronizes both the AppKit window title and the VoiceOver accessibility title so
+    /// assistive technologies announce the panel's localized title on presentation.
+    func configureTitle(_ title: String) {
+        self.title = title
+        setAccessibilityTitle(title)
+    }
+
     /// Registers a control (such as an inline add-entry text field) whose plain Return runs
     /// its own target/action instead of triggering the sheet's default button.
     func registerInlineReturnAction(for control: NSControl) {

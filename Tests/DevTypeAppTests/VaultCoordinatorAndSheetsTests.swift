@@ -643,4 +643,110 @@ final class VaultCoordinatorAndSheetsTests: XCTestCase {
         XCTAssertEqual(finishedCount, 1, "onFinished must be reported once for the closed sheet")
         XCTAssertTrue(alertTitles.isEmpty, "no alert for a restore the user already abandoned")
     }
+
+    // MARK: - Spinner accessibility labels, reduceMotion, and focus relocation
+
+    func testVaultSpinnersExposeLocalizedLabelsHonorReduceMotionAndRelocateFocusWhenDisabling() throws {
+        let previousReduceMotion = DevTypeAccessibility.reduceMotionOverride
+        DevTypeAccessibility.reduceMotionOverride = true
+        defer { DevTypeAccessibility.reduceMotionOverride = previousReduceMotion }
+
+        // 1. VaultPassphraseSheetController spinner accessibility label & focus relocation.
+        let passphraseController = VaultPassphraseSheetController(
+            mode: .unlockExisting,
+            onSubmit: { _, _ in },
+            onCancel: {}
+        )
+        let passphraseWindow = VaultPassphraseKeyablePanel(
+            contentRect: NSRect(x: 0, y: 0, width: 440, height: 236),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        passphraseWindow.isReleasedWhenClosed = false
+        passphraseWindow.contentViewController = passphraseController
+        defer { passphraseWindow.close() }
+        _ = passphraseController.view
+
+        let expectedIdlePassphraseLabel = LocalizationManager.shared.s("secrets.vault.passphrase.busy")
+        XCTAssertEqual(passphraseController.busySpinnerForTesting.accessibilityLabel(), expectedIdlePassphraseLabel)
+        XCTAssertFalse(expectedIdlePassphraseLabel.isEmpty)
+
+        XCTAssertTrue(passphraseWindow.makeFirstResponder(passphraseController.passphraseFieldForTesting))
+        passphraseController.setBusy(true, statusMessage: LocalizationManager.shared.s("secrets.vault.passphrase.unlock"))
+        XCTAssertEqual(
+            passphraseController.busySpinnerForTesting.accessibilityLabel(),
+            LocalizationManager.shared.s("secrets.vault.passphrase.unlock")
+        )
+        XCTAssertFalse(passphraseController.passphraseFieldForTesting.isEnabled)
+        XCTAssertFalse(
+            passphraseWindow.firstResponder === passphraseController.passphraseFieldForTesting
+                || passphraseWindow.firstResponder === passphraseController.passphraseFieldForTesting.currentEditor(),
+            "Disabling passphrase controls while busy must clear focus from disabled fields"
+        )
+
+        passphraseController.setBusy(false)
+        XCTAssertEqual(passphraseController.busySpinnerForTesting.accessibilityLabel(), expectedIdlePassphraseLabel)
+
+        // 2. SecretManagerViewController spinner accessibility label & focus relocation.
+        let store = try makeStore(secrets: [SecretModel(title: "Deploy Token")])
+        var finishExport: (() -> Void)?
+        var exportStateChange: ((SecretVaultOperationCoordinator.State) -> Void)?
+        let coordinator = SecretVaultOperationCoordinator(
+            store: store,
+            exportHandler: { _, _, _, _, _, onStateChange, onFinished in
+                exportStateChange = onStateChange
+                finishExport = onFinished
+            }
+        )
+        let manager = SecretManagerViewController(
+            store: store,
+            vaultCoordinator: coordinator,
+            onCopy: { _ in },
+            onRepair: {}
+        )
+        let managerWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 620, height: 470),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        managerWindow.isReleasedWhenClosed = false
+        managerWindow.contentViewController = manager
+        defer { managerWindow.close() }
+        _ = manager.view
+
+        let expectedIdleSpinnerLabel = SecretVaultOperationCoordinator.State.idle
+            .accessibilityStatus.spinnerLabel(loc: .shared)
+        XCTAssertEqual(manager.vaultOperationSpinnerForTesting.accessibilityLabel(), expectedIdleSpinnerLabel)
+        XCTAssertFalse(expectedIdleSpinnerLabel.isEmpty)
+
+        let exportButton = try XCTUnwrap(manager.exportVaultButtonForTesting)
+        XCTAssertTrue(managerWindow.makeFirstResponder(exportButton))
+        XCTAssertTrue(managerWindow.firstResponder === exportButton)
+
+        XCTAssertTrue(coordinator.beginExport(from: managerWindow))
+        XCTAssertFalse(exportButton.isEnabled)
+        XCTAssertFalse(
+            managerWindow.firstResponder === exportButton,
+            "Disabling exportVaultButton must relocate focus to an eligible control"
+        )
+        XCTAssertEqual(
+            manager.vaultOperationSpinnerForTesting.accessibilityLabel(),
+            SecretVaultOperationCoordinator.State.authorizing(.exportVault)
+                .accessibilityStatus.spinnerLabel(loc: .shared)
+        )
+
+        exportStateChange?(.running(.exportVault))
+        XCTAssertTrue(manager.isVaultOperationSpinnerActiveForTesting)
+        XCTAssertEqual(
+            manager.vaultOperationSpinnerForTesting.accessibilityLabel(),
+            SecretVaultOperationCoordinator.State.running(.exportVault)
+                .accessibilityStatus.spinnerLabel(loc: .shared)
+        )
+
+        finishExport?()
+        XCTAssertFalse(manager.isVaultOperationSpinnerActiveForTesting)
+        XCTAssertEqual(manager.vaultOperationSpinnerForTesting.accessibilityLabel(), expectedIdleSpinnerLabel)
+    }
 }

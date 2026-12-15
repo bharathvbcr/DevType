@@ -392,6 +392,9 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     var vaultBannerActionButtonForTesting: NSButton? { vaultBanner.focusableActionButton }
     var vaultCoordinatorForTesting: SecretVaultOperationCoordinator { vaultCoordinator }
     var isVaultOperationSpinnerActiveForTesting: Bool { !vaultOperationSpinner.isHidden }
+    var vaultOperationSpinnerForTesting: NSProgressIndicator { vaultOperationSpinner }
+    var exportVaultButtonForTesting: NSButton? { exportVaultButton }
+    var restoreVaultButtonForTesting: NSButton? { restoreVaultButton }
     var keyGuardTextForTesting: String { keyGuardBadge.accessibilityValue() as? String ?? "" }
     var clearClipboardButtonForTesting: NSButton { clearClipboardButton }
     var tableViewForTesting: NSTableView { table }
@@ -460,7 +463,8 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
             biometricGate: biometricGate,
             defaults: defaults,
             vaultMonitor: resolvedVaultMonitor,
-            loc: loc
+            loc: loc,
+            accessibilityCoordinator: self.vaultAccessibilityCoordinator
         )
         self.clock = clock
         self.highlightSetup = highlightSetup
@@ -668,6 +672,9 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         vaultOperationSpinner.isDisplayedWhenStopped = false
         vaultOperationSpinner.translatesAutoresizingMaskIntoConstraints = false
         vaultOperationSpinner.isHidden = true
+        vaultOperationSpinner.setAccessibilityLabel(
+            SecretVaultOperationCoordinator.State.idle.accessibilityStatus.spinnerLabel(loc: loc)
+        )
         buttons.addArrangedSubview(vaultOperationSpinner)
 
         vaultButtons = [exportBtn, restoreBtn]
@@ -1079,13 +1086,35 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         } else {
             running = false
         }
+        vaultOperationSpinner.setAccessibilityLabel(
+            state.accessibilityStatus.spinnerLabel(loc: loc)
+        )
         vaultOperationSpinner.isHidden = !running
         vaultOperationSpinner.dtBindIndeterminateProgress(isRunning: running)
+        if busy {
+            let disablingButtons: [NSView] = [
+                exportVaultButton,
+                restoreVaultButton,
+                bannerRestoreButton,
+                bannerResetButton,
+                enableProtectionButton
+            ].compactMap { $0 }
+            let fallbackCandidates: [NSView] = secrets.isEmpty
+                ? [actionButtons.first, table, search, lockStatusButton].compactMap { $0 }
+                : [table, actionButtons.first, search, lockStatusButton].compactMap { $0 }
+            for button in disablingButtons {
+                vaultAccessibilityCoordinator.restoreFocus(
+                    to: fallbackCandidates,
+                    whenHiding: button
+                )
+            }
+        }
         exportVaultButton?.isEnabled = !busy
         restoreVaultButton?.isEnabled = !busy
         bannerRestoreButton?.isEnabled = !busy
         bannerResetButton?.isEnabled = !busy
         enableProtectionButton.isEnabled = !busy
+        rebuildKeyViewLoop()
     }
 
     @objc private func enableProtectionFromBanner() {

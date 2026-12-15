@@ -112,6 +112,16 @@
 "secrets.vault.passphrase.enter.title" = "暗号化ボールトのロックを解除";
 "secrets.vault.passphrase.enter.message" = "この .devtypevault バックアップを書き出したときに設定したパスフレーズを入力してください。";
 "secrets.vault.passphrase.unlock" = "ロック解除";
+"secrets.vault.passphrase.busy" = "ボールトのパスフレーズを処理中";
+"secrets.vault.busy.idle" = "ボールト操作の状態";
+"secrets.vault.busy.authorizingBiometry" = "シークレット保護を更新するため認証中";
+"secrets.vault.busy.authorizingExport" = "暗号化ボールトを書き出すため認証中";
+"secrets.vault.busy.authorizingRestore" = "暗号化ボールトを復元するため認証中";
+"secrets.vault.busy.authorizingReset" = "シークレットボールトをリセットするため認証中";
+"secrets.vault.busy.updatingBiometry" = "シークレット保護を更新中";
+"secrets.vault.busy.exporting" = "暗号化ボールトを書き出し中";
+"secrets.vault.busy.restoring" = "暗号化ボールトを復元中";
+"secrets.vault.busy.resetting" = "シークレットボールトをリセット中";
 "secrets.vault.error.authFailed" = "パスフレーズが正しくないか、ボールトファイルが改ざんされています。ローカルボールトは変更されていません。";
 "secrets.vault.error.invalidFormat" = "このファイルは有効な DevType 暗号化ボールトではありません。";
 "secrets.vault.error.unsupportedVersion" = "このボールトは新しいバージョンの DevType で作成されました。";
