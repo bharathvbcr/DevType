@@ -537,16 +537,27 @@ final class ShortcutRecorderView: NSView, ThemeReactive {
     override var acceptsFirstResponder: Bool { true }
     override var canBecomeKeyView: Bool { true }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        dtAttachFocusRing()
+    }
+
     override func becomeFirstResponder() -> Bool {
-        needsDisplay = true
-        return super.becomeFirstResponder()
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            dtFocusRingDidBecomeFirstResponder()
+        }
+        return accepted
     }
 
     override func resignFirstResponder() -> Bool {
-        isRecording = false
-        validationMessage = nil
-        needsDisplay = true
-        return super.resignFirstResponder()
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            isRecording = false
+            validationMessage = nil
+            dtFocusRingDidResignFirstResponder()
+        }
+        return resigned
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -566,8 +577,8 @@ final class ShortcutRecorderView: NSView, ThemeReactive {
 
     override func keyDown(with event: NSEvent) {
         guard isRecording else {
-            // Space / Return arms the recorder for keyboard-only users.
-            if Int(event.keyCode) == kVK_Space || Int(event.keyCode) == kVK_Return {
+            // Space, Return, or keypad Enter arms the recorder for keyboard-only users.
+            if KeyboardNavigation.isSpaceKey(event) || KeyboardNavigation.isConfirmKey(event) {
                 isRecording = true
                 return
             }
