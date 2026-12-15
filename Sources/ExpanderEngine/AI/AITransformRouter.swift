@@ -131,12 +131,12 @@ public actor AITransformRouter: AITransformBackend {
         case .appleIntelligence:
             return
         case .localLLM:
-            _ = await probeLocalAvailability()
+            _ = await probeLocalAvailability(retryWhenSuperseded: false)
         case .automatic:
             if let appleBackend, case .available = await appleBackend.availability() {
                 return
             }
-            _ = await probeLocalAvailability()
+            _ = await probeLocalAvailability(retryWhenSuperseded: false)
         }
     }
 
@@ -173,7 +173,13 @@ public actor AITransformRouter: AITransformBackend {
         }
     }
 
-    private func probeLocalAvailability(honorUnavailableCache: Bool = true) async -> AIModelAvailability {
+    /// `retryWhenSuperseded`: a caller waiting on an answer (`availability()`) re-probes the
+    /// current endpoint when an invalidation superseded its probe; a background warm-up does not,
+    /// so `invalidateLocalAvailabilityCache(warmUp: false)` really leaves the cache cold.
+    private func probeLocalAvailability(
+        honorUnavailableCache: Bool = true,
+        retryWhenSuperseded: Bool = true
+    ) async -> AIModelAvailability {
         for _ in 0..<3 {
             let endpoint = endpointProvider()
             let endpointKey = endpoint.absoluteString
@@ -222,7 +228,7 @@ public actor AITransformRouter: AITransformBackend {
                 availabilityCache.set(result, for: endpoint, expectedGeneration: generation)
                 return result
             }
-            if Task.isCancelled {
+            if Task.isCancelled || !retryWhenSuperseded {
                 return result
             }
         }
