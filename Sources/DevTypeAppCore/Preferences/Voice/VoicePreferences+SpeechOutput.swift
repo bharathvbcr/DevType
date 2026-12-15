@@ -169,7 +169,8 @@ extension VoicePreferencesViewController {
         let presetRow = makeLabeledControlRow(
             title: loc.s("prefs.voice.speech.rate"),
             control: voiceSpeechRatePresetsControl,
-            font: DevTypeTheme.font(.footnote, .semibold)
+            style: .footnote,
+            weight: .semibold
         )
 
         let sliderRow = PreferenceRowView()

@@ -45,7 +45,8 @@ extension VoicePreferencesViewController {
         let languageRow = makeLabeledControlRow(
             title: loc.s("prefs.voice.language"),
             control: voiceLanguagePopup,
-            font: DevTypeTheme.font(.footnote, .semibold)
+            style: .footnote,
+            weight: .semibold
         )
         let verbatimRow = makeToggleRow(
             title: loc.s("prefs.voice.verbatim"),

@@ -23,7 +23,8 @@ extension VoicePreferencesViewController {
         let audioRow = makeLabeledControlRow(
             title: loc.s("prefs.voice.history.audioRetention"),
             control: voiceAudioRetentionPopup,
-            font: DevTypeTheme.font(.footnote, .semibold)
+            style: .footnote,
+            weight: .semibold
         )
 
         voiceTranscriptRetentionPopup.translatesAutoresizingMaskIntoConstraints = false
@@ -38,7 +39,8 @@ extension VoicePreferencesViewController {
         let transcriptRow = makeLabeledControlRow(
             title: loc.s("prefs.voice.history.transcriptRetention"),
             control: voiceTranscriptRetentionPopup,
-            font: DevTypeTheme.font(.footnote, .semibold)
+            style: .footnote,
+            weight: .semibold
         )
 
         voiceHistoryDiskCapPopup.translatesAutoresizingMaskIntoConstraints = false
@@ -53,7 +55,8 @@ extension VoicePreferencesViewController {
         let diskCapRow = makeLabeledControlRow(
             title: loc.s("prefs.voice.history.diskCap"),
             control: voiceHistoryDiskCapPopup,
-            font: DevTypeTheme.font(.footnote, .semibold)
+            style: .footnote,
+            weight: .semibold
         )
 
         let hint = DevTypeTheme.makeLabel(
