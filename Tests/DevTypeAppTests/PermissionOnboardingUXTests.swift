@@ -1231,6 +1231,38 @@ final class PermissionOnboardingUXTests: XCTestCase {
         XCTAssertFalse(step4Controller.limitedModeActionButtonForTesting.isHidden)
     }
 
+    func testFailedOpenSettingsDoesNotUnlockStep2BypassOrLimitedMode() {
+        _ = NSApplication.shared
+        LocalizationManager.shared.language = .en
+        let loc = LocalizationManager.shared
+        let denied = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        var attemptedURLs: [URL] = []
+
+        // macOS rejects both the modern and the legacy Settings URL.
+        let controller = PermissionOnboardingController(
+            permissionSnapshotProvider: { denied },
+            isTapRunningProvider: { false },
+            settingsDeepLinker: SettingsDeepLinker(openURL: { attemptedURLs.append($0); return false }),
+            onFinished: { _ in }
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.setContentSize(NSSize(width: 620, height: 640))
+
+        controller.setStepForTesting(.inputMonitoring)
+        controller.secondaryButtonForTesting?.performClick(nil)
+        XCTAssertEqual(attemptedURLs.count, 2)
+        XCTAssertFalse(controller.didAttemptInputMonitoringRequestForTesting)
+        XCTAssertEqual(controller.primaryButtonForTesting?.title, loc.s("onboarding.request"))
+
+        controller.setStepForTesting(.accessibilityAndPost)
+        controller.secondaryButtonForTesting?.performClick(nil)
+        XCTAssertEqual(attemptedURLs.count, 4)
+        XCTAssertFalse(controller.didAttemptAccessibilityRequestForTesting)
+        XCTAssertTrue(controller.limitedModeBannerForTesting.isHidden)
+        XCTAssertTrue(controller.limitedModeActionButtonForTesting.isHidden)
+    }
+
     func testFinishingOnboardingPersistsAcceptedPosture() throws {
         _ = NSApplication.shared
 
