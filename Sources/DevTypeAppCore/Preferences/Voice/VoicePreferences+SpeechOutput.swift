@@ -74,15 +74,19 @@ extension VoicePreferencesViewController {
             slider: voiceSpeechPitchSlider,
             valueLabel: voiceSpeechPitchValueLabel,
             range: VoicePreferences.speechPitchRange,
-            action: #selector(voiceSpeechPitchSliderChanged(_:))
+            action: #selector(voiceSpeechPitchSliderChanged(_:)),
+            formatValue: { Self.formatSpeechPitch(Float($0)) }
         )
+        voiceSpeechPitchSliderRow = pitchRow
         let volumeRow = makeSpeechSliderRow(
             title: loc.s("prefs.voice.speech.volume"),
             slider: voiceSpeechVolumeSlider,
             valueLabel: voiceSpeechVolumeValueLabel,
             range: VoicePreferences.speechVolumeRange,
-            action: #selector(voiceSpeechVolumeSliderChanged(_:))
+            action: #selector(voiceSpeechVolumeSliderChanged(_:)),
+            formatValue: { Self.formatSpeechVolume(Float($0)) }
         )
+        voiceSpeechVolumeSliderRow = volumeRow
 
         let previewButton = CapsuleButton(
             title: loc.s("prefs.voice.speech.preview"),
@@ -173,41 +177,21 @@ extension VoicePreferencesViewController {
             weight: .semibold
         )
 
-        let sliderRow = PreferenceRowView()
-        sliderRow.translatesAutoresizingMaskIntoConstraints = false
-
-        voiceSpeechRateSlider.translatesAutoresizingMaskIntoConstraints = false
-        voiceSpeechRateSlider.minValue = Double(VoicePreferences.speechRateRange.lowerBound)
-        voiceSpeechRateSlider.maxValue = Double(VoicePreferences.speechRateRange.upperBound)
-        voiceSpeechRateSlider.isContinuous = true
-        voiceSpeechRateSlider.controlSize = .small
-        voiceSpeechRateSlider.numberOfTickMarks = 5
-        voiceSpeechRateSlider.tickMarkPosition = .below
-        voiceSpeechRateSlider.allowsTickMarkValuesOnly = false
-        voiceSpeechRateSlider.target = self
-        voiceSpeechRateSlider.action = #selector(voiceSpeechRateSliderChanged(_:))
-        voiceSpeechRateSlider.setAccessibilityLabel(loc.s("prefs.voice.speech.rate"))
-
-        voiceSpeechRateValueLabel.translatesAutoresizingMaskIntoConstraints = false
-        voiceSpeechRateValueLabel.alignment = .right
-        voiceSpeechRateValueLabel.setContentHuggingPriority(.required, for: .horizontal)
-        voiceSpeechRateValueLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-
-        sliderRow.addSubview(voiceSpeechRateSlider)
-        sliderRow.addSubview(voiceSpeechRateValueLabel)
-
-        NSLayoutConstraint.activate([
-            voiceSpeechRateSlider.leadingAnchor.constraint(equalTo: sliderRow.leadingAnchor),
-            voiceSpeechRateSlider.centerYAnchor.constraint(equalTo: sliderRow.centerYAnchor),
-            voiceSpeechRateSlider.trailingAnchor.constraint(
-                equalTo: voiceSpeechRateValueLabel.leadingAnchor,
-                constant: -10
-            ),
-            voiceSpeechRateValueLabel.widthAnchor.constraint(equalToConstant: 52),
-            voiceSpeechRateValueLabel.trailingAnchor.constraint(equalTo: sliderRow.trailingAnchor),
-            voiceSpeechRateValueLabel.centerYAnchor.constraint(equalTo: sliderRow.centerYAnchor),
-            sliderRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 24)
-        ])
+        let rateRange = Double(VoicePreferences.speechRateRange.lowerBound)...Double(VoicePreferences.speechRateRange.upperBound)
+        let sliderRow = AccessibleSliderRow(
+            accessibilityLabel: loc.s("prefs.voice.speech.rate"),
+            slider: voiceSpeechRateSlider,
+            valueLabel: voiceSpeechRateValueLabel,
+            range: rateRange,
+            value: Double(VoicePreferences.speechRate),
+            numberOfTickMarks: 5,
+            tickMarkPosition: .below,
+            allowsTickMarkValuesOnly: false,
+            target: self,
+            action: #selector(voiceSpeechRateSliderChanged(_:)),
+            formatValue: { Self.formatSpeechRate(Float($0)) }
+        )
+        voiceSpeechRateSliderRow = sliderRow
 
         let section = NSStackView(views: [presetRow, sliderRow])
         section.orientation = .vertical
@@ -222,50 +206,19 @@ extension VoicePreferencesViewController {
         slider: NSSlider,
         valueLabel: NSTextField,
         range: ClosedRange<Float>,
-        action: Selector
-    ) -> NSView {
-        let row = PreferenceRowView()
-        row.translatesAutoresizingMaskIntoConstraints = false
-
-        let label = DevTypeTheme.makeLabel(
-            title,
-            style: .footnote, weight: .semibold,
-            color: DevTypeTheme.textPrimary
+        action: Selector,
+        formatValue: @escaping (Double) -> String
+    ) -> AccessibleSliderRow {
+        AccessibleSliderRow(
+            title: title,
+            accessibilityLabel: title,
+            slider: slider,
+            valueLabel: valueLabel,
+            range: Double(range.lowerBound)...Double(range.upperBound),
+            target: self,
+            action: action,
+            formatValue: formatValue
         )
-        label.translatesAutoresizingMaskIntoConstraints = false
-        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        slider.translatesAutoresizingMaskIntoConstraints = false
-        slider.minValue = Double(range.lowerBound)
-        slider.maxValue = Double(range.upperBound)
-        slider.isContinuous = true
-        slider.controlSize = .small
-        slider.target = self
-        slider.action = action
-        slider.setAccessibilityLabel(title)
-
-        valueLabel.translatesAutoresizingMaskIntoConstraints = false
-        valueLabel.alignment = .right
-        valueLabel.setContentHuggingPriority(.required, for: .horizontal)
-        valueLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-
-        row.addSubview(label)
-        row.addSubview(slider)
-        row.addSubview(valueLabel)
-
-        NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: row.leadingAnchor),
-            label.centerYAnchor.constraint(equalTo: row.centerYAnchor),
-            label.trailingAnchor.constraint(lessThanOrEqualTo: slider.leadingAnchor, constant: -12),
-            slider.widthAnchor.constraint(equalToConstant: 190),
-            slider.centerYAnchor.constraint(equalTo: row.centerYAnchor),
-            slider.trailingAnchor.constraint(equalTo: valueLabel.leadingAnchor, constant: -10),
-            valueLabel.widthAnchor.constraint(equalToConstant: 52),
-            valueLabel.trailingAnchor.constraint(equalTo: row.trailingAnchor),
-            valueLabel.centerYAnchor.constraint(equalTo: row.centerYAnchor),
-            row.heightAnchor.constraint(greaterThanOrEqualToConstant: 26)
-        ])
-        return row
     }
 
     func reloadSpeechOutputControls() {
@@ -352,26 +305,19 @@ extension VoicePreferencesViewController {
         }
     }
 
+    /// Slider value, readout and VoiceOver value description move together through the
+    /// owning `AccessibleSliderRow` (the single slider-presentation path).
     private func applySpeechRatePresentation(_ rawRate: Float) {
-        let formatted = Self.formatSpeechRate(rawRate)
-        voiceSpeechRateSlider.doubleValue = Double(rawRate)
-        voiceSpeechRateSlider.setAccessibilityValueDescription(formatted)
-        voiceSpeechRateValueLabel.stringValue = formatted
+        voiceSpeechRateSliderRow?.setValue(Double(rawRate))
         syncSpeechRatePresetSelection(for: rawRate)
     }
 
     private func applySpeechPitchPresentation(_ pitch: Float) {
-        let formatted = Self.formatSpeechPitch(pitch)
-        voiceSpeechPitchSlider.doubleValue = Double(pitch)
-        voiceSpeechPitchSlider.setAccessibilityValueDescription(formatted)
-        voiceSpeechPitchValueLabel.stringValue = formatted
+        voiceSpeechPitchSliderRow?.setValue(Double(pitch))
     }
 
     private func applySpeechVolumePresentation(_ volume: Float) {
-        let formatted = Self.formatSpeechVolume(volume)
-        voiceSpeechVolumeSlider.doubleValue = Double(volume)
-        voiceSpeechVolumeSlider.setAccessibilityValueDescription(formatted)
-        voiceSpeechVolumeValueLabel.stringValue = formatted
+        voiceSpeechVolumeSliderRow?.setValue(Double(volume))
     }
 
     private func syncSpeechRatePresetSelection(for rawRate: Float) {

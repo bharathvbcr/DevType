@@ -112,6 +112,16 @@
 "secrets.vault.passphrase.enter.title" = "暗号化ボールトのロックを解除";
 "secrets.vault.passphrase.enter.message" = "この .devtypevault バックアップを書き出したときに設定したパスフレーズを入力してください。";
 "secrets.vault.passphrase.unlock" = "ロック解除";
+"secrets.vault.passphrase.busy" = "ボールトのパスフレーズを処理中";
+"secrets.vault.busy.idle" = "ボールト操作の状態";
+"secrets.vault.busy.authorizingBiometry" = "シークレット保護を更新するため認証中";
+"secrets.vault.busy.authorizingExport" = "暗号化ボールトを書き出すため認証中";
+"secrets.vault.busy.authorizingRestore" = "暗号化ボールトを復元するため認証中";
+"secrets.vault.busy.authorizingReset" = "シークレットボールトをリセットするため認証中";
+"secrets.vault.busy.updatingBiometry" = "シークレット保護を更新中";
+"secrets.vault.busy.exporting" = "暗号化ボールトを書き出し中";
+"secrets.vault.busy.restoring" = "暗号化ボールトを復元中";
+"secrets.vault.busy.resetting" = "シークレットボールトをリセット中";
 "secrets.vault.error.authFailed" = "パスフレーズが正しくないか、ボールトファイルが改ざんされています。ローカルボールトは変更されていません。";
 "secrets.vault.error.invalidFormat" = "このファイルは有効な DevType 暗号化ボールトではありません。";
 "secrets.vault.error.unsupportedVersion" = "このボールトは新しいバージョンの DevType で作成されました。";
@@ -455,6 +465,9 @@
 "library.diff.filter.added" = "追加";
 "library.diff.filter.modified" = "変更";
 "library.diff.filter.removed" = "削除";
+"library.diff.filter.accessibility" = "変更フィルター";
+"library.diff.filter.announcement.other" = "%@、%d件の変更を表示中";
+"library.diff.row.groupHeader.other" = "%@、%d件の変更";
 "library.banner.details" = "詳細…";
 "library.banner.dismiss" = "閉じる";
 "export.title" = "スニペットを書き出す";
@@ -597,6 +610,8 @@
 "import.preview.filter.downgraded" = "ダウングレード";
 "import.preview.filter.translated" = "変換済み";
 "import.preview.filter.count" = "%@ (%d)";
+"import.preview.filter.accessibility" = "診断フィルター";
+"import.preview.filter.announcement.other" = "%@、%d件の診断を表示中";
 "import.preview.diagnostics.empty" = "警告またはスキップされた項目はありません。";
 "import.preview.exportReport" = "レポートを書き出す…";
 "import.preview.exportReport.title" = "移行レポートを書き出す";

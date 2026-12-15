@@ -88,9 +88,8 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
 
     private(set) var activeFilter: ChangeFilter = .all
     private var rows: [Row] = []
-    private var filterButtons: [(filter: ChangeFilter, button: ThemedButton)] = []
-    private let filterStack = NSStackView()
-    private let tableView = NSTableView()
+    let filterChipBar: AccessibleFilterChipBar<ChangeFilter>
+    let tableView = NSTableView()
     private let emptyLabel = NSTextField(labelWithString: "")
     private let topDivider = DevTypeTheme.makeHairline()
     private let bottomDivider = DevTypeTheme.makeHairline()
@@ -130,7 +129,11 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
         self.diff = diff
         self.onAction = onAction
         self.onDismiss = onDismiss
+        self.filterChipBar = AccessibleFilterChipBar<ChangeFilter>(
+            accessibilityLabel: loc.s("library.diff.filter.accessibility")
+        )
         super.init(nibName: nil, bundle: nil)
+        configureFilterChipBar()
         rebuildRows()
     }
 
@@ -170,12 +173,8 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
         subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
 
         toolbarBar.translatesAutoresizingMaskIntoConstraints = false
-        filterStack.orientation = .horizontal
-        filterStack.spacing = 6
-        filterStack.alignment = .centerY
-        filterStack.translatesAutoresizingMaskIntoConstraints = false
         buildFilterChips()
-        toolbarBar.addSubview(filterStack)
+        toolbarBar.addSubview(filterChipBar)
 
         let scroll = NSScrollView()
         scroll.translatesAutoresizingMaskIntoConstraints = false
@@ -235,8 +234,8 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
             toolbarBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             toolbarBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
 
-            filterStack.leadingAnchor.constraint(equalTo: toolbarBar.leadingAnchor, constant: 20),
-            filterStack.centerYAnchor.constraint(equalTo: toolbarBar.centerYAnchor),
+            filterChipBar.leadingAnchor.constraint(equalTo: toolbarBar.leadingAnchor, constant: 20),
+            filterChipBar.centerYAnchor.constraint(equalTo: toolbarBar.centerYAnchor),
 
             bottomDivider.topAnchor.constraint(equalTo: toolbarBar.bottomAnchor),
             bottomDivider.leadingAnchor.constraint(equalTo: root.leadingAnchor),
@@ -266,33 +265,49 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
         applyAppearanceColors()
     }
 
-    private func buildFilterChips() {
-        filterButtons.removeAll()
-        let specs: [(ChangeFilter, String, Int)] = [
-            (.all, loc.s("library.diff.filter.all"), diff.totalChangeCount),
-            (.added, loc.s("library.diff.filter.added"), diff.addedCount),
-            (.modified, loc.s("library.diff.filter.modified"), diff.modifiedCount),
-            (.removed, loc.s("library.diff.filter.removed"), diff.removedCount)
-        ]
-        for (filter, label, count) in specs {
-            let title = "\(label) (\(count))"
-            let btn = ThemedButton(background: nil, borderWidth: 1, cornerRadius: 11)
-            btn.title = title
-            btn.target = self
-            btn.action = #selector(filterChipTapped(_:))
-            btn.tag = filter.rawValue
-            btn.isBordered = false
-            btn.dtBindFont(style: .caption2, weight: .semibold)
-            btn.setAccessibilityRole(.radioButton)
-            btn.setAccessibilityLabel(title)
-            btn.translatesAutoresizingMaskIntoConstraints = false
-            NSLayoutConstraint.activate([
-                btn.heightAnchor.constraint(equalToConstant: 24),
-                btn.widthAnchor.constraint(greaterThanOrEqualToConstant: 64)
-            ])
-            filterStack.addArrangedSubview(btn)
-            filterButtons.append((filter, btn))
+    private func configureFilterChipBar() {
+        filterChipBar.announcementFormatter = { [weak self] item in
+            guard let self else { return "" }
+            return self.loc.p(
+                "library.diff.filter.announcement",
+                count: item.count,
+                self.filterLabel(for: item.filter),
+                item.count
+            )
         }
+        filterChipBar.onSelect = { [weak self] filter in
+            self?.applySelectedFilter(filter)
+        }
+    }
+
+    private func filterLabel(for filter: ChangeFilter) -> String {
+        switch filter {
+        case .all: return loc.s("library.diff.filter.all")
+        case .added: return loc.s("library.diff.filter.added")
+        case .modified: return loc.s("library.diff.filter.modified")
+        case .removed: return loc.s("library.diff.filter.removed")
+        }
+    }
+
+    private func buildFilterChips() {
+        let specs: [(ChangeFilter, Int)] = [
+            (.all, diff.totalChangeCount),
+            (.added, diff.addedCount),
+            (.modified, diff.modifiedCount),
+            (.removed, diff.removedCount)
+        ]
+        let items = specs.map { filter, count -> AccessibleFilterChipBar<ChangeFilter>.Item in
+            let label = filterLabel(for: filter)
+            let title = "\(label) (\(count))"
+            return AccessibleFilterChipBar<ChangeFilter>.Item(
+                filter: filter,
+                title: title,
+                count: count,
+                accessibilityLabel: title,
+                minWidth: 64
+            )
+        }
+        filterChipBar.setItems(items, selected: activeFilter)
     }
 
     private func buildFooterButtons() -> NSStackView {
@@ -349,6 +364,13 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
 
     func selectFilter(_ filter: ChangeFilter) {
         activeFilter = filter
+        filterChipBar.select(filter, announce: true)
+        rebuildRows()
+        syncFilterUI()
+    }
+
+    private func applySelectedFilter(_ filter: ChangeFilter) {
+        activeFilter = filter
         rebuildRows()
         syncFilterUI()
     }
@@ -382,7 +404,6 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
 
     private func syncFilterUI() {
         emptyLabel.isHidden = !rows.isEmpty
-        updateFilterChipStyles()
         tableView.reloadData()
         rebuildKeyViewLoop()
     }
@@ -396,7 +417,7 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
         let targetWindow = window ?? (isViewLoaded ? view.window : nil)
         return keyViewLoopCoordinator.update(
             sections: [
-                filterButtons.map(\.button),
+                filterChipBar.chipButtons,
                 [tableView],
                 actionButtons
             ],
@@ -406,53 +427,10 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
     }
 
     private func applyAppearanceColors() {
-        updateFilterChipStyles()
         tableView.reloadData()
     }
 
-    private func updateFilterChipStyles() {
-        guard isViewLoaded else { return }
-        view.dtPerformWithEffectiveAppearance { applyFilterChipStyles() }
-    }
-
-    private func applyFilterChipStyles() {
-        // swiftlint:disable no_raw_layer_cgcolor
-        for (filter, btn) in filterButtons {
-            let selected = (filter == activeFilter)
-            btn.state = selected ? .on : .off
-            btn.setAccessibilityValue(selected)
-            if selected {
-                btn.layer?.backgroundColor = DevTypeTheme.accent.withAlphaComponent(0.22).cgColor
-                btn.layer?.borderColor = DevTypeTheme.accent.withAlphaComponent(0.55).cgColor
-                btn.contentTintColor = DevTypeTheme.textPrimary
-                btn.attributedTitle = NSAttributedString(
-                    string: "  \(btn.title.trimmingCharacters(in: .whitespaces))  ",
-                    attributes: [
-                        .font: DevTypeTheme.font(.caption2, .semibold),
-                        .foregroundColor: DevTypeTheme.textPrimary
-                    ]
-                )
-            } else {
-                btn.layer?.backgroundColor = DevTypeTheme.cardBackground.cgColor
-                btn.layer?.borderColor = DevTypeTheme.hairline.cgColor
-                btn.contentTintColor = DevTypeTheme.textSecondary
-                btn.attributedTitle = NSAttributedString(
-                    string: "  \(btn.title.trimmingCharacters(in: .whitespaces))  ",
-                    attributes: [
-                        .font: DevTypeTheme.font(.caption2, .medium),
-                        .foregroundColor: DevTypeTheme.textSecondary
-                    ]
-                )
-            }
-        }
-        // swiftlint:enable no_raw_layer_cgcolor
-    }
-
     // MARK: - Actions
-
-    @objc private func filterChipTapped(_ sender: NSButton) {
-        selectFilter(ChangeFilter(rawValue: sender.tag) ?? .all)
-    }
 
     @objc func cancelTapped() {
         complete(with: .cancel)
@@ -531,6 +509,12 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
                 label.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 6),
                 label.centerYAnchor.constraint(equalTo: container.centerYAnchor)
             ])
+            container.dtApplyRowAccessibility(
+                RowAccessibilityDescriptor(
+                    role: .staticText,
+                    label: loc.p("library.diff.row.groupHeader", count: count, name, count)
+                )
+            )
             return container
 
         case .snippetChange(let change):
@@ -607,6 +591,13 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
             detailLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
             detailLabel.trailingAnchor.constraint(lessThanOrEqualTo: card.trailingAnchor, constant: -10)
         ])
+        card.dtApplyRowAccessibility(
+            RowAccessibilityDescriptor(
+                role: .row,
+                label: "\(badgeText), \(headingText)",
+                value: detailText
+            )
+        )
         return card
     }
 }

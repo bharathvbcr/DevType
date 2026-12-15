@@ -86,6 +86,10 @@ enum SnippetEditorSheet {
         )
         panel.keyboardPolicy = .form
         DevTypeTheme.styleFloatingPanel(panel)
+        let panelTitle = loc.s(existing == nil ? "editor.add" : "editor.edit")
+        panel.title = panelTitle
+        panel.setAccessibilityTitle(panelTitle)
+        panel.setAccessibilityLabel(panelTitle)
 
         let snippetGroups = SnippetDocument(groups: groups).groups
         let controller = SnippetEditorController(
@@ -184,12 +188,12 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
 
     let titleField = GlassTextField()
     let triggerField = GlassTextField()
-    let groupPopup = NSPopUpButton()
-    let aiTransformPopup = NSPopUpButton()
-    let delimiterModePopup = NSPopUpButton()
+    let groupPopup = DevTypeTheme.makePopUpButton()
+    let aiTransformPopup = DevTypeTheme.makePopUpButton()
+    let delimiterModePopup = DevTypeTheme.makePopUpButton()
     let delimiterInheritedBadge = PillBadgeView(text: "", tint: DevTypeTheme.statusBlue)
     let scriptStatusBadge = PillBadgeView(text: "", tint: DevTypeTheme.statusOrange, showsDot: true)
-    let replacementView = NSTextView()
+    let replacementView = FormMultilineTextView()
     let stage = ExpansionStageView()
     var enabledChip: ToggleChip!
     var caseChip: ToggleChip!
@@ -206,7 +210,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     var markdownBarHeightConstraint: NSLayoutConstraint?
     var markdownFormatButtons: [MarkdownIconButton] = []
     weak var markdownPreviewToggle: MarkdownPreviewToggleButton?
-    let markdownPreviewView = NSTextView()
+    let markdownPreviewView = FormMultilineTextView()
     weak var markdownPreviewScroll: NSScrollView?
     var isMarkdownPreviewActive = false
     let errorLabel = DevTypeTheme.makeLabel("", style: .caption2, weight: .medium, color: DevTypeTheme.accentBright, wrapping: true)
@@ -1110,17 +1114,13 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         scheduleTagSuggestion()
     }
 
-
-    /// §2: Tab hops to the next editable span of the macro that was just
-    /// inserted. With no pending span we return `false`, so AppKit's default
-    /// (inserting a literal tab, which snippet bodies legitimately need) is
-    /// unchanged.
+    /// Delegates Tab / Shift-Tab / Option-Tab handling (including `beforeTabTraversal`
+    /// placeholder stepping and IME marked-text precedence) to `ModalSheetKeyboardPolicy`.
+    /// In `replacementView`, plain Tab hops to the next pending macro placeholder and otherwise
+    /// inserts a literal tab (snippet bodies legitimately need one, via
+    /// `plainTabInsertsLiteralTab`); Control-Tab and Shift-Tab move focus out of the editor.
     func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
-        guard textView === replacementView else { return false }
-        if commandSelector == #selector(NSResponder.insertTab(_:)) {
-            return advanceToNextPlaceholder()
-        }
-        return false
+        ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(commandSelector, in: textView)
     }
 
     func controlTextDidChange(_ notification: Notification) {

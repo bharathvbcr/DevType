@@ -486,7 +486,7 @@ final class ShortcutRecorderView: NSView, ThemeReactive {
         )
         label.translatesAutoresizingMaskIntoConstraints = false
         label.isHidden = true
-        label.setAccessibilityElement(true)
+        label.dtSetAccessibilityElement(true)
         label.setAccessibilityRole(.staticText)
         return label
     }()
@@ -784,7 +784,7 @@ final class ShortcutRecorderView: NSView, ThemeReactive {
     }
 
     private func refreshAccessibility() {
-        setAccessibilityElement(true)
+        dtSetAccessibilityElement(true)
         setAccessibilityRole(NSAccessibility.Role.button)
         setAccessibilityLabel(recorderAccessibilityLabel)
         if isRecording {

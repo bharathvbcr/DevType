@@ -481,4 +481,69 @@ final class StatusItemPresentationTests: XCTestCase {
         XCTAssertNil(HotkeyPreferences.toggleExpansionShortcut)
         XCTAssertNil(HotkeyPreferences.toggleMuteFrontmostAppShortcut)
     }
+
+    func testSecureAndSpeakingHelpMentionVoiceOverOpenMenuAction() {
+        let button = NSButton()
+        let openMenuTitle = LocalizationManager.shared.s("ax.status.item.openMenu")
+
+        presentation(display: .secure, secure: true, speechState: .idle).apply(to: button)
+        XCTAssertTrue(button.accessibilityHelp()?.contains(openMenuTitle) == true)
+
+        presentation(display: .active, secure: false, speechState: .speaking).apply(to: button)
+        XCTAssertTrue(button.accessibilityHelp()?.contains(openMenuTitle) == true)
+    }
+
+    @MainActor
+    func testMenuBarOperationRowViewExposesAccessibilityMetadataAndClearsStaleState() throws {
+        _ = NSApplication.shared
+        let center = AsyncOperationCenter()
+        var cancelled = false
+        _ = try XCTUnwrap(
+            center.begin(
+                kind: .whisperModelDownload,
+                title: "Local Whisper model",
+                detail: "Downloading… 42%",
+                progress: .determinate(0.42),
+                onCancel: { cancelled = true }
+            )
+        )
+        let operation = try XCTUnwrap(center.operation(ofKind: .whisperModelDownload))
+        let row = MenuBarOperationRowView(operation: operation, loc: .shared, operationCenter: center)
+
+        let expectedCancelLabel = LocalizationManager.shared.s("ax.activity.cancel", "Local Whisper model")
+        XCTAssertTrue(row.isAccessibilityElement())
+        XCTAssertEqual(row.accessibilityRole(), .group)
+        XCTAssertEqual(row.accessibilityLabel(), "Local Whisper model, Downloading… 42%")
+        XCTAssertEqual(row.accessibilityValue() as? String, "42%")
+        XCTAssertEqual(row.accessibilityChildren() as? [NSView], [row.cancelButtonForTesting])
+        XCTAssertTrue(row.cancelButtonForTesting.isAccessibilityElement())
+        XCTAssertEqual(row.cancelButtonForTesting.accessibilityLabel(), expectedCancelLabel)
+
+        let actions = try XCTUnwrap(row.accessibilityCustomActions())
+        XCTAssertEqual(actions.count, 1)
+        XCTAssertEqual(actions[0].name, expectedCancelLabel)
+        XCTAssertEqual(actions[0].handler?(), true)
+        XCTAssertTrue(cancelled)
+        XCTAssertFalse(center.isRunning(.whisperModelDownload))
+
+        // Updating with an indeterminate, non-cancellable operation clears stale progress and cancel metadata.
+        let nonCancellable = AsyncOperation(
+            id: operation.id,
+            kind: .updateCheck,
+            title: "Checking for Updates…",
+            detail: nil,
+            progress: .indeterminate,
+            showsInFloatingHUD: false,
+            isCancellable: false,
+            blocksPreferencesLocalization: false
+        )
+        row.update(with: nonCancellable)
+
+        XCTAssertEqual(row.accessibilityRole(), .group)
+        XCTAssertEqual(row.accessibilityLabel(), "Checking for Updates…")
+        XCTAssertNil(row.accessibilityValue())
+        XCTAssertNil(row.accessibilityChildren())
+        XCTAssertFalse(row.cancelButtonForTesting.isAccessibilityElement())
+        XCTAssertNil(row.accessibilityCustomActions())
+    }
 }
