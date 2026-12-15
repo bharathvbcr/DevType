@@ -203,6 +203,30 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
     /// Transient group policy folded by `SnippetStore.expandableSnippets(in:)`. Never persisted
     /// and excluded from `Equatable`/`Hashable` so stored-model equality is unaffected by folding.
     public var foldedExpansionPolicy: ExpansionPolicy?
+    /// The trigger the user stored and the one `SnippetStore.expandableSnippets(in:)` composed
+    /// from it with the group's trigger affixes.
+    public struct FoldedGroupAffixes: Hashable, Sendable {
+        public let storedTrigger: String
+        public let composedTrigger: String
+    }
+    /// Transient: set only on the matcher's copy whose `triggerKeyword` carries composed group
+    /// affixes. `triggerKeyword` is a persisted field, so encoding and `SnippetDocument` both
+    /// write the stored trigger back through `unfoldingGroupAffixes`; a composed copy that reached
+    /// a save would otherwise gain the prefix again on every load. Never persisted; excluded from
+    /// equality.
+    public var foldedGroupAffixes: FoldedGroupAffixes?
+
+    /// This snippet as stored: while `triggerKeyword` is still the composed trigger, the user's
+    /// own trigger. A trigger edited after folding is kept as edited.
+    public var unfoldingGroupAffixes: SnippetModel {
+        guard let folded = foldedGroupAffixes else { return self }
+        var stored = self
+        if stored.triggerKeyword == folded.composedTrigger {
+            stored.triggerKeyword = folded.storedTrigger
+        }
+        stored.foldedGroupAffixes = nil
+        return stored
+    }
     public var isPlainText: Bool
     /// Optional content format. Only an explicit `.markdown` compiles Markdown at expansion:
     /// `isPlainText == false` existed before Markdown support and expanded as plain text, so a
@@ -391,6 +415,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         self.delimiterModeOverride = delimiterModeOverride
         self.requireWordBoundary = delimiterModeOverride?.requiresDelimiter ?? requireWordBoundary
         self.foldedExpansionPolicy = nil
+        self.foldedGroupAffixes = nil
         self.isPlainText = isPlainText
         self.contentFormat = contentFormat
         self.enabled = enabled
@@ -552,7 +577,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         try c.encode(id, forKey: .id)
         try c.encode(title, forKey: .title)
         try c.encode(label, forKey: .label)
-        try c.encode(triggerKeyword, forKey: .triggerKeyword)
+        try c.encode(unfoldingGroupAffixes.triggerKeyword, forKey: .triggerKeyword)
         try c.encode(isSecret ? "" : replacementText, forKey: .replacementText)
         try c.encode(isCaseSensitive, forKey: .isCaseSensitive)
         try c.encode(propagateCase, forKey: .propagateCase)
@@ -620,6 +645,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         delimiterModeOverride = decodedOverride
         requireWordBoundary = decodedOverride?.requiresDelimiter ?? decodedBoundary
         foldedExpansionPolicy = nil
+        foldedGroupAffixes = nil
         isPlainText = try c.decodeIfPresent(Bool.self, forKey: .isPlainText) ?? true
         contentFormat = try c.decodeIfPresent(ContentFormat.self, forKey: .contentFormat)
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true

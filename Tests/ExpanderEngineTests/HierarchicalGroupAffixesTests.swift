@@ -278,4 +278,53 @@ final class HierarchicalGroupAffixesTests: XCTestCase {
         XCTAssertTrue(csv.contains(":w.sql.sel"))
         XCTAssertTrue(csv.contains(",mysig,"))
     }
+
+    // MARK: - Affixed matcher copies never persist their composed trigger
+
+    func testEncodingAnAffixedMatcherCopyWritesTheStoredTrigger() throws {
+        let sel = SnippetModel(title: "Select", triggerKeyword: "sel", replacementText: "SELECT ")
+        let work = SnippetGroup(name: "Work", snippets: [sel], triggerPrefix: ":w.")
+        let affixed = try XCTUnwrap(SnippetStore.expandableSnippets(in: [work]).first)
+        XCTAssertEqual(affixed.triggerKeyword, ":w.sel")
+
+        let decoded = try JSONDecoder().decode(SnippetModel.self, from: JSONEncoder().encode(affixed))
+        XCTAssertEqual(decoded.triggerKeyword, "sel")
+        XCTAssertEqual(SnippetDocument(groups: [SnippetGroup(name: "Work", snippets: [affixed])])
+            .groups.first?.snippets.first?.triggerKeyword, "sel")
+
+        // A trigger edited after folding is the user's new trigger, not a composed one.
+        var edited = affixed
+        edited.triggerKeyword = "upd"
+        XCTAssertEqual(edited.unfoldingGroupAffixes.triggerKeyword, "upd")
+    }
+
+    func testSavingTheFlatMatcherListBackDoesNotDoubleTheGroupPrefix() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DevTypeAffixRoundTrip-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("snippets.json")
+
+        let sel = SnippetModel(title: "Select", triggerKeyword: "sel", replacementText: "SELECT ")
+        let work = SnippetGroup(name: "Work", triggerPrefix: ":w.")
+        let sql = SnippetGroup(name: "SQL", snippets: [sel], parentID: work.id, triggerPrefix: "sql.")
+        let store = SnippetStore(fileURL: url)
+        XCTAssertTrue(store.saveGroups([work, sql]).didSave)
+
+        // Twice: each save of a composed copy used to add the prefix once more.
+        for _ in 0..<2 {
+            let flat = SnippetStore.expandableSnippets(in: store.loadGroups())
+            XCTAssertEqual(flat.first { $0.id == sel.id }?.triggerKeyword, ":w.sql.sel")
+            XCTAssertTrue(store.saveSnippets(flat).didSave)
+        }
+
+        let stored = store.loadGroups().flatMap(\.snippets).first { $0.id == sel.id }
+        XCTAssertEqual(stored?.triggerKeyword, "sel")
+        let reloaded = SnippetStore(fileURL: url).loadGroups()
+        XCTAssertEqual(reloaded.flatMap(\.snippets).first { $0.id == sel.id }?.triggerKeyword, "sel")
+        XCTAssertEqual(
+            SnippetStore.expandableSnippets(in: reloaded).first { $0.id == sel.id }?.triggerKeyword,
+            ":w.sql.sel"
+        )
+    }
 }

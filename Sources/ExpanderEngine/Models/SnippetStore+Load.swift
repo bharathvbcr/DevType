@@ -107,7 +107,12 @@ extension SnippetStore {
                    copy.isTypedTriggerExpandable,
                    !copy.isRegexTrigger,
                    !copy.ignoreGroupAffixes {
-                    copy.triggerKeyword = affixes.prefix + copy.triggerKeyword + affixes.suffix
+                    let composed = affixes.prefix + copy.triggerKeyword + affixes.suffix
+                    copy.foldedGroupAffixes = SnippetModel.FoldedGroupAffixes(
+                        storedTrigger: copy.triggerKeyword,
+                        composedTrigger: composed
+                    )
+                    copy.triggerKeyword = composed
                 }
                 return copy
             }
