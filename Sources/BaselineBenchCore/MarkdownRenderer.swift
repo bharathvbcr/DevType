@@ -80,6 +80,39 @@ public enum BenchmarkMarkdownRenderer {
             ""
         ])
 
+        if let liveExpansions = report.liveExpansions, !liveExpansions.isEmpty {
+            lines.append(contentsOf: [
+                "",
+                "## Live Expansion Stage Latencies (p50 / p90 ms)",
+                "",
+                "| Surface | Scenario | Delivery | Total p50 / p90 | AX Gate p90 | Macro p90 | RTF p90 | Erase p90 | Paste Hold p90 |",
+                "|---|---|---:|---:|---:|---:|---:|---:|---:|"
+            ])
+            for item in liveExpansions {
+                let delivery = String(
+                    format: "%.1f%% (%d/%d)",
+                    item.deliveryRate * 100.0,
+                    item.delivered,
+                    item.attempted
+                )
+                let p50 = item.stageLatenciesMs.p50
+                let p90 = item.stageLatenciesMs.p90
+                lines.append(String(
+                    format: "| `%@` | %@ | %@ | %.1f / %.1f | %.1f | %.1f | %.1f | %.1f | %.1f |",
+                    item.surface.rawValue,
+                    item.label,
+                    delivery,
+                    p50.total,
+                    p90.total,
+                    p90.axGate,
+                    p90.macroRender,
+                    p90.rtfCompile,
+                    p90.erase,
+                    p90.pasteHold
+                ))
+            }
+        }
+
         if !report.summary.violations.isEmpty {
             lines.append("## Gate Violations")
             lines.append("")

@@ -88,6 +88,7 @@
 "ax.disabled" = "Disabled";
 "ax.status.item" = "DevType status";
 "ax.status.item.help" = "DevType text expander. %@. Click for the DevType menu.";
+"ax.status.item.openMenu" = "Open DevType Menu";
 "ax.menu.header" = "DevType version %@, status %@";
 "ax.searchResults" = "Search results";
 "ax.searchRow" = "%@, %@, in group %@";
@@ -124,6 +125,8 @@
 "ax.announce.expansion.refused.inlineKey" = "Expansion blocked: inline key macro cannot be inserted mid-text";
 "ax.announce.expansion.refused.userInput" = "Expansion cancelled: typing continued";
 "ax.announce.expansion.refused.fillInAborted" = "Expansion cancelled";
+"ax.announce.expansion.refused.pipelineRefused" = "Expansion refused: target could not accept text";
+"ax.announce.expansion.refused.pipelineFailedSilent" = "Expansion failed: text could not be inserted";
 "ax.announce.expansion.undoSucceeded" = "Expansion undone";
 "ax.announce.expansion.undoFailed" = "Could not undo expansion";
 "ax.announce.expansion.secureInputPaused" = "Expansion paused for Secure Input";

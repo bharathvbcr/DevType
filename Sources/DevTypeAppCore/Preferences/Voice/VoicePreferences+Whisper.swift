@@ -156,10 +156,12 @@ extension VoicePreferencesViewController {
         }
 
         let engineStatusText = loc.s(presentation.engineStatusKey)
-        voiceEngineStatusLabels[.whisperLocal]?.stringValue = engineStatusText
-        voiceEngineStatusLabels[.whisperLocal]?.textColor = tint
-        voiceEngineStatusLabels[.whisperLocal]?.toolTip = WhisperModelCatalog.descriptor(for: selectedModelID)?.displayName
-        voiceEngineStatusLabels[.whisperLocal]?.setAccessibilityLabel(engineStatusText)
+        let detail = WhisperModelCatalog.descriptor(for: selectedModelID)?.displayName
+        voiceEngineInventoryRows[.whisperLocal]?.updateStatus(
+            text: engineStatusText,
+            color: tint,
+            detail: detail
+        )
 
         whisperModelPopup.isEnabled = presentation.isModelPopupEnabled
         whisperDownloadButton.isHidden = presentation.isDownloadButtonHidden

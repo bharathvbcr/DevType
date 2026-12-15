@@ -48,7 +48,7 @@ struct CrashIncidentPresentation: Equatable {
 ///
 /// Presented once per newly detected unclean exit (deferred while Setup or Permission Recovery
 /// is open) and reusable from Diagnostics → Crash History for past incidents.
-final class CrashReporterWindowController: NSWindowController {
+final class CrashReporterWindowController: AccessibleWindowController {
     static let defaultContentSize = NSSize(width: 640, height: 660)
     static let minimumContentSize = NSSize(width: 540, height: 520)
 
@@ -90,6 +90,18 @@ final class CrashReporterWindowController: NSWindowController {
     private(set) var revealButton: CapsuleButton?
     private(set) var reportIssueButton: CapsuleButton?
     private(set) var dismissButton: CapsuleButton?
+
+    override var keyViewLoopSections: [[NSView]] {
+        [
+            ([includeIdentityCheckbox, includeLogsCheckbox, includeIPSCheckbox] as [NSView?]).compactMap { $0 },
+            ([previewTextView] as [NSView?]).compactMap { $0 },
+            ([dismissButton, reportIssueButton, revealButton, exportButton] as [NSView?]).compactMap { $0 }
+        ]
+    }
+
+    override var preferredInitialFocusView: NSView? {
+        includeIdentityCheckbox
+    }
 
     init(
         incident: CrashIncidentRecord,
@@ -142,6 +154,7 @@ final class CrashReporterWindowController: NSWindowController {
         viewController.view = buildContentView()
         applyLocalizedCopy()
         renderInitialPreview()
+        rebuildKeyViewLoop()
 
         NotificationCenter.default.addObserver(
             self,
@@ -359,32 +372,32 @@ final class CrashReporterWindowController: NSWindowController {
         title.translatesAutoresizingMaskIntoConstraints = false
         sectionsTitleLabel = title
 
-        let identityBox = NSButton(
+        let identityBox = DevTypeTheme.makeButton(
             checkboxWithTitle: loc.s("crash.toggle.identity"),
             target: self,
-            action: #selector(sectionToggleChanged(_:))
+            action: #selector(sectionToggleChanged(_:)),
+            style: .caption
         )
         identityBox.state = options.includeIdentity ? .on : .off
-        identityBox.dtBindFont(style: .caption)
         includeIdentityCheckbox = identityBox
 
-        let logsBox = NSButton(
+        let logsBox = DevTypeTheme.makeButton(
             checkboxWithTitle: loc.s("crash.toggle.logs"),
             target: self,
-            action: #selector(sectionToggleChanged(_:))
+            action: #selector(sectionToggleChanged(_:)),
+            style: .caption
         )
         logsBox.state = options.includeRecentLogs ? .on : .off
-        logsBox.dtBindFont(style: .caption)
         includeLogsCheckbox = logsBox
 
-        let ipsBox = NSButton(
+        let ipsBox = DevTypeTheme.makeButton(
             checkboxWithTitle: loc.s("crash.toggle.ips"),
             target: self,
-            action: #selector(sectionToggleChanged(_:))
+            action: #selector(sectionToggleChanged(_:)),
+            style: .caption
         )
         ipsBox.state = options.includeIPSFile ? .on : .off
         ipsBox.isEnabled = ipsAvailableFilename != nil
-        ipsBox.dtBindFont(style: .caption)
         includeIPSCheckbox = ipsBox
 
         let privacy = DevTypeTheme.makeLabel(

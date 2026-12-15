@@ -30,21 +30,40 @@ extension SnippetStore {
             // Reentrancy guard: an apply in flight is generating these events itself.
             guard isCurrent, !applying else { return }
 
-            if LibraryPackage.isPackageURL(self.fileURL.deletingLastPathComponent()) {
+            let packageURL = self.libraryLocation.packageURL
+            if packageURL != nil {
                 AppMuteStore.shared.reloadFromDisk()
                 SyncedPreferencesStore.shared.reloadFromDisk()
+                AppInjectionPolicyStore.shared.reloadFromDisk()
             }
 
             let onDisk = Self.currentDigest(at: self.fileURL)
             // Self-writes update `savedDigest` before the watcher fires, so they
             // are filtered out here and never round-trip through the cache.
-            guard onDisk != self.lastKnownDigest() else { return }
+            if onDisk != self.lastKnownDigest() {
+                // The full coordinated read + SHA256 + JSON decode runs right here on
+                // the coalesce/io queue — it used to be dispatched to main, stalling
+                // the UI for large libraries. `reloadFromDisk` keeps only the cache
+                // swap and listener notifications on main.
+                self.reloadFromDisk()
+            }
 
-            // The full coordinated read + SHA256 + JSON decode runs right here on
-            // the coalesce/io queue — it used to be dispatched to main, stalling
-            // the UI for large libraries. `reloadFromDisk` keeps only the cache
-            // swap and listener notifications on main.
-            self.reloadFromDisk()
+            // Reconcile external `secrets.syncvault` changes strictly outside `rmwLock`
+            // (after any `reloadFromDisk()` completes) so `applyLocalChanges` can call
+            // `mutateGroups` without deadlocking, and only when the on-disk vault digest
+            // differs from the last written or reconciled digest.
+            if let packageURL, SecretSyncVault.hasExternalVaultChange(in: packageURL) {
+                do {
+                    _ = try SecretSyncVault.pushLocalChangesIfUnlocked(
+                        in: packageURL,
+                        snippetStore: self
+                    )
+                } catch {
+                    DevTypeLog.store.error(
+                        "[Store] SecretSyncVault external reconciliation failed \(DevTypeLog.errorMetadata(error), privacy: .public)"
+                    )
+                }
+            }
         }
     }
 
@@ -91,7 +110,7 @@ extension SnippetStore {
         defer { rmwLock.unlock() }
 
         let loaded = Self.loadFrom(
-            Location(fileURL: fileURL, expectsExistingLibrary: expectsExistingLibrary),
+            Location(libraryLocation: libraryLocation, expectsExistingLibrary: expectsExistingLibrary),
             backups: backups
         )
         recordLoadedDigest(loaded)
@@ -178,7 +197,7 @@ extension SnippetStore {
         lock.unlock()
         invokeConcurrencyProbe(\.externalReloadDidAdopt)
 
-        if LibraryPackage.isPackageURL(fileURL.deletingLastPathComponent()) {
+        if libraryLocation.packageURL != nil {
             ImageAttachmentStore.shared.prefetchReferencedImages(in: loaded.groups)
         }
 

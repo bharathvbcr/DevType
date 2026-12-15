@@ -8,7 +8,6 @@ import ExpanderEngine
 final class HotkeysPreferencesViewController: PreferencesPaneViewController {
 
     weak var hotkeyManager: HotkeyManager?
-    let keyViewLoopCoordinator = KeyViewLoopCoordinator()
     private var inlineRecorder: ShortcutRecorderView?
     private var speakSelectionRecorder: ShortcutRecorderView?
     private(set) var pauseResumeSpeechRecorder: ShortcutRecorderView?
@@ -28,9 +27,9 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
     private var macros: [HotkeyMacroAction] = []
     private var cachedGroups: [SnippetGroup] = []
     private var macroRecorder: ShortcutRecorderView?
-    let macroKindPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let macroKindPopup = DevTypeTheme.makePopUpButton()
     let macroArgumentField = NSTextField()
-    let macroAITargetPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let macroAITargetPopup = DevTypeTheme.makePopUpButton()
 
     override func build(into stack: NSStackView) {
         let searchCard = makeCard(title: loc.s("prefs.hotkeys.inlineSearch"), symbol: "magnifyingglass")
@@ -212,16 +211,6 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
         stack.addArrangedSubview(pauseCard)
         stack.addArrangedSubview(macroCard)
         pinWidth(of: [searchCard, speakCard, pauseCard, macroCard], to: stack)
-
-        keyViewLoopCoordinator.update(sections: [
-            [recorder, resetButton],
-            [speakRecorder, resetSpeakButton],
-            [pauseRecorder, clearPauseButton],
-            [
-                macroTable, newRecorder, macroKindPopup, macroArgumentField,
-                macroAITargetPopup, addMacroButton, removeMacroButton
-            ]
-        ])
     }
 
     override func reload() {
@@ -244,7 +233,6 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
         macroEmptyLabel.stringValue = macros.isEmpty ? loc.s("prefs.hotkeys.macros.empty") : ""
         macroEmptyLabel.isHidden = !macros.isEmpty
         refreshRemovalButton(for: macroTable)
-        keyViewLoopCoordinator.apply()
     }
 
     @objc private func macroKindChanged() {
@@ -255,7 +243,6 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
         let isAI = selectedMacroKind == .aiTransform
         macroArgumentField.isHidden = isAI
         macroAITargetPopup.isHidden = !isAI
-        keyViewLoopCoordinator.apply()
     }
 
     private var selectedMacroKind: HotkeyMacroAction.Kind {

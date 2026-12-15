@@ -19,10 +19,12 @@ class PreferencesPaneViewController: NSViewController,
                                      NSTableViewDelegate {
 
     let loc = LocalizationManager.shared
-    let store = SnippetStore.shared
+    let store: SnippetStore
+    var statusAnnouncer = PreferencesStatusAnnouncer()
     private var removalButtons: [ObjectIdentifier: CapsuleButton] = [:]
 
-    init() {
+    init(store: SnippetStore = .shared) {
+        self.store = store
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -120,6 +122,9 @@ class PreferencesPaneViewController: NSViewController,
         }
         if let draggable = view as? DraggableAppBundleView {
             return draggable.acceptsFirstResponder
+        }
+        if let dropZone = view as? TranscriptionDropZoneView {
+            return dropZone.acceptsFirstResponder
         }
         return false
     }
