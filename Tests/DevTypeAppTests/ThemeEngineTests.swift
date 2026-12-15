@@ -1007,21 +1007,26 @@ final class ThemeEngineTests: XCTestCase {
         XCTAssertFalse(iconChoice.isShowingSelectionMarker)
         XCTAssertFalse(colorSwatch.isShowingSelectionMarker)
 
-        ThemeEngine.shared.applySimulatedSnapshot(
-            ThemeSnapshot(
-                textScale: ThemeSnapshot.maximumTextScale,
-                increaseContrast: true,
-                reduceTransparency: false,
-                reduceMotion: false,
-                differentiateWithoutColor: true
-            )
+        let maximumSnapshot = ThemeSnapshot(
+            textScale: ThemeSnapshot.maximumTextScale,
+            increaseContrast: true,
+            reduceTransparency: false,
+            reduceMotion: false,
+            differentiateWithoutColor: true
         )
+        ThemeEngine.shared.applySimulatedSnapshot(maximumSnapshot)
 
         XCTAssertGreaterThan(toggleChip.intrinsicContentSize.height, baseToggleHeight)
         XCTAssertGreaterThan(actionChip.intrinsicContentSize.height, baseActionHeight)
         XCTAssertGreaterThan(composerPill.intrinsicContentSize.height, baseComposerHeight)
         XCTAssertGreaterThan(markdownToggle.intrinsicContentSize.height, baseMarkdownHeight)
-        XCTAssertGreaterThan(stage.intrinsicContentSize.height, baseStageHeight)
+        // At the 1.5x cap the stage's scaled content (control height + 16) still fits inside its
+        // 60pt floor, so the stage holds the floor instead of growing; it must never be shorter
+        // than either the floor or what its scaled content needs.
+        XCTAssertGreaterThanOrEqual(
+            stage.intrinsicContentSize.height,
+            max(baseStageHeight, maximumSnapshot.controlHeight + 16)
+        )
         XCTAssertGreaterThan(iconChoice.intrinsicContentSize.height, baseIconHeight)
         XCTAssertGreaterThan(colorSwatch.intrinsicContentSize.height, baseSwatchHeight)
         XCTAssertGreaterThan(hudPill.intrinsicContentSize.height, baseHudPillHeight)
