@@ -38,6 +38,8 @@ final class VoiceRecoveryPopoverController: NSObject, NSPopoverDelegate {
     private let popover = NSPopover()
     private let clipboardWriter: (String) -> Bool
     private let preflightEvaluator: () -> VoiceRecoveryInsertPreflight
+    private let announcer: (String, NSAccessibilityPriorityLevel) -> Void
+    private let frontmostApplicationProvider: () -> NSRunningApplication?
     private let onInsertAction: (@MainActor (RecoverableVoiceSession, String) -> Void)?
     private let onDiscardAction: (@MainActor (RecoverableVoiceSession) -> Bool)?
     private let onRetryAction: (@MainActor () -> Void)?
@@ -47,6 +49,7 @@ final class VoiceRecoveryPopoverController: NSObject, NSPopoverDelegate {
     private var capturedTargetApp: NSRunningApplication?
 
     var isShown: Bool { popover.isShown }
+    var capturedTargetAppForTesting: NSRunningApplication? { capturedTargetApp }
 
     init(
         clipboardWriter: @escaping (String) -> Bool = {
@@ -55,6 +58,13 @@ final class VoiceRecoveryPopoverController: NSObject, NSPopoverDelegate {
         preflightEvaluator: @escaping () -> VoiceRecoveryInsertPreflight = {
             VoiceRecoveryInsertPreflight.evaluate()
         },
+        announcer: @escaping (String, NSAccessibilityPriorityLevel) -> Void = { message, priority in
+            DevTypeAccessibility.announce(message, priority: priority)
+        },
+        frontmostApplicationProvider: @escaping () -> NSRunningApplication? = {
+            NSWorkspace.shared.frontmostApplication
+        },
+        initialTargetApp: NSRunningApplication? = nil,
         onInsert: (@MainActor (RecoverableVoiceSession, String) -> Void)? = nil,
         onDiscard: (@MainActor (RecoverableVoiceSession) -> Bool)? = nil,
         onRetry: (@MainActor () -> Void)? = nil,
@@ -62,6 +72,12 @@ final class VoiceRecoveryPopoverController: NSObject, NSPopoverDelegate {
     ) {
         self.clipboardWriter = clipboardWriter
         self.preflightEvaluator = preflightEvaluator
+        self.announcer = announcer
+        self.frontmostApplicationProvider = frontmostApplicationProvider
+        if let initialTargetApp,
+           initialTargetApp.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+            self.capturedTargetApp = initialTargetApp
+        }
         self.onInsertAction = onInsert
         self.onDiscardAction = onDiscard
         self.onRetryAction = onRetry
@@ -76,8 +92,8 @@ final class VoiceRecoveryPopoverController: NSObject, NSPopoverDelegate {
         relativeTo positioningView: NSView,
         preferredEdge: NSRectEdge = .maxY
     ) {
-        let frontmost = NSWorkspace.shared.frontmostApplication
-        if frontmost?.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+        let frontmost = frontmostApplicationProvider()
+        if let frontmost, frontmost.processIdentifier != ProcessInfo.processInfo.processIdentifier {
             capturedTargetApp = frontmost
         }
 
@@ -129,7 +145,7 @@ final class VoiceRecoveryPopoverController: NSObject, NSPopoverDelegate {
         }
     }
 
-    private func handleDiscard(session: RecoverableVoiceSession) {
+    func handleDiscard(session: RecoverableVoiceSession) {
         let loc = LocalizationManager.shared
         let discarded: Bool
         if let onDiscardAction {
@@ -144,8 +160,17 @@ final class VoiceRecoveryPopoverController: NSObject, NSPopoverDelegate {
             ToastPanel.show(loc.s("activity.recovery.deleteFailed.title"), symbol: "xmark.circle.fill", preempt: true)
             return
         }
+        announcer(loc.s("voice.recovery.announced.discarded"), .medium)
         close()
         VoiceHUDPanel.shared.hide()
+    }
+
+    func resolvedInsertTargetApplication() -> NSRunningApplication? {
+        let frontmost = frontmostApplicationProvider()
+        if let frontmost, frontmost.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+            return frontmost
+        }
+        return capturedTargetApp
     }
 
     private func handleInsert(session: RecoverableVoiceSession, text: String) {
@@ -161,13 +186,7 @@ final class VoiceRecoveryPopoverController: NSObject, NSPopoverDelegate {
             return
         }
 
-        let frontmost = NSWorkspace.shared.frontmostApplication
-        let targetApp: NSRunningApplication? = {
-            if let frontmost, frontmost.processIdentifier != ProcessInfo.processInfo.processIdentifier {
-                return frontmost
-            }
-            return capturedTargetApp
-        }()
+        let targetApp = resolvedInsertTargetApplication()
 
         close()
         VoiceHUDPanel.shared.hide()
@@ -244,7 +263,11 @@ final class VoiceRecoveryPopoverViewController: NSViewController {
     private let onRetry: () -> Void
     private let onClose: () -> Void
 
+    let keyViewLoopCoordinator = KeyViewLoopCoordinator()
+
     private var copyButton: CapsuleButton?
+    private var transcriptTextView: NSTextView?
+    private var actionButtons: [NSButton] = []
     private var copiedFeedbackTask: Task<Void, Never>?
 
     init(
@@ -267,10 +290,27 @@ final class VoiceRecoveryPopoverViewController: NSViewController {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    override func viewDidAppear() {
+        super.viewDidAppear()
+        configureKeyViewLoop(in: view.window)
+        if let window = view.window, let initial = window.initialFirstResponder {
+            window.makeFirstResponder(initial)
+        }
+    }
+
     override func viewWillDisappear() {
         super.viewWillDisappear()
         copiedFeedbackTask?.cancel()
         copiedFeedbackTask = nil
+    }
+
+    func configureKeyViewLoop(in window: NSWindow?) {
+        guard let transcriptTextView else { return }
+        keyViewLoopCoordinator.update(
+            sections: [[transcriptTextView], actionButtons],
+            in: window,
+            preferredInitialFirstResponder: transcriptTextView
+        )
     }
 
     override func loadView() {
@@ -347,6 +387,7 @@ final class VoiceRecoveryPopoverViewController: NSViewController {
         )
         textView.textContainer?.widthTracksTextView = true
         textView.setAccessibilityLabel(bodyAccessibilityLabel)
+        self.transcriptTextView = textView
 
         let scroll = NSScrollView()
         scroll.translatesAutoresizingMaskIntoConstraints = false
@@ -402,6 +443,7 @@ final class VoiceRecoveryPopoverViewController: NSViewController {
             footerStack.addArrangedSubview(spacer)
             footerStack.addArrangedSubview(copyBtn)
             footerStack.addArrangedSubview(insertBtn)
+            self.actionButtons = [discardBtn, copyBtn, insertBtn]
 
         case .aiFailure(_, _, let canRetry):
             let closeBtn = CapsuleButton(
@@ -415,6 +457,7 @@ final class VoiceRecoveryPopoverViewController: NSViewController {
             footerStack.addArrangedSubview(closeBtn)
             footerStack.addArrangedSubview(spacer)
 
+            var buttons: [NSButton] = [closeBtn]
             if canRetry {
                 let retryBtn = CapsuleButton(
                     title: loc.s("common.retry"),
@@ -425,7 +468,9 @@ final class VoiceRecoveryPopoverViewController: NSViewController {
                 retryBtn.controlSize = .small
                 retryBtn.keyEquivalent = "\r"
                 footerStack.addArrangedSubview(retryBtn)
+                buttons.append(retryBtn)
             }
+            self.actionButtons = buttons
         }
 
         root.addSubview(headerStack)
@@ -461,6 +506,7 @@ final class VoiceRecoveryPopoverViewController: NSViewController {
 
         root.refreshAppearanceColors()
         self.view = root
+        configureKeyViewLoop(in: nil)
     }
 
     override func cancelOperation(_ sender: Any?) {

@@ -121,7 +121,7 @@ enum PreflightRunner {
             result.ai = .unavailable("--no-ai was given")
         } else if SystemFacts.devTypePrefBool(HarnessConstants.hotkeysDisabledKey) == true {
             result.ai = .unavailable("DevType's keyboard shortcuts are disabled (devtype.hotkeys.disabled)")
-        } else if SystemFacts.devTypePrefBool(HarnessConstants.aiEnabledKey) != true {
+        } else if SystemFacts.devTypePrefBool(HarnessConstants.aiEnabledKey) == false {
             result.ai = .unavailable("AI is off in DevType (Preferences > AI, devtype.ai.enabled)")
         } else {
             result.ai = .available

@@ -20,6 +20,7 @@ final class PreferencesViewController: NSViewController {
 
     private(set) var navRows: [SidebarNavRow] = []
     private(set) var selectedTab: PreferencesTab = .home
+    let focusManager = WindowFocusManager()
     private var panes: [PreferencesTab: NSView] = [:]
     /// Host every pane is pinned into. Retained so panes can be built on first selection
     /// rather than all at once: General, Snippets, Hotkeys, Voice (a 639-line builder), AI,
@@ -58,7 +59,7 @@ final class PreferencesViewController: NSViewController {
         hotkeyManager: HotkeyManager?,
         restorationState: PreferencesLocalizationState? = nil,
         onLocalizationBlockingOperationDidEnd: (() -> Void)? = nil,
-        speechSynthesizer: SpeechSynthesizing = AVSpeechOutputService(),
+        speechSynthesizer: SpeechSynthesizing = VoiceSpeechController.shared.makePreviewSynthesizer(),
         operationCenter: AsyncOperationCenter = .shared
     ) {
         self.operationCenter = operationCenter
@@ -78,6 +79,7 @@ final class PreferencesViewController: NSViewController {
         advanced.onLibraryReset = { [weak self] in
             self?.snippets.reload()
             self?.stats.reload()
+            NotificationCenter.default.post(name: .devTypeLiveStatusChanged, object: nil)
         }
         hadLocalizationBlockingOperation = operationCenter.hasPreferencesLocalizationBlockingOperation
         operationObserverToken = operationCenter.addObserver(deliverInitial: false) { [weak self] _ in
@@ -129,6 +131,10 @@ final class PreferencesViewController: NSViewController {
             !blocksLocalizationReplacement,
             "Preferences localization replacement cannot detach live async operations"
         )
+        voice.stopSpeechPreview()
+    }
+
+    func stopSpeechPreview() {
         voice.stopSpeechPreview()
     }
 
@@ -286,8 +292,23 @@ final class PreferencesViewController: NSViewController {
             paneHost.bottomAnchor.constraint(equalTo: content.bottomAnchor)
         ])
 
+        root.onDidMoveToWindow = { [weak self] window in
+            guard let self else { return }
+            if let window {
+                self.attachFocusManager(to: window)
+            } else {
+                self.focusManager.detach()
+            }
+        }
         view = root
         rebuildKeyViewLoop()
+    }
+
+    override func viewWillAppear() {
+        super.viewWillAppear()
+        if let window = view.window {
+            attachFocusManager(to: window)
+        }
     }
 
     override func viewDidLoad() {
@@ -326,7 +347,21 @@ final class PreferencesViewController: NSViewController {
         view.window?.makeFirstResponder(targetRow)
     }
 
-    func rebuildKeyViewLoop() {
+    private func attachFocusManager(to window: NSWindow) {
+        focusManager.attach(
+            to: window,
+            rootView: view,
+            preferredInitialFirstResponder: { [weak self] in
+                guard let self else { return nil }
+                return self.navRows.first(where: { $0.tab == self.selectedTab }) ?? self.navRows.first
+            },
+            sectionsProvider: { [weak self] in
+                self?.focusSections() ?? []
+            }
+        )
+    }
+
+    private func focusSections() -> [[NSView]] {
         let paneViews: [NSView]
         if let controller = paneController(for: selectedTab) {
             paneViews = controller.keyViewChain()
@@ -335,7 +370,15 @@ final class PreferencesViewController: NSViewController {
         } else {
             paneViews = []
         }
-        KeyViewLoop.connect(navRows + paneViews)
+        return [navRows, paneViews]
+    }
+
+    func rebuildKeyViewLoop() {
+        if let window = view.window {
+            attachFocusManager(to: window)
+        } else {
+            KeyViewLoop.connect(focusSections().flatMap { $0 })
+        }
     }
 
     /// Returns the pane for `tab`, building and installing it on first use.
@@ -419,7 +462,11 @@ final class PreferencesViewController: NSViewController {
         } else {
             panes[tab]?.alphaValue = 1
         }
-        if wasBuilt, paneController(for: tab)?.refreshesOnSelect == true {
+        // A pane populated since the last pass is only fresh for the selection that built
+        // it: leaving and coming back must reload it again.
+        if wasBuilt,
+           previousTab != tab || !reloadedSinceLastPass.contains(tab),
+           tab == .home || paneController(for: tab)?.refreshesOnSelect == true {
             reload(tab)
         }
         paneController(for: tab)?.didSelect()
@@ -558,6 +605,7 @@ final class PreferencesViewController: NSViewController {
     func refreshPermissionState() {
         guard isViewLoaded else { return }
         voice.reload()
+        homeViewController?.refresh()
         refreshEngineStatus()
     }
 
@@ -572,6 +620,7 @@ final class PreferencesViewController: NSViewController {
         guard let controller = paneController(for: tab) else {
             let homeVC = HomeViewController(store: store, hotkeyManager: hotkeyManager)
             homeViewController = homeVC
+            addChild(homeVC)
             let homeView = homeVC.view
             // The Home controller owns an NSScrollView, but its view is embedded in this
             // constraint-managed host just like every other Preferences pane.

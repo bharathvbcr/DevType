@@ -42,16 +42,99 @@ extension SnippetManagerViewController {
         }
     }
 
+    @objc func bulkPinSelected() {
+        flushPendingFilter()
+        let selectedRows = tableView.selectedRowIndexes
+        guard !selectedRows.isEmpty else { return }
+        let selectedIDs = Set(selectedRows.compactMap { $0 < snippets.count ? snippets[$0].id : nil })
+        mutate(loc.s("manager.bulk.pin")) { groups in
+            for gi in groups.indices {
+                for si in groups[gi].snippets.indices {
+                    if selectedIDs.contains(groups[gi].snippets[si].id) {
+                        groups[gi].snippets[si].isPinned = true
+                    }
+                }
+            }
+        }
+    }
+
+    @objc func bulkUnpinSelected() {
+        flushPendingFilter()
+        let selectedRows = tableView.selectedRowIndexes
+        guard !selectedRows.isEmpty else { return }
+        let selectedIDs = Set(selectedRows.compactMap { $0 < snippets.count ? snippets[$0].id : nil })
+        mutate(loc.s("manager.bulk.unpin")) { groups in
+            for gi in groups.indices {
+                for si in groups[gi].snippets.indices {
+                    if selectedIDs.contains(groups[gi].snippets[si].id) {
+                        groups[gi].snippets[si].isPinned = false
+                    }
+                }
+            }
+        }
+    }
+
+    @objc func bulkManageTagsSelected() {
+        flushPendingFilter()
+        let selectedRows = tableView.selectedRowIndexes
+        guard !selectedRows.isEmpty else { return }
+        let selectedSnippets = selectedRows.compactMap { $0 < snippets.count ? snippets[$0] : nil }
+        guard !selectedSnippets.isEmpty else { return }
+        let selectedIDs = Set(selectedSnippets.map(\.id))
+        guard selectedIDs.count == selectedSnippets.count else {
+            DevTypeAlert.warn(
+                title: loc.s("library.save.title"),
+                message: loc.s("manager.action.stale.message"),
+                window: view.window
+            )
+            return
+        }
+
+        BulkTagEditSheet.present(
+            from: view.window,
+            snippets: selectedSnippets,
+            loc: loc
+        ) { [weak self] options in
+            guard let self, let options else { return }
+            guard !options.tagsToAdd.isEmpty || !options.tagsToRemove.isEmpty else { return }
+
+            self.mutateValidated(self.loc.s("manager.bulk.manageTags")) { groups in
+                let liveByID = Dictionary(grouping: groups.flatMap(\.snippets), by: \.id)
+                guard selectedSnippets.allSatisfy({ expected in
+                    liveByID[expected.id] == [expected]
+                }) else { return false }
+
+                var changed = false
+                for gi in groups.indices {
+                    for si in groups[gi].snippets.indices {
+                        guard selectedIDs.contains(groups[gi].snippets[si].id) else { continue }
+                        let updated = BulkTagEditPlan.apply(
+                            to: groups[gi].snippets[si].tags,
+                            add: options.tagsToAdd,
+                            remove: options.tagsToRemove
+                        )
+                        if updated != groups[gi].snippets[si].tags {
+                            groups[gi].snippets[si].tags = updated
+                            changed = true
+                        }
+                    }
+                }
+                return changed
+            }
+        }
+    }
+
     @objc private func bulkMoveSelected(_ sender: NSButton) {
         guard !tableView.selectedRowIndexes.isEmpty else { return }
         // The selection is deliberately not captured here: `confirmBulkMove` reads it again
         // when a destination is chosen, and that later read is the one that must win.
 
         let menu = NSMenu()
-        for group in groups {
-            let item = NSMenuItem(title: group.name, action: #selector(confirmBulkMove(_:)), keyEquivalent: "")
+        for entry in groupTree.flattenedGroupsWithDepth() {
+            let prefix = entry.depth > 1 ? String(repeating: "  ", count: entry.depth - 1) + "↳ " : ""
+            let item = NSMenuItem(title: prefix + entry.group.name, action: #selector(confirmBulkMove(_:)), keyEquivalent: "")
             item.target = self
-            item.representedObject = group.id
+            item.representedObject = entry.group.id
             menu.addItem(item)
         }
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height), in: sender)

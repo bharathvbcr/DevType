@@ -236,10 +236,16 @@ public struct VoiceModifierTriggerStateMachine: Sendable {
         return .startHold
     }
 
-    /// Called when the user locks an active hold session into hands-free mode (e.g. via HUD Lock button).
+    /// Called when an active hold session is locked into hands-free mode (via the HUD Lock button
+    /// while held, or after releasing a held trigger during modal preflight and confirming).
     public mutating func notifySessionLockedHandsFree() {
-        if case .holding = state {
+        switch state {
+        case .holding:
             state = .handsFreeLockedWhileHeld
+        case .idle:
+            state = .handsFree
+        case .arming, .handsFreeLockedWhileHeld, .handsFree, .handsFreeStopping, .abortedWhileHeld:
+            break
         }
     }
 

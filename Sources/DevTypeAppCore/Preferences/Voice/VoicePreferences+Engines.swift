@@ -30,7 +30,8 @@ extension VoicePreferencesViewController {
         let activeModelRow = makeLabeledControlRow(
             title: loc.s("prefs.voice.activeModel"),
             control: voiceModelPopup,
-            font: DevTypeTheme.font(.footnote, .semibold)
+            style: .footnote,
+            weight: .semibold
         )
 
         let speechModelsLabel = DevTypeTheme.makeLabel(
@@ -121,9 +122,9 @@ extension VoicePreferencesViewController {
             row.orientation = .horizontal
             row.alignment = .centerY
             row.spacing = 10
-            row.edgeInsets = NSEdgeInsets(top: 0, left: 10, bottom: 0, right: 10)
+            row.edgeInsets = NSEdgeInsets(top: 6, left: 10, bottom: 6, right: 10)
             row.translatesAutoresizingMaskIntoConstraints = false
-            row.heightAnchor.constraint(equalToConstant: 32).isActive = true
+            row.heightAnchor.constraint(greaterThanOrEqualToConstant: 32).isActive = true
             row.setAccessibilityLabel("\(name.stringValue), \(source.stringValue), \(status.stringValue)")
             name.setContentHuggingPriority(.defaultLow, for: .horizontal)
             status.setContentHuggingPriority(.defaultHigh, for: .horizontal)
@@ -176,10 +177,14 @@ extension VoicePreferencesViewController {
                 : (loc.s("prefs.voice.speechModels.status.needsConsent"), DevTypeTheme.statusOrange, nil)
 
         case .whisperLocal:
-            let state = WhisperReadinessPresentation.resolve(
-                setupState: whisperReadinessState,
-                isManagedByApp: WhisperServerController.shared.isManagedByApp,
-                hasLocalModel: whisperModelStatus?.isVerified == true
+            let selectedModelID = VoicePreferences.whisperModel
+            let hasFileOnDisk = FileManager.default.fileExists(
+                atPath: WhisperModelCatalog.fileURL(for: selectedModelID).path
+            )
+            let state = WhisperModelManagerPresentation.resolve(
+                modelStatus: whisperModelStatus,
+                isDownloading: operationCenter.isRunning(.whisperModelDownload),
+                hasFileOnDisk: hasFileOnDisk
             )
             let color: NSColor
             switch state.tintRole {
@@ -187,14 +192,8 @@ extension VoicePreferencesViewController {
             case .ready: color = DevTypeTheme.statusGreen
             case .attention: color = DevTypeTheme.statusOrange
             }
-            let detail = state.detailState.map {
-                WhisperServerSetup.pendingCommands(
-                    for: $0,
-                    modelStatus: whisperModelStatus,
-                    endpoint: VoicePreferences.whisperEndpoint
-                )
-            }
-            return (loc.s(state.statusKey), color, detail)
+            let detail = WhisperModelCatalog.descriptor(for: selectedModelID)?.displayName
+            return (loc.s(state.engineStatusKey), color, detail)
 
         case .localLLM:
             let state = LocalAIReadinessDisplayState.resolve(

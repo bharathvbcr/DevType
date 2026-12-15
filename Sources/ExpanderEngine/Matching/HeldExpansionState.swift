@@ -71,7 +71,8 @@ public struct HeldExpansionState: Equatable, Sendable {
     public func advance(
         typedNow: String,
         isDelete: Bool,
-        prefixIndex: TriggerPrefixIndex
+        prefixIndex: TriggerPrefixIndex,
+        bundleID: String? = nil
     ) -> Step {
         // Backspace edits the trigger itself, and a key that produced no characters (arrow,
         // modifier chord) may have moved the caret.
@@ -99,10 +100,10 @@ public struct HeldExpansionState: Equatable, Sendable {
         // nothing, so on the final `l` it reads as a dead end and the old code fired
         // `` `slm `` + "l".
         // Hoisted once: the same query runs twice below (keep-alive check and completion check).
-        let justCompletedLongerTrigger = prefixIndex.isCompleteTrigger(full)
+        let justCompletedLongerTrigger = prefixIndex.isCompleteTrigger(full, bundleID: bundleID)
         let completedLongerTrigger = passedThroughLongerTrigger || justCompletedLongerTrigger
 
-        if prefixIndex.hasViableExtension(after: full) || justCompletedLongerTrigger {
+        if prefixIndex.hasViableExtension(after: full, bundleID: bundleID) || justCompletedLongerTrigger {
             return .keepWaiting(HeldExpansionState(
                 trigger: trigger,
                 typedAfter: combined,

@@ -217,6 +217,7 @@ extension AppDelegate {
             let controller = SecretManagerViewController(
                 secretClipboard: secretClipboard,
                 secretAccessCoordinator: secretAccessCoordinator,
+                vaultAccessibilityCoordinator: secretVaultAccessibilityCoordinator,
                 highlightSetup: highlightSetup,
                 onCopy: { [weak self] secret in
                     self?.copyToClipboard(secret.snippetAdapter)
@@ -323,6 +324,7 @@ extension AppDelegate {
             guard let self else { return }
             self.syncBiometryPreferenceChange()
             NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+            NotificationCenter.default.post(name: .devTypeLiveStatusChanged, object: nil)
         }
     }
 
@@ -334,34 +336,23 @@ extension AppDelegate {
     /// Palette in copy mode: search, pick, and the value lands on the clipboard instead of being
     /// injected. Reachable from the menu, so it works when the palette *shortcut* cannot fire.
     @objc func openCopyPalette(_ sender: Any?) {
-        InlineSearchPanel.toggle(mode: .copy) { [weak self] pick, sourceApp, _ in
+        InlineSearchPanel.toggle(mode: .copy) { [weak self] pick, sourceApp, selection in
             guard let self else { return }
             switch pick {
             case .snippet(let snippet, let action):
                 switch action {
                 case .expand, .copy:
                     self.copyToClipboard(snippet)
-                case .edit, .duplicate, .delete:
+                case .togglePin, .edit, .duplicate, .delete:
                     self.handlePaletteSnippetAction(snippet, action: action, sourceApp: sourceApp)
                 }
             case .command(let command, let insertText):
-                // Date / clipboard tools resolve to literal text; copying that is the same
-                // gesture. Anything else (AI, navigation) has no clipboard meaning — ignore it
-                // rather than half-perform it.
-                guard !insertText.isEmpty else { return }
-                guard self.clipboardCopyRouter.copy(.userText(insertText)).didCopy else {
-                    ToastPanel.show(
-                        self.loc.s("clipboard.write.failed"),
-                        symbol: "exclamationmark.triangle.fill",
-                        preempt: true
-                    )
-                    return
-                }
-                // Counted only once the value is on the clipboard: a failed write is not a use.
-                if !command.isEphemeral {
-                    CommandUsageStatsStore.shared.recordUsage(for: command.id)
-                }
-                ToastPanel.show(self.loc.s("snippet.copied.toast", self.loc.s(command.titleKey)))
+                self.handleCopyPaletteCommand(
+                    command,
+                    insertText: insertText,
+                    sourceApp: sourceApp,
+                    selection: selection
+                )
             }
         }
     }
@@ -619,10 +610,14 @@ extension AppDelegate {
             break
 
         case .failure(.authenticationFailed(let reason)):
+            let title = loc.s("secret.auth.failed")
+            let detail = reason.isEmpty ? nil : reason
+            secretVaultAccessibilityCoordinator.announceBiometricFailure(reason: detail)
             ToastPanel.show(
-                loc.s("secret.auth.failed"),
-                detail: reason,
-                symbol: "exclamationmark.lock.fill"
+                title,
+                detail: detail,
+                symbol: "exclamationmark.lock.fill",
+                announce: false
             )
         }
     }

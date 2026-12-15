@@ -16,9 +16,24 @@
 "menu.recent" = "Recent Expansions";
 "menu.recent.empty" = "No Recent Expansions";
 "menu.recent.unavailable" = "That recent snippet is no longer available.";
+"menu.recentDictations" = "Recent Dictations";
+"menu.recentDictations.empty" = "No Recent Dictations";
+"menu.recentDictations.clear" = "Clear Recent Dictations";
+"menu.recentDictations.cleared" = "Recent delivered dictations cleared";
+"menu.recentDictations.clear.confirm.title" = "Clear Delivered Dictations?";
+"menu.recentDictations.clear.confirm.message" = "This permanently deletes the audio and transcripts of every delivered dictation. Undelivered dictations are kept.";
+"menu.recentDictations.clear.confirm.action" = "Clear";
+"menu.recentDictations.copied" = "Dictation copied";
+"menu.recentDictations.unavailable" = "That dictation is no longer available.";
+"menu.recentDictations.review" = "Review";
+"menu.recentDictations.state.delivered" = "Delivered";
+"menu.recentDictations.state.undelivered" = "Undelivered";
+"menu.recentDictations.itemTooltip" = "Click to copy transcript. Hold Option to review, re-insert, or delete.";
 "menu.openAtLogin" = "Open at Login";
 "menu.language" = "Language";
 "menu.troubleshooting" = "Troubleshooting";
+"menu.completeSetup" = "Complete Setup…";
+"menu.setupWizard" = "Setup Wizard…";
 "menu.recovery" = "Permission Recovery…";
 "menu.diagnostics" = "Diagnostics…";
 "menu.diagnoseSecure" = "Diagnose Secure Input";
@@ -29,6 +44,12 @@
 "menu.mute.apps" = "Muted Apps…";
 "menu.quit" = "Quit DevType";
 "menu.checkForUpdates" = "Check for Updates…";
+"menu.help" = "Help";
+"menu.help.shortcuts" = "Keyboard Shortcuts…";
+"menu.help.userGuide" = "User Guide";
+"menu.help.reportIssue" = "Report an Issue…";
+"menu.help.about" = "About DevType";
+"menu.help.about.credits" = "Native macOS text expander, voice dictation, and on-device writing tools.\nhttps://github.com/bharathvbcr/DevType";
 "menu.textExpanderWarning" = "TextExpander is running — disable it to avoid conflicts.";
 "menu.espansoWarning" = "Espanso is running — disable it to avoid conflicts.";
 
@@ -97,6 +118,14 @@
 "diagnostics.copy" = "Copy Logs";
 "diagnostics.copy.filtered" = "Copy Filtered";
 "diagnostics.copied" = "Copied!";
+"diagnostics.export" = "Export Logs…";
+"diagnostics.export.filtered" = "Export Filtered…";
+"diagnostics.reportIssue" = "Report Issue…";
+"diagnostics.export.panel.title" = "Export Diagnostic Logs";
+"diagnostics.export.panel.prompt" = "Export";
+"diagnostics.export.panel.message" = "Save a redacted .txt diagnostic report to attach to a GitHub issue.";
+"diagnostics.logs.exported" = "Exported diagnostic logs to %@.";
+"diagnostics.logs.exportFailed" = "Could not save the diagnostic log file — choose another location or use Copy Logs.";
 "diagnostics.refresh" = "Refresh";
 "diagnostics.logs.filter" = "Filter logs…";
 "diagnostics.logs.filtered" = "Showing %d of %d lines.";
@@ -123,6 +152,10 @@
 "lab.tap.running" = "running";
 "lab.tap.stopped" = "stopped";
 "menu.smartDictation" = "Smart Dictation (Voice)";
+"home.setupIncomplete.title" = "Setup Incomplete";
+"home.setupIncomplete.message" = "DevType is running in Limited Mode until macOS permissions are granted.";
+"home.setupIncomplete.resume" = "Resume Setup";
+"home.setupIncomplete.recovery" = "Permission Recovery";
 "home.status.title" = "Engine Status";
 "home.status.active" = "DevType is Active & Expanding";
 "home.status.paused" = "Expansion Paused";
@@ -154,6 +187,15 @@
 "home.try.action.enableListening" = "Enable Listening";
 "home.try.aiAction" = "Try AI on text";
 "home.try.aiSample" = "**DevType** keeps your snippets and on-device writing tools fast, private, and local.";
+"home.aiSandbox.title" = "AI Transform Sandbox";
+"home.aiSandbox.subtitle" = "Test local and on-device Apple Intelligence transforms on any text. No keyboard listening permission required.";
+"home.aiSandbox.action.transform" = "Try AI Transform";
+"home.aiSandbox.action.resetSample" = "Reset Sample";
+"home.aiSandbox.action.copy" = "Copy";
+"home.aiSandbox.action.done" = "Done";
+"home.aiSandbox.status.transformed" = "Transformed locally in sandbox";
+"home.aiSandbox.status.copied" = "Copied to clipboard";
+"home.aiSandbox.editor.axLabel" = "AI Transform Sandbox text editor";
 "home.checklist.title" = "Getting Started";
 "home.checklist.progress" = "%d of %d complete";
 "home.checklist.dismiss" = "Dismiss";
@@ -207,6 +249,9 @@
 "activity.unavailable" = "Recent Activity Unavailable";
 "activity.unavailable.hint" = "The saved activity history could not be read safely. Clear it to reset the history; snippets and settings will not be removed.";
 "activity.clear" = "Clear History";
+"activity.help" = "Help";
+"activity.reportIssue" = "Report Issue";
+"support.bugReport.diagnosticsNote" = "If relevant, export redacted logs from Diagnostics (⌘⇧D) and attach the .txt file here.";
 "activity.clear.failed.title" = "Could Not Clear History";
 "activity.clear.failed.message" = "The activity history file could not be updated. Nothing was removed.";
 "activity.clear.confirm.message" = "Are you sure you want to clear your recent activity history? This cannot be undone.";
@@ -221,6 +266,8 @@
 "activity.action.aiSettings" = "Open AI Settings";
 "activity.action.voiceSettings" = "Open Voice Settings";
 "activity.action.hotkeySettings" = "Open Hotkey Settings";
+"activity.action.helpGuide" = "Open User Guide";
+"activity.action.reportIssue" = "Report Issue";
 "activity.permission.required.title" = "Permissions Required";
 "activity.permission.tapFailed.title" = "Typing Monitor Stopped";
 "activity.permission.tapFailed.details" = "DevType has permission, but its typing monitor is not running. Open Permission Recovery to retry.";
@@ -269,6 +316,10 @@
 "activity.recovery.activityDetails" = "%d characters · recorded %@";
 "activity.recovery.title" = "Recovered Dictation";
 "activity.recovery.subtitle" = "Review an undelivered voice session";
+"activity.recovery.subtitle.delivered" = "Review a recent voice dictation";
+"activity.recovery.insertPreviousApp" = "Insert into Previous App";
+"activity.recovery.inserted" = "Dictation inserted into previous app";
+"activity.recovery.noPreviousApp" = "No previous app is available to insert into. Copy the transcript instead.";
 "activity.recovery.guidance" = "This dictation has %d characters and was recorded %@. Its text remains in the retained voice session until you delete it.";
 "activity.recovery.transcript" = "Recovered dictation transcript";
 "activity.recovery.copied" = "Recovered dictation copied";
@@ -280,6 +331,7 @@
 "activity.recovery.deleteFailed.message" = "The retained voice session could not be removed. It remains available for review.";
 "activity.recovery.unavailable.title" = "Dictation No Longer Available";
 "activity.recovery.unavailable.message" = "The retained voice session was already removed, so this activity item was cleared.";
+"activity.recovery.announced.deleted" = "Recovered dictation deleted";
 "menu.recentActivity" = "Recent Activity…";
 
 /* AX Diagnostic Checklist */
@@ -296,7 +348,10 @@
 
 /* Speech Triggers */
 "menu.speakSelection" = "Speak Selection";
+"menu.pauseSpeaking" = "Pause Speaking";
+"menu.resumeSpeaking" = "Resume Speaking";
 "home.hotkeys.speakSelection" = "Speak Selection";
+"home.hotkeys.pauseResumeSpeech" = "Pause or Resume Speech";
 
 /* Async Activity Coordinator */
 "activity.ops.header" = "Active Tasks";
@@ -306,12 +361,67 @@
 "activity.op.ai.running" = "Running %@…";
 "activity.op.whisper.title" = "Local Whisper model";
 "activity.op.whisper.downloading" = "Downloading…";
+"activity.op.whisper.downloadingModel" = "Downloading %@…";
 "activity.op.whisper.progress" = "Downloading… %d%%";
 "activity.op.appleSpeech.title" = "Apple Speech model";
 "activity.op.appleSpeech.installing" = "Installing on-device speech assets…";
 "activity.op.updateCheck.title" = "Checking for Updates…";
 "activity.op.updateCheck.detail" = "Connecting to release server";
+"activity.op.updateInstall.title" = "Updating DevType to %@…";
+"activity.op.updateInstall.checksum" = "Downloading SHA-256 checksum…";
+"activity.op.updateInstall.downloading" = "Downloading release package…";
+"activity.op.updateInstall.verifying" = "Verifying SHA-256 checksum…";
+"activity.op.updateInstall.inspecting" = "Verifying bundle and code signature…";
+"activity.op.updateInstall.installing" = "Backing up and installing update…";
+"activity.op.updateInstall.relaunching" = "Relaunching DevType…";
 "menu.checkForUpdates.checking" = "Checking for Updates…";
+"menu.checkForUpdates.installing" = "Installing Update…";
+"menu.checkForUpdates.available" = "Update Available (v%@)…";
 "prefs.general.updates.checking" = "Checking…";
 "ax.activity.hud.title" = "Active Tasks";
 "ax.activity.cancel" = "Cancel %@";
+"menu.transcriptionStudio" = "Transcription Studio…";
+
+/* Crash Reporter & Local Crash History */
+"crash.window.title" = "DevType Crash Reporter";
+"crash.header.title" = "DevType quit unexpectedly";
+"crash.header.subtitle" = "Review what happened and optionally export a local diagnostic bundle.";
+"crash.summary.title" = "Crash Summary";
+"crash.meta.detected" = "Detected: %@";
+"crash.meta.version" = "Version: %@";
+"crash.meta.macOS" = "macOS: %@";
+"crash.meta.exception" = "Exception: %@";
+"crash.meta.queue" = "Faulting queue: %@";
+"crash.meta.ips" = "Crash report: %@";
+"crash.value.uncleanExit" = "Unclean exit";
+"crash.value.unknown" = "unknown";
+"crash.value.unavailable" = "unavailable";
+"crash.value.none" = "none";
+"crash.sections.title" = "Included Diagnostic Sections";
+"crash.toggle.identity" = "Include binary identity & capabilities";
+"crash.toggle.logs" = "Include recent diagnostic logs (OSLog & mirror)";
+"crash.toggle.ips" = "Include validated .ips crash report";
+"crash.toggle.ips.named" = "Include validated .ips crash report (%@)";
+"crash.toggle.ips.unavailable" = "Include validated .ips crash report (not available)";
+"crash.privacy.note" = "Nothing is sent automatically. All crash records stay on your Mac unless you attach the exported .zip bundle to a GitHub issue.";
+"crash.preview.title" = "Bundle Contents Preview";
+"crash.preview.loading" = "Loading diagnostic preview…";
+"crash.status.ready" = "Choose which sections to include, then export a .zip bundle or dismiss.";
+"crash.status.exporting" = "Exporting diagnostic bundle…";
+"crash.status.exported" = "Exported %@. You can reveal it in Finder or attach it to a GitHub issue.";
+"crash.status.exportFailed" = "Could not export the diagnostic bundle. Check folder permissions and try again.";
+"crash.action.export" = "Export Bundle…";
+"crash.action.reveal" = "Reveal in Finder";
+"crash.action.reportIssue" = "Report Issue";
+"crash.action.dismiss" = "Dismiss";
+"crash.export.panel.title" = "Export Crash Diagnostic Bundle";
+"crash.export.panel.prompt" = "Export";
+"crash.export.panel.message" = "Choose where to save the sanitized .zip crash diagnostic bundle.";
+"diagnostics.crashes.title" = "Crash History";
+"diagnostics.crashes.hint" = "Recent unclean exits recorded locally on this Mac. Select an incident to inspect or export a diagnostic bundle.";
+"diagnostics.crashes.empty" = "No local crashes recorded.";
+"diagnostics.crashes.selector" = "Recorded crash incidents";
+"diagnostics.crashes.item" = "%@ — %@ (%@)";
+"diagnostics.crashes.export" = "Export Bundle…";
+"diagnostics.crashes.inspect" = "Inspect & Report…";
+"menu.focusVoiceHUD" = "Focus Voice HUD";

@@ -1,0 +1,195 @@
+import Foundation
+import XCTest
+@testable import ExpanderEngine
+
+final class DynamicPlaceholderAdapterTests: XCTestCase {
+
+    // MARK: - Basic Cursor & Clipboard
+
+    func testCursorAndClipboardExactTranslations() {
+        let alfred = DynamicPlaceholderAdapter.adapt("Hello {clipboard}, edit {cursor}", dialect: .alfred)
+        XCTAssertEqual(alfred.text, "Hello {{clipboard}}, edit {{cursor}}")
+        XCTAssertFalse(alfred.hasUnadaptedDynamicPlaceholder)
+        XCTAssertFalse(alfred.hasApproximatePlaceholder)
+        XCTAssertTrue(alfred.hasTranslatedPlaceholders)
+        XCTAssertEqual(alfred.nodes.count, 2)
+        XCTAssertEqual(alfred.nodes[0].kind, .clipboard(modifier: nil))
+        XCTAssertEqual(alfred.nodes[0].confidence, .exact)
+        XCTAssertEqual(alfred.nodes[0].span, DynamicPlaceholderAdapter.SourceSpan(start: 6, end: 17))
+        XCTAssertEqual(alfred.nodes[1].kind, .cursor)
+        XCTAssertEqual(alfred.nodes[1].confidence, .exact)
+    }
+
+    func testClipboardCaseModifiersAndHistoryIndices() {
+        let raycast = DynamicPlaceholderAdapter.adapt(
+            "{clipboard | uppercase} {clipboard | lowercase} {clipboard | titlecase} {clipboard | snakecase} {clipboard | kebabcase} {clipboard | camelcase} {clipboard | raw}",
+            dialect: .raycast
+        )
+        XCTAssertEqual(
+            raycast.text,
+            "{{upper:{{clipboard}}}} {{lower:{{clipboard}}}} {{title:{{clipboard}}}} {{snake:{{clipboard}}}} {{kebab:{{clipboard}}}} {{camel:{{clipboard}}}} {{clipboard}}"
+        )
+        XCTAssertFalse(raycast.hasUnadaptedDynamicPlaceholder)
+        XCTAssertTrue(raycast.nodes.allSatisfy { $0.confidence == .exact })
+
+        let alfredMods = DynamicPlaceholderAdapter.adapt(
+            "{clipboard:uppercase} {clipboard:lowercase} {clipboard:capitals} {clipboard:0}",
+            dialect: .alfred
+        )
+        XCTAssertEqual(
+            alfredMods.text,
+            "{{upper:{{clipboard}}}} {{lower:{{clipboard}}}} {{title:{{clipboard}}}} {{clipboard}}"
+        )
+        XCTAssertFalse(alfredMods.hasUnadaptedDynamicPlaceholder)
+
+        // History index > 0 is unsupported (DevType only exposes live clipboard).
+        let history = DynamicPlaceholderAdapter.adapt("Prev: {clipboard:2} and {clipboard offset=3}", dialect: .alfred)
+        XCTAssertTrue(history.hasUnadaptedDynamicPlaceholder)
+        XCTAssertEqual(history.unsupportedNodes.count, 2)
+        XCTAssertEqual(history.text, "Prev: {clipboard:2} and {clipboard offset=3}")
+    }
+
+    // MARK: - Dates, Times, Formats, and Relative Date Math
+
+    func testAlfredAndRaycastDateAndTimeFormats() {
+        let alfred = DynamicPlaceholderAdapter.adapt(
+            "{date} | {date:short} | {date:long} | {time} | {time:short} | {datetime:medium} | {isodate}",
+            dialect: .alfred
+        )
+        XCTAssertEqual(
+            alfred.text,
+            "{{date}} | {{date:short}} | {{date:long}} | {{time}} | {{date:timeshort}} | {{date:datetime}} | {{date:iso}}"
+        )
+        XCTAssertFalse(alfred.hasUnadaptedDynamicPlaceholder)
+        XCTAssertTrue(alfred.nodes.allSatisfy { $0.confidence == .exact })
+
+        let approx = DynamicPlaceholderAdapter.adapt("Stamp: {datetime:short}", dialect: .alfred)
+        XCTAssertEqual(approx.text, "Stamp: {{date:M/d/yy, h:mm a}}")
+        XCTAssertEqual(approx.nodes.first?.confidence, .approximate)
+        XCTAssertTrue(approx.hasApproximatePlaceholder)
+
+        let raycast = DynamicPlaceholderAdapter.adapt(
+            "{date format=\"yyyy/MM/dd\"} {time format=\"HH:mm\"}",
+            dialect: .raycast
+        )
+        XCTAssertEqual(raycast.text, "{{date:yyyy/MM/dd}} {{date:HH:mm}}")
+        XCTAssertFalse(raycast.hasUnadaptedDynamicPlaceholder)
+    }
+
+    func testRelativeDateMathForBothDialects() {
+        let alfred = DynamicPlaceholderAdapter.adapt(
+            "Tomorrow: {date +1d}, Last week: {date -1w:yyyy-MM-dd}, Next month: {date +2M}, Soon: {time +30m}",
+            dialect: .alfred
+        )
+        XCTAssertEqual(
+            alfred.text,
+            "Tomorrow: {{date:+1d}}, Last week: {{date:yyyy-MM-dd:-1w}}, Next month: {{date:+2M}}, Soon: {{date:time:+30m}}"
+        )
+        XCTAssertFalse(alfred.hasUnadaptedDynamicPlaceholder)
+
+        let raycast = DynamicPlaceholderAdapter.adapt(
+            "Due {date +1d} and {date offset=\"+3d\" format=\"yyyy-MM-dd\"}",
+            dialect: .raycast
+        )
+        XCTAssertEqual(raycast.text, "Due {{date:+1d}} and {{date:yyyy-MM-dd:+3d}}")
+        XCTAssertFalse(raycast.hasUnadaptedDynamicPlaceholder)
+    }
+
+    func testDateComponentPlaceholders() {
+        let adapted = DynamicPlaceholderAdapter.adapt(
+            "{year}-{month}-{day} ({weekday}) {hour}:{minute}:{second}",
+            dialect: .alfred
+        )
+        XCTAssertEqual(
+            adapted.text,
+            // year/day/weekday map to DateFormatLibrary's named presets (yyyy, dd, EEEE).
+            "{{date:year}}-{{date:MM}}-{{date:day}} ({{date:weekday}}) {{date:HH}}:{{date:mm}}:{{date:ss}}"
+        )
+        XCTAssertFalse(adapted.hasUnadaptedDynamicPlaceholder)
+    }
+
+    // MARK: - UUID & Random
+
+    func testUUIDAndRandomPlaceholders() {
+        let adapted = DynamicPlaceholderAdapter.adapt(
+            "ID: {uuid} / {random:UUID} / {uuid | lowercase}",
+            dialect: .raycast
+        )
+        XCTAssertEqual(adapted.text, "ID: {{uuid}} / {{uuid}} / {{uuid:lower}}")
+        XCTAssertFalse(adapted.hasUnadaptedDynamicPlaceholder)
+
+        let choice = DynamicPlaceholderAdapter.adapt("Pick: {random:alpha,beta,gamma}", dialect: .alfred)
+        XCTAssertEqual(choice.text, "Pick: {{random:alpha|beta|gamma}}")
+        XCTAssertEqual(choice.nodes.first?.confidence, .exact)
+        XCTAssertFalse(choice.hasUnadaptedDynamicPlaceholder)
+    }
+
+    // MARK: - Nested Snippet References
+
+    func testNestedSnippetReferenceTranslation() {
+        let alfred = DynamicPlaceholderAdapter.adapt("Footer: {snippet:!sig}", dialect: .alfred)
+        XCTAssertEqual(alfred.text, "Footer: {{snippet:!sig}}")
+        XCTAssertEqual(alfred.nodes.first?.kind, .snippet(trigger: "!sig"))
+        XCTAssertEqual(alfred.nodes.first?.confidence, .exact)
+
+        let raycast = DynamicPlaceholderAdapter.adapt("Footer: {snippet name=\"sig\"}", dialect: .raycast)
+        XCTAssertEqual(raycast.text, "Footer: {{snippet:sig}}")
+        XCTAssertEqual(raycast.nodes.first?.kind, .snippet(trigger: "sig"))
+        XCTAssertEqual(raycast.nodes.first?.confidence, .exact)
+    }
+
+    // MARK: - Raycast Arguments (Text & Popup via FillInBuilder.fillPopup)
+
+    func testRaycastArgumentTextAndPopupFields() {
+        let textArg = DynamicPlaceholderAdapter.adapt(
+            "Hi {argument name=\"Recipient\" default=\"Team\"}, see {argument}",
+            dialect: .raycast
+        )
+        XCTAssertEqual(
+            textArg.text,
+            "Hi \(FillInBuilder.fillText(name: "Recipient", defaultValue: "Team")), see \(FillInBuilder.fillText(name: "Argument", defaultValue: ""))"
+        )
+        XCTAssertFalse(textArg.hasUnadaptedDynamicPlaceholder)
+        XCTAssertEqual(textArg.nodes.count, 2)
+        XCTAssertEqual(textArg.nodes[0].kind, .textArgument(name: "Recipient", defaultValue: "Team"))
+        XCTAssertEqual(textArg.nodes[1].kind, .textArgument(name: "Argument", defaultValue: nil))
+
+        let popupArg = DynamicPlaceholderAdapter.adapt(
+            "Env: {argument name=\"Environment\" options=\"dev, staging, prod\" default=\"staging\"}",
+            dialect: .raycast
+        )
+        let expectedPopup = FillInBuilder.fillPopup(
+            name: "Environment",
+            options: ["dev", "staging", "prod"],
+            defaultValue: "staging"
+        )
+        XCTAssertEqual(popupArg.text, "Env: \(expectedPopup)")
+        XCTAssertFalse(popupArg.hasUnadaptedDynamicPlaceholder)
+        XCTAssertEqual(
+            popupArg.nodes.first?.kind,
+            .popupArgument(name: "Environment", options: ["dev", "staging", "prod"], defaultValue: "staging")
+        )
+        XCTAssertEqual(popupArg.nodes.first?.confidence, .exact)
+    }
+
+    // MARK: - Unsupported Tokens & Code Braces Safety
+
+    func testUnsupportedTokensPreserveLiteralAndRecordSpan() {
+        let input = "Selected: {selection} and {applescript:return 1}"
+        let adapted = DynamicPlaceholderAdapter.adapt(input, dialect: .raycast)
+        XCTAssertEqual(adapted.text, input)
+        XCTAssertTrue(adapted.hasUnadaptedDynamicPlaceholder)
+        XCTAssertEqual(adapted.unsupportedNodes.count, 2)
+        XCTAssertEqual(adapted.unsupportedNodes[0].rawToken, "{selection}")
+        XCTAssertEqual(adapted.unsupportedNodes[0].span, DynamicPlaceholderAdapter.SourceSpan(start: 10, end: 21))
+        XCTAssertEqual(adapted.unsupportedNodes[1].rawToken, "{applescript:return 1}")
+    }
+
+    func testCodeBracesAndExistingDoubleBraceMacrosAreUntouched() {
+        let code = "func run() { return {{date}} + 1 } // {notAKeyword}"
+        let adapted = DynamicPlaceholderAdapter.adapt(code, dialect: .raycast)
+        XCTAssertEqual(adapted.text, code)
+        XCTAssertTrue(adapted.nodes.isEmpty)
+        XCTAssertFalse(adapted.hasUnadaptedDynamicPlaceholder)
+    }
+}

@@ -29,13 +29,19 @@ let package = Package(
         .package(url: "https://github.com/jpsim/Yams.git", from: "5.1.0")
     ],
     targets: [
+        .binaryTarget(
+            name: "whisper",
+            url: "https://github.com/ggml-org/whisper.cpp/releases/download/v1.9.2/whisper-v1.9.2-xcframework.zip",
+            checksum: "af74fed13ea7f2d5ca2a39d9f58ec177713fafd7cab63aef4e27b79f3ceca80b"
+        ),
         .target(
             name: "ExpanderEngine",
             dependencies: [
                 .product(name: "Yams", package: "Yams"),
                 // Only for the legacy-keychain trampolines: Swift cannot suppress a
                 // per-call deprecation warning and ObjC can. See DevTypeSafety.h.
-                "DevTypeSafety"
+                "DevTypeSafety",
+                "whisper"
             ],
             // UI string tables, one .strings file per table under <lang>.lproj. Loaded explicitly per
             // language by LocalizationTables; Scripts/package-app.sh ships the resulting bundle.
@@ -43,12 +49,14 @@ let package = Package(
                 .process("Localization/Resources")
             ],
             linkerSettings: [
+                .linkedFramework("Accelerate"),
                 .linkedFramework("AVFAudio"),
                 .linkedFramework("AVFoundation"),
                 .linkedFramework("CoreGraphics"),
                 .linkedFramework("AppKit"),
                 .linkedFramework("ApplicationServices"),
                 .linkedFramework("Carbon"),
+                .linkedFramework("Metal"),
                 .linkedFramework("Security")
             ]
         ),
@@ -68,6 +76,7 @@ let package = Package(
             dependencies: ["ExpanderEngine", "DevTypeSafety"],
             linkerSettings: [
                 .linkedFramework("AppKit"),
+                .linkedFramework("AVFoundation"),
                 .linkedFramework("ServiceManagement")
             ]
         ),
@@ -100,6 +109,27 @@ let package = Package(
                 .linkedFramework("Carbon")
             ]
         ),
+        // Developer and release-gate tooling, not shipped: pure logic for the macOS built-in
+        // Text Replacement (`NSUserReplacementItems`) baseline benchmark (ABBA scheduler,
+        // latency/delivery/RSS statistics, regression-gate thresholds, plist snapshot/restore,
+        // and JSON/Markdown report rendering).
+        .target(
+            name: "BaselineBenchCore",
+            dependencies: ["ExpanderEngine", "SafariHarnessCore"]
+        ),
+        // `Scripts/baseline-bench.sh`. Runs interleaved ABBA HID benchmarks against macOS
+        // built-in Text Replacement on an isolated self-hosted macOS GUI runner. Not part of
+        // the app bundle and never executed on GitHub-hosted headless runners.
+        .executableTarget(
+            name: "BaselineBench",
+            dependencies: ["BaselineBenchCore", "SafariHarnessCore"],
+            linkerSettings: [
+                .linkedFramework("AppKit"),
+                .linkedFramework("ApplicationServices"),
+                .linkedFramework("Carbon"),
+                .linkedFramework("CoreGraphics")
+            ]
+        ),
         // Agent-facing command over the real library and macro renderer. A library so
         // `DevTypeCLITests` can call it without spawning the executable.
         .target(
@@ -117,11 +147,33 @@ let package = Package(
                 .linkedFramework("Security")
             ]
         ),
+        // Developer and CI evaluation tooling, not shipped in DevType.app: the versioned
+        // 23-kind AI corpus, deterministic & structured-judge rubrics, multi-trial runner,
+        // baseline regression gate, and scorecard renderers.
+        .target(
+            name: "AIEvalCore",
+            dependencies: ["ExpanderEngine"],
+            resources: [
+                .copy("Resources")
+            ]
+        ),
+        // Self-hosted Apple Silicon macOS 26 CLI harness for live Foundation Models evaluation.
+        // Not part of the shipped DevType.app bundle.
+        .executableTarget(
+            name: "AIEvalHarness",
+            dependencies: ["AIEvalCore", "ExpanderEngine"]
+        ),
         // Test support, not product code: the single reader source-contract tests use so a contract
         // covers a whole `Type.swift` + `Type+*.swift` family. Test targets cannot share a file.
         .target(
             name: "SourceTreeTestSupport",
             path: "Tests/SourceTreeTestSupport"
+        ),
+        // Test support, not product code: shared benchmark timing, thread-CPU growth curves, and
+        // structured JSON metric emission used by both `ExpanderEngineTests` and `DevTypeAppTests`.
+        .target(
+            name: "BenchmarkTestSupport",
+            path: "Tests/BenchmarkTestSupport"
         ),
         // Test support, not product code: keeps every window a test creates transparent at the
         // WindowServer so a test run never shows windows over the person's work. ObjC because it
@@ -136,7 +188,7 @@ let package = Package(
         ),
         .testTarget(
             name: "ExpanderEngineTests",
-            dependencies: ["ExpanderEngine", "SourceTreeTestSupport", "TestWindowShield"],
+            dependencies: ["ExpanderEngine", "BenchmarkTestSupport", "SourceTreeTestSupport", "TestWindowShield"],
             resources: [
                 .copy("Fixtures")
             ]
@@ -151,15 +203,23 @@ let package = Package(
         ),
         .testTarget(
             name: "DevTypeAppTests",
-            dependencies: ["DevTypeAppCore", "SourceTreeTestSupport", "TestWindowShield"]
+            dependencies: ["DevTypeAppCore", "BenchmarkTestSupport", "SourceTreeTestSupport", "TestWindowShield"]
         ),
         .testTarget(
             name: "SafariHarnessCoreTests",
             dependencies: ["SafariHarnessCore", "SourceTreeTestSupport", "TestWindowShield"]
         ),
         .testTarget(
+            name: "BaselineBenchCoreTests",
+            dependencies: ["BaselineBenchCore", "TestWindowShield"]
+        ),
+        .testTarget(
             name: "DevTypeCLITests",
             dependencies: ["DevTypeCLI", "TestWindowShield"]
+        ),
+        .testTarget(
+            name: "AIEvalCoreTests",
+            dependencies: ["AIEvalCore", "ExpanderEngine", "TestWindowShield"]
         )
     ]
 )

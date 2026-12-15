@@ -1,3 +1,4 @@
+import BenchmarkTestSupport
 import XCTest
 @testable import ExpanderEngine
 
@@ -644,6 +645,14 @@ final class AIMarkdownStripperTests: XCTestCase {
         // 30 snapshots re-probe `largeInput` 30x (300 passes) vs 1x (10 passes), so the
         // precomputed path should easily beat a 4x speedup margin even under CI load.
         let speedup = times.b / max(times.a, 0.001)
+        BenchmarkGate.recordMetric(
+            id: "ai_markdown.precomputed_constructs_30x",
+            suite: "AIMarkdownStripperTests",
+            measuredMs: times.a,
+            label: "AIMarkdownStripper precomputed constructs x30 snapshots",
+            comparisonMs: times.b,
+            speedup: speedup
+        )
         XCTAssertGreaterThan(
             speedup,
             4.0,

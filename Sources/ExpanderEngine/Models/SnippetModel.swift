@@ -182,6 +182,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
     public var isParameterizedTrigger: Bool {
         didSet { if isParameterizedTrigger, isRegexTrigger { isRegexTrigger = false } }
     }
+
     public var replacementText: String
     public var isCaseSensitive: Bool
     /// Enhancement plan 1.4: the expansion takes the case the trigger was typed in (`sig` / `Sig` /
@@ -218,10 +219,26 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
     public var usageCount: Int
     /// §4.4: Free-form tags for organization / filtering. Backward-compatible (defaults to empty).
     public var tags: [String]
+    /// Explicitly pinned favorite snippet. Backward-compatible via `decodeIfPresent` (defaults to `false`).
+    public var isPinned: Bool
     /// §4.4: Bundle IDs this snippet is limited to. Empty = available everywhere.
     public var includeApps: [String]
     /// §4.4: Bundle IDs this snippet is suppressed in. Takes precedence over `includeApps`.
     public var excludeApps: [String]
+    /// Window-title patterns this snippet is limited to. Empty = any window title.
+    public var includeWindowTitles: [String]
+    /// Window-title patterns this snippet is suppressed in. Takes precedence over `includeWindowTitles`.
+    public var excludeWindowTitles: [String]
+    /// Browser URL patterns this snippet is limited to. Empty = any URL.
+    public var includeURLs: [String]
+    /// Browser URL patterns this snippet is suppressed in. Takes precedence over `includeURLs`.
+    public var excludeURLs: [String]
+    /// Transient group window-title includes folded by `SnippetStore.expandableSnippets(in:)` when
+    /// both group and snippet specify non-empty title includes. Never persisted; excluded from equality.
+    public var foldedGroupIncludeWindowTitles: [String]?
+    /// Transient group URL includes folded by `SnippetStore.expandableSnippets(in:)` when
+    /// both group and snippet specify non-empty URL includes. Never persisted; excluded from equality.
+    public var foldedGroupIncludeURLs: [String]?
     /// On-device AI transform kind id (empty = plain snippet). Backward-compatible via `decodeIfPresent`.
     public var aiTransform: String
     /// When `true`, `triggerKeyword` is compiled as a linear-time NFA/PikeVM regular expression
@@ -321,10 +338,15 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         tags: [String] = [],
         includeApps: [String] = [],
         excludeApps: [String] = [],
+        includeWindowTitles: [String] = [],
+        excludeWindowTitles: [String] = [],
+        includeURLs: [String] = [],
+        excludeURLs: [String] = [],
         aiTransform: String = "",
         isRegexTrigger: Bool = false,
         isSecret: Bool = false,
-        isParameterizedTrigger: Bool = false
+        isParameterizedTrigger: Bool = false,
+        isPinned: Bool = false
     ) {
         self.id = id
         self.title = title
@@ -347,8 +369,15 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         self.updatedAt = updatedAt
         self.usageCount = usageCount
         self.tags = tags
+        self.isPinned = isPinned
         self.includeApps = includeApps
         self.excludeApps = excludeApps
+        self.includeWindowTitles = includeWindowTitles
+        self.excludeWindowTitles = excludeWindowTitles
+        self.includeURLs = includeURLs
+        self.excludeURLs = excludeURLs
+        self.foldedGroupIncludeWindowTitles = nil
+        self.foldedGroupIncludeURLs = nil
         self.aiTransform = aiTransform
         self.isRegexTrigger = isRegexTrigger
         self.isSecret = isSecret
@@ -388,8 +417,13 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
             && lhs.updatedAt == rhs.updatedAt
             && lhs.usageCount == rhs.usageCount
             && lhs.tags == rhs.tags
+            && lhs.isPinned == rhs.isPinned
             && lhs.includeApps == rhs.includeApps
             && lhs.excludeApps == rhs.excludeApps
+            && lhs.includeWindowTitles == rhs.includeWindowTitles
+            && lhs.excludeWindowTitles == rhs.excludeWindowTitles
+            && lhs.includeURLs == rhs.includeURLs
+            && lhs.excludeURLs == rhs.excludeURLs
             && lhs.aiTransform == rhs.aiTransform
             && lhs.isRegexTrigger == rhs.isRegexTrigger
             && lhs.isSecret == rhs.isSecret
@@ -414,8 +448,13 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         hasher.combine(updatedAt)
         hasher.combine(usageCount)
         hasher.combine(tags)
+        hasher.combine(isPinned)
         hasher.combine(includeApps)
         hasher.combine(excludeApps)
+        hasher.combine(includeWindowTitles)
+        hasher.combine(excludeWindowTitles)
+        hasher.combine(includeURLs)
+        hasher.combine(excludeURLs)
         hasher.combine(aiTransform)
         hasher.combine(isRegexTrigger)
         hasher.combine(isSecret)
@@ -436,6 +475,8 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         case imagePath, createdAt, updatedAt, usageCount
         // §4.4: added in schema v2.1 — always decoded with `decodeIfPresent`.
         case tags, includeApps, excludeApps
+        // Hybrid AX title + browser URL scoping — always decoded with `decodeIfPresent`.
+        case includeWindowTitles, excludeWindowTitles, includeURLs, excludeURLs
         // On-device AI — absent in every pre-existing library file.
         case aiTransform
         // Linear-time regex trigger — absent in every pre-existing library file.
@@ -444,6 +485,8 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         case isSecret
         // Parameterized triggers — absent in every library written before them.
         case isParameterizedTrigger
+        // Pinned favorites — absent in every library written before them.
+        case isPinned
     }
 
     /// Encoding is where the guarantee is enforced, not at the call sites.
@@ -477,10 +520,23 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         try c.encode(tags, forKey: .tags)
         try c.encode(includeApps, forKey: .includeApps)
         try c.encode(excludeApps, forKey: .excludeApps)
+        if !includeWindowTitles.isEmpty {
+            try c.encode(includeWindowTitles, forKey: .includeWindowTitles)
+        }
+        if !excludeWindowTitles.isEmpty {
+            try c.encode(excludeWindowTitles, forKey: .excludeWindowTitles)
+        }
+        if !includeURLs.isEmpty {
+            try c.encode(includeURLs, forKey: .includeURLs)
+        }
+        if !excludeURLs.isEmpty {
+            try c.encode(excludeURLs, forKey: .excludeURLs)
+        }
         try c.encode(isSecret ? "" : aiTransform, forKey: .aiTransform)
         try c.encode(isSecret ? false : isRegexTrigger, forKey: .isRegexTrigger)
         try c.encode(isSecret, forKey: .isSecret)
         try c.encode(isSecret ? false : isParameterizedTrigger, forKey: .isParameterizedTrigger)
+        try c.encode(isPinned, forKey: .isPinned)
     }
 
     public init(from decoder: Decoder) throws {
@@ -508,10 +564,17 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
         includeApps = try c.decodeIfPresent([String].self, forKey: .includeApps) ?? []
         excludeApps = try c.decodeIfPresent([String].self, forKey: .excludeApps) ?? []
+        includeWindowTitles = try c.decodeIfPresent([String].self, forKey: .includeWindowTitles) ?? []
+        excludeWindowTitles = try c.decodeIfPresent([String].self, forKey: .excludeWindowTitles) ?? []
+        includeURLs = try c.decodeIfPresent([String].self, forKey: .includeURLs) ?? []
+        excludeURLs = try c.decodeIfPresent([String].self, forKey: .excludeURLs) ?? []
+        foldedGroupIncludeWindowTitles = nil
+        foldedGroupIncludeURLs = nil
         aiTransform = try c.decodeIfPresent(String.self, forKey: .aiTransform) ?? ""
         isRegexTrigger = try c.decodeIfPresent(Bool.self, forKey: .isRegexTrigger) ?? false
         isSecret = try c.decodeIfPresent(Bool.self, forKey: .isSecret) ?? false
         isParameterizedTrigger = try c.decodeIfPresent(Bool.self, forKey: .isParameterizedTrigger) ?? false
+        isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
         // A hand-edited or merged library can carry both flags; regex wins, as in `init`.
         if isRegexTrigger { isParameterizedTrigger = false }
         // Belt and braces against a library written by a build that did not redact, or edited by
@@ -548,6 +611,9 @@ public struct SnippetMatch: Equatable {
     public let fieldText: String?
     /// Named and positional captures extracted when `snippet.isRegexTrigger` is `true`.
     public let captures: [String: String]
+    /// True when the snippet carries URL rules and matched against a cold cache miss (`browserURL == nil`)
+    /// on a supported browser, so `processingQueue` must verify the live URL before erasing.
+    public let needsURLVerification: Bool
 
     public init(
         snippet: SnippetModel,
@@ -556,7 +622,8 @@ public struct SnippetMatch: Equatable {
         source: Source = .composed,
         eraseCount: Int? = nil,
         fieldText: String? = nil,
-        captures: [String: String] = [:]
+        captures: [String: String] = [:],
+        needsURLVerification: Bool = false
     ) {
         self.snippet = snippet
         self.triggerLength = triggerLength
@@ -565,6 +632,7 @@ public struct SnippetMatch: Equatable {
         self.eraseCount = eraseCount ?? triggerLength
         self.fieldText = fieldText
         self.captures = captures
+        self.needsURLVerification = needsURLVerification
     }
 
     /// The case this expansion takes, read from the trigger as typed (`fieldText`).
@@ -594,11 +662,22 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
     /// Bundle IDs every snippet in this group is suppressed in. Unions with each snippet's own
     /// `excludeApps`; blocking is subtractive, so a union needs no tie-break.
     public var excludeApps: [String]
+    /// Window-title patterns every snippet in this group is limited to. Empty = no group-level limit.
+    public var includeWindowTitles: [String]
+    /// Window-title patterns every snippet in this group is suppressed in.
+    public var excludeWindowTitles: [String]
+    /// Browser URL patterns every snippet in this group is limited to. Empty = no group-level limit.
+    public var includeURLs: [String]
+    /// Browser URL patterns every snippet in this group is suppressed in.
+    public var excludeURLs: [String]
     /// Group-level default expansion mode and delimiter character set.
     /// `nil` preserves legacy per-snippet `requireWordBoundary` / punctuation-instant rules until
     /// configured on the group.
     public var expansionPolicy: ExpansionPolicy?
     public var snippets: [SnippetModel]
+    /// Optional parent group ID for hierarchical sidebar nesting while keeping `SnippetDocument.groups` flat.
+    /// Backward-compatible via `decodeIfPresent` (defaults to `nil`, meaning a root group).
+    public var parentID: UUID?
 
     /// Effective policy shown in editors when `expansionPolicy` has not been customized yet.
     public var effectiveExpansionPolicy: ExpansionPolicy {
@@ -613,8 +692,13 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
         colorHex: String = "",
         includeApps: [String] = [],
         excludeApps: [String] = [],
+        includeWindowTitles: [String] = [],
+        excludeWindowTitles: [String] = [],
+        includeURLs: [String] = [],
+        excludeURLs: [String] = [],
         expansionPolicy: ExpansionPolicy? = nil,
-        snippets: [SnippetModel] = []
+        snippets: [SnippetModel] = [],
+        parentID: UUID? = nil
     ) {
         self.id = id
         self.name = name
@@ -623,12 +707,45 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
         self.colorHex = colorHex
         self.includeApps = includeApps
         self.excludeApps = excludeApps
+        self.includeWindowTitles = includeWindowTitles
+        self.excludeWindowTitles = excludeWindowTitles
+        self.includeURLs = includeURLs
+        self.excludeURLs = excludeURLs
         self.expansionPolicy = expansionPolicy
         self.snippets = snippets
+        self.parentID = parentID
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, enabled, symbol, colorHex, includeApps, excludeApps, expansionPolicy, snippets
+        case id, name, enabled, symbol, colorHex, includeApps, excludeApps
+        case includeWindowTitles, excludeWindowTitles, includeURLs, excludeURLs
+        case expansionPolicy, snippets, parentID
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(name, forKey: .name)
+        try c.encode(enabled, forKey: .enabled)
+        try c.encode(symbol, forKey: .symbol)
+        try c.encode(colorHex, forKey: .colorHex)
+        try c.encode(includeApps, forKey: .includeApps)
+        try c.encode(excludeApps, forKey: .excludeApps)
+        if !includeWindowTitles.isEmpty {
+            try c.encode(includeWindowTitles, forKey: .includeWindowTitles)
+        }
+        if !excludeWindowTitles.isEmpty {
+            try c.encode(excludeWindowTitles, forKey: .excludeWindowTitles)
+        }
+        if !includeURLs.isEmpty {
+            try c.encode(includeURLs, forKey: .includeURLs)
+        }
+        if !excludeURLs.isEmpty {
+            try c.encode(excludeURLs, forKey: .excludeURLs)
+        }
+        try c.encodeIfPresent(expansionPolicy, forKey: .expansionPolicy)
+        try c.encode(snippets, forKey: .snippets)
+        try c.encodeIfPresent(parentID, forKey: .parentID)
     }
 
     public init(from decoder: Decoder) throws {
@@ -640,8 +757,13 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
         colorHex = try c.decodeIfPresent(String.self, forKey: .colorHex) ?? ""
         includeApps = try c.decodeIfPresent([String].self, forKey: .includeApps) ?? []
         excludeApps = try c.decodeIfPresent([String].self, forKey: .excludeApps) ?? []
+        includeWindowTitles = try c.decodeIfPresent([String].self, forKey: .includeWindowTitles) ?? []
+        excludeWindowTitles = try c.decodeIfPresent([String].self, forKey: .excludeWindowTitles) ?? []
+        includeURLs = try c.decodeIfPresent([String].self, forKey: .includeURLs) ?? []
+        excludeURLs = try c.decodeIfPresent([String].self, forKey: .excludeURLs) ?? []
         expansionPolicy = try c.decodeIfPresent(ExpansionPolicy.self, forKey: .expansionPolicy)
         snippets = try c.decodeIfPresent([SnippetModel].self, forKey: .snippets) ?? []
+        parentID = try c.decodeIfPresent(UUID.self, forKey: .parentID)
     }
 }
 
@@ -654,16 +776,111 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
 public protocol AppScoped {
     var includeApps: [String] { get }
     var excludeApps: [String] { get }
+    var includeWindowTitles: [String] { get }
+    var excludeWindowTitles: [String] { get }
+    var includeURLs: [String] { get }
+    var excludeURLs: [String] { get }
+    var foldedGroupIncludeWindowTitles: [String]? { get }
+    var foldedGroupIncludeURLs: [String]? { get }
 }
 
 extension AppScoped {
+    public var foldedGroupIncludeWindowTitles: [String]? { nil }
+    public var foldedGroupIncludeURLs: [String]? { nil }
+
+    public var hasAppScope: Bool {
+        !includeApps.isEmpty || !excludeApps.isEmpty
+    }
+
+    public var hasWindowTitleScope: Bool {
+        !includeWindowTitles.isEmpty || !excludeWindowTitles.isEmpty
+            || !(foldedGroupIncludeWindowTitles?.isEmpty ?? true)
+    }
+
+    public var hasURLScope: Bool {
+        !includeURLs.isEmpty || !excludeURLs.isEmpty
+            || !(foldedGroupIncludeURLs?.isEmpty ?? true)
+    }
+
+    public var hasAnyScope: Bool {
+        hasAppScope || hasWindowTitleScope || hasURLScope
+    }
+
     public func appliesTo(bundleID: String?) -> Bool {
         guard let bundleID, !bundleID.isEmpty else { return includeApps.isEmpty }
-        if excludeApps.contains(where: { $0.caseInsensitiveCompare(bundleID) == .orderedSame }) {
+        if excludeApps.contains(where: { ScopePatternMatcher.matchesBundleID(bundleID, rule: $0) }) {
             return false
         }
         if includeApps.isEmpty { return true }
-        return includeApps.contains(where: { $0.caseInsensitiveCompare(bundleID) == .orderedSame })
+        return includeApps.contains(where: { ScopePatternMatcher.matchesBundleID(bundleID, rule: $0) })
+    }
+
+    public func appliesTo(
+        bundleID: String?,
+        windowTitle: String?,
+        browserURL: String?,
+        allowPendingURL: Bool = false
+    ) -> Bool {
+        guard appliesTo(bundleID: bundleID) else { return false }
+
+        if !excludeWindowTitles.isEmpty, let windowTitle, !windowTitle.isEmpty {
+            if excludeWindowTitles.contains(where: { ScopePatternMatcher.matchesWindowTitle(windowTitle, pattern: $0) }) {
+                return false
+            }
+        }
+        if !includeWindowTitles.isEmpty {
+            guard let windowTitle, !windowTitle.isEmpty else { return false }
+            guard includeWindowTitles.contains(where: { ScopePatternMatcher.matchesWindowTitle(windowTitle, pattern: $0) }) else {
+                return false
+            }
+        }
+        if let groupTitles = foldedGroupIncludeWindowTitles, !groupTitles.isEmpty {
+            guard let windowTitle, !windowTitle.isEmpty else { return false }
+            guard groupTitles.contains(where: { ScopePatternMatcher.matchesWindowTitle(windowTitle, pattern: $0) }) else {
+                return false
+            }
+        }
+
+        if !excludeURLs.isEmpty, let browserURL, !browserURL.isEmpty {
+            if excludeURLs.contains(where: { ScopePatternMatcher.matchesURL(browserURL, pattern: $0) }) {
+                return false
+            }
+        }
+        if !includeURLs.isEmpty {
+            if let browserURL, !browserURL.isEmpty {
+                guard includeURLs.contains(where: { ScopePatternMatcher.matchesURL(browserURL, pattern: $0) }) else {
+                    return false
+                }
+            } else {
+                return allowPendingURL
+            }
+        }
+        if let groupURLs = foldedGroupIncludeURLs, !groupURLs.isEmpty {
+            if let browserURL, !browserURL.isEmpty {
+                guard groupURLs.contains(where: { ScopePatternMatcher.matchesURL(browserURL, pattern: $0) }) else {
+                    return false
+                }
+            } else {
+                return allowPendingURL
+            }
+        }
+
+        return true
+    }
+
+    public func appliesTo(context: ScopeMatchContext) -> Bool {
+        appliesTo(
+            bundleID: context.bundleID,
+            windowTitle: context.windowTitle,
+            browserURL: context.browserURL,
+            allowPendingURL: context.allowPendingURLVerification
+        )
+    }
+
+    /// True when this item requires URL verification on `processingQueue` because it has URL rules
+    /// and the current context has no cached `browserURL` yet.
+    public func requiresDeferredURLVerification(for context: ScopeMatchContext) -> Bool {
+        hasURLScope && (context.browserURL == nil || context.browserURL?.isEmpty == true) && context.allowPendingURLVerification
     }
 }
 

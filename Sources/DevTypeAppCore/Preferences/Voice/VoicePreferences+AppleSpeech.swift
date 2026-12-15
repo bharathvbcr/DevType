@@ -16,7 +16,8 @@ extension VoicePreferencesViewController {
         let appleAssetRow = makeLabeledControlRow(
             title: loc.s("prefs.voice.appleAssets.label"),
             control: appleSpeechAssetButton,
-            font: DevTypeTheme.font(.caption, .medium)
+            style: .caption,
+            weight: .medium
         )
         let container = NSStackView(views: [appleAssetRow, appleSpeechProgressRow])
         container.orientation = .vertical
@@ -47,7 +48,7 @@ extension VoicePreferencesViewController {
         resolvedAppleSpeechProviderID = nil
         applyAppleSpeechAssetPresentation()
 
-        let locale = Locale.current
+        let locale = VoicePreferences.dictationLanguage.resolvedLocale()
         let analyzer = AppleSpeechAnalyzerAdapter(locale: locale)
         let legacy = LegacyAppleSpeechAdapter(locale: locale)
         let platformSupportsAnalyzer: Bool
@@ -148,7 +149,7 @@ extension VoicePreferencesViewController {
     @objc private func installAppleSpeechAssets() {
         guard platformSupportsAppleSpeechAnalyzer else { return }
         _ = operationCenter.startAppleSpeechAssetInstall(
-            locale: .current,
+            locale: VoicePreferences.dictationLanguage.resolvedLocale(),
             loc: loc
         )
     }

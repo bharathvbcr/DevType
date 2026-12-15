@@ -77,8 +77,15 @@ extension AppDelegate {
         case .voiceDictation:
             VoiceDictationController.shared.toggleDictation(sourceApp: sourceApp)
 
+        case .openTranscriptionStudio:
+            openTranscriptionStudio(nil)
+
         case .speakSelection:
             runPaletteSpeakSelection(sourceApp: sourceApp, selection: selection)
+
+        case .togglePauseSpeaking:
+            togglePauseSpeaking(nil)
+            sourceApp?.activate()
 
         case .stopSpeaking:
             speechSelectionGeneration &+= 1
@@ -86,49 +93,93 @@ extension AppDelegate {
             sourceApp?.activate()
 
         case .navigate(let target):
-            switch target {
-            case .preferences:
-                openPreferences(nil)
-            case .manageSnippets:
-                openSnippetManager(nil)
-            case .permissionRecovery:
-                openPermissionRecovery(nil)
-            case .voicePreferences:
-                openPreferences(nil, tab: .voice)
-            case .createSnippet:
-                // `selection` was captured when the palette opened. Reading it again now
-                // would see this panel's own field and drop the user's text.
-                let draft = SnippetManagerViewController.SelectionSnippetDraft
-                    .make(fromCapturedText: selection.result?.text)
-                presentNewSnippet(draft: draft)
-            case .createSnippetFromClipboard:
-                let clipboardText = NSPasteboard.general.string(forType: .string)
-                guard let draft = SnippetManagerViewController.SelectionSnippetDraft
-                    .make(fromCapturedText: clipboardText) else {
-                    DevTypeAlert.info(
-                        title: loc.s("palette.command.createSnippetFromClipboard"),
-                        message: loc.s("palette.tool.clipboard.empty")
-                    ) {
-                        sourceApp?.activate()
-                    }
-                    return
-                }
-                presentNewSnippet(draft: draft)
-            case .toggleExpansion:
-                toggleEngine(NSMenuItem())
-            case .importLibrary:
-                openSnippetManager(nil)
-                SnippetImportFlow.present(from: snippetWindowController?.window)
-            case .exportLibrary:
-                openSnippetManager(nil)
-                LibraryExporter.present(from: snippetWindowController?.window)
-            case .testExpansionLab:
-                TestExpansionLab.run(from: snippetWindowController?.window)
-            case .keyboardShortcuts:
-                ShortcutReferenceWindowController.show()
-            case .recentActivity:
-                ActivityCenterViewController.show()
+            handlePaletteNavigation(target, sourceApp: sourceApp, selection: selection)
+        }
+    }
+
+    /// Copy-mode palette command dispatch: text-producing commands copy to the clipboard without
+    /// touching `SourceAppDelivery`, navigation commands still open their target DevType screens,
+    /// and selection-only commands are ignored cleanly.
+    func handleCopyPaletteCommand(
+        _ command: PaletteCommand,
+        insertText: String,
+        sourceApp: NSRunningApplication?,
+        selection: SelectionReader.Outcome
+    ) {
+        switch InlineSearchPanel.copyCommandDispatch(for: command, insertText: insertText) {
+        case .copyText(let text):
+            guard clipboardCopyRouter.copy(.userText(text)).didCopy else {
+                ToastPanel.show(
+                    loc.s("clipboard.write.failed"),
+                    symbol: "exclamationmark.triangle.fill",
+                    preempt: true
+                )
+                return
             }
+            // Counted only once the value is on the clipboard: a failed write is not a use.
+            if !command.isEphemeral {
+                CommandUsageStatsStore.shared.recordUsage(for: command.id)
+            }
+            ToastPanel.show(loc.s("snippet.copied.toast", loc.s(command.titleKey)))
+
+        case .navigate(let target):
+            if !command.isEphemeral {
+                CommandUsageStatsStore.shared.recordUsage(for: command.id)
+            }
+            handlePaletteNavigation(target, sourceApp: sourceApp, selection: selection)
+
+        case .ignore:
+            return
+        }
+    }
+
+    private func handlePaletteNavigation(
+        _ target: PaletteNavigateAction,
+        sourceApp: NSRunningApplication?,
+        selection: SelectionReader.Outcome
+    ) {
+        switch target {
+        case .preferences:
+            openPreferences(nil)
+        case .manageSnippets:
+            openSnippetManager(nil)
+        case .permissionRecovery:
+            openPermissionRecovery(nil)
+        case .voicePreferences:
+            openPreferences(nil, tab: .voice)
+        case .createSnippet:
+            // `selection` was captured when the palette opened. Reading it again now
+            // would see this panel's own field and drop the user's text.
+            let draft = SnippetManagerViewController.SelectionSnippetDraft
+                .make(fromCapturedText: selection.result?.text)
+            presentNewSnippet(draft: draft)
+        case .createSnippetFromClipboard:
+            let clipboardText = NSPasteboard.general.string(forType: .string)
+            guard let draft = SnippetManagerViewController.SelectionSnippetDraft
+                .make(fromCapturedText: clipboardText) else {
+                DevTypeAlert.info(
+                    title: loc.s("palette.command.createSnippetFromClipboard"),
+                    message: loc.s("palette.tool.clipboard.empty")
+                ) {
+                    sourceApp?.activate()
+                }
+                return
+            }
+            presentNewSnippet(draft: draft)
+        case .toggleExpansion:
+            toggleEngine(NSMenuItem())
+        case .importLibrary:
+            openSnippetManager(nil)
+            SnippetImportFlow.present(from: snippetWindowController?.window)
+        case .exportLibrary:
+            openSnippetManager(nil)
+            LibraryExporter.present(from: snippetWindowController?.window)
+        case .testExpansionLab:
+            TestExpansionLab.run(from: snippetWindowController?.window)
+        case .keyboardShortcuts:
+            ShortcutReferenceWindowController.show()
+        case .recentActivity:
+            ActivityCenterViewController.show()
         }
     }
 
@@ -151,17 +202,52 @@ extension AppDelegate {
         // The master AI switch above still does: this action lives on the AI surface, and
         // a user who turned that surface off should not find one of its rows still firing.
         if kind.requiresModel {
-            switch AITextTransformSupport.availability {
-            case .available:
-                break
-            case .unavailable(let reason):
-                DevTypeAlert.info(
-                    title: loc.s("ai.alert.unavailable.title"),
-                    message: AITransformFlow.localizedAvailability(reason, loc: loc)
+            let syncAvailability = AITextTransformSupport.availability
+            if case .available = syncAvailability {
+                continuePaletteAI(
+                    kind: kind,
+                    customInstructions: customInstructions,
+                    sourceApp: sourceApp,
+                    selection: selection
                 )
                 return
             }
+            let generation = paletteAIGeneration
+            Task { @MainActor [weak self] in
+                let availability = await AITransformRouter.shared.availability()
+                guard let self, generation == self.paletteAIGeneration else { return }
+                switch availability {
+                case .available:
+                    self.continuePaletteAI(
+                        kind: kind,
+                        customInstructions: customInstructions,
+                        sourceApp: sourceApp,
+                        selection: selection
+                    )
+                case .unavailable(let reason):
+                    DevTypeAlert.info(
+                        title: self.loc.s("ai.alert.unavailable.title"),
+                        message: AITransformFlow.localizedAvailability(reason, loc: self.loc)
+                    )
+                }
+            }
+            return
         }
+
+        continuePaletteAI(
+            kind: kind,
+            customInstructions: customInstructions,
+            sourceApp: sourceApp,
+            selection: selection
+        )
+    }
+
+    private func continuePaletteAI(
+        kind: AITransformKind,
+        customInstructions: String?,
+        sourceApp: NSRunningApplication?,
+        selection: SelectionReader.Outcome
+    ) {
 
         switch selection {
         case .selection(let resolved):
@@ -254,17 +340,18 @@ extension AppDelegate {
         sourceApp: NSRunningApplication?
     ) {
         let picked = AIActionSelection(kind: kind, customInstructions: customInstructions)
-        AITransformFlow.run(
+        AITransformFlow.resolvePromptAndRun(
             input: resolved.text,
-            kind: picked.kind,
+            picked: picked,
             sourceApp: sourceApp,
-            customInstructions: picked.customInstructions,
             forcePreview: picked.requiresPreview,
             replacing: resolved.replacement,
-            loc: loc
-        ) { [weak self] text, app, replacing in
-            self?.injectAIReplacement(text: text, sourceApp: app, replacing: replacing)
-        }
+            nestedSnippetLookup: nestedSnippetLookup(),
+            loc: loc,
+            onInject: { [weak self] text, app, replacing in
+                self?.injectAIReplacement(text: text, sourceApp: app, replacing: replacing)
+            }
+        )
     }
 
     private func presentPaletteSelectionFailure(
@@ -278,7 +365,7 @@ extension AppDelegate {
         sourceApp?.activate()
     }
 
-    private func runPaletteSpeakSelection(
+    func runPaletteSpeakSelection(
         sourceApp: NSRunningApplication?,
         selection: SelectionReader.Outcome
     ) {
@@ -286,14 +373,13 @@ extension AppDelegate {
         switch selection {
         case .selection(let resolved):
             sourceApp?.activate()
-            guard !SelectionReader.isBlankSelection(resolved.text) else { return }
-            speechController.speak(resolved.text)
+            speakAdmittedSelection(resolved)
 
         case .failure(.noFocusedElement):
             guard let sourceApp else {
-                ToastPanel.show(
+                speakSelectionToastPresenter(
                     SelectionReader.Failure.noFocusedElement.message(loc: loc),
-                    symbol: "exclamationmark.triangle.fill"
+                    "exclamationmark.triangle.fill"
                 )
                 return
             }
@@ -302,21 +388,21 @@ extension AppDelegate {
 
         case .failure(let failure):
             sourceApp?.activate()
-            ToastPanel.show(
+            speakSelectionToastPresenter(
                 failure.message(loc: loc),
-                symbol: "exclamationmark.triangle.fill"
+                "exclamationmark.triangle.fill"
             )
         }
     }
 
-    private func retryPaletteSpeechSelectionAfterFocus(
+    func retryPaletteSpeechSelectionAfterFocus(
         sourceApp: NSRunningApplication,
         remainingPolls: Int = SelectionReader.sourceFocusMaxPolls
     ) {
         let generation = speechSelectionGeneration
         switch SelectionReader.sourceFocusRetryDecision(
             sourcePID: sourceApp.processIdentifier,
-            frontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+            frontmostPID: frontmostPIDProvider(),
             sourceTerminated: sourceApp.isTerminated,
             remainingPolls: remainingPolls
         ) {
@@ -332,24 +418,15 @@ extension AppDelegate {
             }
 
         case .read:
-            SelectionReader.readSelectionForExplicitUserAction { [weak self] outcome in
+            speakSelectionReader { [weak self] outcome in
                 guard let self, self.speechSelectionGeneration == generation else { return }
-                switch outcome {
-                case .selection(let resolved):
-                    guard !SelectionReader.isBlankSelection(resolved.text) else { return }
-                    self.speechController.speak(resolved.text)
-                case .failure(let failure):
-                    ToastPanel.show(
-                        failure.message(loc: self.loc),
-                        symbol: "exclamationmark.triangle.fill"
-                    )
-                }
+                self.handleSpeakSelectionOutcome(outcome)
             }
 
         case .fail:
-            ToastPanel.show(
+            speakSelectionToastPresenter(
                 SelectionReader.Failure.noFocusedElement.message(loc: loc),
-                symbol: "exclamationmark.triangle.fill"
+                "exclamationmark.triangle.fill"
             )
         }
     }
@@ -424,16 +501,33 @@ extension AppDelegate {
     func performUndoLastAI(sourceApp: NSRunningApplication?) {
         guard let original = AIUndoStore.consume() else {
             refreshStatusItemUI()
+            ToastPanel.show(
+                LocalizationManager.shared.s("ai.undo.empty"),
+                symbol: "arrow.uturn.backward.circle",
+                preempt: true
+            )
             sourceApp?.activate()
             return
         }
         refreshStatusItemUI()
+        ToastPanel.show(
+            LocalizationManager.shared.s("ai.undo.restored"),
+            symbol: "arrow.uturn.backward.circle"
+        )
         injectPaletteText(original, sourceApp: sourceApp)
     }
 
     func presentAIPalette() {
-        AITransformFlow.presentFromHotkey { [weak self] text, sourceApp, replacing in
-            self?.injectAIReplacement(text: text, sourceApp: sourceApp, replacing: replacing)
-        }
+        AITransformFlow.presentFromHotkey(
+            nestedSnippetLookup: { [weak self] in
+                self?.nestedSnippetLookup() ?? { _ in nil }
+            },
+            onSnippetUsed: { [weak self] snippetID in
+                self?.recordAISnippetUsed(snippetID: snippetID, fallback: nil)
+            },
+            onInject: { [weak self] text, sourceApp, replacing in
+                self?.injectAIReplacement(text: text, sourceApp: sourceApp, replacing: replacing)
+            }
+        )
     }
 }

@@ -11,6 +11,7 @@ final class HomeViewController: NSViewController {
     private let loc = LocalizationManager.shared
     private let store: SnippetStore
     private let checklistStore: OnboardingChecklistStore
+    private let defaults: UserDefaults
     private let engine: EventTapEngine
     private let resumeTap: () -> Void
     private let openSnippetManager: () -> Void
@@ -21,13 +22,19 @@ final class HomeViewController: NSViewController {
     private let aiAvailabilityProvider: () -> AIModelAvailability
     private let biometricAvailabilityProvider: () -> BiometricGate.Availability
     private let requireBiometryProvider: (BiometricGate.Availability) -> Bool
-    private let launchAISandbox: ((String, @escaping (String) -> Void) -> Void)?
+    private let launchAISandbox: AISandboxSheet.SandboxTransformRunner?
     private let permissionSnapshotProvider: () -> PermissionSnapshot
     private let isTapRunningProvider: (() -> Bool)?
+    private let openOnboarding: () -> Void
     private let openPermissionRecovery: () -> Void
+    private let openSearchPalette: () -> Void
+    private let notificationCenter: NotificationCenter
     private weak var hotkeyManager: HotkeyManager?
 
     // UI Elements
+    private var setupIncompleteBanner: NSView?
+    private var resumeSetupBtn: CapsuleButton?
+    private var setupBannerRecoveryBtn: CapsuleButton?
     private var gettingStartedCard: NSView?
     private let checklistProgressPill = PillBadgeView(text: "", tint: DevTypeTheme.accent)
     private let checklistRowsStack = NSStackView()
@@ -66,12 +73,17 @@ final class HomeViewController: NSViewController {
     )
 
     private var statusObserver: NSObjectProtocol?
+    private var liveStatusObserver: NSObjectProtocol?
     private var checklistObserver: NSObjectProtocol?
     private var isRefreshingChecklist = false
+    private var liveStatusRefreshScheduled = false
+    /// Counting seam for tests verifying live-status coalescing and hidden-view skipping.
+    private(set) var refreshCount = 0
 
     init(
         store: SnippetStore = .shared,
         checklistStore: OnboardingChecklistStore = .shared,
+        defaults: UserDefaults = .standard,
         hotkeyManager: HotkeyManager? = nil,
         engine: EventTapEngine = .shared,
         resumeTap: @escaping () -> Void = {
@@ -97,17 +109,25 @@ final class HomeViewController: NSViewController {
         requireBiometryProvider: @escaping (BiometricGate.Availability) -> Bool = { availability in
             SecretPreferences.requireBiometry(availability: availability)
         },
-        launchAISandbox: ((String, @escaping (String) -> Void) -> Void)? = nil,
+        launchAISandbox: AISandboxSheet.SandboxTransformRunner? = nil,
         permissionSnapshotProvider: @escaping () -> PermissionSnapshot = {
             PermissionProbe().snapshot()
         },
         isTapRunningProvider: (() -> Bool)? = nil,
+        openOnboarding: @escaping () -> Void = {
+            (NSApp.delegate as? AppDelegate)?.openOnboarding(nil)
+        },
         openPermissionRecovery: @escaping () -> Void = {
             (NSApp.delegate as? AppDelegate)?.openPermissionRecovery(nil)
-        }
+        },
+        openSearchPalette: @escaping () -> Void = {
+            (NSApp.delegate as? AppDelegate)?.openCopyPalette(nil)
+        },
+        notificationCenter: NotificationCenter = .default
     ) {
         self.store = store
         self.checklistStore = checklistStore
+        self.defaults = defaults
         self.hotkeyManager = hotkeyManager
         self.engine = engine
         self.resumeTap = resumeTap
@@ -126,7 +146,10 @@ final class HomeViewController: NSViewController {
         self.launchAISandbox = launchAISandbox
         self.permissionSnapshotProvider = permissionSnapshotProvider
         self.isTapRunningProvider = isTapRunningProvider
+        self.openOnboarding = openOnboarding
         self.openPermissionRecovery = openPermissionRecovery
+        self.openSearchPalette = openSearchPalette
+        self.notificationCenter = notificationCenter
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -134,8 +157,9 @@ final class HomeViewController: NSViewController {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     deinit {
-        if let statusObserver { NotificationCenter.default.removeObserver(statusObserver) }
-        if let checklistObserver { NotificationCenter.default.removeObserver(checklistObserver) }
+        if let statusObserver { notificationCenter.removeObserver(statusObserver) }
+        if let liveStatusObserver { notificationCenter.removeObserver(liveStatusObserver) }
+        if let checklistObserver { notificationCenter.removeObserver(checklistObserver) }
     }
 
     func refreshHotkeyManager(_ manager: HotkeyManager?) {
@@ -161,8 +185,14 @@ final class HomeViewController: NSViewController {
         mainStack.orientation = .vertical
         mainStack.alignment = .leading
         mainStack.spacing = 16
+        mainStack.detachesHiddenViews = true
         mainStack.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(mainStack)
+
+        // Setup Incomplete Banner Card (shown while onboarding is deferred and incomplete)
+        let setupBanner = makeSetupIncompleteBanner()
+        setupIncompleteBanner = setupBanner
+        mainStack.addArrangedSubview(setupBanner)
 
         // 0. Getting Started Checklist Card (dismissible)
         let checklistCard = makeGettingStartedCard()
@@ -203,6 +233,7 @@ final class HomeViewController: NSViewController {
             mainStack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -20),
             root.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
 
+            setupBanner.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             checklistCard.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             statusCard.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
             warningBanner.widthAnchor.constraint(equalTo: mainStack.widthAnchor),
@@ -224,14 +255,21 @@ final class HomeViewController: NSViewController {
     }
 
     private func installObservers() {
-        statusObserver = NotificationCenter.default.addObserver(
+        statusObserver = notificationCenter.addObserver(
             forName: .devTypePreferencesChanged,
             object: nil,
             queue: .main
         ) { [weak self] _ in
             self?.refresh()
         }
-        checklistObserver = NotificationCenter.default.addObserver(
+        liveStatusObserver = notificationCenter.addObserver(
+            forName: .devTypeLiveStatusChanged,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.scheduleLiveStatusRefresh()
+        }
+        checklistObserver = notificationCenter.addObserver(
             forName: OnboardingChecklistStore.didChangeNotification,
             object: nil,
             queue: .main
@@ -240,7 +278,127 @@ final class HomeViewController: NSViewController {
         }
     }
 
+    private func scheduleLiveStatusRefresh() {
+        guard isViewLoaded,
+              !view.isHiddenOrHasHiddenAncestor,
+              view.window?.isVisible == true else {
+            return
+        }
+        guard !liveStatusRefreshScheduled else { return }
+        liveStatusRefreshScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.liveStatusRefreshScheduled = false
+            guard self.isViewLoaded,
+                  !self.view.isHiddenOrHasHiddenAncestor,
+                  self.view.window?.isVisible == true else {
+                return
+            }
+            self.refresh()
+        }
+    }
+
     // MARK: - Cards Construction
+
+    private func makeSetupIncompleteBanner() -> NSView {
+        let card = GlassCardView(tint: DevTypeTheme.accent.withAlphaComponent(0.14))
+        card.identifier = NSUserInterfaceItemIdentifier("home.setupIncompleteBanner")
+        card.translatesAutoresizingMaskIntoConstraints = false
+        card.isHidden = true
+        let content = card.contentView
+
+        let iconBadge = ThemedSurfaceView(
+            background: { DevTypeTheme.accent.withAlphaComponent(0.20) },
+            border: { DevTypeTheme.accent.withAlphaComponent(0.38) },
+            borderWidth: 1,
+            cornerRadius: 10,
+            observesDisplayOptions: true
+        )
+        iconBadge.translatesAutoresizingMaskIntoConstraints = false
+        iconBadge.setAccessibilityElement(false)
+
+        let icon = NSImageView(
+            image: DevTypeTheme.tintedSymbol(
+                "checkmark.shield.fill",
+                size: 18,
+                weight: .semibold,
+                color: DevTypeTheme.accent
+            ) ?? NSImage()
+        )
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        icon.setAccessibilityElement(false)
+        iconBadge.addSubview(icon)
+
+        let title = DevTypeTheme.makeLabel(
+            loc.s("home.setupIncomplete.title"),
+            style: .body, weight: .semibold,
+            color: DevTypeTheme.textPrimary
+        )
+        title.translatesAutoresizingMaskIntoConstraints = false
+
+        let message = DevTypeTheme.makeLabel(
+            loc.s("home.setupIncomplete.message"),
+            style: .footnote,
+            color: DevTypeTheme.textSecondary,
+            wrapping: true
+        )
+        message.translatesAutoresizingMaskIntoConstraints = false
+
+        let resumeBtn = CapsuleButton(
+            title: loc.s("home.setupIncomplete.resume"),
+            style: .primary,
+            target: self,
+            action: #selector(resumeSetupTapped)
+        )
+        resumeBtn.identifier = NSUserInterfaceItemIdentifier("home.setupIncomplete.resume")
+        resumeSetupBtn = resumeBtn
+
+        let recoveryBtn = CapsuleButton(
+            title: loc.s("home.setupIncomplete.recovery"),
+            style: .secondary,
+            target: self,
+            action: #selector(setupBannerRecoveryTapped)
+        )
+        recoveryBtn.identifier = NSUserInterfaceItemIdentifier("home.setupIncomplete.recovery")
+        setupBannerRecoveryBtn = recoveryBtn
+
+        let actionsRow = NSStackView(views: [resumeBtn, recoveryBtn])
+        actionsRow.orientation = .horizontal
+        actionsRow.alignment = .centerY
+        actionsRow.spacing = 8
+        actionsRow.translatesAutoresizingMaskIntoConstraints = false
+
+        let textColumn = NSStackView(views: [title, message, actionsRow])
+        textColumn.orientation = .vertical
+        textColumn.alignment = .leading
+        textColumn.spacing = 4
+        textColumn.setCustomSpacing(10, after: message)
+        textColumn.translatesAutoresizingMaskIntoConstraints = false
+
+        content.addSubview(iconBadge)
+        content.addSubview(textColumn)
+
+        NSLayoutConstraint.activate([
+            iconBadge.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 14),
+            iconBadge.topAnchor.constraint(equalTo: content.topAnchor, constant: 14),
+            iconBadge.widthAnchor.constraint(equalToConstant: 36),
+            iconBadge.heightAnchor.constraint(equalToConstant: 36),
+
+            icon.centerXAnchor.constraint(equalTo: iconBadge.centerXAnchor),
+            icon.centerYAnchor.constraint(equalTo: iconBadge.centerYAnchor),
+
+            textColumn.leadingAnchor.constraint(equalTo: iconBadge.trailingAnchor, constant: 12),
+            textColumn.topAnchor.constraint(equalTo: content.topAnchor, constant: 14),
+            textColumn.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -14),
+            textColumn.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -14),
+
+            message.widthAnchor.constraint(equalTo: textColumn.widthAnchor)
+        ])
+
+        card.setAccessibilityRole(.group)
+        card.setAccessibilityLabel(loc.s("home.setupIncomplete.title"))
+        return card
+    }
 
     private func makeGettingStartedCard() -> NSView {
         let card = GlassCardView(tint: DevTypeTheme.accent.withAlphaComponent(0.08))
@@ -396,7 +554,7 @@ final class HomeViewController: NSViewController {
             symbol: "square.and.arrow.down",
             style: .secondary,
             target: self,
-            action: #selector(importTapped)
+            action: #selector(importTapped(_:))
         )
 
         let primaryRow = NSStackView(views: [newBtn, openSnippetsBtn, openVaultBtn])
@@ -639,6 +797,14 @@ final class HomeViewController: NSViewController {
 
     // MARK: - Actions
 
+    @objc private func resumeSetupTapped() {
+        openOnboarding()
+    }
+
+    @objc private func setupBannerRecoveryTapped() {
+        openPermissionRecovery()
+    }
+
     @objc private func statusActionTapped() {
         let snapshot = permissionSnapshotProvider()
         let tapRunning = currentTapRunning
@@ -719,45 +885,26 @@ final class HomeViewController: NSViewController {
     }
 
     @objc private func openSearchPaletteTapped() {
-        (NSApp.delegate as? AppDelegate)?.toggleInlineSearch(nil)
+        openSearchPalette()
     }
 
     @objc private func tryAISandboxTapped() {
-        // The scratchpad only takes input while keyboard listening is live (main's rule); the
-        // AI sandbox writes into it, so it follows the same gate and routes to recovery instead.
-        guard isLiveExpansionReady else {
-            recoverLiveListening()
-            return
-        }
-        let trimmed = scratchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let inputText: String
-        if trimmed.isEmpty {
-            let sample = loc.s("home.try.aiSample")
-            scratchField.stringValue = sample
-            inputText = sample
-        } else {
-            inputText = scratchField.stringValue
-        }
-        view.window?.makeFirstResponder(scratchField)
+        let scratchTrimmed = scratchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let initialText = (isLiveExpansionReady && !scratchTrimmed.isEmpty)
+            ? scratchField.stringValue
+            : loc.s("home.try.aiSample")
 
-        let applyResult: (String) -> Void = { [weak self] transformed in
-            guard let self else { return }
-            self.scratchField.stringValue = transformed
-            self.view.window?.makeFirstResponder(self.scratchField)
-            self.checklistStore.markAITransformCompleted()
-            self.refreshChecklist()
-        }
-
-        if let launchAISandbox {
-            launchAISandbox(inputText, applyResult)
-        } else {
-            AITransformFlow.presentFromSandbox(
-                input: inputText,
-                loc: loc,
-                checklistStore: checklistStore,
-                onComplete: applyResult
-            )
-        }
+        AISandboxSheet.present(
+            from: view.window,
+            initialText: initialText,
+            readinessText: aiReadinessSubtitle(),
+            loc: loc,
+            checklistStore: checklistStore,
+            launchTransform: launchAISandbox,
+            onTransformCompleted: { [weak self] in
+                self?.refreshChecklist()
+            }
+        )
     }
 
     @objc private func openSecretVaultTapped() {
@@ -859,8 +1006,12 @@ final class HomeViewController: NSViewController {
         openSnippet(row.snippetID)
     }
 
-    @objc private func importTapped() {
-        SnippetImportFlow.present(from: view.window, store: store) { [weak self] in
+    @objc private func importTapped(_ sender: Any?) {
+        SnippetImportFlow.presentImportMenu(
+            from: sender as? NSView,
+            window: view.window,
+            store: store
+        ) { [weak self] in
             self?.refresh()
         }
     }
@@ -874,10 +1025,15 @@ final class HomeViewController: NSViewController {
     // MARK: - Refresh
 
     func refresh() {
+        refreshCount += 1
         let snapshot = permissionSnapshotProvider()
         let tapRunning = currentTapRunning
         let liveExpansionReady = snapshot.canListenTap && tapRunning && engine.isEnabled
         isLiveExpansionReady = liveExpansionReady
+
+        let showSetupIncompleteBanner = ProcessIdentity.isOnboardingDeferred(defaults: defaults)
+            && !ProcessIdentity.isOnboardingCompleted(defaults: defaults)
+        setupIncompleteBanner?.isHidden = !showSetupIncompleteBanner
 
         refreshChecklist(liveListeningActive: liveExpansionReady)
         refreshStarterTriggerChips(liveListeningActive: liveExpansionReady)
@@ -930,6 +1086,12 @@ final class HomeViewController: NSViewController {
             emptyMessage: loc.s("home.recent.empty")
         )
     }
+
+    // MARK: - Internal test hooks
+
+    var setupIncompleteBannerForTesting: NSView? { setupIncompleteBanner }
+    var resumeSetupButtonForTesting: NSButton? { resumeSetupBtn }
+    var setupBannerRecoveryButtonForTesting: NSButton? { setupBannerRecoveryBtn }
 
     private func refreshChecklist(liveListeningActive: Bool? = nil) {
         guard !isRefreshingChecklist else { return }
@@ -1002,6 +1164,7 @@ final class HomeViewController: NSViewController {
             actionBadgeFont: DevTypeTheme.mono(.caption2, .medium),
             rowAction: #selector(openSearchPaletteTapped)
         )
+        paletteRow.identifier = NSUserInterfaceItemIdentifier("home.checklist.action.searchPalette")
 
         // #124's AI and vault milestones use #128's single-control checklist row: the whole row
         // is the action (one Tab stop, no nested buttons), and the badge names what it does.
@@ -1011,11 +1174,7 @@ final class HomeViewController: NSViewController {
             subtitle: nil,
             detailSubtitle: aiReadinessSubtitle(),
             completed: aiDone,
-            actionBadgeTitle: aiDone
-                ? nil
-                : (isActive
-                    ? loc.s("home.checklist.action.tryNow")
-                    : loc.s("home.try.action.enableListening")),
+            actionBadgeTitle: aiDone ? nil : loc.s("home.checklist.action.tryNow"),
             actionBadgeTint: DevTypeTheme.textSecondary,
             actionBadgeFont: DevTypeTheme.font(.caption, .medium),
             rowAction: #selector(tryAISandboxTapped)
@@ -1127,7 +1286,9 @@ final class HomeViewController: NSViewController {
         }
 
         starterChipsStack.isHidden = starters.isEmpty
-        scratchField.isEnabled = liveListeningActive
+        if scratchField.isEnabled != liveListeningActive {
+            scratchField.isEnabled = liveListeningActive
+        }
         scratchRecoveryBtn.title = loc.s("home.try.action.enableListening")
         scratchRecoveryBtn.isHidden = liveListeningActive
 
@@ -1302,7 +1463,7 @@ final class HomeConflictBannerPrimaryButton: NSButton {
     var onHoverChanged: ((Bool) -> Void)?
     private let messageLabel = DevTypeTheme.makeLabel(
         "",
-        font: DevTypeTheme.font(.caption),
+        style: .caption,
         color: DevTypeTheme.statusOrange,
         wrapping: true
     )
@@ -1380,14 +1541,25 @@ final class HomeConflictBannerPrimaryButton: NSButton {
     override func mouseEntered(with event: NSEvent) { onHoverChanged?(true) }
     override func mouseExited(with event: NSEvent) { onHoverChanged?(false) }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        dtAttachFocusRing()
+    }
+
     override func becomeFirstResponder() -> Bool {
-        needsDisplay = true
-        return super.becomeFirstResponder()
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            dtFocusRingDidBecomeFirstResponder()
+        }
+        return accepted
     }
 
     override func resignFirstResponder() -> Bool {
-        needsDisplay = true
-        return super.resignFirstResponder()
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            dtFocusRingDidResignFirstResponder()
+        }
+        return resigned
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -1397,8 +1569,11 @@ final class HomeConflictBannerPrimaryButton: NSButton {
 
 /// Single focusable checklist row control so clicking anywhere on the row or pressing
 /// Space/Return activates the step with one Tab stop and zero nested buttons.
-final class HomeChecklistRowButton: NSButton {
+final class HomeChecklistRowButton: NSButton, ThemeReactive {
     private var hovering = false { didSet { updateAppearance() } }
+    private let checklistTitle: String
+    private let isCompleted: Bool
+    private let titleLabel: NSTextField
 
     init(
         title: String,
@@ -1411,6 +1586,14 @@ final class HomeChecklistRowButton: NSButton {
         target: AnyObject?,
         action: Selector
     ) {
+        self.checklistTitle = title
+        self.isCompleted = completed
+        self.titleLabel = DevTypeTheme.makeLabel(
+            completed ? "" : title,
+            style: .callout,
+            weight: completed ? .regular : .medium,
+            color: completed ? DevTypeTheme.textSecondary : DevTypeTheme.textPrimary
+        )
         super.init(frame: .zero)
         isBordered = false
         self.title = ""
@@ -1429,20 +1612,6 @@ final class HomeChecklistRowButton: NSButton {
         icon.translatesAutoresizingMaskIntoConstraints = false
         icon.setAccessibilityElement(false)
 
-        let titleLabel = DevTypeTheme.makeLabel(
-            "",
-            font: DevTypeTheme.font(.callout, completed ? .regular : .medium),
-            color: completed ? DevTypeTheme.textSecondary : DevTypeTheme.textPrimary
-        )
-        var attrs: [NSAttributedString.Key: Any] = [
-            .font: DevTypeTheme.font(.callout, completed ? .regular : .medium),
-            .foregroundColor: completed ? DevTypeTheme.textSecondary : DevTypeTheme.textPrimary
-        ]
-        if completed {
-            attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
-            attrs[.strikethroughColor] = DevTypeTheme.textSecondary
-        }
-        titleLabel.attributedStringValue = NSAttributedString(string: title, attributes: attrs)
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         titleLabel.setAccessibilityElement(false)
 
@@ -1455,7 +1624,7 @@ final class HomeChecklistRowButton: NSButton {
         if let subtitle, !subtitle.isEmpty {
             let subLabel = DevTypeTheme.makeLabel(
                 subtitle,
-                font: DevTypeTheme.font(.caption),
+                style: .caption,
                 color: DevTypeTheme.textTertiary
             )
             subLabel.setAccessibilityElement(false)
@@ -1468,7 +1637,7 @@ final class HomeChecklistRowButton: NSButton {
         if let detailSubtitle, !detailSubtitle.isEmpty {
             let detailLabel = DevTypeTheme.makeLabel(
                 detailSubtitle,
-                font: DevTypeTheme.font(.caption2),
+                style: .caption2,
                 color: DevTypeTheme.textSecondary,
                 wrapping: true
             )
@@ -1530,7 +1699,23 @@ final class HomeChecklistRowButton: NSButton {
             labelParts.append(actionBadgeTitle)
         }
         setAccessibilityLabel(labelParts.joined(separator: ", "))
+        ThemeEngine.shared.register(self)
         updateAppearance()
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        if isCompleted {
+            titleLabel.attributedStringValue = NSAttributedString(
+                string: checklistTitle,
+                attributes: [
+                    .font: snapshot.font(for: .callout, weight: .regular),
+                    .foregroundColor: DevTypeTheme.textSecondary,
+                    .strikethroughStyle: NSUnderlineStyle.single.rawValue,
+                    .strikethroughColor: DevTypeTheme.textSecondary
+                ]
+            )
+            titleLabel.invalidateIntrinsicContentSize()
+        }
     }
 
     @available(*, unavailable)
@@ -1557,14 +1742,25 @@ final class HomeChecklistRowButton: NSButton {
     override func mouseEntered(with event: NSEvent) { hovering = true }
     override func mouseExited(with event: NSEvent) { hovering = false }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        dtAttachFocusRing()
+    }
+
     override func becomeFirstResponder() -> Bool {
-        needsDisplay = true
-        return super.becomeFirstResponder()
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            dtFocusRingDidBecomeFirstResponder()
+        }
+        return accepted
     }
 
     override func resignFirstResponder() -> Bool {
-        needsDisplay = true
-        return super.resignFirstResponder()
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            dtFocusRingDidResignFirstResponder()
+        }
+        return resigned
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -1669,14 +1865,25 @@ final class HomeSnippetRowButton: NSButton {
     override func mouseEntered(with event: NSEvent) { hovering = true }
     override func mouseExited(with event: NSEvent) { hovering = false }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        dtAttachFocusRing()
+    }
+
     override func becomeFirstResponder() -> Bool {
-        needsDisplay = true
-        return super.becomeFirstResponder()
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            dtFocusRingDidBecomeFirstResponder()
+        }
+        return accepted
     }
 
     override func resignFirstResponder() -> Bool {
-        needsDisplay = true
-        return super.resignFirstResponder()
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            dtFocusRingDidResignFirstResponder()
+        }
+        return resigned
     }
 
     override func draw(_ dirtyRect: NSRect) {

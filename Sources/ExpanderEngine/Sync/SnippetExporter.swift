@@ -158,6 +158,210 @@ public enum SnippetExporter {
         return try InMemoryZipWriter.writeArchive(entries: entries)
     }
 
+    // MARK: - DevType Package (.devtype & .devtype.zip)
+
+    /// Builds a lossless `.devtype.zip` archive representing a `.devtype` package bundle:
+    /// `snippets.json`, `Images/<safe name>`, and optional `muted-apps.json`, `preferences.json`,
+    /// and `secrets.syncvault`. Preserves image-only snippets and strips any secret records from
+    /// `snippets.json`.
+    public static func devTypePackageZipData(
+        from groups: [SnippetGroup],
+        mutedApps: [String]? = nil,
+        preferences: SyncedPreferencesSnapshot? = nil,
+        encryptedSyncVault: Data? = nil,
+        options: Options = .default
+    ) throws -> Data {
+        let prepared = try preparePackagePayload(
+            from: groups,
+            mutedApps: mutedApps,
+            preferences: preferences,
+            encryptedSyncVault: encryptedSyncVault,
+            options: options
+        )
+        var entries: [InMemoryZipWriter.Entry] = [
+            InMemoryZipWriter.Entry(
+                name: LibraryPackage.snippetsFileName,
+                data: prepared.snippetsJSON,
+                compress: true
+            )
+        ]
+        for image in prepared.images {
+            entries.append(InMemoryZipWriter.Entry(
+                name: "\(LibraryPackage.imagesDirectoryName)/\(image.fileName)",
+                data: image.data,
+                compress: false
+            ))
+        }
+        if let mutedAppsData = prepared.mutedAppsData {
+            entries.append(InMemoryZipWriter.Entry(
+                name: LibraryPackage.mutedAppsFileName,
+                data: mutedAppsData,
+                compress: true
+            ))
+        }
+        if let preferencesData = prepared.preferencesData {
+            entries.append(InMemoryZipWriter.Entry(
+                name: LibraryPackage.preferencesFileName,
+                data: preferencesData,
+                compress: true
+            ))
+        }
+        if let encryptedSyncVault = prepared.encryptedSyncVault {
+            entries.append(InMemoryZipWriter.Entry(
+                name: LibraryPackage.secretSyncVaultFileName,
+                data: encryptedSyncVault,
+                compress: false
+            ))
+        }
+        return try InMemoryZipWriter.writeArchive(entries: entries)
+    }
+
+    /// Writes a lossless `.devtype` package bundle atomically via a sibling staging directory.
+    public static func writeDevTypePackage(
+        from groups: [SnippetGroup],
+        to packageURL: URL,
+        mutedApps: [String]? = nil,
+        preferences: SyncedPreferencesSnapshot? = nil,
+        encryptedSyncVault: Data? = nil,
+        options: Options = .default
+    ) throws {
+        let prepared = try preparePackagePayload(
+            from: groups,
+            mutedApps: mutedApps,
+            preferences: preferences,
+            encryptedSyncVault: encryptedSyncVault,
+            options: options
+        )
+        let fm = FileManager.default
+        let parent = packageURL.deletingLastPathComponent()
+        try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+        let staging = parent.appendingPathComponent(".devtype-package-\(UUID().uuidString)", isDirectory: true)
+        try LibraryPackage.ensurePackageStructure(at: staging)
+        do {
+            try prepared.snippetsJSON.write(
+                to: LibraryPackage.snippetsFileURL(in: staging),
+                options: .atomic
+            )
+            let imagesDir = LibraryPackage.imagesDirectoryURL(in: staging)
+            for image in prepared.images {
+                try image.data.write(
+                    to: imagesDir.appendingPathComponent(image.fileName),
+                    options: .atomic
+                )
+            }
+            if let mutedAppsData = prepared.mutedAppsData {
+                try mutedAppsData.write(
+                    to: LibraryPackage.mutedAppsFileURL(in: staging),
+                    options: .atomic
+                )
+            }
+            if let preferencesData = prepared.preferencesData {
+                try preferencesData.write(
+                    to: LibraryPackage.preferencesFileURL(in: staging),
+                    options: .atomic
+                )
+            }
+            if let encryptedSyncVault = prepared.encryptedSyncVault {
+                try FilePermissions.atomicWrite(
+                    encryptedSyncVault,
+                    to: LibraryPackage.secretSyncVaultURL(in: staging)
+                )
+            }
+            if fm.fileExists(atPath: packageURL.path) {
+                _ = try fm.replaceItemAt(packageURL, withItemAt: staging)
+            } else {
+                try fm.moveItem(at: staging, to: packageURL)
+            }
+        } catch {
+            try? fm.removeItem(at: staging)
+            throw error
+        }
+    }
+
+    private struct PreparedPackagePayload {
+        let snippetsJSON: Data
+        let images: [(fileName: String, data: Data)]
+        let mutedAppsData: Data?
+        let preferencesData: Data?
+        let encryptedSyncVault: Data?
+    }
+
+    private static func preparePackagePayload(
+        from groups: [SnippetGroup],
+        mutedApps: [String]?,
+        preferences: SyncedPreferencesSnapshot?,
+        encryptedSyncVault: Data?,
+        options: Options
+    ) throws -> PreparedPackagePayload {
+        var images = ImageExportPlan()
+        var rewrittenGroups: [SnippetGroup] = []
+        rewrittenGroups.reserveCapacity(groups.count)
+
+        for group in groups {
+            if !options.includeDisabled && !group.enabled { continue }
+            var rewrittenGroup = group
+            var rewrittenSnippets: [SnippetModel] = []
+            rewrittenSnippets.reserveCapacity(group.snippets.count)
+
+            for snippet in group.snippets {
+                if !options.includeDisabled && !snippet.enabled { continue }
+                if snippet.isSecret { continue }
+
+                var copy = snippet
+                if copy.isImageSnippet {
+                    let relativePath = try images.relativePath(for: copy, store: options.imageStore)
+                    guard isSafeImageRelativePath(relativePath) else {
+                        throw ExportError.imageUnavailable(copy.triggerKeyword)
+                    }
+                    copy.imagePath = (relativePath as NSString).lastPathComponent
+                }
+                rewrittenSnippets.append(copy)
+            }
+
+            rewrittenGroup.snippets = rewrittenSnippets
+            rewrittenGroups.append(rewrittenGroup)
+        }
+
+        let snippetsJSON = try SnippetStore.exportLibraryData(groups: rewrittenGroups)
+        let imageFiles: [(fileName: String, data: Data)] = images.files.map { file in
+            ((file.relativePath as NSString).lastPathComponent, file.data)
+        }
+
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+
+        let mutedAppsData: Data?
+        if let mutedApps {
+            let normalized = Array(Set(mutedApps.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })).sorted()
+            mutedAppsData = try encoder.encode(normalized)
+        } else {
+            mutedAppsData = nil
+        }
+
+        let preferencesData: Data?
+        if let preferences {
+            preferencesData = try encoder.encode(preferences)
+        } else {
+            preferencesData = nil
+        }
+
+        let validatedVault: Data?
+        if let encryptedSyncVault, !encryptedSyncVault.isEmpty,
+           encryptedSyncVault.count <= SecretSyncVault.maximumVaultBytes {
+            validatedVault = encryptedSyncVault
+        } else {
+            validatedVault = nil
+        }
+
+        return PreparedPackagePayload(
+            snippetsJSON: snippetsJSON,
+            images: imageFiles,
+            mutedAppsData: mutedAppsData,
+            preferencesData: preferencesData,
+            encryptedSyncVault: validatedVault
+        )
+    }
+
     // MARK: - Espanso YAML
 
     /// One Espanso match file containing every exported snippet.

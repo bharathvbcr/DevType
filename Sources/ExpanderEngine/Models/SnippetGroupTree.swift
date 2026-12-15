@@ -1,0 +1,236 @@
+import Foundation
+
+/// Pure parent-child hierarchy projection over the flat `SnippetDocument.groups` array.
+///
+/// The on-disk schema stays flat at `schemaVersion = 3` (`SnippetGroup.parentID: UUID?`).
+/// This helper resolves that flat list into a cycle-free, bounded-depth tree while treating
+/// orphaned or cyclic `parentID` references as root groups so no group is ever lost.
+public struct SnippetGroupTree: Equatable {
+    /// Maximum supported nesting depth (1 = root, 2 = child, 3 = grandchild).
+    public static let maxNestingDepth = 3
+
+    public let groups: [SnippetGroup]
+    private let groupByID: [UUID: SnippetGroup]
+    private let resolvedParentByID: [UUID: UUID]
+    private let rootIDs: [UUID]
+    private let childIDsByParent: [UUID: [UUID]]
+
+    public init(groups: [SnippetGroup]) {
+        self.groups = groups
+
+        var byID: [UUID: SnippetGroup] = [:]
+        var uniqueOrder: [UUID] = []
+        byID.reserveCapacity(groups.count)
+        uniqueOrder.reserveCapacity(groups.count)
+        for group in groups where byID[group.id] == nil {
+            byID[group.id] = group
+            uniqueOrder.append(group.id)
+        }
+        self.groupByID = byID
+
+        // Resolve valid parent links, rejecting missing parents, self-links, and ancestor cycles.
+        // We break cycles deterministically by checking whether linking `id -> parentID` would
+        // close a loop through already-accepted parent edges.
+        var acceptedParent: [UUID: UUID] = [:]
+        acceptedParent.reserveCapacity(uniqueOrder.count)
+
+        for id in uniqueOrder {
+            guard let rawParent = byID[id]?.parentID,
+                  rawParent != id,
+                  byID[rawParent] != nil else {
+                continue
+            }
+
+            // Walk ancestors along already-accepted edges starting from `rawParent`.
+            // If we ever reach `id` (or loop), accepting `id -> rawParent` would create a cycle.
+            var cursor: UUID? = rawParent
+            var visited: Set<UUID> = [id]
+            var createsCycle = false
+            while let current = cursor {
+                if visited.contains(current) {
+                    createsCycle = true
+                    break
+                }
+                visited.insert(current)
+                cursor = acceptedParent[current]
+            }
+            if !createsCycle {
+                acceptedParent[id] = rawParent
+            }
+        }
+
+        self.resolvedParentByID = acceptedParent
+
+        var roots: [UUID] = []
+        var childrenMap: [UUID: [UUID]] = [:]
+        for id in uniqueOrder {
+            if let parentID = acceptedParent[id] {
+                childrenMap[parentID, default: []].append(id)
+            } else {
+                roots.append(id)
+            }
+        }
+        self.rootIDs = roots
+        self.childIDsByParent = childrenMap
+    }
+
+    public func group(for id: UUID) -> SnippetGroup? {
+        groupByID[id]
+    }
+
+    public func effectiveParentID(for groupID: UUID) -> UUID? {
+        resolvedParentByID[groupID]
+    }
+
+    public func rootGroups() -> [SnippetGroup] {
+        rootIDs.compactMap { groupByID[$0] }
+    }
+
+    public func children(of parentID: UUID?) -> [SnippetGroup] {
+        guard let parentID else { return rootGroups() }
+        return (childIDsByParent[parentID] ?? []).compactMap { groupByID[$0] }
+    }
+
+    public func hasChildren(_ groupID: UUID) -> Bool {
+        !(childIDsByParent[groupID]?.isEmpty ?? true)
+    }
+
+    /// 1-indexed depth (1 for root, 2 for child, 3 for grandchild). Returns 0 if `groupID` is unknown.
+    public func depth(of groupID: UUID) -> Int {
+        guard groupByID[groupID] != nil else { return 0 }
+        var level = 1
+        var cursor = resolvedParentByID[groupID]
+        var guardCount = 0
+        while let parent = cursor, guardCount <= groupByID.count {
+            level += 1
+            cursor = resolvedParentByID[parent]
+            guardCount += 1
+        }
+        return level
+    }
+
+    /// Height of the subtree rooted at `groupID` (1 for a leaf group). Returns 0 if unknown.
+    public func subtreeHeight(of groupID: UUID) -> Int {
+        guard groupByID[groupID] != nil else { return 0 }
+        guard let children = childIDsByParent[groupID], !children.isEmpty else { return 1 }
+        var maxChildHeight = 0
+        for childID in children {
+            maxChildHeight = max(maxChildHeight, subtreeHeight(of: childID))
+        }
+        return 1 + maxChildHeight
+    }
+
+    /// All ancestor IDs from immediate parent up to the root.
+    public func ancestorIDs(of groupID: UUID) -> [UUID] {
+        var result: [UUID] = []
+        var cursor = resolvedParentByID[groupID]
+        var guardCount = 0
+        while let parent = cursor, guardCount <= groupByID.count {
+            result.append(parent)
+            cursor = resolvedParentByID[parent]
+            guardCount += 1
+        }
+        return result
+    }
+
+    /// Strict descendant group IDs (excluding `groupID` itself).
+    public func descendantIDs(of groupID: UUID) -> Set<UUID> {
+        var result: Set<UUID> = []
+        var stack = childIDsByParent[groupID] ?? []
+        while let current = stack.popLast() {
+            if result.insert(current).inserted, let next = childIDsByParent[current] {
+                stack.append(contentsOf: next)
+            }
+        }
+        return result
+    }
+
+    /// Pre-order traversal of `groupID` followed by all descendants.
+    public func subtreeIDs(of groupID: UUID) -> [UUID] {
+        guard groupByID[groupID] != nil else { return [] }
+        var result: [UUID] = []
+        func visit(_ id: UUID) {
+            result.append(id)
+            for childID in childIDsByParent[id] ?? [] {
+                visit(childID)
+            }
+        }
+        visit(groupID)
+        return result
+    }
+
+    /// All snippets in `groupID` and all of its descendant groups, in pre-order.
+    public func snippets(inSubtreeOf groupID: UUID) -> [SnippetModel] {
+        var pool: [SnippetModel] = []
+        for id in subtreeIDs(of: groupID) {
+            if let group = groupByID[id] {
+                pool.append(contentsOf: group.snippets)
+            }
+        }
+        return pool
+    }
+
+    /// Total snippet count across `groupID` and all of its descendant groups.
+    public func totalSnippetCount(inSubtreeOf groupID: UUID) -> Int {
+        subtreeIDs(of: groupID).reduce(0) { partial, id in
+            partial + (groupByID[id]?.snippets.count ?? 0)
+        }
+    }
+
+    /// True if a new leaf subgroup can be created under `parentID` without exceeding `maxDepth`.
+    public func canAddChild(to parentID: UUID?, maxDepth: Int = SnippetGroupTree.maxNestingDepth) -> Bool {
+        guard let parentID else { return maxDepth >= 1 }
+        let parentDepth = depth(of: parentID)
+        return parentDepth > 0 && parentDepth < maxDepth
+    }
+
+    /// True if `groupID` can be reparented under `newParentID` without creating a cycle or exceeding `maxDepth`.
+    public func canReparent(
+        groupID: UUID,
+        toParent newParentID: UUID?,
+        maxDepth: Int = SnippetGroupTree.maxNestingDepth
+    ) -> Bool {
+        guard groupByID[groupID] != nil else { return false }
+        guard let targetParentID = newParentID else {
+            return subtreeHeight(of: groupID) <= maxDepth
+        }
+        guard targetParentID != groupID else { return false }
+        guard groupByID[targetParentID] != nil else { return false }
+        guard !descendantIDs(of: groupID).contains(targetParentID) else { return false }
+        return depth(of: targetParentID) + subtreeHeight(of: groupID) <= maxDepth
+    }
+
+    /// Flattened pre-order list of groups with their 1-indexed depth (useful for menus and pickers).
+    public func flattenedGroupsWithDepth() -> [(group: SnippetGroup, depth: Int)] {
+        var result: [(group: SnippetGroup, depth: Int)] = []
+        result.reserveCapacity(groupByID.count)
+        func visit(_ id: UUID, depth: Int) {
+            guard let group = groupByID[id] else { return }
+            result.append((group: group, depth: depth))
+            for childID in childIDsByParent[id] ?? [] {
+                visit(childID, depth: depth + 1)
+            }
+        }
+        for rootID in rootIDs {
+            visit(rootID, depth: 1)
+        }
+        return result
+    }
+
+    /// Validates and applies a reparenting mutation in-place on a flat `[SnippetGroup]` array.
+    @discardableResult
+    public static func reparenting(
+        _ groupID: UUID,
+        toParent newParentID: UUID?,
+        in groups: inout [SnippetGroup],
+        maxDepth: Int = SnippetGroupTree.maxNestingDepth
+    ) -> Bool {
+        let tree = SnippetGroupTree(groups: groups)
+        guard tree.canReparent(groupID: groupID, toParent: newParentID, maxDepth: maxDepth),
+              let index = groups.firstIndex(where: { $0.id == groupID }) else {
+            return false
+        }
+        groups[index].parentID = newParentID
+        return true
+    }
+}

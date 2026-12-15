@@ -7,6 +7,7 @@ enum AsyncOperationKind: String, Hashable, Sendable, CaseIterable {
     case whisperModelDownload
     case appleSpeechInstall
     case updateCheck
+    case updateInstall
     case libraryBackupRestore
     case secretStorageRepair
 }
@@ -226,11 +227,9 @@ final class AsyncOperationCenter {
     /// Cancels every active cancellable operation and clears all state.
     func cancelAll() {
         let activeIDs = operations.map(\.id)
-        for id in activeIDs {
-            if !cancel(id: id) {
-                ownedTasks.removeValue(forKey: id)?.cancel()
-                finish(id: id)
-            }
+        for id in activeIDs where !cancel(id: id) {
+            ownedTasks.removeValue(forKey: id)?.cancel()
+            finish(id: id)
         }
     }
 
@@ -267,6 +266,7 @@ final class AsyncOperationCenter {
     /// does not interrupt the download.
     @discardableResult
     func startWhisperModelDownload(
+        model: String = WhisperServerSetup.defaultModel,
         controller: WhisperServerController = .shared,
         loc: LocalizationManager = .shared,
         presentFailureAlert: Bool = true,
@@ -277,11 +277,12 @@ final class AsyncOperationCenter {
         onFinished: (@MainActor (Result<URL, WhisperServerController.DownloadFailure>) -> Void)? = nil
     ) -> UUID? {
         let id = UUID()
+        let modelDisplayName = WhisperModelCatalog.descriptor(for: model)?.displayName ?? model
         guard begin(
             id: id,
             kind: .whisperModelDownload,
             title: loc.s("activity.op.whisper.title"),
-            detail: loc.s("activity.op.whisper.downloading"),
+            detail: loc.s("activity.op.whisper.downloadingModel", modelDisplayName),
             progress: .determinate(0),
             showsInFloatingHUD: false,
             blocksPreferencesLocalization: true,
@@ -295,7 +296,7 @@ final class AsyncOperationCenter {
 
         let runner: @Sendable (@escaping @Sendable (Double) -> Void) async -> Result<URL, WhisperServerController.DownloadFailure> =
             download ?? { progress in
-                await controller.downloadModel(progress: progress)
+                await controller.downloadModel(model, progress: progress)
             }
 
         let task = Task { @MainActor [weak self] in

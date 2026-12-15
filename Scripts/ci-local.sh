@@ -25,6 +25,8 @@ echo "==> 0. Stale module-cache preflight"
 # Hosted CI runs the same script after restoring .build.
 "${ROOT}/Scripts/purge-stale-module-cache.sh"
 
+# Scripts/test-agents-doc-parity.sh reads the commands between the "==> 0b." and "==> 2."
+# step echoes to check AGENTS.md; renaming either echo fails that fixture closed.
 echo "==> 0b. DevCouncil specification gate"
 # Local only: hosted runners do not carry the devcouncil binary, so this is not in
 # ci-hygiene.sh (which GitHub Actions also runs). verify-specs.sh auto-detects
@@ -40,19 +42,32 @@ echo "==> 2. Running SwiftPM Unit Tests"
 # Debug timings are not the gate. Step 2b is the release ceiling, and only when
 # DEVTYPE_BENCH=1 was set for this script. Strip it here so a debug run cannot
 # fail the suite on a wall-clock number the ceilings were not derived from.
-env -u DEVTYPE_BENCH "${ROOT}/Scripts/test.sh" -v
+env -u DEVTYPE_BENCH -u DEVTYPE_AI_EVAL "${ROOT}/Scripts/test.sh" -v
 
 echo "==> 2b. Benchmark regression gate (release)"
-# Ceilings in Tests/ExpanderEngineTests/AuditBenchmarkTests.swift are ~10x the release numbers, so
-# this is the configuration they are meaningful in. Hosted runners share cores and throttle, so
-# the gate stays local (see docs/DEVELOPMENT.md "Benchmark regression gate"). A failed ceiling
-# fails this script; skipping is announced, never silent. -DDEBUG is needed because other test
-# files use `#if DEBUG` hooks that a release test build would otherwise drop.
+# Tier 1 always-on algorithmic checks ran in step 2. Step 2b runs all seven DEVTYPE_BENCH=1
+# release suites via Scripts/run-benchmarks.sh, emits a JSON report, and compares against
+# docs/benchmarks/release-baseline.json (see docs/DEVELOPMENT.md "Benchmark regression gate").
 if [[ "${DEVTYPE_BENCH:-}" == "1" ]]; then
-  swift test -c release -Xswiftc -enable-testing -Xswiftc -DDEBUG --filter 'AuditBenchmark|BenchmarkGateSelfTests|FollowThroughBenchmark|VoiceStreamingBenchmark'
+  BENCH_REPORT="${ROOT}/.build/benchmark-report.json"
+  "${ROOT}/Scripts/run-benchmarks.sh" --output "${BENCH_REPORT}"
+  python3 "${ROOT}/Scripts/check-benchmark-baseline.py" \
+    --baseline "${ROOT}/docs/benchmarks/release-baseline.json" \
+    --current "${BENCH_REPORT}"
+  python3 "${ROOT}/Scripts/emit-devtype-claims.py" --report "${BENCH_REPORT}"
 else
-  echo "  SKIPPED: DEVTYPE_BENCH=1 is not set, so the performance gate did NOT run."
-  echo "  The release gate is DEVTYPE_BENCH=1 ./Scripts/ci-local.sh."
+  echo "  SKIPPED: DEVTYPE_BENCH=1 is not set, so the release benchmark gate did NOT run."
+  echo "  Always-on algorithmic checks ran in step 2; the full release gate is DEVTYPE_BENCH=1 ./Scripts/ci-local.sh."
+fi
+
+echo "==> 2c. Apple Intelligence evaluation suite (opt-in)"
+# Live Apple Intelligence evaluations require Apple Silicon macOS 26+ with on-device model
+# assets enabled. Hosted CI skips them; local runs opt in with DEVTYPE_AI_EVAL=1.
+if [[ "${DEVTYPE_AI_EVAL:-}" == "1" ]]; then
+  "${ROOT}/Scripts/ai-eval.sh"
+else
+  echo "  SKIPPED: DEVTYPE_AI_EVAL=1 is not set, so live Apple Intelligence evaluations did NOT run."
+  echo "  The opt-in AI evaluation gate is DEVTYPE_AI_EVAL=1 ./Scripts/ci-local.sh (or DEVTYPE_AI_EVAL=1 ./Scripts/ai-eval.sh)."
 fi
 
 echo "==> 3. Swift Build (debug)"

@@ -69,7 +69,8 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
     private let completion: (() -> Void)?
     private let onDismiss: (() -> Void)?
     private let loc = LocalizationManager.shared
-    private let tableView = NSTableView()
+    let announcementCoordinator: VoiceOverAnnouncementCoordinator
+    let tableView = NSTableView()
     private var closeButton: CapsuleButton?
     private let resolvingSpinner = NSProgressIndicator()
     private let keyViewLoopCoordinator = KeyViewLoopCoordinator()
@@ -90,10 +91,12 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
 
     init(
         store: SnippetStore = .shared,
+        announcementCoordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator(),
         completion: (() -> Void)? = nil,
         onDismiss: (() -> Void)? = nil
     ) {
         self.store = store
+        self.announcementCoordinator = announcementCoordinator
         self.completion = completion
         self.onDismiss = onDismiss
         super.init(nibName: nil, bundle: nil)
@@ -237,7 +240,7 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
     }
 
     private func reloadConflicts(
-        announceUpdate: Bool = false,
+        announceOutcome: Bool = false,
         restoreFocusAfterReload: Bool = false,
         preferredRowIndex: Int? = nil
     ) {
@@ -264,24 +267,24 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
         } else {
             rebuildKeyViewLoop()
         }
-        if announceUpdate {
-            let announcement: String
+        if announceOutcome {
+            let outcomeMessage: String
             if snapshot.rows.isEmpty {
                 switch snapshot.emptyState {
                 case .detectionDisabled:
-                    announcement = loc.s("conflict.resolver.disabled")
+                    outcomeMessage = loc.s("conflict.resolver.disabled")
                 case .noConflicts, .none:
-                    announcement = loc.s("conflict.resolver.ax.resolvedAll")
+                    outcomeMessage = loc.s("library.health.conflictsNone")
                 }
             } else {
-                announcement = loc.p(
+                outcomeMessage = loc.p(
                     "conflict.resolver.ax.updated",
                     count: snapshot.conflictCount,
                     snapshot.conflictCount,
                     snapshot.affectedSnippetCount
                 )
             }
-            DevTypeAccessibility.announce(announcement, priority: .medium)
+            announcementCoordinator.announceImmediate(outcomeMessage, deduplicate: false)
         }
     }
 
@@ -360,6 +363,7 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
             detectionEnabled: snapshot.detectionEnabled,
             expandedRenameTarget: expandedTarget,
             isBusy: isResolving,
+            announcementCoordinator: announcementCoordinator,
             onBeginRename: { [weak self] target in self?.toggleInlineRename(row: row, target: target) },
             onCommitRename: { [weak self] target, newTrigger in
                 self?.resolve(target: target, action: .renameTrigger(newTrigger))
@@ -411,6 +415,7 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
             label.leadingAnchor.constraint(greaterThanOrEqualTo: empty.leadingAnchor, constant: 24),
             label.trailingAnchor.constraint(lessThanOrEqualTo: empty.trailingAnchor, constant: -24),
         ])
+        empty.dtApplyRowAccessibility(RowAccessibilityDescriptor(role: .row, label: text))
         return empty
     }
 
@@ -500,7 +505,7 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
                     },
                     finalize: { [weak self] _, _ in
                         self?.reloadConflicts(
-                            announceUpdate: true,
+                            announceOutcome: true,
                             restoreFocusAfterReload: true,
                             preferredRowIndex: preferredRowIndex
                         )
@@ -538,33 +543,43 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
             switch outcome {
             case .persisted:
                 self.reloadConflicts(
-                    announceUpdate: true,
+                    announceOutcome: true,
                     restoreFocusAfterReload: true,
                     preferredRowIndex: preferredRowIndex
                 )
             case .targetUnavailable:
                 self.reloadConflicts(
-                    announceUpdate: true,
                     restoreFocusAfterReload: true,
                     preferredRowIndex: preferredRowIndex
                 )
+                let message = self.loc.s("conflict.resolver.stale.message")
+                self.announcementCoordinator.announceImmediate(
+                    message,
+                    priority: .high,
+                    deduplicate: false
+                )
                 DevTypeAlert.warn(
                     title: self.loc.s("conflict.resolver.stale.title"),
-                    message: self.loc.s("conflict.resolver.stale.message"),
+                    message: message,
                     window: self.view.window
                 )
             case .refused(let outcome):
                 // `saveGroupsSerialized` leaves the cache untouched on refusal. Re-render that
                 // unchanged state, refresh the persistent health banner, and explain why it remains.
                 self.reloadConflicts(
-                    announceUpdate: true,
                     restoreFocusAfterReload: true,
                     preferredRowIndex: preferredRowIndex
                 )
                 LibraryHealthMonitor.shared.refresh()
+                let message = self.saveFailureMessage(for: outcome)
+                self.announcementCoordinator.announceImmediate(
+                    message,
+                    priority: .high,
+                    deduplicate: false
+                )
                 DevTypeAlert.warn(
                     title: self.loc.s("library.save.title"),
-                    message: self.saveFailureMessage(for: outcome),
+                    message: message,
                     window: self.view.window
                 )
             }
@@ -612,6 +627,7 @@ private final class ConflictRowView: NSView, ThemeReactive {
     private let detectionEnabled: Bool
     private let expandedRenameTarget: SnippetStore.TriggerConflictTarget?
     private let isBusy: Bool
+    private let announcementCoordinator: VoiceOverAnnouncementCoordinator
     private let onBeginRename: (SnippetStore.TriggerConflictTarget) -> Void
     private let onCommitRename: (SnippetStore.TriggerConflictTarget, String) -> Void
     private let onCancelRename: () -> Void
@@ -657,6 +673,7 @@ private final class ConflictRowView: NSView, ThemeReactive {
         detectionEnabled: Bool,
         expandedRenameTarget: SnippetStore.TriggerConflictTarget?,
         isBusy: Bool,
+        announcementCoordinator: VoiceOverAnnouncementCoordinator,
         onBeginRename: @escaping (SnippetStore.TriggerConflictTarget) -> Void,
         onCommitRename: @escaping (SnippetStore.TriggerConflictTarget, String) -> Void,
         onCancelRename: @escaping () -> Void,
@@ -670,6 +687,7 @@ private final class ConflictRowView: NSView, ThemeReactive {
         self.detectionEnabled = detectionEnabled
         self.expandedRenameTarget = expandedRenameTarget
         self.isBusy = isBusy
+        self.announcementCoordinator = announcementCoordinator
         self.onBeginRename = onBeginRename
         self.onCommitRename = onCommitRename
         self.onCancelRename = onCancelRename
@@ -818,9 +836,11 @@ private final class ConflictRowView: NSView, ThemeReactive {
             cornerRadius: 6
         )
         container.translatesAutoresizingMaskIntoConstraints = false
-        container.setAccessibilityElement(true)
-        container.setAccessibilityRole(NSAccessibility.Role.group)
-        container.setAccessibilityLabel(loc.s("conflict.resolver.ax.item", title, statusBadgeText, trigger, item.groupName))
+        container.dtApplyAccessibility(
+            role: .group,
+            label: loc.s("conflict.resolver.ax.item", title, statusBadgeText, trigger, item.groupName),
+            value: isWinner ? loc.s("conflict.resolver.ax.winner") : nil
+        )
 
         let summaryBand = NSView()
         summaryBand.translatesAutoresizingMaskIntoConstraints = false
@@ -881,6 +901,8 @@ private final class ConflictRowView: NSView, ThemeReactive {
         infoStack.alignment = .leading
         infoStack.spacing = 2
         infoStack.translatesAutoresizingMaskIntoConstraints = false
+        infoStack.setAccessibilityElement(false)
+        infoStack.dtHideSubviewsFromAccessibility()
 
         let renameTarget = ConflictSnippetActionTarget(target: item.target, handler: onBeginRename)
         actionTargets.append(renameTarget)
@@ -979,6 +1001,7 @@ private final class ConflictRowView: NSView, ThemeReactive {
                 detectionEnabled: detectionEnabled,
                 isBusy: isBusy,
                 loc: loc,
+                announcementCoordinator: announcementCoordinator,
                 onSave: { [onCommitRename, target = item.target] newTrigger in
                     onCommitRename(target, newTrigger)
                 },
@@ -1014,6 +1037,7 @@ private final class InlineTriggerRenameView: NSView, NSTextFieldDelegate {
     private let allGroups: [SnippetGroup]
     private let detectionEnabled: Bool
     private let loc: LocalizationManager
+    private let announcementCoordinator: VoiceOverAnnouncementCoordinator
     private let onSave: (String) -> Void
     private let onCancel: () -> Void
     private let onValidationStateChange: () -> Void
@@ -1031,10 +1055,14 @@ private final class InlineTriggerRenameView: NSView, NSTextFieldDelegate {
         color: DevTypeTheme.textSecondary,
         wrapping: true
     )
+    private lazy var validationFeedback = InlineValidationFeedback(
+        label: statusLabel,
+        coordinator: announcementCoordinator,
+        hidesWhenCleared: false
+    )
     private var didRequestInitialFocus = false
     private var isBusy: Bool
     private var lastValidationIsValid = false
-    private var lastAnnouncedStatus: String?
 
     var focusableControls: [NSView] {
         [triggerField, saveButton, cancelButton]
@@ -1054,6 +1082,7 @@ private final class InlineTriggerRenameView: NSView, NSTextFieldDelegate {
         detectionEnabled: Bool,
         isBusy: Bool,
         loc: LocalizationManager,
+        announcementCoordinator: VoiceOverAnnouncementCoordinator,
         onSave: @escaping (String) -> Void,
         onCancel: @escaping () -> Void,
         onValidationStateChange: @escaping () -> Void
@@ -1063,6 +1092,7 @@ private final class InlineTriggerRenameView: NSView, NSTextFieldDelegate {
         self.detectionEnabled = detectionEnabled
         self.isBusy = isBusy
         self.loc = loc
+        self.announcementCoordinator = announcementCoordinator
         self.onSave = onSave
         self.onCancel = onCancel
         self.onValidationStateChange = onValidationStateChange
@@ -1149,69 +1179,63 @@ private final class InlineTriggerRenameView: NSView, NSTextFieldDelegate {
         return false
     }
 
-    private func validateLive(announce: Bool, forceAnnounce: Bool = false) {
+    private func validateLive(announce: Bool = true) {
         let previousSaveEnabled = saveButton.isEnabled
+        let previousWasValid = lastValidationIsValid
         let validation = ConflictInlineRenameValidator.validate(
             rawTrigger: triggerField.stringValue,
             for: item.snippet,
             in: allGroups,
             detectionEnabled: detectionEnabled
         )
-        let announcementMessage: String
-        let announcementPriority: NSAccessibilityPriorityLevel
         switch validation {
         case .valid:
             lastValidationIsValid = true
             saveButton.isEnabled = !isBusy
             let available = loc.s("editor.trigger.available")
-            statusLabel.stringValue = "✓ " + available
-            statusLabel.textColor = DevTypeTheme.statusGreen
-            statusLabel.toolTip = available
-            statusLabel.setAccessibilityValue(available)
-            announcementMessage = available
-            announcementPriority = .medium
+            validationFeedback.showStatus(
+                "✓ " + available,
+                spokenText: available,
+                textColor: DevTypeTheme.statusGreen,
+                announce: announce && !previousWasValid
+            )
         case .empty:
             lastValidationIsValid = false
             saveButton.isEnabled = false
             let message = loc.s("editor.error.emptyTrigger")
-            statusLabel.stringValue = message
-            statusLabel.textColor = DevTypeTheme.accentBright
-            statusLabel.toolTip = message
-            statusLabel.setAccessibilityValue(message)
-            announcementMessage = message
-            announcementPriority = .high
+            validationFeedback.showError(
+                message,
+                textColor: DevTypeTheme.accentBright,
+                priority: .high,
+                deduplicate: true,
+                announce: announce
+            )
         case .tooLong(let limit):
             lastValidationIsValid = false
             saveButton.isEnabled = false
             let message = loc.s("editor.error.tooLong", limit)
-            statusLabel.stringValue = message
-            statusLabel.textColor = DevTypeTheme.accentBright
-            statusLabel.toolTip = message
-            statusLabel.setAccessibilityValue(message)
-            announcementMessage = message
-            announcementPriority = .high
+            validationFeedback.showError(
+                message,
+                textColor: DevTypeTheme.accentBright,
+                priority: .high,
+                deduplicate: true,
+                announce: announce
+            )
         case .conflict(let conflict):
             lastValidationIsValid = false
             saveButton.isEnabled = false
             let message = conflictMessage(for: conflict)
-            statusLabel.stringValue = message
-            statusLabel.textColor = DevTypeTheme.accentBright
-            statusLabel.toolTip = message
-            statusLabel.setAccessibilityValue(message)
-            announcementMessage = message
-            announcementPriority = .high
+            validationFeedback.showError(
+                message,
+                textColor: DevTypeTheme.accentBright,
+                priority: .high,
+                deduplicate: true,
+                announce: announce
+            )
         }
 
-        if announce {
-            if saveButton.isEnabled != previousSaveEnabled {
-                onValidationStateChange()
-            }
-            if forceAnnounce || lastAnnouncedStatus != announcementMessage {
-                lastAnnouncedStatus = announcementMessage
-                DevTypeAccessibility.announce(announcementMessage, priority: announcementPriority)
-            }
-        } else {
-            lastAnnouncedStatus = announcementMessage
+        if announce, saveButton.isEnabled != previousSaveEnabled {
+            onValidationStateChange()
         }
     }
 
@@ -1241,7 +1265,8 @@ private final class InlineTriggerRenameView: NSView, NSTextFieldDelegate {
             detectionEnabled: detectionEnabled
         )
         guard case .valid(let trimmed) = validation else {
-            validateLive(announce: true, forceAnnounce: true)
+            validationFeedback.coordinator.reset(clearHistory: true)
+            validateLive(announce: true)
             return
         }
         onSave(trimmed)

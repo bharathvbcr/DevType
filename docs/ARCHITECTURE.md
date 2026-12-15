@@ -153,7 +153,7 @@ The available write paths are:
 1. **Accessibility Range Replacement (Primary)**:
    - `AXContextChecker` retrieves the focused `AXUIElement`.
    - `AXTextWriter` attempts atomic range replacement of the trigger characters using `kAXSelectedTextRangeAttribute` and `kAXValueAttribute`.
-   - **Advantage**: Instant, zero clipboard pollution, and non-disruptive to the user's pasteboard.
+   - **Advantage**: Direct in-place replacement with no clipboard pollution and non-disruptive to the user's pasteboard.
 
 2. **HID Keystroke & Pasteboard Broker (Fallback)**:
    - If Accessibility write APIs are blocked (e.g. in some terminal emulators or web apps), the pipeline falls back to synthetic HID events.
@@ -250,7 +250,7 @@ graph LR
 
 - **On-device transforms**: AI actions use the Apple Foundation Models API. The OS owns execution and model availability; DevType does not select a particular hardware execution unit. Voice correction has its own provider routing, described below.
 - **Interactive Actions**: Proofreading, rewriting, paraphrasing, condensing, expanding, tone shifting (friendly/formal), bulletizing, prompt enhancement, code engineering (explain code, docstring generator, fix code, unit tests, regex explanation, SQL queries), conventional git commit messages, JSON conversion, and translation (English ⇄ romanized Telugu/Hindi).
-- **Offline Local Markdown Stripper (`AIMarkdownStripper`)**: A dedicated deterministic transform (`.removeMarkdown`) that strips Markdown formatting in microseconds without an AI model, functioning across all supported macOS versions (macOS 14+).
+- **Offline Local Markdown Stripper (`AIMarkdownStripper`)**: A dedicated deterministic transform (`.removeMarkdown`) that strips Markdown formatting locally without an AI model, functioning across all supported macOS versions (macOS 14+).
 - **Delivery Modes**: Each kind declares `direct` or `preview` output. Proofread and Remove Markdown default to direct in-place replacement; the rest stream into a diff preview panel (Replace / Copy / Retry / Cancel). Users can override per kind in Preferences → AI.
 - **Selection ownership and bounds**: Cached text requires a finite nonnegative age and is consumed atomically by its validated generation. Reentrant validation cannot erase a newer publication. UTF-16 range checks avoid overflowing addition. The multi-range fallback accepts at most 64 complete pieces and 200,000 characters including separators; failed pieces or an expired read budget yield no aggregate. Native AX calls retain their per-call messaging timeout.
 - **Brokered copy reads**: Explicit fallback checks the original process and Secure Input throughout polling and on both sides of lazy clipboard reads. The observed change count must remain stable; a superseding publication is reported as `clipboardChanged`. Unchanged boards remain failures, and ordinary `⌘A` only selects text; the AI action shortcut is `⌘⌥A`. Clipboard fallback still cannot prove the publishing process or original field when the host supplies no AX evidence.
@@ -313,7 +313,7 @@ flowchart TD
 
 ## 🔒 Concurrency & Threading Model
 
-To ensure zero dropped keystrokes and fluid UI responsiveness:
+To minimize keystroke latency and keep the UI responsive:
 
 | Component | Execution Context | Synchronization Primitive |
 |---|---|---|

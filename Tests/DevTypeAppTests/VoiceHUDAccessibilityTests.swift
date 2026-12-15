@@ -1,0 +1,597 @@
+import AppKit
+import ExpanderEngine
+import XCTest
+@testable import DevTypeAppCore
+
+@MainActor
+final class VoiceHUDAccessibilityTests: XCTestCase {
+    private var previousLanguage: AppLanguage?
+
+    override func setUp() {
+        super.setUp()
+        previousLanguage = LocalizationManager.shared.language
+        LocalizationManager.shared.language = .en
+    }
+
+    override func tearDown() {
+        DevTypeAccessibility.isVoiceCaptureActive = false
+        DevTypeFocusRing.fullKeyboardAccessOverride = nil
+        DevTypeFocusRing.keyWindowOverride = nil
+        VoiceHUDPresentationTiming.resetToDefaults()
+        ToastPanel.dismiss()
+        if let previousLanguage {
+            LocalizationManager.shared.language = previousLanguage
+        } else {
+            LocalizationManager.shared.language = .system
+        }
+        super.tearDown()
+    }
+
+    private func descendants(of root: NSView) -> [NSView] {
+        var result: [NSView] = []
+        var stack = root.subviews
+        while let view = stack.popLast() {
+            result.append(view)
+            stack.append(contentsOf: view.subviews)
+        }
+        return result
+    }
+
+    private func makeRecoverableSession(text: String) -> RecoverableVoiceSession {
+        let snapshot = VoiceSessionSnapshot(
+            generation: SessionGeneration(rawValue: 1),
+            speechProvider: SpeechProviderDescriptor(
+                id: VoiceSessionSnapshotFactory.ProviderID.appleSpeechLegacy,
+                displayName: "Apple Speech",
+                modelVersion: "1",
+                privacyRoute: .onDeviceOnly
+            ),
+            correctionProvider: CorrectionProviderDescriptor(
+                id: VoiceSessionSnapshotFactory.ProviderID.deterministicCorrector,
+                displayName: "Built-in",
+                modelVersion: "1",
+                privacyRoute: .onDeviceOnly
+            ),
+            privacyRoute: .onDeviceOnly,
+            targetLease: TargetLease(bundleIdentifier: "com.example.editor", processIdentifier: 1234)
+        )
+        let raw = RawTranscript(
+            text: text,
+            localeIdentifier: "en_US",
+            providerID: VoiceSessionSnapshotFactory.ProviderID.appleSpeechLegacy,
+            modelVersion: "1"
+        )
+        let final = FinalTranscript(
+            text: text,
+            rawTranscript: raw,
+            correctionCandidate: nil,
+            validationOutcome: .notApplicable
+        )
+        return RecoverableVoiceSession(
+            snapshot: snapshot,
+            directoryURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString),
+            audioFileURL: nil,
+            rawTranscript: raw,
+            finalTranscript: final,
+            receipt: nil,
+            isDelivered: false
+        )
+    }
+
+    // MARK: - Requirement 1: State-gated canBecomeKey & focus lifecycle
+
+    func testVoiceHUDPanelGatesCanBecomeKeyByStateAndExplicitFocus() {
+        _ = NSApplication.shared
+        let hud = VoiceHUDPanel(clipboardWriter: { _ in true })
+        defer { hud.hide() }
+
+        XCTAssertTrue(hud.styleMask.contains(.nonactivatingPanel))
+        XCTAssertFalse(hud.canBecomeMain)
+        XCTAssertFalse(hud.canBecomeKey)
+
+        // Automatic live states stay non-key.
+        hud.updateState(.listening(modelName: "Apple Speech", mode: .hold))
+        XCTAssertFalse(hud.canBecomeKey)
+        XCTAssertFalse(hud.canBecomeMain)
+
+        hud.updateState(.streaming(transcript: "Hello", modelName: "Apple Speech", mode: .hold))
+        XCTAssertFalse(hud.canBecomeKey)
+
+        hud.updateState(.transcribing(modelName: "Apple Speech"))
+        XCTAssertFalse(hud.canBecomeKey)
+
+        hud.updateState(.speaking(
+            text: "Hello world",
+            progress: SpeechSynthesisProgress(utf16Location: 0, utf16Length: 5, totalUTF16Length: 11),
+            isPaused: false,
+            voiceName: "Samantha"
+        ))
+        XCTAssertFalse(hud.canBecomeKey)
+
+        // Explicit focus enables key focus during active states and Escape releases it.
+        XCTAssertTrue(hud.focusForKeyboardInteraction())
+        XCTAssertTrue(hud.canBecomeKey)
+        XCTAssertFalse(hud.canBecomeMain)
+
+        hud.cancelOperation(nil)
+        XCTAssertFalse(hud.canBecomeKey)
+
+        // Terminal states allow keyboard interaction and cancel auto-dismiss when focused.
+        hud.updateState(.success(text: "Done"))
+        XCTAssertTrue(hud.canBecomeKey)
+        XCTAssertFalse(hud.canBecomeMain)
+        XCTAssertTrue(hud.hasScheduledAutoDismissForTesting)
+
+        XCTAssertTrue(hud.focusForKeyboardInteraction())
+        XCTAssertFalse(hud.hasScheduledAutoDismissForTesting, "Explicitly focusing the HUD must cancel pending auto-dismiss")
+
+        hud.cancelOperation(nil)
+        XCTAssertTrue(hud.hasScheduledAutoDismissForTesting, "Releasing focus on an unpinned terminal HUD reschedules auto-dismiss")
+
+        hud.updateState(.error(
+            message: "Delivery failed",
+            action: .recoverTranscript(sessionID: VoiceSessionID(), characterCount: 12, recordedAt: Date())
+        ))
+        XCTAssertTrue(hud.canBecomeKey)
+        XCTAssertFalse(hud.canBecomeMain)
+
+        hud.hide()
+        XCTAssertFalse(hud.canBecomeKey)
+    }
+
+    // MARK: - Prior-app restore must not steal focus
+
+    private func twoOtherRunningApplications() throws -> (NSRunningApplication, NSRunningApplication) {
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        let others = NSWorkspace.shared.runningApplications.filter { $0.processIdentifier != ownPID }
+        guard others.count >= 2 else {
+            throw XCTSkip("Needs two other running applications to model an app switch")
+        }
+        return (others[0], others[1])
+    }
+
+    func testHideRestoresThePriorAppOnlyWhileDevTypeIsStillFrontmost() throws {
+        _ = NSApplication.shared
+        let (prior, _) = try twoOtherRunningApplications()
+        var frontmost: NSRunningApplication? = prior
+        var activated: [pid_t] = []
+        let hud = VoiceHUDPanel(
+            clipboardWriter: { _ in true },
+            frontmostApplicationProvider: { frontmost },
+            appActivator: { activated.append($0.processIdentifier) }
+        )
+        defer { hud.hide() }
+
+        hud.updateState(.success(text: "Done"))
+        XCTAssertTrue(hud.focusForKeyboardInteraction())
+        XCTAssertEqual(hud.priorFrontmostApplicationForTesting?.processIdentifier, prior.processIdentifier)
+
+        frontmost = NSRunningApplication.current
+        hud.hide()
+        XCTAssertEqual(activated, [prior.processIdentifier], "With DevType frontmost, hide hands focus back to the prior app")
+    }
+
+    func testHideDoesNotStealFocusAfterTheUserSwitchedToAnotherApp() throws {
+        _ = NSApplication.shared
+        let (prior, chosen) = try twoOtherRunningApplications()
+        var frontmost: NSRunningApplication? = prior
+        var activated: [pid_t] = []
+        let hud = VoiceHUDPanel(
+            clipboardWriter: { _ in true },
+            frontmostApplicationProvider: { frontmost },
+            appActivator: { activated.append($0.processIdentifier) }
+        )
+        defer { hud.hide() }
+
+        // Switch away while the HUD still holds key: hide() must not re-activate the old app.
+        hud.updateState(.success(text: "Done"))
+        XCTAssertTrue(hud.focusForKeyboardInteraction())
+        frontmost = chosen
+        hud.hide()
+        XCTAssertEqual(activated, [], "hide() must not pull the user out of the app they switched to")
+
+        // Switch away and the HUD resigns key: the stale capture is forgotten, so close() is inert too.
+        hud.updateState(.success(text: "Done again"))
+        frontmost = prior
+        XCTAssertTrue(hud.focusForKeyboardInteraction())
+        frontmost = chosen
+        hud.resignKey()
+        XCTAssertNil(hud.priorFrontmostApplicationForTesting, "resignKey after an app switch must clear the captured app")
+        frontmost = NSRunningApplication.current
+        hud.close()
+        XCTAssertEqual(activated, [], "A capture cleared on resignKey must not be restored later")
+    }
+
+    func testFocusVoiceHUDMenuItemIsShownOnlyWhileTheHUDIsVisibleAndFocusesIt() throws {
+        var visible = false
+        var focusRequests = 0
+        let delegate = AppDelegate()
+        delegate.voiceHUDIsVisible = { visible }
+        delegate.voiceHUDKeyboardFocuser = {
+            focusRequests += 1
+            return true
+        }
+        delegate.rebuildMenuForTesting()
+
+        let item = try XCTUnwrap(delegate.focusVoiceHUDMenuItemForTesting)
+        XCTAssertEqual(item.title, LocalizationManager.shared.s("menu.focusVoiceHUD"))
+        XCTAssertTrue(item.isHidden, "No HUD on screen: nothing to focus")
+        XCTAssertEqual(item.action, #selector(AppDelegate.focusVoiceHUD(_:)))
+        XCTAssertTrue(item.target === delegate)
+
+        visible = true
+        delegate.refreshStatusItemUIForTesting()
+        XCTAssertFalse(item.isHidden, "A visible HUD must be reachable from the status menu")
+
+        let action = try XCTUnwrap(item.action)
+        XCTAssertTrue(NSApplication.shared.sendAction(action, to: item.target, from: item))
+        XCTAssertEqual(focusRequests, 1)
+
+        visible = false
+        delegate.refreshStatusItemUIForTesting()
+        XCTAssertTrue(item.isHidden)
+    }
+
+    // MARK: - Requirement 2: KeyViewLoopCoordinator in VoiceHUDPanel
+
+    func testVoiceHUDKeyViewLoopUpdatesAcrossVisibilityAndEnablementChanges() {
+        _ = NSApplication.shared
+        let hud = VoiceHUDPanel(clipboardWriter: { _ in true })
+        defer { hud.hide() }
+
+        XCTAssertFalse(hud.autorecalculatesKeyViewLoop)
+
+        // Hold listening: lockBtn visible, recoverBtn hidden, copyBtn disabled.
+        hud.updateState(.listening(modelName: "Apple Speech", mode: .hold))
+        XCTAssertEqual(
+            hud.keyViewLoopCoordinatorForTesting.activeViews,
+            [
+                hud.lockButtonForTesting,
+                hud.compactButtonForTesting,
+                hud.pinButtonForTesting,
+                hud.cancelButtonForTesting
+            ]
+        )
+        XCTAssertTrue(hud.initialFirstResponder === hud.lockButtonForTesting)
+        XCTAssertTrue(hud.cancelButtonForTesting.nextKeyView === hud.lockButtonForTesting)
+        XCTAssertNil(hud.recoverButtonForTesting.nextKeyView)
+        XCTAssertNil(hud.copyButtonForTesting.nextKeyView)
+
+        // Locking into Hands-Free removes lockBtn from the loop.
+        hud.updateDictationMode(.handsFree)
+        XCTAssertEqual(
+            hud.keyViewLoopCoordinatorForTesting.activeViews,
+            [
+                hud.compactButtonForTesting,
+                hud.pinButtonForTesting,
+                hud.cancelButtonForTesting
+            ]
+        )
+        XCTAssertNil(hud.lockButtonForTesting.nextKeyView)
+
+        // Streaming with transcript enables copyBtn.
+        hud.updateState(.streaming(transcript: "Testing loop", modelName: "Apple Speech", mode: .handsFree))
+        XCTAssertEqual(
+            hud.keyViewLoopCoordinatorForTesting.activeViews,
+            [
+                hud.copyButtonForTesting,
+                hud.compactButtonForTesting,
+                hud.pinButtonForTesting,
+                hud.cancelButtonForTesting
+            ]
+        )
+
+        // Recoverable error shows recoverBtn and makes it initialFirstResponder.
+        hud.updateState(.error(
+            message: "Target changed",
+            action: .recoverTranscript(sessionID: VoiceSessionID(), characterCount: 24, recordedAt: Date())
+        ))
+        let activeErrorLoop = hud.keyViewLoopCoordinatorForTesting.activeViews
+        XCTAssertTrue(activeErrorLoop.first === hud.recoverButtonForTesting)
+        XCTAssertTrue(hud.initialFirstResponder === hud.recoverButtonForTesting)
+        XCTAssertTrue(hud.cancelButtonForTesting.nextKeyView === hud.recoverButtonForTesting)
+    }
+
+    // MARK: - Requirement 3: 22x22 pt ThemedButton header controls & DevTypeFocusRing
+
+    func testVoiceHUDHeaderButtonsUse22ptThemedButtonsWithImageOnly() {
+        _ = NSApplication.shared
+        let hud = VoiceHUDPanel(clipboardWriter: { _ in true })
+        defer { hud.hide() }
+
+        let headerButtons = [
+            hud.pinButtonForTesting,
+            hud.compactButtonForTesting,
+            hud.copyButtonForTesting,
+            hud.cancelButtonForTesting
+        ]
+
+        for button in headerButtons {
+            XCTAssertTrue(button is ThemedButton, "Header buttons must use ThemedButton for shared focus rings")
+            XCTAssertEqual(button.imagePosition, .imageOnly)
+            XCTAssertEqual(button.accessibilityRole(), .button)
+            let fitting = button.fittingSize
+            XCTAssertGreaterThanOrEqual(fitting.width, 22)
+            XCTAssertGreaterThanOrEqual(fitting.height, 22)
+        }
+    }
+
+    // MARK: - Requirement 4: togglePin & toggleCompact accessibilityValue & capture-safe announcements
+
+    func testTogglePinAndCompactExposeAccessibilityValueAndAllowAnnouncementDuringCapture() {
+        _ = NSApplication.shared
+        var announcements: [(message: String, priority: NSAccessibilityPriorityLevel, allowDuringCapture: Bool)] = []
+        let hud = VoiceHUDPanel(
+            clipboardWriter: { _ in true },
+            fullAnnouncer: { message, priority, allowDuringCapture in
+                announcements.append((message, priority, allowDuringCapture))
+            }
+        )
+        defer { hud.hide() }
+
+        hud.updateState(.listening(modelName: "Apple Speech", mode: .handsFree))
+        XCTAssertTrue(DevTypeAccessibility.isVoiceCaptureActive)
+        XCTAssertEqual(hud.pinButtonForTesting.accessibilityValue() as? Int, 0)
+        XCTAssertEqual(hud.compactButtonForTesting.accessibilityValue() as? Int, 0)
+
+        announcements.removeAll()
+        hud.pinButtonForTesting.performClick(nil)
+        XCTAssertEqual(hud.pinButtonForTesting.accessibilityValue() as? Int, 1)
+        XCTAssertEqual(announcements.count, 1)
+        XCTAssertTrue(announcements[0].allowDuringCapture)
+        XCTAssertTrue(
+            DevTypeAccessibility.shouldPostAnnouncement(
+                announcements[0].message,
+                priority: announcements[0].priority,
+                allowDuringVoiceCapture: announcements[0].allowDuringCapture,
+                isVoiceOverEnabled: true,
+                isVoiceCaptureActive: true
+            )
+        )
+
+        hud.compactButtonForTesting.performClick(nil)
+        XCTAssertEqual(hud.compactButtonForTesting.accessibilityValue() as? Int, 1)
+        XCTAssertEqual(announcements.count, 2)
+        XCTAssertTrue(announcements[1].allowDuringCapture)
+        XCTAssertTrue(
+            DevTypeAccessibility.shouldPostAnnouncement(
+                announcements[1].message,
+                priority: announcements[1].priority,
+                allowDuringVoiceCapture: announcements[1].allowDuringCapture,
+                isVoiceOverEnabled: true,
+                isVoiceCaptureActive: true
+            )
+        )
+    }
+
+    // MARK: - Requirement 5: Speaking, lock, cancel, and recoverable error announcements
+
+    func testVoiceHUDAnnouncesSpeakingTransitionsLockCancelAndRecoverableErrors() {
+        _ = NSApplication.shared
+        var announcements: [(message: String, priority: NSAccessibilityPriorityLevel, allowDuringCapture: Bool)] = []
+        let hud = VoiceHUDPanel(
+            clipboardWriter: { _ in true },
+            fullAnnouncer: { message, priority, allowDuringCapture in
+                announcements.append((message, priority, allowDuringCapture))
+            }
+        )
+        defer { hud.hide() }
+        let loc = LocalizationManager.shared
+
+        // Hold -> Hands-Free lock announcement passes during active capture.
+        hud.updateState(.listening(modelName: "Apple Speech", mode: .hold))
+        announcements.removeAll()
+        hud.updateDictationMode(.handsFree)
+        XCTAssertEqual(announcements.count, 1)
+        XCTAssertEqual(announcements[0].message, loc.s("voice.hud.announced.lockedHandsFree"))
+        XCTAssertTrue(announcements[0].allowDuringCapture)
+
+        // Dictation cancel announcement.
+        var cancelledDictation = false
+        hud.onCancelDictation = { cancelledDictation = true }
+        announcements.removeAll()
+        hud.cancelButtonForTesting.performClick(nil)
+        XCTAssertTrue(cancelledDictation)
+        XCTAssertEqual(announcements.count, 1)
+        XCTAssertEqual(announcements[0].message, loc.s("voice.hud.announced.dictationCancelled"))
+
+        // Speaking start, deduplicated progress tick, pause, resume, and stop.
+        announcements.removeAll()
+        hud.updateState(.speaking(
+            text: "Hello world",
+            progress: SpeechSynthesisProgress(utf16Location: 0, utf16Length: 5, totalUTF16Length: 11),
+            isPaused: false,
+            voiceName: "Samantha"
+        ))
+        hud.updateState(.speaking(
+            text: "Hello world",
+            progress: SpeechSynthesisProgress(utf16Location: 6, utf16Length: 5, totalUTF16Length: 11),
+            isPaused: false,
+            voiceName: "Samantha"
+        ))
+        XCTAssertEqual(announcements.count, 1)
+        XCTAssertEqual(announcements[0].message, loc.s("voice.hud.status.speaking"))
+
+        hud.updateState(.speaking(
+            text: "Hello world",
+            progress: SpeechSynthesisProgress(utf16Location: 6, utf16Length: 5, totalUTF16Length: 11),
+            isPaused: true,
+            voiceName: "Samantha"
+        ))
+        XCTAssertEqual(announcements.count, 2)
+        XCTAssertEqual(announcements[1].message, loc.s("voice.hud.status.paused"))
+
+        hud.updateState(.speaking(
+            text: "Hello world",
+            progress: SpeechSynthesisProgress(utf16Location: 6, utf16Length: 5, totalUTF16Length: 11),
+            isPaused: false,
+            voiceName: "Samantha"
+        ))
+        XCTAssertEqual(announcements.count, 3)
+        XCTAssertEqual(announcements[2].message, loc.s("voice.hud.status.speaking"))
+
+        var stoppedSpeech = false
+        hud.onStopSpeaking = { stoppedSpeech = true }
+        hud.cancelButtonForTesting.performClick(nil)
+        XCTAssertTrue(stoppedSpeech)
+        XCTAssertEqual(announcements.count, 4)
+        XCTAssertEqual(announcements[3].message, loc.s("voice.hud.announced.speechStopped"))
+
+        // Recoverable error announces action availability.
+        announcements.removeAll()
+        let errorMessage = loc.s("voice.error.targetChanged")
+        hud.updateState(.error(
+            message: errorMessage,
+            action: .recoverTranscript(sessionID: VoiceSessionID(), characterCount: 40, recordedAt: Date())
+        ))
+        XCTAssertEqual(announcements.count, 1)
+        XCTAssertEqual(announcements[0].priority, .high)
+        XCTAssertTrue(announcements[0].message.contains(errorMessage))
+        XCTAssertTrue(
+            announcements[0].message.contains(
+                loc.s("voice.hud.announced.actionAvailable", loc.s("voice.hud.recover"))
+            )
+        )
+    }
+
+    // MARK: - Requirement 6: Decorative waveform & diff accessible value
+
+    func testFluidWaveIsHiddenFromAccessibilityAndSuccessDiffExposesCanonicalTranscript() {
+        _ = NSApplication.shared
+        let hud = VoiceHUDPanel(clipboardWriter: { _ in true })
+        defer { hud.hide() }
+
+        XCTAssertFalse(hud.fluidWaveViewForTesting.isAccessibilityElement())
+
+        let canonical = "Ship the release checklist"
+        let segments = [
+            TranscriptDiffEngine.Segment(text: "um", isCut: true),
+            TranscriptDiffEngine.Segment(text: "Ship the release checklist", isCut: false)
+        ]
+        hud.updateState(.success(text: canonical, diffSegments: segments))
+
+        XCTAssertEqual(
+            hud.transcriptLabelForTesting.accessibilityValue() as? String,
+            canonical
+        )
+    }
+
+    // MARK: - Requirement 7: Recovery popover & recovered window key loops and announcements
+
+    func testVoiceRecoveryPopoverWiresKeyViewLoopInitialFirstResponderAndDiscardAnnouncement() throws {
+        _ = NSApplication.shared
+        let transcript = "Recovered transcript text"
+        let session = makeRecoverableSession(text: transcript)
+        let loc = LocalizationManager.shared
+
+        let vc = VoiceRecoveryPopoverViewController(
+            content: .recoveredTranscript(session: session, text: transcript),
+            onCopy: { _ in },
+            onInsert: { _, _ in },
+            onDiscard: { _ in },
+            onRetry: {},
+            onClose: {}
+        )
+        let window = NSWindow(contentViewController: vc)
+        vc.configureKeyViewLoop(in: window)
+
+        let views = descendants(of: vc.view)
+        let textView = try XCTUnwrap(views.compactMap { $0 as? NSTextView }.first)
+        let buttons = views.compactMap { $0 as? NSButton }
+        let discardBtn = try XCTUnwrap(buttons.first { $0.title == loc.s("voice.recovery.discard") })
+        let copyBtn = try XCTUnwrap(buttons.first { $0.title == loc.s("common.copy") })
+        let insertBtn = try XCTUnwrap(buttons.first { $0.title == loc.s("voice.recovery.insertHere") })
+
+        XCTAssertFalse(window.autorecalculatesKeyViewLoop)
+        XCTAssertTrue(window.initialFirstResponder === textView)
+        XCTAssertEqual(
+            vc.keyViewLoopCoordinator.activeViews,
+            [textView, discardBtn, copyBtn, insertBtn]
+        )
+        XCTAssertTrue(textView.nextKeyView === discardBtn)
+        XCTAssertTrue(discardBtn.nextKeyView === copyBtn)
+        XCTAssertTrue(copyBtn.nextKeyView === insertBtn)
+        XCTAssertTrue(insertBtn.nextKeyView === textView)
+
+        var announcements: [(message: String, priority: NSAccessibilityPriorityLevel)] = []
+        let controller = VoiceRecoveryPopoverController(
+            announcer: { message, priority in
+                announcements.append((message, priority))
+            },
+            onDiscard: { _ in true }
+        )
+        controller.handleDiscard(session: session)
+        XCTAssertEqual(announcements.count, 1)
+        XCTAssertEqual(announcements[0].message, loc.s("voice.recovery.announced.discarded"))
+        XCTAssertEqual(announcements[0].priority, .medium)
+    }
+
+    func testRecoveredDictationWindowWiresKeyViewLoopInitialFirstResponderAndDeleteAnnouncement() throws {
+        _ = NSApplication.shared
+        let session = makeRecoverableSession(text: "Retained dictation transcript")
+        let loc = LocalizationManager.shared
+        var announcements: [(message: String, priority: NSAccessibilityPriorityLevel)] = []
+        var removedEventID: UUID?
+        let eventID = UUID()
+
+        let controller = RecoveredDictationWindowController(
+            session: session,
+            activityEventID: eventID,
+            announcer: { message, priority in
+                announcements.append((message, priority))
+            },
+            discardHandler: { _ in true },
+            removeActivityEventHandler: { removedEventID = $0 }
+        )
+        let window = try XCTUnwrap(controller.window)
+        let root = try XCTUnwrap(window.contentView)
+        let views = descendants(of: root)
+        let textView = try XCTUnwrap(views.compactMap { $0 as? NSTextView }.first)
+        let buttons = views.compactMap { $0 as? NSButton }
+        let deleteBtn = try XCTUnwrap(buttons.first { $0.title == loc.s("common.delete") })
+        let closeBtn = try XCTUnwrap(buttons.first { $0.title == loc.s("common.close") })
+        let insertBtn = try XCTUnwrap(buttons.first { $0.title == loc.s("activity.recovery.insertPreviousApp") })
+        let copyBtn = try XCTUnwrap(buttons.first { $0.title == loc.s("common.copy") })
+
+        XCTAssertFalse(window.autorecalculatesKeyViewLoop)
+        XCTAssertTrue(window.initialFirstResponder === textView)
+        XCTAssertEqual(
+            controller.keyViewLoopCoordinatorForTesting.activeViews,
+            [textView, deleteBtn, closeBtn, insertBtn, copyBtn]
+        )
+        XCTAssertTrue(textView.nextKeyView === deleteBtn)
+        XCTAssertTrue(deleteBtn.nextKeyView === closeBtn)
+        XCTAssertTrue(closeBtn.nextKeyView === insertBtn)
+        XCTAssertTrue(insertBtn.nextKeyView === copyBtn)
+        XCTAssertTrue(copyBtn.nextKeyView === textView)
+
+        XCTAssertTrue(controller.performConfirmedDeletion())
+        XCTAssertEqual(removedEventID, eventID)
+        XCTAssertEqual(announcements.count, 1)
+        XCTAssertEqual(announcements[0].message, loc.s("activity.recovery.announced.deleted"))
+        XCTAssertEqual(announcements[0].priority, .medium)
+    }
+
+    func testVoiceHUDAccessibilityLocalizationKeysExistInAllLanguages() {
+        let keys = [
+            "voice.hud.announced.lockedHandsFree",
+            "voice.hud.announced.dictationCancelled",
+            "voice.hud.announced.speechStopped",
+            "voice.hud.announced.actionAvailable",
+            "voice.recovery.announced.discarded",
+            "activity.recovery.announced.deleted"
+        ]
+        for language in AppLanguage.concreteCases {
+            let table = LocalizationManager.stringTable(for: language)
+            for key in keys {
+                XCTAssertNotNil(table[key], "Missing \(key) in \(language.rawValue)")
+            }
+            if let format = table["voice.hud.announced.actionAvailable"] {
+                XCTAssertTrue(
+                    format.contains("%@"),
+                    "voice.hud.announced.actionAvailable in \(language.rawValue) must include %@"
+                )
+            }
+        }
+    }
+}

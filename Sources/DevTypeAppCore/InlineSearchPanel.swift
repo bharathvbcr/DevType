@@ -59,10 +59,61 @@ enum InlineSearchPanel {
         var copiesSelection: Bool { self != .insert }
     }
 
+    /// Resolves the effective palette mode for a given source-app unavailability state.
+    ///
+    /// When DevType itself is frontmost (`.ownProcess`), cross-app insertion would always be
+    /// refused by `SourceAppDelivery`. Routing `.insert` to `.copy` lets snippets and
+    /// text-producing commands copy cleanly to the clipboard instead of recording a false
+    /// Inject Issue refusal. `.copy` and `.copySecrets` are preserved unchanged.
+    static func resolvedMode(
+        requested: Mode,
+        sourceUnavailability: SelectionReader.SourceUnavailability?
+    ) -> Mode {
+        switch (requested, sourceUnavailability) {
+        case (.insert, .ownProcess):
+            return .copy
+        default:
+            return requested
+        }
+    }
+
+    static func resolvedMode(
+        requested: Mode,
+        sourceApp: NSRunningApplication?
+    ) -> Mode {
+        resolvedMode(
+            requested: requested,
+            sourceUnavailability: SourceAppDelivery.entryUnavailability(sourceApp: sourceApp)
+        )
+    }
+
+    /// How a palette command pick should be handled when the palette is operating in copy mode.
+    enum CopyCommandDispatch: Equatable {
+        case copyText(String)
+        case navigate(PaletteNavigateAction)
+        case ignore
+    }
+
+    static func copyCommandDispatch(
+        for command: PaletteCommand,
+        insertText: String
+    ) -> CopyCommandDispatch {
+        switch command.action {
+        case .date, .clipboard, .generate, .insert:
+            return insertText.isEmpty ? .ignore : .copyText(insertText)
+        case .navigate(let target):
+            return .navigate(target)
+        case .ai, .aiCustom, .textOp, .count, .undoAI, .voiceDictation, .speakSelection, .stopSpeaking,
+             .togglePauseSpeaking, .openTranscriptionStudio:
+            return .ignore
+        }
+    }
+
     /// Secondary and primary actions available for a selected snippet row in the palette.
     enum SnippetAction: Equatable {
         case expand
         case copy
+        case togglePin
         case edit
         case duplicate
         case delete
@@ -77,9 +128,9 @@ enum InlineSearchPanel {
             return mode.copiesSelection ? [.copy] : [.expand, .copy]
         }
         if mode.copiesSelection {
-            return [.copy, .edit, .duplicate, .delete]
+            return [.copy, .togglePin, .edit, .duplicate, .delete]
         }
-        return [.expand, .copy, .edit, .duplicate, .delete]
+        return [.expand, .copy, .togglePin, .edit, .duplicate, .delete]
     }
 
     /// Result of committing a palette row.
@@ -158,6 +209,7 @@ enum InlineSearchPanel {
         // Release the previous panel's matching suspension and dismissal observers first.
         close()
         let sourceApp = NSWorkspace.shared.frontmostApplication
+        let effectiveMode = resolvedMode(requested: mode, sourceApp: sourceApp)
         // Read the selection HERE, before `NSApp.activate(ignoringOtherApps:)` in `present` makes
         // DevType frontmost. `SelectionReader` resolves the *system-wide* focused element,
         // so once our own panel is key it reads the search field — never the user's text.
@@ -177,7 +229,7 @@ enum InlineSearchPanel {
             present(
                 store: store,
                 loc: loc,
-                mode: mode,
+                mode: effectiveMode,
                 sourceApp: sourceApp,
                 sourceSelection: sourceSelection,
                 onPick: onPick
@@ -398,7 +450,7 @@ final class SearchHitCellView: NSView {
         switch hit.command.section {
         case .ai: tint = DevTypeTheme.accentBright
         case .commands: tint = DevTypeTheme.accent
-        case .snippets: tint = DevTypeTheme.accent
+        case .snippets, .pinned: tint = DevTypeTheme.accent
         }
         let triggerText = hit.command.trigger.isEmpty ? "·" : hit.command.trigger
         triggerPill.update(text: triggerText, tint: hit.isEnabled ? tint : DevTypeTheme.textTertiary)
@@ -420,13 +472,18 @@ final class SearchHitCellView: NSView {
 
         installJumpCap(hit.isEnabled ? jumpNumber : nil)
 
-        dtHideSubviewsFromAccessibility()
-        dtApplyAccessibility(
-            role: NSAccessibility.Role.row,
-            label: loc.s("ax.paletteRow.command", triggerText, loc.s(hit.command.titleKey), loc.s(hit.command.section.titleKey)),
-            value: hit.preview,
-            help: jumpNumber.map { loc.s("ax.searchRow.help", $0) }
-                ?? loc.s("ax.searchRow.helpNoJump")
+        let spokenValue: String? = (hit.disabledReason?.isEmpty == false) ? hit.disabledReason : hit.preview
+        let spokenHelp: String? = hit.isEnabled
+            ? (jumpNumber.map { loc.s("ax.searchRow.help", $0) } ?? loc.s("ax.searchRow.helpNoJump"))
+            : nil
+        dtApplyRowAccessibility(
+            RowAccessibilityDescriptor(
+                role: .row,
+                label: loc.s("ax.paletteRow.command", triggerText, loc.s(hit.command.titleKey), loc.s(hit.command.section.titleKey)),
+                value: spokenValue,
+                help: spokenHelp,
+                isEnabled: hit.isEnabled
+            )
         )
     }
 
@@ -504,18 +561,20 @@ final class SearchHitCellView: NSView {
 
         installJumpCap(jumpNumber)
 
-        dtHideSubviewsFromAccessibility()
         let spokenTrigger = hit.snippet.triggerKeyword.isEmpty
             ? loc.s("ax.noTrigger")
             : hit.snippet.triggerKeyword
         let spokenDetail = hit.snippet.isImageSnippet ? loc.s("ax.searchRow.image") : previewText
         let labelKey = hit.snippet.enabled ? "ax.searchRow" : "ax.searchRow.disabled"
-        dtApplyAccessibility(
-            role: NSAccessibility.Role.row,
-            label: loc.s(labelKey, spokenTrigger, hit.snippet.displayTitle, hit.groupName),
-            value: spokenDetail,
-            help: jumpNumber.map { loc.s("ax.searchRow.help", $0) }
-                ?? loc.s("ax.searchRow.helpNoJump")
+        dtApplyRowAccessibility(
+            RowAccessibilityDescriptor(
+                role: .row,
+                label: loc.s(labelKey, spokenTrigger, hit.snippet.displayTitle, hit.groupName),
+                value: spokenDetail,
+                help: jumpNumber.map { loc.s("ax.searchRow.help", $0) }
+                    ?? loc.s("ax.searchRow.helpNoJump"),
+                isEnabled: true
+            )
         )
     }
 
@@ -568,7 +627,7 @@ final class SearchHitCellView: NSView {
 
 // MARK: - Controller
 
-private final class InlineSearchController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate {
+final class InlineSearchController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate {
     private let store: SnippetStore
     private let loc: LocalizationManager
     private let mode: InlineSearchPanel.Mode
@@ -601,8 +660,8 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
     private var semanticWorkItem: DispatchWorkItem?
     private var aiDisabledReason: String?
 
-    private let searchField = ThemedTextField(style: .largeTitle, weight: .light, minimumHeight: 30)
-    private let tableView = NSTableView()
+    let searchField = ThemedTextField(style: .largeTitle, weight: .light, minimumHeight: 30)
+    let tableView = NSTableView()
     private let countLabel = DevTypeTheme.makeLabel("", style: .micro, weight: .medium, color: DevTypeTheme.textTertiary)
     private lazy var actionsButton = PaletteFooterActionsButton(
         title: loc.s("search.hint.actions"),
@@ -620,6 +679,7 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
         loc: LocalizationManager,
         mode: InlineSearchPanel.Mode = .insert,
         context: CommandPaletteCatalog.PaletteContext = .none,
+        announcementCoordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator(),
         onPick: @escaping (InlineSearchPanel.Pick) -> Void,
         onCancel: @escaping () -> Void
     ) {
@@ -627,6 +687,7 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
         self.loc = loc
         self.mode = mode
         self.context = context
+        self.announcementCoordinator = announcementCoordinator
         self.onPick = onPick
         self.onCancel = onCancel
         super.init(nibName: nil, bundle: nil)
@@ -693,7 +754,7 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
         tableView.doubleAction = #selector(commitClickedRow)
         tableView.addTableColumn(NSTableColumn(identifier: NSUserInterfaceItemIdentifier("row")))
         tableView.setAccessibilityLabel(loc.s("ax.searchResults"))
-        searchField.setAccessibilityLabel(loc.s("search.placeholder"))
+        searchField.setAccessibilityLabel(loc.s(mode.placeholderKey))
         searchField.toolTip = loc.s("search.syntax.hint")
         magnifier.setAccessibilityElement(false)
         scrollView.documentView = tableView
@@ -987,7 +1048,7 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
 
     private var emptyTitleLabel: NSTextField?
     private var emptySubtitleLabel: NSTextField?
-    private let announcementCoordinator = VoiceOverAnnouncementCoordinator()
+    let announcementCoordinator: VoiceOverAnnouncementCoordinator
     private var hasLoadedInitialHits = false
 
     private func refreshHits() {
@@ -1105,12 +1166,12 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
     private func openActionPopover(for snippet: SnippetModel) {
         let actions = InlineSearchPanel.availableActions(for: snippet, mode: mode)
         guard !actions.isEmpty else { return }
-        actionPopover.configure(actions: actions, mode: mode, loc: loc)
+        actionPopover.configure(actions: actions, isPinned: snippet.isPinned, mode: mode, loc: loc)
         actionPopover.isHidden = false
         actionsButton.isPopoverOpen = true
         view.window?.makeFirstResponder(actionPopover)
         if let selected = actionPopover.selectedAction {
-            let actionTitle = PaletteActionPopoverView.title(for: selected, loc: loc)
+            let actionTitle = PaletteActionPopoverView.title(for: selected, isPinned: snippet.isPinned, loc: loc)
             announcementCoordinator.announceImmediate(
                 loc.s("ax.announce.actionsOpened", actions.count, actionTitle)
             )
@@ -1138,7 +1199,11 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
     func moveActionPopoverSelection(by delta: Int) {
         if let action = actionPopover.moveSelection(delta: delta) {
             announcementCoordinator.announceImmediate(
-                PaletteActionPopoverView.title(for: action, loc: loc)
+                PaletteActionPopoverView.title(
+                    for: action,
+                    isPinned: selectedSnippet?.isPinned ?? false,
+                    loc: loc
+                )
             )
         }
     }
@@ -1166,8 +1231,36 @@ private final class InlineSearchController: NSViewController, NSTableViewDataSou
             selection = next
             PaletteSelection.apply(next, to: tableView, count: rows.count, scroll: true)
             updateFooterActionsVisibility()
+            if let summary = spokenSelectionSummary(for: rows[next]) {
+                announcementCoordinator.announceImmediate(summary)
+            }
         }
         return true
+    }
+
+    private func spokenSelectionSummary(for row: PaletteListRow) -> String? {
+        switch row {
+        case .header:
+            return nil
+        case .command(let hit):
+            let triggerText = hit.command.trigger.isEmpty ? "·" : hit.command.trigger
+            let base = loc.s(
+                "ax.paletteRow.command",
+                triggerText,
+                loc.s(hit.command.titleKey),
+                loc.s(hit.command.section.titleKey)
+            )
+            if !hit.isEnabled, let reason = hit.disabledReason, !reason.isEmpty {
+                return "\(base), \(reason)"
+            }
+            return base
+        case .snippet(let hit):
+            let spokenTrigger = hit.snippet.triggerKeyword.isEmpty
+                ? loc.s("ax.noTrigger")
+                : hit.snippet.triggerKeyword
+            let labelKey = hit.snippet.enabled ? "ax.searchRow" : "ax.searchRow.disabled"
+            return loc.s(labelKey, spokenTrigger, hit.snippet.displayTitle, hit.groupName)
+        }
     }
 
     func handleKeyboardShortcut(_ shortcut: ModalSheetShortcut) -> Bool {
@@ -1558,6 +1651,7 @@ private final class PaletteActionPopoverView: NSView {
 
     func configure(
         actions: [InlineSearchPanel.SnippetAction],
+        isPinned: Bool,
         mode: InlineSearchPanel.Mode,
         loc: LocalizationManager
     ) {
@@ -1581,8 +1675,8 @@ private final class PaletteActionPopoverView: NSView {
             }
             let row = PaletteActionRowView(
                 action: action,
-                title: Self.title(for: action, loc: loc),
-                symbol: Self.symbol(for: action),
+                title: Self.title(for: action, isPinned: isPinned, loc: loc),
+                symbol: Self.symbol(for: action, isPinned: isPinned),
                 shortcut: Self.shortcut(for: action, mode: mode),
                 isDestructive: action == .delete,
                 onClick: { [weak self] in self?.onSelect(action) },
@@ -1619,20 +1713,26 @@ private final class PaletteActionPopoverView: NSView {
         }
     }
 
-    static func title(for action: InlineSearchPanel.SnippetAction, loc: LocalizationManager) -> String {
+    static func title(
+        for action: InlineSearchPanel.SnippetAction,
+        isPinned: Bool = false,
+        loc: LocalizationManager
+    ) -> String {
         switch action {
         case .expand: return loc.s("palette.action.run")
         case .copy: return loc.s("palette.action.copy")
+        case .togglePin: return loc.s(isPinned ? "palette.action.unpin" : "palette.action.pin")
         case .edit: return loc.s("palette.action.edit")
         case .duplicate: return loc.s("palette.action.duplicate")
         case .delete: return loc.s("palette.action.delete")
         }
     }
 
-    private static func symbol(for action: InlineSearchPanel.SnippetAction) -> String {
+    private static func symbol(for action: InlineSearchPanel.SnippetAction, isPinned: Bool) -> String {
         switch action {
         case .expand: return "play.fill"
         case .copy: return "doc.on.doc"
+        case .togglePin: return isPinned ? "pin.slash" : "pin"
         case .edit: return "pencil"
         case .duplicate: return "plus.square.on.square"
         case .delete: return "trash"
@@ -1643,6 +1743,7 @@ private final class PaletteActionPopoverView: NSView {
         switch action {
         case .expand: return "↩"
         case .copy: return mode.copiesSelection ? "↩" : "⌘↩"
+        case .togglePin: return ""
         case .edit: return "⌘E"
         case .duplicate: return "⌘D"
         case .delete: return "⌘⌫"
@@ -1686,6 +1787,7 @@ private final class PaletteActionRowView: NSButton, ThemeReactive {
         self.label = DevTypeTheme.makeLabel(title, style: .callout, weight: .medium, color: DevTypeTheme.textPrimary)
         self.keyCap = KeyCapView(shortcut)
         super.init(frame: .zero)
+        keyCap.isHidden = shortcut.isEmpty
 
         isBordered = false
         self.title = ""

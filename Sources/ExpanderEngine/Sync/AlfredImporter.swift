@@ -11,6 +11,27 @@ public enum AlfredImporter {
         public var dynamicPlaceholderCount: Int
         public var skippedOversized: Int
         public var skippedMalformedEntries: Int
+        public var diagnostics: [SnippetImporter.ImportDiagnostic]
+
+        public init(
+            groups: [SnippetGroup],
+            snippetCount: Int,
+            sourcePath: String,
+            skippedEmptyKeyword: Int,
+            dynamicPlaceholderCount: Int,
+            skippedOversized: Int,
+            skippedMalformedEntries: Int,
+            diagnostics: [SnippetImporter.ImportDiagnostic] = []
+        ) {
+            self.groups = groups
+            self.snippetCount = snippetCount
+            self.sourcePath = sourcePath
+            self.skippedEmptyKeyword = skippedEmptyKeyword
+            self.dynamicPlaceholderCount = dynamicPlaceholderCount
+            self.skippedOversized = skippedOversized
+            self.skippedMalformedEntries = skippedMalformedEntries
+            self.diagnostics = diagnostics
+        }
     }
 
     private struct AlfredSnippetEnvelope: Decodable {
@@ -62,6 +83,7 @@ public enum AlfredImporter {
 
         let decoder = JSONDecoder()
         var snippets: [SnippetModel] = []
+        var diagnostics: [SnippetImporter.ImportDiagnostic] = []
         var skippedEmptyKeyword = 0
         var dynamicPlaceholderCount = 0
         var skippedOversized = 0
@@ -75,23 +97,47 @@ public enum AlfredImporter {
                 payload = try decoder.decode(AlfredSnippetEnvelope.self, from: entry.data).alfredsnippet
             } catch {
                 skippedMalformedEntries += 1
+                let entryTitle = entry.name.split(separator: "/").last.map(String.init) ?? groupName
+                diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: "",
+                    title: entryTitle,
+                    groupName: groupName,
+                    severity: .skipped,
+                    reason: .malformedImportFile
+                ))
                 continue
             }
 
+            let rawTitle = (payload.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let rawKeyword = (payload.keyword ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !rawKeyword.isEmpty else {
                 skippedEmptyKeyword += 1
+                diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: "",
+                    title: rawTitle,
+                    groupName: groupName,
+                    severity: .skipped,
+                    reason: .missingTrigger
+                ))
                 continue
             }
 
             let trigger = keywordPrefix + rawKeyword + keywordSuffix
-            let adapted = DynamicPlaceholderAdapter.adapt(payload.snippet)
+            let adapted = DynamicPlaceholderAdapter.adapt(payload.snippet, dialect: .alfred)
+            let resolvedTitle = rawTitle.isEmpty ? trigger : rawTitle
 
             if SnippetImporter.SnippetImportLimits.isOversized(
                 trigger: trigger,
                 replacement: adapted.text
             ) {
                 skippedOversized += 1
+                diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: trigger,
+                    title: resolvedTitle,
+                    groupName: groupName,
+                    severity: .skipped,
+                    reason: .oversizedItem
+                ))
                 continue
             }
 
@@ -100,17 +146,60 @@ public enum AlfredImporter {
                 dynamicPlaceholderCount += 1
             }
 
-            let title = (payload.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let enabled = !(payload.dontautoexpand ?? false)
-            snippets.append(SnippetModel(
-                title: title.isEmpty ? trigger : title,
+            let snippet = SnippetModel(
+                title: resolvedTitle,
                 triggerKeyword: trigger,
                 replacementText: adapted.text,
                 isCaseSensitive: false,
                 requireWordBoundary: true,
                 isPlainText: true,
                 enabled: enabled
-            ))
+            )
+            snippets.append(snippet)
+
+            var seenUnsupportedTokens: Set<String> = []
+            for node in adapted.unsupportedNodes where seenUnsupportedTokens.insert(node.rawToken).inserted {
+                diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: trigger,
+                    title: resolvedTitle,
+                    groupName: groupName,
+                    severity: .downgraded,
+                    reason: .unsupportedPlaceholder,
+                    snippetID: snippet.id,
+                    sourceToken: node.rawToken,
+                    beforePreview: adapted.originalText,
+                    afterPreview: adapted.text
+                ))
+            }
+
+            var seenApproximateTokens: Set<String> = []
+            for node in adapted.approximateNodes where seenApproximateTokens.insert(node.rawToken).inserted {
+                diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: trigger,
+                    title: resolvedTitle,
+                    groupName: groupName,
+                    severity: .downgraded,
+                    reason: .placeholderApproximate,
+                    snippetID: snippet.id,
+                    sourceToken: node.rawToken,
+                    beforePreview: adapted.originalText,
+                    afterPreview: adapted.text
+                ))
+            }
+
+            if adapted.nodes.contains(where: { $0.confidence == .exact }) {
+                diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: trigger,
+                    title: resolvedTitle,
+                    groupName: groupName,
+                    severity: .translated,
+                    reason: .placeholderTranslated,
+                    snippetID: snippet.id,
+                    beforePreview: adapted.originalText,
+                    afterPreview: adapted.text
+                ))
+            }
         }
 
         let groups = snippets.isEmpty ? [] : [SnippetGroup(name: groupName, snippets: snippets)]
@@ -121,7 +210,8 @@ public enum AlfredImporter {
             skippedEmptyKeyword: skippedEmptyKeyword,
             dynamicPlaceholderCount: dynamicPlaceholderCount,
             skippedOversized: skippedOversized,
-            skippedMalformedEntries: skippedMalformedEntries
+            skippedMalformedEntries: skippedMalformedEntries,
+            diagnostics: diagnostics
         )
     }
 

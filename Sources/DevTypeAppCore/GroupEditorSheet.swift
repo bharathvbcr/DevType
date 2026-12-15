@@ -95,13 +95,15 @@ enum GroupEditorSheet {
 /// §4: this is a one-of-many picker whose entire state was carried by a border
 /// and a tint — image-only, unlabelled, and invisible to VoiceOver. It is now a
 /// `.radioButton` with a spoken symbol name and a selected / not-selected value.
-final class IconChoiceButton: NSButton {
+final class IconChoiceButton: NSButton, ThemeReactive, AccessibleRadioChoiceControl {
     let symbolName: String
     private var isChoiceSelected = false
     private var selectedTint: NSColor = DevTypeTheme.accent
     private let focusRing = DevTypeFocusRing()
+    private var lastSnapshot: ThemeSnapshot = ThemeEngine.shared.snapshot
 
     var isShowingFocusRing: Bool { focusRing.shouldDraw(for: self) }
+    var isShowingSelectionMarker: Bool { isChoiceSelected && lastSnapshot.differentiateWithoutColor }
 
     init(symbolName: String, target: AnyObject?, action: Selector?) {
         self.symbolName = symbolName
@@ -112,27 +114,36 @@ final class IconChoiceButton: NSButton {
         wantsLayer = true
         focusRingType = .none
         translatesAutoresizingMaskIntoConstraints = false
+        setContentHuggingPriority(.required, for: .horizontal)
+        setContentHuggingPriority(.required, for: .vertical)
+        setContentCompressionResistancePriority(.required, for: .horizontal)
+        setContentCompressionResistancePriority(.required, for: .vertical)
         layer?.cornerRadius = 8
-        applyAppearance()
-        image = DevTypeTheme.tintedSymbol(symbolName, size: 14, weight: .medium, color: DevTypeTheme.textSecondary)
 
         // `DevTypeAccessibility.symbolDescription` already curates / humanizes
         // every SF Symbol name the app renders — reuse it rather than inventing
         // a second table of icon names.
         let spokenName = DevTypeAccessibility.symbolDescription(symbolName)
         toolTip = spokenName
-        setAccessibilityRole(NSAccessibility.Role.radioButton)
-        setAccessibilityLabel(spokenName)
-        setAccessibilityValue(LocalizationManager.shared.s("ax.notSelected"))
-
-        NSLayoutConstraint.activate([
-            widthAnchor.constraint(equalToConstant: 34),
-            heightAnchor.constraint(equalToConstant: 34)
-        ])
+        configureRadioChoiceAccessibility(label: spokenName, isSelected: false)
+        ThemeEngine.shared.register(self)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var intrinsicContentSize: NSSize {
+        let side = max(34, lastSnapshot.scaled(14) + 20)
+        return NSSize(width: side, height: side)
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        lastSnapshot = snapshot
+        rebuildSymbolImage()
+        applyAppearance()
+        invalidateIntrinsicContentSize()
+        needsDisplay = true
+    }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -163,21 +174,49 @@ final class IconChoiceButton: NSButton {
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
+        if isShowingSelectionMarker,
+           let badge = DevTypeTheme.tintedSymbol(
+               "checkmark.circle.fill",
+               size: lastSnapshot.scaled(9),
+               weight: .bold,
+               color: selectedTint
+           ) {
+            let badgeRect = NSRect(
+                x: bounds.maxX - badge.size.width - 2,
+                y: bounds.maxY - badge.size.height - 2,
+                width: badge.size.width,
+                height: badge.size.height
+            )
+            badge.draw(
+                in: badgeRect,
+                from: .zero,
+                operation: .sourceOver,
+                fraction: 1.0,
+                respectFlipped: true,
+                hints: nil
+            )
+        }
         DevTypeTheme.drawFocusRing(for: self, cornerRadius: 8, policy: focusRing)
     }
 
     func setSelected(_ selected: Bool, tint: NSColor) {
         isChoiceSelected = selected
         selectedTint = tint
+        rebuildSymbolImage()
         applyAppearance()
-        if selected {
-            image = DevTypeTheme.tintedSymbol(symbolName, size: 14, weight: .semibold, color: tint)
-        } else {
-            image = DevTypeTheme.tintedSymbol(symbolName, size: 14, weight: .medium, color: DevTypeTheme.textSecondary)
-        }
+        needsDisplay = true
         // §5.2: selection is conveyed by border + tint alone on screen; the AX
-        // value gives it a text equivalent.
-        setAccessibilityValue(LocalizationManager.shared.s(selected ? "ax.selected" : "ax.notSelected"))
+        // value reports native numeric radio state (0 / 1).
+        updateRadioChoiceAccessibilitySelection(selected)
+    }
+
+    private func rebuildSymbolImage() {
+        let iconSize = lastSnapshot.scaled(14)
+        if isChoiceSelected {
+            image = DevTypeTheme.tintedSymbol(symbolName, size: iconSize, weight: .semibold, color: selectedTint)
+        } else {
+            image = DevTypeTheme.tintedSymbol(symbolName, size: iconSize, weight: .medium, color: DevTypeTheme.textSecondary)
+        }
     }
 
     private func applyAppearance() {
@@ -185,12 +224,14 @@ final class IconChoiceButton: NSButton {
         dtPerformWithEffectiveAppearance {
             if isChoiceSelected {
                 layer?.backgroundColor = selectedTint.withAlphaComponent(0.22).cgColor
-                layer?.borderWidth = 1
-                layer?.borderColor = selectedTint.withAlphaComponent(0.65).cgColor
+                layer?.borderWidth = lastSnapshot.strongBorderWidth
+                layer?.borderColor = (
+                    lastSnapshot.increaseContrast ? selectedTint : selectedTint.withAlphaComponent(0.65)
+                ).cgColor
             } else {
                 layer?.backgroundColor = DevTypeTheme.subtleControlFill.cgColor
-                layer?.borderWidth = 0
-                layer?.borderColor = nil
+                layer?.borderWidth = lastSnapshot.increaseContrast ? lastSnapshot.borderWidth : 0
+                layer?.borderColor = lastSnapshot.increaseContrast ? DevTypeTheme.textSecondary.cgColor : nil
             }
         }
         // swiftlint:enable no_raw_layer_cgcolor
@@ -205,12 +246,14 @@ final class IconChoiceButton: NSButton {
 /// §4 / §5.2: a swatch whose only content is a fill colour is the textbook case
 /// of "state conveyed by colour alone". Each one now carries a spoken colour
 /// name and a selected / not-selected value.
-final class ColorSwatchButton: NSButton {
+final class ColorSwatchButton: NSButton, ThemeReactive, AccessibleRadioChoiceControl {
     let colorHex: String
     private var isSwatchSelected = false
     private let focusRing = DevTypeFocusRing()
+    private var lastSnapshot: ThemeSnapshot = ThemeEngine.shared.snapshot
 
     var isShowingFocusRing: Bool { focusRing.shouldDraw(for: self) }
+    var isShowingSelectionMarker: Bool { isSwatchSelected && lastSnapshot.differentiateWithoutColor }
 
     /// Localization keys for the palette in `DevTypeTheme.groupColorPalette`
     /// order. Keyed by hex so a palette reorder cannot silently mislabel them.
@@ -241,23 +284,37 @@ final class ColorSwatchButton: NSButton {
         wantsLayer = true
         focusRingType = .none
         translatesAutoresizingMaskIntoConstraints = false
-        layer?.cornerRadius = 10
-        applyAppearance()
+        setContentHuggingPriority(.required, for: .horizontal)
+        setContentHuggingPriority(.required, for: .vertical)
+        setContentCompressionResistancePriority(.required, for: .horizontal)
+        setContentCompressionResistancePriority(.required, for: .vertical)
 
         let name = Self.spokenName(forHex: colorHex)
         toolTip = name
-        setAccessibilityRole(NSAccessibility.Role.radioButton)
-        setAccessibilityLabel(name)
-        setAccessibilityValue(LocalizationManager.shared.s("ax.notSelected"))
-
-        NSLayoutConstraint.activate([
-            widthAnchor.constraint(equalToConstant: 20),
-            heightAnchor.constraint(equalToConstant: 20)
-        ])
+        configureRadioChoiceAccessibility(label: name, isSelected: false)
+        ThemeEngine.shared.register(self)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var intrinsicContentSize: NSSize {
+        let side = max(20, lastSnapshot.scaled(14) + 6)
+        return NSSize(width: side, height: side)
+    }
+
+    override func layout() {
+        super.layout()
+        let side = bounds.height > 0 ? bounds.height : intrinsicContentSize.height
+        layer?.cornerRadius = side / 2
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        lastSnapshot = snapshot
+        applyAppearance()
+        invalidateIntrinsicContentSize()
+        needsDisplay = true
+    }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -288,30 +345,66 @@ final class ColorSwatchButton: NSButton {
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
+        if isShowingSelectionMarker {
+            let inkColor: NSColor
+            if let swatchColor = DevTypeTheme.colorFromHex(colorHex),
+               let rgb = swatchColor.usingColorSpace(.sRGB) {
+                let luminance = 0.2126 * rgb.redComponent + 0.7152 * rgb.greenComponent + 0.0722 * rgb.blueComponent
+                inkColor = luminance > 0.55 ? .black : .white
+            } else {
+                inkColor = DevTypeTheme.textPrimary
+            }
+            if let check = DevTypeTheme.tintedSymbol(
+                "checkmark",
+                size: lastSnapshot.scaled(10),
+                weight: .bold,
+                color: inkColor
+            ) {
+                let checkRect = NSRect(
+                    x: (bounds.width - check.size.width) / 2,
+                    y: (bounds.height - check.size.height) / 2,
+                    width: check.size.width,
+                    height: check.size.height
+                )
+                check.draw(
+                    in: checkRect,
+                    from: .zero,
+                    operation: .sourceOver,
+                    fraction: 1.0,
+                    respectFlipped: true,
+                    hints: nil
+                )
+            }
+        }
         DevTypeTheme.drawFocusRing(for: self, cornerRadius: nil, policy: focusRing)
     }
 
     func setSelected(_ selected: Bool) {
         isSwatchSelected = selected
         applyAppearance()
-        setAccessibilityValue(LocalizationManager.shared.s(selected ? "ax.selected" : "ax.notSelected"))
+        needsDisplay = true
+        updateRadioChoiceAccessibilitySelection(selected)
     }
 
     private func applyAppearance() {
+        let side = bounds.height > 0 ? bounds.height : intrinsicContentSize.height
+        layer?.cornerRadius = side / 2
         // swiftlint:disable no_raw_layer_cgcolor
         dtPerformWithEffectiveAppearance {
             let swatchColor = DevTypeTheme.colorFromHex(colorHex)
             layer?.backgroundColor = (swatchColor ?? NSColor.clear).cgColor
             if isSwatchSelected {
-                layer?.borderWidth = 2
+                layer?.borderWidth = lastSnapshot.increaseContrast ? max(2.5, lastSnapshot.strongBorderWidth) : 2
                 layer?.borderColor = DevTypeTheme.swatchSelectionRing.cgColor
             } else if swatchColor != nil {
-                layer?.borderWidth = 0
-                layer?.borderColor = nil
+                layer?.borderWidth = lastSnapshot.increaseContrast ? lastSnapshot.borderWidth : 0
+                layer?.borderColor = lastSnapshot.increaseContrast ? DevTypeTheme.swatchSelectionRing.cgColor : nil
             } else {
                 // "No color" swatch: hollow circle with a subtle outline.
-                layer?.borderWidth = 1.5
-                layer?.borderColor = DevTypeTheme.textTertiary.cgColor
+                layer?.borderWidth = lastSnapshot.increaseContrast ? max(2.0, lastSnapshot.strongBorderWidth) : 1.5
+                layer?.borderColor = (
+                    lastSnapshot.increaseContrast ? DevTypeTheme.textPrimary : DevTypeTheme.textTertiary
+                ).cgColor
             }
         }
         // swiftlint:enable no_raw_layer_cgcolor
@@ -331,10 +424,15 @@ final class GroupEditorController: NSViewController, ModalSheetDirtyStateCheckin
     private let loc: LocalizationManager
     private let validate: (String) -> String?
     private let onFinish: (GroupDraft?) -> Void
+    let announcementCoordinator: VoiceOverAnnouncementCoordinator
 
     private let nameField = GlassTextField()
     private let enabledSwitch = NSSwitch()
     private let errorLabel = DevTypeTheme.makeLabel("", style: .caption2, weight: .medium, color: DevTypeTheme.accentBright, wrapping: true)
+    private lazy var validationFeedback = InlineValidationFeedback(
+        label: errorLabel,
+        coordinator: announcementCoordinator
+    )
 
     private var selectedSymbol: String
     private var selectedColorHex: String
@@ -364,11 +462,13 @@ final class GroupEditorController: NSViewController, ModalSheetDirtyStateCheckin
     init(
         existing: SnippetGroup?,
         loc: LocalizationManager,
+        announcementCoordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator(),
         validate: @escaping (String) -> String?,
         onFinish: @escaping (GroupDraft?) -> Void
     ) {
         self.existing = existing
         self.loc = loc
+        self.announcementCoordinator = announcementCoordinator
         self.validate = validate
         self.onFinish = onFinish
         self.selectedSymbol = existing?.symbol ?? Self.iconChoices[0]
@@ -418,6 +518,7 @@ final class GroupEditorController: NSViewController, ModalSheetDirtyStateCheckin
         nameField.stringValue = existing?.name ?? ""
         // §4: the caption is a separate label, so VoiceOver cannot infer it.
         nameField.setAccessibilityLabel(loc.s("ax.groupeditor.name"))
+        nameField.identifier = NSUserInterfaceItemIdentifier("groupeditor.nameField")
         body.addSubview(nameCaption)
         body.addSubview(nameField)
 
@@ -494,12 +595,15 @@ final class GroupEditorController: NSViewController, ModalSheetDirtyStateCheckin
         enabledLabel.translatesAutoresizingMaskIntoConstraints = false
         groupScope = SnippetAppScope(
             includeApps: existing?.includeApps ?? [],
-            excludeApps: existing?.excludeApps ?? []
+            excludeApps: existing?.excludeApps ?? [],
+            includeWindowTitles: existing?.includeWindowTitles ?? [],
+            excludeWindowTitles: existing?.excludeWindowTitles ?? [],
+            includeURLs: existing?.includeURLs ?? [],
+            excludeURLs: existing?.excludeURLs ?? []
         )
+        let scopeTitle = SnippetAppScopeSummary.chipTitle(scope: groupScope, loc: loc)
         let scope = NSButton(
-            title: SnippetAppScopeSummary.chipTitle(
-                include: groupScope.includeApps, exclude: groupScope.excludeApps, loc: loc
-            ),
+            title: scopeTitle,
             target: self,
             action: #selector(editScope)
         )
@@ -508,6 +612,8 @@ final class GroupEditorController: NSViewController, ModalSheetDirtyStateCheckin
         scope.translatesAutoresizingMaskIntoConstraints = false
         scope.toolTip = loc.s("groupeditor.scope.help")
         scope.setAccessibilityLabel(loc.s("groupeditor.scope.label"))
+        scope.setAccessibilityValue(scopeTitle)
+        scope.setAccessibilityHelp(loc.s("groupeditor.scope.help"))
         scopeButton = scope
 
         let spacer = NSView()
@@ -771,9 +877,11 @@ final class GroupEditorController: NSViewController, ModalSheetDirtyStateCheckin
         ) { [weak self] result in
             guard let self, let result else { return }
             self.groupScope = result
-            self.scopeButton?.title = SnippetAppScopeSummary.chipTitle(
-                include: result.includeApps, exclude: result.excludeApps, loc: self.loc
+            let updatedTitle = SnippetAppScopeSummary.chipTitle(
+                scope: result, loc: self.loc
             )
+            self.scopeButton?.title = updatedTitle
+            self.scopeButton?.setAccessibilityValue(updatedTitle)
         }
     }
 
@@ -789,8 +897,7 @@ final class GroupEditorController: NSViewController, ModalSheetDirtyStateCheckin
         }
         selectedSymbol = name
         symbolField.stringValue = ""
-        errorLabel.stringValue = ""
-        errorLabel.isHidden = true
+        validationFeedback.clear()
         // Deselects every grid button on its own when the symbol is not one of them.
         refreshPickers()
     }
@@ -913,15 +1020,14 @@ final class GroupEditorController: NSViewController, ModalSheetDirtyStateCheckin
     }
 
     private func showError(_ message: String) {
-        errorLabel.stringValue = message
-        errorLabel.isHidden = false
-        // §4: a visually-only error is invisible to VoiceOver.
-        errorLabel.setAccessibilityValue(message)
+        validationFeedback.showError(message)
         view.layoutSubtreeIfNeeded()
-        let animation = CAKeyframeAnimation(keyPath: "transform.translation.x")
-        animation.values = [0, -6, 5, -3, 2, 0]
-        animation.duration = 0.32
-        nameField.wantsLayer = true
-        nameField.layer?.add(animation, forKey: "devtype.shake")
+        if !DevTypeAccessibility.reduceMotion {
+            let animation = CAKeyframeAnimation(keyPath: "transform.translation.x")
+            animation.values = [0, -6, 5, -3, 2, 0]
+            animation.duration = 0.32
+            nameField.wantsLayer = true
+            nameField.layer?.add(animation, forKey: "devtype.shake")
+        }
     }
 }

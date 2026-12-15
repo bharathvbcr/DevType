@@ -22,7 +22,31 @@ extension VoicePreferencesViewController {
         let toneRow = makeLabeledControlRow(
             title: loc.s("prefs.voice.tone"),
             control: voiceTonePopup,
-            font: DevTypeTheme.font(.footnote, .semibold)
+            style: .footnote,
+            weight: .semibold
+        )
+
+        voiceLanguagePopup.translatesAutoresizingMaskIntoConstraints = false
+        voiceLanguagePopup.removeAllItems()
+        for language in DictationLanguage.curatedOptions {
+            let title: String
+            if let key = language.localizationKey {
+                title = loc.s(key)
+            } else {
+                title = language.localizedLocaleDisplayName()
+            }
+            voiceLanguagePopup.addItem(withTitle: title)
+            voiceLanguagePopup.lastItem?.representedObject = language.rawValue
+        }
+        voiceLanguagePopup.target = self
+        voiceLanguagePopup.action = #selector(voiceLanguagePopupChanged(_:))
+        voiceLanguagePopup.setAccessibilityLabel(loc.s("prefs.voice.language"))
+
+        let languageRow = makeLabeledControlRow(
+            title: loc.s("prefs.voice.language"),
+            control: voiceLanguagePopup,
+            style: .footnote,
+            weight: .semibold
         )
         let verbatimRow = makeToggleRow(
             title: loc.s("prefs.voice.verbatim"),
@@ -49,7 +73,8 @@ extension VoicePreferencesViewController {
         let realTimeTypingRow = makeLabeledControlRow(
             title: loc.s("prefs.voice.liveDelivery"),
             control: voiceLiveDeliveryPopup,
-            font: DevTypeTheme.font(.footnote, .semibold)
+            style: .footnote,
+            weight: .semibold
         )
         let disfluencyRow = makeToggleRow(
             title: loc.s("prefs.voice.removeDisfluencies"),
@@ -72,14 +97,22 @@ extension VoicePreferencesViewController {
             action: #selector(voiceProofreadChanged)
         )
 
-        let whisperRow = makeWhisperServerRow()
+        let whisperRow = makeWhisperModelManagerRow()
         let diagnostics = makeVoiceDiagnosticsRows()
 
         stackInCard(optionsCard, views: [
-            toneRow, verbatimRow, verbatimHint, realTimeTypingRow, disfluencyRow, autoPunctuateRow,
-            proofreadRow, soundFeedbackRow, whisperRow, diagnostics.tracingRow, diagnostics.revealRow
+            toneRow, languageRow, verbatimRow, verbatimHint, realTimeTypingRow, disfluencyRow,
+            autoPunctuateRow, proofreadRow, soundFeedbackRow, whisperRow, diagnostics.tracingRow,
+            diagnostics.revealRow
         ])
         return optionsCard
+    }
+
+    @objc private func voiceLanguagePopupChanged(_ sender: NSPopUpButton) {
+        guard let raw = sender.selectedItem?.representedObject as? String,
+              let language = DictationLanguage(rawValue: raw) else { return }
+        VoicePreferences.dictationLanguage = language
+        refreshAppleSpeechReadiness()
     }
 
     @objc private func voiceProofreadChanged() {

@@ -4,7 +4,12 @@ import Foundation
 public final class AppMuteStore {
     public static let shared = AppMuteStore()
 
-    private let fileURL: URL
+    private let explicitFileURL: URL?
+    /// Where `muted-apps.json` lives whenever the library is not a `.devtype` package: the
+    /// Application Support directory every earlier build used. A loose synced `.json` library
+    /// never takes the mute list with it, so an upgrade keeps reading the user's existing file.
+    private let localDirectory: URL
+    private var adoptedDirectory: URL?
     private let lock = NSLock()
     /// Serializes disk persistence so the write order equals the mutation order.
     /// The mutation happens under `lock` and its write is *enqueued* under the
@@ -14,6 +19,7 @@ public final class AppMuteStore {
     private let persistenceQueue = DispatchQueue(label: "devtype.mutestore.persist", qos: .utility)
     private var mutedBundleIDs: Set<String> = []
     private var listeners: [() -> Void] = []
+    private var watcher: StoreWatching?
 
     /// Test seam: replaces the disk persistence step so ordering properties can be
     /// observed without depending on real I/O timing. `nil` (the default) means
@@ -28,17 +34,158 @@ public final class AppMuteStore {
         AXContextChecker.shared.frontmostApplicationBundleIdentifier()
     }
 
-    public init(fileURL: URL? = nil) {
+    public init(fileURL: URL? = nil, localDirectory: URL = SupportDirectory.devType) {
+        self.localDirectory = localDirectory
         if let fileURL {
             let parent = fileURL.deletingLastPathComponent()
             try? FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
-            self.fileURL = fileURL
+            self.explicitFileURL = fileURL
         } else {
-            let dir = SupportDirectory.devType
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            self.fileURL = dir.appendingPathComponent("muted-apps.json")
+            self.explicitFileURL = nil
         }
-        mutedBundleIDs = Self.loadFromDisk(fileURL: self.fileURL)
+        let initialURL = resolvedFileURL()
+        if explicitFileURL == nil {
+            try? FileManager.default.createDirectory(
+                at: initialURL.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+        }
+        mutedBundleIDs = Self.loadFromDisk(fileURL: initialURL)
+    }
+
+    public var activeFileURL: URL {
+        resolvedFileURL()
+    }
+
+    /// The active library's `.devtype` package when there is one, otherwise `localDirectory`.
+    private func defaultDirectory() -> URL {
+        if let active = SnippetStore.activeLibraryDirectory, LibraryPackage.isPackageURL(active) {
+            return active
+        }
+        return localDirectory
+    }
+
+    /// True while the list is read from and written to a `.devtype` package.
+    public var isFollowingLibraryPackage: Bool {
+        explicitFileURL == nil && LibraryPackage.isPackageURL(resolvedFileURL().deletingLastPathComponent())
+    }
+
+    private func resolvedFileURL() -> URL {
+        lock.lock()
+        let pinned = explicitFileURL
+        let adopted = adoptedDirectory
+        lock.unlock()
+
+        if let pinned { return pinned }
+        if let adopted {
+            return adopted.appendingPathComponent(LibraryPackage.mutedAppsFileName)
+        }
+        return defaultDirectory().appendingPathComponent(LibraryPackage.mutedAppsFileName)
+    }
+
+    /// The library left its `.devtype` package (Stop Syncing, or a link to a loose `.json`).
+    /// The mute list returns to `localDirectory`, carrying the package's current list there so
+    /// mutes made while syncing are kept. A store that was not following a package is untouched.
+    public func releaseLibraryPackage() {
+        guard isFollowingLibraryPackage else { return }
+        adoptLibraryDirectory(localDirectory, migrateExisting: true)
+    }
+
+    /// Switches the active mute store to `directory` (typically a `.devtype` package or the
+    /// default local support directory). Pinned test instances ignore relocation.
+    ///
+    /// - Parameters:
+    ///   - directory: Target directory containing `muted-apps.json`.
+    ///   - migrateExisting: When `true` (Move / Stop Syncing), writes the current in-memory set
+    ///     into `directory/muted-apps.json` if absent or when overwriting. When `false` (Link),
+    ///     adopts whatever `directory/muted-apps.json` holds on disk.
+    public func adoptLibraryDirectory(_ directory: URL, migrateExisting: Bool = true) {
+        lock.lock()
+        guard explicitFileURL == nil else {
+            lock.unlock()
+            return
+        }
+        let targetURL = directory.appendingPathComponent(LibraryPackage.mutedAppsFileName)
+        adoptedDirectory = directory
+        let currentSnapshot = mutedBundleIDs
+        let currentListeners = listeners
+        let override = persistOverride
+        lock.unlock()
+
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        if migrateExisting {
+            let written = DispatchSemaphore(value: 0)
+            persistenceQueue.async {
+                if let override {
+                    override(currentSnapshot, targetURL)
+                } else {
+                    Self.saveToDisk(currentSnapshot, fileURL: targetURL)
+                }
+                written.signal()
+            }
+            _ = written.wait(timeout: .now() + Self.persistTimeout)
+        } else {
+            let loaded = Self.loadFromDisk(fileURL: targetURL)
+            lock.lock()
+            mutedBundleIDs = loaded
+            lock.unlock()
+        }
+
+        restartWatcherIfNeeded(for: directory)
+        currentListeners.forEach { $0() }
+    }
+
+    /// Replaces the entire muted-apps list (used when importing a `.devtype` package backup).
+    public func replaceAll(_ bundleIDs: [String]) {
+        let sanitized = Set(
+            bundleIDs
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty && !isSelfBundleIdentifier($0) }
+        )
+        persistSynchronized { locked in
+            locked = sanitized
+        }
+    }
+
+    /// Reloads `muted-apps.json` from disk through `NSFileCoordinator` and notifies listeners
+    /// if the set changed (for example after another Mac synced changes to the `.devtype` package).
+    public func reloadFromDisk() {
+        let url = resolvedFileURL()
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        let loaded = Self.loadFromDisk(fileURL: url)
+        lock.lock()
+        let changed = loaded != mutedBundleIDs
+        if changed {
+            mutedBundleIDs = loaded
+        }
+        let currentListeners = listeners
+        lock.unlock()
+        if changed {
+            if Thread.isMainThread {
+                currentListeners.forEach { $0() }
+            } else {
+                DispatchQueue.main.async {
+                    currentListeners.forEach { $0() }
+                }
+            }
+        }
+    }
+
+    private func restartWatcherIfNeeded(for directory: URL) {
+        lock.lock()
+        watcher?.stop()
+        if LibraryPackage.isPackageURL(directory) {
+            let newWatcher = DirectoryWatcher(directoryURL: directory)
+            newWatcher.onChange = { [weak self] in
+                self?.reloadFromDisk()
+            }
+            newWatcher.start()
+            watcher = newWatcher
+        } else {
+            watcher = nil
+        }
+        lock.unlock()
     }
 
     public func addListener(_ listener: @escaping () -> Void) {
@@ -145,9 +292,16 @@ public final class AppMuteStore {
         let snapshot = mutedBundleIDs
         let currentListeners = listeners
         // Snapshot both by value: an override swapped in later applies to later
-        // writes only, and `fileURL` never changes after init.
+        // writes only, and the resolved URL matches the active package at enqueue time.
         let override = persistOverride
-        let url = fileURL
+        let url: URL
+        if let pinned = explicitFileURL {
+            url = pinned
+        } else if let adopted = adoptedDirectory {
+            url = adopted.appendingPathComponent(LibraryPackage.mutedAppsFileName)
+        } else {
+            url = defaultDirectory().appendingPathComponent(LibraryPackage.mutedAppsFileName)
+        }
         persistenceQueue.async {
             if let override {
                 override(snapshot, url)
@@ -183,6 +337,15 @@ public final class AppMuteStore {
     }
 
     private static func loadFromDisk(fileURL: URL) -> Set<String> {
+        guard FileManager.default.fileExists(atPath: fileURL.path) else {
+            return []
+        }
+        if let data = try? LibraryPackage.coordinatedReadMember(
+            at: fileURL,
+            maxBytes: LibraryPackage.maxSidecarBytes
+        ), let decoded = try? JSONDecoder().decode([String].self, from: data) {
+            return Set(decoded.filter { !$0.isEmpty })
+        }
         let outcome = PersistedFileLoader.load(store: "AppMuteStore", fileURL: fileURL) {
             try JSONDecoder().decode([String].self, from: $0)
         }
@@ -193,7 +356,7 @@ public final class AppMuteStore {
         guard PersistedFileLoader.permitWrite(store: "AppMuteStore", fileURL: fileURL) else { return }
         do {
             let data = try JSONEncoder().encode(ids.sorted())
-            try data.write(to: fileURL, options: .atomic)
+            try LibraryPackage.coordinatedWriteMember(data, to: fileURL)
         } catch {
             DevTypeLog.store.error(
                 "[Store] Failed to save muted apps \(DevTypeLog.errorMetadata(error), privacy: .public)"

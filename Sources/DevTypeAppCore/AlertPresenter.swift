@@ -388,7 +388,9 @@ final class DevTypeProgressPresentation {
         alert.accessoryView = spinner
 
         let presentation = DevTypeProgressPresentation(alert: alert, spinner: spinner)
-        spinner.startAnimation(nil)
+        if !DevTypeAccessibility.reduceMotion {
+            spinner.startAnimation(nil)
+        }
         if let window {
             alert.beginSheetModal(for: window)
         } else {

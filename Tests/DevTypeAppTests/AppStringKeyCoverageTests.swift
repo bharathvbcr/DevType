@@ -120,7 +120,8 @@ final class AppStringKeyCoverageTests: XCTestCase {
             .exceededContextWindowSize, .rateLimited, .unsupportedLanguageOrLocale,
             .assetsUnavailable, .decodingFailure, .refusal, .concurrentRequests,
             .unsupportedGuide, .languageDrift, .unexpectedRewrite, .promptEcho, .discarded,
-            .deferredBySystem, .unknown("x"),
+            .deferredBySystem, .localServerUnreachable, .localEndpointInvalid,
+            .localResponseTooLarge, .unknown("x")
         ]
         for error in errors {
             assertResolves(error.localizationKey, origin: "AITransformError.\(error)")
@@ -243,6 +244,15 @@ final class AppStringKeyCoverageTests: XCTestCase {
             "home.hotkeys.ai.tooltip",
             "home.try.aiAction",
             "home.try.aiSample",
+            "home.aiSandbox.title",
+            "home.aiSandbox.subtitle",
+            "home.aiSandbox.action.transform",
+            "home.aiSandbox.action.resetSample",
+            "home.aiSandbox.action.copy",
+            "home.aiSandbox.action.done",
+            "home.aiSandbox.status.transformed",
+            "home.aiSandbox.status.copied",
+            "home.aiSandbox.editor.axLabel",
             "home.checklist.action.setUp",
             "home.checklist.step.aiTransform",
             "home.checklist.step.secretVault",
@@ -286,7 +296,16 @@ final class AppStringKeyCoverageTests: XCTestCase {
             "ai.preview.diff.announced.unified",
             "ai.preview.diff.announced.split",
             "ai.preview.announce.showingDiff",
-            "ai.preview.announce.showingResult"
+            "ai.preview.announce.showingResult",
+            "ai.preview.copied",
+            "ai.preview.diff.hunk.badge",
+            "ai.preview.diff.hunk.axInsertion",
+            "ai.preview.diff.hunk.axDeletion",
+            "ai.preview.diff.hunk.axReplacement",
+            "ai.panel.searchLabel",
+            "ai.panel.customPromptLabel",
+            "ai.undo.restored",
+            "ai.undo.empty"
         ] {
             assertResolves(key, origin: "AIPreviewPanel")
         }

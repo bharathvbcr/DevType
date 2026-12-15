@@ -239,16 +239,19 @@ extension SnippetStore {
         }
     }
 
-    /// Every load decides the hold. A blank or missing file starts it, or — when it is already
-    /// on — forgets what the session introduced (the lost library may still reference those)
-    /// while keeping the fingerprints of DevType's own writes: an evicted iCloud file that comes
-    /// back is still DevType's. A real, conflict-free document DevType did not write lifts it.
-    /// An unreadable, corrupt or conflicted read changes nothing.
+    /// Every load decides the hold. A blank, missing, partially synced, unreadable, or conflicted
+    /// library starts or maintains the hold so a partially synced or broken group file can never
+    /// trigger keychain secret deletion. A real, conflict-free document DevType did not write
+    /// lifts it.
     func updateCleanupHold(afterLoading loaded: Loaded) {
         updateCleanupHold { hold in
             if loaded.isBlank || !loaded.fileWasPresent {
                 hold.held = true
                 hold.introduced = []
+                return
+            }
+            if loaded.hasUnreadableOrPartialFiles || loaded.hardFailure != nil || !loaded.conflicts.isEmpty {
+                hold.held = true
                 return
             }
             guard hold.held,
@@ -265,7 +268,12 @@ extension SnippetStore {
 
     /// Write-ahead: called before any whole-library write lands, with the exact bytes.
     func noteOwnLibraryWrite(_ data: Data, at target: URL) {
-        let digest = Self.sha256(of: data)
+        noteOwnLibraryDigest(Self.sha256(of: data), at: target)
+    }
+
+    /// Write-ahead digest recording for directory-backed libraries whose composite digest is
+    /// computed across multiple files.
+    func noteOwnLibraryDigest(_ digest: String, at target: URL) {
         updateCleanupHold(alsoRecordAt: target) { hold in
             guard hold.held else { return }
             hold.noteOwn(digest)

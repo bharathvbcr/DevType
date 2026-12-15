@@ -25,6 +25,18 @@ public final class SnippetMatchSnapshot {
     public let nestedResolver: NestedSnippetResolver
     /// Monotonic revision so observers can detect a swap without comparing arrays.
     public let revision: UInt64
+    /// Supported browsers that have at least one enabled URL-scoped snippet in this snapshot.
+    /// Empty when the user has zero URL-scoped snippets, ensuring zero Apple Events calls.
+    public let urlScopedBrowsers: Set<BrowserURLBridge.SupportedBrowser>
+
+    public var hasAnyURLScopedSnippets: Bool { !urlScopedBrowsers.isEmpty }
+
+    /// True only when this snapshot contains at least one enabled URL-scoped snippet that could
+    /// apply to `bundleID` (after PWA canonicalization).
+    public func requiresBrowserURLResolution(for bundleID: String?) -> Bool {
+        guard let browser = BrowserURLBridge.SupportedBrowser(bundleID: bundleID) else { return false }
+        return urlScopedBrowsers.contains(browser)
+    }
 
     /// `frontmostBundleID` is read when a nested reference resolves, not when this snapshot is
     /// built. App scope must not be baked in: one snapshot serves every frontmost app. The
@@ -44,6 +56,15 @@ public final class SnippetMatchSnapshot {
             frontmostBundleID: frontmostBundleID
         )
         self.revision = revision
+
+        var browsers: Set<BrowserURLBridge.SupportedBrowser> = []
+        for snippet in snippets where snippet.enabled && snippet.hasURLScope {
+            for browser in BrowserURLBridge.SupportedBrowser.allCases
+                where snippet.appliesTo(bundleID: browser.bundleID) {
+                browsers.insert(browser)
+            }
+        }
+        self.urlScopedBrowsers = browsers
     }
 
     public static let empty = SnippetMatchSnapshot(snippets: [])

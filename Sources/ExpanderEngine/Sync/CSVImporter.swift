@@ -11,6 +11,7 @@ public enum CSVImporter {
         public var skippedEmptyTrigger: Int
         public var skippedOversized: Int
         public var clearedImagePaths: Int
+        public var diagnostics: [SnippetImporter.ImportDiagnostic]
     }
 
     private enum Schema {
@@ -73,7 +74,8 @@ public enum CSVImporter {
                 sourcePath: url.path,
                 skippedEmptyTrigger: 0,
                 skippedOversized: 0,
-                clearedImagePaths: 0
+                clearedImagePaths: 0,
+                diagnostics: []
             )
         }
 
@@ -91,6 +93,7 @@ public enum CSVImporter {
         var skippedEmptyTrigger = 0
         var skippedOversized = 0
         var clearedImagePaths = 0
+        var diagnostics: [SnippetImporter.ImportDiagnostic] = []
         var totalSnippets = 0
 
         let dataRows: ArraySlice<[String]>
@@ -108,12 +111,20 @@ public enum CSVImporter {
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 let groupName = groupNameRaw.isEmpty ? SnippetDocument.defaultGroupName : groupNameRaw
                 let trigger = unescapeDevTypeField(cell(row, at: 1))
-                guard !trigger.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                    skippedEmptyTrigger += 1
-                    continue
-                }
                 let title = unescapeDevTypeField(cell(row, at: 2))
                 let label = unescapeDevTypeField(cell(row, at: 3))
+                let diagnosticTitle = !label.isEmpty ? label : title
+                guard !trigger.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    skippedEmptyTrigger += 1
+                    diagnostics.append(SnippetImporter.ImportDiagnostic(
+                        trigger: "",
+                        title: diagnosticTitle,
+                        groupName: groupName,
+                        severity: .skipped,
+                        reason: .missingTrigger
+                    ))
+                    continue
+                }
                 let replacement = unescapeDevTypeField(cell(row, at: 4))
                 let caseSensitive = parseBool(unescapeDevTypeField(cell(row, at: 5)), defaultValue: false)
                 let wordBoundary = parseBool(unescapeDevTypeField(cell(row, at: 6)), defaultValue: true)
@@ -129,11 +140,26 @@ public enum CSVImporter {
 
                 if SnippetImporter.SnippetImportLimits.isOversized(trigger: trigger, replacement: replacement) {
                     skippedOversized += 1
+                    diagnostics.append(SnippetImporter.ImportDiagnostic(
+                        trigger: trigger,
+                        title: diagnosticTitle.isEmpty ? trigger : diagnosticTitle,
+                        groupName: groupName,
+                        severity: .skipped,
+                        reason: .oversizedItem
+                    ))
                     continue
                 }
                 if !imagePath.isEmpty {
                     clearedImagePaths += 1
-                    if replacement.isEmpty {
+                    let isImageOnly = replacement.isEmpty
+                    diagnostics.append(SnippetImporter.ImportDiagnostic(
+                        trigger: trigger,
+                        title: diagnosticTitle.isEmpty ? trigger : diagnosticTitle,
+                        groupName: groupName,
+                        severity: isImageOnly ? .skipped : .downgraded,
+                        reason: .externalImageCleared
+                    ))
+                    if isImageOnly {
                         continue
                     }
                 }
@@ -163,21 +189,35 @@ public enum CSVImporter {
 
             case .generic(let triggerIdx, let replacementIdx, let titleIdx, let labelIdx, let groupIdx):
                 let trigger = cell(row, at: triggerIdx).trimmingCharacters(in: .whitespacesAndNewlines)
+                let title = titleIdx.map { cell(row, at: $0).trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
+                let label = labelIdx.map { cell(row, at: $0).trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
+                let rawGroup = groupIdx.map { cell(row, at: $0).trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
+                let groupName = rawGroup.isEmpty ? fallbackGroupName : rawGroup
+                let diagnosticTitle = title.isEmpty ? label : title
                 guard !trigger.isEmpty else {
                     skippedEmptyTrigger += 1
+                    diagnostics.append(SnippetImporter.ImportDiagnostic(
+                        trigger: "",
+                        title: diagnosticTitle,
+                        groupName: groupName,
+                        severity: .skipped,
+                        reason: .missingTrigger
+                    ))
                     continue
                 }
                 let replacement = cell(row, at: replacementIdx)
                 if SnippetImporter.SnippetImportLimits.isOversized(trigger: trigger, replacement: replacement) {
                     skippedOversized += 1
+                    diagnostics.append(SnippetImporter.ImportDiagnostic(
+                        trigger: trigger,
+                        title: diagnosticTitle.isEmpty ? trigger : diagnosticTitle,
+                        groupName: groupName,
+                        severity: .skipped,
+                        reason: .oversizedItem
+                    ))
                     continue
                 }
                 try budget.consumeSnippets(1)
-
-                let title = titleIdx.map { cell(row, at: $0).trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
-                let label = labelIdx.map { cell(row, at: $0).trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
-                let rawGroup = groupIdx.map { cell(row, at: $0).trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
-                let groupName = rawGroup.isEmpty ? fallbackGroupName : rawGroup
 
                 let snippet = SnippetModel(
                     title: title.isEmpty ? (label.isEmpty ? trigger : label) : title,
@@ -193,18 +233,32 @@ public enum CSVImporter {
 
             case .headerlessTextExpander(let hasLabel):
                 let trigger = cell(row, at: 0).trimmingCharacters(in: .whitespacesAndNewlines)
+                let label = hasLabel ? cell(row, at: 2).trimmingCharacters(in: .whitespacesAndNewlines) : ""
                 guard !trigger.isEmpty else {
                     skippedEmptyTrigger += 1
+                    diagnostics.append(SnippetImporter.ImportDiagnostic(
+                        trigger: "",
+                        title: label,
+                        groupName: fallbackGroupName,
+                        severity: .skipped,
+                        reason: .missingTrigger
+                    ))
                     continue
                 }
                 let replacement = cell(row, at: 1)
                 if SnippetImporter.SnippetImportLimits.isOversized(trigger: trigger, replacement: replacement) {
                     skippedOversized += 1
+                    diagnostics.append(SnippetImporter.ImportDiagnostic(
+                        trigger: trigger,
+                        title: label.isEmpty ? trigger : label,
+                        groupName: fallbackGroupName,
+                        severity: .skipped,
+                        reason: .oversizedItem
+                    ))
                     continue
                 }
                 try budget.consumeSnippets(1)
 
-                let label = hasLabel ? cell(row, at: 2).trimmingCharacters(in: .whitespacesAndNewlines) : ""
                 let snippet = SnippetModel(
                     title: label.isEmpty ? trigger : label,
                     label: label,
@@ -230,7 +284,8 @@ public enum CSVImporter {
             sourcePath: url.path,
             skippedEmptyTrigger: skippedEmptyTrigger,
             skippedOversized: skippedOversized,
-            clearedImagePaths: clearedImagePaths
+            clearedImagePaths: clearedImagePaths,
+            diagnostics: diagnostics
         )
     }
 

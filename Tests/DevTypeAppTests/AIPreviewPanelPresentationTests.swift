@@ -539,37 +539,49 @@ final class AIPreviewPanelPresentationTests: XCTestCase {
         content.layoutSubtreeIfNeeded()
     }
 
-    /// Unified diff mode must not keep calling the view "Transformed text" while it shows
-    /// removals and insertions (ported from closed #117); leaving diff mode restores it.
+    private func visibleDiffList(in content: NSView) -> AIPreviewDiffListView? {
+        descendants(of: content)
+            .compactMap { $0 as? AIPreviewDiffListView }
+            .first { !$0.isHiddenOrHasHiddenAncestor }
+    }
+
+    /// Unified diff mode presents the structured change-hunk table labeled as the diff view,
+    /// while leaving diff mode restores the plain result text view labeled "Transformed text".
     func testResultViewAccessibilityLabelFollowsDiffMode() throws {
         LocalizationManager.shared.language = .en
         let loc = LocalizationManager.shared
         let fixture = try diffFixture()
         let resultView = try XCTUnwrap(visibleTextViews(in: fixture.content).first)
         XCTAssertEqual(resultView.accessibilityLabel(), loc.s("ai.preview.result"))
+        XCTAssertNil(visibleDiffList(in: fixture.content))
 
         fixture.diffButton.performClick(nil)
         fixture.content.layoutSubtreeIfNeeded()
-        XCTAssertEqual(resultView.accessibilityLabel(), loc.s("ai.preview.diff.accessibilityLabel"))
+        let diffList = try XCTUnwrap(visibleDiffList(in: fixture.content))
+        XCTAssertEqual(diffList.tableView.accessibilityLabel(), loc.s("ai.preview.diff.accessibilityLabel"))
+        XCTAssertGreaterThan(diffList.tableView.numberOfRows, 0)
 
         selectMode(1, on: fixture.modeControl, in: fixture.content)
+        XCTAssertNil(visibleDiffList(in: fixture.content))
         selectMode(0, on: fixture.modeControl, in: fixture.content)
-        XCTAssertEqual(resultView.accessibilityLabel(), loc.s("ai.preview.diff.accessibilityLabel"))
+        let unifiedAgain = try XCTUnwrap(visibleDiffList(in: fixture.content))
+        XCTAssertEqual(unifiedAgain.tableView.accessibilityLabel(), loc.s("ai.preview.diff.accessibilityLabel"))
 
         fixture.diffButton.performClick(nil)
         fixture.content.layoutSubtreeIfNeeded()
+        XCTAssertNil(visibleDiffList(in: fixture.content))
         XCTAssertEqual(resultView.accessibilityLabel(), loc.s("ai.preview.result"))
     }
 
-    /// Switching diff modes hides the text view that may hold focus; focus must land on the
+    /// Switching diff modes hides the pane that may hold focus; focus must land on the
     /// pane that is now on screen, never stay parked in a hidden view.
     func testSwitchingDiffModesMovesFocusToAVisiblePane() throws {
         LocalizationManager.shared.language = .en
         let fixture = try diffFixture()
-        let unifiedView = try XCTUnwrap(visibleTextViews(in: fixture.content).first)
         fixture.diffButton.performClick(nil)
         fixture.content.layoutSubtreeIfNeeded()
-        fixture.panel.makeFirstResponder(unifiedView)
+        let diffList = try XCTUnwrap(visibleDiffList(in: fixture.content))
+        fixture.panel.makeFirstResponder(diffList.tableView)
 
         selectMode(1, on: fixture.modeControl, in: fixture.content)
         let splitResponder = try XCTUnwrap(fixture.panel.firstResponder as? NSTextView)
@@ -577,8 +589,8 @@ final class AIPreviewPanelPresentationTests: XCTestCase {
         XCTAssertTrue(visibleTextViews(in: fixture.content).contains { $0 === splitResponder })
 
         selectMode(0, on: fixture.modeControl, in: fixture.content)
-        let unifiedResponder = try XCTUnwrap(fixture.panel.firstResponder as? NSTextView)
-        XCTAssertTrue(unifiedResponder === unifiedView, "focus left in a hidden side-by-side pane")
+        let unifiedResponder = try XCTUnwrap(fixture.panel.firstResponder as? NSTableView)
+        XCTAssertTrue(unifiedResponder === diffList.tableView, "focus left in a hidden side-by-side pane")
     }
 
     /// In side-by-side mode ⌘C reads the focused pane's selection: a selection left in the
@@ -618,5 +630,183 @@ final class AIPreviewPanelPresentationTests: XCTestCase {
         transformed.setSelectedRange(NSRange(location: 0, length: 3))
         try commandC()
         XCTAssertEqual(fixture.copied().count, 1, "a selection in the focused pane goes to the text system's copy")
+    }
+
+    // MARK: - Header menu synchronization
+
+    private func popups(in panel: NSPanel) throws -> (tone: NSPopUpButton, kind: NSPopUpButton) {
+        let views = descendants(of: try XCTUnwrap(panel.contentView))
+        let popups = views.compactMap { $0 as? NSPopUpButton }
+        let tone = try XCTUnwrap(popups.first { $0.action == NSSelectorFromString("toneChanged") })
+        let kind = try XCTUnwrap(popups.first { $0.action == NSSelectorFromString("kindChanged") })
+        return (tone, kind)
+    }
+
+    /// `.custom` is absent from `AITransformKind.builtInPalette`, so the kind menu must prepend
+    /// and select it rather than falling back to Proofread, and switching away and back must keep
+    /// the user's authored instructions intact.
+    func testCustomTransformSelectsCustomInKindMenuAndPreservesAuthoredInstructions() throws {
+        LocalizationManager.shared.language = .en
+        let loc = LocalizationManager.shared
+        var recordedCalls: [(kind: AITransformKind, instructions: String?)] = []
+
+        AIPreviewPanel.present(
+            input: "Original input text",
+            kind: .custom,
+            sourceApp: nil,
+            customInstructions: "Translate into haiku",
+            clipboardWriter: { _ in true },
+            onReplace: { _, _ in XCTFail("Presenting a preview must never replace on its own") },
+            generationRunner: { kind, _, instructions, _, _, _, _ in
+                recordedCalls.append((kind, instructions))
+                return AITransformDiscardHandle.unattached()
+            }
+        )
+
+        let panel = try openPanel()
+        let (tonePopup, kindPopup) = try popups(in: panel)
+
+        XCTAssertTrue(kindPopup.isEnabled)
+        XCTAssertTrue(tonePopup.isEnabled)
+        XCTAssertEqual(kindPopup.selectedItem?.representedObject as? String, AITransformKind.custom.rawValue)
+        XCTAssertEqual(kindPopup.selectedItem?.title, loc.s(AITransformKind.custom.localizationKey))
+        XCTAssertEqual(recordedCalls.count, 1)
+        XCTAssertEqual(recordedCalls.last?.kind, .custom)
+        XCTAssertEqual(recordedCalls.last?.instructions, "Translate into haiku")
+
+        // Switch to a built-in kind, then back to Custom — authored instructions must survive.
+        let rewriteIndex = try XCTUnwrap(
+            kindPopup.itemArray.firstIndex { $0.representedObject as? String == AITransformKind.rewrite.rawValue }
+        )
+        kindPopup.selectItem(at: rewriteIndex)
+        _ = kindPopup.target?.perform(kindPopup.action, with: kindPopup)
+        XCTAssertEqual(recordedCalls.count, 2)
+        XCTAssertEqual(recordedCalls.last?.kind, .rewrite)
+
+        let customIndex = try XCTUnwrap(
+            kindPopup.itemArray.firstIndex { $0.representedObject as? String == AITransformKind.custom.rawValue }
+        )
+        kindPopup.selectItem(at: customIndex)
+        _ = kindPopup.target?.perform(kindPopup.action, with: kindPopup)
+        XCTAssertEqual(recordedCalls.count, 3)
+        XCTAssertEqual(recordedCalls.last?.kind, .custom)
+        XCTAssertEqual(recordedCalls.last?.instructions, "Translate into haiku")
+    }
+
+    /// When the on-device model is unavailable, `kindPopup` must list only local transforms and
+    /// disable itself when only one transform is available.
+    func testOfflinePreviewRestrictsKindMenuToLocalKindsAndDisablesSingleItemMenu() throws {
+        LocalizationManager.shared.language = .en
+        let expectedLocalKinds = AITransformKind.palette(modelAvailable: false)
+
+        AIPreviewPanel.present(
+            input: "# Heading\n\n**bold** body",
+            kind: .removeMarkdown,
+            sourceApp: nil,
+            modelAvailable: false,
+            clipboardWriter: { _ in true },
+            onReplace: { _, _ in XCTFail("Presenting a preview must never replace on its own") }
+        )
+
+        let panel = try openPanel()
+        let (tonePopup, kindPopup) = try popups(in: panel)
+        let menuKinds = kindPopup.itemArray.compactMap { $0.representedObject as? String }
+
+        XCTAssertEqual(menuKinds, expectedLocalKinds.map(\.rawValue))
+        XCTAssertEqual(kindPopup.selectedItem?.representedObject as? String, AITransformKind.removeMarkdown.rawValue)
+        XCTAssertEqual(kindPopup.isEnabled, expectedLocalKinds.count > 1)
+        XCTAssertFalse(tonePopup.isEnabled)
+    }
+
+    /// Local transforms ignore tone presets, so `tonePopup` must be disabled for `.removeMarkdown`,
+    /// toggle with `kindChanged`, and never re-run `AILocalTransform.run` on tone events.
+    func testLocalTransformDisablesToneMenuAndIgnoresToneEvents() throws {
+        LocalizationManager.shared.language = .en
+        var announcements: [String] = []
+
+        AIPreviewPanel.present(
+            input: "# Heading\n\n**bold** body",
+            kind: .removeMarkdown,
+            sourceApp: nil,
+            modelAvailable: false,
+            clipboardWriter: { _ in true },
+            onReplace: { _, _ in XCTFail("Presenting a preview must never replace on its own") },
+            onAnnouncement: { message, _ in announcements.append(message) }
+        )
+
+        let panel = try openPanel()
+        let (tonePopup, _) = try popups(in: panel)
+        XCTAssertFalse(tonePopup.isEnabled)
+
+        let countBeforeToneEvent = announcements.count
+        tonePopup.selectItem(at: 1)
+        _ = tonePopup.target?.perform(tonePopup.action, with: tonePopup)
+        XCTAssertEqual(
+            announcements.count,
+            countBeforeToneEvent,
+            "Tone events must not re-run a local transform"
+        )
+        AIPreviewPanel.close()
+
+        // Switching from a model-backed kind to `.removeMarkdown` and back toggles tone availability.
+        var modelRuns = 0
+        AIPreviewPanel.present(
+            input: "# Heading\n\n**bold** body",
+            kind: .rewrite,
+            sourceApp: nil,
+            modelAvailable: true,
+            clipboardWriter: { _ in true },
+            onReplace: { _, _ in XCTFail("Presenting a preview must never replace on its own") },
+            generationRunner: { _, _, _, _, _, _, _ in
+                modelRuns += 1
+                return AITransformDiscardHandle.unattached()
+            }
+        )
+
+        let modelPanel = try openPanel()
+        let (modelTonePopup, modelKindPopup) = try popups(in: modelPanel)
+        XCTAssertTrue(modelTonePopup.isEnabled)
+        XCTAssertEqual(modelRuns, 1)
+
+        let localIndex = try XCTUnwrap(
+            modelKindPopup.itemArray.firstIndex { $0.representedObject as? String == AITransformKind.removeMarkdown.rawValue }
+        )
+        modelKindPopup.selectItem(at: localIndex)
+        _ = modelKindPopup.target?.perform(modelKindPopup.action, with: modelKindPopup)
+        XCTAssertFalse(modelTonePopup.isEnabled)
+
+        let rewriteIndex = try XCTUnwrap(
+            modelKindPopup.itemArray.firstIndex { $0.representedObject as? String == AITransformKind.rewrite.rawValue }
+        )
+        modelKindPopup.selectItem(at: rewriteIndex)
+        _ = modelKindPopup.target?.perform(modelKindPopup.action, with: modelKindPopup)
+        XCTAssertTrue(modelTonePopup.isEnabled)
+        XCTAssertEqual(modelRuns, 2)
+    }
+
+    /// Integration (#165 + #228): `resolvePromptAndRun` is the coordinator every picker
+    /// now runs through, so it must forward the caller's model availability to the preview
+    /// rather than letting the panel fall back to a synchronous probe of its own.
+    func testPromptCoordinatorForwardsModelAvailabilityToPreviewMenus() throws {
+        LocalizationManager.shared.language = .en
+        let expectedLocalKinds = AITransformKind.palette(modelAvailable: false)
+
+        AITransformFlow.resolvePromptAndRun(
+            input: "# Heading\n\n**bold** body",
+            picked: AIActionSelection(kind: .removeMarkdown),
+            sourceApp: nil,
+            forcePreview: true,
+            replacing: nil,
+            modelAvailable: false,
+            nestedSnippetLookup: { _ in nil },
+            clipboardText: nil,
+            onInject: { _, _, _ in XCTFail("Presenting a preview must never replace on its own") }
+        )
+
+        let panel = try openPanel()
+        let (tonePopup, kindPopup) = try popups(in: panel)
+        let menuKinds = kindPopup.itemArray.compactMap { $0.representedObject as? String }
+        XCTAssertEqual(menuKinds, expectedLocalKinds.map(\.rawValue))
+        XCTAssertFalse(tonePopup.isEnabled)
     }
 }
