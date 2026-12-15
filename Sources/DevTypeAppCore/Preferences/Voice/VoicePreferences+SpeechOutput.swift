@@ -149,7 +149,7 @@ extension VoicePreferencesViewController {
             speechCard.bottomAnchor.constraint(equalTo: bodyStack.bottomAnchor, constant: 14)
         ])
 
-        applySpeechEnabledPresentation(isEnabled: VoicePreferences.isSpeechSynthesisEnabled)
+        applySpeechEnabledPresentation(isEnabled: isSpeechSynthesisEnabledForPreview)
         return speechCard
     }
 
@@ -269,7 +269,7 @@ extension VoicePreferencesViewController {
     }
 
     func reloadSpeechOutputControls() {
-        let isEnabled = VoicePreferences.isSpeechSynthesisEnabled
+        let isEnabled = isSpeechSynthesisEnabledForPreview
         applySpeechEnabledPresentation(isEnabled: isEnabled)
 
         let voices = VoiceResolutionPolicy.shared.admittedDescriptors(
@@ -383,6 +383,17 @@ extension VoicePreferencesViewController {
         }
     }
 
+    /// The controller that owns preview playback. Read Aloud's enabled policy is read and written
+    /// through it, so a preview obeys the same provider as live speech.
+    private var speechPreviewOwningController: VoiceSpeechController {
+        (speechSynthesizer as? SpeechPreviewControllerOwning)?.owningSpeechController
+            ?? VoiceSpeechController.shared
+    }
+
+    private var isSpeechSynthesisEnabledForPreview: Bool {
+        speechPreviewOwningController.isSpeechSynthesisEnabled
+    }
+
     func stopSpeechPreview() {
         speechPreviewRestartWorkItem?.cancel()
         speechPreviewRestartWorkItem = nil
@@ -391,7 +402,7 @@ extension VoicePreferencesViewController {
     }
 
     func startSpeechPreview() {
-        guard VoicePreferences.isSpeechSynthesisEnabled else {
+        guard isSpeechSynthesisEnabledForPreview else {
             stopSpeechPreview()
             return
         }
@@ -443,7 +454,7 @@ extension VoicePreferencesViewController {
         speechPreviewRestartWorkItem?.cancel()
         speechPreviewRestartWorkItem = nil
 
-        guard VoicePreferences.isSpeechSynthesisEnabled, speechSynthesizer.isSpeaking else {
+        guard isSpeechSynthesisEnabledForPreview, speechSynthesizer.isSpeaking else {
             return
         }
 
@@ -455,7 +466,7 @@ extension VoicePreferencesViewController {
         let workItem = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.speechPreviewRestartWorkItem = nil
-            guard VoicePreferences.isSpeechSynthesisEnabled, self.speechSynthesizer.isSpeaking else {
+            guard isSpeechSynthesisEnabledForPreview, self.speechSynthesizer.isSpeaking else {
                 return
             }
             self.startSpeechPreview()
@@ -493,9 +504,7 @@ extension VoicePreferencesViewController {
 
     @objc func voiceSpeechEnabledSwitchChanged(_ sender: NSSwitch) {
         let isEnabled = sender.state == .on
-        let controller = (speechSynthesizer as? SpeechPreviewControllerOwning)?.owningSpeechController
-            ?? VoiceSpeechController.shared
-        controller.setSpeechSynthesisEnabled(isEnabled)
+        speechPreviewOwningController.setSpeechSynthesisEnabled(isEnabled)
         if !isEnabled {
             stopSpeechPreview()
         }
@@ -550,7 +559,7 @@ extension VoicePreferencesViewController {
     }
 
     @objc func voiceSpeechPreviewButtonTapped() {
-        guard VoicePreferences.isSpeechSynthesisEnabled else {
+        guard isSpeechSynthesisEnabledForPreview else {
             stopSpeechPreview()
             return
         }

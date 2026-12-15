@@ -1099,4 +1099,85 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
         XCTAssertEqual(coordinatorState, .idle)
         XCTAssertEqual(observedEnabled.values, [false])
     }
+
+    func testPreviewObeysTheOwningControllersReadAloudPolicyRatherThanRawPreferences() async throws {
+        VoicePreferences.isSpeechSynthesisEnabled = true
+        let backend = PreviewTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { nil },
+            isEnabledProvider: { false },
+            setEnabledHandler: { _ in },
+            notificationCenter: NotificationCenter()
+        )
+        let previewSynth = speechController.makePreviewSynthesizer(
+            availableVoicesProvider: { backend.availableVoices() }
+        )
+        let controller = VoicePreferencesViewController(speechSynthesizer: previewSynth)
+        _ = controller.view
+        controller.reload()
+
+        controller.voiceSpeechPreviewButtonTapped()
+        try await Task.sleep(nanoseconds: 80_000_000)
+
+        XCTAssertEqual(backend.speakCount, 0, "Read Aloud off in the owning controller must refuse previews")
+        XCTAssertFalse(previewSynth.isSpeaking)
+        XCTAssertEqual(
+            try XCTUnwrap(controller.voiceSpeechPreviewButton).title,
+            LocalizationManager.shared.s("prefs.voice.speech.preview")
+        )
+    }
+
+    func testRestartingACoordinatorBackedPreviewKeepsThePreviewButtonInItsStopState() async throws {
+        VoicePreferences.isSpeechSynthesisEnabled = true
+        let backend = PreviewTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { nil }
+        )
+        let previewSynth = speechController.makePreviewSynthesizer(
+            availableVoicesProvider: { backend.availableVoices() }
+        )
+        let controller = VoicePreferencesViewController(speechSynthesizer: previewSynth)
+        _ = controller.view
+        controller.reload()
+        let stopTitle = LocalizationManager.shared.s("prefs.voice.speech.stopPreview")
+
+        controller.voiceSpeechPreviewButtonTapped()
+        let firstDeadline = Date().addingTimeInterval(3)
+        while backend.speakCount < 1 && Date() < firstDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(backend.speakCount, 1)
+        XCTAssertEqual(try XCTUnwrap(controller.voiceSpeechPreviewButton).title, stopTitle)
+
+        // The restarted preview preempts the earlier preview handle; that preemption must not be
+        // reported as the preview ending.
+        controller.restartSpeechPreviewIfActive(debounced: false)
+        let restartDeadline = Date().addingTimeInterval(3)
+        while backend.speakCount < 2 && Date() < restartDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        // Let the preemption of the first handle and any main-queue observer delivery land.
+        try await Task.sleep(nanoseconds: 100_000_000)
+
+        XCTAssertEqual(backend.speakCount, 2)
+        XCTAssertTrue(previewSynth.isSpeaking)
+        XCTAssertEqual(try XCTUnwrap(controller.voiceSpeechPreviewButton).title, stopTitle)
+
+        controller.stopSpeechPreview()
+        try await Task.sleep(nanoseconds: 80_000_000)
+    }
 }
