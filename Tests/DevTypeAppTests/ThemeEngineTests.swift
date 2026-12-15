@@ -826,7 +826,12 @@ final class ThemeEngineTests: XCTestCase {
         XCTAssertTrue(streamingIndicator.isHidden)
 
         try XCTUnwrap(deliverPartial)("First streamed chunk")
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        // The partial is delivered asynchronously on the main queue; wait for its effect with a
+        // bounded deadline instead of a fixed 50 ms turn, which a loaded host can outrun.
+        let partialDeadline = Date().addingTimeInterval(5)
+        while !(primarySpinner.isHidden && !streamingIndicator.isHidden), Date() < partialDeadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
 
         XCTAssertTrue(primarySpinner.isHidden)
         XCTAssertFalse(streamingIndicator.isHidden)
@@ -837,7 +842,10 @@ final class ThemeEngineTests: XCTestCase {
         XCTAssertFalse(streamingIndicator.isHidden)
 
         try XCTUnwrap(deliverCompletion)(.success("First streamed chunk complete"))
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+        let completionDeadline = Date().addingTimeInterval(5)
+        while !streamingIndicator.isHidden, Date() < completionDeadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
 
         XCTAssertTrue(primarySpinner.isHidden)
         XCTAssertTrue(streamingIndicator.isHidden)
