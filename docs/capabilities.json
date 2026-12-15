@@ -37,5 +37,45 @@
       { "id": "macOSTextReplacement", "name": "macOS Text Replacements" },
       { "id": "batch", "name": "Multiple Sources" }
     ]
+  },
+  "onboardingSteps": {
+    "count": 4,
+    "steps": [
+      { "id": "welcome", "title": "Welcome" },
+      { "id": "inputMonitoring", "title": "Input Monitoring" },
+      { "id": "accessibilityAndPost", "title": "Accessibility + Post Events" },
+      { "id": "done", "title": "Done" }
+    ]
+  },
+  "parameterizedTriggers": {
+    "maxCompiled": 128,
+    "maxSlots": 2,
+    "minPrefixLength": 2,
+    "slotKinds": ["digits", "word", "alnum", "any"]
+  },
+  "updates": {
+    "automaticCheckDefault": true,
+    "automaticCheckOptOut": true,
+    "checkIntervalHours": 24,
+    "telemetry": false,
+    "inAppInstall": true,
+    "requiresUserConfirmation": true,
+    "sha256Verified": true,
+    "notarizationVerified": true,
+    "rollbackSupported": true
+  },
+  "releaseSigning": {
+    "developerIdSigned": true,
+    "appleNotarized": true,
+    "stapled": true,
+    "slsaProvenanceAttested": true,
+    "requiredSecrets": [
+      "APPLE_DEVELOPER_ID_CERT_P12_BASE64",
+      "APPLE_DEVELOPER_ID_CERT_PASSWORD",
+      "APPLE_KEYCHAIN_PASSWORD",
+      "APPLE_NOTARY_KEY_ID",
+      "APPLE_NOTARY_ISSUER_ID",
+      "APPLE_NOTARY_API_KEY_P8_BASE64"
+    ]
   }
 }

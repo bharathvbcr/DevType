@@ -83,10 +83,10 @@ public enum PaletteCommandAction: Equatable, Sendable {
     /// (dispatch) so visible copy-mode rows and execution behavior cannot drift apart.
     public var isAvailableInCopyMode: Bool {
         switch self {
-        case .date, .clipboard, .generate, .insert, .navigate, .openTranscriptionStudio:
+        case .date, .clipboard, .generate, .insert, .navigate, .openTranscriptionStudio,
+             .togglePauseSpeaking, .stopSpeaking:
             return true
-        case .ai, .aiCustom, .textOp, .count, .undoAI, .voiceDictation,
-             .speakSelection, .stopSpeaking, .togglePauseSpeaking:
+        case .ai, .aiCustom, .textOp, .count, .undoAI, .voiceDictation, .speakSelection:
             return false
         }
     }

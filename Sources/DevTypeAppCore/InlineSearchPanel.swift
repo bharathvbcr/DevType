@@ -92,6 +92,8 @@ enum InlineSearchPanel {
         case copyText(String)
         case navigate(PaletteNavigateAction)
         case openTranscriptionStudio
+        case togglePauseSpeaking
+        case stopSpeaking
         case ignore
     }
 
@@ -109,8 +111,11 @@ enum InlineSearchPanel {
             return .navigate(target)
         case .openTranscriptionStudio:
             return .openTranscriptionStudio
-        case .ai, .aiCustom, .textOp, .count, .undoAI, .voiceDictation,
-             .speakSelection, .stopSpeaking, .togglePauseSpeaking:
+        case .togglePauseSpeaking:
+            return .togglePauseSpeaking
+        case .stopSpeaking:
+            return .stopSpeaking
+        case .ai, .aiCustom, .textOp, .count, .undoAI, .voiceDictation, .speakSelection:
             return .ignore
         }
     }

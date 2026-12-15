@@ -220,6 +220,8 @@ public struct BaselineBenchmarkReport: Codable, Equatable, Sendable {
     public var surfaces: [SurfaceBenchmarkResult]
     public var memory: MemoryMetrics
     public var summary: BenchmarkSummary
+    public var liveExpansions: [LiveExpansionScenarioResult]?
+    public var metrics: [String: LiveBenchmarkMetric]?
 
     public init(
         schemaVersion: Int = BaselineBenchmarkReport.currentSchemaVersion,
@@ -232,7 +234,9 @@ public struct BaselineBenchmarkReport: Codable, Equatable, Sendable {
         thresholds: GateThresholds,
         surfaces: [SurfaceBenchmarkResult],
         memory: MemoryMetrics,
-        summary: BenchmarkSummary
+        summary: BenchmarkSummary,
+        liveExpansions: [LiveExpansionScenarioResult]? = nil,
+        metrics: [String: LiveBenchmarkMetric]? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.generatedAt = generatedAt
@@ -245,6 +249,8 @@ public struct BaselineBenchmarkReport: Codable, Equatable, Sendable {
         self.surfaces = surfaces
         self.memory = memory
         self.summary = summary
+        self.liveExpansions = liveExpansions
+        self.metrics = metrics
     }
 
     public func encodedJSON() throws -> Data {
