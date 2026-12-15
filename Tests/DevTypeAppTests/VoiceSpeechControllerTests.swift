@@ -1537,4 +1537,97 @@ final class VoiceSpeechControllerTests: XCTestCase {
         let coordState = await coordinator.currentState
         XCTAssertEqual(coordState, .idle)
     }
+
+    func testMidUtteranceRouteFailureFailsTheActiveHandleAndReleasesOwnership() async throws {
+        _ = NSApplication.shared
+        defer { DevTypeAccessibility.setSpeechPlaybackActive(false, source: "voiceSpeechController") }
+
+        let inspector = MutableOutputInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: AppTestSpeechBackend(),
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makeArbitrator(outputInspector: inspector),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" },
+            routeRecoveryDebounceNanoseconds: 10_000_000,
+            maximumRouteRecoveryAttempts: 2
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud },
+            activityPublisher: { _ in }
+        )
+
+        let handle = speechController.startPlayback("Utterance whose output device disappears")
+        await handle.startupTask.value
+        await yieldMainActor(for: 0.08)
+        XCTAssertEqual(handle.state, .speaking)
+
+        inspector.emitRouteChange(AudioDeviceRoute(deviceID: nil, transportType: nil))
+        let deadline = Date().addingTimeInterval(2)
+        while await coordinator.currentState != .idle && Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        await yieldMainActor(for: 0.1)
+
+        XCTAssertEqual(
+            handle.state,
+            .failed(.outputDeviceUnavailable),
+            "A mid-utterance failure must fail the owning handle, not finish it"
+        )
+        XCTAssertFalse(speechController.isSpeaking)
+        XCTAssertTrue(hud.isVisible, "The .idle that follows the failure must not hide the error notice")
+    }
+
+    func testDisablingReadAloudFinishesTheActiveHandleSynchronously() async {
+        _ = NSApplication.shared
+        defer { DevTypeAccessibility.setSpeechPlaybackActive(false, source: "voiceSpeechController") }
+
+        final class EnabledFlag: @unchecked Sendable {
+            private let lock = UnfairLock()
+            private var value = true
+            var isEnabled: Bool {
+                get { lock.withLock { value } }
+                set { lock.withLock { value = newValue } }
+            }
+        }
+        let flag = EnabledFlag()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: AppTestSpeechBackend(),
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { flag.isEnabled },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud },
+            isEnabledProvider: { flag.isEnabled },
+            setEnabledHandler: { flag.isEnabled = $0 },
+            notificationCenter: NotificationCenter()
+        )
+
+        let handle = speechController.startPlayback("Live utterance while Read Aloud turns off")
+        await handle.startupTask.value
+        await yieldMainActor(for: 0.08)
+        XCTAssertEqual(handle.state, .speaking)
+        XCTAssertTrue(hud.isVisible)
+
+        speechController.setSpeechSynthesisEnabled(false)
+
+        // Checked before any suspension: disabling releases the handle on the calling thread.
+        XCTAssertEqual(handle.state, .finished)
+        XCTAssertFalse(speechController.isSpeaking)
+        XCTAssertFalse(hud.isVisible)
+
+        await yieldMainActor(for: 0.1)
+        let coordState = await coordinator.currentState
+        XCTAssertEqual(coordState, .idle)
+        XCTAssertEqual(handle.state, .finished)
+    }
 }
