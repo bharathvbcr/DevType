@@ -1015,14 +1015,21 @@ public enum SnippetImporter {
     // MARK: - Detection
 
     /// Candidate library locations from all supported sources, TextExpander first.
-    public static func detectedSources() -> [DetectedSource] {
+    ///
+    /// Only sources a user can pick in the import panel are listed, and detection must stay
+    /// cheap: the import panel calls this on the main thread. The KeyboardServices
+    /// `TextReplacements.db` is therefore not listed — opening it is a SQLite read, and the panel
+    /// cannot import a `.db` file anyway; live Text Replacements import reads it directly
+    /// (`prepareLiveMacOSTextReplacementImport`).
+    public static func detectedSources(
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> [DetectedSource] {
         var sources: [DetectedSource] = TEImporter.detectDataFolders()
             .map { DetectedSource(kind: .textExpander, url: $0) }
         sources.append(contentsOf: EspansoImporter.detectConfigRoots()
             .map { DetectedSource(kind: .espanso, url: $0) })
-        if let macOSSourceURL = MacOSTextReplacementImporter.detectKeyboardServicesDatabaseURL()
-            ?? MacOSTextReplacementImporter.detectGlobalPreferencesURL() {
-            sources.append(DetectedSource(kind: .macOSTextReplacement, url: macOSSourceURL))
+        if let macOSPrefsURL = MacOSTextReplacementImporter.detectGlobalPreferencesURL(homeDirectory: homeDirectory) {
+            sources.append(DetectedSource(kind: .macOSTextReplacement, url: macOSPrefsURL))
         }
         return sources
     }

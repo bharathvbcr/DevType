@@ -649,4 +649,75 @@ final class MacOSTextReplacementImporterTests: XCTestCase {
             }
         }
     }
+
+    /// The import panel calls `detectedSources()` on the main thread and opens at the first
+    /// source's folder. #305 listed the KeyboardServices database there, which meant a SQLite open
+    /// on the main thread and a panel opened at a `.db` the panel cannot import.
+    func testImportPanelDetectionNeverOpensOrListsTheKeyboardServicesDatabase() throws {
+        let dir = try makeTempDir("panel-detection")
+        defer { removeTempDir(dir) }
+        let dbURL = MacOSTextReplacementImporter.keyboardServicesDatabaseURL(homeDirectory: dir)
+        try writeKeyboardServicesDatabase(
+            rows: [(shortcut: "omw", phrase: "On my way!", wasDeleted: 0)],
+            to: dbURL
+        )
+        XCTAssertEqual(MacOSTextReplacementImporter.detectKeyboardServicesDatabaseURL(homeDirectory: dir), dbURL)
+
+        let sources = SnippetImporter.detectedSources(homeDirectory: dir)
+        XCTAssertFalse(sources.contains { $0.url.lastPathComponent == dbURL.lastPathComponent }, "\(sources)")
+        XCTAssertFalse(sources.contains { $0.url.path.contains("/KeyboardServices") }, "\(sources)")
+    }
+
+    /// #305 read every KeyboardServices row into memory before the import budget was charged.
+    /// The read is now capped by the remaining snippet budget (one extra row proves it is
+    /// exceeded) and by the remaining byte budget, so rows that parsing would skip still count.
+    func testLiveKeyboardServicesReadIsBoundedByTheImportBudget() throws {
+        let dir = try makeTempDir("live-sqlite-bounds")
+        defer { removeTempDir(dir) }
+        let dbURL = MacOSTextReplacementImporter.keyboardServicesDatabaseURL(homeDirectory: dir)
+        let noFallback: () -> [String: Any]? = { nil }
+        let missingPrefs = dir.appendingPathComponent("missing.plist")
+
+        // Four rows that parsing would skip (no shortcut) plus one valid row: over a three-row cap.
+        try writeKeyboardServicesDatabase(
+            rows: (0..<4).map { (shortcut: Optional(""), phrase: Optional("skip \($0)"), wasDeleted: Optional(0)) }
+                + [(shortcut: "ok", phrase: "Fine", wasDeleted: 0)],
+            to: dbURL
+        )
+        let threeSnippets = SnippetImporter.ResourceLimits(maxFileCount: 10, maxAggregateBytes: 1_000_000, maxSnippetCount: 3)
+        XCTAssertThrowsError(try SnippetImporter.prepareLiveMacOSTextReplacementImport(
+            keyboardServicesDatabaseURL: dbURL,
+            domainProvider: noFallback,
+            globalPreferencesURL: missingPrefs,
+            limits: threeSnippets
+        )) { error in
+            XCTAssertEqual(error as? SnippetImporter.ImportError, .resourceLimitExceeded(.snippetCount))
+        }
+
+        // Within the snippet cap the same rows import.
+        let fiveSnippets = SnippetImporter.ResourceLimits(maxFileCount: 10, maxAggregateBytes: 1_000_000, maxSnippetCount: 5)
+        let plan = try SnippetImporter.prepareLiveMacOSTextReplacementImport(
+            keyboardServicesDatabaseURL: dbURL,
+            domainProvider: noFallback,
+            globalPreferencesURL: missingPrefs,
+            limits: fiveSnippets
+        )
+        XCTAssertEqual(plan.snippetCount, 1)
+
+        // Row text beyond the byte budget is refused while reading.
+        try FileManager.default.removeItem(at: dbURL)
+        try writeKeyboardServicesDatabase(
+            rows: [(shortcut: "big", phrase: String(repeating: "x", count: 4_096), wasDeleted: 0)],
+            to: dbURL
+        )
+        let smallBytes = SnippetImporter.ResourceLimits(maxFileCount: 10, maxAggregateBytes: 256, maxSnippetCount: 100)
+        XCTAssertThrowsError(try SnippetImporter.prepareLiveMacOSTextReplacementImport(
+            keyboardServicesDatabaseURL: dbURL,
+            domainProvider: noFallback,
+            globalPreferencesURL: missingPrefs,
+            limits: smallBytes
+        )) { error in
+            XCTAssertEqual(error as? SnippetImporter.ImportError, .resourceLimitExceeded(.aggregateBytes))
+        }
+    }
 }

@@ -67,7 +67,7 @@ public enum MacOSTextReplacementImporter {
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
     ) -> URL? {
         let dbURL = keyboardServicesDatabaseURL(homeDirectory: homeDirectory)
-        guard let items = readKeyboardServicesItems(at: dbURL, limit: 1), !items.isEmpty else {
+        guard let items = try? readKeyboardServicesItems(at: dbURL, rowLimit: 1), !items.isEmpty else {
             return nil
         }
         return dbURL
@@ -203,7 +203,19 @@ public enum MacOSTextReplacementImporter {
         budget: SnippetImporter.ResourceBudget
     ) throws -> ImportResult {
         let dbURL = keyboardServicesDatabaseURL ?? Self.keyboardServicesDatabaseURL()
-        if let rows = readKeyboardServicesItems(at: dbURL), !rows.isEmpty {
+        // Bound the read by the import budget before any row is materialized: one row past the
+        // remaining snippet budget proves the database is over it, and row text counts against
+        // the remaining byte budget while it is read.
+        let remainingSnippets = max(0, budget.limits.maxSnippetCount - budget.snippetCount)
+        let remainingBytes = max(0, budget.limits.maxAggregateBytes - budget.aggregateBytes)
+        if let rows = try readKeyboardServicesItems(
+            at: dbURL,
+            rowLimit: remainingSnippets + 1,
+            maxTextBytes: remainingBytes
+        ), !rows.isEmpty {
+            guard rows.count <= remainingSnippets else {
+                throw SnippetImporter.ImportError.resourceLimitExceeded(.snippetCount)
+            }
             try budget.registerVirtualEntry("macos-text-replacements:keyboard-services")
             let sqliteResult = try parseItems(
                 rows,
@@ -256,10 +268,14 @@ public enum MacOSTextReplacementImporter {
 
     // MARK: - KeyboardServices SQLite Reader
 
+    /// Reads active rows, at most `rowLimit`. Returns `nil` when the database is absent or
+    /// unreadable; throws `resourceLimitExceeded(.aggregateBytes)` once the shortcut and phrase
+    /// text read so far exceeds `maxTextBytes`.
     private static func readKeyboardServicesItems(
         at url: URL,
-        limit: Int? = nil
-    ) -> [[String: Any]]? {
+        rowLimit: Int,
+        maxTextBytes: Int = Int.max
+    ) throws -> [[String: Any]]? {
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory),
               !isDirectory.boolValue else {
@@ -280,7 +296,7 @@ public enum MacOSTextReplacementImporter {
         _ = sqlite3_busy_timeout(db, sqliteBusyTimeoutMilliseconds)
 
         let baseSQL = "SELECT ZSHORTCUT, ZPHRASE FROM ZTEXTREPLACEMENTENTRY WHERE COALESCE(ZWASDELETED, 0) = 0"
-        let sql = limit.map { "\(baseSQL) LIMIT \($0)" } ?? baseSQL
+        let sql = "\(baseSQL) LIMIT \(max(0, rowLimit))"
 
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK,
@@ -292,9 +308,17 @@ public enum MacOSTextReplacementImporter {
         }
 
         var rows: [[String: Any]] = []
+        var textBytes = 0
         while true {
             let stepResult = sqlite3_step(statement)
             if stepResult == SQLITE_ROW {
+                // sqlite3_column_bytes is the stored length, so an oversized row is refused
+                // before its text is copied into a Swift string.
+                let rowBytes = Int(sqlite3_column_bytes(statement, 0)) + Int(sqlite3_column_bytes(statement, 1))
+                guard rowBytes <= maxTextBytes - textBytes else {
+                    throw SnippetImporter.ImportError.resourceLimitExceeded(.aggregateBytes)
+                }
+                textBytes += rowBytes
                 var entry: [String: Any] = [:]
                 if let shortcut = sqliteColumnText(statement, column: 0) {
                     entry["shortcut"] = shortcut
