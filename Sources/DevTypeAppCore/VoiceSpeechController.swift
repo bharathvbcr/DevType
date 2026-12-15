@@ -99,6 +99,12 @@ public final class VoiceSpeechController: @unchecked Sendable {
     private var pendingHandles: [UUID: SpeechPlaybackHandle] = [:]
     private var activeGeneration: SessionGeneration?
     private var isPlaybackPaused = false
+    /// What the Voice HUD last presented for the active handle, so steady-state `.speaking`
+    /// progress patches the highlight in place instead of re-laying out the HUD.
+    private var hudPresentedHandleID: UUID?
+    private var hudPresentedGeneration: SessionGeneration?
+    private var hudPresentedPaused = false
+    private var hudPresentedVoiceName: String = ""
     private var wiringTask: Task<Void, Never>?
     private var stateObservers: [UUID: (SpeechPlaybackState) -> Void] = [:]
 
@@ -414,6 +420,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
                     let before = self.currentPlaybackStateLocked
                     let previous = self.activeHandle
                     self.activeHandle = handle
+                    self.clearHUDPresentationLocked()
                     self.activeGeneration = generation
                     self.isPlaybackPaused = false
                     let after = self.currentPlaybackStateLocked
@@ -486,6 +493,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
         let stoppedHandle = lock.withLock { () -> SpeechPlaybackHandle? in
             guard let current = activeHandle else { return nil }
             activeHandle = nil
+            clearHUDPresentationLocked()
             activeGeneration = nil
             isPlaybackPaused = false
             return current
@@ -538,6 +546,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
             let current = activeHandle
             let pending = Array(pendingHandles.values)
             activeHandle = nil
+            clearHUDPresentationLocked()
             pendingHandles.removeAll()
             activeGeneration = nil
             isPlaybackPaused = false
@@ -576,6 +585,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
             }
             let hideHUD = !handle.suppressHUD
             activeHandle = nil
+            clearHUDPresentationLocked()
             activeGeneration = nil
             isPlaybackPaused = false
             return (true, hideHUD, removedPending)
@@ -621,6 +631,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
             let pending = Array(pendingHandles.values)
             let hideHUD = current.map { !$0.suppressHUD } ?? false
             activeHandle = nil
+            clearHUDPresentationLocked()
             pendingHandles.removeAll()
             activeGeneration = nil
             isPlaybackPaused = false
@@ -652,6 +663,14 @@ public final class VoiceSpeechController: @unchecked Sendable {
         lock.withLock {
             pendingHandles.removeValue(forKey: handle.id)
         }
+    }
+
+    /// Caller holds `lock`. Forgets the HUD presentation whenever the active handle changes.
+    private func clearHUDPresentationLocked() {
+        hudPresentedHandleID = nil
+        hudPresentedGeneration = nil
+        hudPresentedPaused = false
+        hudPresentedVoiceName = ""
     }
 
     private func isCurrentActiveHandle(_ handle: SpeechPlaybackHandle) -> Bool {
@@ -707,6 +726,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
                     let preempted = (previous !== incoming) ? previous : nil
                     let hideHUD = incoming.suppressHUD && (preempted.map { !$0.suppressHUD } ?? false)
                     activeHandle = incoming
+                    clearHUDPresentationLocked()
                     activeGeneration = generation
                     isPlaybackPaused = false
                     return (preempted, change(), hideHUD)
@@ -716,6 +736,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 if let previous, utteranceID == nil || previous.id != utteranceID {
                     let hideHUD = !previous.suppressHUD
                     activeHandle = nil
+                    clearHUDPresentationLocked()
                     activeGeneration = generation
                     isPlaybackPaused = false
                     return (previous, change(), hideHUD)
@@ -739,21 +760,38 @@ public final class VoiceSpeechController: @unchecked Sendable {
             }
 
         case .speaking(let generation, let progress):
-            let (handle, stateChange) = lock.withLock { () -> (SpeechPlaybackHandle?, SpeechPlaybackState?) in
+            let (handle, stateChange, isSteadyStateProgress) = lock.withLock {
+                () -> (SpeechPlaybackHandle?, SpeechPlaybackState?, Bool) in
                 let before = currentPlaybackStateLocked
+                let current: SpeechPlaybackHandle
+                let change: SpeechPlaybackState?
                 if activeHandle == nil, let incoming = utteranceID.flatMap({ pendingHandles.removeValue(forKey: $0) }) {
                     activeHandle = incoming
-                    activeGeneration = generation
-                    isPlaybackPaused = false
-                    return (incoming, .speaking)
+                    clearHUDPresentationLocked()
+                    current = incoming
+                    change = .speaking
+                } else {
+                    guard let existing = activeHandle else { return (nil, nil, false) }
+                    if let utteranceID, existing.id != utteranceID {
+                        return (nil, nil, false)
+                    }
+                    current = existing
+                    change = before != .speaking ? .speaking : nil
                 }
-                guard let current = activeHandle else { return (nil, nil) }
-                if let utteranceID, current.id != utteranceID {
-                    return (nil, nil)
-                }
+                let steadyState = !current.suppressHUD
+                    && hudPresentedHandleID == current.id
+                    && hudPresentedGeneration == generation
+                    && !hudPresentedPaused
+                    && hudPresentedVoiceName == voiceName
                 activeGeneration = generation
                 isPlaybackPaused = false
-                return (current, before != .speaking ? .speaking : nil)
+                if !current.suppressHUD {
+                    hudPresentedHandleID = current.id
+                    hudPresentedGeneration = generation
+                    hudPresentedPaused = false
+                    hudPresentedVoiceName = voiceName
+                }
+                return (current, change, steadyState)
             }
             guard let handle else { return }
             handle.transition(to: .speaking)
@@ -771,14 +809,18 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 Task { @MainActor [weak self, weak handle] in
                     guard let self, let handle, self.isCurrentActiveHandle(handle) else { return }
                     guard let hud = self.hudProvider() else { return }
-                    hud.onStopSpeaking = { [weak self] in self?.stop() }
-                    hud.onTogglePause = { [weak self] in self?.togglePause() }
-                    hud.updateState(.speaking(
-                        text: text,
-                        progress: progress,
-                        isPaused: false,
-                        voiceName: voiceName
-                    ))
+                    if isSteadyStateProgress && hud.isShowingSpeakingUtterance(text) {
+                        hud.updateSpeakingProgress(progress)
+                    } else {
+                        hud.onStopSpeaking = { [weak self] in self?.stop() }
+                        hud.onTogglePause = { [weak self] in self?.togglePause() }
+                        hud.updateState(.speaking(
+                            text: text,
+                            progress: progress,
+                            isPaused: false,
+                            voiceName: voiceName
+                        ))
+                    }
                 }
             }
 
@@ -791,6 +833,12 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 let wasPaused = isPlaybackPaused
                 activeGeneration = generation
                 isPlaybackPaused = true
+                if !current.suppressHUD {
+                    hudPresentedHandleID = current.id
+                    hudPresentedGeneration = generation
+                    hudPresentedPaused = true
+                    hudPresentedVoiceName = voiceName
+                }
                 return (current, !wasPaused)
             }
             guard let handle else { return }
@@ -826,6 +874,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 let current = activeHandle
                 let hideHUD = current.map { !$0.suppressHUD } ?? false
                 activeHandle = nil
+                clearHUDPresentationLocked()
                 activeGeneration = nil
                 isPlaybackPaused = false
                 return (current, hideHUD)
@@ -852,6 +901,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
         let (failedHandle, shouldShowHUD) = lock.withLock { () -> (SpeechPlaybackHandle?, Bool) in
             guard let current = activeHandle else { return (nil, false) }
             activeHandle = nil
+            clearHUDPresentationLocked()
             activeGeneration = nil
             isPlaybackPaused = false
             return (current, !current.suppressHUD)
@@ -874,6 +924,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
             pendingHandles.removeValue(forKey: handle.id)
             guard activeHandle === handle else { return false }
             activeHandle = nil
+            clearHUDPresentationLocked()
             activeGeneration = nil
             isPlaybackPaused = false
             return true
@@ -898,6 +949,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
             let hasOtherActiveHandle = activeHandle != nil && !owned
             if owned {
                 activeHandle = nil
+                clearHUDPresentationLocked()
                 activeGeneration = nil
                 isPlaybackPaused = false
             }
