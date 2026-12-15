@@ -59,6 +59,7 @@ final class DictationHistoryWindowController: NSWindowController,
     private let preflightEvaluator: () -> VoiceRecoveryInsertPreflight
     private let onInsertHandler: (@MainActor (RecoverableVoiceSession, String) -> Void)?
     private let loc: LocalizationManager
+    let announcementCoordinator: VoiceOverAnnouncementCoordinator
 
     // MARK: - State
 
@@ -129,7 +130,7 @@ final class DictationHistoryWindowController: NSWindowController,
     let enginePopup = NSPopUpButton(frame: .zero, pullsDown: false)
     let tonePopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private var retranscribeButton: CapsuleButton?
-    private let retranscribeSpinner = NSProgressIndicator()
+    let retranscribeSpinner = NSProgressIndicator()
     private let retranscribeStatusLabel = DevTypeTheme.makeLabel(
         "",
         style: .caption2,
@@ -164,7 +165,8 @@ final class DictationHistoryWindowController: NSWindowController,
             VoiceRecoveryInsertPreflight.evaluate()
         },
         onInsertHandler: (@MainActor (RecoverableVoiceSession, String) -> Void)? = nil,
-        localization: LocalizationManager = .shared
+        localization: LocalizationManager = .shared,
+        announcementCoordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator()
     ) {
         self.recoveryService = recoveryService
         self.baseDirectory = baseDirectory
@@ -180,6 +182,7 @@ final class DictationHistoryWindowController: NSWindowController,
         self.preflightEvaluator = preflightEvaluator
         self.onInsertHandler = onInsertHandler
         self.loc = localization
+        self.announcementCoordinator = announcementCoordinator
 
         let frontmost = NSWorkspace.shared.frontmostApplication
         if frontmost?.processIdentifier != ProcessInfo.processInfo.processIdentifier {
@@ -463,6 +466,7 @@ final class DictationHistoryWindowController: NSWindowController,
         retranscribeSpinner.controlSize = .small
         retranscribeSpinner.isDisplayedWhenStopped = false
         retranscribeSpinner.translatesAutoresizingMaskIntoConstraints = false
+        retranscribeSpinner.setAccessibilityLabel(loc.s("voice.history.retranscribe.spinner.ax"))
 
         let retranscribeRow = NSStackView(views: [
             enginePopup,
@@ -660,6 +664,9 @@ final class DictationHistoryWindowController: NSWindowController,
     func applySearchQuery(_ query: String) {
         currentQuery = query
         reloadHistory()
+        announcementCoordinator.announceCoalesced(
+            VoiceOverAnnouncementCoordinator.resultsCountMessage(sessions.count, localization: loc)
+        )
     }
 
     func selectSession(_ session: RecoverableVoiceSession?) {
@@ -793,7 +800,7 @@ final class DictationHistoryWindowController: NSWindowController,
         beginRetranscription(session: session, engine: engine, tone: tone)
     }
 
-    private func beginRetranscription(
+    func beginRetranscription(
         session: RecoverableVoiceSession,
         engine: TranscriptionEngine,
         tone: DictationTone
@@ -802,7 +809,11 @@ final class DictationHistoryWindowController: NSWindowController,
         audioPlayer.stopPlaybackOnly()
 
         isRetranscribing = true
-        retranscribeSpinner.startAnimation(nil)
+        if DevTypeAccessibility.reduceMotion {
+            retranscribeSpinner.stopAnimation(nil)
+        } else {
+            retranscribeSpinner.startAnimation(nil)
+        }
         setRetranscribeStatus(loc.s("voice.history.retranscribe.running"), isError: false)
         updateActionButtonStates()
 
@@ -861,10 +872,17 @@ final class DictationHistoryWindowController: NSWindowController,
         }
     }
 
-    private func setRetranscribeStatus(_ text: String, isError: Bool) {
+    func setRetranscribeStatus(_ text: String, isError: Bool) {
         retranscribeStatusLabel.stringValue = text
         retranscribeStatusLabel.textColor = isError ? DevTypeTheme.statusOrange : DevTypeTheme.textSecondary
         retranscribeStatusLabel.isHidden = text.isEmpty
+        if !text.isEmpty {
+            announcementCoordinator.announceImmediate(
+                text,
+                priority: isError ? .high : .medium,
+                deduplicate: false
+            )
+        }
     }
 
     // MARK: - Copy, Insert, Delete Actions
@@ -1035,7 +1053,8 @@ final class DictationHistoryWindowController: NSWindowController,
             preview: preview,
             hasAudio: session.audioFileURL != nil,
             isDelivered: session.isDelivered,
-            statusText: loc.s(session.isDelivered ? "voice.history.status.delivered" : "voice.history.status.undelivered")
+            statusText: loc.s(session.isDelivered ? "voice.history.status.delivered" : "voice.history.status.undelivered"),
+            localization: loc
         )
         return cell
     }
@@ -1131,14 +1150,14 @@ final class DictationHistoryWindowController: NSWindowController,
 
 // MARK: - Master List Row View
 
-private final class DictationHistoryRowView: NSTableCellView {
+final class DictationHistoryRowView: NSTableCellView {
     private let timestampLabel = DevTypeTheme.makeLabel(
         "",
         style: .caption2,
         weight: .semibold,
         color: DevTypeTheme.textPrimary
     )
-    private let audioIndicator = NSImageView()
+    let audioIndicator = NSImageView()
     private let statusLabel = DevTypeTheme.makeLabel(
         "",
         style: .micro,
@@ -1159,6 +1178,7 @@ private final class DictationHistoryRowView: NSTableCellView {
         audioIndicator.translatesAutoresizingMaskIntoConstraints = false
         audioIndicator.image = NSImage(systemSymbolName: "waveform", accessibilityDescription: nil)
         audioIndicator.contentTintColor = DevTypeTheme.accent
+        audioIndicator.setAccessibilityElement(false)
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
 
         previewLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -1196,12 +1216,18 @@ private final class DictationHistoryRowView: NSTableCellView {
         preview: String,
         hasAudio: Bool,
         isDelivered: Bool,
-        statusText: String
+        statusText: String,
+        localization: LocalizationManager = .shared
     ) {
         timestampLabel.stringValue = timestamp
         audioIndicator.isHidden = !hasAudio
         statusLabel.stringValue = statusText
         statusLabel.textColor = isDelivered ? DevTypeTheme.statusGreen : DevTypeTheme.statusOrange
         previewLabel.stringValue = preview
+
+        let audioText = localization.s(hasAudio ? "voice.history.row.hasAudio" : "voice.history.row.noAudio")
+        let summary = localization.s("voice.history.row.ax", timestamp, statusText, audioText, preview)
+        dtApplyRowAccessibility(RowAccessibilityDescriptor(role: .row, label: summary))
+        audioIndicator.setAccessibilityElement(false)
     }
 }

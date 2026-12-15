@@ -28,16 +28,23 @@ class AccessibleActionRowView: NSTableCellView {
     private var rowCustomActions: [NSAccessibilityCustomAction] = []
 
     /// Configures the row as a single accessible element with the supplied summary label,
-    /// optional value/help text, and VoiceOver custom actions.
+    /// optional value/help text, interactive children, and VoiceOver custom actions.
     func configureAccessibility(
         label: String,
         value: String? = nil,
         help: String? = nil,
+        interactiveChildren: [NSView] = [],
         actions: [RowAction] = []
     ) {
         // The shared row descriptor owns the collapse-and-label step; this view only adds actions.
         dtApplyRowAccessibility(
-            RowAccessibilityDescriptor(role: .row, label: label, value: value, help: help)
+            RowAccessibilityDescriptor(
+                role: .row,
+                label: label,
+                value: value,
+                help: help,
+                interactiveChildren: interactiveChildren
+            )
         )
 
         rowCustomActions = actions

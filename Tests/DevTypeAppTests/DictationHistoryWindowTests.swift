@@ -190,6 +190,263 @@ final class DictationHistoryWindowTests: XCTestCase {
         XCTAssertEqual(controller.sessions.map(\.id), [firstID])
     }
 
+    // MARK: - Accessibility
+
+    func testDictationHistoryAccessibilityLocalizationKeysResolveInAllLanguages() {
+        let keys = [
+            "voice.history.retranscribe.spinner.ax",
+            "voice.history.row.hasAudio",
+            "voice.history.row.noAudio",
+            "voice.history.row.ax"
+        ]
+
+        for language in AppLanguage.concreteCases {
+            let table = LocalizationManager.stringTable(for: language)
+            for key in keys {
+                XCTAssertNotNil(
+                    table[key],
+                    "Missing localization key \(key) in \(language.rawValue)"
+                )
+            }
+        }
+    }
+
+    func testDictationHistoryRowViewAppliesRowAccessibilityAndHidesWaveform() throws {
+        _ = NSApplication.shared
+        let loc = LocalizationManager.shared
+        let row = DictationHistoryRowView(
+            identifier: NSUserInterfaceItemIdentifier("DictationHistoryRowView")
+        )
+
+        row.configure(
+            timestamp: "12/15/26, 1:30 PM",
+            preview: "Release notes draft",
+            hasAudio: true,
+            isDelivered: true,
+            statusText: loc.s("voice.history.status.delivered"),
+            localization: loc
+        )
+
+        XCTAssertTrue(row.isAccessibilityElement())
+        XCTAssertEqual(row.accessibilityRole(), .row)
+        XCTAssertFalse(row.audioIndicator.isAccessibilityElement())
+        let withAudioLabel = try XCTUnwrap(row.accessibilityLabel())
+        XCTAssertTrue(withAudioLabel.contains("12/15/26, 1:30 PM"))
+        XCTAssertTrue(withAudioLabel.contains(loc.s("voice.history.status.delivered")))
+        XCTAssertTrue(withAudioLabel.contains(loc.s("voice.history.row.hasAudio")))
+        XCTAssertTrue(withAudioLabel.contains("Release notes draft"))
+
+        row.configure(
+            timestamp: "12/15/26, 1:45 PM",
+            preview: "Follow-up note",
+            hasAudio: false,
+            isDelivered: false,
+            statusText: loc.s("voice.history.status.undelivered"),
+            localization: loc
+        )
+
+        XCTAssertFalse(row.audioIndicator.isAccessibilityElement())
+        let withoutAudioLabel = try XCTUnwrap(row.accessibilityLabel())
+        XCTAssertTrue(withoutAudioLabel.contains("12/15/26, 1:45 PM"))
+        XCTAssertTrue(withoutAudioLabel.contains(loc.s("voice.history.status.undelivered")))
+        XCTAssertTrue(withoutAudioLabel.contains(loc.s("voice.history.row.noAudio")))
+        XCTAssertTrue(withoutAudioLabel.contains("Follow-up note"))
+    }
+
+    func testSearchQueryPostsCoalescedResultCountsAndRetranscribeSpinnerHasLabel() throws {
+        _ = NSApplication.shared
+
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-history-ax-search-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+
+        let store = VoiceSessionStore(baseDirectory: base)
+        let now = Date()
+        try writeSession(
+            store: store,
+            createdAt: now,
+            text: "First alpha dictation transcript.",
+            bundleID: "com.example.alpha",
+            delivered: true
+        )
+        try writeSession(
+            store: store,
+            createdAt: now.addingTimeInterval(-60),
+            text: "Second beta dictation transcript.",
+            bundleID: "com.example.beta",
+            delivered: false
+        )
+
+        var posted: [(String, NSAccessibilityPriorityLevel)] = []
+        var scheduled: [(id: Int, cancelled: Bool, block: () -> Void)] = []
+        var nextID = 0
+        let coordinator = VoiceOverAnnouncementCoordinator(
+            coalesceInterval: 0.25,
+            post: { message, priority, _ in
+                posted.append((message, priority))
+            },
+            schedule: { _, block in
+                let id = nextID
+                nextID += 1
+                scheduled.append((id: id, cancelled: false, block: block))
+                return {
+                    if let idx = scheduled.firstIndex(where: { $0.id == id }) {
+                        scheduled[idx].cancelled = true
+                    }
+                }
+            }
+        )
+
+        let controller = DictationHistoryWindowController(
+            recoveryService: VoiceRecoveryService(),
+            baseDirectory: base,
+            announcementCoordinator: coordinator
+        )
+        defer { controller.close() }
+
+        let expectedSpinnerLabel = LocalizationManager.shared.s("voice.history.retranscribe.spinner.ax")
+        XCTAssertFalse(expectedSpinnerLabel.isEmpty)
+        XCTAssertEqual(controller.retranscribeSpinner.accessibilityLabel(), expectedSpinnerLabel)
+
+        controller.applySearchQuery("alpha")
+        controller.applySearchQuery("nomatch")
+        XCTAssertEqual(scheduled.count, 2)
+        XCTAssertTrue(scheduled[0].cancelled)
+        XCTAssertFalse(scheduled[1].cancelled)
+        XCTAssertTrue(posted.isEmpty)
+
+        for entry in scheduled where !entry.cancelled {
+            entry.block()
+        }
+        XCTAssertEqual(posted.count, 1)
+        XCTAssertEqual(
+            posted[0].0,
+            VoiceOverAnnouncementCoordinator.resultsCountMessage(0, localization: .shared)
+        )
+        XCTAssertEqual(posted[0].1, .medium)
+    }
+
+    func testRetranscriptionAnnouncesRunningCompletedFailedAndConsentStates() async throws {
+        _ = NSApplication.shared
+
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-history-ax-retranscribe-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+
+        let store = VoiceSessionStore(baseDirectory: base)
+        try writeSession(
+            store: store,
+            createdAt: Date(),
+            text: "Initial transcript.",
+            bundleID: "com.example.notes",
+            delivered: true
+        )
+
+        enum RetranscribeMode: Sendable {
+            case succeed
+            case consentRequired
+            case fail
+        }
+
+        final class ModeBox: @unchecked Sendable {
+            var mode: RetranscribeMode = .succeed
+        }
+
+        let modeBox = ModeBox()
+        var posted: [(String, NSAccessibilityPriorityLevel)] = []
+        let coordinator = VoiceOverAnnouncementCoordinator(
+            coalesceInterval: 0.25,
+            post: { message, priority, _ in
+                posted.append((message, priority))
+            }
+        )
+
+        let controller = DictationHistoryWindowController(
+            recoveryService: VoiceRecoveryService(),
+            baseDirectory: base,
+            retranscribeHandler: { _, _, _ in
+                switch modeBox.mode {
+                case .succeed:
+                    let raw = RawTranscript(
+                        text: "Updated transcript.",
+                        localeIdentifier: "en_US",
+                        providerID: VoiceSessionSnapshotFactory.ProviderID.whisperInProcess,
+                        modelVersion: "1"
+                    )
+                    let final = FinalTranscript(
+                        text: "Updated transcript.",
+                        rawTranscript: raw,
+                        correctionCandidate: nil,
+                        validationOutcome: .notApplicable
+                    )
+                    return VoiceSessionCoordinator.RetranscriptionResult(
+                        rawTranscript: raw,
+                        finalTranscript: final,
+                        resolvedSpeechProvider: SpeechProviderDescriptor(
+                            id: VoiceSessionSnapshotFactory.ProviderID.whisperInProcess,
+                            displayName: "Whisper",
+                            modelVersion: "1",
+                            privacyRoute: .onDeviceOnly
+                        ),
+                        resolvedCorrectionProvider: nil
+                    )
+                case .consentRequired:
+                    throw CloudAudioConsentRequiredError()
+                case .fail:
+                    throw NSError(domain: "DictationHistoryWindowTests", code: 1)
+                }
+            },
+            announcementCoordinator: coordinator
+        )
+        defer { controller.close() }
+
+        let session = try XCTUnwrap(controller.selectedSession)
+        let loc = LocalizationManager.shared
+
+        DevTypeAccessibility.reduceMotionOverride = true
+        defer { DevTypeAccessibility.reduceMotionOverride = nil }
+
+        // 1. Running -> Completed (.medium, .medium)
+        modeBox.mode = .succeed
+        controller.beginRetranscription(session: session, engine: .whisperLocal, tone: .natural)
+        for _ in 0..<50 where posted.count < 2 {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(posted.count, 2)
+        XCTAssertEqual(posted[0].0, loc.s("voice.history.retranscribe.running"))
+        XCTAssertEqual(posted[0].1, .medium)
+        XCTAssertEqual(posted[1].0, loc.s("voice.history.retranscribe.done", "Whisper"))
+        XCTAssertEqual(posted[1].1, .medium)
+
+        // 2. Running -> Consent required (.medium, .high)
+        posted.removeAll()
+        modeBox.mode = .consentRequired
+        controller.beginRetranscription(session: session, engine: .gemini, tone: .natural)
+        for _ in 0..<50 where posted.count < 2 {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(posted.count, 2)
+        XCTAssertEqual(posted[0].0, loc.s("voice.history.retranscribe.running"))
+        XCTAssertEqual(posted[0].1, .medium)
+        XCTAssertEqual(posted[1].0, loc.s("voice.history.retranscribe.consentRequired"))
+        XCTAssertEqual(posted[1].1, .high)
+
+        // 3. Running -> Failed (.medium, .high)
+        posted.removeAll()
+        modeBox.mode = .fail
+        controller.beginRetranscription(session: session, engine: .whisperLocal, tone: .natural)
+        for _ in 0..<50 where posted.count < 2 {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(posted.count, 2)
+        XCTAssertEqual(posted[0].0, loc.s("voice.history.retranscribe.running"))
+        XCTAssertEqual(posted[0].1, .medium)
+        XCTAssertEqual(posted[1].0, loc.s("voice.history.retranscribe.failed"))
+        XCTAssertEqual(posted[1].1, .high)
+    }
+
     // MARK: - Helpers
 
     @discardableResult
