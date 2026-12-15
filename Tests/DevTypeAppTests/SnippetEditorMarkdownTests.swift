@@ -254,4 +254,145 @@ final class SnippetEditorMarkdownTests: XCTestCase {
         controller.previewRefreshWorkItem?.cancel()
         controller.previewRefreshWorkItem = nil
     }
+
+    private func waitUntil(
+        timeout: TimeInterval = 2.0,
+        condition: () -> Bool
+    ) {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+    }
+
+    func testLargeDocumentEditPatchesMarkdownPreviewIncrementally() throws {
+        let group = SnippetGroup(name: "General")
+        SnippetEditorSheet.present(
+            from: nil,
+            existing: nil,
+            draft: nil,
+            groups: [group],
+            currentGroupID: group.id,
+            loc: loc,
+            completion: { _, _ in .refused(.failed("test host")) }
+        )
+        defer {
+            SnippetEditorSheet.dismiss()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+
+        let panel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? NSPanel }.first {
+                $0.isVisible && String(describing: type(of: $0)).contains("EditorKeyablePanel")
+            }
+        )
+        let root = try XCTUnwrap(panel.contentView)
+        let views = descendants(of: root)
+        let buttons = views.compactMap { $0 as? NSButton }
+        let textViews = views.compactMap { $0 as? NSTextView }
+
+        let plainChip = try XCTUnwrap(
+            buttons.first(where: { $0.accessibilityLabel() == loc.s("editor.plainText") })
+        )
+        let previewButton = try XCTUnwrap(
+            buttons.first(where: { $0.accessibilityLabel() == loc.s("editor.markdown.preview") })
+        )
+        let replacementView = try XCTUnwrap(
+            textViews.first(where: { $0.accessibilityLabel() == loc.s("ax.editor.replacement") })
+        )
+        let previewView = try XCTUnwrap(
+            textViews.first(where: { $0.accessibilityLabel() == loc.s("ax.editor.markdownPreview") })
+        )
+        let controller = try XCTUnwrap(previewView.delegate as? SnippetEditorController)
+
+        plainChip.performClick(nil)
+        var sections = (0..<80).map { idx in
+            "## Section \(idx)\n\nParagraph \(idx) with **bold** text."
+        }
+        let initialDoc = sections.joined(separator: "\n\n")
+        replacementView.string = initialDoc
+
+        previewButton.performClick(nil)
+        waitUntil { controller.lastMarkdownPreviewUpdate != nil }
+
+        let initialExpected = MarkdownRichTextCompiler.compilePreview(initialDoc).plainText
+        XCTAssertEqual(previewView.string, initialExpected)
+
+        // Edit a single paragraph in the middle and trigger refreshPreview.
+        let previousRevision = controller.lastMarkdownPreviewUpdate?.revision ?? 0
+        sections[40] = "## Section 40\n\nParagraph 40 with **incrementally patched** text."
+        let editedDoc = sections.joined(separator: "\n\n")
+        replacementView.string = editedDoc
+        controller.refreshPreview()
+
+        waitUntil {
+            (controller.lastMarkdownPreviewUpdate?.revision ?? 0) > previousRevision
+        }
+
+        let editedExpected = MarkdownRichTextCompiler.compilePreview(editedDoc).plainText
+        XCTAssertEqual(previewView.string, editedExpected)
+        XCTAssertEqual(controller.lastMarkdownPatchOutcome, .patchedIncrementally)
+        XCTAssertEqual(controller.lastMarkdownPreviewUpdate?.changedBlockCount, 1)
+        XCTAssertGreaterThan(controller.lastMarkdownPreviewUpdate?.reusedBlockCount ?? 0, 100)
+    }
+
+    func testRapidEditsCancelStaleMarkdownPreviewRevisions() throws {
+        let group = SnippetGroup(name: "General")
+        SnippetEditorSheet.present(
+            from: nil,
+            existing: nil,
+            draft: nil,
+            groups: [group],
+            currentGroupID: group.id,
+            loc: loc,
+            completion: { _, _ in .refused(.failed("test host")) }
+        )
+        defer {
+            SnippetEditorSheet.dismiss()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+
+        let panel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? NSPanel }.first {
+                $0.isVisible && String(describing: type(of: $0)).contains("EditorKeyablePanel")
+            }
+        )
+        let root = try XCTUnwrap(panel.contentView)
+        let views = descendants(of: root)
+        let buttons = views.compactMap { $0 as? NSButton }
+        let textViews = views.compactMap { $0 as? NSTextView }
+
+        let plainChip = try XCTUnwrap(
+            buttons.first(where: { $0.accessibilityLabel() == loc.s("editor.plainText") })
+        )
+        let previewButton = try XCTUnwrap(
+            buttons.first(where: { $0.accessibilityLabel() == loc.s("editor.markdown.preview") })
+        )
+        let replacementView = try XCTUnwrap(
+            textViews.first(where: { $0.accessibilityLabel() == loc.s("ax.editor.replacement") })
+        )
+        let previewView = try XCTUnwrap(
+            textViews.first(where: { $0.accessibilityLabel() == loc.s("ax.editor.markdownPreview") })
+        )
+        let controller = try XCTUnwrap(previewView.delegate as? SnippetEditorController)
+
+        plainChip.performClick(nil)
+        replacementView.string = "Initial **text**"
+        previewButton.performClick(nil)
+
+        // Rapidly fire multiple preview refreshes back-to-back without settling.
+        for idx in 1...10 {
+            replacementView.string = "Revision **\(idx)** content"
+            controller.refreshPreview()
+        }
+        let targetRevision = controller.markdownPreviewRevision
+
+        waitUntil {
+            controller.lastMarkdownPreviewUpdate?.revision == targetRevision
+        }
+
+        XCTAssertEqual(previewView.string, "Revision 10 content")
+        XCTAssertEqual(controller.lastMarkdownPreviewUpdate?.revision, targetRevision)
+    }
 }

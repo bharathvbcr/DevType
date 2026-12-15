@@ -90,6 +90,21 @@
       "baseline_ms": 0.01,
       "ceiling_ms": 30.0
     },
+    "markdown.docs_corpus_preview_41": {
+      "suite": "MarkdownCompilerBenchmarkTests",
+      "baseline_ms": 200.0,
+      "ceiling_ms": 2000.0
+    },
+    "markdown.large_doc_preview": {
+      "suite": "MarkdownCompilerBenchmarkTests",
+      "baseline_ms": 25.0,
+      "ceiling_ms": 250.0
+    },
+    "markdown.single_doc_compile": {
+      "suite": "MarkdownCompilerBenchmarkTests",
+      "baseline_ms": 2.0,
+      "ceiling_ms": 25.0
+    },
     "palette.q1_narrowing_2000": {
       "suite": "PaletteSearchBenchmarkTests",
       "baseline_ms": 25.0,

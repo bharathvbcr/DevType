@@ -1,0 +1,102 @@
+{
+  "schemaVersion": 1,
+  "corpusVersion": "1.0.0",
+  "suite": "gfm",
+  "cases": [
+    {
+      "id": "gfm.table.basic",
+      "category": "GFM Tables",
+      "title": "Basic two-column pipe table",
+      "markdown": "| Feature | Status |\n| --- | --- |\n| Inline bold | Supported |\n| Tables | Tracked |",
+      "expectedHTML": "<table><thead><tr><th>Feature</th><th>Status</th></tr></thead><tbody><tr><td>Inline bold</td><td>Supported</td></tr><tr><td>Tables</td><td>Tracked</td></tr></tbody></table>"
+    },
+    {
+      "id": "gfm.table.alignment",
+      "category": "GFM Tables",
+      "title": "Table with left, center, and right column alignment",
+      "markdown": "| Left | Center | Right |\n| :--- | :---: | ---: |\n| a | b | c |",
+      "expectedHTML": "<table><thead><tr><th align=\"left\">Left</th><th align=\"center\">Center</th><th align=\"right\">Right</th></tr></thead><tbody><tr><td align=\"left\">a</td><td align=\"center\">b</td><td align=\"right\">c</td></tr></tbody></table>"
+    },
+    {
+      "id": "gfm.table.inline_formatting",
+      "category": "GFM Tables",
+      "title": "Table cells containing bold and inline code",
+      "markdown": "| Name | Command |\n| --- | --- |\n| **Build** | `swift build` |",
+      "expectedHTML": "<table><thead><tr><th>Name</th><th>Command</th></tr></thead><tbody><tr><td><strong>Build</strong></td><td><code>swift build</code></td></tr></tbody></table>"
+    },
+    {
+      "id": "gfm.tasklist.basic",
+      "category": "GFM Task list items",
+      "title": "Unchecked and checked task list items",
+      "markdown": "- [ ] Write conformance harness\n- [x] Ship incremental preview",
+      "expectedHTML": "<ul><li><input disabled=\"\" type=\"checkbox\"> Write conformance harness</li><li><input checked=\"\" disabled=\"\" type=\"checkbox\"> Ship incremental preview</li></ul>"
+    },
+    {
+      "id": "gfm.tasklist.uppercase_x",
+      "category": "GFM Task list items",
+      "title": "Checked task list item with uppercase X",
+      "markdown": "- [X] Verify CI scorecard",
+      "expectedHTML": "<ul><li><input checked=\"\" disabled=\"\" type=\"checkbox\"> Verify CI scorecard</li></ul>"
+    },
+    {
+      "id": "gfm.strikethrough.double_tilde",
+      "category": "GFM Strikethrough",
+      "title": "Double tilde strikethrough",
+      "markdown": "~~deprecated~~ active",
+      "expectedHTML": "<p><del>deprecated</del> active</p>"
+    },
+    {
+      "id": "gfm.strikethrough.combined_strong",
+      "category": "GFM Strikethrough",
+      "title": "Strikethrough nested inside strong emphasis",
+      "markdown": "**~~removed~~** kept",
+      "expectedHTML": "<p><strong><del>removed</del></strong> kept</p>"
+    },
+    {
+      "id": "gfm.autolink.https",
+      "category": "GFM Autolinks",
+      "title": "Bare HTTPS URL autolink",
+      "markdown": "Visit https://devtype.app for docs.",
+      "expectedHTML": "<p>Visit <a href=\"https://devtype.app\">https://devtype.app</a> for docs.</p>"
+    },
+    {
+      "id": "gfm.autolink.mailto",
+      "category": "GFM Autolinks",
+      "title": "Angle-bracket mailto autolink",
+      "markdown": "Contact <mailto:team@example.com> today.",
+      "expectedHTML": "<p>Contact <a href=\"mailto:team@example.com\">mailto:team@example.com</a> today.</p>"
+    },
+    {
+      "id": "gfm.autolink.disallowed_javascript",
+      "category": "GFM Autolinks",
+      "title": "Disallowed javascript URI scheme is stripped",
+      "markdown": "[Click](javascript:alert(1))",
+      "expectedHTML": "<p>Click</p>",
+      "forbiddenHTMLSubstrings": ["<a ", "javascript:"]
+    },
+    {
+      "id": "gfm.autolink.disallowed_file",
+      "category": "GFM Autolinks",
+      "title": "Disallowed file URI scheme is stripped",
+      "markdown": "[Open](file:///System/Applications/Calculator.app)",
+      "expectedHTML": "<p>Open</p>",
+      "forbiddenHTMLSubstrings": ["<a ", "file://"]
+    },
+    {
+      "id": "gfm.disallowed_html.script",
+      "category": "GFM Disallowed Raw HTML",
+      "title": "Script tags are escaped rather than emitted raw",
+      "markdown": "Hello <script>alert(1)</script> world",
+      "expectedHTML": "<p>Hello &lt;script&gt;alert(1)&lt;/script&gt; world</p>",
+      "forbiddenHTMLSubstrings": ["<script>"]
+    },
+    {
+      "id": "gfm.disallowed_html.iframe",
+      "category": "GFM Disallowed Raw HTML",
+      "title": "Iframe tags are escaped rather than emitted raw",
+      "markdown": "Embed <iframe src=\"embed.html\"></iframe> here",
+      "expectedHTML": "<p>Embed &lt;iframe src=\"embed.html\"&gt;&lt;/iframe&gt; here</p>",
+      "forbiddenHTMLSubstrings": ["<iframe"]
+    }
+  ]
+}

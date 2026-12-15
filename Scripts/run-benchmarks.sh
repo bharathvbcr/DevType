@@ -2,8 +2,8 @@
 # Shared release benchmark runner for local CI (`DEVTYPE_BENCH=1 ./Scripts/ci-local.sh`)
 # and hosted CI release/main benchmark jobs.
 #
-# Runs all seven DEVTYPE_BENCH-gated suites (plus BenchmarkGateSelfTests) in release mode,
-# fails closed if any test is skipped or no tests ran, verifies all seven suites emitted
+# Runs all eight DEVTYPE_BENCH-gated suites (plus BenchmarkGateSelfTests) in release mode,
+# fails closed if any test is skipped or no tests ran, verifies all eight suites emitted
 # metrics, and writes a machine-readable JSON report.
 set -euo pipefail
 
@@ -12,7 +12,7 @@ cd "${ROOT}"
 
 OUTPUT_PATH="${DEVTYPE_BENCH_OUTPUT:-${ROOT}/.build/benchmark-report.json}"
 SWIFT_BIN="${DEVTYPE_SWIFT_BIN:-swift}"
-DEFAULT_FILTER='AuditBenchmarkTests|BenchmarkGateSelfTests|ExpansionHotPathBenchmarkTests|FollowThroughBenchmarkTests|PaletteSearchBenchmarkTests|SelectionMonitorBenchmarkTests|SnippetStoreAsyncMutationTests|TriggerConflictTests|VoiceStreamingBenchmarkTests|AIMarkdownStripperTests/testPrecomputedConstructsSpeedsUpRepeatedSnapshotsOnLargeInput'
+DEFAULT_FILTER='AuditBenchmarkTests|BenchmarkGateSelfTests|ExpansionHotPathBenchmarkTests|FollowThroughBenchmarkTests|MarkdownCompilerBenchmarkTests|PaletteSearchBenchmarkTests|SelectionMonitorBenchmarkTests|SnippetStoreAsyncMutationTests|TriggerConflictTests|VoiceStreamingBenchmarkTests|AIMarkdownStripperTests/testPrecomputedConstructsSpeedsUpRepeatedSnapshotsOnLargeInput'
 FILTER="${DEFAULT_FILTER}"
 CUSTOM_FILTER=0
 
@@ -190,6 +190,7 @@ if not metrics:
 expected_suites = {
     "AuditBenchmarkTests",
     "FollowThroughBenchmarkTests",
+    "MarkdownCompilerBenchmarkTests",
     "PaletteSearchBenchmarkTests",
     "SelectionMonitorBenchmarkTests",
     "SnippetStoreAsyncMutationTests",

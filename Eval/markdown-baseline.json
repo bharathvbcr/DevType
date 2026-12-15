@@ -1,0 +1,169 @@
+{
+  "schemaVersion": 1,
+  "corpusVersion": "1.0.0",
+  "commonMarkSpecVersion": "0.31.2",
+  "defaultMaxRegression": 0.0,
+  "docsCorpusMinPassRate": 1.0,
+  "categories": {
+    "ATX headings": {
+      "suite": "commonmark",
+      "minPassRate": 0.0,
+      "baselinePassRate": 0.0
+    },
+    "Autolinks": {
+      "suite": "commonmark",
+      "minPassRate": 0.0,
+      "baselinePassRate": 0.0
+    },
+    "Backslash escapes": {
+      "suite": "commonmark",
+      "minPassRate": 0.0,
+      "baselinePassRate": 0.0
+    },
+    "Blank lines": {
+      "suite": "commonmark",
+      "minPassRate": 0.0,
+      "baselinePassRate": 0.0
+    },
+    "Block quotes": {
+      "suite": "commonmark",
+      "minPassRate": 0.0,
+      "baselinePassRate": 0.0
+    },
+    "Code spans": {
+      "suite": "commonmark",
+      "minPassRate": 0.0,
+      "baselinePassRate": 0.0
+    },
+    "Emphasis and strong emphasis": {
+      "suite": "commonmark",
+      "minPassRate": 0.0,
+      "baselinePassRate": 0.0
+    },
+    "Entity and numeric character references": {
+      "suite": "commonmark",
+      "minPassRate": 0.0,
+      "baselinePassRate": 0.0
+    },
+    "Fenced code blocks": {
+      "suite": "commonmark",
+      "minPassRate": 0.0,
+      "baselinePassRate": 0.0
+    },
+    "GFM Autolinks": {
+      "suite": "gfm",
+      "minPassRate": 0.5,
+      "baselinePassRate": 0.5
+    },
+    "GFM Disallowed Raw HTML": {
+      "suite": "gfm",
+      "minPassRate": 1.0,
+      "baselinePassRate": 1.0
+    },
+    "GFM Strikethrough": {
+      "suite": "gfm",
+      "minPassRate": 1.0,
+      "baselinePassRate": 1.0
+    },
+    "GFM Tables": {
+      "suite": "gfm",
+      "minPassRate": 0.0,
+      "baselinePassRate": 0.0
+    },
+    "GFM Task list items": {
+      "suite": "gfm",
+      "minPassRate": 0.0,
+      "baselinePassRate": 0.0
+    },
+    "HTML blocks": {
+      "suite": "commonmark",
+      "minPassRate": 0.0,
+      "baselinePassRate": 0.0
+    },
+    "Hard line breaks": {
+      "suite": "commonmark",
+      "minPassRate": 0.0,
+      "baselinePassRate": 0.0
+    },
+    "Images": {
+      "suite": "commonmark",
+      "minPassRate": 0.0,
+      "baselinePassRate": 0.0
+    },
+    "Indented code blocks": {
+      "suite": "commonmark",
+      "minPassRate": 0.0,
+      "baselinePassRate": 0.0
+    },
+    "Inlines": {
+      "suite": "commonmark",
+      "minPassRate": 0.0,
+      "baselinePassRate": 0.0
+    },
+    "Link reference definitions": {
+      "suite": "commonmark",
+      "minPassRate": 0.0,
+      "baselinePassRate": 0.0
+    },
+    "Links": {
+      "suite": "commonmark",
+      "minPassRate": 0.0,
+      "baselinePassRate": 0.0
+    },
+    "List items": {
+      "suite": "commonmark",
+      "minPassRate": 0.0,
+      "baselinePassRate": 0.0
+    },
+    "Lists": {
+      "suite": "commonmark",
+      "minPassRate": 0.0,
+      "baselinePassRate": 0.0
+    },
+    "Mermaid Diagrams": {
+      "suite": "mermaid",
+      "minPassRate": 0.0,
+      "baselinePassRate": 0.0
+    },
+    "Paragraphs": {
+      "suite": "commonmark",
+      "minPassRate": 0.0,
+      "baselinePassRate": 0.0
+    },
+    "Precedence": {
+      "suite": "commonmark",
+      "minPassRate": 0.0,
+      "baselinePassRate": 0.0
+    },
+    "Raw HTML": {
+      "suite": "commonmark",
+      "minPassRate": 0.0,
+      "baselinePassRate": 0.0
+    },
+    "Setext headings": {
+      "suite": "commonmark",
+      "minPassRate": 0.0,
+      "baselinePassRate": 0.0
+    },
+    "Soft line breaks": {
+      "suite": "commonmark",
+      "minPassRate": 0.0,
+      "baselinePassRate": 0.0
+    },
+    "Tabs": {
+      "suite": "commonmark",
+      "minPassRate": 0.0,
+      "baselinePassRate": 0.0
+    },
+    "Textual content": {
+      "suite": "commonmark",
+      "minPassRate": 0.0,
+      "baselinePassRate": 0.0
+    },
+    "Thematic breaks": {
+      "suite": "commonmark",
+      "minPassRate": 0.0,
+      "baselinePassRate": 0.0
+    }
+  }
+}

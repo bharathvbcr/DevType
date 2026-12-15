@@ -1,0 +1,95 @@
+import Foundation
+
+/// Parsed CLI options for `MarkdownEvalHarness`.
+public struct MarkdownEvalCLIOptions: Equatable, Sendable {
+    public var baselinePath: String?
+    public var docsDirectoryPath: String?
+    public var jsonOutPath: String?
+    public var markdownOutPath: String?
+    public var categoryFilter: String?
+    public var writeBaselinePath: String?
+    public var showHelp: Bool
+
+    public init(
+        baselinePath: String? = nil,
+        docsDirectoryPath: String? = nil,
+        jsonOutPath: String? = nil,
+        markdownOutPath: String? = nil,
+        categoryFilter: String? = nil,
+        writeBaselinePath: String? = nil,
+        showHelp: Bool = false
+    ) {
+        self.baselinePath = baselinePath
+        self.docsDirectoryPath = docsDirectoryPath
+        self.jsonOutPath = jsonOutPath
+        self.markdownOutPath = markdownOutPath
+        self.categoryFilter = categoryFilter
+        self.writeBaselinePath = writeBaselinePath
+        self.showHelp = showHelp
+    }
+
+    public static let usageText = """
+    Usage: MarkdownEvalHarness [options]
+
+    Options:
+      --baseline PATH         Path to committed baseline JSON (default: permissive zero baseline)
+      --docs-dir PATH         Path to docs/ directory to evaluate all docs/**/*.md files
+      --json-out PATH         Write machine-readable JSON scorecard to PATH
+      --markdown-out PATH     Write human-readable Markdown scorecard to PATH
+      --category NAME         Filter evaluation to a single category name
+      --write-baseline PATH   Write an updated baseline JSON from the current run to PATH
+      -h, --help              Show this help message
+    """
+
+    public static func parse(_ arguments: [String]) throws -> MarkdownEvalCLIOptions {
+        var options = MarkdownEvalCLIOptions()
+        var index = 0
+
+        func nextValue(for flag: String) throws -> String {
+            guard index + 1 < arguments.count else {
+                throw MarkdownEvalCLIOptionsError.missingValue(flag)
+            }
+            index += 1
+            return arguments[index]
+        }
+
+        while index < arguments.count {
+            let arg = arguments[index]
+            switch arg {
+            case "-h", "--help":
+                options.showHelp = true
+            case "--baseline":
+                options.baselinePath = try nextValue(for: arg)
+            case "--docs-dir":
+                options.docsDirectoryPath = try nextValue(for: arg)
+            case "--json-out":
+                options.jsonOutPath = try nextValue(for: arg)
+            case "--markdown-out":
+                options.markdownOutPath = try nextValue(for: arg)
+            case "--category":
+                options.categoryFilter = try nextValue(for: arg)
+            case "--write-baseline":
+                options.writeBaselinePath = try nextValue(for: arg)
+            default:
+                throw MarkdownEvalCLIOptionsError.unknownFlag(arg)
+            }
+            index += 1
+        }
+
+        return options
+    }
+}
+
+public enum MarkdownEvalCLIOptionsError: Error, LocalizedError, Equatable, Sendable {
+    case unknownFlag(String)
+    case missingValue(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .unknownFlag(let flag):
+            return "Unknown option: \(flag)"
+        case .missingValue(let flag):
+            return "Missing value for option: \(flag)"
+        }
+    }
+}

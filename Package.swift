@@ -165,6 +165,22 @@ let package = Package(
             name: "AIEvalHarness",
             dependencies: ["AIEvalCore", "ExpanderEngine"]
         ),
+        // Developer and CI evaluation tooling, not shipped in DevType.app: bundled CommonMark
+        // 0.31.2 spec corpus, GFM extensions, Mermaid fixtures, docs/*.md corpus runner,
+        // baseline regression gate, and JSON/Markdown scorecard renderers.
+        .target(
+            name: "MarkdownEvalCore",
+            dependencies: ["ExpanderEngine"],
+            resources: [
+                .copy("Resources")
+            ]
+        ),
+        // Headless CLI harness for Markdown spec conformance and docs corpus evaluation in CI.
+        // Not part of the shipped DevType.app bundle.
+        .executableTarget(
+            name: "MarkdownEvalHarness",
+            dependencies: ["MarkdownEvalCore", "ExpanderEngine"]
+        ),
         // Test support, not product code: the single reader source-contract tests use so a contract
         // covers a whole `Type.swift` + `Type+*.swift` family. Test targets cannot share a file.
         .target(
@@ -222,6 +238,10 @@ let package = Package(
         .testTarget(
             name: "AIEvalCoreTests",
             dependencies: ["AIEvalCore", "ExpanderEngine", "TestWindowShield"]
+        ),
+        .testTarget(
+            name: "MarkdownEvalCoreTests",
+            dependencies: ["MarkdownEvalCore", "ExpanderEngine", "TestWindowShield"]
         )
     ]
 )

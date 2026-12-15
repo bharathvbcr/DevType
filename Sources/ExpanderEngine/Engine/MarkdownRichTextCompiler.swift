@@ -270,6 +270,160 @@ public enum MarkdownRichTextCompiler {
         return plainParts.joined()
     }
 
+    /// Parses `markdown` into a pure-Swift `Sendable` block intermediate representation (IR)
+    /// without touching AppKit fonts or colors. Safe to invoke on a background actor.
+    public static func parseBlockIRs(
+        _ markdown: String,
+        literalRanges: [NSRange] = []
+    ) -> [MarkdownBlockIR] {
+        let blocks = preparedBlocks(for: markdown, literalRanges: literalRanges)
+        return blocks.map { block in
+            switch block {
+            case .paragraph(let lines):
+                return MarkdownBlockIR(kind: .paragraph(lines.map(parseInlineLineIR)))
+            case .heading(let level, let content):
+                return MarkdownBlockIR(kind: .heading(level: level, line: parseInlineLineIR(content)))
+            case .unorderedList(let items):
+                return MarkdownBlockIR(kind: .unorderedList(items.map(parseInlineLineIR)))
+            case .orderedList(let items):
+                return MarkdownBlockIR(kind: .orderedList(items.map {
+                    MarkdownOrderedListItemIR(number: $0.number, line: parseInlineLineIR($0.text))
+                }))
+            case .blockquote(let lines):
+                return MarkdownBlockIR(kind: .blockquote(lines.map(parseInlineLineIR)))
+            case .blankLine:
+                return MarkdownBlockIR(kind: .blankLine)
+            }
+        }
+    }
+
+    /// Parses `markdown` into a complete `Sendable` `MarkdownDocumentIR`.
+    public static func parseDocumentIR(
+        _ markdown: String,
+        literalRanges: [NSRange] = []
+    ) -> MarkdownDocumentIR {
+        MarkdownDocumentIR(blocks: parseBlockIRs(markdown, literalRanges: literalRanges))
+    }
+
+    /// Renders a single `MarkdownBlockIR` into a styled `NSAttributedString` using AppKit fonts/colors.
+    public static func renderAttributedString(
+        for block: MarkdownBlockIR,
+        baseFont: NSFont? = nil,
+        textColor: NSColor? = nil
+    ) -> NSAttributedString {
+        let bodyFont = baseFont ?? NSFont.systemFont(ofSize: 13)
+        let codeFont = NSFont.monospacedSystemFont(ofSize: max(10, bodyFont.pointSize - 1), weight: .regular)
+        let attributed = NSMutableAttributedString()
+        appendRenderedBlockIR(
+            block,
+            bodyFont: bodyFont,
+            codeFont: codeFont,
+            textColor: textColor,
+            to: attributed
+        )
+        return attributed
+    }
+
+    /// Renders a sequence of `MarkdownBlockIR` values joined by `\n` into a styled `NSAttributedString`.
+    public static func renderAttributedString(
+        for blocks: [MarkdownBlockIR],
+        baseFont: NSFont? = nil,
+        textColor: NSColor? = nil
+    ) -> NSAttributedString {
+        let bodyFont = baseFont ?? NSFont.systemFont(ofSize: 13)
+        let codeFont = NSFont.monospacedSystemFont(ofSize: max(10, bodyFont.pointSize - 1), weight: .regular)
+        let attributed = NSMutableAttributedString()
+        for (index, block) in blocks.enumerated() {
+            if index > 0 {
+                attributed.append(NSAttributedString(string: "\n"))
+            }
+            appendRenderedBlockIR(
+                block,
+                bodyFont: bodyFont,
+                codeFont: codeFont,
+                textColor: textColor,
+                to: attributed
+            )
+        }
+        return attributed
+    }
+
+    /// Renders a pre-parsed `MarkdownDocumentIR` into a `PreviewOutput` on the caller's thread.
+    public static func renderPreview(
+        from document: MarkdownDocumentIR,
+        baseFont: NSFont? = nil,
+        textColor: NSColor? = nil
+    ) -> PreviewOutput {
+        PreviewOutput(
+            plainText: document.plainText,
+            attributedString: renderAttributedString(
+                for: document.blocks,
+                baseFont: baseFont,
+                textColor: textColor
+            )
+        )
+    }
+
+    /// Applies an incremental `MarkdownIncrementalUpdate` to `textStorage` on `@MainActor`,
+    /// re-rendering only the changed blocks inside a single `beginEditing()`/`endEditing()` batch.
+    /// Falls back to full replacement if `textStorage.length` has diverged from the cached snapshot.
+    @MainActor
+    @discardableResult
+    public static func applyPreviewPatch(
+        _ update: MarkdownIncrementalUpdate,
+        to textStorage: NSTextStorage,
+        baseFont: NSFont? = nil,
+        textColor: NSColor? = nil
+    ) -> MarkdownPatchOutcome {
+        let patch = update.patch
+        if textStorage.length != patch.expectedPreviousUTF16Length {
+            let full = renderAttributedString(
+                for: update.document.blocks,
+                baseFont: baseFont,
+                textColor: textColor
+            )
+            textStorage.setAttributedString(full)
+            return .replacedFullDocument
+        }
+
+        if patch.isNoOp {
+            return .noOp
+        }
+
+        let rangeEnd = patch.utf16Range.location + patch.utf16Range.length
+        guard patch.utf16Range.location >= 0, rangeEnd <= textStorage.length else {
+            let full = renderAttributedString(
+                for: update.document.blocks,
+                baseFont: baseFont,
+                textColor: textColor
+            )
+            textStorage.setAttributedString(full)
+            return .replacedFullDocument
+        }
+
+        let replacement = NSMutableAttributedString()
+        if patch.leadingNewline {
+            replacement.append(NSAttributedString(string: "\n"))
+        }
+        if !patch.replacementBlocks.isEmpty {
+            replacement.append(
+                renderAttributedString(
+                    for: patch.replacementBlocks,
+                    baseFont: baseFont,
+                    textColor: textColor
+                )
+            )
+        }
+        if patch.trailingNewline {
+            replacement.append(NSAttributedString(string: "\n"))
+        }
+
+        textStorage.beginEditing()
+        textStorage.replaceCharacters(in: patch.utf16Range, with: replacement)
+        textStorage.endEditing()
+        return .patchedIncrementally
+    }
+
     /// Compiles `markdown` into clean plain text and styled `NSAttributedString` for live editor
     /// preview, skipping HTML and RTF serialization.
     public static func compilePreview(
@@ -278,17 +432,8 @@ public enum MarkdownRichTextCompiler {
         baseFont: NSFont? = nil,
         textColor: NSColor? = nil
     ) -> PreviewOutput {
-        let blocks = preparedBlocks(for: markdown, literalRanges: literalRanges)
-        let rendered = renderStyledBlocks(
-            blocks,
-            baseFont: baseFont,
-            textColor: textColor,
-            includeHTML: false
-        )
-        return PreviewOutput(
-            plainText: rendered.plainText,
-            attributedString: rendered.attributed
-        )
+        let document = parseDocumentIR(markdown, literalRanges: literalRanges)
+        return renderPreview(from: document, baseFont: baseFont, textColor: textColor)
     }
 
     /// Computes the structural raw-to-plain UTF-16 offset map for `markdown` without mutating the
@@ -545,41 +690,144 @@ public enum MarkdownRichTextCompiler {
         return linePlainEnd
     }
 
-    private static func renderStyledBlocks(
-        _ blocks: [Block],
-        baseFont: NSFont?,
-        textColor: NSColor?,
-        includeHTML: Bool
-    ) -> RenderedBlocks {
-        let located = blocks.map { block -> LocatedBlock in
-            switch block {
-            case .paragraph(let lines):
-                return .paragraph(lines.map { LocatedLine(content: $0, lineStart: 0, contentStart: 0, contentEnd: 0, lineEnd: 0) })
-            case .heading(let level, let content):
-                return .heading(level, LocatedLine(content: content, lineStart: 0, contentStart: 0, contentEnd: 0, lineEnd: 0))
-            case .unorderedList(let items):
-                return .unorderedList(items.map { LocatedLine(content: $0, lineStart: 0, contentStart: 0, contentEnd: 0, lineEnd: 0) })
-            case .orderedList(let items):
-                return .orderedList(items.map {
-                    LocatedOrderedItem(
-                        number: $0.number,
-                        line: LocatedLine(content: $0.text, lineStart: 0, contentStart: 0, contentEnd: 0, lineEnd: 0)
-                    )
-                })
-            case .blockquote(let lines):
-                return .blockquote(lines.map { LocatedLine(content: $0, lineStart: 0, contentStart: 0, contentEnd: 0, lineEnd: 0) })
-            case .blankLine:
-                return .blankLine(lineStart: 0, lineEnd: 0)
-            }
+    private static func parseInlineLineIR(_ line: String) -> MarkdownInlineLineIR {
+        guard let parsed = parseInlineMarkdown(line) else {
+            let runs = line.isEmpty ? [] : [MarkdownInlineRun(text: line)]
+            return MarkdownInlineLineIR(rawContent: line, plainText: line, runs: runs)
         }
-        return renderStyledBlocks(
-            located,
-            normalizedUTF16Length: 0,
-            baseFont: baseFont,
-            textColor: textColor,
-            includeHTML: includeHTML,
-            buildOffsetMap: false
-        )
+
+        var runs: [MarkdownInlineRun] = []
+        var plain = ""
+        for run in parsed.runs {
+            let slice = String(parsed[run.range].characters)
+            guard !slice.isEmpty else { continue }
+            plain += slice
+
+            let intent = run.inlinePresentationIntent ?? []
+            let link = run.link.flatMap { MarkdownLinkPolicy.isAllowed($0) ? $0 : nil }
+            runs.append(
+                MarkdownInlineRun(
+                    text: slice,
+                    isCode: intent.contains(.code),
+                    isStrong: intent.contains(.stronglyEmphasized),
+                    isEmphasized: intent.contains(.emphasized),
+                    isStrikethrough: intent.contains(.strikethrough),
+                    link: link
+                )
+            )
+        }
+        return MarkdownInlineLineIR(rawContent: line, plainText: plain, runs: runs)
+    }
+
+    private static func appendRenderedBlockIR(
+        _ block: MarkdownBlockIR,
+        bodyFont: NSFont,
+        codeFont: NSFont,
+        textColor: NSColor?,
+        to attributed: NSMutableAttributedString
+    ) {
+        switch block.kind {
+        case .paragraph(let lines):
+            for (lineIdx, line) in lines.enumerated() {
+                if lineIdx > 0 {
+                    attributed.append(NSAttributedString(string: "\n"))
+                }
+                appendRenderedLineIR(
+                    line,
+                    baseFont: bodyFont,
+                    codeFont: codeFont,
+                    textColor: textColor,
+                    to: attributed
+                )
+            }
+
+        case .heading(let level, let line):
+            let scale: CGFloat = level == 1 ? 1.35 : (level == 2 ? 1.2 : 1.1)
+            let headingFont = NSFont.systemFont(ofSize: round(bodyFont.pointSize * scale), weight: .bold)
+            appendRenderedLineIR(
+                line,
+                baseFont: headingFont,
+                codeFont: codeFont,
+                textColor: textColor,
+                to: attributed
+            )
+
+        case .unorderedList(let items):
+            let bulletAttrs = defaultAttributes(font: bodyFont, textColor: textColor)
+            for (itemIdx, item) in items.enumerated() {
+                if itemIdx > 0 {
+                    attributed.append(NSAttributedString(string: "\n"))
+                }
+                attributed.append(NSAttributedString(string: "• ", attributes: bulletAttrs))
+                appendRenderedLineIR(
+                    item,
+                    baseFont: bodyFont,
+                    codeFont: codeFont,
+                    textColor: textColor,
+                    to: attributed
+                )
+            }
+
+        case .orderedList(let items):
+            let prefixAttrs = defaultAttributes(font: bodyFont, textColor: textColor)
+            for (itemIdx, item) in items.enumerated() {
+                if itemIdx > 0 {
+                    attributed.append(NSAttributedString(string: "\n"))
+                }
+                let prefix = "\(item.number). "
+                attributed.append(NSAttributedString(string: prefix, attributes: prefixAttrs))
+                appendRenderedLineIR(
+                    item.line,
+                    baseFont: bodyFont,
+                    codeFont: codeFont,
+                    textColor: textColor,
+                    to: attributed
+                )
+            }
+
+        case .blockquote(let lines):
+            let quoteFont = applyTraits([.italicFontMask], to: bodyFont)
+            for (lineIdx, line) in lines.enumerated() {
+                if lineIdx > 0 {
+                    attributed.append(NSAttributedString(string: "\n"))
+                }
+                appendRenderedLineIR(
+                    line,
+                    baseFont: quoteFont,
+                    codeFont: codeFont,
+                    textColor: textColor,
+                    to: attributed
+                )
+            }
+
+        case .blankLine:
+            break
+        }
+    }
+
+    private static func appendRenderedLineIR(
+        _ line: MarkdownInlineLineIR,
+        baseFont: NSFont,
+        codeFont: NSFont,
+        textColor: NSColor?,
+        to attributed: NSMutableAttributedString
+    ) {
+        for run in line.runs {
+            var intent: InlinePresentationIntent = []
+            if run.isCode { intent.insert(.code) }
+            if run.isStrong { intent.insert(.stronglyEmphasized) }
+            if run.isEmphasized { intent.insert(.emphasized) }
+            if run.isStrikethrough { intent.insert(.strikethrough) }
+            appendStyledRun(
+                slice: run.text,
+                intent: intent,
+                link: run.link,
+                baseFont: baseFont,
+                codeFont: codeFont,
+                textColor: textColor,
+                to: attributed
+            )
+        }
     }
 
     private static func renderStyledBlocks(

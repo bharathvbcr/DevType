@@ -330,6 +330,16 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     /// Cancelled whenever a newer edit arrives, an immediate refresh runs, or the sheet closes.
     var previewRefreshWorkItem: DispatchWorkItem?
     static let previewDebounceInterval: TimeInterval = 0.06
+    /// Background actor performing pure-Swift Markdown IR parsing and block-level diffing.
+    let markdownPreviewActor = MarkdownIncrementalPreviewActor()
+    /// In-flight background Markdown preview compilation task, cancelled on every newer edit.
+    var markdownPreviewTask: Task<Void, Never>?
+    /// Monotonic revision counter guarding against out-of-order preview updates.
+    var markdownPreviewRevision: UInt64 = 0
+    /// Most recent incremental preview update applied (exposed internally for unit tests).
+    var lastMarkdownPreviewUpdate: MarkdownIncrementalUpdate?
+    /// Most recent patch outcome applied to `markdownPreviewView.textStorage` (exposed for tests).
+    var lastMarkdownPatchOutcome: MarkdownPatchOutcome?
     /// The chips currently offering the suggestion, so a new suggestion can replace them
     /// without disturbing the permanent option chips they sit beside.
     var suggestionChips: [ToggleChip] = []
@@ -408,6 +418,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         // request whose answer nothing will read from holding the adapter warm.
         suggestionTask?.cancel()
         previewRefreshWorkItem?.cancel()
+        markdownPreviewTask?.cancel()
         // Normally Cancel drains this before dismissal. This final best-effort pass covers app
         // teardown after a failed compensation without ever staging anything new.
         _ = resourceTransaction.cancel()

@@ -782,4 +782,135 @@ final class MarkdownRichTextCompilerTests: XCTestCase {
             XCTAssertEqual(MarkdownRichTextCompiler.escapeMarkdownString(sample), viaRanges, sample)
         }
     }
+
+    // MARK: - Pure-Swift Block IR & Incremental Preview Patching
+
+    func testBlockIRMatchesFullCompileAcrossAllBlockTypes() {
+        let sample = """
+        # Title **Bold**
+
+        ## Sub *Italic*
+
+        Paragraph line one with `code`, ~~strike~~, and [link](https://devtype.app).
+        Paragraph line two.
+
+        - Bullet **one**
+        - Bullet two
+
+        1. First *ordered*
+        2. Second ordered
+
+        > Quote line one
+        > Quote line two
+        """
+        let font = NSFont.systemFont(ofSize: 14)
+        let color = NSColor.labelColor
+
+        let full = MarkdownRichTextCompiler.compile(sample, baseFont: font, textColor: color)
+        let documentIR = MarkdownRichTextCompiler.parseDocumentIR(sample)
+        let rendered = MarkdownRichTextCompiler.renderPreview(from: documentIR, baseFont: font, textColor: color)
+
+        XCTAssertEqual(documentIR.plainText, full.plainText)
+        XCTAssertEqual(rendered.plainText, full.plainText)
+        XCTAssertEqual(rendered.attributedString, full.attributedString)
+    }
+
+    @MainActor
+    func testIncrementalBlockPatchingMatchesFreshCompileAcrossAllEdits() async {
+        let font = NSFont.systemFont(ofSize: 13)
+        let color = NSColor.labelColor
+        let actor = MarkdownIncrementalPreviewActor()
+        let storage = NSTextStorage()
+
+        let sequence: [String] = [
+            // Initial multi-block document
+            "# Heading\n\nAlpha **one**\n\n- Item A\n- Item B\n\n> Quote",
+            // No-op edit (identical content)
+            "# Heading\n\nAlpha **one**\n\n- Item A\n- Item B\n\n> Quote",
+            // Middle paragraph edit
+            "# Heading\n\nAlpha **updated**\n\n- Item A\n- Item B\n\n> Quote",
+            // Insert block at start
+            "Intro paragraph\n\n# Heading\n\nAlpha **updated**\n\n- Item A\n- Item B\n\n> Quote",
+            // Insert block at end
+            "Intro paragraph\n\n# Heading\n\nAlpha **updated**\n\n- Item A\n- Item B\n\n> Quote\n\nFooter line",
+            // Delete block from start
+            "# Heading\n\nAlpha **updated**\n\n- Item A\n- Item B\n\n> Quote\n\nFooter line",
+            // Delete block from middle
+            "# Heading\n\n- Item A\n- Item B\n\n> Quote\n\nFooter line",
+            // Delete block from end
+            "# Heading\n\n- Item A\n- Item B\n\n> Quote",
+            // Clear to empty
+            "",
+            // Rebuild from empty
+            "Single *line*"
+        ]
+
+        var revision: UInt64 = 0
+        for (step, markdown) in sequence.enumerated() {
+            revision += 1
+            let update = await actor.compileIncremental(markdown: markdown, revision: revision)
+            guard let update else {
+                XCTFail("Expected non-nil update at step \(step)")
+                continue
+            }
+            let outcome = MarkdownRichTextCompiler.applyPreviewPatch(
+                update,
+                to: storage,
+                baseFont: font,
+                textColor: color
+            )
+            if step == 1 {
+                XCTAssertEqual(outcome, .noOp, "Identical document must be a no-op")
+            } else {
+                XCTAssertEqual(outcome, .patchedIncrementally, "Expected incremental patch at step \(step)")
+            }
+
+            let fresh = MarkdownRichTextCompiler.compilePreview(markdown, baseFont: font, textColor: color)
+            XCTAssertEqual(storage.string, fresh.plainText, "Plain text mismatch at step \(step)")
+            XCTAssertEqual(
+                NSAttributedString(attributedString: storage),
+                fresh.attributedString,
+                "Attributed string mismatch at step \(step)"
+            )
+        }
+    }
+
+    @MainActor
+    func testIncrementalPreviewActorCachesUnchangedBlocksAndDropsStaleRevisions() async {
+        let actor = MarkdownIncrementalPreviewActor()
+        let sections = (0..<120).map { idx in
+            "## Section \(idx)\n\nParagraph \(idx) with **bold** text."
+        }
+        let doc1 = sections.joined(separator: "\n\n")
+
+        let first = await actor.compileIncremental(markdown: doc1, revision: 1)
+        XCTAssertNotNil(first)
+        XCTAssertEqual(first?.revision, 1)
+
+        var editedSections = sections
+        editedSections[60] = "## Section 60\n\nParagraph 60 with **edited** text."
+        let doc2 = editedSections.joined(separator: "\n\n")
+
+        let second = await actor.compileIncremental(markdown: doc2, revision: 2)
+        XCTAssertNotNil(second)
+        XCTAssertEqual(second?.changedBlockCount, 1)
+        XCTAssertGreaterThan(second?.reusedBlockCount ?? 0, 200)
+
+        // Older revision must be rejected without mutating cached state.
+        let stale = await actor.compileIncremental(markdown: "stale content", revision: 1)
+        XCTAssertNil(stale)
+
+        // Verify storage patch matches fresh compile on the 120-section document.
+        let storage = NSTextStorage()
+        if let first {
+            _ = MarkdownRichTextCompiler.applyPreviewPatch(first, to: storage)
+        }
+        if let second {
+            let outcome = MarkdownRichTextCompiler.applyPreviewPatch(second, to: storage)
+            XCTAssertEqual(outcome, .patchedIncrementally)
+        }
+        let fresh = MarkdownRichTextCompiler.compilePreview(doc2)
+        XCTAssertEqual(storage.string, fresh.plainText)
+        XCTAssertEqual(NSAttributedString(attributedString: storage), fresh.attributedString)
+    }
 }

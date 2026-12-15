@@ -89,11 +89,24 @@ extension SnippetEditorController {
         )
     }
 
+    func cancelInFlightMarkdownPreview(resetCache: Bool = false) {
+        markdownPreviewTask?.cancel()
+        markdownPreviewTask = nil
+        markdownPreviewRevision &+= 1
+        if resetCache {
+            let actor = markdownPreviewActor
+            Task {
+                await actor.reset()
+            }
+        }
+    }
+
     func refreshPreview() {
         previewRefreshWorkItem?.cancel()
         previewRefreshWorkItem = nil
 
         if let aiKind = selectedAITransformKind {
+            cancelInFlightMarkdownPreview()
             let kindName = loc.s(aiKind.localizationKey)
             if aiKind == .custom {
                 let source = replacementView.string
@@ -113,6 +126,7 @@ extension SnippetEditorController {
         }
 
         if hasImage {
+            cancelInFlightMarkdownPreview()
             charCountLabel.stringValue = ""
             let name = pickedImageURL?.lastPathComponent ?? attachedImagePath
             stage.updatePreview("🖼 \(name)", fillInsText: nil)
@@ -128,6 +142,7 @@ extension SnippetEditorController {
         let isMarkdownMode = !(plainChip?.isOn ?? true)
         let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
+            cancelInFlightMarkdownPreview(resetCache: true)
             stage.updatePreview("", fillInsText: nil)
             if isMarkdownMode, isMarkdownPreviewActive {
                 markdownPreviewView.textStorage?.setAttributedString(NSAttributedString())
@@ -139,36 +154,68 @@ extension SnippetEditorController {
         }
         let resolved = MacroParser.resolveNested(source, lookup: lookup)
         let fillCount = MacroParser.fillFields(in: MacroParser.parse(resolved)).count
+        let fillInsText = fillCount > 0 ? loc.s("editor.fillins", fillCount) : nil
         let stageRendered = MacroPreview.render(resolved)
-        let stageText: String
-        if isMarkdownMode {
-            if isMarkdownPreviewActive {
-                let previewInput = resolveMarkdownPreviewInput(
-                    for: source,
-                    preResolvedStage: stageRendered,
-                    lookup: lookup
-                )
-                let preview = MarkdownRichTextCompiler.compilePreview(
-                    previewInput.markdown,
+
+        if isMarkdownMode, isMarkdownPreviewActive {
+            let previewInput = resolveMarkdownPreviewInput(
+                for: source,
+                preResolvedStage: stageRendered,
+                lookup: lookup
+            )
+            let matchesStage = previewInput.literalRanges.isEmpty && previewInput.markdown == stageRendered
+            let testOutput = lastTestRunOutput
+            cancelInFlightMarkdownPreview()
+            let revision = markdownPreviewRevision
+            let actor = markdownPreviewActor
+
+            markdownPreviewTask = Task { @MainActor [weak self] in
+                let update = await actor.compileIncremental(
+                    markdown: previewInput.markdown,
                     literalRanges: previewInput.literalRanges,
-                    baseFont: DevTypeTheme.font(.callout),
-                    textColor: DevTypeTheme.textPrimary
+                    revision: revision
                 )
-                markdownPreviewView.textStorage?.setAttributedString(preview.attributedString)
-                if previewInput.literalRanges.isEmpty, previewInput.markdown == stageRendered {
-                    stageText = preview.plainText
+                guard let self,
+                      !Task.isCancelled,
+                      self.markdownPreviewRevision == revision,
+                      self.isMarkdownPreviewActive,
+                      !(self.plainChip?.isOn ?? true),
+                      let update else {
+                    return
+                }
+                if let storage = self.markdownPreviewView.textStorage {
+                    self.lastMarkdownPatchOutcome = MarkdownRichTextCompiler.applyPreviewPatch(
+                        update,
+                        to: storage,
+                        baseFont: DevTypeTheme.font(.callout),
+                        textColor: DevTypeTheme.textPrimary
+                    )
+                }
+                self.lastMarkdownPreviewUpdate = update
+                let stageText: String
+                if matchesStage {
+                    stageText = update.plainText
                 } else {
                     stageText = MarkdownRichTextCompiler.compilePlainText(stageRendered)
                 }
-            } else {
-                stageText = MarkdownRichTextCompiler.compilePlainText(stageRendered)
+                self.stage.updatePreview(
+                    self.lastTestRunOutput ?? testOutput ?? stageText,
+                    fillInsText: fillInsText
+                )
             }
+            return
+        }
+
+        cancelInFlightMarkdownPreview()
+        let stageText: String
+        if isMarkdownMode {
+            stageText = MarkdownRichTextCompiler.compilePlainText(stageRendered)
         } else {
             stageText = stageRendered
         }
         stage.updatePreview(
             lastTestRunOutput ?? stageText,
-            fillInsText: fillCount > 0 ? loc.s("editor.fillins", fillCount) : nil
+            fillInsText: fillInsText
         )
     }
 }

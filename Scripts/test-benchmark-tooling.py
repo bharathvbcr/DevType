@@ -141,6 +141,7 @@ class BenchmarkRunnerTests(unittest.TestCase):
     REQUIRED_SUITES: tuple[str, ...] = (
         "AuditBenchmarkTests",
         "FollowThroughBenchmarkTests",
+        "MarkdownCompilerBenchmarkTests",
         "PaletteSearchBenchmarkTests",
         "SelectionMonitorBenchmarkTests",
         "SnippetStoreAsyncMutationTests",
@@ -217,15 +218,16 @@ class BenchmarkRunnerTests(unittest.TestCase):
             )
             return result, parsed
 
-    def test_valid_seven_suite_run_emits_json_report(self) -> None:
-        output = f"{self._metric_lines()}\n{self._summary(count=7)}"
+    def test_valid_eight_suite_run_emits_json_report(self) -> None:
+        count = len(self.REQUIRED_SUITES)
+        output = f"{self._metric_lines()}\n{self._summary(count=count)}"
         result, report = self._run_fixture(output)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIsNotNone(report)
         assert report is not None
-        self.assertEqual(report["executed_tests"], 7)
+        self.assertEqual(report["executed_tests"], count)
         self.assertEqual(report["suites"], sorted(self.REQUIRED_SUITES))
-        self.assertEqual(len(report["metrics"]), 7)
+        self.assertEqual(len(report["metrics"]), count)
 
     def test_report_keeps_claim_context_fields(self) -> None:
         labelled = {

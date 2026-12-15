@@ -136,6 +136,8 @@ extension SnippetEditorController {
         replacementScroll?.isHidden = showPreview
         if showPreview {
             refreshPreview()
+        } else {
+            cancelInFlightMarkdownPreview()
         }
         rebuildKeyViewLoop()
     }
