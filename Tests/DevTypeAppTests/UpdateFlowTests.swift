@@ -173,10 +173,49 @@ final class UpdateFlowTests: XCTestCase {
     }
 
     func testCheckManuallyAndConcurrency() {
-        DevTypeAlert.presenterOverride = { _, _, _, _, _, _ in }
-        UpdateFlow.checkManually()
-        // Rapid second call tests the guard !isChecking else { return }
-        UpdateFlow.checkManually()
+        // Hermetic: a stub checker on a private operation center. The default entry point asks
+        // GitHub and presents its outcome whenever the request returns; with no window that is
+        // an NSAlert.runModal, which, landing after this test's tearDown had cleared the
+        // presenter override, blocked the main thread inside some later test until XCTest
+        // aborted the whole DevTypeAppTests process.
+        var alerts: [String] = []
+        DevTypeAlert.presenterOverride = { title, _, _, _, _, _ in alerts.append(title) }
+        let center = AsyncOperationCenter()
+        let checks = Counter()
+        let release = DispatchSemaphore(value: 0)
+        let checker: @Sendable () async -> UpdateCheckOutcome = {
+            checks.increment()
+            await withCheckedContinuation { (resume: CheckedContinuation<Void, Never>) in
+                DispatchQueue.global().async {
+                    _ = release.wait(timeout: .now() + 5)
+                    resume.resume()
+                }
+            }
+            return .upToDate(current: AppVersion("1.0.0")!, latest: AppVersion("1.0.0")!)
+        }
+
+        UpdateFlow.checkManually(window: nil, operationCenter: center, checker: checker)
+        // A rapid second request while the first is in flight is rejected by single-flight.
+        UpdateFlow.checkManually(window: nil, operationCenter: center, checker: checker)
+        XCTAssertTrue(center.isRunning(.updateCheck))
+
+        release.signal()
+        let finished = expectation(description: "the manual check finishes and presents its outcome")
+        let token = center.addObserver(deliverInitial: true) { ops in
+            if !ops.contains(where: { $0.kind == .updateCheck }) { finished.fulfill() }
+        }
+        defer { center.removeObserver(token) }
+        wait(for: [finished], timeout: 5)
+
+        XCTAssertEqual(checks.value, 1, "the second request must not start another check")
+        XCTAssertEqual(alerts.count, 1, "exactly one outcome alert")
+    }
+
+    private final class Counter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+        var value: Int { lock.withLock { count } }
+        func increment() { lock.withLock { count += 1 } }
     }
 
     func testPresentUpdateAvailableDefaultButtonBranch() {
