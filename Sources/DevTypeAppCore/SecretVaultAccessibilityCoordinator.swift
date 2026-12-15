@@ -8,8 +8,14 @@ import ExpanderEngine
 /// Secret isolation: this coordinator accepts only `BiometricGate.LockState`, localized keys,
 /// counts, non-secret system error descriptions, and `NSView` references. It never holds a
 /// `SecretStore` reference or plaintext secret material.
-final class SecretVaultAccessibilityCoordinator {
-    static let shared = SecretVaultAccessibilityCoordinator()
+final class SecretVaultAccessibilityCoordinator: ToastAnnouncementObserver {
+    /// The app-wide coordinator. It joins ToastPanel's generic announcement hook on creation, so
+    /// toasts and vault speech dedupe against each other without ToastPanel knowing about vaults.
+    static let shared: SecretVaultAccessibilityCoordinator = {
+        let coordinator = SecretVaultAccessibilityCoordinator()
+        ToastPanel.addAnnouncementObserver(coordinator)
+        return coordinator
+    }()
 
     typealias TimerScheduler = (TimeInterval, @escaping () -> Void) -> () -> Void
 
@@ -81,10 +87,7 @@ final class SecretVaultAccessibilityCoordinator {
     /// Formats a primary message and optional detail into the same spoken form used by
     /// `ToastPanel.show`, ensuring deduplication matches across both surfaces.
     static func composeMessage(_ primary: String, detail: String? = nil) -> String {
-        [primary, detail]
-            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-            .joined(separator: ". ")
+        ToastPanel.spokenText(primary, detail: detail)
     }
 
     // MARK: - Lock State Observation

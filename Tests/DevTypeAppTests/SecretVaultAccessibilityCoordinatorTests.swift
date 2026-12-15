@@ -19,6 +19,52 @@ final class SecretVaultAccessibilityCoordinatorTests: XCTestCase {
         super.tearDown()
     }
 
+    // MARK: - Generic toast announcement hook
+
+    private final class StubToastObserver: ToastAnnouncementObserver {
+        var suppressed: Set<String> = []
+        var noted: [String] = []
+        func shouldSuppressToastAnnouncement(_ spoken: String) -> Bool { suppressed.contains(spoken) }
+        func noteToastAnnouncement(_ spoken: String) { noted.append(spoken) }
+    }
+
+    func testToastPanelDoesNotDependOnTheVaultCoordinator() throws {
+        let toast = try SourceTree.text("Sources/DevTypeAppCore/ToastPanel.swift")
+        XCTAssertFalse(
+            toast.contains("SecretVaultAccessibilityCoordinator"),
+            "The generic toast layer must reach feature coordinators only through ToastAnnouncementObserver"
+        )
+        XCTAssertTrue(
+            ToastPanel.isAnnouncementObserverRegistered(SecretVaultAccessibilityCoordinator.shared),
+            "The shared vault coordinator must join the toast announcement hook"
+        )
+    }
+
+    func testToastAnnouncementHookLetsAnObserverVetoAndHearToastSpeech() {
+        var spoken: [String] = []
+        let previousObserver = DevTypeAccessibility.announcementObserverForTesting
+        DevTypeAccessibility.announcementObserverForTesting = { message, _ in spoken.append(message) }
+        let observer = StubToastObserver()
+        ToastPanel.addAnnouncementObserver(observer)
+        ToastPanel.addAnnouncementObserver(observer)
+        defer {
+            ToastPanel.removeAnnouncementObserver(observer)
+            DevTypeAccessibility.announcementObserverForTesting = previousObserver
+        }
+
+        observer.suppressed = ["Touch ID failed. Try again"]
+        ToastPanel.show("Touch ID failed", detail: "Try again", preempt: true)
+        XCTAssertFalse(spoken.contains("Touch ID failed. Try again"), "An observer that just spoke it vetoes the toast's speech")
+        XCTAssertEqual(observer.noted, ["Touch ID failed. Try again"], "Registration is idempotent and every toast is reported once")
+
+        ToastPanel.show("Copied", preempt: true)
+        XCTAssertTrue(spoken.contains("Copied"), "Toasts nobody vetoes are still spoken")
+        XCTAssertEqual(observer.noted.last, "Copied")
+
+        ToastPanel.removeAnnouncementObserver(observer)
+        XCTAssertFalse(ToastPanel.isAnnouncementObserverRegistered(observer))
+    }
+
     private func makeDefaults() throws -> (UserDefaults, String) {
         let suite = "SecretVaultAccessibilityCoordinatorTests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
