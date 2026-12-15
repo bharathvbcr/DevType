@@ -86,16 +86,16 @@ final class ThemeEngineTests: XCTestCase {
         XCTAssertEqual(spy.received.last?.increaseContrast, true)
     }
 
-    func testTextScaleIsClampedToTwoTimes() {
-        XCTAssertEqual(ThemeSnapshot.maximumTextScale, 2.0)
-        XCTAssertEqual(ThemeSnapshot(textScale: 2.0).textScale, 2.0)
-        XCTAssertEqual(ThemeSnapshot(textScale: 2.5).textScale, 2.0)
-        XCTAssertEqual(ThemeSnapshot(textScale: 1.6).textScale, 1.6)
+    func testTextScaleIsClampedToOnePointFiveTimes() {
+        XCTAssertEqual(ThemeSnapshot.maximumTextScale, 1.5)
+        XCTAssertEqual(ThemeSnapshot(textScale: 2.5).textScale, 1.5)
+        XCTAssertEqual(ThemeSnapshot(textScale: 2.0).textScale, 1.5)
+        XCTAssertEqual(ThemeSnapshot(textScale: 1.6).textScale, 1.5)
         XCTAssertEqual(ThemeSnapshot(textScale: 1.35).textScale, 1.35)
         XCTAssertEqual(ThemeSnapshot(textScale: 0.5).textScale, 0.85)
         XCTAssertEqual(
             ThemeSnapshot(textScale: 3).font(for: .body).pointSize,
-            ThemeSnapshot(textScale: 2.0).font(for: .body).pointSize
+            ThemeSnapshot(textScale: 1.5).font(for: .body).pointSize
         )
     }
 
@@ -943,7 +943,7 @@ final class ThemeEngineTests: XCTestCase {
         )
     }
 
-    func testCustomControlsRespondToTwoTimesScaleHighContrastAndDifferentiateWithoutColor() {
+    func testCustomControlsRespondToMaximumTextScaleHighContrastAndDifferentiateWithoutColor() {
         ThemeEngine.shared.applySimulatedSnapshot(
             ThemeSnapshot(
                 textScale: 1.0,
@@ -1009,7 +1009,7 @@ final class ThemeEngineTests: XCTestCase {
 
         ThemeEngine.shared.applySimulatedSnapshot(
             ThemeSnapshot(
-                textScale: 2.0,
+                textScale: ThemeSnapshot.maximumTextScale,
                 increaseContrast: true,
                 reduceTransparency: false,
                 reduceMotion: false,
@@ -1075,7 +1075,7 @@ final class ThemeEngineTests: XCTestCase {
         }
 
         ThemeEngine.shared.applySimulatedSnapshot(
-            ThemeSnapshot(textScale: 2.0, increaseContrast: true, differentiateWithoutColor: true)
+            ThemeSnapshot(textScale: ThemeSnapshot.maximumTextScale, increaseContrast: true, differentiateWithoutColor: true)
         )
 
         XCTAssertNil(weakToggle)
@@ -1088,9 +1088,9 @@ final class ThemeEngineTests: XCTestCase {
         XCTAssertNil(weakHudPill)
     }
 
-    func testGroupEditorAndAppScopeSheetsScrollVerticallyWhenClampedToCompactScreenAt20x() throws {
+    func testGroupEditorAndAppScopeSheetsScrollVerticallyWhenClampedToCompactScreenAtMaximumTextScale() throws {
         WindowContentSizeLock.visibleFrameOverride = NSRect(x: 0, y: 0, width: 1_280, height: 600)
-        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 2.0))
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: ThemeSnapshot.maximumTextScale))
 
         GroupEditorSheet.present(from: nil, existing: nil, validate: { _ in nil }, completion: { _ in })
         let groupPanel = try XCTUnwrap(
@@ -1105,7 +1105,7 @@ final class ThemeEngineTests: XCTestCase {
         XCTAssertTrue(groupScroll.isClamped)
         XCTAssertTrue(groupScroll.scrollView.hasVerticalScroller)
         let groupFooterFrame = groupScroll.footerView.convert(groupScroll.footerView.bounds, to: groupRoot)
-        XCTAssertTrue(groupRoot.bounds.contains(groupFooterFrame), "GroupEditorSheet footer must remain reachable when clamped at 2.0x")
+        XCTAssertTrue(groupRoot.bounds.contains(groupFooterFrame), "GroupEditorSheet footer must remain reachable when clamped at the maximum text scale")
         GroupEditorSheet.dismiss()
 
         SnippetAppScopeSheet.present(from: nil, scope: .unscoped, completion: { _ in })
@@ -1121,7 +1121,7 @@ final class ThemeEngineTests: XCTestCase {
         XCTAssertTrue(scopeScroll.isClamped)
         XCTAssertTrue(scopeScroll.scrollView.hasVerticalScroller)
         let scopeFooterFrame = scopeScroll.footerView.convert(scopeScroll.footerView.bounds, to: scopeRoot)
-        XCTAssertTrue(scopeRoot.bounds.contains(scopeFooterFrame), "SnippetAppScopeSheet footer must remain reachable when clamped at 2.0x")
+        XCTAssertTrue(scopeRoot.bounds.contains(scopeFooterFrame), "SnippetAppScopeSheet footer must remain reachable when clamped at the maximum text scale")
         SnippetAppScopeSheet.dismiss()
     }
 

@@ -102,7 +102,7 @@ final class ToggleChip: NSButton, ThemeReactive {
         ])
         let indicatorWidth: CGFloat = isShowingNonColorIndicator ? lastSnapshot.scaled(10) + 4 : 0
         let height = max(24, ceil(textSize.height) + 10)
-        // Padding covers the glyph + gap and breathing room per side while scaling cleanly up to 2.0x.
+        // Padding covers the glyph + gap and breathing room per side while scaling cleanly up to ThemeSnapshot.maximumTextScale (1.5x).
         return NSSize(width: ceil(textSize.width) + lastSnapshot.scaled(36) + indicatorWidth, height: height)
     }
 
