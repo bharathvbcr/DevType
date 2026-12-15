@@ -237,6 +237,11 @@ enum InlineSearchPanel {
         }
     }
 
+    static let collapsedPanelWidth: CGFloat = 640
+    static let expandedPanelWidth: CGFloat = 880
+    static let panelHeight: CGFloat = 460
+    static let previewPaneWidth: CGFloat = 240
+
     private static func present(
         store: SnippetStore,
         loc: LocalizationManager,
@@ -248,7 +253,7 @@ enum InlineSearchPanel {
         suspension = EventTapEngine.shared.suspendMatching(reason: "InlineSearchPanel")
 
         let panel = FormKeyablePanel(
-            contentRect: NSRect(x: 0, y: 0, width: 640, height: 460),
+            contentRect: NSRect(x: 0, y: 0, width: collapsedPanelWidth, height: panelHeight),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -673,6 +678,12 @@ final class InlineSearchController: NSViewController, NSTableViewDataSource, NST
     }
     private let emptyState = NSView()
     private var scrollView = NSScrollView()
+    let previewPane = PalettePreviewPaneView()
+    private let previewDivider = DevTypeTheme.makeHairline(axis: .vertical)
+    private var scrollViewTrailingToRootConstraint: NSLayoutConstraint?
+    private var scrollViewTrailingToDividerConstraint: NSLayoutConstraint?
+    private var previewWidthConstraint: NSLayoutConstraint?
+    private(set) var isPreviewVisible = false
 
     init(
         store: SnippetStore,
@@ -712,7 +723,12 @@ final class InlineSearchController: NSViewController, NSTableViewDataSource, NST
                 snapshot.increaseContrast ? DevTypeTheme.contrastOverlay(0.45) : DevTypeTheme.hairline
             }
         )
-        glass.frame = NSRect(x: 0, y: 0, width: 640, height: 460)
+        glass.frame = NSRect(
+            x: 0,
+            y: 0,
+            width: InlineSearchPanel.collapsedPanelWidth,
+            height: InlineSearchPanel.panelHeight
+        )
         let root = glass.contentView
 
         let magnifier = NSImageView()
@@ -760,6 +776,12 @@ final class InlineSearchController: NSViewController, NSTableViewDataSource, NST
         scrollView.documentView = tableView
         root.addSubview(scrollView)
 
+        previewDivider.translatesAutoresizingMaskIntoConstraints = false
+        previewDivider.isHidden = !isPreviewVisible
+        previewPane.isHidden = !isPreviewVisible
+        root.addSubview(previewDivider)
+        root.addSubview(previewPane)
+
         setupEmptyState(in: root)
 
         let footerDivider = DevTypeTheme.makeHairline()
@@ -771,21 +793,31 @@ final class InlineSearchController: NSViewController, NSTableViewDataSource, NST
         let expandLabel = DevTypeTheme.makeLabel(loc.s(mode.copiesSelection ? "search.hint.copy" : "search.hint.expand"), style: .micro, weight: .medium, color: DevTypeTheme.textTertiary)
         let jumpCap = KeyCapView("⌘1–9")
         let jumpLabel = DevTypeTheme.makeLabel(loc.s("search.hint.jump"), style: .micro, weight: .medium, color: DevTypeTheme.textTertiary)
+        let previewCap = KeyCapView("⌘Y")
+        let previewLabel = DevTypeTheme.makeLabel(loc.s("search.hint.preview"), style: .micro, weight: .medium, color: DevTypeTheme.textTertiary)
         countLabel.translatesAutoresizingMaskIntoConstraints = false
 
         let footerStack = NSStackView(views: [
-            navigateCap, navigateLabel, expandCap, expandLabel, jumpCap, jumpLabel
+            navigateCap, navigateLabel, expandCap, expandLabel, jumpCap, jumpLabel, previewCap, previewLabel
         ])
         footerStack.orientation = .horizontal
         footerStack.alignment = .centerY
         footerStack.spacing = 6
         footerStack.translatesAutoresizingMaskIntoConstraints = false
+        footerStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         actionsButton.isHidden = true
         actionPopover.isHidden = true
         root.addSubview(footerStack)
         root.addSubview(actionsButton)
         root.addSubview(countLabel)
         root.addSubview(actionPopover)
+
+        let trailingToRoot = scrollView.trailingAnchor.constraint(equalTo: root.trailingAnchor)
+        let trailingToDivider = scrollView.trailingAnchor.constraint(equalTo: previewDivider.leadingAnchor)
+        let previewWidth = previewPane.widthAnchor.constraint(equalToConstant: InlineSearchPanel.previewPaneWidth)
+        scrollViewTrailingToRootConstraint = trailingToRoot
+        scrollViewTrailingToDividerConstraint = trailingToDivider
+        previewWidthConstraint = previewWidth
 
         NSLayoutConstraint.activate([
             magnifier.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 18),
@@ -806,8 +838,15 @@ final class InlineSearchController: NSViewController, NSTableViewDataSource, NST
 
             scrollView.topAnchor.constraint(equalTo: divider.bottomAnchor, constant: 4),
             scrollView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             scrollView.bottomAnchor.constraint(equalTo: footerDivider.topAnchor, constant: -4),
+
+            previewDivider.topAnchor.constraint(equalTo: divider.bottomAnchor, constant: 4),
+            previewDivider.bottomAnchor.constraint(equalTo: footerDivider.topAnchor, constant: -4),
+            previewDivider.trailingAnchor.constraint(equalTo: previewPane.leadingAnchor),
+
+            previewPane.topAnchor.constraint(equalTo: divider.bottomAnchor, constant: 4),
+            previewPane.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            previewPane.bottomAnchor.constraint(equalTo: footerDivider.topAnchor, constant: -4),
 
             footerDivider.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
             footerDivider.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
@@ -826,6 +865,9 @@ final class InlineSearchController: NSViewController, NSTableViewDataSource, NST
             actionPopover.bottomAnchor.constraint(equalTo: footerDivider.topAnchor, constant: -8),
             actionPopover.widthAnchor.constraint(equalToConstant: 240)
         ])
+        trailingToRoot.isActive = !isPreviewVisible
+        trailingToDivider.isActive = isPreviewVisible
+        previewWidth.isActive = isPreviewVisible
 
         view = glass
     }
@@ -1115,6 +1157,7 @@ final class InlineSearchController: NSViewController, NSTableViewDataSource, NST
         }
         countLabel.stringValue = loc.s("search.count", selectableCount, totalSnippets)
         updateFooterActionsVisibility()
+        updatePreviewPane()
         if hasLoadedInitialHits {
             if selectableCount == 0 {
                 let title = emptyTitleLabel?.stringValue ?? ""
@@ -1146,13 +1189,64 @@ final class InlineSearchController: NSViewController, NSTableViewDataSource, NST
         }
     }
 
+    private var selectedRow: PaletteListRow? {
+        guard rows.indices.contains(selection), rows[selection].isSelectable else { return nil }
+        return rows[selection]
+    }
+
     private var selectedSnippet: SnippetModel? {
-        guard rows.indices.contains(selection),
-              case .snippet(let hit) = rows[selection] else { return nil }
+        guard case .snippet(let hit) = selectedRow else { return nil }
         return hit.snippet
     }
 
     var isActionPopoverOpen: Bool { !actionPopover.isHidden }
+
+    func setPreviewVisible(_ visible: Bool, announce: Bool = true) {
+        guard isPreviewVisible != visible else { return }
+        isPreviewVisible = visible
+        previewDivider.isHidden = !visible
+        previewPane.isHidden = !visible
+        scrollViewTrailingToRootConstraint?.isActive = !visible
+        scrollViewTrailingToDividerConstraint?.isActive = visible
+        previewWidthConstraint?.isActive = visible
+
+        let targetWidth = visible
+            ? InlineSearchPanel.expandedPanelWidth
+            : InlineSearchPanel.collapsedPanelWidth
+        if let window = view.window {
+            var frame = window.frame
+            let centerX = frame.midX
+            frame.size.width = targetWidth
+            frame.origin.x = centerX - targetWidth / 2
+            if let visibleFrame = (window.screen ?? NSScreen.main)?.visibleFrame {
+                let minX = visibleFrame.minX + 12
+                let maxX = max(minX, visibleFrame.maxX - targetWidth - 12)
+                frame.origin.x = min(max(frame.origin.x, minX), maxX)
+            }
+            window.setFrame(frame, display: true, animate: !DevTypeAccessibility.reduceMotion)
+        } else {
+            view.frame.size.width = targetWidth
+        }
+
+        if visible {
+            updatePreviewPane()
+        }
+        view.layoutSubtreeIfNeeded()
+        if announce {
+            announcementCoordinator.announceImmediate(
+                loc.s(visible ? "ax.announce.previewShown" : "ax.announce.previewHidden")
+            )
+        }
+    }
+
+    @objc func togglePreviewPane() {
+        setPreviewVisible(!isPreviewVisible)
+    }
+
+    private func updatePreviewPane() {
+        guard isPreviewVisible else { return }
+        previewPane.configure(for: selectedRow, loc: loc)
+    }
 
     private func updateFooterActionsVisibility() {
         let hasSnippet = selectedSnippet != nil
@@ -1231,6 +1325,7 @@ final class InlineSearchController: NSViewController, NSTableViewDataSource, NST
             selection = next
             PaletteSelection.apply(next, to: tableView, count: rows.count, scroll: true)
             updateFooterActionsVisibility()
+            updatePreviewPane()
             if let summary = spokenSelectionSummary(for: rows[next]) {
                 announcementCoordinator.announceImmediate(summary)
             }
@@ -1265,6 +1360,9 @@ final class InlineSearchController: NSViewController, NSTableViewDataSource, NST
 
     func handleKeyboardShortcut(_ shortcut: ModalSheetShortcut) -> Bool {
         switch shortcut {
+        case .togglePreview:
+            togglePreviewPane()
+            return true
         case .toggleActions:
             if isActionPopoverOpen {
                 closeActionPopover(restoreFocus: true)
@@ -1484,6 +1582,7 @@ final class InlineSearchController: NSViewController, NSTableViewDataSource, NST
             selection = row
         }
         updateFooterActionsVisibility()
+        updatePreviewPane()
     }
 }
 

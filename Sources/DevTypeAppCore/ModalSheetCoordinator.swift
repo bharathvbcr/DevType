@@ -30,6 +30,7 @@ enum ModalSheetShortcut: Equatable {
     case editItem
     case duplicateItem
     case deleteItem
+    case togglePreview
 }
 
 /// Shortcut families enabled on a `ModalSheetKeyboardPolicy`.
@@ -43,6 +44,7 @@ enum ModalSheetShortcutKind: Hashable {
     case editItem
     case duplicateItem
     case deleteItemInPopover
+    case togglePreview
 }
 
 /// Callbacks wired by a modal sheet window or panel for `ModalSheetKeyboardPolicy`.
@@ -138,6 +140,7 @@ struct ModalSheetKeyboardPolicy: Equatable {
         static let keyK = UInt16(kVK_ANSI_K)
         static let keyE = UInt16(kVK_ANSI_E)
         static let keyD = UInt16(kVK_ANSI_D)
+        static let keyY = UInt16(kVK_ANSI_Y)
     }
 
     private static let digitKeyCodes: [UInt16: Int] = [
@@ -276,7 +279,7 @@ struct ModalSheetKeyboardPolicy: Equatable {
         handlesArrowNavigation: true
     )
 
-    /// Floating inline search palette: IME-safe search, `⌘1`–`⌘9`, `⌘K`, `⌘↩`, `⌘E`, `⌘D`,
+    /// Floating inline search palette: IME-safe search, `⌘1`–`⌘9`, `⌘K`, `⌘Y`, `⌘↩`, `⌘E`, `⌘D`,
     /// `⌘⌫`, activable-control Return passthrough for Actions, and modal popover key trapping.
     static let inlineSearchPalette = ModalSheetKeyboardPolicy(
         returnBehavior: .paletteCommit,
@@ -290,6 +293,7 @@ struct ModalSheetKeyboardPolicy: Equatable {
         supportedShortcuts: [
             .commandDigits,
             .toggleActions,
+            .togglePreview,
             .commandReturnCopyItem,
             .editItem,
             .duplicateItem,
@@ -447,6 +451,13 @@ struct ModalSheetKeyboardPolicy: Equatable {
            significant == .command,
            Self.matchesKey(event, character: "k", keyCode: KeyCode.keyK),
            handlers.shortcut?(.toggleActions, event) == true {
+            return .handled
+        }
+
+        if supportedShortcuts.contains(.togglePreview),
+           significant == .command,
+           Self.matchesKey(event, character: "y", keyCode: KeyCode.keyY),
+           handlers.shortcut?(.togglePreview, event) == true {
             return .handled
         }
 

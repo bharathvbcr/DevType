@@ -268,3 +268,11 @@
 "palette.speech.stop.detail" = "음성 읽기를 즉시 중지";
 "palette.voice.transcriptionStudio" = "전사 스튜디오";
 "palette.voice.transcriptionStudio.detail" = "오디오 및 비디오 파일을 일괄 전사하고 자막으로 내보내기";
+
+/* Inline Search Preview Pane */
+"search.hint.preview" = "미리보기";
+"search.preview.axLabel" = "스니펫 미리보기";
+"search.preview.empty" = "항목을 선택하면 확장된 출력 미리보기가 표시됩니다.";
+"search.preview.secretNotice" = "비밀 값은 마스킹되어 미리보기에 표시되지 않습니다.";
+"ax.announce.previewShown" = "미리보기 패널 표시됨";
+"ax.announce.previewHidden" = "미리보기 패널 숨겨짐";

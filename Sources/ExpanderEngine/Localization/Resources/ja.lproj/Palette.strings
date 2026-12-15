@@ -268,3 +268,11 @@
 "palette.speech.stop.detail" = "現在の音声読み上げをすぐに停止";
 "palette.voice.transcriptionStudio" = "文字起こしスタジオ";
 "palette.voice.transcriptionStudio.detail" = "音声や動画ファイルをまとめて文字起こし・字幕出力";
+
+/* Inline Search Preview Pane */
+"search.hint.preview" = "プレビュー";
+"search.preview.axLabel" = "スニペットプレビュー";
+"search.preview.empty" = "項目を選択すると展開結果のプレビューが表示されます。";
+"search.preview.secretNotice" = "シークレットの値はマスクされており、プレビューには表示されません。";
+"ax.announce.previewShown" = "プレビューペインを表示しました";
+"ax.announce.previewHidden" = "プレビューペインを非表示にしました";

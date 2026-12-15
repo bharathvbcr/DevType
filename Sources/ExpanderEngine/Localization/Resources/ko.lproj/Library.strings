@@ -786,3 +786,32 @@
 "manager.bulk.tags.noChanges" = "변경되는 스니펫이 없습니다.";
 "manager.bulk.tags.ax.add" = "추가할 태그";
 "manager.bulk.tags.ax.remove" = "제거할 태그";
+
+/* Inline Snippet Inspector */
+"inspector.title" = "인스펙터";
+"inspector.toggle" = "인스펙터 전환";
+"inspector.unsaved" = "저장되지 않음";
+"inspector.revert" = "되돌리기";
+"inspector.advancedEditor" = "고급 편집기…";
+"inspector.externalConflict" = "이 스니펫이 다른 곳에서 변경되었습니다. 저장하여 덮어쓰거나 최신 버전을 다시 불러오세요.";
+"inspector.reload" = "다시 불러오기";
+"inspector.empty.title" = "선택된 스니펫 없음";
+"inspector.empty.subtitle" = "스니펫을 선택하면 본문 확인, 매크로 미리보기, 인라인 편집을 할 수 있습니다.";
+"inspector.multi.subtitle" = "아래의 일괄 작업 표시줄에서 여러 스니펫을 한 번에 업데이트할 수 있습니다.";
+"inspector.preview.caption" = "실시간 미리보기";
+"inspector.preview.empty" = "대체 텍스트를 입력하면 출력을 미리 볼 수 있습니다.";
+"inspector.discard.title" = "유효하지 않은 인라인 편집을 버릴까요?";
+"inspector.discard.message" = "현재 인라인 편집에 유효성 오류가 있어 자동으로 저장할 수 없습니다. 변경 내용을 버리고 계속할까요?";
+"inspector.discard.confirm" = "편집 내용 버리기";
+"inspector.discard.keepEditing" = "계속 편집";
+"inspector.readonly.secret" = "비밀 스니펫은 마스킹되어 있으며 보안 창에서 관리됩니다.";
+"inspector.readonly.image" = "이미지 첨부는 여기에서 읽기 전용입니다. 고급 편집기에서 이미지를 변경하거나 제거하세요.";
+"inspector.readonly.markdown" = "서식이 있는 Markdown 스니펫은 인스펙터에서 읽기 전용입니다. 고급 편집기에서 서식을 편집하세요.";
+"inspector.readonly.fillIns" = "입력 필드가 포함된 스니펫은 여기에서 읽기 전용입니다. 고급 편집기에서 편집하세요.";
+"inspector.readonly.regexTrigger" = "정규식 트리거는 여기에서 읽기 전용입니다. 고급 편집기에서 패턴을 편집하세요.";
+"inspector.readonly.parameterizedTrigger" = "매개변수 트리거는 여기에서 읽기 전용입니다. 고급 편집기에서 자리 표시자를 편집하세요.";
+"inspector.readonly.executableScript" = "실행 가능한 스크립트 스니펫은 고급 편집기에서 신뢰 검토가 필요합니다.";
+"inspector.readonly.aiTransform" = "AI 변환 스니펫은 여기에서 읽기 전용입니다. 고급 편집기에서 AI 설정을 변경하세요.";
+"inspector.error.scriptRequiresAdvanced" = "셸 및 스크립트 매크로는 고급 편집기에서 작성하고 승인해야 합니다.";
+"inspector.error.fillInRequiresAdvanced" = "입력 필드 매크로는 고급 편집기에서 작성해야 합니다.";
+"inspector.error.parameterizedRequiresAdvanced" = "매개변수 트리거 자리 표시자는 고급 편집기에서 구성해야 합니다.";
