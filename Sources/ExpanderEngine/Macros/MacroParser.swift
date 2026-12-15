@@ -338,10 +338,9 @@ public enum MacroParser {
             let parsed = parseFillPopupBody(body)
             return .fillPopup(name: parsed.name, options: parsed.options, defaultValue: parsed.defaultValue)
         case "fillcond":
-            // Same header grammar as a popup, but a conditional's default names a branch rather
-            // than adding one: a header that lists no options (`name=T:default=A`) still takes
-            // its options from the `%fillbranch:` labels that follow.
-            let parsed = parseFillPopupBody(body, defaultJoinsOptions: false)
+            // Same header grammar as a popup; a header that lists only a default
+            // (`name=T:default=A`) still takes its options from the `%fillbranch:` labels.
+            let parsed = parseFillPopupBody(body, isConditionalHeader: true)
             return .fillCondStart(name: parsed.name, options: parsed.options, defaultValue: parsed.defaultValue)
         case "fillbranch":
             return .fillBranch(name: body)
@@ -379,16 +378,21 @@ public enum MacroParser {
 
     /// Parses a `%fillpopup:` (or `%fillcond:` header) body. `default=` may appear inline
     /// (`name=X:default=A:B`) or trailing (`name=X:A:B:default=A`); the first non-empty one
-    /// wins. When `defaultJoinsOptions` is true the default is also an option (TextExpander's
-    /// popup semantics); a conditional header passes false so its options stay the listed ones.
+    /// wins, and it is also an option at the position it was written (TextExpander's popup
+    /// semantics). Because `:` separates options, a default never contains one.
+    ///
+    /// A conditional header may list no options at all (`name=T:default=A`) and take them from
+    /// the `%fillbranch:` labels that follow. With `isConditionalHeader`, a header whose only
+    /// option-like part is its default therefore lists no options, so branch inference still runs.
     static func parseFillPopupBody(
         _ body: String,
-        defaultJoinsOptions: Bool = true
+        isConditionalHeader: Bool = false
     ) -> (name: String, options: [String], defaultValue: String) {
         var name = ""
         var defaultValue = ""
         var options: [String] = []
         var seenOptions: Set<String> = []
+        var listsExplicitOptions = false
 
         for part in body.components(separatedBy: ":") {
             if part.hasPrefix("name=") {
@@ -403,14 +407,20 @@ public enum MacroParser {
                 if defaultValue.isEmpty {
                     defaultValue = value
                 }
-                if defaultJoinsOptions, seenOptions.insert(value).inserted {
+                if seenOptions.insert(value).inserted {
                     options.append(value)
                 }
-            } else if !part.isEmpty, seenOptions.insert(part).inserted {
-                options.append(part)
+            } else if !part.isEmpty {
+                listsExplicitOptions = true
+                if seenOptions.insert(part).inserted {
+                    options.append(part)
+                }
             }
         }
 
+        if isConditionalHeader, !listsExplicitOptions {
+            options = []
+        }
         return (name, options, defaultValue)
     }
 

@@ -154,7 +154,9 @@ public enum FillInBuilder {
     public static func fillPopup(name: String, options: [String], defaultValue: String) -> String {
         let n = sanitizeToken(name)
         let opts = options.map(sanitizeToken).filter { !$0.isEmpty }
-        let d = sanitizeDefault(defaultValue)
+        // A popup default is one of its options, so `:` is clause structure here too: the
+        // parser would read `default=a:b` as default `a` plus an extra option `b`.
+        let d = sanitizeToken(defaultValue)
         var body = "name=\(n)"
         for o in opts { body += ":\(o)" }
         if !d.isEmpty { body += ":default=\(d)" }
@@ -220,7 +222,8 @@ public enum FillInBuilder {
         for branch in sanitizedBranches {
             header += ":\(branch.label)"
         }
-        let defaultLabel = sanitizeDefault(defaultBranch)
+        // Names a branch label, which is sanitized the same way.
+        let defaultLabel = sanitizeToken(defaultBranch)
         if !defaultLabel.isEmpty {
             header += ":default=\(defaultLabel)"
         }
@@ -357,7 +360,7 @@ public enum FillInBuilder {
                     let on = parsed.defaultValue.lowercased() != "no"
                     openParts.append((start: i, headerEnd: afterClose, name: parsed.name, includeByDefault: on))
                 case "fillcond":
-                    let parsed = MacroParser.parseFillPopupBody(body, defaultJoinsOptions: false)
+                    let parsed = MacroParser.parseFillPopupBody(body, isConditionalHeader: true)
                     openConds.append((
                         start: i,
                         headerEnd: afterClose,
