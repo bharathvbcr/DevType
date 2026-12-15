@@ -382,8 +382,8 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         // remembered across launches.
         self.guideVisible = (existing == nil) && !SnippetEditorGuideView.isDismissed
         super.init(nibName: nil, bundle: nil)
-        self.speechObserverToken = speechController.addStateObserver { [weak self] isSpeaking in
-            guard let self, !isSpeaking, self.isAuditioningSpeech else { return }
+        self.speechObserverToken = speechController.addStateObserver { [weak self] state in
+            guard let self, state == .idle, self.isAuditioningSpeech else { return }
             self.isAuditioningSpeech = false
             self.updateListenButtonState()
         }

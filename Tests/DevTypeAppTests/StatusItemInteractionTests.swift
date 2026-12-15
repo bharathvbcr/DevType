@@ -169,11 +169,11 @@ final class StatusItemInteractionTests: XCTestCase {
             openMenu: { _ in menus += 1 }
         )
         for _ in 0..<1_000 {
-            context.refresh(secureInputActive: false, isSpeaking: true)
+            context.refresh(secureInputActive: false, speechState: .speaking)
             interaction.activate(button, event: nil)
-            context.refresh(secureInputActive: true, isSpeaking: true)
+            context.refresh(secureInputActive: true, speechState: .paused)
             interaction.activate(button, event: nil)
-            context.refresh(secureInputActive: false, isSpeaking: false)
+            context.refresh(secureInputActive: false, speechState: .idle)
             interaction.activate(button, event: nil)
         }
         XCTAssertEqual(stops, 1_000)

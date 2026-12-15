@@ -34,10 +34,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var stopSpeakingMenuItem: NSMenuItem?
     /// Status-menu entry that gives the Voice HUD explicit keyboard focus; shown only while the HUD is visible.
     var focusVoiceHUDMenuItem: NSMenuItem?
-    /// True while DevType is actively speaking playback audio. Main-thread only.
-    var isSpeaking = false
-    /// True while active speech playback is paused. Main-thread only.
-    var isSpeechPaused = false
+    /// Current speech playback state mirrored from `speechController`. Main-thread only.
+    var speechPlaybackState: SpeechPlaybackState = .idle
+    /// True while DevType has active speech playback (speaking or paused). Main-thread only.
+    var isSpeaking: Bool { speechPlaybackState.isActive }
     /// Invoked once when the user stops active speech from the menu bar button or menu item.
     var stopSpeakingHandler: (() -> Void)?
     /// Invoked when the user pauses or resumes active speech from the menu bar or global hotkey.

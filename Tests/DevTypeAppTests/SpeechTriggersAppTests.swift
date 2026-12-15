@@ -55,19 +55,17 @@ final class SpeechTriggersAppTests: XCTestCase {
     }
 
     private final class MockSpeechPlaybackController: SpeechPlaybackControlling {
-        private(set) var isSpeaking = false
-        private(set) var isPaused = false
+        private(set) var playbackState: SpeechPlaybackState = .idle
         private(set) var spokenTexts: [String] = []
         private(set) var stopCount = 0
         private(set) var togglePauseCount = 0
-        private var observers: [UUID: (Bool) -> Void] = [:]
+        private var observers: [UUID: (SpeechPlaybackState) -> Void] = [:]
 
         func speak(_ text: String) {
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return }
             spokenTexts.append(trimmed)
-            isPaused = false
-            setSpeaking(true)
+            setPlaybackState(.speaking)
         }
 
         private(set) var spokenSelections: [SelectionReader.Result] = []
@@ -78,19 +76,18 @@ final class SpeechTriggersAppTests: XCTestCase {
         }
 
         func togglePause() {
-            guard isSpeaking else { return }
+            guard playbackState.isActive else { return }
             togglePauseCount += 1
-            isPaused.toggle()
+            setPlaybackState(playbackState == .paused ? .speaking : .paused)
         }
 
         func stop() {
             stopCount += 1
-            isPaused = false
-            setSpeaking(false)
+            setPlaybackState(.idle)
         }
 
         @discardableResult
-        func addStateObserver(_ observer: @escaping (Bool) -> Void) -> UUID {
+        func addStateObserver(_ observer: @escaping (SpeechPlaybackState) -> Void) -> UUID {
             let token = UUID()
             observers[token] = observer
             return token
@@ -101,18 +98,16 @@ final class SpeechTriggersAppTests: XCTestCase {
         }
 
         func simulateFinishedSpeaking() {
-            isPaused = false
-            setSpeaking(false)
+            setPlaybackState(.idle)
         }
 
         var observerCount: Int { observers.count }
 
-        private func setSpeaking(_ speaking: Bool) {
-            guard isSpeaking != speaking else { return }
-            isSpeaking = speaking
-            if !speaking { isPaused = false }
+        private func setPlaybackState(_ newState: SpeechPlaybackState) {
+            guard playbackState != newState else { return }
+            playbackState = newState
             for observer in observers.values {
-                observer(speaking)
+                observer(newState)
             }
         }
     }
@@ -662,6 +657,44 @@ final class SpeechTriggersAppTests: XCTestCase {
         )
     }
 
+    func testPostBindHUDPauseSyncsMenuBarAndMenuResumeDoesNotInvertLabel() throws {
+        LocalizationManager.shared.language = .en
+        let loc = LocalizationManager.shared
+        let speech = MockSpeechPlaybackController()
+        let delegate = AppDelegate()
+        delegate.speechController = speech
+        delegate.rebuildMenuForTesting()
+        delegate.bindSpeechController()
+
+        let pauseItem = try XCTUnwrap(delegate.pauseResumeSpeakingMenuItemForTesting)
+        speech.speak("Spoken passage paused from the Voice HUD")
+        XCTAssertEqual(delegate.speechPlaybackState, .speaking)
+        XCTAssertEqual(pauseItem.title, loc.s("menu.pauseSpeaking"))
+
+        // Pausing directly on the controller (as the Voice HUD does) must sync the menu bar.
+        speech.togglePause()
+        XCTAssertEqual(delegate.speechPlaybackState, .paused)
+        XCTAssertEqual(pauseItem.title, loc.s("menu.resumeSpeaking"))
+
+        // Resuming from the menu bar must not invert the label.
+        delegate.togglePauseSpeaking(nil)
+        XCTAssertEqual(speech.togglePauseCount, 2)
+        XCTAssertEqual(delegate.speechPlaybackState, .speaking)
+        XCTAssertEqual(pauseItem.title, loc.s("menu.pauseSpeaking"))
+
+        // Toggling from the Command Palette stays in lockstep with the controller and menu bar.
+        let command = try XCTUnwrap(
+            CommandPaletteCatalog.commands.first { $0.id == "speech.togglePause" }
+        )
+        delegate.handlePaletteCommand(command, insertText: "", sourceApp: nil, selection: .failure(.noFocusedElement))
+        XCTAssertEqual(delegate.speechPlaybackState, .paused)
+        XCTAssertEqual(pauseItem.title, loc.s("menu.resumeSpeaking"))
+
+        delegate.stopSpeaking(nil)
+        XCTAssertEqual(delegate.speechPlaybackState, .idle)
+        XCTAssertTrue(pauseItem.isHidden)
+    }
+
     func testAdmittedSpeakSelectionIsHandedToTheControllerAsASelectionForCoordinatorEnforcement() {
         let speech = MockSpeechPlaybackController()
         let delegate = AppDelegate()
@@ -816,11 +849,10 @@ final class SpeechTriggersAppTests: XCTestCase {
         XCTAssertTrue(pauseItem.isHidden, "Pause/Resume menu item must be hidden when idle")
 
         speech.speak("Reading long paragraph")
-        delegate.setSpeakingStatus(true, isPaused: false, onStop: { speech.stop() }, onTogglePause: {
+        delegate.setSpeakingStatus(.speaking, onStop: { speech.stop() }, onTogglePause: {
             speech.togglePause()
             delegate.setSpeakingStatus(
-                speech.isSpeaking,
-                isPaused: speech.isPaused,
+                speech.playbackState,
                 onStop: { speech.stop() }
             )
         })

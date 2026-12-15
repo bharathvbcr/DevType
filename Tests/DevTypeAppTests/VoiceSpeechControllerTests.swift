@@ -458,13 +458,13 @@ final class VoiceSpeechControllerTests: XCTestCase {
             preferredLanguageProvider: { "en-US" }
         )
         let speechController = VoiceSpeechController(coordinator: coordinator, hudProvider: { nil })
-        var observedStates: [Bool] = []
+        var observedStates: [SpeechPlaybackState] = []
         let token = speechController.addStateObserver { observedStates.append($0) }
         defer { speechController.removeStateObserver(token) }
 
         await speechController.speak("Cancel via Escape").value
         await yieldMainActor(for: 0.05)
-        XCTAssertEqual(observedStates, [true])
+        XCTAssertEqual(observedStates, [.speaking])
 
         XCTAssertTrue(speechController.cancelActiveSpeechIfNeeded())
         await yieldMainActor(for: 0.1)
@@ -472,7 +472,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
         XCTAssertEqual(state, .idle)
         XCTAssertEqual(
             observedStates,
-            [true, false],
+            [.speaking, .idle],
             "Escape-cancelled speech must clear the menu-bar speaking status like any other stop"
         )
     }
@@ -530,30 +530,32 @@ final class VoiceSpeechControllerTests: XCTestCase {
         )
         let playback: SpeechPlaybackControlling = speechController
 
-        var observedStates: [Bool] = []
+        var observedStates: [SpeechPlaybackState] = []
         var allOnMainThread = true
-        let token = playback.addStateObserver { isSpeaking in
+        let token = playback.addStateObserver { state in
             allOnMainThread = allOnMainThread && Thread.isMainThread
-            observedStates.append(isSpeaking)
+            observedStates.append(state)
         }
 
         playback.speak("Speak through protocol conformance")
         await yieldMainActor(for: 0.08)
         XCTAssertTrue(playback.isSpeaking)
-        XCTAssertEqual(observedStates, [true])
+        XCTAssertEqual(playback.playbackState, .speaking)
+        XCTAssertEqual(observedStates, [.speaking])
 
         let gen = await coordinator.currentGeneration
         await coordinator.handleDelegateEvent(.didFinish, generation: gen)
         await yieldMainActor(for: 0.08)
 
         XCTAssertFalse(playback.isSpeaking)
-        XCTAssertEqual(observedStates, [true, false])
+        XCTAssertEqual(playback.playbackState, .idle)
+        XCTAssertEqual(observedStates, [.speaking, .idle])
         XCTAssertTrue(allOnMainThread)
 
         playback.removeStateObserver(token)
         playback.speak("After removing observer")
         await yieldMainActor(for: 0.08)
-        XCTAssertEqual(observedStates, [true, false])
+        XCTAssertEqual(observedStates, [.speaking, .idle])
 
         await speechController.stopForDictationHandoff()
     }
@@ -746,7 +748,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
             preferredLanguageProvider: { "en-US" }
         )
         let speechController = VoiceSpeechController(coordinator: coordinator, hudProvider: { nil })
-        var observedStates: [Bool] = []
+        var observedStates: [SpeechPlaybackState] = []
         let token = speechController.addStateObserver { observedStates.append($0) }
         defer {
             speechController.removeStateObserver(token)
@@ -756,13 +758,13 @@ final class VoiceSpeechControllerTests: XCTestCase {
         await speechController.speak("Reading when the app quits").value
         await yieldMainActor(for: 0.05)
         XCTAssertTrue(speechController.isSpeaking)
-        XCTAssertEqual(observedStates, [true])
+        XCTAssertEqual(observedStates, [.speaking])
         DevTypeAccessibility.setSpeechPlaybackActive(true, source: "voiceSpeechController")
 
         XCTAssertTrue(speechController.stopForTermination(timeout: 1.0) {})
 
         XCTAssertFalse(speechController.isSpeaking)
-        XCTAssertEqual(observedStates, [true, false], "Quitting must clear the menu-bar speaking status")
+        XCTAssertEqual(observedStates, [.speaking, .idle], "Quitting must clear the menu-bar speaking status")
         XCTAssertFalse(
             DevTypeAccessibility.isSpeechPlaybackActive,
             "Quitting mid-speech must not leave VoiceOver announcements suppressed"
@@ -959,6 +961,9 @@ final class VoiceSpeechControllerTests: XCTestCase {
             coordinator: coordinator,
             hudProvider: { hud }
         )
+        var observedStates: [SpeechPlaybackState] = []
+        let token = speechController.addStateObserver { observedStates.append($0) }
+        defer { speechController.removeStateObserver(token) }
 
         let speakTask = speechController.speak("Long passage for pause and resume verification")
         await speakTask.value
@@ -967,8 +972,10 @@ final class VoiceSpeechControllerTests: XCTestCase {
         XCTAssertTrue(hud.isVisible)
         XCTAssertFalse(hud.canBecomeKey, "Voice HUD must remain non-activating during speech playback")
         XCTAssertFalse(hud.canBecomeMain, "Voice HUD must remain non-activating during speech playback")
+        XCTAssertEqual(speechController.playbackState, .speaking)
         XCTAssertTrue(speechController.isSpeaking)
         XCTAssertFalse(speechController.isPaused)
+        XCTAssertEqual(observedStates, [.speaking])
 
         let pauseBtn = hud.pauseButtonForTesting
         XCTAssertFalse(pauseBtn.isHidden, "Pause button must be visible while speaking")
@@ -981,8 +988,10 @@ final class VoiceSpeechControllerTests: XCTestCase {
         await yieldMainActor(for: 0.1)
 
         XCTAssertEqual(backend.pauseCount, 1)
+        XCTAssertEqual(speechController.playbackState, .paused)
         XCTAssertTrue(speechController.isSpeaking)
         XCTAssertTrue(speechController.isPaused)
+        XCTAssertEqual(observedStates, [.speaking, .paused])
         XCTAssertTrue(hud.isVisible)
         XCTAssertEqual(hud.accessibilityLabel(), loc.s("voice.hud.status.paused"))
         XCTAssertEqual(pauseBtn.toolTip, loc.s("voice.hud.resumeSpeaking"))
@@ -994,8 +1003,10 @@ final class VoiceSpeechControllerTests: XCTestCase {
         await yieldMainActor(for: 0.1)
 
         XCTAssertEqual(backend.resumeCount, 1)
+        XCTAssertEqual(speechController.playbackState, .speaking)
         XCTAssertTrue(speechController.isSpeaking)
         XCTAssertFalse(speechController.isPaused)
+        XCTAssertEqual(observedStates, [.speaking, .paused, .speaking])
         XCTAssertEqual(hud.accessibilityLabel(), loc.s("voice.hud.status.speaking"))
         XCTAssertEqual(pauseBtn.toolTip, loc.s("voice.hud.pauseSpeaking"))
         XCTAssertEqual(pauseBtn.accessibilityLabel(), loc.s("voice.hud.pauseSpeaking"))
@@ -1007,8 +1018,10 @@ final class VoiceSpeechControllerTests: XCTestCase {
 
         XCTAssertFalse(hud.isVisible)
         XCTAssertTrue(pauseBtn.isHidden)
+        XCTAssertEqual(speechController.playbackState, .idle)
         XCTAssertFalse(speechController.isSpeaking)
         XCTAssertFalse(speechController.isPaused)
+        XCTAssertEqual(observedStates, [.speaking, .paused, .speaking, .idle])
         XCTAssertEqual(backend.stopCount, 1)
     }
 }
