@@ -56,6 +56,11 @@ enum DevTypeAccessibility {
     @MainActor
     static var isVoiceCaptureActive = false
 
+    /// Internal test observer invoked on the main actor before the VoiceOver enabled gate so
+    /// headless CI suites can verify emitted announcements routed through `DevTypeAccessibility`.
+    @MainActor
+    static var announcementObserverForTesting: ((String, NSAccessibilityPriorityLevel) -> Void)?
+
     /// Tracks active speech synthesis playback sources so non-urgent background
     /// announcements do not interrupt spoken text-to-speech playback.
     @MainActor
@@ -146,6 +151,7 @@ enum DevTypeAccessibility {
         allowDuringVoiceCapture: Bool,
         allowDuringSpeechPlayback: Bool = false
     ) {
+        announcementObserverForTesting?(message, priority)
         guard shouldPostAnnouncement(
             message,
             priority: priority,

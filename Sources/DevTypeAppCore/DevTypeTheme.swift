@@ -1272,9 +1272,19 @@ final class CapsuleButton: NSButton, ThemeReactive {
     private var trailingSymbolImage: NSImage?
     private var lastSnapshot: ThemeSnapshot
 
+    /// Optional keyboard shortcut hint rendered separately from `title` so VoiceOver reads
+    /// `title` cleanly as the button label and exposes the shortcut via `accessibilityHelp`.
+    var shortcutHint: String? {
+        didSet {
+            updateShortcutAccessibilityHelp()
+            invalidateIntrinsicContentSize()
+            needsDisplay = true
+        }
+    }
+
     override var title: String {
         didSet {
-            // §5.1: keep the AX label in sync with the drawn title.
+            // §5.1: keep the AX label strictly bound to the clean title.
             setAccessibilityLabel(title)
             invalidateIntrinsicContentSize()
             needsDisplay = true
@@ -1292,12 +1302,14 @@ final class CapsuleButton: NSButton, ThemeReactive {
 
     init(
         title: String,
+        shortcutHint: String? = nil,
         symbol: String? = nil,
         trailingSymbol: String? = nil,
         style: Style = .secondary,
         target: AnyObject? = nil,
         action: Selector? = nil
     ) {
+        self.shortcutHint = shortcutHint
         self.symbolName = symbol
         self.trailingSymbolName = trailingSymbol
         self.lastSnapshot = ThemeEngine.shared.snapshot
@@ -1314,6 +1326,7 @@ final class CapsuleButton: NSButton, ThemeReactive {
         // report. Without an explicit label VoiceOver announces "button" only.
         setAccessibilityRole(NSAccessibility.Role.button)
         setAccessibilityLabel(title)
+        updateShortcutAccessibilityHelp()
 
         setContentHuggingPriority(.required, for: .vertical)
         setContentHuggingPriority(.required, for: .horizontal)
@@ -1321,6 +1334,14 @@ final class CapsuleButton: NSButton, ThemeReactive {
         setContentCompressionResistancePriority(.required, for: .horizontal)
 
         ThemeEngine.shared.register(self)
+    }
+
+    private func updateShortcutAccessibilityHelp() {
+        if let shortcutHint, !shortcutHint.isEmpty {
+            setAccessibilityHelp(shortcutHint)
+        } else {
+            setAccessibilityHelp(nil)
+        }
     }
 
     @available(*, unavailable)
@@ -1368,6 +1389,13 @@ final class CapsuleButton: NSButton, ThemeReactive {
             .font: resolvedFont
         ])
         var width = textSize.width + lastSnapshot.scaled(30)
+        if let shortcutHint, !shortcutHint.isEmpty {
+            let shortcutFont = lastSnapshot.font(for: .caption2, weight: .medium)
+            let shortcutSize = (shortcutHint as NSString).size(withAttributes: [
+                .font: shortcutFont
+            ])
+            width += lastSnapshot.scaled(6) + shortcutSize.width
+        }
         if symbolImage != nil { width += lastSnapshot.scaled(18) }
         if trailingSymbolImage != nil { width += lastSnapshot.scaled(16) }
         let height = max(lastSnapshot.controlHeight, ceil(textSize.height) + 10)
@@ -1476,12 +1504,21 @@ final class CapsuleButton: NSButton, ThemeReactive {
             attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
         }
         let textSize = (title as NSString).size(withAttributes: attributes)
+        let activeShortcut = shortcutHint.flatMap { $0.isEmpty ? nil : $0 }
+        let shortcutFont = lastSnapshot.font(for: .caption2, weight: .medium)
+        let shortcutAttributes: [NSAttributedString.Key: Any] = [
+            .font: shortcutFont,
+            .foregroundColor: textColor.withAlphaComponent(alpha * 0.72)
+        ]
+        let shortcutSize = activeShortcut.map { ($0 as NSString).size(withAttributes: shortcutAttributes) } ?? .zero
+        let shortcutSpacing: CGFloat = activeShortcut == nil ? 0 : lastSnapshot.scaled(6)
         let imageSize = symbolImage?.size ?? .zero
         let trailingSize = trailingSymbolImage?.size ?? .zero
         let spacing: CGFloat = symbolImage == nil ? 0 : 6
         let trailingSpacing: CGFloat = trailingSymbolImage == nil ? 0 : 5
         let combined = textSize.width
             + (symbolImage == nil ? 0 : imageSize.width + spacing)
+            + (activeShortcut == nil ? 0 : shortcutSize.width + shortcutSpacing)
             + (trailingSymbolImage == nil ? 0 : trailingSize.width + trailingSpacing)
         var x = (bounds.width - combined) / 2
         let y = (bounds.height - textSize.height) / 2
@@ -1508,8 +1545,18 @@ final class CapsuleButton: NSButton, ThemeReactive {
             x += imageSize.width + spacing
         }
         (title as NSString).draw(at: NSPoint(x: x, y: y), withAttributes: attributes)
+        x += textSize.width
+        if let activeShortcut {
+            x += shortcutSpacing
+            let shortcutY = (bounds.height - shortcutSize.height) / 2
+            (activeShortcut as NSString).draw(
+                at: NSPoint(x: x, y: shortcutY),
+                withAttributes: shortcutAttributes
+            )
+            x += shortcutSize.width
+        }
         if let trailingSymbolImage {
-            x += textSize.width + trailingSpacing
+            x += trailingSpacing
             let trailingRect = NSRect(
                 x: x,
                 y: (bounds.height - trailingSize.height) / 2,

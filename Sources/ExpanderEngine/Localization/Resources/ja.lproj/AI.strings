@@ -164,3 +164,12 @@
 "ai.palette.saveCommand" = "コマンドとして保存…";
 "ai.hotkey.missing.title" = "AI コマンドを利用できません";
 "ai.hotkey.missing.message" = "このショートカットに割り当てられた AI スニペットは削除または無効化されています。環境設定 → ショートカットで削除または再割り当てしてください。";
+"ai.preview.copied" = "コピーしました";
+"ai.preview.diff.hunk.badge" = "変更 %d / %d";
+"ai.preview.diff.hunk.axInsertion" = "変更 %d / %d。追加: %@";
+"ai.preview.diff.hunk.axDeletion" = "変更 %d / %d。削除: %@";
+"ai.preview.diff.hunk.axReplacement" = "変更 %d / %d。削除: %@。追加: %@";
+"ai.panel.searchLabel" = "AIアクションを検索";
+"ai.panel.customPromptLabel" = "カスタムAI指示";
+"ai.undo.restored" = "元のテキストを復元しました";
+"ai.undo.empty" = "元に戻す項目はありません";
