@@ -69,6 +69,7 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     var voicePerAppToneEntries: [(bundleID: String, tone: ToneCategory)] = []
     var voiceShortcutRecorder: ShortcutRecorderView?
     let voiceActivationModeControl = NSSegmentedControl()
+    var voiceQuickPickGroup: AccessibleChipRadioGroup?
     var voiceQuickPickButtons: [VoiceModifierKey: CapsuleButton] = [:]
     let voiceFnTipLabel = DevTypeTheme.makeLabel(
         "",
@@ -102,6 +103,7 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     var voiceTriggerEntries: [(phrase: String, action: String)] = []
     var voiceMicPermissionPill: PillBadgeView?
     var voiceSpeechPermissionPill: PillBadgeView?
+    var voiceEngineInventoryRows: [TranscriptionEngine: AccessibleInventoryRow] = [:]
     var voiceEngineStatusLabels: [TranscriptionEngine: NSTextField] = [:]
     var appleSpeechReadiness: ProviderReadiness?
     var appleSpeechAnalyzerReadiness: ProviderReadiness?
@@ -171,6 +173,9 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         style: .caption2, family: .monospaced,
         color: DevTypeTheme.textSecondary
     )
+    var voiceSpeechRateSliderRow: AccessibleSliderRow?
+    var voiceSpeechPitchSliderRow: AccessibleSliderRow?
+    var voiceSpeechVolumeSliderRow: AccessibleSliderRow?
     var voiceSpeechPreviewButton: CapsuleButton?
     var voiceSpeechResetButton: CapsuleButton?
     var speechPreviewRestartWorkItem: DispatchWorkItem?
@@ -322,10 +327,11 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
                 speechAuthorization: speechAuthorization,
                 geminiState: geminiState
             )
-            voiceEngineStatusLabels[engine]?.stringValue = presentation.text
-            voiceEngineStatusLabels[engine]?.textColor = presentation.color
-            voiceEngineStatusLabels[engine]?.toolTip = presentation.detail
-            voiceEngineStatusLabels[engine]?.setAccessibilityLabel(presentation.text)
+            voiceEngineInventoryRows[engine]?.updateStatus(
+                text: presentation.text,
+                color: presentation.color,
+                detail: presentation.detail
+            )
         }
         refreshAppleSpeechReadiness()
         refreshWhisperReadiness()

@@ -1257,7 +1257,9 @@ extension DevTypeTheme {
 // MARK: - Capsule button
 
 /// Fully rounded push button drawn in the Crimson Glass language.
-final class CapsuleButton: NSButton, ThemeReactive {
+/// Stays non-final so `AccessibleDisclosureButton` can specialize it while keeping
+/// `CapsuleButton` API backward-compatible for non-radio push buttons.
+class CapsuleButton: NSButton, ThemeReactive, AccessibleRadioChoiceControl {
     enum Style {
         case primary      // crimson gradient, white text
         case secondary    // frosted outline

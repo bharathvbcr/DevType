@@ -20,6 +20,7 @@ class PreferencesPaneViewController: NSViewController,
 
     let loc = LocalizationManager.shared
     let store = SnippetStore.shared
+    var statusAnnouncer = PreferencesStatusAnnouncer()
     private var removalButtons: [ObjectIdentifier: CapsuleButton] = [:]
 
     init() {
