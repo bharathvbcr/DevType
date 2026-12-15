@@ -579,7 +579,7 @@ final class UnifiedAccessiblePanelArchitectureTests: XCTestCase {
         var activated = 0
         var deleted = 0
         var escaped = 0
-        tableView.onActivate = { activated += 1 }
+        tableView.onReturn = { activated += 1 }
         tableView.onDelete = { deleted += 1 }
         tableView.onEscape = { escaped += 1 }
 
@@ -671,7 +671,7 @@ final class UnifiedAccessiblePanelArchitectureTests: XCTestCase {
     }
 
     func testActivityEventRowViewInheritsAccessibleActionRowViewAndExposesCustomAction() throws {
-        var triggeredAction: ActivityHistoryStore.ActivityAction?
+        var triggeredAction: ActivityHistoryStore.EventAction?
         let event = ActivityHistoryStore.ActivityEvent(
             category: .secureInput,
             title: "Secure Input Active",
@@ -681,8 +681,8 @@ final class UnifiedAccessiblePanelArchitectureTests: XCTestCase {
         let rowView = ActivityEventRowView(
             event: event,
             localization: .shared,
-            onAction: { action in
-                triggeredAction = action
+            onAction: { selectedEvent in
+                triggeredAction = selectedEvent.action
             }
         )
 
