@@ -40,8 +40,9 @@ flowchart TD
 6. [Generated Values (UUID / Random / Counter)](#6-generated-values-uuid--random--counter)
 7. [Case Transforms](#7-case-transforms)
 8. [Shell & Script Macros (Opt-In)](#8-shell--script-macros-opt-in)
-9. [Real-World Snippet Recipes](#9-real-world-snippet-recipes)
-10. [Testing Templates from the Command Line](#10-testing-templates-from-the-command-line)
+9. [Parameterized Triggers](#9-parameterized-triggers)
+10. [Real-World Snippet Recipes](#10-real-world-snippet-recipes)
+11. [Testing Templates from the Command Line](#11-testing-templates-from-the-command-line)
 
 ---
 
@@ -106,13 +107,16 @@ Best regards,
 | Macro Tag | Description |
 |---|---|
 | `%\|` | Sets the final cursor caret position (first marker wins) |
-| `%key:enter%` / `%key:return%` | Posts a Return keystroke after text insertion |
-| `%key:tab%` | Posts a Tab keystroke after insertion |
-| `%key:esc%` / `%key:escape%` | Posts an Escape keystroke after insertion |
-| `%key:space%` | Posts a Space keystroke after insertion |
+| `%key:enter%` / `%key:return%` | Posts a trailing Return keystroke after text insertion |
+| `%key:tab%` | Posts a trailing Tab keystroke after text insertion |
+| `%key:esc%` / `%key:escape%` | Posts a trailing Escape keystroke after text insertion |
+| `%key:space%` | Posts a trailing Space keystroke after text insertion |
 | `%clipboard` | Injects literal clipboard text (like `{{clipboard}}`; matched non-greedily, so `%clipboardless` stays literal) |
 
 Key names keep their author casing — `%key:Enter%` round-trips through nesting unchanged.
+
+> [!IMPORTANT]
+> **Trailing keys only (`%key:`):** `%key:` macros work **only as trailing keys** placed at the very end of a snippet after all snippet content (followed at most by other `%key:` tokens or structural markers), and require the **Post Events** permission. `EventTapEngine` refuses any inline `%key:` token placed before text, a caret (`{{cursor}}` / `%|`), or another macro (such as form-fill snippets like `Jane%key:tab%Doe`) with `inject.refused.inlineKey` (*"Inline key macros are not supported — DevType presses a key only at the very end of a snippet, after it expands."*). When refused, nothing is typed or erased. Move `%key:` tokens to the end of the snippet or split the snippet into separate triggers.
 
 ### Nesting & Structure
 | Macro Tag | Description |
@@ -265,7 +269,52 @@ DevType supports opt-in local shell and script execution in both Mustache and Te
 
 ---
 
-## 9. Real-World Snippet Recipes
+## 9. Parameterized Triggers
+
+Parameterized triggers let a single snippet match dynamic, structured input and inject the captured values into the snippet body without regex backtracking.
+
+### Trigger Grammar & Rules
+
+```text
+<prefix>{<name>:<kind>}
+<prefix>{<name1>:<kind1>}<separator>{<name2>:<kind2>}[<trailingLiteral>]
+```
+
+- **Minimum literal prefix**: The literal `<prefix>` before the first slot must be at least **2 characters** long (`ParameterizedTriggerTemplate.minimumPrefixLength = 2`).
+- **Slot limit & separator**: A trigger may declare at most **2 slots** (`ParameterizedTriggerTemplate.maximumSlotCount = 2`). When using 2 slots, they must be separated by a non-empty literal separator (adjacent slots such as `:pr{org:word}{num:digits}` are rejected). Slot names must be unique ASCII identifiers (letters, digits, or `_`, starting with a letter or `_`).
+- **Delimiter required**: Parameterized triggers match on delimiter completion (such as space, punctuation, or a custom delimiter set) and require a left word boundary when the prefix starts with a word character.
+
+### Slot Kinds (`ParameterizedSlotKind`)
+
+| Kind | Matches | Example Slot |
+|---|---|---|
+| `digits` | ASCII decimal digits (`0`–`9`) | `{num:digits}` |
+| `word` | Unicode word characters (letters, numbers, or `_`) | `{org:word}` |
+| `alnum` | Unicode alphanumeric characters (letters or numbers, no punctuation or `_`) | `{id:alnum}` |
+| `any` | Any non-whitespace, non-newline character | `{slug:any}` |
+
+Each slot matches at least 1 character.
+
+### Named Capture Substitution (`{{name}}`)
+
+Reference captured slot values in the snippet body using `{{name}}`:
+
+| Trigger | Typed Input | Body Template | Expanded Output |
+|---|---|---|---|
+| `:pr{num:digits}` | `:pr42 ` | `https://github.com/org/repo/pull/{{num}}` | `https://github.com/org/repo/pull/42 ` |
+| `:gh{org:word}/{repo:word}` | `:ghapple/swift ` | `https://github.com/{{org}}/{{repo}}` | `https://github.com/apple/swift ` |
+
+### Compilation Cap (128 Triggers)
+
+DevType compiles at most **128** enabled parameterized triggers per library (`ParameterizedTriggerMatcher.maxCompiledParameterizedTriggers = 128`), in library order, because parameterized buckets are scanned on the event-tap thread after literal misses.
+
+- Enabled parameterized triggers **past 128 do not fire**.
+- Over-budget triggers are not silently discarded without trace: they appear in `silentNoExpandDiagnostics` (with reason `parameterized-trigger-budget`).
+- Invalid parameterized triggers (for example, a prefix shorter than 2 characters, an unknown slot kind, or more than 2 slots) are skipped as invalid and do not count against the 128-trigger cap.
+
+---
+
+## 10. Real-World Snippet Recipes
 
 ### 🛠️ Git Conventional Commit
 - **Trigger**: `:gcommit`
@@ -339,7 +388,7 @@ Rendering is bounded to 1,048,576 UTF-16 units, 4,096 tokens/operations, and a c
 
 ---
 
-## 10. Testing Templates from the Command Line
+## 11. Testing Templates from the Command Line
 
 You can test and render macro expressions headlessly without typing into another application by using `devtype-cli expand`:
 

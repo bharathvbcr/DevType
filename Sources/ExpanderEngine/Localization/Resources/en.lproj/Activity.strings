@@ -157,6 +157,9 @@
 "home.setupIncomplete.message" = "DevType is running in Limited Mode until macOS permissions are granted.";
 "home.setupIncomplete.resume" = "Resume Setup";
 "home.setupIncomplete.recovery" = "Permission Recovery";
+"home.axOnlyBanner.title" = "Live Listening Is Off";
+"home.axOnlyBanner.message" = "DevType completed setup with Accessibility only. Grant Input Monitoring to expand snippets automatically as you type.";
+"home.axOnlyBanner.action" = "Fix Permissions";
 "home.status.title" = "Engine Status";
 "home.status.active" = "DevType is Active & Expanding";
 "home.status.paused" = "Expansion Paused";
@@ -403,10 +406,10 @@
 "crash.sections.title" = "Included Diagnostic Sections";
 "crash.toggle.identity" = "Include binary identity & capabilities";
 "crash.toggle.logs" = "Include recent diagnostic logs (OSLog & mirror)";
-"crash.toggle.ips" = "Include validated .ips crash report";
-"crash.toggle.ips.named" = "Include validated .ips crash report (%@)";
+"crash.toggle.ips" = "Include validated .ips crash report (home paths redacted unless binary identity is enabled)";
+"crash.toggle.ips.named" = "Include validated .ips crash report (%@ — home paths redacted unless binary identity is enabled)";
 "crash.toggle.ips.unavailable" = "Include validated .ips crash report (not available)";
-"crash.privacy.note" = "Nothing is sent automatically. All crash records stay on your Mac unless you attach the exported .zip bundle to a GitHub issue.";
+"crash.privacy.note" = "Nothing is sent automatically. Home paths and host identifiers in .ips reports are redacted by default unless you enable binary identity. All crash records stay on your Mac unless you attach the exported .zip bundle to a GitHub issue.";
 "crash.preview.title" = "Bundle Contents Preview";
 "crash.preview.loading" = "Loading diagnostic preview…";
 "crash.status.ready" = "Choose which sections to include, then export a .zip bundle or dismiss.";

@@ -60,6 +60,9 @@ final class CrashReporterWindowController: NSWindowController {
 
     private var cachedContext: DiagnosticReport.Context?
     private var cachedLogLines: [String] = []
+    /// The incident's `.ips` bytes (raw and redacted), loaded once off-main with the context so
+    /// section toggles re-render from memory instead of re-reading and re-redacting on main.
+    private var cachedIPSPayloads: CrashBundleIPSPayloads?
     private var ipsAvailableFilename: String?
     private var exportedBundleURL: URL?
     private var isExporting = false
@@ -568,16 +571,53 @@ final class CrashReporterWindowController: NSWindowController {
     }
 
     private func loadPreview() {
+        let initialOptions = options
         CrashBundleExporter.loadPreviewAsync(
             for: incident,
-            options: options,
+            options: initialOptions,
             diagnosticReportsDirectory: diagnosticReportsDirectory
-        ) { [weak self] context, logLines, preview in
+        ) { [weak self] context, logLines, ipsPayloads, preview in
             guard let self else { return }
             self.cachedContext = context
             self.cachedLogLines = logLines
-            self.previewTextView?.string = preview.renderedPreview
+            self.cachedIPSPayloads = ipsPayloads
+            if self.options == initialOptions {
+                self.previewTextView?.string = preview.renderedPreview
+            } else {
+                self.renderCachedPreview()
+            }
         }
+    }
+
+    /// Test seam: installs the context the async load would deliver. The `.ips` payloads are
+    /// read here synchronously, as `loadPreviewAsync` does off-main.
+    func applyLoadedPreviewForTesting(
+        context: DiagnosticReport.Context,
+        logLines: [String] = []
+    ) {
+        cachedContext = context
+        cachedLogLines = logLines
+        cachedIPSPayloads = CrashBundleExporter.loadIPSPayloads(
+            for: incident,
+            diagnosticReportsDirectory: diagnosticReportsDirectory
+        )
+        renderCachedPreview()
+    }
+
+    private func renderCachedPreview() {
+        guard let cachedContext else {
+            renderInitialPreview()
+            return
+        }
+        let preview = CrashBundleExporter.buildPreview(
+            for: incident,
+            options: options,
+            context: cachedContext,
+            logLines: cachedLogLines,
+            diagnosticReportsDirectory: diagnosticReportsDirectory,
+            ipsSource: .preloaded(cachedIPSPayloads)
+        )
+        previewTextView?.string = preview.renderedPreview
     }
 
     /// Recomputes `options` from the checkboxes and updates the preview text immediately.
@@ -585,19 +625,7 @@ final class CrashReporterWindowController: NSWindowController {
         options.includeIdentity = includeIdentityCheckbox?.state == .on
         options.includeRecentLogs = includeLogsCheckbox?.state == .on
         options.includeIPSFile = (ipsAvailableFilename != nil) && (includeIPSCheckbox?.state == .on)
-
-        if let cachedContext {
-            let preview = CrashBundleExporter.buildPreview(
-                for: incident,
-                options: options,
-                context: cachedContext,
-                logLines: cachedLogLines,
-                diagnosticReportsDirectory: diagnosticReportsDirectory
-            )
-            previewTextView?.string = preview.renderedPreview
-        } else {
-            renderInitialPreview()
-        }
+        renderCachedPreview()
     }
 
     // MARK: - Actions

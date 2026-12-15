@@ -368,7 +368,7 @@
 "permission.dragCompanion.instruction.accessibility" = "Drag this icon into the Accessibility list, then turn on DevType.";
 "permission.dragCompanion.instruction.inputMonitoring" = "Drag this icon into the Input Monitoring list, then turn on DevType.";
 "permission.dragCompanion.unpackaged.instruction" = "Dragging is unavailable for an unpackaged build. Move DevType.app to /Applications, or click Reveal in Finder to locate this binary.";
-"permission.dragCompanion.relocated.instruction" = "DevType is running outside /Applications. Move DevType.app to /Applications and relaunch before dragging so macOS permissions stay valid.";
+"permission.dragCompanion.relocated.instruction" = "DevType is running outside /Applications or ~/Applications. Move DevType.app to /Applications or ~/Applications and relaunch before dragging so macOS permissions stay valid.";
 "permission.dragCompanion.status.waiting.accessibility" = "Waiting for Accessibility…";
 "permission.dragCompanion.status.waiting.inputMonitoring" = "Waiting for Input Monitoring…";
 "permission.dragCompanion.status.granted.accessibility" = "Accessibility granted";
@@ -381,7 +381,7 @@
 "permission.dragCompanion.copiedAppPath" = "App path copied";
 "permission.dragCompanion.close" = "Close";
 "permission.dragCompanion.dragHelp" = "Drag DevType.app into the System Settings list, or press Space or Return to reveal it in Finder.";
-"permission.dragCompanion.relocated.dragHelp" = "Move DevType.app to /Applications and relaunch to enable dragging";
+"permission.dragCompanion.relocated.dragHelp" = "Move DevType.app to /Applications or ~/Applications and relaunch to enable dragging";
 "permission.dragCompanion.ax.panel" = "DevType permission helper";
 
 /* Script Macro Editor Accessibility */

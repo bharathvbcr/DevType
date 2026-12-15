@@ -1,5 +1,6 @@
 import AppKit
 import ExpanderEngine
+import SourceTreeTestSupport
 import XCTest
 @testable import DevTypeAppCore
 
@@ -718,4 +719,276 @@ final class AITransformFlowTests: XCTestCase {
         )
         XCTAssertEqual(sentInstructions, .some("Rewrite and end with Best, Sam"))
     }
+
+    func testPresentFromDirectHotkeyFallsBackToAsyncProbeOnColdCache() async throws {
+        let originalEnabled = AIPreferences.isEnabled
+        AIPreferences.isEnabled = true
+        defer { AIPreferences.isEnabled = originalEnabled }
+
+        let loc = LocalizationManager.shared
+        let liveSelection = SelectionReader.Result(
+            text: "Hello world",
+            bundleID: "com.apple.TextEdit",
+            isWeakAX: false,
+            source: .live
+        )
+
+        var ranTransform = false
+        AITransformFlow.presentFromDirectHotkey(
+            selection: AIActionSelection(kind: .proofread),
+            loc: loc,
+            isOwnProcess: { _ in false },
+            readLiveSelection: { completion in
+                completion(.selection(liveSelection))
+            },
+            modelAvailability: { .unavailable(.localServerUnreachable) },
+            probeModelAvailability: { .available },
+            runStep: { _, _ in ranTransform = true },
+            onInject: { _, _, _ in }
+        )
+
+        let deadline = Date().addingTimeInterval(3.0)
+        while !ranTransform, Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(
+            ranTransform,
+            "Direct hotkey must await live async availability probe instead of failing on cold cache"
+        )
+        XCTAssertNil(visibleToast(message: loc.s("ai.alert.unavailable.title")))
+
+        // When the live async probe confirms unavailability, show the unavailable toast.
+        ToastPanel.dismiss()
+        var ranWhenOffline = false
+        AITransformFlow.presentFromDirectHotkey(
+            selection: AIActionSelection(kind: .proofread),
+            loc: loc,
+            isOwnProcess: { _ in false },
+            readLiveSelection: { completion in
+                completion(.selection(liveSelection))
+            },
+            modelAvailability: { .unavailable(.localServerUnreachable) },
+            probeModelAvailability: { .unavailable(.localServerUnreachable) },
+            runStep: { _, _ in ranWhenOffline = true },
+            onInject: { _, _, _ in }
+        )
+
+        let offlineDeadline = Date().addingTimeInterval(3.0)
+        while visibleToast(message: loc.s("ai.alert.unavailable.title")) == nil, Date() < offlineDeadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertFalse(ranWhenOffline)
+        XCTAssertNotNil(visibleToast(message: loc.s("ai.alert.unavailable.title")))
+    }
+
+    func testPresentFromSnippetFallsBackToAsyncProbeOnColdCache() async throws {
+        let originalEnabled = AIPreferences.isEnabled
+        AIPreferences.isEnabled = true
+        defer { AIPreferences.isEnabled = originalEnabled }
+
+        let loc = LocalizationManager.shared
+        let snippet = SnippetModel(
+            title: "Proofread",
+            triggerKeyword: ":fix",
+            replacementText: "",
+            aiTransform: AITransformKind.proofread.rawValue
+        )
+        let captured = SelectionReader.Result(
+            text: "Teh quick brown fox",
+            bundleID: "com.apple.TextEdit",
+            isWeakAX: false,
+            source: .live
+        )
+
+        var ranTransform = false
+        AITransformFlow.presentFromSnippet(
+            snippet,
+            sourceApp: nil,
+            selectionSource: .captured(.selection(captured)),
+            loc: loc,
+            modelAvailability: { .unavailable(.localServerUnreachable) },
+            probeModelAvailability: { .available },
+            runStep: { _, _ in ranTransform = true },
+            onInject: { _, _, _ in }
+        )
+
+        let deadline = Date().addingTimeInterval(3.0)
+        while !ranTransform, Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(
+            ranTransform,
+            "Saved AI snippet must await live async availability probe instead of failing on cold cache"
+        )
+        XCTAssertNil(visibleToast(message: loc.s("ai.alert.unavailable.title")))
+
+        // When the live async probe confirms unavailability, show the unavailable toast.
+        ToastPanel.dismiss()
+        var ranWhenOffline = false
+        AITransformFlow.presentFromSnippet(
+            snippet,
+            sourceApp: nil,
+            selectionSource: .captured(.selection(captured)),
+            loc: loc,
+            modelAvailability: { .unavailable(.localServerUnreachable) },
+            probeModelAvailability: { .unavailable(.localServerUnreachable) },
+            runStep: { _, _ in ranWhenOffline = true },
+            onInject: { _, _, _ in }
+        )
+
+        let offlineDeadline = Date().addingTimeInterval(3.0)
+        while visibleToast(message: loc.s("ai.alert.unavailable.title")) == nil, Date() < offlineDeadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertFalse(ranWhenOffline)
+        XCTAssertNotNil(visibleToast(message: loc.s("ai.alert.unavailable.title")))
+    }
+
+    /// Every user-initiated availability fallback asks the router for a fresh probe. The plain
+    /// `availability()` honours a recent `.unavailable` for five seconds, so a server the user
+    /// just started would still read as unreachable.
+    func testUserInitiatedAvailabilityFallbacksBypassTheUnavailableCache() throws {
+        let files = [
+            "Sources/DevTypeAppCore/AITransformFlow.swift",
+            "Sources/DevTypeAppCore/AIPreviewPanel.swift",
+            "Sources/DevTypeAppCore/AppDelegate+Palette.swift",
+            "Sources/DevTypeAppCore/Preferences/AIPreferencesViewController.swift"
+        ]
+        for path in files {
+            let source = try SourceTree.text(path)
+            XCTAssertFalse(
+                source.contains("AITransformRouter.shared.availability()"),
+                "\(path) must use refreshedAvailability() for a user-initiated probe"
+            )
+            XCTAssertTrue(source.contains("AITransformRouter.shared.refreshedAvailability()"), path)
+        }
+    }
+
+    // Ported from #296 (closed in favour of #298): a superseded hotkey or snippet trigger must
+    // drop its pending async availability probe instead of running the stale transform.
+
+    func testPresentFromDirectHotkeyDropsStaleProbeWhenSuperseded() {
+        let originalEnabled = AIPreferences.isEnabled
+        AIPreferences.isEnabled = true
+        defer { AIPreferences.isEnabled = originalEnabled }
+
+        let captured = SelectionReader.Result(
+            text: "Hello",
+            bundleID: "com.apple.TextEdit",
+            isWeakAX: false,
+            source: .live
+        )
+        let firstProbeGate = StaleProbeAvailabilityGate()
+        var firstRunCount = 0
+        var secondRunCount = 0
+
+        AITransformFlow.presentFromDirectHotkey(
+            selection: AIActionSelection(kind: .proofread),
+            isOwnProcess: { _ in false },
+            readLiveSelection: { $0(.selection(captured)) },
+            modelAvailability: { .unavailable(.localServerUnreachable) },
+            probeModelAvailability: { await firstProbeGate.wait() },
+            runStep: { _, _ in firstRunCount += 1 },
+            onInject: { _, _, _ in }
+        )
+
+        // A second hotkey supersedes the first while its async probe is still pending.
+        AITransformFlow.presentFromDirectHotkey(
+            selection: AIActionSelection(kind: .proofread),
+            isOwnProcess: { _ in false },
+            readLiveSelection: { $0(.selection(captured)) },
+            modelAvailability: { .available },
+            probeModelAvailability: { .available },
+            runStep: { _, _ in secondRunCount += 1 },
+            onInject: { _, _, _ in }
+        )
+        Task { await firstProbeGate.resolve(with: .available) }
+        let settleDeadline = Date().addingTimeInterval(0.15)
+        while Date() < settleDeadline {
+            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertEqual(secondRunCount, 1)
+        XCTAssertEqual(firstRunCount, 0, "A superseded direct-hotkey probe must be dropped")
+    }
+
+    func testPresentFromSnippetDropsStaleProbeWhenSuperseded() {
+        let originalEnabled = AIPreferences.isEnabled
+        AIPreferences.isEnabled = true
+        defer { AIPreferences.isEnabled = originalEnabled }
+
+        let snippet1 = SnippetModel(
+            title: "Proofread",
+            triggerKeyword: ":fix",
+            replacementText: "",
+            aiTransform: AITransformKind.proofread.rawValue
+        )
+        let snippet2 = SnippetModel(
+            title: "Proofread again",
+            triggerKeyword: ":fix2",
+            replacementText: "",
+            aiTransform: AITransformKind.proofread.rawValue
+        )
+        let captured = SelectionReader.Result(
+            text: "Hello world",
+            bundleID: "com.apple.TextEdit",
+            isWeakAX: false,
+            source: .live
+        )
+        let firstProbeGate = StaleProbeAvailabilityGate()
+        var firstRuns = 0
+        var secondRuns = 0
+
+        AITransformFlow.presentFromSnippet(
+            snippet1,
+            sourceApp: nil,
+            selectionSource: .captured(.selection(captured)),
+            modelAvailability: { .unavailable(.localServerUnreachable) },
+            probeModelAvailability: { await firstProbeGate.wait() },
+            runStep: { _, _ in firstRuns += 1 },
+            onInject: { _, _, _ in }
+        )
+
+        // A second snippet trigger interrupts the first while its async probe is pending.
+        AITransformFlow.presentFromSnippet(
+            snippet2,
+            sourceApp: nil,
+            selectionSource: .captured(.selection(captured)),
+            modelAvailability: { .available },
+            probeModelAvailability: { .available },
+            runStep: { _, _ in secondRuns += 1 },
+            onInject: { _, _, _ in }
+        )
+        Task { await firstProbeGate.resolve(with: .available) }
+        let settleDeadline = Date().addingTimeInterval(0.15)
+        while Date() < settleDeadline {
+            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertEqual(secondRuns, 1)
+        XCTAssertEqual(firstRuns, 0, "A superseded saved-snippet probe must be dropped")
+    }
 }
+
+private actor StaleProbeAvailabilityGate {
+    private var resolved: AIModelAvailability?
+    private var waiters: [CheckedContinuation<AIModelAvailability, Never>] = []
+
+    func wait() async -> AIModelAvailability {
+        if let resolved {
+            return resolved
+        }
+        return await withCheckedContinuation { continuation in
+            waiters.append(continuation)
+        }
+    }
+
+    func resolve(with availability: AIModelAvailability) {
+        resolved = availability
+        let pending = waiters
+        waiters.removeAll()
+        for continuation in pending {
+            continuation.resume(returning: availability)
+        }
+    }
+}
+
+

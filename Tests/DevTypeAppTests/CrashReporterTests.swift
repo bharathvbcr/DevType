@@ -112,7 +112,7 @@ final class CrashReporterTests: XCTestCase {
         XCTAssertTrue(body.contains("CrashReporterWindowController.shouldAutoPresent("))
     }
 
-    func testLaunchAutoPresentsOnlyWhenAValidatedIPSExists() throws {
+    func testLaunchAutoPresentsOnlyWhenAValidatedIPSExists() {
         XCTAssertTrue(CrashReporterWindowController.shouldAutoPresent(ipsStatus: .available(filename: "DevType-2026-10-11-120000.ips", byteCount: 10)))
         XCTAssertTrue(CrashReporterWindowController.shouldAutoPresent(ipsStatus: .excluded(filename: "DevType-2026-10-11-120000.ips", byteCount: 10)))
         XCTAssertFalse(CrashReporterWindowController.shouldAutoPresent(ipsStatus: .unavailable))
@@ -127,5 +127,145 @@ final class CrashReporterTests: XCTestCase {
         XCTAssertFalse(CrashReporterWindowController.shouldAutoPresent(
             ipsStatus: CrashBundleExporter.inspectIPSAttachment(for: missing, diagnosticReportsDirectory: tempRoot)
         ))
+    }
+
+    func testTogglingIncludeIdentitySwitchesIPSPreviewBetweenRedactedAndUnredacted() throws {
+        _ = NSApplication.shared
+        let ipsName = "DevType-2026-10-11-140000.ips"
+        let rawIPS = """
+        {"app_name":"DevType","app_version":"1.4.0","bundleID":"com.devtype.app"}
+        {
+          "procName": "DevType",
+          "procPath": "/Users/alice/Applications/DevType.app/Contents/MacOS/DevType",
+          "userID": 501,
+          "hostName": "Alices-MacBook-Pro.local",
+          "exception": { "type": "EXC_BREAKPOINT" },
+          "faultingThread": 0,
+          "threads": [{ "triggered": true, "queue": "com.devtype.main" }]
+        }
+        """
+        try Data(rawIPS.utf8).write(
+            to: tempRoot.appendingPathComponent(ipsName),
+            options: .atomic
+        )
+
+        let incident = CrashIncidentRecord(
+            appVersion: "1.4.0",
+            macOSVersion: "Version 15.0",
+            ipsFilename: ipsName,
+            exceptionType: "EXC_BREAKPOINT",
+            faultingQueue: "com.devtype.main"
+        )
+        let controller = CrashReporterWindowController(
+            incident: incident,
+            diagnosticReportsDirectory: tempRoot,
+            loadPreviewImmediately: false
+        )
+        controller.applyLoadedPreviewForTesting(context: sampleReportContext())
+
+        let initialPreview = try XCTUnwrap(controller.previewTextView?.string)
+        XCTAssertTrue(initialPreview.contains("redacted)"))
+        XCTAssertTrue(initialPreview.contains("/Users/<redacted>/Applications/DevType.app/Contents/MacOS/DevType"))
+        XCTAssertFalse(initialPreview.contains("/Users/alice/"))
+        XCTAssertFalse(initialPreview.contains("Alices-MacBook-Pro.local"))
+
+        let identityCheckbox = try XCTUnwrap(controller.includeIdentityCheckbox)
+        identityCheckbox.state = .on
+        controller.sectionToggleChanged(identityCheckbox)
+
+        let unredactedPreview = try XCTUnwrap(controller.previewTextView?.string)
+        XCTAssertTrue(unredactedPreview.contains("unredacted)"))
+        XCTAssertTrue(unredactedPreview.contains("/Users/alice/Applications/DevType.app/Contents/MacOS/DevType"))
+        XCTAssertTrue(unredactedPreview.contains("Alices-MacBook-Pro.local"))
+
+        identityCheckbox.state = .off
+        controller.sectionToggleChanged(identityCheckbox)
+
+        let reRedactedPreview = try XCTUnwrap(controller.previewTextView?.string)
+        XCTAssertTrue(reRedactedPreview.contains("redacted)"))
+        XCTAssertFalse(reRedactedPreview.contains("/Users/alice/"))
+        XCTAssertFalse(reRedactedPreview.contains("Alices-MacBook-Pro.local"))
+
+        let ipsCheckbox = try XCTUnwrap(controller.includeIPSCheckbox)
+        ipsCheckbox.state = .off
+        controller.sectionToggleChanged(ipsCheckbox)
+
+        let excludedPreview = try XCTUnwrap(controller.previewTextView?.string)
+        XCTAssertTrue(excludedPreview.contains("(excluded by user: \(ipsName))"))
+    }
+
+    func testSectionTogglesRenderTheIPSFromTheLoadedPayloadsNotTheDisk() throws {
+        _ = NSApplication.shared
+        let ipsName = "DevType-2026-10-11-141500.ips"
+        let rawIPS = """
+        {"app_name":"DevType","app_version":"1.4.0","bundleID":"com.devtype.app"}
+        {
+          "procName": "DevType",
+          "procPath": "/Users/alice/Applications/DevType.app/Contents/MacOS/DevType",
+          "exception": { "type": "EXC_BREAKPOINT" }
+        }
+        """
+        let ipsURL = tempRoot.appendingPathComponent(ipsName)
+        try Data(rawIPS.utf8).write(to: ipsURL, options: .atomic)
+
+        let incident = CrashIncidentRecord(
+            appVersion: "1.4.0",
+            macOSVersion: "Version 15.0",
+            ipsFilename: ipsName,
+            exceptionType: "EXC_BREAKPOINT",
+            faultingQueue: "com.devtype.main"
+        )
+        let controller = CrashReporterWindowController(
+            incident: incident,
+            diagnosticReportsDirectory: tempRoot,
+            loadPreviewImmediately: false
+        )
+        controller.applyLoadedPreviewForTesting(context: sampleReportContext())
+        XCTAssertTrue((controller.previewTextView?.string ?? "").contains("redacted)"))
+
+        // Once loaded, a toggle re-renders from memory: removing the file must not change it.
+        try FileManager.default.removeItem(at: ipsURL)
+        let identityCheckbox = try XCTUnwrap(controller.includeIdentityCheckbox)
+        identityCheckbox.state = .on
+        controller.sectionToggleChanged(identityCheckbox)
+
+        let toggled = try XCTUnwrap(controller.previewTextView?.string)
+        XCTAssertTrue(toggled.contains("unredacted)"))
+        XCTAssertTrue(toggled.contains("/Users/alice/Applications/DevType.app/Contents/MacOS/DevType"))
+        XCTAssertFalse(toggled.contains("(no matching .ips file available)"))
+    }
+
+    private func sampleReportContext() -> DiagnosticReport.Context {
+        let gate = DiagnosticReport.ExpandGateSnapshot(
+            canUseAX: true,
+            axTrusted: true,
+            focusedAvailable: true,
+            isSecureField: false,
+            hasIMEMarkedText: false,
+            shouldBlockExpand: false,
+            blockReason: "ok"
+        )
+        return DiagnosticReport.Context(
+            bundleID: "com.devtype.app",
+            appPath: "/Applications/DevType.app",
+            executablePath: "/Applications/DevType.app/Contents/MacOS/DevType",
+            cdHash: "abcdef123456",
+            designatedRequirement: nil,
+            snapshot: PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true),
+            tapRunning: true,
+            engineEnabled: true,
+            secureInputActive: false,
+            displayStatus: "Status: Active",
+            lastInjectOutcome: nil,
+            frontmostAppName: nil,
+            frontmostBundleID: nil,
+            frontmostPID: nil,
+            mutedApps: [],
+            expandGate: gate,
+            siblingPaths: [],
+            macOSVersion: "Version 15.0",
+            appVersion: "1.4.0",
+            uncleanExitLines: ["unclean: yes"]
+        )
     }
 }

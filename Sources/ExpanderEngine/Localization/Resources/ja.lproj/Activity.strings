@@ -148,6 +148,9 @@
 "home.setupIncomplete.message" = "macOS の権限が許可されるまで、DevType は制限モードで動作します。";
 "home.setupIncomplete.resume" = "セットアップを再開";
 "home.setupIncomplete.recovery" = "権限の復旧";
+"home.axOnlyBanner.title" = "ライブ監視がオフです";
+"home.axOnlyBanner.message" = "DevType はアクセシビリティのみでセットアップを完了しました。入力中にスニペットを自動展開するには「入力監視」を許可してください。";
+"home.axOnlyBanner.action" = "権限を修正";
 "home.status.title" = "エンジンの状態";
 "home.status.active" = "DevType はアクティブで展開が機能しています";
 "home.status.paused" = "展開が一時停止中";
@@ -394,10 +397,10 @@
 "crash.sections.title" = "含める診断セクション";
 "crash.toggle.identity" = "バイナリ識別情報と権限状態を含める";
 "crash.toggle.logs" = "最近の診断ログ（OSLog とミラー）を含める";
-"crash.toggle.ips" = "検証済み .ips クラッシュレポートを含める";
-"crash.toggle.ips.named" = "検証済み .ips クラッシュレポートを含める（%@）";
+"crash.toggle.ips" = "検証済み .ips クラッシュレポートを含める（バイナリ識別情報が有効でない限りホームパスを伏せ字化）";
+"crash.toggle.ips.named" = "検証済み .ips クラッシュレポートを含める（%@ — バイナリ識別情報が有効でない限りホームパスを伏せ字化）";
 "crash.toggle.ips.unavailable" = "検証済み .ips クラッシュレポートを含める（利用不可）";
-"crash.privacy.note" = "データは自動送信されません。書き出した .zip バンドルを GitHub Issue に添付しない限り、すべての記録はこの Mac 内に留まります。";
+"crash.privacy.note" = "データは自動送信されません。バイナリ識別情報を有効にしない限り、.ips レポート内のホームパスとホスト識別子は既定で伏せ字化されます。書き出した .zip バンドルを GitHub Issue に添付しない限り、すべての記録はこの Mac 内に留まります。";
 "crash.preview.title" = "バンドル内容のプレビュー";
 "crash.preview.loading" = "診断プレビューを読み込み中…";
 "crash.status.ready" = "含めるセクションを選んで .zip バンドルを書き出すか、このウィンドウを閉じてください。";

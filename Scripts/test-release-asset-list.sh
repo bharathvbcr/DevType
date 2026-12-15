@@ -80,5 +80,22 @@ expect_fail_with_benchmark "--with-benchmark missing claims" $'DevType-0.1.2.dmg
 expect_fail_with_benchmark "--with-benchmark duplicate benchmark JSON" $'DevType-0.1.2.dmg\nDevType-0.1.2.dmg.sha256\nmacos-text-replacement-baseline.json\nmacos-text-replacement-baseline.json\n'
 expect_fail_with_benchmark "--with-benchmark side asset beside the full set" $'DevType-0.1.2.dmg\nDevType-0.1.2.dmg.sha256\ndevtype-claims.json\nmacos-text-replacement-baseline.json\nchecksums.txt\n'
 
+# --with-resource-soak inventory checks
+if out="$(printf '%s' $'DevType-0.1.2.dmg\nDevType-0.1.2.dmg.sha256\ndevtype-claims.json\nresource-soak-report.json\n' | "${VERIFIER}" "DevType-0.1.2.dmg" --with-resource-soak 2>&1)" \
+  && [[ "${out}" == "verified published asset inventory: DevType-0.1.2.dmg, DevType-0.1.2.dmg.sha256, devtype-claims.json, resource-soak-report.json" ]]; then
+  PASS=$((PASS + 1))
+else
+  echo "FAIL: --with-resource-soak valid 4-asset set rejected: ${out:-}" >&2
+  FAIL=$((FAIL + 1))
+fi
+
+if out="$(printf '%s' $'DevType-0.1.2.dmg\nDevType-0.1.2.dmg.sha256\ndevtype-claims.json\nmacos-text-replacement-baseline.json\nresource-soak-report.json\n' | "${VERIFIER}" "DevType-0.1.2.dmg" --with-benchmark --with-resource-soak 2>&1)" \
+  && [[ "${out}" == "verified published asset inventory: DevType-0.1.2.dmg, DevType-0.1.2.dmg.sha256, devtype-claims.json, macos-text-replacement-baseline.json, resource-soak-report.json" ]]; then
+  PASS=$((PASS + 1))
+else
+  echo "FAIL: --with-benchmark --with-resource-soak valid 5-asset set rejected: ${out:-}" >&2
+  FAIL=$((FAIL + 1))
+fi
+
 echo "release-asset-list tests: ${PASS} passed, ${FAIL} failed"
 [[ "${FAIL}" -eq 0 ]]

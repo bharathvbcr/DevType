@@ -12,17 +12,19 @@ import XCTest
 /// `InjectionHarness` + `EventTapEngine.ExpansionEnvironment` with zero TCC prompts, zero live
 /// WindowServer focus, and zero user pasteboard side effects.
 final class ExpansionHotPathBenchmarkTests: XCTestCase {
-    /// Generous ceilings in milliseconds for the five headless end-to-end scenarios.
+    /// Tightened ceilings in milliseconds for the five headless end-to-end scenarios.
     /// Each scenario includes the pipeline's real scheduled settles (`prePasteSettleDelay`,
-    /// `cmdVModifierGap` × 2, `pasteDeliverySettleDelay`, and backspace settles), plus generous
+    /// `cmdVModifierGap` × 2, `pasteDeliverySettleDelay`, and backspace settles), plus calibrated
     /// headroom so release runs pass cleanly while genuine regressions fail the gate.
     private enum Ceiling {
-        static let plainTextExpansionMs: Double = 450
-        static let macroHeavyExpansionMs: Double = 500
-        static let markdownRTFExpansionMs: Double = 600
-        static let largeLibraryExpansionMs: Double = 550
-        static let backToBackBoardHoldOffMs: Double = 950
+        static let plainTextExpansionMs: Double = 250
+        static let macroHeavyExpansionMs: Double = 280
+        static let markdownRTFExpansionMs: Double = 320
+        static let largeLibraryExpansionMs: Double = 300
+        static let backToBackBoardHoldOffMs: Double = 550
     }
+
+    private static let benchmarkSuite = "ExpansionHotPathBenchmarkTests"
 
     // MARK: - Headless end-to-end harness
 
@@ -187,6 +189,8 @@ final class ExpansionHotPathBenchmarkTests: XCTestCase {
 
         BenchmarkGate.assertWithin(
             "E2E S1 plain text expansion",
+            metricID: "expansion.s1_plain_text",
+            suite: Self.benchmarkSuite,
             ceilingMs: Ceiling.plainTextExpansionMs,
             warmup: 1,
             runs: 3
@@ -217,6 +221,8 @@ final class ExpansionHotPathBenchmarkTests: XCTestCase {
 
         BenchmarkGate.assertWithin(
             "E2E S2 macro-heavy expansion",
+            metricID: "expansion.s2_macro_heavy",
+            suite: Self.benchmarkSuite,
             ceilingMs: Ceiling.macroHeavyExpansionMs,
             warmup: 1,
             runs: 3
@@ -240,6 +246,8 @@ final class ExpansionHotPathBenchmarkTests: XCTestCase {
 
         BenchmarkGate.assertWithin(
             "E2E S3 markdown RTF expansion",
+            metricID: "expansion.s3_markdown_rtf",
+            suite: Self.benchmarkSuite,
             ceilingMs: Ceiling.markdownRTFExpansionMs,
             warmup: 1,
             runs: 3
@@ -270,6 +278,8 @@ final class ExpansionHotPathBenchmarkTests: XCTestCase {
 
         BenchmarkGate.assertWithin(
             "E2E S4 2000-snippet library expansion",
+            metricID: "expansion.s4_large_library_2000",
+            suite: Self.benchmarkSuite,
             ceilingMs: Ceiling.largeLibraryExpansionMs,
             warmup: 1,
             runs: 3
@@ -290,6 +300,8 @@ final class ExpansionHotPathBenchmarkTests: XCTestCase {
 
         BenchmarkGate.assertWithin(
             "E2E S5 back-to-back expansion",
+            metricID: "expansion.s5_back_to_back_hold_off",
+            suite: Self.benchmarkSuite,
             ceilingMs: Ceiling.backToBackBoardHoldOffMs,
             warmup: 1,
             runs: 3

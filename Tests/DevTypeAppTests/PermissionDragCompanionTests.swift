@@ -423,7 +423,10 @@ final class PermissionDragCompanionTests: XCTestCase {
         let relocatedPaths = [
             "/Volumes/DevType/DevType.app",
             "/Users/tester/Downloads/DevType.app",
-            "/Users/tester/DevType/.build/DevType.app"
+            "/Users/tester/DevType/.build/DevType.app",
+            "/private/var/folders/xx/abc/T/AppTranslocation/12345678-1234-1234-1234-1234567890AB/d/DevType.app",
+            "/tmp/DevType.app",
+            "/ApplicationsFake/DevType.app"
         ]
 
         for path in relocatedPaths {
@@ -492,6 +495,50 @@ final class PermissionDragCompanionTests: XCTestCase {
         let item = draggable.makeDraggingItem()
         let draggedURL = (item.item as? URL) ?? (item.item as? NSURL).map { $0 as URL }
         XCTAssertEqual(draggedURL, canonicalURL)
+    }
+
+    func testUserAndNestedApplicationsInstallsEnableDraggingAndCarryExactBundleURL() {
+        let homeURL = FileManager.default.homeDirectoryForCurrentUser
+        let preferredURLs = [
+            homeURL.appendingPathComponent("Applications/DevType.app"),
+            URL(fileURLWithPath: "/Applications/Utilities/DevType.app"),
+            homeURL.appendingPathComponent("Applications/Tools/DevType.app")
+        ]
+
+        for bundleURL in preferredURLs {
+            let controller = PermissionDragCompanionController(
+                probe: {
+                    PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+                },
+                isPackagedProvider: { true },
+                bundleURLProvider: { bundleURL },
+                revealInFinder: { _ in },
+                pollInterval: 0,
+                autoDismissDelay: 0
+            )
+            defer { controller.dismiss() }
+
+            controller.show(for: .accessibility)
+            XCTAssertTrue(controller.isVisible, "Expected helper visible for \(bundleURL.path)")
+            XCTAssertEqual(
+                controller.bundleStateForTesting,
+                .installedAtPreferredPath,
+                "Expected installedAtPreferredPath for \(bundleURL.path)"
+            )
+            XCTAssertEqual(
+                controller.draggableViewForTesting?.isDraggingEnabled,
+                true,
+                "Expected dragging enabled for \(bundleURL.path)"
+            )
+
+            guard let draggable = controller.draggableViewForTesting else {
+                XCTFail("Expected DraggableAppBundleView to exist for \(bundleURL.path)")
+                continue
+            }
+            let item = draggable.makeDraggingItem()
+            let draggedURL = (item.item as? URL) ?? (item.item as? NSURL).map { $0 as URL }
+            XCTAssertEqual(draggedURL, bundleURL)
+        }
     }
 
     func testDraggableAppBundleViewCarriesFileURLPasteboardItem() {

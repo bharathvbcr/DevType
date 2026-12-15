@@ -747,7 +747,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         let generation = availabilityRefreshGeneration
         availabilityRefreshTask?.cancel()
         availabilityRefreshTask = Task { [weak self] in
-            let availability = await AITransformRouter.shared.availability()
+            let availability = await AITransformRouter.shared.refreshedAvailability()
             guard !Task.isCancelled else { return }
             await MainActor.run { [weak self] in
                 guard let self, generation == self.availabilityRefreshGeneration else { return }
@@ -760,6 +760,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         guard let raw = sender.selectedItem?.representedObject as? String,
               let mode = AIProviderMode(rawValue: raw) else { return }
         AIPreferences.providerMode = mode
+        AITransformRouter.shared.invalidateLocalAvailabilityCache(warmUp: true)
         updateProviderPill(for: mode)
         localLLMConfigContainer.isHidden = mode == .appleIntelligence
         applyAvailabilityPresentation(AITextTransformSupport.availability)
@@ -769,7 +770,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
     @objc private func localLLMEndpointChanged() {
         invalidateLocalModelScan(resetPresentation: true)
         if commitLocalLLMEndpointField() {
-            AITransformRouter.shared.invalidateLocalAvailabilityCache()
+            AITransformRouter.shared.invalidateLocalAvailabilityCache(warmUp: true)
             refreshLiveAvailability()
         }
     }

@@ -214,7 +214,7 @@ extension AppDelegate {
             }
             let generation = paletteAIGeneration
             Task { @MainActor [weak self] in
-                let availability = await AITransformRouter.shared.availability()
+                let availability = await AITransformRouter.shared.refreshedAvailability()
                 guard let self, generation == self.paletteAIGeneration else { return }
                 switch availability {
                 case .available:

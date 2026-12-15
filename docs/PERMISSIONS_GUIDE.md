@@ -60,7 +60,7 @@ The capabilities are deliberately partitioned:
 
 ## 🛠️ Step-by-Step Setup in macOS
 
-When you first launch DevType, the **Permission Onboarding Wizard** will open automatically (Welcome → Input Monitoring → Accessibility + Post Events → Verify → Done). You can also manually configure permissions at any time:
+When you first launch DevType, the **Permission Onboarding Wizard** will open automatically (Welcome → Input Monitoring → Accessibility + Post Events → Done). You can also manually configure permissions at any time:
 
 ### 1. Enable Accessibility
 1. Open **System Settings** (`` → **System Settings…**).
@@ -122,11 +122,11 @@ If you do not have Xcode or an Apple ID configured, create a stable local self-s
 
 ---
 
-## 🔍 Permission Diagnostics & Recovery
+## 🔍 Diagnostics & Permission Recovery
 
 If text expansion or microphone capture stops responding:
 1. Open **Preferences** (`⌘,`) → Check the status pill.
-2. Click **Status Menu** → **Permission Diagnostics** for detailed CDHash, designated requirement, and TCC service states.
+2. Click **Status Menu** → **Troubleshooting** → **Diagnostics…** (`⇧⌘D`) for detailed CDHash, designated requirement, and TCC service states, or **Status Menu** → **Troubleshooting** → **Permission Recovery…** (`⇧⌘P`) for guided recovery.
 3. Reset permissions for a clean slate if needed:
    ```bash
    ./Scripts/reset-tcc.sh

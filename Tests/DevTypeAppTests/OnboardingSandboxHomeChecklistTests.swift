@@ -844,6 +844,16 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         XCTAssertTrue(startupSource.contains("ProcessIdentity.promoteDeferredOnboardingIfReady("))
     }
 
+    func testLaunchAndLiveStatusBothUpgradeAnAccessibilityOnlyPosture() throws {
+        let startupSource = try SourceTree.text("Sources/DevTypeAppCore/AppDelegate+Startup.swift")
+        // handleCoordinatorStatus (live refresh) and presentOnboardingOrRecoveryIfNeeded (launch)
+        // must both upgrade the stored posture once Input Monitoring is granted.
+        XCTAssertEqual(
+            startupSource.components(separatedBy: "ProcessIdentity.upgradeOnboardingPostureIfNeeded(").count - 1,
+            2
+        )
+    }
+
     func testExpansionLabConfirmedSuccessPersistsChecklistAndUpdatesDoneSandboxBadge() throws {
         _ = NSApplication.shared
         let tempDir = FileManager.default.temporaryDirectory
