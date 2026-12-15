@@ -766,4 +766,20 @@ final class MarkdownRichTextCompilerTests: XCTestCase {
             expectedPrefixBeforeCursor: "See https://example.test/a_b "
         )
     }
+
+    func testEscapeMarkdownStringMatchesTheLiteralRangeEscaperOverTheWholeString() {
+        let samples = [
+            "", "plain", "*bold* _it_ `code` [x](y) ~s~ \\",
+            "see https://example.com and www.example.com", "awww.example.com", "emoji 👍🏽 *star*",
+            "a:b c.d ://", "www."
+        ]
+        for sample in samples {
+            let length = (sample as NSString).length
+            let viaRanges = MarkdownRichTextCompiler.escapeMarkdownLiterals(
+                in: sample,
+                literalRanges: length > 0 ? [NSRange(location: 0, length: length)] : []
+            )
+            XCTAssertEqual(MarkdownRichTextCompiler.escapeMarkdownString(sample), viaRanges, sample)
+        }
+    }
 }

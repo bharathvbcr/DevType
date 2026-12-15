@@ -6,9 +6,10 @@ import Foundation
 /// Unifies what used to be split between `TextInjectionPipeline.finishPasteDelivery` and
 /// `TextInjectionPipeline.scheduleDeferredPasteReverify`:
 /// - Confirmed `.delivered` pastes dispatch cursor placement and trailing keys immediately.
-/// - AX-unreadable `.unavailable` pastes (Chrome, Electron, terminals) wait a host-aware settle
-///   interval from `InjectTimingStore`, re-verify `canContinue`, and then dispatch cursor placement
-///   and trailing keys.
+/// - AX-unreadable `.unavailable` pastes (Chrome, Electron, terminals) post nothing after the
+///   paste unless `actionsAfterUnverifiedPasteDefaultsKey` is on. With it on, they wait a
+///   host-aware settle interval from `InjectTimingStore`, re-verify `canContinue`, and then
+///   dispatch cursor placement and trailing keys.
 /// - AX-readable misses (`.axReadableMiss`) hold cursor placement and trailing keys until the
 ///   deferred re-verification check (`InjectTiming.pasteReverifyDelay`), executing them only if
 ///   late AX verification confirms delivery while `canContinue` still holds.
@@ -87,17 +88,30 @@ public final class PostPasteActionCoordinator {
         }
     }
 
+    /// Opt-in (hidden, default off) for moving the caret and pressing trailing keys after a paste
+    /// whose delivery Accessibility cannot read. Without proof the text landed, a trailing
+    /// `%key:enter%` or `%key:tab%` can submit or leave a field that never received the snippet,
+    /// so the default keeps the behaviour every earlier build had: the paste is reported
+    /// unverified and no synthetic keys follow it. Set with
+    /// `defaults write <bundle-id> devtype.inject.actionsAfterUnverifiedPaste -bool YES`.
+    public static let actionsAfterUnverifiedPasteDefaultsKey = "devtype.inject.actionsAfterUnverifiedPaste"
+
     private let timing: InjectTimingStore
     private let schedule: DelayedScheduler
+    private let allowsActionsAfterUnverifiedPaste: () -> Bool
 
     public init(
         timing: InjectTimingStore = .shared,
         schedule: @escaping DelayedScheduler = { delay, work in
             DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        },
+        allowsActionsAfterUnverifiedPaste: @escaping () -> Bool = {
+            UserDefaults.standard.bool(forKey: PostPasteActionCoordinator.actionsAfterUnverifiedPasteDefaultsKey)
         }
     ) {
         self.timing = timing
         self.schedule = schedule
+        self.allowsActionsAfterUnverifiedPaste = allowsActionsAfterUnverifiedPaste
     }
 
     /// Coordinates post-paste cursor placement, trailing key dispatch, and deferred AX
@@ -133,6 +147,17 @@ public final class PostPasteActionCoordinator {
 
             switch effectiveReason {
             case .axUnreadable:
+                guard allowsActionsAfterUnverifiedPaste() else {
+                    // No evidence the paste landed and no opt-in: post nothing after it.
+                    hooks.finish(.postedUnverified)
+                    scheduleObservationReverify(
+                        operationIsCurrent: hooks.operationIsCurrent,
+                        readDeferredDelivery: hooks.readDeferredDelivery,
+                        recordDeferredConfirmation: hooks.recordDeferredConfirmation,
+                        logDeferredUnconfirmed: hooks.logDeferredUnconfirmed
+                    )
+                    return
+                }
                 handleAXUnreadableActions(request: request, hooks: hooks)
             case .axReadableMiss:
                 handleAXReadableMissActions(request: request, hooks: hooks)

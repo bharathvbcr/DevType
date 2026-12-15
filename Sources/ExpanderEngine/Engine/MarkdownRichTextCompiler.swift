@@ -179,18 +179,15 @@ public enum MarkdownRichTextCompiler {
         return (output, UTF16OffsetMap(mapping: mapping))
     }
 
+    /// Escapes every Markdown metacharacter in `value`: the whole string is one literal range, so
+    /// the escaping rule has a single owner (`escapeMarkdownLiteralsWithOffsetMap`).
     public static func escapeMarkdownString(_ value: String) -> String {
-        guard !value.isEmpty else { return value }
-        let chars = Array(value)
-        var escaped = ""
-        escaped.reserveCapacity(value.count)
-        for (index, ch) in chars.enumerated() {
-            if escapableCharacters.contains(ch) || startsAutolink(chars, at: index) {
-                escaped.append("\\")
-            }
-            escaped.append(ch)
-        }
-        return escaped
+        let length = (value as NSString).length
+        guard length > 0 else { return value }
+        return escapeMarkdownLiteralsWithOffsetMap(
+            in: value,
+            literalRanges: [NSRange(location: 0, length: length)]
+        ).escaped
     }
 
     /// Foundation's Markdown parser turns a bare `scheme://…` or `www.…` into a link (GFM

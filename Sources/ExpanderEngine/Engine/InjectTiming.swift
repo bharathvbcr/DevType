@@ -182,6 +182,10 @@ public enum InjectTiming {
     public static let postPasteSettleCeiling: TimeInterval = 0.50
     public static let postPasteSettleDefault: TimeInterval = 0.08
 
+    // Hidden tuning knobs: the two keys below and `InjectTimingStore.setPostPasteSettleProfile`
+    // have no UI. They only matter when `PostPasteActionCoordinator.actionsAfterUnverifiedPasteDefaultsKey`
+    // is on, because that is the only path that waits a settle interval before posting keys.
+
     /// UserDefaults key for a global post-paste settle override, in seconds.
     public static let postPasteSettleDefaultsKey = "DevTypePostPasteSettleSeconds"
     /// UserDefaults key for per-bundle post-paste settle overrides (`[String: Double]`, in seconds).

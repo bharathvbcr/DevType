@@ -111,7 +111,11 @@ final class PostPasteActionCoordinatorTests: XCTestCase {
 
         let timing = InjectTimingStore(fileURL: nil, userDefaults: defaults)
         let queue = ScheduledWorkQueue()
-        let coordinator = PostPasteActionCoordinator(timing: timing, schedule: queue.schedule)
+        let coordinator = PostPasteActionCoordinator(
+            timing: timing,
+            schedule: queue.schedule,
+            allowsActionsAfterUnverifiedPaste: { true }
+        )
 
         var events: [String] = []
         var terminalOutcome: PermissionCoordinator.InjectOutcome?
@@ -169,7 +173,8 @@ final class PostPasteActionCoordinatorTests: XCTestCase {
         let queue = ScheduledWorkQueue()
         let coordinator = PostPasteActionCoordinator(
             timing: InjectTimingStore(),
-            schedule: queue.schedule
+            schedule: queue.schedule,
+            allowsActionsAfterUnverifiedPaste: { true }
         )
 
         var canContinue = true
@@ -221,7 +226,8 @@ final class PostPasteActionCoordinatorTests: XCTestCase {
         let queue = ScheduledWorkQueue()
         let coordinator = PostPasteActionCoordinator(
             timing: InjectTimingStore(),
-            schedule: queue.schedule
+            schedule: queue.schedule,
+            allowsActionsAfterUnverifiedPaste: { true }
         )
 
         var canContinue = true
@@ -458,5 +464,44 @@ final class PostPasteActionCoordinatorTests: XCTestCase {
 
         queue.runNext()
         XCTAssertTrue(deferredConfirmed)
+    }
+
+    func testAXUnreadablePastePostsNoCursorOrTrailingKeysUnlessOptedIn() {
+        let queue = ScheduledWorkQueue()
+        let coordinator = PostPasteActionCoordinator(
+            timing: InjectTimingStore(),
+            schedule: queue.schedule,
+            allowsActionsAfterUnverifiedPaste: { false }
+        )
+
+        var terminalOutcome: PermissionCoordinator.InjectOutcome?
+        let request = PostPasteActionCoordinator.ActionRequest(
+            bundleID: "com.google.Chrome",
+            cursorOffset: 2,
+            totalUTF16Length: 10,
+            trailingKeys: ["enter"]
+        )
+        let hooks = PostPasteActionCoordinator.Hooks(
+            canContinue: { true },
+            operationIsCurrent: { true },
+            readDeferredDelivery: { self.makeReading(.unavailable, reason: .fieldUnreadable) },
+            positionCursor: { _, done in XCTFail("no caret move after an unverifiable paste"); done() },
+            postTrailingKeys: { _, _ in XCTFail("no Enter after an unverifiable paste") },
+            recordDeferredConfirmation: { _ in },
+            logDeferredUnconfirmed: { _ in },
+            finish: { outcome in terminalOutcome = outcome }
+        )
+
+        coordinator.handlePostedPaste(
+            report: PasteboardBroker.PasteDeliveryReport(result: .unavailable, unverifiedReason: .axUnreadable),
+            request: request,
+            hooks: hooks
+        )
+
+        XCTAssertEqual(terminalOutcome, .postedUnverified)
+        // Only the observation-only re-verify is scheduled; it posts nothing.
+        XCTAssertEqual(queue.items.count, 1)
+        XCTAssertEqual(queue.items[0].delay, InjectTiming.pasteReverifyDelay, accuracy: 1e-9)
+        queue.runNext()
     }
 }
