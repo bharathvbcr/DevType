@@ -158,34 +158,43 @@ public struct ResolvedInjectionPolicy: Equatable, Sendable {
     }
 }
 
-/// Local-first global and per-app injection policy store persisted under Application Support.
+/// Portable delivery rules snapshot persisted as `injection-policies.json` inside a `.devtype`
+/// package or local Application Support directory.
+public struct AppInjectionPolicySnapshot: Codable, Equatable, Sendable {
+    public var version: Int
+    public var globalPolicy: AppInjectionPolicy
+    public var appPolicies: [String: AppInjectionPolicy]
+
+    public init(
+        version: Int = AppInjectionPolicyStore.persistenceSchemaVersion,
+        globalPolicy: AppInjectionPolicy = .default,
+        appPolicies: [String: AppInjectionPolicy] = [:]
+    ) {
+        self.version = version
+        self.globalPolicy = globalPolicy
+        self.appPolicies = appPolicies
+    }
+}
+
+/// Global and per-app injection policy store persisted under Application Support or inside
+/// an active `.devtype` package.
 public final class AppInjectionPolicyStore {
     public static let shared = AppInjectionPolicyStore()
-    public static let persistenceFileName = "injection-policies.json"
+    public static let persistenceFileName = LibraryPackage.injectionPoliciesFileName
     public static let persistenceSchemaVersion = 2
 
-    private struct PersistedDocument: Codable, Equatable {
-        var version: Int
-        var globalPolicy: AppInjectionPolicy
-        var appPolicies: [String: AppInjectionPolicy]
-
-        init(
-            version: Int = AppInjectionPolicyStore.persistenceSchemaVersion,
-            globalPolicy: AppInjectionPolicy = .default,
-            appPolicies: [String: AppInjectionPolicy] = [:]
-        ) {
-            self.version = version
-            self.globalPolicy = globalPolicy
-            self.appPolicies = appPolicies
-        }
-    }
-
-    private let fileURL: URL
+    private let explicitFileURL: URL?
+    /// Where `injection-policies.json` lives whenever the library is not a `.devtype` package:
+    /// the Application Support directory every earlier build used. A loose synced `.json` library
+    /// never takes delivery rules with it, so an upgrade keeps reading the user's existing file.
+    private let localDirectory: URL
+    private var adoptedDirectory: URL?
     private let lock = NSLock()
     /// Serializes disk persistence so write order equals mutation order.
     private let persistenceQueue = DispatchQueue(label: "devtype.injectionpolicystore.persist", qos: .utility)
-    private var document: PersistedDocument
+    private var document: AppInjectionPolicySnapshot
     private var listeners: [() -> Void] = []
+    private var watcher: StoreWatching?
 
     /// Test seam: replaces the disk persistence step so ordering properties can be observed.
     var persistOverride: ((_ data: Data, _ fileURL: URL) -> Void)?
@@ -196,17 +205,193 @@ public final class AppInjectionPolicyStore {
     /// Ceiling on the synchronous wait for a policy write (mirrors `AppMuteStore.persistTimeout`).
     static let persistTimeout: TimeInterval = 2.0
 
-    public init(fileURL: URL? = nil) {
+    public init(fileURL: URL? = nil, localDirectory: URL = SupportDirectory.devType) {
+        self.localDirectory = localDirectory
         if let fileURL {
             let parent = fileURL.deletingLastPathComponent()
             try? FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
-            self.fileURL = fileURL
+            self.explicitFileURL = fileURL
         } else {
-            let dir = SupportDirectory.devType
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            self.fileURL = dir.appendingPathComponent(Self.persistenceFileName)
+            self.explicitFileURL = nil
         }
-        document = Self.loadFromDisk(fileURL: self.fileURL)
+        // `document` is not initialized yet, so resolve without calling instance methods.
+        let initialURL = explicitFileURL
+            ?? Self.defaultDirectory(localDirectory: localDirectory)
+                .appendingPathComponent(LibraryPackage.injectionPoliciesFileName)
+        if explicitFileURL == nil {
+            try? FileManager.default.createDirectory(
+                at: initialURL.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+        }
+        if explicitFileURL == nil,
+           let seeded = Self.seedPackageFromLocalRulesIfAbsent(
+               packageFileURL: initialURL,
+               localDirectory: localDirectory
+           ) {
+            document = seeded
+        } else {
+            document = Self.loadSnapshotFromDisk(fileURL: initialURL) ?? AppInjectionPolicySnapshot()
+        }
+    }
+
+    /// Builds before delivery rules travelled in `.devtype` packages kept them only in
+    /// `localDirectory`. When the active package has no `injection-policies.json` yet, carry the
+    /// local rules into it once, so upgrading with a package library does not silently switch the
+    /// user to empty defaults. Returns the seeded rules, or `nil` when nothing was seeded (not a
+    /// package, the package already has the file, or there are no local rules).
+    private static func seedPackageFromLocalRulesIfAbsent(
+        packageFileURL: URL,
+        localDirectory: URL
+    ) -> AppInjectionPolicySnapshot? {
+        let packageDirectory = packageFileURL.deletingLastPathComponent()
+        guard LibraryPackage.isPackageURL(packageDirectory),
+              packageDirectory.standardizedFileURL != localDirectory.standardizedFileURL,
+              !FileManager.default.fileExists(atPath: packageFileURL.path) else {
+            return nil
+        }
+        let localURL = localDirectory.appendingPathComponent(LibraryPackage.injectionPoliciesFileName)
+        guard let local = loadSnapshotFromDisk(fileURL: localURL) else { return nil }
+        saveToDisk(local, fileURL: packageFileURL, override: nil)
+        DevTypeLog.store.info("[Store] Seeded the library package's delivery rules from the local file")
+        return local
+    }
+
+    deinit {
+        watcher?.stop()
+    }
+
+    public var activeFileURL: URL {
+        resolvedFileURL()
+    }
+
+    /// The active library's `.devtype` package when there is one, otherwise `localDirectory`.
+    private func defaultDirectory() -> URL {
+        Self.defaultDirectory(localDirectory: localDirectory)
+    }
+
+    private static func defaultDirectory(localDirectory: URL) -> URL {
+        if let active = SnippetStore.activeLibraryDirectory, LibraryPackage.isPackageURL(active) {
+            return active
+        }
+        return localDirectory
+    }
+
+    /// True while delivery rules are read from and written to a `.devtype` package.
+    public var isFollowingLibraryPackage: Bool {
+        explicitFileURL == nil && LibraryPackage.isPackageURL(resolvedFileURL().deletingLastPathComponent())
+    }
+
+    private func resolvedFileURL() -> URL {
+        lock.lock()
+        let pinned = explicitFileURL
+        let adopted = adoptedDirectory
+        lock.unlock()
+
+        if let pinned { return pinned }
+        if let adopted {
+            return adopted.appendingPathComponent(LibraryPackage.injectionPoliciesFileName)
+        }
+        return defaultDirectory().appendingPathComponent(LibraryPackage.injectionPoliciesFileName)
+    }
+
+    /// The library left its `.devtype` package (Stop Syncing, or a link to a loose `.json`).
+    /// Delivery rules return to `localDirectory`, carrying the package's current rules there so
+    /// edits made while syncing are kept. A store that was not following a package is untouched.
+    public func releaseLibraryPackage() {
+        guard isFollowingLibraryPackage else { return }
+        adoptLibraryDirectory(localDirectory, migrateExisting: true)
+    }
+
+    /// Switches the active policy store to `directory` (typically a `.devtype` package or the
+    /// default local support directory). Pinned test instances ignore relocation.
+    ///
+    /// - Parameters:
+    ///   - directory: Target directory containing `injection-policies.json`.
+    ///   - migrateExisting: When `true` (Move / Stop Syncing), writes the current in-memory rules
+    ///     into `directory/injection-policies.json`. When `false` (Link), adopts whatever
+    ///     `directory/injection-policies.json` holds on disk.
+    public func adoptLibraryDirectory(_ directory: URL, migrateExisting: Bool = true) {
+        lock.lock()
+        guard explicitFileURL == nil else {
+            lock.unlock()
+            return
+        }
+        let targetURL = directory.appendingPathComponent(LibraryPackage.injectionPoliciesFileName)
+        adoptedDirectory = directory
+        let currentSnapshot = document
+        let currentListeners = listeners
+        let override = persistOverride
+        lock.unlock()
+
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        // A linked package written before delivery rules travelled has no file: keep the current
+        // rules and write them into it once, rather than adopting empty defaults.
+        let seedsAbsentPackage = !migrateExisting
+            && LibraryPackage.isPackageURL(directory)
+            && !FileManager.default.fileExists(atPath: targetURL.path)
+
+        if migrateExisting || seedsAbsentPackage {
+            let written = DispatchSemaphore(value: 0)
+            persistenceQueue.async {
+                Self.saveToDisk(currentSnapshot, fileURL: targetURL, override: override)
+                written.signal()
+            }
+            _ = written.wait(timeout: .now() + Self.persistTimeout)
+        } else {
+            let loaded = Self.loadSnapshotFromDisk(fileURL: targetURL).map { sanitizeExcludingSelf($0) }
+                ?? AppInjectionPolicySnapshot()
+            lock.lock()
+            document = loaded
+            lock.unlock()
+        }
+
+        restartWatcherIfNeeded(for: directory)
+        currentListeners.forEach { $0() }
+    }
+
+    /// Reloads `injection-policies.json` from disk through `NSFileCoordinator` and `O_NOFOLLOW`,
+    /// rejecting future schema versions and symlinks, sanitizing bundle IDs, and notifying
+    /// listeners on the main thread when the snapshot changed.
+    public func reloadFromDisk() {
+        let url = resolvedFileURL()
+        guard let loaded = Self.loadSnapshotFromDisk(fileURL: url) else {
+            return
+        }
+        let sanitized = sanitizeExcludingSelf(loaded)
+        lock.lock()
+        let changed = sanitized != document
+        if changed {
+            document = sanitized
+        }
+        let currentListeners = listeners
+        lock.unlock()
+        if changed {
+            if Thread.isMainThread {
+                currentListeners.forEach { $0() }
+            } else {
+                DispatchQueue.main.async {
+                    currentListeners.forEach { $0() }
+                }
+            }
+        }
+    }
+
+    private func restartWatcherIfNeeded(for directory: URL) {
+        lock.lock()
+        watcher?.stop()
+        if LibraryPackage.isPackageURL(directory) {
+            let newWatcher = DirectoryWatcher(directoryURL: directory)
+            newWatcher.onChange = { [weak self] in
+                self?.reloadFromDisk()
+            }
+            newWatcher.start()
+            watcher = newWatcher
+        } else {
+            watcher = nil
+        }
+        lock.unlock()
     }
 
     public func addListener(_ listener: @escaping () -> Void) {
@@ -233,6 +418,12 @@ public final class AppInjectionPolicyStore {
     }
 
     // MARK: - Queries
+
+    public func currentSnapshot() -> AppInjectionPolicySnapshot {
+        lock.lock()
+        defer { lock.unlock() }
+        return document
+    }
 
     public func globalPolicy() -> AppInjectionPolicy {
         lock.lock()
@@ -334,22 +525,60 @@ public final class AppInjectionPolicyStore {
         }
     }
 
+    /// Replaces all global and per-app policies (used when importing a `.devtype` package backup).
+    public func replaceAll(_ snapshot: AppInjectionPolicySnapshot) {
+        let sanitized = sanitizeExcludingSelf(snapshot)
+        persistSynchronized { doc in
+            doc = sanitized
+        }
+    }
+
     public func reset() {
         persistSynchronized { doc in
-            doc = PersistedDocument()
+            doc = AppInjectionPolicySnapshot()
         }
     }
 
     // MARK: - Persistence
 
-    private func persistSynchronized(_ mutate: (inout PersistedDocument) -> Void) {
+    private func sanitizeExcludingSelf(_ snapshot: AppInjectionPolicySnapshot) -> AppInjectionPolicySnapshot {
+        var canonicalPolicies: [String: AppInjectionPolicy] = [:]
+        for rawKey in snapshot.appPolicies.keys.sorted() {
+            guard let rawPolicy = snapshot.appPolicies[rawKey],
+                  let canonical = Self.normalizeBundleID(rawKey),
+                  !isSelfBundleIdentifier(canonical) else {
+                continue
+            }
+            let staleKeys = canonicalPolicies.keys.filter {
+                $0 != canonical && $0.caseInsensitiveCompare(canonical) == .orderedSame
+            }
+            for staleKey in staleKeys {
+                canonicalPolicies.removeValue(forKey: staleKey)
+            }
+            canonicalPolicies[canonical] = rawPolicy.sanitized()
+        }
+        return AppInjectionPolicySnapshot(
+            version: Self.persistenceSchemaVersion,
+            globalPolicy: snapshot.globalPolicy.sanitized(),
+            appPolicies: canonicalPolicies
+        )
+    }
+
+    private func persistSynchronized(_ mutate: (inout AppInjectionPolicySnapshot) -> Void) {
         let written = DispatchSemaphore(value: 0)
         lock.lock()
         mutate(&document)
         let snapshot = document
         let currentListeners = listeners
         let override = persistOverride
-        let url = fileURL
+        let url: URL
+        if let pinned = explicitFileURL {
+            url = pinned
+        } else if let adopted = adoptedDirectory {
+            url = adopted.appendingPathComponent(LibraryPackage.injectionPoliciesFileName)
+        } else {
+            url = defaultDirectory().appendingPathComponent(LibraryPackage.injectionPoliciesFileName)
+        }
         persistenceQueue.async {
             Self.saveToDisk(snapshot, fileURL: url, override: override)
             written.signal()
@@ -364,39 +593,65 @@ public final class AppInjectionPolicyStore {
         currentListeners.forEach { $0() }
     }
 
-    private static func loadFromDisk(fileURL: URL) -> PersistedDocument {
-        let outcome = PersistedFileLoader.load(store: "AppInjectionPolicyStore", fileURL: fileURL) { data in
-            let decoded = try JSONDecoder().decode(PersistedDocument.self, from: data)
-            guard decoded.version <= persistenceSchemaVersion else {
-                throw CocoaError(.fileReadUnsupportedScheme)
-            }
-            return decoded
-        }
-        guard let decoded = outcome.value else {
-            return PersistedDocument()
+    public static func encodeSnapshot(_ snapshot: AppInjectionPolicySnapshot) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return try encoder.encode(snapshot)
+    }
+
+    public static func decodeSnapshot(from data: Data) throws -> AppInjectionPolicySnapshot {
+        let decoded = try JSONDecoder().decode(AppInjectionPolicySnapshot.self, from: data)
+        guard decoded.version <= persistenceSchemaVersion else {
+            throw CocoaError(.fileReadUnsupportedScheme)
         }
         var canonicalPolicies: [String: AppInjectionPolicy] = [:]
-        for (rawKey, rawPolicy) in decoded.appPolicies {
-            guard let canonical = normalizeBundleID(rawKey) else { continue }
+        for rawKey in decoded.appPolicies.keys.sorted() {
+            guard let rawPolicy = decoded.appPolicies[rawKey],
+                  let canonical = normalizeBundleID(rawKey) else {
+                continue
+            }
+            let staleKeys = canonicalPolicies.keys.filter {
+                $0 != canonical && $0.caseInsensitiveCompare(canonical) == .orderedSame
+            }
+            for staleKey in staleKeys {
+                canonicalPolicies.removeValue(forKey: staleKey)
+            }
             canonicalPolicies[canonical] = rawPolicy.sanitized()
         }
-        return PersistedDocument(
+        return AppInjectionPolicySnapshot(
             version: persistenceSchemaVersion,
             globalPolicy: decoded.globalPolicy.sanitized(),
             appPolicies: canonicalPolicies
         )
     }
 
+    private static func loadSnapshotFromDisk(fileURL: URL) -> AppInjectionPolicySnapshot? {
+        guard FileManager.default.fileExists(atPath: fileURL.path) else {
+            return nil
+        }
+        do {
+            let data = try LibraryPackage.coordinatedReadMember(
+                at: fileURL,
+                maxBytes: LibraryPackage.maxSidecarBytes
+            )
+            guard !data.isEmpty else { return nil }
+            return try decodeSnapshot(from: data)
+        } catch {
+            DevTypeLog.store.error(
+                "[Store] Failed to read injection policies \(DevTypeLog.errorMetadata(error), privacy: .public)"
+            )
+            return nil
+        }
+    }
+
     private static func saveToDisk(
-        _ document: PersistedDocument,
+        _ document: AppInjectionPolicySnapshot,
         fileURL: URL,
         override: ((_ data: Data, _ fileURL: URL) -> Void)?
     ) {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data: Data
         do {
-            data = try encoder.encode(document)
+            data = try encodeSnapshot(document)
         } catch {
             DevTypeLog.store.error(
                 "[Store] Failed to encode injection policies \(DevTypeLog.errorMetadata(error), privacy: .public)"
@@ -409,7 +664,7 @@ public final class AppInjectionPolicyStore {
         }
         guard PersistedFileLoader.permitWrite(store: "AppInjectionPolicyStore", fileURL: fileURL) else { return }
         do {
-            try data.write(to: fileURL, options: .atomic)
+            try LibraryPackage.coordinatedWriteMember(data, to: fileURL)
         } catch {
             DevTypeLog.store.error(
                 "[Store] Failed to save injection policies \(DevTypeLog.errorMetadata(error), privacy: .public)"

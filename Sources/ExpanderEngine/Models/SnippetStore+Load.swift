@@ -164,6 +164,19 @@ extension SnippetStore {
             }
         }
 
+        for blockedRegex in group.excludeWindowTitleRegexes
+        where !snippet.excludeWindowTitleRegexes.contains(blockedRegex) {
+            snippet.excludeWindowTitleRegexes.append(blockedRegex)
+        }
+
+        if !group.includeWindowTitleRegexes.isEmpty {
+            if snippet.includeWindowTitleRegexes.isEmpty && snippet.includeWindowTitles.isEmpty {
+                snippet.includeWindowTitleRegexes = group.includeWindowTitleRegexes
+            } else {
+                snippet.foldedGroupIncludeWindowTitleRegexes = group.includeWindowTitleRegexes
+            }
+        }
+
         for blockedURL in group.excludeURLs
         where !snippet.excludeURLs.contains(where: { $0.caseInsensitiveCompare(blockedURL) == .orderedSame }) {
             snippet.excludeURLs.append(blockedURL)
@@ -174,6 +187,19 @@ extension SnippetStore {
                 snippet.includeURLs = group.includeURLs
             } else {
                 snippet.foldedGroupIncludeURLs = group.includeURLs
+            }
+        }
+
+        for blockedExec in group.excludeExecPatterns
+        where !snippet.excludeExecPatterns.contains(blockedExec) {
+            snippet.excludeExecPatterns.append(blockedExec)
+        }
+
+        if !group.includeExecPatterns.isEmpty {
+            if snippet.includeExecPatterns.isEmpty {
+                snippet.includeExecPatterns = group.includeExecPatterns
+            } else {
+                snippet.foldedGroupIncludeExecPatterns = group.includeExecPatterns
             }
         }
     }
@@ -241,7 +267,7 @@ extension SnippetStore {
     /// in the cache, where orphan cleanup and listeners would read it as a deliberate wipe).
     func loadGroupsUnlockedReportingTrust() -> (groups: [SnippetGroup], trustworthy: Bool) {
         let loaded = Self.loadFrom(
-            Location(fileURL: fileURL, expectsExistingLibrary: expectsExistingLibrary),
+            Location(libraryLocation: libraryLocation, expectsExistingLibrary: expectsExistingLibrary),
             backups: backups
         )
         recordLoadedDigest(loaded)

@@ -10,7 +10,7 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
     private let openAtLoginSwitch = NSSwitch()
     private let automaticUpdateSwitch = NSSwitch()
     private let expansionUndoSwitch = NSSwitch()
-    private let voiceOverFeedbackPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let voiceOverFeedbackPopup = DevTypeTheme.makePopUpButton()
     private let updateStatusLabel = DevTypeTheme.makeLabel(
         "",
         style: .micro,
@@ -33,7 +33,7 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
     private var verifiedBackup: PreviousBackupInfo?
     private var backupRefreshTask: Task<Void, Never>?
     private let operationCenter: AsyncOperationCenter
-    private let languagePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let languagePopup = DevTypeTheme.makePopUpButton()
     let mutedAppsEditor: AppListEditorView
     let deliveryRulesEditor: DeliveryRulesEditorView
 

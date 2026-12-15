@@ -24,17 +24,17 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
     private let feedbackSound: () -> Void
     private let excludedSelfBundleID: () -> String?
 
-    let globalBackendPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let globalBackendPopup = DevTypeTheme.makePopUpButton()
     let globalShortcutRecorder: ShortcutRecorderView
     private(set) var globalResetShortcutButton: CapsuleButton!
-    let globalPostPasteActionsPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let globalPostPasteActionsPopup = DevTypeTheme.makePopUpButton()
 
     let rulesTableView = NSTableView()
     let bundleIDField = NSTextField()
-    let appBackendPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let appBackendPopup = DevTypeTheme.makePopUpButton()
     let appShortcutRecorder: ShortcutRecorderView
     private(set) var appResetShortcutButton: CapsuleButton!
-    let appPostPasteActionsPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let appPostPasteActionsPopup = DevTypeTheme.makePopUpButton()
     let appSettleDelayField = NSTextField()
     private(set) var quickActionButton: CapsuleButton!
     private(set) var chooseAppButton: CapsuleButton!

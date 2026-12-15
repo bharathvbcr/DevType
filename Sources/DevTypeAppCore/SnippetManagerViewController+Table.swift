@@ -3,7 +3,7 @@ import Carbon.HIToolbox
 import ExpanderEngine
 
 /// One snippet row: enable switch, pin button, title + preview + tags, trigger pill, usage count.
-private final class SnippetRowView: NSView {
+final class SnippetRowView: NSView {
     /// Longest trigger the pill may show before it truncates. Past this the row's
     /// title and preview would be starved of space.
     private static let maxPillWidth: CGFloat = 150
@@ -99,7 +99,7 @@ private final class SnippetRowView: NSView {
         thumbnail.wantsLayer = true
         thumbnail.layer?.cornerRadius = 4
         thumbnail.layer?.masksToBounds = true
-        thumbnail.setAccessibilityElement(false)
+        thumbnail.dtSetAccessibilityElement(false)
         addSubview(thumbnail)
         addSubview(enableSwitch)
         addSubview(pinButton)
@@ -249,7 +249,7 @@ private final class SnippetRowView: NSView {
                 truncates: true
             )
             pill.maximumWidth = 68
-            pill.setAccessibilityElement(false)
+            pill.dtSetAccessibilityElement(false)
             tagsStack.addArrangedSubview(pill)
         }
         if overflowCount > 0 {
@@ -260,7 +260,7 @@ private final class SnippetRowView: NSView {
                 weight: .semibold,
                 truncates: false
             )
-            overflowPill.setAccessibilityElement(false)
+            overflowPill.dtSetAccessibilityElement(false)
             tagsStack.addArrangedSubview(overflowPill)
         }
     }
@@ -281,7 +281,7 @@ private final class SnippetRowView: NSView {
             color: snippet.isPinned ? DevTypeTheme.accent : DevTypeTheme.textTertiary
         )
         pinButton.toolTip = loc.s(snippet.isPinned ? "manager.snippet.unpin" : "manager.snippet.pin")
-        pinButton.setAccessibilityElement(true)
+        pinButton.dtSetAccessibilityElement(true)
         pinButton.setAccessibilityRole(.button)
         pinButton.setAccessibilityLabel(
             loc.s(snippet.isPinned ? "ax.snippetRow.unpin" : "ax.snippetRow.pin", snippet.displayTitle)
@@ -290,7 +290,11 @@ private final class SnippetRowView: NSView {
 
         titleLabel.stringValue = snippet.displayTitle
         titleLabel.textColor = snippet.enabled ? DevTypeTheme.textPrimary : DevTypeTheme.textTertiary
-        titleLabel.font = isCompact ? DevTypeTheme.font(.footnote, .semibold) : DevTypeTheme.font(.body, .semibold)
+        if let themedTitle = titleLabel as? ThemedLabel {
+            themedTitle.setTextStyle(isCompact ? .footnote : .body, weight: .semibold)
+        } else {
+            titleLabel.dtBindFont(style: isCompact ? .footnote : .body, weight: .semibold)
+        }
         configureThumbnail(for: snippet, isCompact: isCompact)
         configureTags(for: snippet, isCompact: isCompact)
 
@@ -474,7 +478,7 @@ private final class SidebarSectionHeaderView: NSView {
 
     func configure(title: String) {
         titleLabel.stringValue = title.uppercased()
-        titleLabel.setAccessibilityElement(false)
+        titleLabel.dtSetAccessibilityElement(false)
         dtApplyAccessibility(
             role: NSAccessibility.Role.group,
             label: title

@@ -271,7 +271,7 @@ final class LibraryHealthBannerView: NSView {
 
         iconView.translatesAutoresizingMaskIntoConstraints = false
         iconView.imageScaling = .scaleProportionallyUpOrDown
-        iconView.setAccessibilityElement(false)
+        iconView.dtSetAccessibilityElement(false)
         messageLabel.translatesAutoresizingMaskIntoConstraints = false
         messageLabel.maximumNumberOfLines = 2
 
@@ -339,14 +339,14 @@ final class LibraryHealthBannerView: NSView {
             currentTint = nil
             isHidden = true
             heightConstraint?.constant = 0
-            setAccessibilityElement(false)
+            dtSetAccessibilityElement(false)
             return
         }
         self.onAction = onAction
         self.onDismiss = onDismiss
         isHidden = false
         heightConstraint?.constant = 40
-        setAccessibilityElement(true)
+        dtSetAccessibilityElement(true)
 
         let tint = condition.isBlocking ? DevTypeTheme.accent : DevTypeTheme.statusOrange
         currentTint = tint

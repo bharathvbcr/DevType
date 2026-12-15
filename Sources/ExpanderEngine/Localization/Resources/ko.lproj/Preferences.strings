@@ -73,6 +73,8 @@
 "secrets.syncVault.title" = "암호화된 비밀 동기화";
 "secrets.syncVault.toggle" = "패키지에서 비밀 동기화 (암호구문 암호화)";
 "secrets.syncVault.unlockButton" = "비밀 잠금 해제 및 동기화…";
+"secrets.syncVault.syncNowButton" = "지금 동기화";
+"secrets.syncVault.syncNow.toast" = "비밀이 동기화되었습니다";
 "secrets.syncVault.authUnavailable" = "암호화된 비밀 동기화를 활성화하거나 잠금 해제하려면 Touch ID 또는 Mac 로그인 암호가 필요합니다.";
 "secrets.syncVault.authReason" = "암호화된 패키지 동기화를 위해 비밀 접근을 승인합니다.";
 "secrets.syncVault.note.requiresPackage" = "선택적 암호구문 암호화 비밀 동기화를 사용하려면 먼저 라이브러리를 .devtype 패키지로 이동하거나 연결하세요.";
@@ -125,6 +127,7 @@
 "prefs.snippets.restore.kind.pre-restore" = "복원 전";
 "prefs.snippets.restore.kind.pre-reset" = "기본값으로 재설정 전";
 "prefs.snippets.restore.kind.pre-replace-import" = "그룹 대체 가져오기 전";
+"prefs.snippets.restore.kind.pre-merge-import" = "병합 가져오기 전";
 "prefs.snippets.restore.kind.pre-bulk-delete" = "일괄 삭제 전";
 "prefs.snippets.restore.kind.pre-save-as" = "라이브러리 이동 전";
 "prefs.snippets.restore.kind.pre-stop-sync" = "동기화 중지 전";
@@ -446,6 +449,7 @@
 "prefs.voice.speech.hint" = "온디바이스 음성 출력에 사용할 로컬 macOS 음성과 말하기 속도를 설정합니다. 네트워크로 전송되는 데이터는 없습니다.";
 "prefs.voice.speech.voice" = "음성";
 "prefs.voice.speech.voice.systemDefault" = "시스템 기본값";
+"prefs.voice.speech.section.novelty" = "노벨티 음성";
 "prefs.voice.speech.quality.enhanced" = "향상됨";
 "prefs.voice.speech.quality.premium" = "프리미엄";
 "prefs.voice.speech.autoDetectLanguage" = "언어에 따라 음성 자동 전환";

@@ -174,7 +174,7 @@ extension SnippetStore {
         maximumBytes: Int = LibraryConflictRecovery.maximumCandidateBytes,
         statedByteCount: ((URL) -> Int?)? = nil
     ) -> Loaded {
-        if LibraryDirectoryFormat.isDirectoryLibrary(at: location.fileURL) {
+        if location.libraryLocation.isDirectory || LibraryDirectoryFormat.isDirectoryLibrary(at: location.fileURL) {
             return loadFromDirectory(location, maximumBytes: maximumBytes)
         }
         var out = Loaded()

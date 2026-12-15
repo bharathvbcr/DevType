@@ -462,6 +462,7 @@ private var dtControlFontBindingKey: UInt8 = 0
 private var dtTextViewFontBindingKey: UInt8 = 0
 private var dtTableRowHeightBindingKey: UInt8 = 0
 private var dtHeightBindingKey: UInt8 = 0
+private var dtProgressBindingKey: UInt8 = 0
 
 @MainActor
 private final class ControlFontThemeBinding: ThemeReactive {
@@ -548,6 +549,30 @@ private final class TableRowHeightThemeBinding: ThemeReactive {
             tableView.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<count))
         }
         tableView.needsLayout = true
+    }
+}
+
+@MainActor
+private final class IndeterminateProgressThemeBinding: ThemeReactive {
+    private weak var indicator: NSProgressIndicator?
+    var isRunning: Bool
+    private(set) var isAnimating = false
+
+    init(indicator: NSProgressIndicator, isRunning: Bool) {
+        self.indicator = indicator
+        self.isRunning = isRunning
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        guard let indicator else { return }
+        let shouldAnimate = isRunning && !snapshot.reduceMotion && !DevTypeAccessibility.reduceMotion
+        if shouldAnimate {
+            indicator.startAnimation(nil)
+            isAnimating = true
+        } else {
+            indicator.stopAnimation(nil)
+            isAnimating = false
+        }
     }
 }
 
@@ -648,6 +673,45 @@ extension NSTableView {
                 .OBJC_ASSOCIATION_RETAIN_NONATOMIC
             )
             ThemeEngine.shared.register(binding)
+        }
+    }
+}
+
+extension NSProgressIndicator {
+    /// Binds an indeterminate progress indicator's animation state to `ThemeEngine`,
+    /// suppressing animation whenever Reduce Motion is active (both on start and across
+    /// live `ThemeSnapshot.reduceMotion` changes) without retaining the indicator.
+    func dtBindIndeterminateProgress(isRunning: Bool) {
+        MainActor.assumeIsolated {
+            if let existing = objc_getAssociatedObject(
+                self,
+                &dtProgressBindingKey
+            ) as? IndeterminateProgressThemeBinding {
+                existing.isRunning = isRunning
+                existing.applyTheme(ThemeEngine.shared.snapshot)
+                return
+            }
+            let binding = IndeterminateProgressThemeBinding(
+                indicator: self,
+                isRunning: isRunning
+            )
+            objc_setAssociatedObject(
+                self,
+                &dtProgressBindingKey,
+                binding,
+                .OBJC_ASSOCIATION_RETAIN_NONATOMIC
+            )
+            ThemeEngine.shared.register(binding)
+        }
+    }
+
+    /// Exposes whether the `ThemeEngine` binding is currently driving spinner animation.
+    var dtIsIndeterminateAnimatingForTesting: Bool {
+        MainActor.assumeIsolated {
+            (objc_getAssociatedObject(
+                self,
+                &dtProgressBindingKey
+            ) as? IndeterminateProgressThemeBinding)?.isAnimating ?? false
         }
     }
 }

@@ -18,10 +18,18 @@ extension EventTapEngine {
             return
         }
         let app = NSWorkspace.shared.frontmostApplication
-        updateFrontmostContext(bundleID: app?.bundleIdentifier, processID: app?.processIdentifier)
+        updateFrontmostContext(
+            bundleID: app?.bundleIdentifier,
+            processID: app?.processIdentifier,
+            executablePath: app?.executableURL?.path
+        )
     }
 
-    func updateFrontmostContext(bundleID: String?, processID: pid_t?) {
+    func updateFrontmostContext(
+        bundleID: String?,
+        processID: pid_t?,
+        executablePath: String? = nil
+    ) {
         // Both of these are pure lookups (a `Set` membership test and a dictionary read behind
         // `AppMuteStore`'s own lock) — no AppKit, so the tap thread never has to repeat them.
         let muted = bundleID.map { AppMuteStore.shared.isMuted($0) } ?? false
@@ -32,10 +40,12 @@ extension EventTapEngine {
         let sameApp = _frontmostContext.bundleID == bundleID && _frontmostContext.processID == processID
         let retainedTitle = sameApp ? _frontmostContext.windowTitle : nil
         let retainedURL = sameApp ? _frontmostContext.browserURL : nil
+        let resolvedExecutablePath = executablePath ?? (sameApp ? _frontmostContext.executablePath : nil)
         let updated = FrontmostContext(
             bundleID: bundleID,
             canonicalBundleID: canonical,
             processID: processID,
+            executablePath: resolvedExecutablePath,
             windowTitle: retainedTitle,
             browserURL: retainedURL,
             isMuted: muted,
@@ -345,7 +355,8 @@ extension EventTapEngine {
             if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
                 self.updateFrontmostContext(
                     bundleID: app.bundleIdentifier,
-                    processID: app.processIdentifier
+                    processID: app.processIdentifier,
+                    executablePath: app.executableURL?.path
                 )
                 // Ask a Chromium app to publish its accessibility tree now, on the switch,
                 // rather than while a trigger is mid-expansion. Without the tree there is no

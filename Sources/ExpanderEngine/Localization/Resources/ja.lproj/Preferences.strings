@@ -73,6 +73,8 @@
 "secrets.syncVault.title" = "暗号化シークレット同期";
 "secrets.syncVault.toggle" = "パッケージ内でシークレットを同期（パスフレーズ暗号化）";
 "secrets.syncVault.unlockButton" = "シークレットをロック解除して同期…";
+"secrets.syncVault.syncNowButton" = "今すぐ同期";
+"secrets.syncVault.syncNow.toast" = "シークレットを同期しました";
 "secrets.syncVault.authUnavailable" = "暗号化シークレット同期を有効化またはロック解除するには、Touch ID または Mac のログインパスワードが必要です。";
 "secrets.syncVault.authReason" = "暗号化パッケージ同期のためシークレットへのアクセスを認証します。";
 "secrets.syncVault.note.requiresPackage" = "パスフレーズ暗号化のシークレット同期を有効にするには、まずライブラリを .devtype パッケージとして移動またはリンクしてください。";
@@ -125,6 +127,7 @@
 "prefs.snippets.restore.kind.pre-restore" = "復元前";
 "prefs.snippets.restore.kind.pre-reset" = "デフォルトへリセット前";
 "prefs.snippets.restore.kind.pre-replace-import" = "グループ置換インポート前";
+"prefs.snippets.restore.kind.pre-merge-import" = "マージインポート前";
 "prefs.snippets.restore.kind.pre-bulk-delete" = "一括削除前";
 "prefs.snippets.restore.kind.pre-save-as" = "ライブラリの移動前";
 "prefs.snippets.restore.kind.pre-stop-sync" = "同期の停止前";
@@ -446,6 +449,7 @@
 "prefs.voice.speech.hint" = "オンデバイス音声出力に使用するローカル macOS 音声と話し方を設定します。ネットワークには何も送信されません。";
 "prefs.voice.speech.voice" = "音声";
 "prefs.voice.speech.voice.systemDefault" = "システムデフォルト";
+"prefs.voice.speech.section.novelty" = "ノベルティ音声";
 "prefs.voice.speech.quality.enhanced" = "拡張";
 "prefs.voice.speech.quality.premium" = "プレミアム";
 "prefs.voice.speech.autoDetectLanguage" = "言語に応じて音声を自動切り替え";
