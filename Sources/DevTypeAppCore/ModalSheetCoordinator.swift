@@ -814,6 +814,13 @@ final class ModalSheetPresenter {
     var isOpen: Bool { activeSession != nil }
     var isConfirmingDiscard: Bool { activeSession?.isConfirmingDiscard ?? false }
 
+    /// Whether the active session is the one presenting `controller`. Asynchronous completions
+    /// check this before dismissing, so a stale completion never closes a newer sheet.
+    func isPresenting(_ controller: AnyObject) -> Bool {
+        guard let active = activeSession?.controller else { return false }
+        return active === controller
+    }
+
     /// Captures the responder to restore when a nested sheet dismisses, unwrapping a shared
     /// field editor to its owning control so restoration targets a stable view.
     static func captureFirstResponder(from hostWindow: NSWindow?) -> NSResponder? {

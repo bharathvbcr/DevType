@@ -473,4 +473,9 @@ enum VaultPassphraseSheet {
     static func dismiss(afterDismiss: (() -> Void)? = nil) {
         presenter.dismiss(afterDismiss: afterDismiss)
     }
+
+    /// Whether `controller` is the sheet currently on screen (not one the user already closed).
+    static func isPresenting(_ controller: VaultPassphraseSheetController) -> Bool {
+        presenter.isPresenting(controller)
+    }
 }

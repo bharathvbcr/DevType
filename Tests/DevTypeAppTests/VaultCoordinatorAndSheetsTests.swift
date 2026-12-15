@@ -565,4 +565,77 @@ final class VaultCoordinatorAndSheetsTests: XCTestCase {
         manager.vaultSyncDetailsButtonForTesting.performClick(nil)
         XCTAssertTrue(presentedWindow === window, "Vault sync details alert must attach as a sheet to view.window")
     }
+
+    // MARK: - Stale restore completion
+
+    func testStaleRestoreDecryptCompletionLeavesANewerPassphraseSheetAlone() throws {
+        let previousOverride = DevTypeAlert.presenterOverride
+        var alertTitles: [String] = []
+        DevTypeAlert.presenterOverride = { title, _, _, _, _, handler in
+            alertTitles.append(title)
+            handler?(0)
+        }
+        defer {
+            DevTypeAlert.presenterOverride = previousOverride
+            VaultPassphraseSheet.dismiss()
+        }
+        VaultPassphraseSheet.dismiss()
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-vault-stale-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = SnippetStore(fileURL: tempDir.appendingPathComponent("snippets.json"))
+
+        var finishedCount = 0
+        let firstSheet = try XCTUnwrap(VaultPassphraseSheet.present(
+            from: nil,
+            mode: .unlockExisting,
+            onSubmit: { _, _ in },
+            onCancel: { finishedCount += 1 }
+        ))
+        let firstWindow = try XCTUnwrap(firstSheet.view.window)
+
+        let release = DispatchSemaphore(value: 0)
+        let decryptReturned = expectation(description: "decrypt returned")
+        SecretVaultFlow.decryptAndConfirmRestore(
+            from: tempDir.appendingPathComponent("vault.devtypevault"),
+            passphrase: "correct-horse",
+            sheet: firstSheet,
+            window: nil,
+            store: store,
+            secretStore: store.secretStore,
+            loc: .shared,
+            onRestored: { XCTFail("a stale completion must not restore") },
+            onFinished: { finishedCount += 1 },
+            decrypt: { _, _ in
+                release.wait()
+                defer { decryptReturned.fulfill() }
+                throw SecretVaultBackup.VaultError.invalidFormat
+            }
+        )
+
+        // The user closes the first sheet during the KDF, then starts another restore.
+        firstWindow.close()
+        XCTAssertFalse(VaultPassphraseSheet.isOpen)
+        XCTAssertEqual(finishedCount, 1)
+        let secondSheet = try XCTUnwrap(VaultPassphraseSheet.present(
+            from: nil,
+            mode: .unlockExisting,
+            onSubmit: { _, _ in },
+            onCancel: {}
+        ))
+
+        release.signal()
+        wait(for: [decryptReturned], timeout: 5)
+        // The main queue is FIFO: once this marker runs, the decrypt completion has run too.
+        let drained = expectation(description: "main queue drained")
+        DispatchQueue.main.async { drained.fulfill() }
+        wait(for: [drained], timeout: 5)
+
+        XCTAssertTrue(VaultPassphraseSheet.isOpen, "the stale completion closed the newer sheet")
+        XCTAssertTrue(VaultPassphraseSheet.isPresenting(secondSheet))
+        XCTAssertEqual(finishedCount, 1, "onFinished must be reported once for the closed sheet")
+        XCTAssertTrue(alertTitles.isEmpty, "no alert for a restore the user already abandoned")
+    }
 }

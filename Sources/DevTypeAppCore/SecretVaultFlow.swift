@@ -222,7 +222,9 @@ enum SecretVaultFlow {
         }
     }
 
-    private static func decryptAndConfirmRestore(
+    /// `decrypt` runs off the main thread (the KDF is slow); tests substitute it to hold the
+    /// completion back while the sheet is closed and another one opens.
+    static func decryptAndConfirmRestore(
         from url: URL,
         passphrase: String,
         sheet: VaultPassphraseSheetController,
@@ -231,15 +233,22 @@ enum SecretVaultFlow {
         secretStore: SecretStore,
         loc: LocalizationManager,
         onRestored: @escaping () -> Void,
-        onFinished: (() -> Void)?
+        onFinished: (() -> Void)?,
+        decrypt: @escaping (URL, String) throws -> SecretVaultBackup.VaultPayload = { url, passphrase in
+            let data = try SecretVaultBackup.readEncryptedVault(from: url)
+            return try SecretVaultBackup.decrypt(data, passphrase: passphrase)
+        }
     ) {
         sheet.setBusy(true, statusMessage: loc.s("secrets.vault.passphrase.unlock"))
         DispatchQueue.global(qos: .userInitiated).async {
             let decoded = Result<SecretVaultBackup.VaultPayload, Error> {
-                let data = try SecretVaultBackup.readEncryptedVault(from: url)
-                return try SecretVaultBackup.decrypt(data, passphrase: passphrase)
+                try decrypt(url, passphrase)
             }
             DispatchQueue.main.async {
+                // The user closed this sheet while the KDF ran: its close already reported
+                // `onFinished`. Dismissing now would close whatever sheet the shared presenter
+                // holds since (a newer restore) and carry on with this stale payload.
+                guard VaultPassphraseSheet.isPresenting(sheet) else { return }
                 switch decoded {
                 case .failure(SecretVaultBackup.VaultError.authenticationFailed):
                     sheet.showInlineError(
