@@ -6,12 +6,12 @@ final class QuickSearchVisibilityAndScopingTests: XCTestCase {
     override func setUp() {
         super.setUp()
         CommandPaletteCatalog.invalidateCache()
-        SnippetSearch.invalidateCache()
+        SnippetSearch.invalidateIndexCache()
     }
 
     override func tearDown() {
         CommandPaletteCatalog.invalidateCache()
-        SnippetSearch.invalidateCache()
+        SnippetSearch.invalidateIndexCache()
         super.tearDown()
     }
 
