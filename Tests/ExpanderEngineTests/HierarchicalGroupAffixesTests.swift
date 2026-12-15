@@ -166,7 +166,14 @@ final class HierarchicalGroupAffixesTests: XCTestCase {
 
     func testTriggerConflictsDetectComposedCollisionsAndUpdateOnReparenting() {
         let sel = SnippetModel(title: "Select", triggerKeyword: "sel", replacementText: "SELECT ")
-        let colliding = SnippetModel(title: "Direct", triggerKeyword: ":p.sql.sel", replacementText: "OTHER")
+        // Opted out of Personal's ":p." prefix, so its literal trigger is ":p.sql.sel"; without the
+        // opt-out it would compose to ":p.:p.sql.sel" and never collide.
+        let colliding = SnippetModel(
+            title: "Direct",
+            triggerKeyword: ":p.sql.sel",
+            replacementText: "OTHER",
+            ignoreGroupAffixes: true
+        )
 
         let work = SnippetGroup(name: "Work", triggerPrefix: ":w.")
         let personal = SnippetGroup(name: "Personal", snippets: [colliding], triggerPrefix: ":p.")

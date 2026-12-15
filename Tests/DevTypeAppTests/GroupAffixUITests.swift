@@ -80,7 +80,14 @@ final class GroupAffixUITests: XCTestCase {
     }
 
     func testSnippetTriggerAuthoringValidatorRespectsIgnoreGroupAffixes() {
-        let existing = SnippetModel(title: "Direct", triggerKeyword: ":w.sel", replacementText: "A")
+        // Opted out of the group prefix, so its literal ":w.sel" is what the matcher sees; a
+        // snippet in a ":w." group without the opt-out would compose to ":w.:w.sel".
+        let existing = SnippetModel(
+            title: "Direct",
+            triggerKeyword: ":w.sel",
+            replacementText: "A",
+            ignoreGroupAffixes: true
+        )
         let work = SnippetGroup(name: "Work", snippets: [existing], triggerPrefix: ":w.")
 
         let withAffixes = SnippetTriggerAuthoringValidator.conflict(
