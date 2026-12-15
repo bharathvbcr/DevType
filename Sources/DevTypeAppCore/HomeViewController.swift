@@ -1463,7 +1463,7 @@ final class HomeConflictBannerPrimaryButton: NSButton {
     var onHoverChanged: ((Bool) -> Void)?
     private let messageLabel = DevTypeTheme.makeLabel(
         "",
-        font: DevTypeTheme.font(.caption),
+        style: .caption,
         color: DevTypeTheme.statusOrange,
         wrapping: true
     )
@@ -1569,8 +1569,11 @@ final class HomeConflictBannerPrimaryButton: NSButton {
 
 /// Single focusable checklist row control so clicking anywhere on the row or pressing
 /// Space/Return activates the step with one Tab stop and zero nested buttons.
-final class HomeChecklistRowButton: NSButton {
+final class HomeChecklistRowButton: NSButton, ThemeReactive {
     private var hovering = false { didSet { updateAppearance() } }
+    private let checklistTitle: String
+    private let isCompleted: Bool
+    private let titleLabel: NSTextField
 
     init(
         title: String,
@@ -1583,6 +1586,14 @@ final class HomeChecklistRowButton: NSButton {
         target: AnyObject?,
         action: Selector
     ) {
+        self.checklistTitle = title
+        self.isCompleted = completed
+        self.titleLabel = DevTypeTheme.makeLabel(
+            completed ? "" : title,
+            style: .callout,
+            weight: completed ? .regular : .medium,
+            color: completed ? DevTypeTheme.textSecondary : DevTypeTheme.textPrimary
+        )
         super.init(frame: .zero)
         isBordered = false
         self.title = ""
@@ -1601,20 +1612,6 @@ final class HomeChecklistRowButton: NSButton {
         icon.translatesAutoresizingMaskIntoConstraints = false
         icon.setAccessibilityElement(false)
 
-        let titleLabel = DevTypeTheme.makeLabel(
-            "",
-            font: DevTypeTheme.font(.callout, completed ? .regular : .medium),
-            color: completed ? DevTypeTheme.textSecondary : DevTypeTheme.textPrimary
-        )
-        var attrs: [NSAttributedString.Key: Any] = [
-            .font: DevTypeTheme.font(.callout, completed ? .regular : .medium),
-            .foregroundColor: completed ? DevTypeTheme.textSecondary : DevTypeTheme.textPrimary
-        ]
-        if completed {
-            attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
-            attrs[.strikethroughColor] = DevTypeTheme.textSecondary
-        }
-        titleLabel.attributedStringValue = NSAttributedString(string: title, attributes: attrs)
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         titleLabel.setAccessibilityElement(false)
 
@@ -1627,7 +1624,7 @@ final class HomeChecklistRowButton: NSButton {
         if let subtitle, !subtitle.isEmpty {
             let subLabel = DevTypeTheme.makeLabel(
                 subtitle,
-                font: DevTypeTheme.font(.caption),
+                style: .caption,
                 color: DevTypeTheme.textTertiary
             )
             subLabel.setAccessibilityElement(false)
@@ -1640,7 +1637,7 @@ final class HomeChecklistRowButton: NSButton {
         if let detailSubtitle, !detailSubtitle.isEmpty {
             let detailLabel = DevTypeTheme.makeLabel(
                 detailSubtitle,
-                font: DevTypeTheme.font(.caption2),
+                style: .caption2,
                 color: DevTypeTheme.textSecondary,
                 wrapping: true
             )
@@ -1702,7 +1699,23 @@ final class HomeChecklistRowButton: NSButton {
             labelParts.append(actionBadgeTitle)
         }
         setAccessibilityLabel(labelParts.joined(separator: ", "))
+        ThemeEngine.shared.register(self)
         updateAppearance()
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        if isCompleted {
+            titleLabel.attributedStringValue = NSAttributedString(
+                string: checklistTitle,
+                attributes: [
+                    .font: snapshot.font(for: .callout, weight: .regular),
+                    .foregroundColor: DevTypeTheme.textSecondary,
+                    .strikethroughStyle: NSUnderlineStyle.single.rawValue,
+                    .strikethroughColor: DevTypeTheme.textSecondary
+                ]
+            )
+            titleLabel.invalidateIntrinsicContentSize()
+        }
     }
 
     @available(*, unavailable)

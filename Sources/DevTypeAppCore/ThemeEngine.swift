@@ -54,9 +54,9 @@ enum DevTypeFontFamily: Hashable, Sendable {
 /// published atomically by `ThemeEngine`.
 struct ThemeSnapshot: Equatable, Sendable {
     static let defaultBodyPointSize: CGFloat = 13
-    /// Upper bound on the system text-size multiplier. DevType's floating panels, popovers and
-    /// sheets have fixed declared sizes; past 1.5x their labels and controls no longer fit.
-    static let maximumTextScale: CGFloat = 1.5
+    /// Upper bound on the system text-size multiplier so macOS Accessibility Text Size
+    /// scales cleanly up to 2.0x across reactive views, sheets, and floating panels.
+    static let maximumTextScale: CGFloat = 2.0
 
     let textScale: CGFloat
     let increaseContrast: Bool

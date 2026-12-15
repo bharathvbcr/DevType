@@ -778,14 +778,18 @@ private final class FillInFormController: NSViewController, NSTextFieldDelegate,
         banner.addSubview(clear)
 
         NSLayoutConstraint.activate([
-            banner.heightAnchor.constraint(equalToConstant: 30),
+            banner.heightAnchor.constraint(greaterThanOrEqualToConstant: 30),
             icon.leadingAnchor.constraint(equalTo: banner.leadingAnchor, constant: 10),
             icon.centerYAnchor.constraint(equalTo: banner.centerYAnchor),
             label.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 6),
             label.centerYAnchor.constraint(equalTo: banner.centerYAnchor),
+            label.topAnchor.constraint(greaterThanOrEqualTo: banner.topAnchor, constant: 6),
+            label.bottomAnchor.constraint(lessThanOrEqualTo: banner.bottomAnchor, constant: -6),
             label.trailingAnchor.constraint(lessThanOrEqualTo: clear.leadingAnchor, constant: -8),
             clear.trailingAnchor.constraint(equalTo: banner.trailingAnchor, constant: -8),
-            clear.centerYAnchor.constraint(equalTo: banner.centerYAnchor)
+            clear.centerYAnchor.constraint(equalTo: banner.centerYAnchor),
+            clear.topAnchor.constraint(greaterThanOrEqualTo: banner.topAnchor, constant: 4),
+            clear.bottomAnchor.constraint(lessThanOrEqualTo: banner.bottomAnchor, constant: -4)
         ])
         return banner
     }

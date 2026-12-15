@@ -423,7 +423,7 @@ public final class VoiceHUDPanel: NSPanel {
         btn.translatesAutoresizingMaskIntoConstraints = false
         btn.setContentHuggingPriority(.required, for: .horizontal)
         btn.setContentCompressionResistancePriority(.required, for: .horizontal)
-        btn.heightAnchor.constraint(equalToConstant: 20).isActive = true
+        btn.heightAnchor.constraint(greaterThanOrEqualToConstant: 20).isActive = true
         btn.widthAnchor.constraint(greaterThanOrEqualToConstant: 52).isActive = true
         return btn
     }
@@ -1320,8 +1320,13 @@ public final class VoiceHUDPanel: NSPanel {
 }
 
 /// Compact amber pill button rendered inside the Voice HUD header for Recover / Details triggers.
-private final class HUDActionPillButton: NSButton {
+final class HUDActionPillButton: NSButton, ThemeReactive {
     var isShowingFocusRing: Bool { dtIsShowingFocusRing }
+    private var lastSnapshot: ThemeSnapshot = ThemeEngine.shared.snapshot
+
+    var activeBorderWidth: CGFloat {
+        lastSnapshot.increaseContrast ? lastSnapshot.borderWidth : 0.8
+    }
 
     init(title: String, target: AnyObject?, action: Selector) {
         super.init(frame: .zero)
@@ -1331,17 +1336,23 @@ private final class HUDActionPillButton: NSButton {
         isBordered = false
         wantsLayer = true
         focusRingType = .none
-        font = DevTypeTheme.font(.micro, .semibold)
         translatesAutoresizingMaskIntoConstraints = false
         setAccessibilityRole(.button)
         setAccessibilityLabel(title)
         setContentHuggingPriority(.required, for: .horizontal)
         setContentCompressionResistancePriority(.required, for: .horizontal)
-        refreshAppearance()
+        ThemeEngine.shared.register(self)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        lastSnapshot = snapshot
+        font = snapshot.font(for: .micro, weight: .semibold)
+        invalidateIntrinsicContentSize()
+        refreshAppearance()
+    }
 
     override var title: String {
         didSet {
@@ -1352,8 +1363,10 @@ private final class HUDActionPillButton: NSButton {
     }
 
     override var intrinsicContentSize: NSSize {
-        let labelSize = (title as NSString).size(withAttributes: [.font: font ?? DevTypeTheme.font(.micro, .semibold)])
-        return NSSize(width: ceil(labelSize.width) + 16, height: 18)
+        let resolvedFont = font ?? lastSnapshot.font(for: .micro, weight: .semibold)
+        let labelSize = (title as NSString).size(withAttributes: [.font: resolvedFont])
+        let height = max(18, ceil(labelSize.height) + 5)
+        return NSSize(width: ceil(labelSize.width) + lastSnapshot.scaled(16), height: height)
     }
 
     override func viewDidMoveToWindow() {
@@ -1383,29 +1396,32 @@ private final class HUDActionPillButton: NSButton {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let radius = bounds.height / 2
-        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: radius, yRadius: radius)
+        let lineWidth = activeBorderWidth
+        let inset = lineWidth / 2
+        let rect = bounds.insetBy(dx: inset, dy: inset)
+        let radius = rect.height / 2
+        let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
         let fillAlpha: CGFloat = isHighlighted ? 0.30 : 0.18
-        let strokeAlpha: CGFloat = DevTypeAccessibility.increaseContrast ? 0.72 : 0.45
+        let strokeAlpha: CGFloat = lastSnapshot.increaseContrast ? 0.85 : 0.45
         DevTypeTheme.statusOrange.withAlphaComponent(fillAlpha).setFill()
         path.fill()
         DevTypeTheme.statusOrange.withAlphaComponent(strokeAlpha).setStroke()
-        path.lineWidth = DevTypeAccessibility.increaseContrast ? 1.2 : 0.8
+        path.lineWidth = lineWidth
         path.stroke()
         DevTypeTheme.drawFocusRing(for: self, cornerRadius: radius)
 
         let attrs: [NSAttributedString.Key: Any] = [
-            .font: font ?? DevTypeTheme.font(.micro, .semibold),
+            .font: font ?? lastSnapshot.font(for: .micro, weight: .semibold),
             .foregroundColor: DevTypeTheme.statusOrange
         ]
         let size = (title as NSString).size(withAttributes: attrs)
-        let rect = NSRect(
+        let textRect = NSRect(
             x: (bounds.width - size.width) / 2,
             y: (bounds.height - size.height) / 2,
             width: size.width,
             height: size.height
         )
-        (title as NSString).draw(in: rect, withAttributes: attrs)
+        (title as NSString).draw(in: textRect, withAttributes: attrs)
     }
 
     private func refreshAppearance() {

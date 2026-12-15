@@ -86,15 +86,16 @@ final class ThemeEngineTests: XCTestCase {
         XCTAssertEqual(spy.received.last?.increaseContrast, true)
     }
 
-    func testTextScaleIsClampedToOnePointFiveTimes() {
-        XCTAssertEqual(ThemeSnapshot.maximumTextScale, 1.5)
-        XCTAssertEqual(ThemeSnapshot(textScale: 2.5).textScale, 1.5)
-        XCTAssertEqual(ThemeSnapshot(textScale: 1.6).textScale, 1.5)
+    func testTextScaleIsClampedToTwoTimes() {
+        XCTAssertEqual(ThemeSnapshot.maximumTextScale, 2.0)
+        XCTAssertEqual(ThemeSnapshot(textScale: 2.0).textScale, 2.0)
+        XCTAssertEqual(ThemeSnapshot(textScale: 2.5).textScale, 2.0)
+        XCTAssertEqual(ThemeSnapshot(textScale: 1.6).textScale, 1.6)
         XCTAssertEqual(ThemeSnapshot(textScale: 1.35).textScale, 1.35)
         XCTAssertEqual(ThemeSnapshot(textScale: 0.5).textScale, 0.85)
         XCTAssertEqual(
             ThemeSnapshot(textScale: 3).font(for: .body).pointSize,
-            ThemeSnapshot(textScale: 1.5).font(for: .body).pointSize
+            ThemeSnapshot(textScale: 2.0).font(for: .body).pointSize
         )
     }
 
@@ -894,6 +895,234 @@ final class ThemeEngineTests: XCTestCase {
             result.append(contentsOf: findViews(ofType: type, in: subview))
         }
         return result
+    }
+
+    func testNoNonReactiveMakeLabelFontCallsInDevTypeAppCore() throws {
+        let declPattern = try NSRegularExpression(
+            pattern: #"static\s+func\s+makeLabel\s*\([^)]*\bfont\s*:\s*NSFont"#
+        )
+        var violations: [String] = []
+        for url in try appCoreSwiftFiles() {
+            let text = try String(contentsOf: url, encoding: .utf8)
+            let range = NSRange(text.startIndex..<text.endIndex, in: text)
+            if url.lastPathComponent == "DevTypeTheme.swift",
+               declPattern.firstMatch(in: text, range: range) != nil {
+                violations.append("\(url.lastPathComponent) (declaration)")
+            }
+            if text.contains("DevTypeTheme.makeLabel(") {
+                var searchStart = text.startIndex
+                while let callRange = text.range(of: "DevTypeTheme.makeLabel(", range: searchStart..<text.endIndex) {
+                    var depth = 0
+                    var cursor = text.index(before: callRange.upperBound)
+                    var callEnd = text.endIndex
+                    while cursor < text.endIndex {
+                        let ch = text[cursor]
+                        if ch == "(" {
+                            depth += 1
+                        } else if ch == ")" {
+                            depth -= 1
+                            if depth == 0 {
+                                callEnd = text.index(after: cursor)
+                                break
+                            }
+                        }
+                        cursor = text.index(after: cursor)
+                    }
+                    let callText = String(text[callRange.lowerBound..<callEnd])
+                    if callText.range(of: #"\bfont\s*:"#, options: .regularExpression) != nil {
+                        violations.append(url.lastPathComponent)
+                        break
+                    }
+                    searchStart = callRange.upperBound
+                }
+            }
+        }
+        XCTAssertTrue(
+            violations.isEmpty,
+            "Non-reactive DevTypeTheme.makeLabel(_:font:color:wrapping:) is forbidden; use DevTypeTextStyle-bound makeLabel. Found in: \(violations.joined(separator: ", "))"
+        )
+    }
+
+    func testCustomControlsRespondToTwoTimesScaleHighContrastAndDifferentiateWithoutColor() {
+        ThemeEngine.shared.applySimulatedSnapshot(
+            ThemeSnapshot(
+                textScale: 1.0,
+                increaseContrast: false,
+                reduceTransparency: false,
+                reduceMotion: false,
+                differentiateWithoutColor: false
+            )
+        )
+
+        let toggleChip = ToggleChip(title: "Enabled", symbol: "power", isOn: true, help: "Help", target: nil, action: nil)
+        let actionChip = ActionChip(title: "Scoped", symbol: "macwindow.on.rectangle", isActive: true, help: "Scope", target: nil, action: nil)
+        let composerPill = ComposerPillButton(title: "Macros", symbol: "curlybraces", shortcut: "⌘M", target: nil, action: nil)
+        let markdownToggle = MarkdownPreviewToggleButton(title: "Preview", symbol: "eye", target: nil, action: nil)
+        markdownToggle.isOn = true
+        let stage = ExpansionStageView(frame: .zero)
+        stage.updateTrigger(":dup")
+        stage.applyTriggerValidation(.duplicate(trigger: ":dup"))
+        let iconChoice = IconChoiceButton(symbolName: "star.fill", target: nil, action: nil)
+        iconChoice.setSelected(true, tint: DevTypeTheme.accent)
+        let colorSwatch = ColorSwatchButton(colorHex: "#DC2626", target: nil, action: nil)
+        colorSwatch.setSelected(true)
+        let hudPill = HUDActionPillButton(title: "Recover", target: nil, action: #selector(NSObject.description))
+
+        let stack = NSStackView(views: [toggleChip, actionChip, composerPill, markdownToggle, stage, iconChoice, colorSwatch, hudPill])
+        let window = hostInWindow(stack)
+        window.appearance = NSAppearance(named: .darkAqua)
+
+        let baseToggleHeight = toggleChip.intrinsicContentSize.height
+        let baseActionHeight = actionChip.intrinsicContentSize.height
+        let baseComposerHeight = composerPill.intrinsicContentSize.height
+        let baseMarkdownHeight = markdownToggle.intrinsicContentSize.height
+        let baseStageHeight = stage.intrinsicContentSize.height
+        let baseIconHeight = iconChoice.intrinsicContentSize.height
+        let baseSwatchHeight = colorSwatch.intrinsicContentSize.height
+        let baseHudPillHeight = hudPill.intrinsicContentSize.height
+
+        let baseToggleBorder = toggleChip.activeBorderWidth
+        let baseActionBorder = actionChip.activeBorderWidth
+        let baseComposerBorder = composerPill.activeBorderWidth
+        let baseMarkdownBorder = markdownToggle.activeBorderWidth
+        let baseStageBorder = stage.layer?.borderWidth ?? 0
+        let baseStageChipBorder = stage.chipBorderWidthForTesting
+        let baseIconBorder = iconChoice.layer?.borderWidth ?? 0
+        let baseSwatchBorder = colorSwatch.layer?.borderWidth ?? 0
+        let baseHudPillBorder = hudPill.activeBorderWidth
+
+        XCTAssertEqual(baseToggleHeight, 24, accuracy: 0.5)
+        XCTAssertEqual(baseActionHeight, 24, accuracy: 0.5)
+        XCTAssertEqual(baseComposerHeight, 24, accuracy: 0.5)
+        XCTAssertEqual(baseMarkdownHeight, 20, accuracy: 0.5)
+        XCTAssertEqual(baseStageHeight, 60, accuracy: 0.5)
+        XCTAssertEqual(baseIconHeight, 34, accuracy: 0.5)
+        XCTAssertEqual(baseSwatchHeight, 20, accuracy: 0.5)
+        XCTAssertEqual(baseHudPillHeight, 18, accuracy: 0.5)
+
+        XCTAssertFalse(toggleChip.isShowingNonColorIndicator)
+        XCTAssertFalse(actionChip.isShowingNonColorIndicator)
+        XCTAssertFalse(markdownToggle.isShowingNonColorIndicator)
+        XCTAssertFalse(stage.isShowingValidationErrorIcon)
+        XCTAssertFalse(iconChoice.isShowingSelectionMarker)
+        XCTAssertFalse(colorSwatch.isShowingSelectionMarker)
+
+        ThemeEngine.shared.applySimulatedSnapshot(
+            ThemeSnapshot(
+                textScale: 2.0,
+                increaseContrast: true,
+                reduceTransparency: false,
+                reduceMotion: false,
+                differentiateWithoutColor: true
+            )
+        )
+
+        XCTAssertGreaterThan(toggleChip.intrinsicContentSize.height, baseToggleHeight)
+        XCTAssertGreaterThan(actionChip.intrinsicContentSize.height, baseActionHeight)
+        XCTAssertGreaterThan(composerPill.intrinsicContentSize.height, baseComposerHeight)
+        XCTAssertGreaterThan(markdownToggle.intrinsicContentSize.height, baseMarkdownHeight)
+        XCTAssertGreaterThan(stage.intrinsicContentSize.height, baseStageHeight)
+        XCTAssertGreaterThan(iconChoice.intrinsicContentSize.height, baseIconHeight)
+        XCTAssertGreaterThan(colorSwatch.intrinsicContentSize.height, baseSwatchHeight)
+        XCTAssertGreaterThan(hudPill.intrinsicContentSize.height, baseHudPillHeight)
+
+        XCTAssertGreaterThan(toggleChip.activeBorderWidth, baseToggleBorder)
+        XCTAssertGreaterThan(actionChip.activeBorderWidth, baseActionBorder)
+        XCTAssertGreaterThan(composerPill.activeBorderWidth, baseComposerBorder)
+        XCTAssertGreaterThan(markdownToggle.activeBorderWidth, baseMarkdownBorder)
+        XCTAssertGreaterThan(stage.layer?.borderWidth ?? 0, baseStageBorder)
+        XCTAssertGreaterThan(stage.chipBorderWidthForTesting, baseStageChipBorder)
+        XCTAssertGreaterThan(iconChoice.layer?.borderWidth ?? 0, baseIconBorder)
+        XCTAssertGreaterThan(colorSwatch.layer?.borderWidth ?? 0, baseSwatchBorder)
+        XCTAssertGreaterThan(hudPill.activeBorderWidth, baseHudPillBorder)
+
+        XCTAssertTrue(toggleChip.isShowingNonColorIndicator)
+        XCTAssertTrue(actionChip.isShowingNonColorIndicator)
+        XCTAssertTrue(markdownToggle.isShowingNonColorIndicator)
+        XCTAssertTrue(stage.isShowingValidationErrorIcon)
+        XCTAssertTrue(iconChoice.isShowingSelectionMarker)
+        XCTAssertTrue(colorSwatch.isShowingSelectionMarker)
+    }
+
+    func testCustomThemeReactiveControlsDeallocateCleanly() {
+        weak var weakToggle: ToggleChip?
+        weak var weakAction: ActionChip?
+        weak var weakComposer: ComposerPillButton?
+        weak var weakMarkdown: MarkdownPreviewToggleButton?
+        weak var weakStage: ExpansionStageView?
+        weak var weakIcon: IconChoiceButton?
+        weak var weakSwatch: ColorSwatchButton?
+        weak var weakHudPill: HUDActionPillButton?
+
+        autoreleasepool {
+            let toggle = ToggleChip(title: "Enabled", symbol: "power", isOn: true, help: "Help", target: nil, action: nil)
+            let action = ActionChip(title: "All Apps", symbol: "macwindow.on.rectangle", isActive: false, help: "Scope", target: nil, action: nil)
+            let composer = ComposerPillButton(title: "Macros", symbol: "curlybraces", shortcut: nil, target: nil, action: nil)
+            let markdown = MarkdownPreviewToggleButton(title: "Preview", symbol: "eye", target: nil, action: nil)
+            let stage = ExpansionStageView(frame: .zero)
+            let icon = IconChoiceButton(symbolName: "folder.fill", target: nil, action: nil)
+            let swatch = ColorSwatchButton(colorHex: "#DC2626", target: nil, action: nil)
+            let hudPill = HUDActionPillButton(title: "Recover", target: nil, action: #selector(NSObject.description))
+
+            weakToggle = toggle
+            weakAction = action
+            weakComposer = composer
+            weakMarkdown = markdown
+            weakStage = stage
+            weakIcon = icon
+            weakSwatch = swatch
+            weakHudPill = hudPill
+        }
+
+        ThemeEngine.shared.applySimulatedSnapshot(
+            ThemeSnapshot(textScale: 2.0, increaseContrast: true, differentiateWithoutColor: true)
+        )
+
+        XCTAssertNil(weakToggle)
+        XCTAssertNil(weakAction)
+        XCTAssertNil(weakComposer)
+        XCTAssertNil(weakMarkdown)
+        XCTAssertNil(weakStage)
+        XCTAssertNil(weakIcon)
+        XCTAssertNil(weakSwatch)
+        XCTAssertNil(weakHudPill)
+    }
+
+    func testGroupEditorAndAppScopeSheetsScrollVerticallyWhenClampedToCompactScreenAt20x() throws {
+        WindowContentSizeLock.visibleFrameOverride = NSRect(x: 0, y: 0, width: 1_280, height: 600)
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 2.0))
+
+        GroupEditorSheet.present(from: nil, existing: nil, validate: { _ in nil }, completion: { _ in })
+        let groupPanel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? GroupEditorKeyablePanel }.first
+        )
+        groupPanel.contentView?.layoutSubtreeIfNeeded()
+        groupPanel.layoutIfNeeded()
+
+        XCTAssertLessThanOrEqual(groupPanel.contentRect(forFrameRect: groupPanel.frame).height, 600 - 32 + 0.5)
+        let groupRoot = try XCTUnwrap(groupPanel.contentView)
+        let groupScroll = try XCTUnwrap(findView(ofType: ThemedSheetScrollContainer.self, in: groupRoot))
+        XCTAssertTrue(groupScroll.isClamped)
+        XCTAssertTrue(groupScroll.scrollView.hasVerticalScroller)
+        let groupFooterFrame = groupScroll.footerView.convert(groupScroll.footerView.bounds, to: groupRoot)
+        XCTAssertTrue(groupRoot.bounds.contains(groupFooterFrame), "GroupEditorSheet footer must remain reachable when clamped at 2.0x")
+        GroupEditorSheet.dismiss()
+
+        SnippetAppScopeSheet.present(from: nil, scope: .unscoped, completion: { _ in })
+        let scopePanel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? AppScopeKeyablePanel }.first
+        )
+        scopePanel.contentView?.layoutSubtreeIfNeeded()
+        scopePanel.layoutIfNeeded()
+
+        XCTAssertLessThanOrEqual(scopePanel.contentRect(forFrameRect: scopePanel.frame).height, 600 - 32 + 0.5)
+        let scopeRoot = try XCTUnwrap(scopePanel.contentView)
+        let scopeScroll = try XCTUnwrap(findView(ofType: ThemedSheetScrollContainer.self, in: scopeRoot))
+        XCTAssertTrue(scopeScroll.isClamped)
+        XCTAssertTrue(scopeScroll.scrollView.hasVerticalScroller)
+        let scopeFooterFrame = scopeScroll.footerView.convert(scopeScroll.footerView.bounds, to: scopeRoot)
+        XCTAssertTrue(scopeRoot.bounds.contains(scopeFooterFrame), "SnippetAppScopeSheet footer must remain reachable when clamped at 2.0x")
+        SnippetAppScopeSheet.dismiss()
     }
 
     func testLiquidGlassAndKVCTrampolineAreCentralizedInAdaptivePanelContainer() throws {
