@@ -364,6 +364,7 @@
 "activity.ops.runningCount" = "%d running";
 "activity.ops.continuesInMenuBar" = "Continues in menu bar if closed";
 "activity.ops.cancelled" = "Cancelled %@";
+"activity.ops.completed" = "Completed %@";
 "activity.op.ai.running" = "Running %@…";
 "activity.op.whisper.title" = "Local Whisper model";
 "activity.op.whisper.downloading" = "Downloading…";

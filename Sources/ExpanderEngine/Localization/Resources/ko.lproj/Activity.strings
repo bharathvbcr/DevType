@@ -355,6 +355,7 @@
 "activity.ops.runningCount" = "%d개 실행 중";
 "activity.ops.continuesInMenuBar" = "창을 닫아도 메뉴 막대에서 계속됩니다";
 "activity.ops.cancelled" = "%@ 취소됨";
+"activity.ops.completed" = "%@ 완료됨";
 "activity.op.ai.running" = "%@ 실행 중…";
 "activity.op.whisper.title" = "로컬 Whisper 모델";
 "activity.op.whisper.downloading" = "다운로드 중…";
