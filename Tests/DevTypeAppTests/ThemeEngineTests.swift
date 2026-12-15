@@ -484,11 +484,8 @@ final class ThemeEngineTests: XCTestCase {
         let pattern = try NSRegularExpression(
             pattern: #"\b([A-Za-z0-9_]*(?:Field|Input|Bar|Toolbar|Overflow|ChipsStack))\.heightAnchor\.constraint\(\s*equalToConstant\s*:\s*([0-9]+(?:\.[0-9]+)?)\s*\)"#
         )
-        // Explicit allowlist for thin non-text progress tracks and legacy import preview chrome.
+        // Explicit allowlist for thin non-text progress tracks.
         let allowlistedReceivers: Set<String> = ["progressBar"]
-        let allowlistedFileReceivers: [String: Set<String>] = [
-            "SnippetImportPreviewSheet.swift": ["toolbarBar", "footerBar"]
-        ]
         let range = NSRange(text.startIndex..<text.endIndex, in: text)
         var findings: [String] = []
         for match in pattern.matches(in: text, range: range) {
@@ -498,7 +495,6 @@ final class ThemeEngineTests: XCTestCase {
                   constant > 0 else { continue }
             let receiver = String(text[receiverRange])
             if allowlistedReceivers.contains(receiver) { continue }
-            if allowlistedFileReceivers[fileName]?.contains(receiver) == true { continue }
             findings.append("\(fileName): \(receiver) (\(text[valueRange])pt)")
         }
         return findings

@@ -4,12 +4,23 @@ import ExpanderEngine
 /// In-app inject lab: focuses a controlled NSTextView and runs the real inject pipeline.
 /// Proves AX (and optional HID) delivery without requiring Notes/TextEdit.
 enum TestExpansionLab {
+    static let windowSize = NSSize(width: 560, height: 490)
+
+    private static let presenter = ModalSheetPresenter(context: "TestExpansionLab")
+
+    static var isOpen: Bool { presenter.isOpen }
+
+    static func dismiss() {
+        presenter.dismiss()
+    }
+
     /// Presents a sheet (or panel) with a lab field, injects a live starter snippet from `SnippetStore`, and reports the outcome.
     static func run(
         from hostWindow: NSWindow?,
         checklistStore: OnboardingChecklistStore = .shared,
         inSetup: Bool = false
     ) {
+        if presenter.isOpen { return }
         // §6.1: this file had zero `loc.s` calls — 308 lines of English shown to
         // a user who may not have got the app working yet.
         let loc = LocalizationManager.shared
@@ -25,8 +36,12 @@ enum TestExpansionLab {
             return
         }
         guard !resolved.needsFillIn else {
-            presentResult(hostWindow: hostWindow, title: loc.s("lab.refused.title"),
-                          body: "Fill in this snippet before using the expansion lab.", style: .warning)
+            presentResult(
+                hostWindow: hostWindow,
+                title: loc.s("lab.refused.title"),
+                body: loc.s("lab.refused.fillIn"),
+                style: .warning
+            )
             return
         }
         let snapshot = PermissionProbe().snapshot()
@@ -73,16 +88,43 @@ enum TestExpansionLab {
             return
         }
 
-        let session = LabSession(
+        let session = TestExpansionLabSession(
             snippet: snippet,
             prepared: resolved,
             plan: plan,
             planLabel: planLabel,
-            hostWindow: hostWindow,
             checklistStore: checklistStore,
-            inSetup: inSetup
+            inSetup: inSetup,
+            onDismiss: {
+                presenter.dismiss()
+            }
         )
-        session.present()
+        presentSession(session, from: hostWindow)
+    }
+
+    @discardableResult
+    static func presentSession(
+        _ session: TestExpansionLabSession,
+        from hostWindow: NSWindow?,
+        autoInject: Bool = true
+    ) -> Bool {
+        if presenter.isOpen { return false }
+        let window = session.makeWindow()
+        let presented = presenter.present(
+            window: window,
+            controller: session,
+            from: hostWindow,
+            teardown: { [weak session] in
+                session?.cleanup()
+            },
+            initialFocus: {
+                session.focusTextView()
+            }
+        )
+        if presented, autoInject {
+            session.scheduleInjection()
+        }
+        return presented
     }
 
     /// Evaluates whether the lab text view received the exact expected expansion with a confirmed
@@ -120,69 +162,67 @@ enum TestExpansionLab {
     }
 }
 
-/// Retains itself while the lab panel is open.
-private final class LabSession: NSObject {
+/// Owns the lab sheet window, key-view loop, audit rows, and result evaluation.
+final class TestExpansionLabSession: NSObject {
     private let snippet: SnippetModel
     private let prepared: MacroExpansionResult
     private var expected: String { prepared.text }
     private let plan: InjectionPlan
     private let planLabel: String
-    private weak var hostWindow: NSWindow?
     private let checklistStore: OnboardingChecklistStore
     private let inSetup: Bool
+    private let loc: LocalizationManager
+    private let onDismiss: () -> Void
+    private let announcement: (String) -> Void
 
-    private var panel: NSPanel?
-    private var textView: NSTextView?
-    private var statusLabel: NSTextField?
+    private(set) weak var window: ModalSheetWindow?
+    private(set) var textView: FormMultilineTextView?
+    private(set) var statusLabel: NSTextField?
+    private(set) var closeButton: CapsuleButton?
+    private(set) var auditRows: [NSView] = []
     private weak var auditOutcomeRow: NSView?
     private weak var auditOutcomeTitleLabel: NSTextField?
     private weak var auditOutcomePill: PillBadgeView?
-    /// Self-retain until Close.
-    private var retainSelf: LabSession?
-    /// Fires `close()` for every dismissal of the panel — including the red
-    /// traffic light, which never reaches the Close button. Without it a closed
-    /// lab leaked the retained session *and* its `NSPanel` (`isReleasedWhenClosed`
-    /// is false) for the rest of the launch.
-    private var closeObserver: NSObjectProtocol?
+    let keyViewLoopCoordinator = KeyViewLoopCoordinator()
+    private var isDismissed = false
 
     init(
         snippet: SnippetModel,
         prepared: MacroExpansionResult,
         plan: InjectionPlan,
         planLabel: String,
-        hostWindow: NSWindow?,
         checklistStore: OnboardingChecklistStore = .shared,
-        inSetup: Bool = false
+        inSetup: Bool = false,
+        loc: LocalizationManager = .shared,
+        announcement: @escaping (String) -> Void = DevTypeAccessibility.announce,
+        onDismiss: @escaping () -> Void = { TestExpansionLab.dismiss() }
     ) {
         self.snippet = snippet
         self.prepared = prepared
         self.plan = plan
         self.planLabel = planLabel
-        self.hostWindow = hostWindow
         self.checklistStore = checklistStore
         self.inSetup = inSetup
+        self.loc = loc
+        self.announcement = announcement
+        self.onDismiss = onDismiss
         super.init()
     }
 
-    private let loc = LocalizationManager.shared
-
-    func present() {
-        retainSelf = self
-
-        let panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 560, height: 490),
+    func makeWindow() -> ModalSheetWindow {
+        let window = ModalSheetWindow(
+            contentRect: NSRect(origin: .zero, size: TestExpansionLab.windowSize),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
         )
-        panel.isFloatingPanel = true
-        panel.level = .floating
-        panel.isReleasedWhenClosed = false
-        DevTypeTheme.styleWindow(panel, title: loc.s("window.lab"))
-        self.panel = panel
+        window.keyboardPolicy = .form
+        window.isReleasedWhenClosed = false
+        DevTypeTheme.styleWindow(window, title: loc.s("window.lab"))
+        self.window = window
 
         let container = ThemedSurfaceView(
-            frame: NSRect(x: 0, y: 0, width: 560, height: 490),
+            frame: NSRect(origin: .zero, size: TestExpansionLab.windowSize),
             background: { DevTypeTheme.windowBackground }
         )
 
@@ -193,7 +233,7 @@ private final class LabSession: NSObject {
         caption.dtBindFont(style: .caption2)
         caption.textColor = DevTypeTheme.textSecondary
         caption.translatesAutoresizingMaskIntoConstraints = false
-        caption.preferredMaxLayoutWidth = 460
+        caption.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let editorBlock = ThemedSurfaceView(
             background: { DevTypeTheme.editorWellBackgroundStrong },
@@ -210,7 +250,7 @@ private final class LabSession: NSObject {
         scroll.borderType = .noBorder
         scroll.drawsBackground = false
 
-        let textView = NSTextView()
+        let textView = FormMultilineTextView()
         textView.isEditable = true
         textView.isSelectable = true
         textView.dtBindFont(style: .body, family: .monospaced)
@@ -247,6 +287,8 @@ private final class LabSession: NSObject {
         let statusLabel = NSTextField(labelWithString: loc.s("lab.focusing"))
         statusLabel.dtBindFont(style: .caption2, weight: .medium)
         statusLabel.textColor = DevTypeTheme.accentBright
+        statusLabel.lineBreakMode = .byTruncatingTail
+        statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
         self.statusLabel = statusLabel
 
@@ -260,6 +302,7 @@ private final class LabSession: NSObject {
             action: #selector(close)
         )
         closeButton.keyEquivalent = "\u{1b}"
+        self.closeButton = closeButton
 
         container.addSubview(badge)
         container.addSubview(caption)
@@ -267,60 +310,79 @@ private final class LabSession: NSObject {
         container.addSubview(auditCard)
         container.addSubview(statusLabel)
         container.addSubview(closeButton)
-        panel.contentView = container
+        window.contentView = container
         // Titled but not resizable, and the caption quotes the snippet's plan label — hold it.
-        panel.dtLockContentSize(container.frame.size)
+        window.dtLockContentSize(container.frame.size)
+        window.cancelHandler = { [weak self] in
+            self?.close()
+        }
+
+        let editorMinHeight = editorBlock.heightAnchor.constraint(greaterThanOrEqualToConstant: 72)
+        editorMinHeight.priority = NSLayoutConstraint.Priority(999)
 
         NSLayoutConstraint.activate([
             badge.topAnchor.constraint(equalTo: container.topAnchor, constant: 28),
             badge.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 18),
 
+            caption.topAnchor.constraint(greaterThanOrEqualTo: container.topAnchor, constant: 24),
             caption.centerYAnchor.constraint(equalTo: badge.centerYAnchor),
             caption.leadingAnchor.constraint(equalTo: badge.trailingAnchor, constant: 10),
             caption.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -18),
 
-            editorBlock.topAnchor.constraint(equalTo: badge.bottomAnchor, constant: 12),
+            editorBlock.topAnchor.constraint(greaterThanOrEqualTo: badge.bottomAnchor, constant: 12),
+            editorBlock.topAnchor.constraint(greaterThanOrEqualTo: caption.bottomAnchor, constant: 12),
             editorBlock.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 18),
             editorBlock.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -18),
-            editorBlock.heightAnchor.constraint(equalToConstant: 95),
+            editorMinHeight,
 
             auditCard.topAnchor.constraint(equalTo: editorBlock.bottomAnchor, constant: 12),
             auditCard.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 18),
             auditCard.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -18),
 
-            statusLabel.topAnchor.constraint(equalTo: auditCard.bottomAnchor, constant: 12),
+            statusLabel.topAnchor.constraint(greaterThanOrEqualTo: auditCard.bottomAnchor, constant: 12),
             statusLabel.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 18),
             statusLabel.trailingAnchor.constraint(lessThanOrEqualTo: closeButton.leadingAnchor, constant: -12),
+            statusLabel.centerYAnchor.constraint(equalTo: closeButton.centerYAnchor),
 
+            closeButton.topAnchor.constraint(equalTo: auditCard.bottomAnchor, constant: 12),
             closeButton.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -18),
-            closeButton.centerYAnchor.constraint(equalTo: statusLabel.centerYAnchor),
             closeButton.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -16)
         ])
 
-        if let hostWindow {
-            hostWindow.beginSheet(panel, completionHandler: nil)
-        } else {
-            panel.center()
-            WindowOrdering.makeKeyAndOrderFront(panel, context: "TestExpansionLab")
-            NSApp.activate(ignoringOtherApps: true)
-        }
+        rebuildKeyViewLoop(in: window)
+        return window
+    }
 
-        closeObserver = NotificationCenter.default.addObserver(
-            forName: NSWindow.willCloseNotification,
-            object: panel,
-            queue: .main
-        ) { [weak self] _ in self?.close() }
+    @discardableResult
+    func rebuildKeyViewLoop(in targetWindow: NSWindow? = nil) -> [NSView] {
+        let activeWindow = targetWindow ?? window
+        let editorSection: [NSView] = [textView].compactMap { $0 }
+        let footerSection: [NSView] = [closeButton].compactMap { $0 }
+        return keyViewLoopCoordinator.update(
+            sections: [editorSection, footerSection],
+            in: activeWindow,
+            preferredInitialFirstResponder: textView
+        )
+    }
 
+    func focusTextView() {
+        guard let window, let textView else { return }
+        window.makeFirstResponder(textView)
+    }
+
+    func scheduleInjection() {
         // Focus lab field, then inject with eraseCount=0 (empty field).
         DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            WindowOrdering.makeKeyAndOrderFront(panel, context: "TestExpansionLab")
-            panel.makeFirstResponder(textView)
+            guard let self, !self.isDismissed, let window = self.window, let textView = self.textView else {
+                return
+            }
+            WindowOrdering.makeKeyAndOrderFront(window, context: "TestExpansionLab")
+            window.makeFirstResponder(textView)
             textView.window?.makeFirstResponder(textView)
-            statusLabel.stringValue = self.loc.s("lab.injecting")
+            self.statusLabel?.stringValue = self.loc.s("lab.injecting")
 
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
-                guard let self else { return }
+                guard let self, !self.isDismissed else { return }
                 TextInjectionPipeline.shared.inject(
                     snippet: self.snippet,
                     triggerLength: 0,
@@ -398,7 +460,10 @@ private final class LabSession: NSObject {
             }
         )
 
-        let grid = NSStackView(views: [row1, row2, row3, row4, row5, row6])
+        let rows = [row1, row2, row3, row4, row5, row6]
+        auditRows = rows
+
+        let grid = NSStackView(views: rows)
         grid.orientation = .vertical
         grid.spacing = 6
         grid.alignment = .leading
@@ -407,7 +472,7 @@ private final class LabSession: NSObject {
         card.addSubview(headerLabel)
         card.addSubview(grid)
 
-        NSLayoutConstraint.activate([
+        var constraints: [NSLayoutConstraint] = [
             headerLabel.topAnchor.constraint(equalTo: card.topAnchor, constant: 10),
             headerLabel.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
 
@@ -415,7 +480,11 @@ private final class LabSession: NSObject {
             grid.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
             grid.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
             grid.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -10)
-        ])
+        ]
+        for row in rows {
+            constraints.append(row.widthAnchor.constraint(equalTo: grid.widthAnchor))
+        }
+        NSLayoutConstraint.activate(constraints)
 
         return card
     }
@@ -431,6 +500,8 @@ private final class LabSession: NSObject {
 
         let lbl = DevTypeTheme.makeLabel(title, style: .caption2, color: DevTypeTheme.textSecondary)
         lbl.translatesAutoresizingMaskIntoConstraints = false
+        lbl.lineBreakMode = .byTruncatingTail
+        lbl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let pill = PillBadgeView(text: status, tint: tint)
         pill.translatesAutoresizingMaskIntoConstraints = false
@@ -441,16 +512,19 @@ private final class LabSession: NSObject {
         NSLayoutConstraint.activate([
             lbl.leadingAnchor.constraint(equalTo: row.leadingAnchor),
             lbl.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+            lbl.topAnchor.constraint(greaterThanOrEqualTo: row.topAnchor, constant: 2),
+            lbl.bottomAnchor.constraint(lessThanOrEqualTo: row.bottomAnchor, constant: -2),
 
             pill.trailingAnchor.constraint(equalTo: row.trailingAnchor),
             pill.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+            pill.topAnchor.constraint(greaterThanOrEqualTo: row.topAnchor, constant: 2),
+            pill.bottomAnchor.constraint(lessThanOrEqualTo: row.bottomAnchor, constant: -2),
             pill.leadingAnchor.constraint(greaterThanOrEqualTo: lbl.trailingAnchor, constant: 8),
 
-            row.heightAnchor.constraint(equalToConstant: 20)
+            row.heightAnchor.constraint(greaterThanOrEqualToConstant: 20)
         ])
 
-        row.dtHideSubviewsFromAccessibility()
-        row.dtApplyAccessibility(role: NSAccessibility.Role.row, label: title, value: status)
+        row.dtApplyRowAccessibility(RowAccessibilityDescriptor(role: .row, label: title, value: status))
         capture?(row, lbl, pill)
 
         return row
@@ -467,8 +541,8 @@ private final class LabSession: NSObject {
         }
     }
 
-    private func evaluateResult(outcome: PermissionCoordinator.InjectOutcome) {
-        guard let textView, let statusLabel else { return }
+    func evaluateResult(outcome: PermissionCoordinator.InjectOutcome) {
+        guard !isDismissed, let textView, let statusLabel else { return }
         let actual = textView.string
         let outcomeLabel = outcomeString(outcome)
         refreshAuditOutcome(outcome)
@@ -482,14 +556,18 @@ private final class LabSession: NSObject {
         )
 
         if matched {
-            statusLabel.stringValue = loc.s("lab.ok", outcomeLabel)
+            let message = loc.s("lab.ok", outcomeLabel)
+            statusLabel.stringValue = message
             statusLabel.textColor = DevTypeTheme.greenStatus
+            announcement(message)
             DevTypeLog.inject.info(
                 "[Inject] Test Expansion lab OK plan=\(self.planLabel, privacy: .public) outcome=\(outcomeLabel, privacy: .public)"
             )
         } else {
-            statusLabel.stringValue = loc.s("lab.mismatch", outcomeLabel)
+            let message = loc.s("lab.mismatch", outcomeLabel)
+            statusLabel.stringValue = message
             statusLabel.textColor = DevTypeTheme.redBright
+            announcement(message)
             DevTypeLog.inject.error(
                 "[Inject] Test Expansion lab MISMATCH plan=\(self.planLabel, privacy: .public) outcome=\(outcomeLabel, privacy: .public) actualLen=\(actual.count, privacy: .public)"
             )
@@ -507,18 +585,17 @@ private final class LabSession: NSObject {
         auditOutcomeRow?.setAccessibilityValue(label)
     }
 
-    @objc func close() {
-        if let closeObserver {
-            NotificationCenter.default.removeObserver(closeObserver)
-            self.closeObserver = nil
-        }
-        if let host = hostWindow, let panel, panel.isSheet {
-            host.endSheet(panel)
-        }
-        panel?.close()
-        panel = nil
+    func cleanup() {
+        isDismissed = true
+        window = nil
         textView = nil
         statusLabel = nil
-        retainSelf = nil
+        closeButton = nil
+        auditRows = []
+    }
+
+    @objc func close() {
+        guard !isDismissed else { return }
+        onDismiss()
     }
 }
