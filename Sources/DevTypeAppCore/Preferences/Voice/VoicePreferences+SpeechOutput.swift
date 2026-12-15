@@ -298,11 +298,6 @@ extension VoicePreferencesViewController {
             } else {
                 voiceSpeechVoicePopup.selectItem(at: 0)
             }
-        case .success(let outcome) where outcome.shouldClearPersistedPreference:
-            if let removedID = outcome.removedVoiceIdentifier, storedVoiceID == removedID {
-                VoicePreferences.speechVoiceIdentifier = nil
-            }
-            voiceSpeechVoicePopup.selectItem(at: 0)
         case .success, .failure:
             voiceSpeechVoicePopup.selectItem(at: 0)
         }
@@ -376,6 +371,13 @@ extension VoicePreferencesViewController {
 
     // MARK: - Actions
 
+    func notifySpeechSliderPreferenceChanged(eventType: NSEvent.EventType? = NSApp?.currentEvent?.type) {
+        guard eventType != .leftMouseDown && eventType != .leftMouseDragged else {
+            return
+        }
+        NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+    }
+
     @objc func voiceSpeechEnabledSwitchChanged(_ sender: NSSwitch) {
         let isEnabled = sender.state == .on
         VoicePreferences.isSpeechSynthesisEnabled = isEnabled
@@ -383,25 +385,28 @@ extension VoicePreferencesViewController {
             stopSpeechPreview()
         }
         applySpeechEnabledPresentation(isEnabled: isEnabled)
+        NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
     }
 
     @objc func voiceSpeechVoicePopupChanged(_ sender: NSPopUpButton) {
         let selectedIdentifier = sender.selectedItem?.representedObject as? String
-        guard let resolvedID = speechSynthesizer.resolveVoiceIdentifier(
+        if let resolvedID = speechSynthesizer.resolveVoiceIdentifier(
             selectedIdentifier,
             in: voiceSpeechAvailableVoices
-        ) else {
+        ) {
+            VoicePreferences.speechVoiceIdentifier = resolvedID
+        } else {
             VoicePreferences.speechVoiceIdentifier = nil
             if sender.numberOfItems > 0 {
                 sender.selectItem(at: 0)
             }
-            return
         }
-        VoicePreferences.speechVoiceIdentifier = resolvedID
+        NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
     }
 
     @objc func voiceSpeechAutoDetectLanguageChanged() {
         VoicePreferences.isAutoDetectSpeechLanguageEnabled = voiceSpeechAutoDetectLanguageSwitch.state == .on
+        NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
     }
 
     @objc func voiceSpeechRatePresetChanged(_ sender: NSSegmentedControl) {
@@ -413,6 +418,7 @@ extension VoicePreferencesViewController {
         voiceSpeechRateSlider.doubleValue = Double(clamped)
         voiceSpeechRateValueLabel.stringValue = Self.formatSpeechRate(clamped)
         syncSpeechRatePresetSelection(for: clamped)
+        NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
     }
 
     @objc func voiceSpeechRateSliderChanged(_ sender: NSSlider) {
@@ -421,6 +427,7 @@ extension VoicePreferencesViewController {
         sender.doubleValue = Double(clamped)
         voiceSpeechRateValueLabel.stringValue = Self.formatSpeechRate(clamped)
         syncSpeechRatePresetSelection(for: clamped)
+        notifySpeechSliderPreferenceChanged()
     }
 
     @objc func voiceSpeechPitchSliderChanged(_ sender: NSSlider) {
@@ -428,6 +435,7 @@ extension VoicePreferencesViewController {
         let clamped = VoicePreferences.speechPitch
         sender.doubleValue = Double(clamped)
         voiceSpeechPitchValueLabel.stringValue = Self.formatSpeechPitch(clamped)
+        notifySpeechSliderPreferenceChanged()
     }
 
     @objc func voiceSpeechVolumeSliderChanged(_ sender: NSSlider) {
@@ -435,6 +443,7 @@ extension VoicePreferencesViewController {
         let clamped = VoicePreferences.speechVolume
         sender.doubleValue = Double(clamped)
         voiceSpeechVolumeValueLabel.stringValue = Self.formatSpeechVolume(clamped)
+        notifySpeechSliderPreferenceChanged()
     }
 
     @objc func voiceSpeechPreviewButtonTapped() {
@@ -457,9 +466,6 @@ extension VoicePreferencesViewController {
         case .success(let outcome) where outcome.reason == .explicit:
             resolvedVoiceID = outcome.voice.identifier
         case .success(let outcome) where outcome.shouldClearPersistedPreference:
-            if let removedID = outcome.removedVoiceIdentifier, storedVoiceID == removedID {
-                VoicePreferences.speechVoiceIdentifier = nil
-            }
             voiceSpeechVoicePopup.selectItem(at: 0)
             resolvedVoiceID = nil
         case .success:
@@ -488,5 +494,6 @@ extension VoicePreferencesViewController {
         stopSpeechPreview()
         VoicePreferences.resetSpeechOutputDefaults()
         reloadSpeechOutputControls()
+        NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
     }
 }

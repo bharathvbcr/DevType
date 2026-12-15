@@ -677,16 +677,35 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
         )
     }
 
-    func testReloadClearsRemovedAppleVoicePreferenceButPreservesThirdPartyPolicyViolation() {
+    func testReloadPreservesUninstalledAppleVoicePreferenceButRejectsThirdPartyVoice() {
         let mock = MockSpeechSynthesizer()
         let controller = VoicePreferencesViewController(speechSynthesizer: mock)
         _ = controller.view
 
-        // Stale removed Apple voice self-heals to System Default (nil).
+        var notificationCount = 0
+        let observer = NotificationCenter.default.addObserver(
+            forName: .devTypePreferencesChanged,
+            object: nil,
+            queue: nil
+        ) { _ in
+            notificationCount += 1
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        // An uninstalled synced Apple voice falls back to System Default in the UI and preview
+        // without clearing UserDefaults or triggering a sync write-back.
         VoicePreferences.speechVoiceIdentifier = "com.apple.voice.enhanced.en-US.Removed"
         controller.reload()
-        XCTAssertNil(VoicePreferences.speechVoiceIdentifier)
+        XCTAssertEqual(VoicePreferences.speechVoiceIdentifier, "com.apple.voice.enhanced.en-US.Removed")
         XCTAssertEqual(controller.voiceSpeechVoicePopup.indexOfSelectedItem, 0)
+        XCTAssertEqual(notificationCount, 0)
+
+        controller.voiceSpeechPreviewButtonTapped()
+        XCTAssertEqual(mock.spokenUtterances.count, 1)
+        XCTAssertNil(mock.spokenUtterances.first?.configuration.voiceIdentifier)
+        XCTAssertEqual(VoicePreferences.speechVoiceIdentifier, "com.apple.voice.enhanced.en-US.Removed")
+        XCTAssertEqual(notificationCount, 0)
+        controller.stopSpeechPreview()
 
         // A third-party identifier never reaches the store: #155's sanitizing setter refuses it
         // (and its getter drops a legacy one), so the preview speaks System Default rather than
@@ -698,8 +717,108 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
         XCTAssertEqual(controller.voiceSpeechVoicePopup.indexOfSelectedItem, 0)
 
         controller.voiceSpeechPreviewButtonTapped()
-        XCTAssertEqual(mock.spokenUtterances.count, 1)
-        XCTAssertNil(mock.spokenUtterances.first?.configuration.voiceIdentifier)
+        XCTAssertEqual(mock.spokenUtterances.count, 2)
+        XCTAssertNil(mock.spokenUtterances.last?.configuration.voiceIdentifier)
+    }
+
+    func testSpeechOutputHandlersAndResetPostPreferencesChangedAndDeferContinuousSliderDrags() {
+        let mock = MockSpeechSynthesizer()
+        let controller = VoicePreferencesViewController(speechSynthesizer: mock)
+        _ = controller.view
+        controller.reload()
+
+        var postCount = 0
+        let observer = NotificationCenter.default.addObserver(
+            forName: .devTypePreferencesChanged,
+            object: nil,
+            queue: nil
+        ) { _ in
+            postCount += 1
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        controller.voiceSpeechEnabledSwitch.state = .off
+        controller.voiceSpeechEnabledSwitchChanged(controller.voiceSpeechEnabledSwitch)
+        XCTAssertEqual(postCount, 1)
+
+        controller.voiceSpeechEnabledSwitch.state = .on
+        controller.voiceSpeechEnabledSwitchChanged(controller.voiceSpeechEnabledSwitch)
+        XCTAssertEqual(postCount, 2)
+
+        controller.voiceSpeechVoicePopup.selectItem(at: 1)
+        controller.voiceSpeechVoicePopupChanged(controller.voiceSpeechVoicePopup)
+        XCTAssertEqual(postCount, 3)
+
+        controller.voiceSpeechAutoDetectLanguageSwitch.state = .off
+        controller.voiceSpeechAutoDetectLanguageChanged()
+        XCTAssertEqual(postCount, 4)
+
+        controller.voiceSpeechRatePresetsControl.selectedSegment = 2
+        controller.voiceSpeechRatePresetChanged(controller.voiceSpeechRatePresetsControl)
+        XCTAssertEqual(postCount, 5)
+
+        // Programmatic / non-drag slider events post immediately.
+        controller.voiceSpeechRateSlider.doubleValue = 0.65
+        controller.voiceSpeechRateSliderChanged(controller.voiceSpeechRateSlider)
+        XCTAssertEqual(postCount, 6)
+
+        controller.voiceSpeechPitchSlider.doubleValue = 1.25
+        controller.voiceSpeechPitchSliderChanged(controller.voiceSpeechPitchSlider)
+        XCTAssertEqual(postCount, 7)
+
+        controller.voiceSpeechVolumeSlider.doubleValue = 0.5
+        controller.voiceSpeechVolumeSliderChanged(controller.voiceSpeechVolumeSlider)
+        XCTAssertEqual(postCount, 8)
+
+        // Continuous mouse drag events must not post until drag completion (.leftMouseUp).
+        controller.notifySpeechSliderPreferenceChanged(eventType: .leftMouseDown)
+        controller.notifySpeechSliderPreferenceChanged(eventType: .leftMouseDragged)
+        XCTAssertEqual(postCount, 8)
+        controller.notifySpeechSliderPreferenceChanged(eventType: .leftMouseUp)
+        XCTAssertEqual(postCount, 9)
+
+        controller.voiceSpeechResetButtonTapped()
+        XCTAssertEqual(postCount, 10)
+    }
+
+    func testSyncedPreferencesStoreUpdateRefreshesOpenSpeechControlsAndCleansUpOnDeinit() throws {
+        let tempDir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("devtype-voice-sync-ui-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = SyncedPreferencesStore(defaults: .standard, localDirectory: tempDir)
+        let mock = MockSpeechSynthesizer()
+        var controller: VoicePreferencesViewController? = VoicePreferencesViewController(
+            speechSynthesizer: mock,
+            syncedPreferencesStore: store
+        )
+        _ = controller?.view
+        controller?.reload()
+
+        store.applySnapshot(
+            SyncedPreferencesSnapshot(
+                speechSynthesisEnabled: false,
+                speechVoiceIdentifier: "com.apple.voice.ja-JP.Kyoko",
+                speechAutoDetectLanguage: false,
+                speechRate: 0.75,
+                speechPitch: 1.4,
+                speechVolume: 0.35
+            ),
+            persistToDisk: false
+        )
+
+        XCTAssertEqual(controller?.voiceSpeechEnabledSwitch.state, .off)
+        XCTAssertEqual(controller?.voiceSpeechVoicePopup.indexOfSelectedItem, 2)
+        XCTAssertEqual(controller?.voiceSpeechAutoDetectLanguageSwitch.state, .off)
+        XCTAssertEqual(controller?.voiceSpeechRateValueLabel.stringValue, "1.50x")
+        XCTAssertEqual(controller?.voiceSpeechPitchValueLabel.stringValue, "1.40x")
+        XCTAssertEqual(controller?.voiceSpeechVolumeValueLabel.stringValue, "35%")
+
+        // Releasing the controller removes its listener cleanly.
+        controller = nil
+        store.applySnapshot(SyncedPreferencesSnapshot(speechSynthesisEnabled: true), persistToDisk: false)
+        XCTAssertTrue(VoicePreferences.isSpeechSynthesisEnabled)
     }
 
     func testAutoDetectLanguageTogglePersistsAcrossReloadsAndResetsToDefault() {
