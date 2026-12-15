@@ -439,6 +439,29 @@ enum UpdateFlow {
 
     // MARK: - Rollback
 
+    /// Displays a concise recovery notice after the detached relaunch watchdog automatically
+    /// restored the previous verified bundle.
+    static func presentAutomaticRollbackNotice(
+        _ info: AutomaticRollbackInfo,
+        window: NSWindow? = nil
+    ) {
+        let title = loc.s("updates.autoRollback.title")
+        let message: String
+        if let failed = info.failedVersion, !failed.isEmpty,
+           let restored = info.restoredVersion, !restored.isEmpty {
+            message = loc.s("updates.autoRollback.messageWithVersions", failed, restored)
+        } else if let restored = info.restoredVersion, !restored.isEmpty {
+            message = loc.s("updates.autoRollback.messageRestoredOnly", restored)
+        } else {
+            message = loc.s("updates.autoRollback.messageGeneric")
+        }
+        DevTypeAlert.warn(
+            title: title,
+            message: message,
+            window: window
+        )
+    }
+
     /// Prompts for confirmation and restores the verified rollback backup, then relaunches.
     static func rollbackToPreviousVersion(
         backup: PreviousBackupInfo,
