@@ -82,6 +82,9 @@ final class RecoveredDictationWindowController: NSWindowController {
     private let capturedTargetApp: NSRunningApplication?
     private let preflightEvaluator: () -> VoiceRecoveryInsertPreflight
     private let onInsertAction: (@MainActor (RecoverableVoiceSession, String) -> Void)?
+    private let announcer: (String, NSAccessibilityPriorityLevel) -> Void
+    private let discardHandler: (RecoverableVoiceSession) -> Bool
+    private let removeActivityEventHandler: (UUID) -> Void
 
     /// Internal so the AppKit/SwiftUI contract can be exercised without scanning or mutating the
     /// real recovery directory. Production construction remains centralized in `show`.
@@ -92,7 +95,16 @@ final class RecoveredDictationWindowController: NSWindowController {
         preflightEvaluator: @escaping () -> VoiceRecoveryInsertPreflight = {
             VoiceRecoveryInsertPreflight.evaluate()
         },
-        onInsert: (@MainActor (RecoverableVoiceSession, String) -> Void)? = nil
+        onInsert: (@MainActor (RecoverableVoiceSession, String) -> Void)? = nil,
+        announcer: @escaping (String, NSAccessibilityPriorityLevel) -> Void = { message, priority in
+            DevTypeAccessibility.announce(message, priority: priority)
+        },
+        discardHandler: @escaping (RecoverableVoiceSession) -> Bool = {
+            VoiceRecoveryService.shared.discard($0)
+        },
+        removeActivityEventHandler: @escaping (UUID) -> Void = {
+            _ = ActivityHistoryStore.shared.remove(id: $0)
+        }
     ) {
         self.session = session
         self.activityEventID = activityEventID
@@ -100,6 +112,9 @@ final class RecoveredDictationWindowController: NSWindowController {
         self.preflightEvaluator = preflightEvaluator
         self.onInsertAction = onInsert
         self.text = VoiceRecoveryService.recoveredText(session)
+        self.announcer = announcer
+        self.discardHandler = discardHandler
+        self.removeActivityEventHandler = removeActivityEventHandler
         let presentation = RecoveredDictationPresentation(
             characterCount: text.count,
             recordedAt: session.snapshot.createdAt,
@@ -250,22 +265,28 @@ final class RecoveredDictationWindowController: NSWindowController {
             style: .warning,
             window: window
         ) { [weak self] in
-            guard let self else { return }
-            guard VoiceRecoveryService.shared.discard(self.session) else {
-                DevTypeAlert.warn(
-                    title: self.loc.s("activity.recovery.deleteFailed.title"),
-                    message: self.loc.s("activity.recovery.deleteFailed.message"),
-                    window: self.window
-                )
-                return
-            }
-            if let activityEventID = self.activityEventID {
-                _ = ActivityHistoryStore.shared.remove(id: activityEventID)
-            } else {
-                Self.removeActivityEvents(for: self.session.id)
-            }
-            self.close()
+            self?.performConfirmedDeletion()
         }
+    }
+
+    @discardableResult
+    func performConfirmedDeletion() -> Bool {
+        guard discardHandler(session) else {
+            DevTypeAlert.warn(
+                title: loc.s("activity.recovery.deleteFailed.title"),
+                message: loc.s("activity.recovery.deleteFailed.message"),
+                window: window
+            )
+            return false
+        }
+        if let activityEventID {
+            removeActivityEventHandler(activityEventID)
+        } else {
+            Self.removeActivityEvents(for: session.id)
+        }
+        announcer(loc.s("activity.recovery.announced.deleted"), .medium)
+        close()
+        return true
     }
 
     @objc private func closeWindow() { close() }

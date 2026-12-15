@@ -122,6 +122,9 @@
 "ax.announce.expansion.secureInputResumed" = "확장이 다시 시작되었습니다";
 "ax.announce.expansion.mutedAppPaused" = "이 앱에서는 확장이 음소거되었습니다";
 "ax.announce.expansion.mutedAppResumed" = "이 앱에서 확장이 활성화되었습니다";
+"ax.manager.density" = "행 간격";
+"ax.announce.fillin.draftCleared" = "초안을 지웠습니다. 기본값을 복원했습니다.";
+"ax.announce.editor.tagRejected" = "태그를 추가할 수 없습니다. 쉼표 없이 고유한 태그를 입력하세요.";
 "onboarding.title" = "DevType 설정";
 "onboarding.subtitle" = "권한을 허용하여 즉시 확장을 사용하세요";
 "onboarding.step" = "%d / %d 단계";
@@ -365,6 +368,7 @@
 "permission.dragCompanion.granted.instruction" = "권한이 활성화되었습니다. 도우미를 닫는 중…";
 "permission.dragCompanion.revealInFinder" = "Finder에서 보기";
 "permission.dragCompanion.copyAppPath" = "앱 경로 복사";
+"permission.dragCompanion.copiedAppPath" = "앱 경로를 복사했습니다";
 "permission.dragCompanion.close" = "닫기";
 "permission.dragCompanion.dragHelp" = "DevType.app을 시스템 설정 목록으로 드래그하거나 Space 또는 Return 키를 눌러 Finder에서 표시합니다.";
 "permission.dragCompanion.relocated.dragHelp" = "드래그를 사용하려면 DevType.app을 /Applications로 이동한 뒤 다시 실행하세요";

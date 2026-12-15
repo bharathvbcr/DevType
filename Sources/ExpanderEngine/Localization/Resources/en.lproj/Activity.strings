@@ -331,6 +331,7 @@
 "activity.recovery.deleteFailed.message" = "The retained voice session could not be removed. It remains available for review.";
 "activity.recovery.unavailable.title" = "Dictation No Longer Available";
 "activity.recovery.unavailable.message" = "The retained voice session was already removed, so this activity item was cleared.";
+"activity.recovery.announced.deleted" = "Recovered dictation deleted";
 "menu.recentActivity" = "Recent Activity…";
 
 /* AX Diagnostic Checklist */
@@ -423,3 +424,4 @@
 "diagnostics.crashes.item" = "%@ — %@ (%@)";
 "diagnostics.crashes.export" = "Export Bundle…";
 "diagnostics.crashes.inspect" = "Inspect & Report…";
+"menu.focusVoiceHUD" = "Focus Voice HUD";

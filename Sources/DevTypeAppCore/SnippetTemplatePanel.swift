@@ -70,7 +70,7 @@ enum SnippetTemplatePanel {
 
 // MARK: - Controller
 
-private final class SnippetTemplateController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
+final class SnippetTemplateController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
     private enum Row {
         case header(String)
         case template(SnippetTemplate)
@@ -79,7 +79,7 @@ private final class SnippetTemplateController: NSViewController, NSTableViewData
     private let loc: LocalizationManager
     private let onFinish: (SnippetTemplate?) -> Void
     private let rows: [Row]
-    private let tableView = NSTableView()
+    let tableView = NSTableView()
     private var cancelButton: CapsuleButton?
     private var useButton: CapsuleButton?
     private let keyViewLoopCoordinator = KeyViewLoopCoordinator()
@@ -274,6 +274,7 @@ private final class SnippetTemplateController: NSViewController, NSTableViewData
                 label.trailingAnchor.constraint(equalTo: wrap.trailingAnchor, constant: -8),
                 label.bottomAnchor.constraint(equalTo: wrap.bottomAnchor, constant: -2)
             ])
+            wrap.dtApplyRowAccessibility(RowAccessibilityDescriptor(role: .staticText, label: title))
             return wrap
 
         case .template(let template):
@@ -350,6 +351,11 @@ private final class TemplateRowView: NSTableCellView {
             weight: .semibold,
             color: isAI ? DevTypeTheme.statusBlue : DevTypeTheme.textSecondary
         )
-        setAccessibilityLabel("\(title), \(trigger)")
+        dtApplyRowAccessibility(
+            RowAccessibilityDescriptor(
+                role: .row,
+                label: "\(title), \(trigger)"
+            )
+        )
     }
 }

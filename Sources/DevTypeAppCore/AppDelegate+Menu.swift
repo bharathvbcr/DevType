@@ -213,6 +213,15 @@ extension AppDelegate {
         menu.addItem(dictationItem)
         smartDictationMenuItem = dictationItem
 
+        let focusHUDItem = item(
+            loc.s("menu.focusVoiceHUD"),
+            "keyboard",
+            #selector(focusVoiceHUD(_:))
+        )
+        focusHUDItem.isHidden = !voiceHUDIsVisible()
+        menu.addItem(focusHUDItem)
+        focusVoiceHUDMenuItem = focusHUDItem
+
         menu.addItem(item(
             loc.s("menu.dictationHistory"),
             "waveform.badge.magnifyingglass",
@@ -656,6 +665,7 @@ extension AppDelegate {
         pauseResumeSpeakingMenuItem?.keyEquivalent = hotkeyManager.pauseResumeSpeechShortcut?.menuKeyEquivalent ?? ""
         pauseResumeSpeakingMenuItem?.keyEquivalentModifierMask = hotkeyManager.pauseResumeSpeechShortcut?.menuModifierFlags ?? []
         stopSpeakingMenuItem?.isHidden = !statusItemContext.isSpeaking
+        focusVoiceHUDMenuItem?.isHidden = !voiceHUDIsVisible()
         completeSetupMenuItem?.isHidden = !shouldOfferCompleteSetupMenuItem
         undoAIMenuItem?.isHidden = !AIUndoStore.hasUndo
         let presentation = StatusItemPresentation(

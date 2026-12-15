@@ -557,7 +557,7 @@ extension SnippetEditorController {
 
             toolbarRule.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 8),
             toolbarRule.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -8),
-            toolbarRule.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -35),
+            toolbarRule.bottomAnchor.constraint(equalTo: macro.topAnchor, constant: -5),
 
             macro.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 8),
             macro.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -6),

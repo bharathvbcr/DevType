@@ -1,4 +1,5 @@
 import AppKit
+import ObjectiveC
 
 // MARK: - Crimson Glass Design System
 //
@@ -683,18 +684,6 @@ enum DevTypeTheme {
         )
     }
 
-    static func makeLabel(
-        _ text: String,
-        font: NSFont,
-        color: NSColor,
-        wrapping: Bool = false
-    ) -> NSTextField {
-        let label = wrapping ? NSTextField(wrappingLabelWithString: text) : NSTextField(labelWithString: text)
-        label.font = font
-        label.textColor = color
-        return label
-    }
-
     /// The small semibold label above a field. Both editor sheets had a byte-identical
     /// private `caption(_:)`; it is one styling decision, not two.
     static func makeFieldCaption(_ text: String) -> NSTextField {
@@ -783,12 +772,18 @@ class ThemedSurfaceView: NSView, ThemeReactive {
         didSet { applyThemeColors() }
     }
     var onPerformKeyEquivalent: ((NSEvent) -> Bool)?
+    var onDidMoveToWindow: ((NSWindow?) -> Void)?
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if onPerformKeyEquivalent?(event) == true {
             return true
         }
         return super.performKeyEquivalent(with: event)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        onDidMoveToWindow?(window)
     }
 
     override init(frame frameRect: NSRect) {
@@ -1228,10 +1223,11 @@ extension DevTypeTheme {
     /// The app's one focus-ring primitive: draws a consistent, `increaseContrast`-aware ring
     /// inside `bounds` when `view` should show focus.
     ///
-    /// Without a `policy` the ring shows whenever `view` is the window's first responder. A
-    /// `DevTypeFocusRing` policy adds its rules (key window, Full Keyboard Access, a text
-    /// field's field editor) and owns the redraw observers, but painting always happens here,
-    /// so there is one stroke, one geometry and one colour for every control.
+    /// Every control evaluates focus visibility through a `DevTypeFocusRing` policy (key window,
+    /// Full Keyboard Access, and a text field's field editor). Omitting `policy` resolves the
+    /// view's lazily associated `DevTypeFocusRing` via `NSView.dtFocusRing()`, so no control can
+    /// fall back to an unchecked `firstResponder` check while painting always stays centralized
+    /// here with one stroke, one geometry, and one colour.
     /// A `nil` `cornerRadius` draws a full capsule.
     static func drawFocusRing(
         for view: NSView,
@@ -1239,11 +1235,8 @@ extension DevTypeTheme {
         cornerRadius: CGFloat?,
         policy: DevTypeFocusRing? = nil
     ) {
-        if let policy {
-            guard policy.shouldDraw(for: view) else { return }
-        } else {
-            guard view.window?.firstResponder === view else { return }
-        }
+        let resolvedPolicy = policy ?? view.dtFocusRing()
+        guard resolvedPolicy.shouldDraw(for: view) else { return }
         drawFocusRingPath(in: bounds ?? view.bounds, cornerRadius: cornerRadius)
     }
 
@@ -1287,6 +1280,16 @@ final class CapsuleButton: NSButton, ThemeReactive {
     private var hasCustomAccessibilityLabel = false
     private var isSyncingDefaultAccessibilityLabel = false
 
+    /// Optional keyboard shortcut hint rendered separately from `title` so VoiceOver reads
+    /// `title` cleanly as the button label and exposes the shortcut via `accessibilityHelp`.
+    var shortcutHint: String? {
+        didSet {
+            updateShortcutAccessibilityHelp()
+            invalidateIntrinsicContentSize()
+            needsDisplay = true
+        }
+    }
+
     override var title: String {
         didSet {
             // §5.1: keep the AX label in sync with the drawn title unless the caller
@@ -1323,12 +1326,14 @@ final class CapsuleButton: NSButton, ThemeReactive {
 
     init(
         title: String,
+        shortcutHint: String? = nil,
         symbol: String? = nil,
         trailingSymbol: String? = nil,
         style: Style = .secondary,
         target: AnyObject? = nil,
         action: Selector? = nil
     ) {
+        self.shortcutHint = shortcutHint
         self.symbolName = symbol
         self.trailingSymbolName = trailingSymbol
         self.lastSnapshot = ThemeEngine.shared.snapshot
@@ -1345,6 +1350,7 @@ final class CapsuleButton: NSButton, ThemeReactive {
         // report. Without an explicit label VoiceOver announces "button" only.
         setAccessibilityRole(NSAccessibility.Role.button)
         setAccessibilityLabel(title)
+        updateShortcutAccessibilityHelp()
 
         setContentHuggingPriority(.required, for: .vertical)
         setContentHuggingPriority(.required, for: .horizontal)
@@ -1352,6 +1358,14 @@ final class CapsuleButton: NSButton, ThemeReactive {
         setContentCompressionResistancePriority(.required, for: .horizontal)
 
         ThemeEngine.shared.register(self)
+    }
+
+    private func updateShortcutAccessibilityHelp() {
+        if let shortcutHint, !shortcutHint.isEmpty {
+            setAccessibilityHelp(shortcutHint)
+        } else {
+            setAccessibilityHelp(nil)
+        }
     }
 
     @available(*, unavailable)
@@ -1399,6 +1413,13 @@ final class CapsuleButton: NSButton, ThemeReactive {
             .font: resolvedFont
         ])
         var width = textSize.width + lastSnapshot.scaled(30)
+        if let shortcutHint, !shortcutHint.isEmpty {
+            let shortcutFont = lastSnapshot.font(for: .caption2, weight: .medium)
+            let shortcutSize = (shortcutHint as NSString).size(withAttributes: [
+                .font: shortcutFont
+            ])
+            width += lastSnapshot.scaled(6) + shortcutSize.width
+        }
         if symbolImage != nil { width += lastSnapshot.scaled(18) }
         if trailingSymbolImage != nil { width += lastSnapshot.scaled(16) }
         let height = max(lastSnapshot.controlHeight, ceil(textSize.height) + 10)
@@ -1413,14 +1434,25 @@ final class CapsuleButton: NSButton, ThemeReactive {
     override func mouseEntered(with event: NSEvent) { hovering = true }
     override func mouseExited(with event: NSEvent) { hovering = false }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        dtAttachFocusRing()
+    }
+
     override func becomeFirstResponder() -> Bool {
-        needsDisplay = true
-        return super.becomeFirstResponder()
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            dtFocusRingDidBecomeFirstResponder()
+        }
+        return accepted
     }
 
     override func resignFirstResponder() -> Bool {
-        needsDisplay = true
-        return super.resignFirstResponder()
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            dtFocusRingDidResignFirstResponder()
+        }
+        return resigned
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -1496,12 +1528,21 @@ final class CapsuleButton: NSButton, ThemeReactive {
             attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
         }
         let textSize = (title as NSString).size(withAttributes: attributes)
+        let activeShortcut = shortcutHint.flatMap { $0.isEmpty ? nil : $0 }
+        let shortcutFont = lastSnapshot.font(for: .caption2, weight: .medium)
+        let shortcutAttributes: [NSAttributedString.Key: Any] = [
+            .font: shortcutFont,
+            .foregroundColor: textColor.withAlphaComponent(alpha * 0.72)
+        ]
+        let shortcutSize = activeShortcut.map { ($0 as NSString).size(withAttributes: shortcutAttributes) } ?? .zero
+        let shortcutSpacing: CGFloat = activeShortcut == nil ? 0 : lastSnapshot.scaled(6)
         let imageSize = symbolImage?.size ?? .zero
         let trailingSize = trailingSymbolImage?.size ?? .zero
         let spacing: CGFloat = symbolImage == nil ? 0 : 6
         let trailingSpacing: CGFloat = trailingSymbolImage == nil ? 0 : 5
         let combined = textSize.width
             + (symbolImage == nil ? 0 : imageSize.width + spacing)
+            + (activeShortcut == nil ? 0 : shortcutSize.width + shortcutSpacing)
             + (trailingSymbolImage == nil ? 0 : trailingSize.width + trailingSpacing)
         var x = (bounds.width - combined) / 2
         let y = (bounds.height - textSize.height) / 2
@@ -1528,8 +1569,18 @@ final class CapsuleButton: NSButton, ThemeReactive {
             x += imageSize.width + spacing
         }
         (title as NSString).draw(at: NSPoint(x: x, y: y), withAttributes: attributes)
+        x += textSize.width
+        if let activeShortcut {
+            x += shortcutSpacing
+            let shortcutY = (bounds.height - shortcutSize.height) / 2
+            (activeShortcut as NSString).draw(
+                at: NSPoint(x: x, y: shortcutY),
+                withAttributes: shortcutAttributes
+            )
+            x += shortcutSize.width
+        }
         if let trailingSymbolImage {
-            x += textSize.width + trailingSpacing
+            x += trailingSpacing
             let trailingRect = NSRect(
                 x: x,
                 y: (bounds.height - trailingSize.height) / 2,
@@ -1646,14 +1697,25 @@ final class GlassIconButton: NSButton, ThemeReactive {
     override func mouseEntered(with event: NSEvent) { hovering = true }
     override func mouseExited(with event: NSEvent) { hovering = false }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        dtAttachFocusRing()
+    }
+
     override func becomeFirstResponder() -> Bool {
-        needsDisplay = true
-        return super.becomeFirstResponder()
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            dtFocusRingDidBecomeFirstResponder()
+        }
+        return accepted
     }
 
     override func resignFirstResponder() -> Bool {
-        needsDisplay = true
-        return super.resignFirstResponder()
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            dtFocusRingDidResignFirstResponder()
+        }
+        return resigned
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -1908,14 +1970,25 @@ private final class SplitCapsuleSegmentButton: NSButton {
     override func mouseEntered(with event: NSEvent) { hovering = true }
     override func mouseExited(with event: NSEvent) { hovering = false }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        dtAttachFocusRing()
+    }
+
     override func becomeFirstResponder() -> Bool {
-        needsDisplay = true
-        return super.becomeFirstResponder()
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            dtFocusRingDidBecomeFirstResponder()
+        }
+        return accepted
     }
 
     override func resignFirstResponder() -> Bool {
-        needsDisplay = true
-        return super.resignFirstResponder()
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            dtFocusRingDidResignFirstResponder()
+        }
+        return resigned
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -3047,6 +3120,63 @@ extension DevTypeFocusRing: ThemeReactive {
     }
 }
 
+private var dtFocusRingKey: UInt8 = 0
+
+extension NSView {
+    /// Lazily associates a `DevTypeFocusRing` policy with this view so custom borderless
+    /// controls share key-window, Full Keyboard Access, and scroll-into-view behavior
+    /// without duplicating stored policy properties.
+    func dtFocusRing(requiresFullKeyboardAccess: Bool = true) -> DevTypeFocusRing {
+        if let existing = objc_getAssociatedObject(self, &dtFocusRingKey) as? DevTypeFocusRing {
+            return existing
+        }
+        let ring = DevTypeFocusRing(requiresFullKeyboardAccess: requiresFullKeyboardAccess)
+        objc_setAssociatedObject(
+            self,
+            &dtFocusRingKey,
+            ring,
+            .OBJC_ASSOCIATION_RETAIN_NONATOMIC
+        )
+        return ring
+    }
+
+    /// Re-attaches window key observers for this view's associated `DevTypeFocusRing`.
+    /// Call from `viewDidMoveToWindow()`.
+    /// An explicit `requiresFullKeyboardAccess` always wins: if a ring was already created
+    /// lazily (for example by a draw or responder change before the view reached a window)
+    /// with a different policy, it is replaced rather than silently kept.
+    func dtAttachFocusRing(requiresFullKeyboardAccess: Bool = true) {
+        var ring = dtFocusRing(requiresFullKeyboardAccess: requiresFullKeyboardAccess)
+        if ring.requiresFullKeyboardAccess != requiresFullKeyboardAccess {
+            ring = DevTypeFocusRing(requiresFullKeyboardAccess: requiresFullKeyboardAccess)
+            objc_setAssociatedObject(
+                self,
+                &dtFocusRingKey,
+                ring,
+                .OBJC_ASSOCIATION_RETAIN_NONATOMIC
+            )
+        }
+        ring.attach(to: self)
+    }
+
+    /// Scrolls this view into view and redraws its associated `DevTypeFocusRing`.
+    /// Call from `becomeFirstResponder()` after `super.becomeFirstResponder()` succeeds.
+    func dtFocusRingDidBecomeFirstResponder() {
+        dtFocusRing().didBecomeFirstResponder(in: self)
+    }
+
+    /// Redraws this view to clear its associated `DevTypeFocusRing`.
+    /// Call from `resignFirstResponder()` after `super.resignFirstResponder()` succeeds.
+    func dtFocusRingDidResignFirstResponder() {
+        dtFocusRing().didResignFirstResponder(in: self)
+    }
+
+    /// Returns `true` when this view's associated `DevTypeFocusRing` should currently render.
+    var dtIsShowingFocusRing: Bool {
+        dtFocusRing().shouldDraw(for: self)
+    }
+}
+
 // MARK: - §X3 — window frame persistence
 
 extension NSWindow {
@@ -3091,7 +3221,7 @@ final class EmptyStateView: NSView {
     private let badge: IconBadgeView
     private let titleLabel = DevTypeTheme.makeLabel("", style: .body, weight: .semibold, color: DevTypeTheme.textSecondary)
     private let subtitleLabel = DevTypeTheme.makeLabel("", style: .caption2, color: DevTypeTheme.textTertiary, wrapping: true)
-    private let ctaButton = CapsuleButton(title: "", symbol: "plus", style: .primary, target: nil, action: nil)
+    let ctaButton = CapsuleButton(title: "", symbol: "plus", style: .primary, target: nil, action: nil)
 
     /// - Parameters:
     ///   - symbol: the badge glyph. The only thing the two managers disagree about.

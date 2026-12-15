@@ -108,17 +108,24 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
     private var areaSection: NSView!
     private var popupSection: NSView!
     private var partSection: NSView!
+    let announcementCoordinator: VoiceOverAnnouncementCoordinator
+    private lazy var validationFeedback = InlineValidationFeedback(
+        label: warningLabel,
+        coordinator: announcementCoordinator
+    )
 
     init(
         initial: FillInSpec = FillInSpec(),
         isEditing: Bool = false,
         loc: LocalizationManager = .shared,
+        announcementCoordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator(),
         onSave: @escaping (String) -> Void,
         onCancel: @escaping () -> Void
     ) {
         self.initialSpec = initial
         self.isEditing = isEditing
         self.loc = loc
+        self.announcementCoordinator = announcementCoordinator
         self.onSave = onSave
         self.onCancel = onCancel
         self.selectedKind = initial.kind
@@ -277,12 +284,14 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
 
             previewBox.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
             previewBox.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
-            previewBox.heightAnchor.constraint(equalToConstant: 32),
+            previewBox.heightAnchor.constraint(greaterThanOrEqualToConstant: 32),
             previewBox.bottomAnchor.constraint(equalTo: hairline.topAnchor, constant: -12),
 
             tokenPreviewLabel.leadingAnchor.constraint(equalTo: previewBox.leadingAnchor, constant: 10),
             tokenPreviewLabel.trailingAnchor.constraint(equalTo: previewBox.trailingAnchor, constant: -10),
             tokenPreviewLabel.centerYAnchor.constraint(equalTo: previewBox.centerYAnchor),
+            tokenPreviewLabel.topAnchor.constraint(greaterThanOrEqualTo: previewBox.topAnchor, constant: 6),
+            tokenPreviewLabel.bottomAnchor.constraint(lessThanOrEqualTo: previewBox.bottomAnchor, constant: -6),
 
             hairline.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
             hairline.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
@@ -461,11 +470,15 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
             toggleRow.topAnchor.constraint(equalTo: container.topAnchor),
             toggleRow.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             toggleRow.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            toggleRow.heightAnchor.constraint(equalToConstant: 24),
+            toggleRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 24),
             toggleLabel.leadingAnchor.constraint(equalTo: toggleRow.leadingAnchor, constant: 2),
             toggleLabel.centerYAnchor.constraint(equalTo: toggleRow.centerYAnchor),
+            toggleLabel.topAnchor.constraint(greaterThanOrEqualTo: toggleRow.topAnchor, constant: 2),
+            toggleLabel.bottomAnchor.constraint(lessThanOrEqualTo: toggleRow.bottomAnchor, constant: -2),
             partIncludeSwitch.trailingAnchor.constraint(equalTo: toggleRow.trailingAnchor),
             partIncludeSwitch.centerYAnchor.constraint(equalTo: toggleRow.centerYAnchor),
+            partIncludeSwitch.topAnchor.constraint(greaterThanOrEqualTo: toggleRow.topAnchor),
+            partIncludeSwitch.bottomAnchor.constraint(lessThanOrEqualTo: toggleRow.bottomAnchor),
 
             contentCaption.topAnchor.constraint(equalTo: toggleRow.bottomAnchor, constant: 8),
             contentCaption.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 2),
@@ -572,8 +585,7 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
                 "fillin.builder.partWarning",
                 FillInBuilder.reservedContentMarkers.joined(separator: ", ")
             )
-            warningLabel.stringValue = warning
-            warningLabel.isHidden = false
+            validationFeedback.showError(warning, priority: .high, deduplicate: true)
             saveButton.isEnabled = false
             tokenPreviewLabel.stringValue = warning
             tokenPreviewLabel.textColor = DevTypeTheme.accentBright
@@ -581,8 +593,7 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
             return
         }
 
-        warningLabel.stringValue = ""
-        warningLabel.isHidden = true
+        validationFeedback.clear()
         saveButton.isEnabled = true
         updateKeyViewLoop()
 
@@ -609,6 +620,7 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
     @objc func saveTapped() {
         let spec = currentSpec
         guard let token = try? spec.buildToken() else {
+            validationFeedback.coordinator.reset(clearHistory: true)
             refreshState()
             return
         }

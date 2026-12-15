@@ -120,7 +120,7 @@ extension SnippetEditorController {
         let showMarkdown = !(plainChip?.isOn ?? true)
         markdownBar?.isHidden = !showMarkdown
         markdownBarRule?.isHidden = !showMarkdown
-        markdownBarHeightConstraint?.constant = showMarkdown ? 28 : 0
+        markdownBarHeightConstraint?.constant = showMarkdown ? max(28, ThemeEngine.shared.snapshot.scaled(28)) : 0
         if !showMarkdown, isMarkdownPreviewActive {
             isMarkdownPreviewActive = false
             applyMarkdownPreviewVisibility()
@@ -290,15 +290,19 @@ final class MarkdownIconButton: NSButton {
     }
 }
 
-final class MarkdownPreviewToggleButton: NSButton {
+final class MarkdownPreviewToggleButton: NSButton, ThemeReactive {
     private let symbolName: String
     private var hovering = false { didSet { needsDisplay = true } }
     private let focusRing = DevTypeFocusRing()
+    private var lastSnapshot: ThemeSnapshot = ThemeEngine.shared.snapshot
     var isShowingFocusRing: Bool { focusRing.shouldDraw(for: self) }
+    var isShowingNonColorIndicator: Bool { lastSnapshot.differentiateWithoutColor && isOn }
+    var activeBorderWidth: CGFloat { isOn ? lastSnapshot.strongBorderWidth : lastSnapshot.borderWidth }
     func setHoveringForTesting(_ value: Bool) { hovering = value }
     var isOn: Bool = false {
         didSet {
             setAccessibilityValue(isOn ? 1 : 0)
+            invalidateIntrinsicContentSize()
             needsDisplay = true
         }
     }
@@ -314,20 +318,32 @@ final class MarkdownPreviewToggleButton: NSButton {
         focusRingType = .none
         translatesAutoresizingMaskIntoConstraints = false
         setContentHuggingPriority(.required, for: .horizontal)
+        setContentHuggingPriority(.required, for: .vertical)
         setContentCompressionResistancePriority(.required, for: .horizontal)
+        setContentCompressionResistancePriority(.required, for: .vertical)
         setAccessibilityRole(NSAccessibility.Role.checkBox)
         setAccessibilityLabel(title)
         setAccessibilityValue(0)
+        ThemeEngine.shared.register(self)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    private var titleFont: NSFont { DevTypeTheme.font(.micro, .semibold) }
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        lastSnapshot = snapshot
+        invalidateIntrinsicContentSize()
+        needsDisplay = true
+    }
+
+    private var titleFont: NSFont { lastSnapshot.font(for: .micro, weight: .semibold) }
 
     override var intrinsicContentSize: NSSize {
-        let titleWidth = (title as NSString).size(withAttributes: [.font: titleFont]).width
-        return NSSize(width: ceil(8 + 11 + 4 + titleWidth + 8), height: 20)
+        let titleSize = (title as NSString).size(withAttributes: [.font: titleFont])
+        let iconSlot = lastSnapshot.scaled(11)
+        let indicatorWidth: CGFloat = isShowingNonColorIndicator ? lastSnapshot.scaled(10) + 4 : 0
+        let height = max(20, ceil(titleSize.height) + 7)
+        return NSSize(width: ceil(8 + indicatorWidth + iconSlot + 4 + titleSize.width + 8), height: height)
     }
 
     override func updateTrackingAreas() {
@@ -365,29 +381,53 @@ final class MarkdownPreviewToggleButton: NSButton {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let rect = bounds.insetBy(dx: 0.5, dy: 0.5)
+        let lineWidth = activeBorderWidth
+        let inset = lineWidth / 2
+        let rect = bounds.insetBy(dx: inset, dy: inset)
         let path = NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6)
         if isOn {
             DevTypeTheme.accent.withAlphaComponent(hovering ? 0.34 : 0.24).setFill()
             path.fill()
-            DevTypeTheme.accent.withAlphaComponent(0.65).setStroke()
-            path.lineWidth = 1
+            if lastSnapshot.increaseContrast {
+                DevTypeTheme.accentBright.setStroke()
+            } else {
+                DevTypeTheme.accent.withAlphaComponent(0.65).setStroke()
+            }
+            path.lineWidth = lineWidth
             path.stroke()
         } else if hovering {
             DevTypeTheme.subtleControlFillHover.setFill()
             path.fill()
-            DevTypeTheme.hairline.setStroke()
-            path.lineWidth = 1
+            (lastSnapshot.increaseContrast ? DevTypeTheme.textPrimary : DevTypeTheme.hairline).setStroke()
+            path.lineWidth = lineWidth
             path.stroke()
         } else {
-            DevTypeTheme.hairline.setStroke()
-            path.lineWidth = 1
+            (lastSnapshot.increaseContrast ? DevTypeTheme.textSecondary : DevTypeTheme.hairline).setStroke()
+            path.lineWidth = lineWidth
             path.stroke()
         }
 
         let fg = isOn ? DevTypeTheme.accentBright : (hovering ? DevTypeTheme.textPrimary : DevTypeTheme.textSecondary)
         var x: CGFloat = 8
-        if let icon = DevTypeTheme.tintedSymbol(symbolName, size: 10, weight: .semibold, color: fg) {
+        if isShowingNonColorIndicator,
+           let checkIcon = DevTypeTheme.tintedSymbol("checkmark", size: lastSnapshot.scaled(9), weight: .bold, color: fg) {
+            checkIcon.draw(
+                in: NSRect(
+                    x: x,
+                    y: (bounds.height - checkIcon.size.height) / 2,
+                    width: checkIcon.size.width,
+                    height: checkIcon.size.height
+                ),
+                from: .zero,
+                operation: .sourceOver,
+                fraction: 1.0,
+                respectFlipped: true,
+                hints: nil
+            )
+            x += lastSnapshot.scaled(10) + 4
+        }
+        let iconSlot = lastSnapshot.scaled(11)
+        if let icon = DevTypeTheme.tintedSymbol(symbolName, size: lastSnapshot.scaled(10), weight: .semibold, color: fg) {
             icon.draw(
                 in: NSRect(
                     x: x,
@@ -402,7 +442,7 @@ final class MarkdownPreviewToggleButton: NSButton {
                 hints: nil
             )
         }
-        x += 11 + 4
+        x += iconSlot + 4
         let attrs: [NSAttributedString.Key: Any] = [.font: titleFont, .foregroundColor: fg]
         let size = (title as NSString).size(withAttributes: attrs)
         (title as NSString).draw(

@@ -164,3 +164,12 @@
 "ai.palette.saveCommand" = "Save Command…";
 "ai.hotkey.missing.title" = "AI Command Unavailable";
 "ai.hotkey.missing.message" = "The AI snippet bound to this shortcut was deleted or disabled. Remove or rebind it in Preferences → Hotkeys.";
+"ai.preview.copied" = "Copied";
+"ai.preview.diff.hunk.badge" = "Change %d of %d";
+"ai.preview.diff.hunk.axInsertion" = "Change %d of %d. Added: %@";
+"ai.preview.diff.hunk.axDeletion" = "Change %d of %d. Removed: %@";
+"ai.preview.diff.hunk.axReplacement" = "Change %d of %d. Removed: %@. Added: %@";
+"ai.panel.searchLabel" = "Search AI transforms";
+"ai.panel.customPromptLabel" = "Custom AI instruction";
+"ai.undo.restored" = "Restored original text";
+"ai.undo.empty" = "Nothing to undo";
