@@ -119,7 +119,20 @@ extension SnippetManagerViewController {
         }
     }
 
-    func rebuildKeyViewLoop() {
+    func attachFocusManager(to window: NSWindow) {
+        focusManager.attach(
+            to: window,
+            rootView: view,
+            preferredInitialFirstResponder: { [weak self] in
+                self?.tableView
+            },
+            sectionsProvider: { [weak self] in
+                self?.focusSections() ?? []
+            }
+        )
+    }
+
+    func focusSections() -> [[NSView]] {
         var chain: [NSView] = [densityControl, sortPopup, filterField]
         if let secrets = keyLoopSecretsButton { chain.append(secrets) }
         if let settings = keyLoopSettingsButton { chain.append(settings) }
@@ -132,18 +145,39 @@ extension SnippetManagerViewController {
             }
         }
         chain.append(tableView)
-        if bulkBar.isHidden {
-            if let add = keyLoopAddSnippetButton { chain.append(add) }
-            if let edit = keyLoopEditSnippetButton { chain.append(edit) }
-            if let delete = keyLoopDeleteSnippetButton { chain.append(delete) }
-            if let stats = keyLoopStatsButton { chain.append(stats) }
-            if let utility = keyLoopUtilityOverflowButton { chain.append(utility) }
-        } else {
-            if let overflow = bulkOverflowButton { chain.append(overflow) }
-            if let selectAll = keyLoopBulkSelectAllButton { chain.append(selectAll) }
-            if let delete = keyLoopBulkDeleteButton { chain.append(delete) }
+        if let cta = emptyState.focusableCTAButton {
+            chain.append(cta)
         }
-        listErgonomics.connectKeyViewLoop(chain, emptyState: emptyState, after: tableView)
+
+        var standardActions: [NSView] = []
+        if let add = keyLoopAddSnippetButton {
+            standardActions.append(add.primaryButton)
+            standardActions.append(add.disclosureButton)
+        }
+        if let edit = keyLoopEditSnippetButton { standardActions.append(edit) }
+        if let delete = keyLoopDeleteSnippetButton { standardActions.append(delete) }
+        if let stats = keyLoopStatsButton { standardActions.append(stats) }
+        if let utility = keyLoopUtilityOverflowButton { standardActions.append(utility) }
+
+        var bulkActions: [NSView] = []
+        if let overflow = bulkOverflowButton { bulkActions.append(overflow) }
+        if let selectAll = keyLoopBulkSelectAllButton { bulkActions.append(selectAll) }
+        if let delete = keyLoopBulkDeleteButton { bulkActions.append(delete) }
+
+        return [chain, standardActions, bulkActions]
+    }
+
+    func rebuildKeyViewLoop() {
+        focusManager.configure(
+            window: view.window,
+            rootView: view,
+            preferredInitialFirstResponder: { [weak self] in
+                self?.tableView
+            },
+            sectionsProvider: { [weak self] in
+                self?.focusSections() ?? []
+            }
+        )
     }
 
     @objc func filterChipTapped(_ sender: NSButton) {

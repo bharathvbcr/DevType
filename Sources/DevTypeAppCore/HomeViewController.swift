@@ -82,6 +82,9 @@ final class HomeViewController: NSViewController {
     private var liveStatusRefreshScheduled = false
     /// Counting seam for tests verifying live-status coalescing and hidden-view skipping.
     private(set) var refreshCount = 0
+    /// Invoked after dynamic stacks (checklist rows, starter trigger chips, top/recent snippet
+    /// rows) are rebuilt so a hosting `WindowFocusManager` can coalesce a key-view loop rebuild.
+    var onViewHierarchyDidChange: (() -> Void)?
 
     init(
         store: SnippetStore = .shared,
@@ -1314,6 +1317,7 @@ final class HomeViewController: NSViewController {
             checklistRowsStack.addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: checklistRowsStack.widthAnchor).isActive = true
         }
+        onViewHierarchyDidChange?()
     }
 
     private func aiReadinessSubtitle() -> String {
@@ -1421,6 +1425,7 @@ final class HomeViewController: NSViewController {
                 scratchField.placeholderString = loc.s("home.try.placeholder.triggers", triggerList)
             }
         }
+        onViewHierarchyDidChange?()
     }
 
     private static func shortcutBadgeText(
@@ -1467,6 +1472,7 @@ final class HomeViewController: NSViewController {
             empty.translatesAutoresizingMaskIntoConstraints = false
             stack.addArrangedSubview(empty)
             empty.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+            onViewHierarchyDidChange?()
             return
         }
 
@@ -1481,6 +1487,7 @@ final class HomeViewController: NSViewController {
             stack.addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
+        onViewHierarchyDidChange?()
     }
 }
 

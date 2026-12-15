@@ -78,6 +78,7 @@ final class SnippetManagerViewController:
     var filterField = DevTypeTheme.makeSearchField()
     var searchFieldHandoff: SearchFieldTableHandoffDelegate?
     let listErgonomics = ManagerListErgonomics()
+    let focusManager = WindowFocusManager()
     var announcementCoordinator: VoiceOverAnnouncementCoordinator { listErgonomics.announcementCoordinator }
     var hasCompletedInitialLoad = false
     var pendingMutationSelectionClamp = false
@@ -87,7 +88,7 @@ final class SnippetManagerViewController:
     private var addGroupCaptionButtonWidthConstraint: NSLayoutConstraint?
     private var addGroupCaptionButtonHeightConstraint: NSLayoutConstraint?
     var keyLoopNewGroupButton: NSView?
-    var keyLoopAddSnippetButton: NSView?
+    var keyLoopAddSnippetButton: SplitCapsuleButton?
     var keyLoopEditSnippetButton: NSView?
     var keyLoopDeleteSnippetButton: NSView?
     var keyLoopStatsButton: NSView?
@@ -740,9 +741,17 @@ final class SnippetManagerViewController:
         )
         searchFieldHandoff = handoff
         filterField.delegate = handoff
-        rebuildKeyViewLoop()
+        mainView.onDidMoveToWindow = { [weak self] window in
+            guard let self else { return }
+            if let window {
+                self.attachFocusManager(to: window)
+            } else {
+                self.focusManager.detach()
+            }
+        }
 
         self.view = mainView
+        rebuildKeyViewLoop()
     }
 
     /// A compact pull-down preserves every secondary action without forcing translated
@@ -823,12 +832,16 @@ final class SnippetManagerViewController:
 
     override func viewWillAppear() {
         super.viewWillAppear()
+        if let window = view.window {
+            attachFocusManager(to: window)
+        }
         // §4.5: `incrementUsage` no longer fires store listeners, so the `×N`
         // column is refreshed on appearance rather than waiting for a push.
         applyFilterAndReloadTable()
     }
 
     deinit {
+        focusManager.detach()
         filterDebounce?.cancel()
         listErgonomics.resetAnnouncements()
         if let token = listenerToken {

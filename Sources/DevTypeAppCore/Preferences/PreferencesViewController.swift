@@ -619,6 +619,10 @@ final class PreferencesViewController: NSViewController {
     private func makeScrollingPane(for tab: PreferencesTab) -> NSView {
         guard let controller = paneController(for: tab) else {
             let homeVC = HomeViewController(store: store, hotkeyManager: hotkeyManager)
+            homeVC.onViewHierarchyDidChange = { [weak self] in
+                guard let self, self.selectedTab == .home else { return }
+                self.focusManager.scheduleRebuild()
+            }
             homeViewController = homeVC
             addChild(homeVC)
             let homeView = homeVC.view
@@ -626,6 +630,12 @@ final class PreferencesViewController: NSViewController {
             // constraint-managed host just like every other Preferences pane.
             homeView.translatesAutoresizingMaskIntoConstraints = false
             return homeView
+        }
+        if let statsController = controller as? StatsPreferencesViewController {
+            statsController.onViewHierarchyDidChange = { [weak self] in
+                guard let self, self.selectedTab == .stats else { return }
+                self.focusManager.scheduleRebuild()
+            }
         }
         // Each tab controller's view is its own scrolling document.
         addChild(controller)
