@@ -664,7 +664,13 @@ final class AccessibleControlPrimitivesTests: XCTestCase {
             XCTAssertTrue(control.dtIsShowingFocusRing, "\(name) must restore focus ring when window becomes key")
 
             DevTypeFocusRing.fullKeyboardAccessOverride = false
-            XCTAssertFalse(control.dtIsShowingFocusRing, "\(name) must hide focus ring when Full Keyboard Access is off")
+            if control === recorder {
+                // ShortcutRecorderView is a click-to-record field: its ring must not depend on
+                // Full Keyboard Access, like FocusRingTextField.
+                XCTAssertTrue(control.dtIsShowingFocusRing, "\(name) must keep its focus ring when Full Keyboard Access is off")
+            } else {
+                XCTAssertFalse(control.dtIsShowingFocusRing, "\(name) must hide focus ring when Full Keyboard Access is off")
+            }
             DevTypeFocusRing.fullKeyboardAccessOverride = true
 
             XCTAssertTrue(panel.makeFirstResponder(fallback))
@@ -688,6 +694,40 @@ final class AccessibleControlPrimitivesTests: XCTestCase {
         NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: panel)
         NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: panel)
         RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+    }
+
+    @MainActor
+    func testShortcutRecorderShowsFocusRingForClickFocusWithoutFullKeyboardAccess() throws {
+        _ = NSApplication.shared
+        let panel = makeKeyPanel()
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 120))
+        panel.contentView = root
+        defer { panel.close() }
+
+        DevTypeFocusRing.fullKeyboardAccessOverride = false
+        let recorder = ShortcutRecorderView(shortcut: nil, accessibilityLabel: "Inline search")
+        recorder.frame = NSRect(x: 16, y: 16, width: 200, height: 28)
+        root.addSubview(recorder)
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: panel)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+
+        XCTAssertFalse(recorder.dtFocusRing().requiresFullKeyboardAccess)
+        XCTAssertTrue(panel.makeFirstResponder(recorder))
+        XCTAssertTrue(
+            recorder.dtIsShowingFocusRing,
+            "A click-to-record field must show its focus ring without Full Keyboard Access"
+        )
+    }
+
+    @MainActor
+    func testExplicitFocusRingPolicyReplacesALazilyCreatedDefault() {
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: 40, height: 20))
+        XCTAssertTrue(view.dtFocusRing().requiresFullKeyboardAccess)
+        view.dtAttachFocusRing(requiresFullKeyboardAccess: false)
+        XCTAssertFalse(
+            view.dtFocusRing().requiresFullKeyboardAccess,
+            "An explicit attach policy must win over a ring created lazily with the default"
+        )
     }
 
     @MainActor

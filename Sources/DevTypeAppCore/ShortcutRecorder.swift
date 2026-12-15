@@ -539,7 +539,9 @@ final class ShortcutRecorderView: NSView, ThemeReactive {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        dtAttachFocusRing()
+        // A click-to-record field: like FocusRingTextField, its ring shows for click and
+        // VoiceOver focus too, not only when Full Keyboard Access is on.
+        dtAttachFocusRing(requiresFullKeyboardAccess: false)
     }
 
     override func becomeFirstResponder() -> Bool {

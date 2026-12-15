@@ -3083,8 +3083,21 @@ extension NSView {
 
     /// Re-attaches window key observers for this view's associated `DevTypeFocusRing`.
     /// Call from `viewDidMoveToWindow()`.
+    /// An explicit `requiresFullKeyboardAccess` always wins: if a ring was already created
+    /// lazily (for example by a draw or responder change before the view reached a window)
+    /// with a different policy, it is replaced rather than silently kept.
     func dtAttachFocusRing(requiresFullKeyboardAccess: Bool = true) {
-        dtFocusRing(requiresFullKeyboardAccess: requiresFullKeyboardAccess).attach(to: self)
+        var ring = dtFocusRing(requiresFullKeyboardAccess: requiresFullKeyboardAccess)
+        if ring.requiresFullKeyboardAccess != requiresFullKeyboardAccess {
+            ring = DevTypeFocusRing(requiresFullKeyboardAccess: requiresFullKeyboardAccess)
+            objc_setAssociatedObject(
+                self,
+                &dtFocusRingKey,
+                ring,
+                .OBJC_ASSOCIATION_RETAIN_NONATOMIC
+            )
+        }
+        ring.attach(to: self)
     }
 
     /// Scrolls this view into view and redraws its associated `DevTypeFocusRing`.
