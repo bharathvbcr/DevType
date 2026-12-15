@@ -17,6 +17,9 @@ public struct AbbreviationMatch: Equatable {
     public let matchedText: String
     /// Named and positional regex captures (empty for literal triggers).
     public let captures: [String: String]
+    /// True when the snippet carries URL rules and matched on a cold cache miss (`browserURL == nil`),
+    /// so `processingQueue` must verify the active tab URL before erasing.
+    public let needsURLVerification: Bool
 
     public init(
         snippet: SnippetModel,
@@ -24,7 +27,8 @@ public struct AbbreviationMatch: Equatable {
         terminator: String,
         triggerLength: Int,
         matchedText: String = "",
-        captures: [String: String] = [:]
+        captures: [String: String] = [:],
+        needsURLVerification: Bool = false
     ) {
         self.snippet = snippet
         self.backspaces = backspaces
@@ -32,6 +36,7 @@ public struct AbbreviationMatch: Equatable {
         self.triggerLength = triggerLength
         self.matchedText = matchedText.isEmpty ? snippet.triggerKeyword : matchedText
         self.captures = captures
+        self.needsURLVerification = needsURLVerification
     }
 }
 
@@ -178,7 +183,7 @@ public struct AbbreviationMatcher {
         var uncompilableRegex: [String] = []
         var literalTriggers: [(trigger: String, requiresWordBoundary: Bool)] = []
         for snippet in snippets where snippet.enabled && !snippet.triggerKeyword.isEmpty {
-            if !snippet.includeApps.isEmpty || !snippet.excludeApps.isEmpty {
+            if snippet.hasAnyScope {
                 scoped = true
             }
             // Parameterized triggers are matched by `parameterizedMatcher`, never as literal keys.
@@ -260,7 +265,7 @@ public struct AbbreviationMatcher {
 
     public init(maxLength: Int, exact: [String: SnippetModel], insensitive: [String: SnippetModel]) {
         let isScoped: (SnippetModel) -> Bool = { snippet in
-            !snippet.includeApps.isEmpty || !snippet.excludeApps.isEmpty
+            snippet.hasAnyScope
         }
         let scopedExact = exact.values.contains(where: isScoped)
         let scopedInsensitive = insensitive.values.contains(where: isScoped)
@@ -350,31 +355,32 @@ public struct AbbreviationMatcher {
     /// `lowercased()` copy every time — up to 6 allocations × 64 iterations per keystroke.
     /// Callers now build the key once per iteration and the lowercase copy is only made when the
     /// case-sensitive table misses.
-    private func lookup(_ key: String, bundleID: String?) -> SnippetModel? {
+    private func lookup(_ key: String, scopeContext: ScopeMatchContext) -> SnippetModel? {
         guard hasAppScopedSnippets else {
             if let snippet = exact[key] { return snippet }
             return insensitive[key.lowercased()]
         }
-        return lookupAppScoped(key, bundleID: bundleID)
+        return lookupAppScoped(key, scopeContext: scopeContext)
     }
 
     /// §4.4: same precedence as the fast path (exact before insensitive), but a snippet that does
-    /// not apply to the frontmost app is skipped rather than shadowing the ones that do.
-    private func lookupAppScoped(_ key: String, bundleID: String?) -> SnippetModel? {
+    /// not apply to the frontmost app / window title / browser URL is skipped rather than shadowing
+    /// the ones that do.
+    private func lookupAppScoped(_ key: String, scopeContext: ScopeMatchContext) -> SnippetModel? {
         if let variants = exactVariants[key] {
-            if let hit = variants.first(where: { $0.appliesTo(bundleID: bundleID) }) {
+            if let hit = variants.first(where: { $0.appliesTo(context: scopeContext) }) {
                 return hit
             }
-        } else if let snippet = exact[key], snippet.appliesTo(bundleID: bundleID) {
+        } else if let snippet = exact[key], snippet.appliesTo(context: scopeContext) {
             return snippet
         }
 
         let lowered = key.lowercased()
         if let variants = insensitiveVariants[lowered] {
-            if let hit = variants.first(where: { $0.appliesTo(bundleID: bundleID) }) {
+            if let hit = variants.first(where: { $0.appliesTo(context: scopeContext) }) {
                 return hit
             }
-        } else if let snippet = insensitive[lowered], snippet.appliesTo(bundleID: bundleID) {
+        } else if let snippet = insensitive[lowered], snippet.appliesTo(context: scopeContext) {
             return snippet
         }
         return nil
@@ -436,6 +442,12 @@ public struct AbbreviationMatcher {
     /// §4.4: `bundleID` is the cached frontmost app. `nil` means "unknown", which only matches
     /// snippets that are not restricted to a specific app list.
     public func match(characters chars: [Character], bundleID: String? = nil) -> AbbreviationMatch? {
+        match(characters: chars, scopeContext: ScopeMatchContext(bundleID: bundleID))
+    }
+
+    /// Finds the longest trigger at the buffer suffix that satisfies firing rules and `scopeContext`
+    /// (bundle ID, window title, and browser URL).
+    public func match(characters chars: [Character], scopeContext: ScopeMatchContext) -> AbbreviationMatch? {
         guard !chars.isEmpty,
               maxLength > 0 || !parameterizedMatcher.isEmpty || !compiledRegexEntries.isEmpty
         else { return nil }
@@ -478,14 +490,15 @@ public struct AbbreviationMatcher {
                 // (1) Immediate mode (bare-word or punctuation-started) — fire as soon as trigger ends.
                 if trySuffix {
                     let suffixKey = String(chars[start..<n])
-                    if let snippet = lookup(suffixKey, bundleID: bundleID),
+                    if let snippet = lookup(suffixKey, scopeContext: scopeContext),
                        snippet.resolvedDelimiterMode == .immediate {
                         return AbbreviationMatch(
                             snippet: snippet,
                             backspaces: len,
                             terminator: "",
                             triggerLength: len,
-                            matchedText: suffixKey
+                            matchedText: suffixKey,
+                            needsURLVerification: snippet.requiresDeferredURLVerification(for: scopeContext)
                         )
                     }
                 }
@@ -504,7 +517,7 @@ public struct AbbreviationMatcher {
                     let trailingChar = chars[abbrevEnd]
                     if leftBoundaryOK, hasCustomDelimiterSets || !Self.isWordCharacter(trailingChar) {
                         let innerKey = String(chars[abbrevStart..<abbrevEnd])
-                        if let snippet = lookup(innerKey, bundleID: bundleID),
+                        if let snippet = lookup(innerKey, scopeContext: scopeContext),
                            snippet.resolvedDelimiterMode.requiresDelimiter,
                            isDelimiter(trailingChar, for: snippet) {
                             let terminator = String(trailingChar)
@@ -513,7 +526,8 @@ public struct AbbreviationMatcher {
                                 backspaces: len + terminator.count,
                                 terminator: terminator,
                                 triggerLength: len,
-                                matchedText: innerKey
+                                matchedText: innerKey,
+                                needsURLVerification: snippet.requiresDeferredURLVerification(for: scopeContext)
                             )
                         }
                     }
@@ -523,22 +537,23 @@ public struct AbbreviationMatcher {
 
         // (3) Structured parameterized triggers — always delimiter-terminated and prefix-indexed.
         if !parameterizedMatcher.isEmpty,
-           let parameterized = parameterizedMatcher.match(characters: chars, bundleID: bundleID) {
+           let parameterized = parameterizedMatcher.match(characters: chars, scopeContext: scopeContext) {
             return parameterized
         }
         // (4) Linear-time regex triggers, in library order, only after every structured form missed.
         if !compiledRegexEntries.isEmpty {
-            return matchRegex(characters: chars, bundleID: bundleID)
+            return matchRegex(characters: chars, scopeContext: scopeContext)
         }
         return nil
     }
 
     /// Evaluates compiled linear-time regex triggers in library order after literal triggers miss.
     /// Enforces `AppScoped`, `resolvedDelimiterMode`, and `CompiledDelimiterSet` filtering.
-    private func matchRegex(characters chars: [Character], bundleID: String?) -> AbbreviationMatch? {
+    private func matchRegex(characters chars: [Character], scopeContext: ScopeMatchContext) -> AbbreviationMatch? {
         let n = chars.count
         for entry in compiledRegexEntries {
-            guard entry.snippet.appliesTo(bundleID: bundleID) else { continue }
+            guard entry.snippet.appliesTo(context: scopeContext) else { continue }
+            let needsURLVerification = entry.snippet.requiresDeferredURLVerification(for: scopeContext)
             if entry.delimiterMode == .immediate {
                 if let hit = entry.regex.matchSuffix(in: chars, endIndex: n) {
                     let len = hit.endIndex - hit.startIndex
@@ -548,7 +563,8 @@ public struct AbbreviationMatcher {
                         terminator: "",
                         triggerLength: len,
                         matchedText: hit.matchedText,
-                        captures: hit.captures
+                        captures: hit.captures,
+                        needsURLVerification: needsURLVerification
                     )
                 }
             } else {
@@ -572,7 +588,8 @@ public struct AbbreviationMatcher {
                         terminator: terminator,
                         triggerLength: len,
                         matchedText: hit.matchedText,
-                        captures: hit.captures
+                        captures: hit.captures,
+                        needsURLVerification: needsURLVerification
                     )
                 }
             }

@@ -151,6 +151,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     /// One launch-time escalation per run, not one per observer callback.
     var libraryAlertShown = false
     var activityTransitionTracker = ActivityTransitionTracker()
+    let expansionAnnouncer = ExpansionAccessibilityAnnouncer()
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
         UncleanExitSentinel.noteLaunch()

@@ -191,7 +191,23 @@ public enum LayoutAwareMatcher {
         allowPhysicalFallback: Bool,
         bundleID: String? = nil
     ) -> BufferMatchDecision? {
-        if let m = matcher.match(characters: composedCharacters, bundleID: bundleID) {
+        decide(
+            composedCharacters: composedCharacters,
+            layout: layout,
+            matcher: matcher,
+            allowPhysicalFallback: allowPhysicalFallback,
+            scopeContext: ScopeMatchContext(bundleID: bundleID)
+        )
+    }
+
+    public static func decide(
+        composedCharacters: [Character],
+        layout: LayoutBuffer,
+        matcher: AbbreviationMatcher,
+        allowPhysicalFallback: Bool,
+        scopeContext: ScopeMatchContext
+    ) -> BufferMatchDecision? {
+        if let m = matcher.match(characters: composedCharacters, scopeContext: scopeContext) {
             return BufferMatchDecision(
                 match: m, source: .composed,
                 backspaces: m.backspaces, terminator: m.terminator,
@@ -202,7 +218,7 @@ public enum LayoutAwareMatcher {
         guard allowPhysicalFallback else { return nil }
 
         if !layout.isEmpty,
-           let m = matcher.match(characters: layout.physicalCharacters, bundleID: bundleID) {
+           let m = matcher.match(characters: layout.physicalCharacters, scopeContext: scopeContext) {
             let visible = layout.visibleGraphemeCount(lastKeystrokes: m.backspaces)
             let terminator = m.terminator.isEmpty ? "" : layout.lastComposed()
             // The field shows composed Hangul, not the physical keys that matched — no text to verify.
