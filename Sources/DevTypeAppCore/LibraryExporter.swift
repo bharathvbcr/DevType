@@ -121,7 +121,7 @@ enum LibraryExporter {
         panel.canCreateDirectories = true
         panel.isExtensionHidden = false
 
-        let popup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 240, height: 25), pullsDown: false)
+        let popup = DevTypeTheme.makePopUpButton(frame: NSRect(x: 0, y: 0, width: 240, height: 25))
         for choice in Choice.allCases {
             popup.addItem(withTitle: choice.displayName)
             popup.lastItem?.tag = choice.rawValue

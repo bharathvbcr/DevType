@@ -193,7 +193,7 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
             color: DevTypeTheme.textTertiary
         )
         emptyIconView.imageScaling = .scaleProportionallyUpOrDown
-        emptyIconView.setAccessibilityElement(false)
+        emptyIconView.dtSetAccessibilityElement(false)
 
         emptyLabel.translatesAutoresizingMaskIntoConstraints = false
         emptyLabel.alignment = .center
@@ -377,7 +377,7 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         let lockIcon = NSImageView()
         lockIcon.translatesAutoresizingMaskIntoConstraints = false
         lockIcon.image = DevTypeTheme.tintedSymbol("lock.shield.fill", size: 22, weight: .medium, color: DevTypeTheme.accent)
-        lockIcon.setAccessibilityElement(false)
+        lockIcon.dtSetAccessibilityElement(false)
         secretMaskLabel.translatesAutoresizingMaskIntoConstraints = false
         secretMaskLabel.alignment = .center
         secretNoticeLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -405,6 +405,7 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         imagePreviewView.wantsLayer = true
         imagePreviewView.layer?.cornerRadius = 6
         imagePreviewView.layer?.masksToBounds = true
+        imagePreviewView.dtSetAccessibilityElement(false)
         imagePathLabel.translatesAutoresizingMaskIntoConstraints = false
         imagePathLabel.alignment = .center
         imagePathLabel.lineBreakMode = .byTruncatingMiddle

@@ -108,7 +108,7 @@ final class PalettePreviewPaneView: NSView {
         secretIconView.translatesAutoresizingMaskIntoConstraints = false
         secretIconView.image = DevTypeTheme.tintedSymbol("lock.shield.fill", size: 22, weight: .medium, color: DevTypeTheme.accent)
         secretIconView.imageScaling = .scaleProportionallyUpOrDown
-        secretIconView.setAccessibilityElement(false)
+        secretIconView.dtSetAccessibilityElement(false)
         secretMaskLabel.translatesAutoresizingMaskIntoConstraints = false
         secretMaskLabel.alignment = .center
         secretNoticeLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -130,6 +130,7 @@ final class PalettePreviewPaneView: NSView {
         imagePreviewView.wantsLayer = true
         imagePreviewView.layer?.cornerRadius = 8
         imagePreviewView.layer?.masksToBounds = true
+        imagePreviewView.dtSetAccessibilityElement(false)
         imageNameLabel.translatesAutoresizingMaskIntoConstraints = false
         imageNameLabel.alignment = .center
         imageNameLabel.lineBreakMode = .byTruncatingMiddle

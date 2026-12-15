@@ -244,32 +244,17 @@ final class TestExpansionLabSession: NSObject {
         )
         editorBlock.translatesAutoresizingMaskIntoConstraints = false
 
-        let scroll = NSScrollView()
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        scroll.hasVerticalScroller = true
-        scroll.borderType = .noBorder
-        scroll.drawsBackground = false
-
-        let textView = FormMultilineTextView()
-        textView.isEditable = true
-        textView.isSelectable = true
-        textView.dtBindFont(style: .body, family: .monospaced)
-        textView.textColor = DevTypeTheme.textPrimary
-        textView.backgroundColor = .clear
-        textView.insertionPointColor = DevTypeTheme.accentBright
-        textView.string = ""
-        textView.textContainerInset = NSSize(width: 6, height: 6)
-        textView.minSize = NSSize(width: 0, height: 0)
-        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-        textView.isVerticallyResizable = true
-        textView.isHorizontallyResizable = false
-        textView.autoresizingMask = [.width]
-        textView.textContainer?.containerSize = NSSize(
-            width: scroll.contentSize.width,
-            height: CGFloat.greatestFiniteMagnitude
+        let (scroll, textView) = FormMultilineTextView.makeScrollableEditor(
+            accessibilityLabel: loc.s("lab.caption", planLabel),
+            initialText: "",
+            isEditable: true,
+            isRichText: true,
+            fontStyle: .body,
+            fontFamily: .monospaced,
+            textContainerInset: NSSize(width: 6, height: 6),
+            initialContainerWidth: 0,
+            autohidesScrollers: false
         )
-        textView.textContainer?.widthTracksTextView = true
-        scroll.documentView = textView
         self.textView = textView
 
         editorBlock.addSubview(scroll)
@@ -292,7 +277,6 @@ final class TestExpansionLabSession: NSObject {
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
         self.statusLabel = statusLabel
 
-        textView.setAccessibilityLabel(loc.s("lab.caption", planLabel))
         statusLabel.setAccessibilityLabel(loc.s("window.lab"))
 
         let closeButton = CapsuleButton(

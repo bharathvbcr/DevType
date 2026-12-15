@@ -254,15 +254,15 @@ final class DraggableAppBundleView: NSView, NSDraggingSource {
         iconImageView.image = appIcon
         iconImageView.imageScaling = .scaleProportionallyUpOrDown
         iconImageView.translatesAutoresizingMaskIntoConstraints = false
-        iconImageView.setAccessibilityElement(false)
+        iconImageView.dtSetAccessibilityElement(false)
 
         gripBadge.translatesAutoresizingMaskIntoConstraints = false
-        gripBadge.setAccessibilityElement(false)
+        gripBadge.dtSetAccessibilityElement(false)
 
         nameLabel.translatesAutoresizingMaskIntoConstraints = false
         nameLabel.alignment = .center
         nameLabel.lineBreakMode = .byTruncatingMiddle
-        nameLabel.setAccessibilityElement(false)
+        nameLabel.dtSetAccessibilityElement(false)
 
         tileSurface.addSubview(iconImageView)
         tileSurface.addSubview(gripBadge)

@@ -122,7 +122,20 @@ extension SnippetManagerViewController {
         }
     }
 
-    func rebuildKeyViewLoop() {
+    func attachFocusManager(to window: NSWindow) {
+        focusManager.attach(
+            to: window,
+            rootView: view,
+            preferredInitialFirstResponder: { [weak self] in
+                self?.tableView
+            },
+            sectionsProvider: { [weak self] in
+                self?.focusSections() ?? []
+            }
+        )
+    }
+
+    func focusSections() -> [[NSView]] {
         var chain: [NSView] = [densityControl, sortPopup, filterField]
         if let secrets = keyLoopSecretsButton { chain.append(secrets) }
         if let inspectorToggle = keyLoopInspectorToggleButton { chain.append(inspectorToggle) }
@@ -136,21 +149,42 @@ extension SnippetManagerViewController {
             }
         }
         chain.append(tableView)
+        if let cta = emptyState.focusableCTAButton {
+            chain.append(cta)
+        }
         if isInspectorCurrentlyVisible {
             chain.append(contentsOf: inspectorController.keyLoopControls)
         }
-        if bulkBar.isHidden {
-            if let add = keyLoopAddSnippetButton { chain.append(add) }
-            if let edit = keyLoopEditSnippetButton { chain.append(edit) }
-            if let delete = keyLoopDeleteSnippetButton { chain.append(delete) }
-            if let stats = keyLoopStatsButton { chain.append(stats) }
-            if let utility = keyLoopUtilityOverflowButton { chain.append(utility) }
-        } else {
-            if let overflow = bulkOverflowButton { chain.append(overflow) }
-            if let selectAll = keyLoopBulkSelectAllButton { chain.append(selectAll) }
-            if let delete = keyLoopBulkDeleteButton { chain.append(delete) }
+
+        var standardActions: [NSView] = []
+        if let add = keyLoopAddSnippetButton {
+            standardActions.append(add.primaryButton)
+            standardActions.append(add.disclosureButton)
         }
-        listErgonomics.connectKeyViewLoop(chain, emptyState: emptyState, after: tableView)
+        if let edit = keyLoopEditSnippetButton { standardActions.append(edit) }
+        if let delete = keyLoopDeleteSnippetButton { standardActions.append(delete) }
+        if let stats = keyLoopStatsButton { standardActions.append(stats) }
+        if let utility = keyLoopUtilityOverflowButton { standardActions.append(utility) }
+
+        var bulkActions: [NSView] = []
+        if let overflow = bulkOverflowButton { bulkActions.append(overflow) }
+        if let selectAll = keyLoopBulkSelectAllButton { bulkActions.append(selectAll) }
+        if let delete = keyLoopBulkDeleteButton { bulkActions.append(delete) }
+
+        return [chain, standardActions, bulkActions]
+    }
+
+    func rebuildKeyViewLoop() {
+        focusManager.configure(
+            window: view.window,
+            rootView: view,
+            preferredInitialFirstResponder: { [weak self] in
+                self?.tableView
+            },
+            sectionsProvider: { [weak self] in
+                self?.focusSections() ?? []
+            }
+        )
     }
 
     @objc func filterChipTapped(_ sender: NSButton) {
@@ -382,8 +416,8 @@ extension SnippetManagerViewController {
         lastCommittedTableSelection = tableView.selectedRowIndexes
         lastCommittedSidebarSelection = sidebarSelection
         syncInspectorToSelection(reconcilingExternalReload: true)
-        rebuildKeyViewLoop()
         updateBulkBar()
+        rebuildKeyViewLoop()
         if hasCompletedInitialLoad {
             listErgonomics.announceListUpdate(
                 count: snippets.count,
@@ -409,6 +443,10 @@ extension SnippetManagerViewController {
         let wasHidden = bulkBar.isHidden
         let previousLabel = selectedCountLabel.stringValue
         let count = tableView.selectedRowIndexes.count
+        let selectionActionsChanged = listErgonomics.updateSelectionActionControls(
+            singleSelectionActionControls,
+            isEnabled: count == 1
+        )
         if count > 1 {
             bulkBar.isHidden = false
             primaryActionBar?.isHidden = true
@@ -419,7 +457,7 @@ extension SnippetManagerViewController {
             primaryActionBar?.isHidden = false
             utilityActionBar?.isHidden = false
         }
-        if wasHidden != bulkBar.isHidden {
+        if wasHidden != bulkBar.isHidden || selectionActionsChanged {
             rebuildKeyViewLoop()
         }
         if hasCompletedInitialLoad {

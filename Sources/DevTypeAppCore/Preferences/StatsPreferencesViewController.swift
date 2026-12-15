@@ -7,8 +7,16 @@ import ExpanderEngine
 /// sync, or backup controls.
 final class StatsPreferencesViewController: PreferencesPaneViewController {
     private lazy var stats = StatsViewController(store: store)
+    var onViewHierarchyDidChange: (() -> Void)? {
+        didSet {
+            if isViewLoaded {
+                stats.onViewHierarchyDidChange = onViewHierarchyDidChange
+            }
+        }
+    }
 
     override func build(into stack: NSStackView) {
+        stats.onViewHierarchyDidChange = onViewHierarchyDidChange
         addChild(stats)
         let statsView = stats.view
         statsView.translatesAutoresizingMaskIntoConstraints = false
