@@ -186,7 +186,7 @@ final class ActivityCenterViewController: AccessiblePanelController,
         if let existing = windowController?.window,
            let vc = existing.contentViewController as? ActivityCenterViewController {
             vc.attachObserversIfNeeded()
-            vc.attachFocusManager(to: existing)
+            vc.rebuildKeyViewLoop(in: existing)
             vc.refreshLocalization()
             vc.reload()
             AppActivationPolicyCoordinator.shared.trackWindow(existing)
@@ -206,7 +206,7 @@ final class ActivityCenterViewController: AccessiblePanelController,
         window.dtRestoreFrame(named: "DevTypeActivityCenterWindow")
         window.isReleasedWhenClosed = false
         window.delegate = vc
-        vc.attachFocusManager(to: window)
+        vc.rebuildKeyViewLoop(in: window)
 
         let wc = NSWindowController(window: window)
         windowController = wc
@@ -221,7 +221,6 @@ final class ActivityCenterViewController: AccessiblePanelController,
     private let warnPresenter: (String, String, NSWindow?) -> Void
     private let loc = LocalizationManager.shared
     private let tableView = ActivityTableView()
-    let focusManager = WindowFocusManager()
     private let headerLabel = DevTypeTheme.makeLabel(
         "",
         style: .title3, weight: .bold,
@@ -380,7 +379,7 @@ final class ActivityCenterViewController: AccessiblePanelController,
         root.onDidMoveToWindow = { [weak self] window in
             guard let self else { return }
             if let window {
-                self.attachFocusManager(to: window)
+                self.rebuildKeyViewLoop(in: window)
             } else {
                 self.focusManager.detach()
             }
@@ -388,18 +387,10 @@ final class ActivityCenterViewController: AccessiblePanelController,
         view = root
     }
 
-    func attachFocusManager(to window: NSWindow) {
-        focusManager.attach(
-            to: window,
-            rootView: view,
-            preferredInitialFirstResponder: { [weak self] in self?.tableView }
-        )
-    }
-
     override func viewWillAppear() {
         super.viewWillAppear()
         if let window = view.window {
-            attachFocusManager(to: window)
+            rebuildKeyViewLoop(in: window)
         }
         applyLocalizedChrome()
         attachObserversIfNeeded()

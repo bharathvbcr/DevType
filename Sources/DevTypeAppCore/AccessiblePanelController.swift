@@ -14,25 +14,34 @@ import ExpanderEngine
 /// other controller here): the explicit attribute made every nonisolated `present` entry point
 /// that constructs a subclass a compile error under main's settings.
 class AccessiblePanelController: NSViewController {
-    let keyViewLoopCoordinator = KeyViewLoopCoordinator()
+    /// The one window-level focus owner (KVO-reactive rebuilds, focus repair, detach on close),
+    /// shared with every other window that uses `WindowFocusManager`.
+    let focusManager = WindowFocusManager()
     let announcementCoordinator: VoiceOverAnnouncementCoordinator
 
     /// Ordered sections of focusable controls in reading order. Subclasses override this
-    /// to declare their panel's Tab / Shift-Tab key-view loop.
+    /// to declare their panel's Tab / Shift-Tab key-view loop. Empty means every focusable
+    /// control under `view`, in reading order.
     var keyViewLoopSections: [[NSView]] { [] }
 
     /// Preferred control to focus when the panel opens or when focus is rescued.
-    /// Falls back to the first eligible view in `keyViewLoopCoordinator.activeViews`.
+    /// Falls back to the first eligible view in the active loop.
     var preferredInitialFocusView: NSView? { nil }
 
     /// Whether `viewDidAppear()` should automatically assign initial focus.
     var automaticallyFocusesOnAppear: Bool { true }
+
+    /// Views currently in the closed key-view loop.
+    var activeKeyViews: [NSView] { focusManager.activeViews }
 
     init(
         announcementCoordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator()
     ) {
         self.announcementCoordinator = announcementCoordinator
         super.init(nibName: nil, bundle: nil)
+        focusManager.onFocusRepaired = { [weak self] target in
+            self?.didRescueFocus(to: target)
+        }
     }
 
     @available(*, unavailable)
@@ -51,18 +60,27 @@ class AccessiblePanelController: NSViewController {
         announcementCoordinator.reset(clearHistory: false)
     }
 
-    /// Rebuilds the closed key-view loop from `keyViewLoopSections` and automatically
-    /// rescues keyboard focus if the current first responder became hidden or disabled.
+    /// Rebuilds the closed key-view loop from `keyViewLoopSections` through `focusManager`
+    /// (attaching it to the window when there is one). If the focused control became hidden or
+    /// disabled, focus moves to `preferredInitialFocusView` or the first eligible control and
+    /// `didRescueFocus(to:)` is called.
     @discardableResult
     func rebuildKeyViewLoop(in window: NSWindow? = nil) -> [NSView] {
         let targetWindow = window ?? (isViewLoaded ? view.window : nil)
-        let active = keyViewLoopCoordinator.update(
-            sections: keyViewLoopSections,
-            in: targetWindow,
-            preferredInitialFirstResponder: preferredInitialFocusView
+        return focusManager.configure(
+            window: targetWindow,
+            rootView: isViewLoaded ? view : nil,
+            preferredInitialFirstResponder: { [weak self] in self?.preferredInitialFocusView },
+            sectionsProvider: { [weak self] in self?.resolvedKeyViewLoopSections() ?? [] }
         )
-        rescueFocusIfNeeded(in: targetWindow, activeViews: active)
-        return active
+    }
+
+    private func resolvedKeyViewLoopSections() -> [[NSView]] {
+        let declared = keyViewLoopSections
+        if !declared.isEmpty || !isViewLoaded {
+            return declared
+        }
+        return [PreferencesPaneViewController.collectFocusableViews(in: view)]
     }
 
     /// Assigns keyboard focus to `preferredInitialFocusView` if eligible, otherwise to
@@ -71,13 +89,9 @@ class AccessiblePanelController: NSViewController {
     func focusInitialControl(in window: NSWindow? = nil) -> Bool {
         let targetWindow = window ?? (isViewLoaded ? view.window : nil)
         guard let targetWindow else { return false }
-        let active = keyViewLoopCoordinator.activeViews.isEmpty
-            ? keyViewLoopCoordinator.update(
-                sections: keyViewLoopSections,
-                in: targetWindow,
-                preferredInitialFirstResponder: preferredInitialFocusView
-            )
-            : keyViewLoopCoordinator.activeViews
+        let active = focusManager.activeViews.isEmpty
+            ? rebuildKeyViewLoop(in: targetWindow)
+            : focusManager.activeViews
         let candidate: NSView?
         if let preferred = preferredInitialFocusView, KeyViewLoopCoordinator.isEligible(preferred) {
             candidate = preferred
@@ -88,39 +102,7 @@ class AccessiblePanelController: NSViewController {
         return targetWindow.makeFirstResponder(target)
     }
 
-    /// Detects when the window's current first responder (unwrapping any active field editor)
-    /// is a descendant of `view` that is no longer eligible (hidden or disabled), and moves
-    /// focus to a visible, enabled control in the key-view loop.
-    @discardableResult
-    func rescueFocusIfNeeded(
-        in window: NSWindow? = nil,
-        activeViews: [NSView]? = nil
-    ) -> Bool {
-        guard isViewLoaded else { return false }
-        let targetWindow = window ?? view.window
-        guard let targetWindow else { return false }
-        guard let focusedView = Self.resolvedFocusedView(in: targetWindow) else { return false }
-        guard focusedView.isDescendant(of: view) else { return false }
-        guard !KeyViewLoopCoordinator.isEligible(focusedView) else { return false }
-
-        let candidates = activeViews ?? keyViewLoopCoordinator.activeViews
-        let fallback: NSView?
-        if let preferred = preferredInitialFocusView,
-           preferred !== focusedView,
-           KeyViewLoopCoordinator.isEligible(preferred) {
-            fallback = preferred
-        } else {
-            fallback = candidates.first { $0 !== focusedView && KeyViewLoopCoordinator.isEligible($0) }
-        }
-        guard let target = fallback else { return false }
-        let moved = targetWindow.makeFirstResponder(target)
-        if moved {
-            didRescueFocus(to: target)
-        }
-        return moved
-    }
-
-    /// Hook invoked after `rescueFocusIfNeeded` successfully moves focus to `view`.
+    /// Hook invoked after a rebuild moved focus off a hidden or disabled control to `view`.
     func didRescueFocus(to view: NSView) {}
 
     /// Updates `target.isHidden` and immediately rebuilds the key-view loop (rescuing focus

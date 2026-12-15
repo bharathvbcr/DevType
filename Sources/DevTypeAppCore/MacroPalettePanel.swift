@@ -70,7 +70,7 @@ enum MacroPalettePanel {
             onCancel: { presenter.dismiss() }
         )
         panel.contentView = controller.view
-        controller.attachFocusManager(to: panel)
+        controller.rebuildKeyViewLoop(in: panel)
         // Width and maximum height stay at the declared panel size (theme-scaled); the height
         // follows the catalogue down to 360pt, and overflow scrolls inside the sheet container.
         panel.dtLockContentSize(
@@ -254,7 +254,6 @@ final class MacroPaletteController: AccessiblePanelController,
     let searchField = ThemedTextField(style: .headline, weight: .light, minimumHeight: 24)
     let tableView = NSTableView()
     let scrollView = NSScrollView()
-    private let focusManager = WindowFocusManager()
     let countLabel = DevTypeTheme.makeLabel(
         "",
         style: .micro, weight: .medium,
@@ -498,20 +497,9 @@ final class MacroPaletteController: AccessiblePanelController,
 
     override func viewDidAppear() {
         super.viewDidAppear()
-        if let window = view.window {
-            attachFocusManager(to: window)
-        }
         announcementCoordinator.reset(clearHistory: true)
         rebuild(announce: false)
         hasLoadedInitialRows = true
-    }
-
-    func attachFocusManager(to window: NSWindow) {
-        focusManager.attach(
-            to: window,
-            rootView: view,
-            preferredInitialFirstResponder: { [weak self] in self?.searchField }
-        )
     }
 
     func focusSearch() {
