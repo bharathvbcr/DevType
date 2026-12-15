@@ -345,7 +345,9 @@ final class VaultPassphraseSheetController: NSViewController, NSTextFieldDelegat
         view.window?.makeFirstResponder(passphraseField)
     }
 
-    /// Zeroes both secure text fields and any active field editor text buffers.
+    /// Clears both secure text fields and their active field editors so the UI stops holding the
+    /// passphrase. This is not memory zeroing: Swift `String` copies already taken (the value
+    /// passed to `onSubmit`, AppKit's internal copies) cannot be wiped from here.
     func clearPassphraseBuffers() {
         if let editor = passphraseField.currentEditor() as? NSTextView {
             editor.string = ""
