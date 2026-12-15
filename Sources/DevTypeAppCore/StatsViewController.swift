@@ -232,6 +232,9 @@ final class StatsViewController: NSViewController {
     /// `UsageStatsStore.revision` as of the last `refresh()`. The poll skips recomputing when
     /// it has not moved.
     private var lastRefreshedUsageRevision: UInt64?
+    /// Invoked after dynamic insight cards are rebuilt so a hosting `WindowFocusManager` can
+    /// coalesce a key-view loop rebuild.
+    var onViewHierarchyDidChange: (() -> Void)?
 
     private let periodControl = NSSegmentedControl()
     private let expansionsValue = StatsViewController.makeValueLabel()
@@ -545,6 +548,7 @@ final class StatsViewController: NSViewController {
             insightsStack.addArrangedSubview(unusedCard)
             unusedCard.widthAnchor.constraint(equalTo: insightsStack.widthAnchor).isActive = true
         }
+        onViewHierarchyDidChange?()
     }
 
     private func makeInsightCard(title: String, desc: String, actionTitle: String?, tint: NSColor, action: Selector?) -> NSView {
