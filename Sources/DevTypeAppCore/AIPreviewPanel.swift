@@ -60,7 +60,8 @@ enum AIPreviewPanel {
         onReplace: @escaping (String, NSRunningApplication?) -> Void,
         onCancel: (() -> Void)? = nil,
         generationRunner: AIPreviewGenerationRunner? = nil,
-        onAnnouncement: ((String, NSAccessibilityPriorityLevel) -> Void)? = nil
+        onAnnouncement: ((String, NSAccessibilityPriorityLevel) -> Void)? = nil,
+        availabilityProbe: (@Sendable () async -> AIModelAvailability)? = nil
     ) {
         if isOpen { close() }
         open(
@@ -76,7 +77,8 @@ enum AIPreviewPanel {
             onReplace: onReplace,
             onCancel: onCancel,
             generationRunner: generationRunner,
-            onAnnouncement: onAnnouncement
+            onAnnouncement: onAnnouncement,
+            availabilityProbe: availabilityProbe
         )
     }
 
@@ -115,7 +117,8 @@ enum AIPreviewPanel {
         onReplace: @escaping (String, NSRunningApplication?) -> Void,
         onCancel: (() -> Void)?,
         generationRunner: AIPreviewGenerationRunner?,
-        onAnnouncement: ((String, NSAccessibilityPriorityLevel) -> Void)?
+        onAnnouncement: ((String, NSAccessibilityPriorityLevel) -> Void)?,
+        availabilityProbe: (@Sendable () async -> AIModelAvailability)?
     ) {
         suspension = EventTapEngine.shared.suspendMatching(reason: "AIPreviewPanel")
         let token = UUID()
@@ -167,7 +170,8 @@ enum AIPreviewPanel {
                 restoreErasedTriggerAndClose()
             },
             generationRunner: generationRunner,
-            onAnnouncement: onAnnouncement
+            onAnnouncement: onAnnouncement,
+            availabilityProbe: availabilityProbe
         )
         panel.contentView = controller.view
         panel.submitWithEventHandler = { [weak controller] event in
@@ -780,7 +784,11 @@ private final class AIPreviewController: NSViewController {
     private let sourceApp: NSRunningApplication?
     /// The user's own instruction, fixed for the life of the panel.
     private let authoredInstructions: String?
-    private let modelAvailable: Bool
+    private var modelAvailable: Bool
+    private let shouldProbeAvailability: Bool
+    private let availabilityProbe: @Sendable () async -> AIModelAvailability
+    private var availabilityProbeTask: Task<Void, Never>?
+    private var availabilityProbeGeneration: UInt64 = 0
     /// The tone menu's preset, if any. Kept apart from `authoredInstructions` so choosing a
     /// tone refines the request instead of replacing it — this used to be one stored property,
     /// and picking a tone silently discarded whatever the user had typed.
@@ -891,14 +899,23 @@ private final class AIPreviewController: NSViewController {
         onReplace: @escaping (String, NSRunningApplication?) -> Void,
         onCancel: @escaping () -> Void,
         generationRunner: AIPreviewGenerationRunner?,
-        onAnnouncement: ((String, NSAccessibilityPriorityLevel) -> Void)?
+        onAnnouncement: ((String, NSAccessibilityPriorityLevel) -> Void)?,
+        availabilityProbe: (@Sendable () async -> AIModelAvailability)? = nil
     ) {
         self.input = input
         self.kind = kind
         self.sourceApp = sourceApp
         self.authoredInstructions = customInstructions
-        self.modelAvailable = modelAvailable
-            ?? (generationRunner != nil || AITextTransformSupport.availability == .available)
+        let initialModelAvailable = modelAvailable
+            ?? ((generationRunner != nil && availabilityProbe == nil)
+                ? true
+                : (AITextTransformSupport.availability == .available))
+        self.modelAvailable = initialModelAvailable
+        self.shouldProbeAvailability = !initialModelAvailable
+            && (modelAvailable == nil || availabilityProbe != nil)
+        self.availabilityProbe = availabilityProbe ?? {
+            await AITransformRouter.shared.availability()
+        }
         self.supersededHandle = superseding
         self.loc = loc
         self.isCurrent = isCurrent
@@ -923,6 +940,9 @@ private final class AIPreviewController: NSViewController {
     /// wait for it to unwind rather than be refused `.busy` by a panel that no longer exists.
     func teardown() -> AITransformDiscardHandle? {
         generation &+= 1
+        availabilityProbeGeneration &+= 1
+        availabilityProbeTask?.cancel()
+        availabilityProbeTask = nil
         let abandoned = discardHandle ?? supersededHandle
         discardHandle = nil
         supersededHandle = nil
@@ -1002,19 +1022,7 @@ private final class AIPreviewController: NSViewController {
         kindPopup.translatesAutoresizingMaskIntoConstraints = false
         kindPopup.dtBindFont(style: .caption2, weight: .medium)
         kindPopup.setAccessibilityLabel(loc.s("ai.preview.kind"))
-        var availableKinds = AITransformKind.palette(modelAvailable: modelAvailable)
-        if !availableKinds.contains(kind) {
-            availableKinds.insert(kind, at: 0)
-        }
-        for k in availableKinds {
-            let item = NSMenuItem(title: loc.s(k.localizationKey), action: nil, keyEquivalent: "")
-            item.representedObject = k.rawValue
-            kindPopup.menu?.addItem(item)
-        }
-        if let idx = availableKinds.firstIndex(of: kind) {
-            kindPopup.selectItem(at: idx)
-        }
-        kindPopup.isEnabled = availableKinds.count > 1
+        rebuildKindPopup()
         kindPopup.target = self
         kindPopup.action = #selector(kindChanged)
 
@@ -1429,6 +1437,58 @@ private final class AIPreviewController: NSViewController {
 
     func startGeneration() {
         beginTransform()
+        probeAvailabilityIfNeeded()
+    }
+
+    private func rebuildKindPopup() {
+        kindPopup.removeAllItems()
+        var availableKinds = AITransformKind.palette(modelAvailable: modelAvailable)
+        if !availableKinds.contains(kind) {
+            availableKinds.insert(kind, at: 0)
+        }
+        for k in availableKinds {
+            let item = NSMenuItem(title: loc.s(k.localizationKey), action: nil, keyEquivalent: "")
+            item.representedObject = k.rawValue
+            kindPopup.menu?.addItem(item)
+        }
+        if let idx = availableKinds.firstIndex(of: kind) {
+            kindPopup.selectItem(at: idx)
+        }
+        kindPopup.isEnabled = availableKinds.count > 1
+    }
+
+    private func updateModelAvailability(_ available: Bool) {
+        guard available != modelAvailable else { return }
+        modelAvailable = available
+        if available {
+            availabilityProbeGeneration &+= 1
+            availabilityProbeTask?.cancel()
+            availabilityProbeTask = nil
+        }
+        guard kindPopup != nil else { return }
+        rebuildKindPopup()
+        rebuildKeyViewLoop()
+    }
+
+    private func probeAvailabilityIfNeeded() {
+        guard shouldProbeAvailability, !modelAvailable else { return }
+        availabilityProbeGeneration &+= 1
+        let probeGeneration = availabilityProbeGeneration
+        let probe = availabilityProbe
+        availabilityProbeTask?.cancel()
+        availabilityProbeTask = Task { @MainActor [weak self] in
+            let availability = await probe()
+            guard let self,
+                  !Task.isCancelled,
+                  self.availabilityProbeGeneration == probeGeneration,
+                  self.isCurrent() else {
+                return
+            }
+            self.availabilityProbeTask = nil
+            if case .available = availability {
+                self.updateModelAvailability(true)
+            }
+        }
     }
 
     private func beginTransform() {
@@ -1596,6 +1656,9 @@ private final class AIPreviewController: NSViewController {
 
         switch Self.normalized(result) {
         case .success(let text):
+            if kind.requiresModel, !modelAvailable {
+                updateModelAvailability(true)
+            }
             resultText = text
             showingDiff = false
             updateResultAccessibilityLabel()

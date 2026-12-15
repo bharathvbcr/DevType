@@ -718,4 +718,298 @@ final class AITransformFlowTests: XCTestCase {
         )
         XCTAssertEqual(sentInstructions, .some("Rewrite and end with Best, Sam"))
     }
+
+    // MARK: - Unified Async Availability Gate
+
+    private func spinUntil(timeout: TimeInterval = 3.0, condition: () -> Bool) {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition(), Date() < deadline {
+            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        }
+    }
+
+    func testPresentFromDirectHotkeyColdCacheProbesAsyncAndRunsTransform() {
+        let originalEnabled = AIPreferences.isEnabled
+        AIPreferences.isEnabled = true
+        defer { AIPreferences.isEnabled = originalEnabled }
+
+        let captured = SelectionReader.Result(
+            text: "Teh quick brown fox",
+            bundleID: "com.apple.TextEdit",
+            isWeakAX: false,
+            source: .live
+        )
+
+        let asyncProbed = AtomicTestFlag()
+        var didRunTransform = false
+        AITransformFlow.presentFromDirectHotkey(
+            selection: AIActionSelection(kind: .proofread),
+            isOwnProcess: { _ in false },
+            readSelection: { completion in
+                completion(.selection(captured))
+            },
+            synchronousAvailability: { .unavailable(.localServerUnreachable) },
+            asyncAvailability: {
+                asyncProbed.mark()
+                return .available
+            },
+            runStep: { _, _ in
+                didRunTransform = true
+            },
+            onInject: { _, _, _ in }
+        )
+
+        spinUntil { didRunTransform }
+        XCTAssertTrue(asyncProbed.isSet, "Cold cache direct hotkey must probe live availability asynchronously")
+        XCTAssertTrue(didRunTransform, "Direct hotkey must run once the async probe resolves to .available")
+    }
+
+    func testPresentFromDirectHotkeyUnreachableShowsUnavailableToastWithoutReadingSelection() throws {
+        let originalEnabled = AIPreferences.isEnabled
+        AIPreferences.isEnabled = true
+        defer { AIPreferences.isEnabled = originalEnabled }
+
+        DevTypeAlert.presenterOverride = { _, _, _, _, _, _ in
+            XCTFail("Unavailable direct hotkey must use ToastPanel instead of modal DevTypeAlert")
+        }
+        defer { DevTypeAlert.presenterOverride = nil }
+
+        let loc = LocalizationManager.shared
+        var readSelectionCalled = false
+        var runCalled = false
+        AITransformFlow.presentFromDirectHotkey(
+            selection: AIActionSelection(kind: .proofread),
+            isOwnProcess: { _ in false },
+            readSelection: { _ in
+                readSelectionCalled = true
+            },
+            synchronousAvailability: { .unavailable(.localServerUnreachable) },
+            asyncAvailability: { .unavailable(.localServerUnreachable) },
+            runStep: { _, _ in
+                runCalled = true
+            },
+            onInject: { _, _, _ in }
+        )
+
+        spinUntil { self.visibleToast(message: loc.s("ai.alert.unavailable.title")) != nil }
+        let toast = try XCTUnwrap(visibleToast(message: loc.s("ai.alert.unavailable.title")))
+        XCTAssertFalse(toast.canBecomeKey)
+        XCTAssertFalse(readSelectionCalled, "Unreachable probe must not start selection capture or replacement")
+        XCTAssertFalse(runCalled)
+    }
+
+    func testPresentFromDirectHotkeyDropsStaleProbeWhenSuperseded() {
+        let originalEnabled = AIPreferences.isEnabled
+        AIPreferences.isEnabled = true
+        defer { AIPreferences.isEnabled = originalEnabled }
+
+        let captured = SelectionReader.Result(
+            text: "Hello",
+            bundleID: "com.apple.TextEdit",
+            isWeakAX: false,
+            source: .live
+        )
+
+        let firstProbeGate = TestAsyncAvailabilityGate()
+        var firstRunCount = 0
+        var secondRunCount = 0
+
+        AITransformFlow.presentFromDirectHotkey(
+            selection: AIActionSelection(kind: .proofread),
+            isOwnProcess: { _ in false },
+            readSelection: { $0(.selection(captured)) },
+            synchronousAvailability: { .unavailable(.localServerUnreachable) },
+            asyncAvailability: { await firstProbeGate.wait() },
+            runStep: { _, _ in firstRunCount += 1 },
+            onInject: { _, _, _ in }
+        )
+
+        // Second hotkey supersedes the first while its async probe is still pending.
+        AITransformFlow.presentFromDirectHotkey(
+            selection: AIActionSelection(kind: .summarize),
+            isOwnProcess: { _ in false },
+            readSelection: { $0(.selection(captured)) },
+            synchronousAvailability: { .available },
+            asyncAvailability: { .available },
+            runStep: { _, _ in secondRunCount += 1 },
+            onInject: { _, _, _ in }
+        )
+        XCTAssertEqual(secondRunCount, 1)
+
+        Task { await firstProbeGate.resolve(with: .available) }
+        let settleDeadline = Date().addingTimeInterval(0.15)
+        while Date() < settleDeadline {
+            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        }
+
+        XCTAssertEqual(firstRunCount, 0, "Superseded direct hotkey probe must be dropped by hotkeyReadGeneration")
+    }
+
+    func testPresentFromDirectHotkeyLocalKindSkipsAsyncProbe() {
+        let originalEnabled = AIPreferences.isEnabled
+        AIPreferences.isEnabled = true
+        defer { AIPreferences.isEnabled = originalEnabled }
+
+        let captured = SelectionReader.Result(
+            text: "**bold**",
+            bundleID: "com.apple.TextEdit",
+            isWeakAX: false,
+            source: .live
+        )
+
+        let didProbeAsync = AtomicTestFlag()
+        var didRun = false
+        AITransformFlow.presentFromDirectHotkey(
+            selection: AIActionSelection(kind: .removeMarkdown),
+            isOwnProcess: { _ in false },
+            readSelection: { $0(.selection(captured)) },
+            synchronousAvailability: { .unavailable(.localServerUnreachable) },
+            asyncAvailability: {
+                didProbeAsync.mark()
+                return .unavailable(.localServerUnreachable)
+            },
+            runStep: { _, _ in didRun = true },
+            onInject: { _, _, _ in }
+        )
+
+        XCTAssertTrue(didRun, "Local non-model direct hotkey must run synchronously without waiting for probes")
+        XCTAssertFalse(didProbeAsync.isSet, "Local non-model direct hotkey must not issue a network probe")
+    }
+
+    func testPresentFromSnippetColdCacheProbesAsyncAndRunsTransform() {
+        let originalEnabled = AIPreferences.isEnabled
+        AIPreferences.isEnabled = true
+        defer { AIPreferences.isEnabled = originalEnabled }
+
+        let snippet = SnippetModel(
+            title: "Proofread",
+            triggerKeyword: ":fix",
+            replacementText: "",
+            aiTransform: AITransformKind.proofread.rawValue
+        )
+        let captured = SelectionReader.Result(
+            text: "Teh quick brown fox",
+            bundleID: "com.apple.TextEdit",
+            isWeakAX: false,
+            source: .live
+        )
+
+        let asyncProbed = AtomicTestFlag()
+        var didRun = false
+        AITransformFlow.presentFromSnippet(
+            snippet,
+            sourceApp: nil,
+            selectionSource: .captured(.selection(captured)),
+            modelAvailability: { .unavailable(.localServerUnreachable) },
+            asyncModelAvailability: {
+                asyncProbed.mark()
+                return .available
+            },
+            runStep: { _, _ in didRun = true },
+            onInject: { _, _, _ in }
+        )
+
+        spinUntil { didRun }
+        XCTAssertTrue(asyncProbed.isSet, "Cold cache snippet trigger must probe live availability asynchronously")
+        XCTAssertTrue(didRun, "Snippet transform must execute once async availability resolves to .available")
+    }
+
+    func testPresentFromSnippetDropsStaleProbeWhenSuperseded() {
+        let originalEnabled = AIPreferences.isEnabled
+        AIPreferences.isEnabled = true
+        defer { AIPreferences.isEnabled = originalEnabled }
+
+        let snippet1 = SnippetModel(
+            title: "Proofread",
+            triggerKeyword: ":fix",
+            replacementText: "",
+            aiTransform: AITransformKind.proofread.rawValue
+        )
+        let snippet2 = SnippetModel(
+            title: "Summarize",
+            triggerKeyword: ":sum",
+            replacementText: "",
+            aiTransform: AITransformKind.summarize.rawValue
+        )
+        let captured = SelectionReader.Result(
+            text: "Hello world",
+            bundleID: "com.apple.TextEdit",
+            isWeakAX: false,
+            source: .live
+        )
+
+        let firstProbeGate = TestAsyncAvailabilityGate()
+        var firstRuns = 0
+        var secondRuns = 0
+
+        AITransformFlow.presentFromSnippet(
+            snippet1,
+            sourceApp: nil,
+            selectionSource: .captured(.selection(captured)),
+            modelAvailability: { .unavailable(.localServerUnreachable) },
+            asyncModelAvailability: { await firstProbeGate.wait() },
+            runStep: { _, _ in firstRuns += 1 },
+            onInject: { _, _, _ in }
+        )
+
+        // Second snippet trigger interrupts the first while its async probe is pending.
+        AITransformFlow.presentFromSnippet(
+            snippet2,
+            sourceApp: nil,
+            selectionSource: .captured(.selection(captured)),
+            modelAvailability: { .available },
+            asyncModelAvailability: { .available },
+            runStep: { _, _ in secondRuns += 1 },
+            onInject: { _, _, _ in }
+        )
+        XCTAssertEqual(secondRuns, 1)
+
+        Task { await firstProbeGate.resolve(with: .available) }
+        let settleDeadline = Date().addingTimeInterval(0.15)
+        while Date() < settleDeadline {
+            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        }
+
+        XCTAssertEqual(firstRuns, 0, "Superseded snippet probe must be dropped by snippetReadGeneration")
+    }
+}
+
+private final class AtomicTestFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var flag = false
+
+    var isSet: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return flag
+    }
+
+    func mark() {
+        lock.lock()
+        flag = true
+        lock.unlock()
+    }
+}
+
+private actor TestAsyncAvailabilityGate {
+    private var resolved: AIModelAvailability?
+    private var waiters: [CheckedContinuation<AIModelAvailability, Never>] = []
+
+    func wait() async -> AIModelAvailability {
+        if let resolved {
+            return resolved
+        }
+        return await withCheckedContinuation { continuation in
+            waiters.append(continuation)
+        }
+    }
+
+    func resolve(with availability: AIModelAvailability) {
+        resolved = availability
+        let pending = waiters
+        waiters.removeAll()
+        for continuation in pending {
+            continuation.resume(returning: availability)
+        }
+    }
 }

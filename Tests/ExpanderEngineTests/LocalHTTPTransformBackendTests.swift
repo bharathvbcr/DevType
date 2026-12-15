@@ -663,6 +663,104 @@ final class LocalHTTPTransformBackendTests: XCTestCase {
         XCTAssertEqual(avail5, .unavailable(.unsupportedOS))
     }
 
+    func testRouterCoalescesConcurrentLocalAvailabilityProbes() async throws {
+        let probeCounter = AtomicProbeCounter()
+        let gate = AsyncProbeGate()
+        let endpoint = try XCTUnwrap(URL(string: "http://127.0.0.1:11434"))
+        let localBackend = StubTransformBackend(
+            backendID: "stub.local.coalesce",
+            availabilityResult: .available,
+            transformResult: .success("ok"),
+            availabilityHandler: {
+                probeCounter.increment()
+                return await gate.wait()
+            }
+        )
+        let router = AITransformRouter(
+            appleBackend: nil,
+            localBackend: localBackend,
+            providerModeProvider: { .localLLM },
+            endpointProvider: { endpoint }
+        )
+
+        XCTAssertEqual(router.synchronousAvailability(), .unavailable(.localServerUnreachable))
+
+        let results = await withTaskGroup(of: AIModelAvailability.self, returning: [AIModelAvailability].self) { group in
+            for _ in 0..<5 {
+                group.addTask {
+                    await router.availability()
+                }
+            }
+            // Wait until the single in-flight probe has started, then release it.
+            while probeCounter.callCount < 1 {
+                await Task.yield()
+            }
+            // Give sibling tasks a brief window to join the in-flight probe.
+            try? await Task.sleep(nanoseconds: 25_000_000)
+            await gate.resolve(with: .available)
+
+            var collected: [AIModelAvailability] = []
+            for await value in group {
+                collected.append(value)
+            }
+            return collected
+        }
+
+        XCTAssertEqual(probeCounter.callCount, 1, "Overlapping triggers must share one loopback readiness probe")
+        XCTAssertEqual(results, Array(repeating: .available, count: 5))
+        XCTAssertEqual(router.synchronousAvailability(), .available)
+    }
+
+    func testRouterInvalidatingCacheDuringInFlightProbeStartsFreshProbe() async throws {
+        let probeCounter = AtomicProbeCounter()
+        let firstGate = AsyncProbeGate()
+        let secondGate = AsyncProbeGate()
+        let endpoint = try XCTUnwrap(URL(string: "http://127.0.0.1:11434"))
+        let localBackend = StubTransformBackend(
+            backendID: "stub.local.invalidate",
+            availabilityResult: .available,
+            transformResult: .success("ok"),
+            availabilityHandler: {
+                let attempt = probeCounter.increment()
+                if attempt == 1 {
+                    return await firstGate.wait()
+                }
+                return await secondGate.wait()
+            }
+        )
+        let router = AITransformRouter(
+            appleBackend: nil,
+            localBackend: localBackend,
+            providerModeProvider: { .localLLM },
+            endpointProvider: { endpoint }
+        )
+
+        let firstTask = Task { await router.availability() }
+        while probeCounter.callCount < 1 {
+            await Task.yield()
+        }
+
+        // Endpoint update invalidates the cache while the first probe is still in flight.
+        router.invalidateLocalAvailabilityCache()
+
+        let secondTask = Task { await router.availability() }
+        while probeCounter.callCount < 2 {
+            await Task.yield()
+        }
+
+        await secondGate.resolve(with: .available)
+        let secondResult = await secondTask.value
+        XCTAssertEqual(secondResult, .available)
+        XCTAssertEqual(router.synchronousAvailability(), .available)
+
+        // Finishing the stale pre-invalidation probe must not overwrite the newer cached result.
+        await firstGate.resolve(with: .unavailable(.localServerUnreachable))
+        let firstResult = await firstTask.value
+        XCTAssertEqual(firstResult, .unavailable(.localServerUnreachable))
+        XCTAssertEqual(router.synchronousAvailability(), .available)
+        XCTAssertEqual(probeCounter.callCount, 2)
+    }
+
     private func runRouter(_ router: AITransformRouter, input: String) async throws -> String {
         try await withCheckedThrowingContinuation { continuation in
             _ = router.transform(
@@ -684,19 +782,25 @@ private final class StubTransformBackend: AITransformBackend, @unchecked Sendabl
     let backendID: String
     let availabilityResult: AIModelAvailability
     let transformResult: Result<String, AITransformError>
+    let availabilityHandler: (@Sendable () async -> AIModelAvailability)?
 
     init(
         backendID: String,
         availabilityResult: AIModelAvailability,
-        transformResult: Result<String, AITransformError>
+        transformResult: Result<String, AITransformError>,
+        availabilityHandler: (@Sendable () async -> AIModelAvailability)? = nil
     ) {
         self.backendID = backendID
         self.availabilityResult = availabilityResult
         self.transformResult = transformResult
+        self.availabilityHandler = availabilityHandler
     }
 
     func availability() async -> AIModelAvailability {
-        availabilityResult
+        if let availabilityHandler {
+            return await availabilityHandler()
+        }
+        return availabilityResult
     }
 
     func prewarm(kind: AITransformKind, customInstructions: String?) async {}
@@ -763,6 +867,48 @@ private final class StubTransformBackend: AITransformBackend, @unchecked Sendabl
         }
         handle.attach(task)
         return handle
+    }
+}
+
+private final class AtomicProbeCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+
+    var callCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+
+    @discardableResult
+    func increment() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        value += 1
+        return value
+    }
+}
+
+private actor AsyncProbeGate {
+    private var resolved: AIModelAvailability?
+    private var waiters: [CheckedContinuation<AIModelAvailability, Never>] = []
+
+    func wait() async -> AIModelAvailability {
+        if let resolved {
+            return resolved
+        }
+        return await withCheckedContinuation { continuation in
+            waiters.append(continuation)
+        }
+    }
+
+    func resolve(with availability: AIModelAvailability) {
+        resolved = availability
+        let pending = waiters
+        waiters.removeAll()
+        for continuation in pending {
+            continuation.resume(returning: availability)
+        }
     }
 }
 

@@ -17,6 +17,13 @@ public actor AITransformRouter: AITransformBackend {
     /// callers (`AITextTransformSupport.availability`) can observe live local readiness without
     /// blocking the main thread.
     private let availabilityCache = LocalAvailabilityCache()
+    private var probeSequence: UInt64 = 0
+    private var inFlightLocalProbe: (
+        id: UInt64,
+        endpoint: String,
+        cacheGeneration: UInt64,
+        task: Task<AIModelAvailability, Never>
+    )?
 
     public init() {
         #if canImport(FoundationModels)
@@ -83,10 +90,7 @@ public actor AITransformRouter: AITransformBackend {
             }
             return AITextTransformSupport.appleAvailability
         case .localLLM:
-            let endpoint = endpointProvider()
-            let result = await localBackend.availability()
-            availabilityCache.set(result, for: endpoint)
-            return result
+            return await probeLocalAvailability(for: endpointProvider())
         case .automatic:
             if let appleBackend {
                 let apple = await appleBackend.availability()
@@ -94,11 +98,41 @@ public actor AITransformRouter: AITransformBackend {
                     return .available
                 }
             }
-            let endpoint = endpointProvider()
-            let local = await localBackend.availability()
-            availabilityCache.set(local, for: endpoint)
-            return local
+            return await probeLocalAvailability(for: endpointProvider())
         }
+    }
+
+    /// Coalesces concurrent local availability probes for the same endpoint and cache generation
+    /// so overlapping triggers share one loopback readiness GET request.
+    private func probeLocalAvailability(for endpoint: URL) async -> AIModelAvailability {
+        let key = endpoint.absoluteString
+        let startGeneration = availabilityCache.currentGeneration()
+        if let existing = inFlightLocalProbe,
+           existing.endpoint == key,
+           existing.cacheGeneration == startGeneration {
+            return await existing.task.value
+        }
+
+        probeSequence &+= 1
+        let probeID = probeSequence
+        let localBackend = self.localBackend
+        let task = Task<AIModelAvailability, Never> {
+            await localBackend.availability()
+        }
+        inFlightLocalProbe = (
+            id: probeID,
+            endpoint: key,
+            cacheGeneration: startGeneration,
+            task: task
+        )
+        let result = await task.value
+        if inFlightLocalProbe?.id == probeID {
+            inFlightLocalProbe = nil
+        }
+        if endpointProvider().absoluteString == key {
+            availabilityCache.set(result, for: endpoint, ifGeneration: startGeneration)
+        }
+        return result
     }
 
     public func prewarm(
@@ -280,6 +314,11 @@ private final class LocalAvailabilityCache: @unchecked Sendable {
     private let lock = UnfairLock()
     private var endpointKey: String?
     private var availability: AIModelAvailability?
+    private var generation: UInt64 = 0
+
+    func currentGeneration() -> UInt64 {
+        lock.withLock { generation }
+    }
 
     func get(for endpoint: URL) -> AIModelAvailability? {
         lock.withLock {
@@ -288,8 +327,15 @@ private final class LocalAvailabilityCache: @unchecked Sendable {
         }
     }
 
-    func set(_ availability: AIModelAvailability, for endpoint: URL) {
+    func set(
+        _ availability: AIModelAvailability,
+        for endpoint: URL,
+        ifGeneration expectedGeneration: UInt64? = nil
+    ) {
         lock.withLock {
+            if let expectedGeneration, generation != expectedGeneration {
+                return
+            }
             self.endpointKey = endpoint.absoluteString
             self.availability = availability
         }
@@ -297,6 +343,7 @@ private final class LocalAvailabilityCache: @unchecked Sendable {
 
     func clear() {
         lock.withLock {
+            self.generation &+= 1
             self.endpointKey = nil
             self.availability = nil
         }

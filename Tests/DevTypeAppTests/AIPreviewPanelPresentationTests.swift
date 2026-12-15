@@ -809,4 +809,155 @@ final class AIPreviewPanelPresentationTests: XCTestCase {
         XCTAssertEqual(menuKinds, expectedLocalKinds.map(\.rawValue))
         XCTAssertFalse(tonePopup.isEnabled)
     }
+
+    func testPreviewPanelDynamicallyUnlocksKindPopupWhenAsyncProbeResolvesAvailable() throws {
+        LocalizationManager.shared.language = .en
+        let probeGate = PreviewAvailabilityProbeGate()
+        let expectedFullKinds = AITransformKind.palette(modelAvailable: true)
+        let expectedColdKinds = [AITransformKind.proofread] + AITransformKind.palette(modelAvailable: false)
+
+        AIPreviewPanel.present(
+            input: "Teh quick brown fox",
+            kind: .proofread,
+            sourceApp: nil,
+            modelAvailable: false,
+            clipboardWriter: { _ in true },
+            onReplace: { _, _ in XCTFail("Presenting a preview must never replace on its own") },
+            generationRunner: { _, _, _, _, _, _, _ in
+                AITransformDiscardHandle.unattached()
+            },
+            availabilityProbe: {
+                await probeGate.wait()
+            }
+        )
+
+        let panel = try openPanel()
+        let (_, kindPopup) = try popups(in: panel)
+        XCTAssertEqual(
+            kindPopup.itemArray.compactMap { $0.representedObject as? String },
+            expectedColdKinds.map(\.rawValue),
+            "Preview panel must open immediately with cold-cache kinds before the async probe resolves"
+        )
+        XCTAssertEqual(
+            kindPopup.selectedItem?.representedObject as? String,
+            AITransformKind.proofread.rawValue
+        )
+
+        Task { await probeGate.resolve(with: .available) }
+        let deadline = Date().addingTimeInterval(3.0)
+        while kindPopup.itemArray.count < expectedFullKinds.count, Date() < deadline {
+            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        }
+
+        XCTAssertEqual(
+            kindPopup.itemArray.compactMap { $0.representedObject as? String },
+            expectedFullKinds.map(\.rawValue),
+            "kindPopup must populate all model-backed kinds once live availability resolves"
+        )
+        XCTAssertEqual(
+            kindPopup.selectedItem?.representedObject as? String,
+            AITransformKind.proofread.rawValue,
+            "Active kind selection must be preserved when kindPopup rebuilds"
+        )
+        XCTAssertTrue(kindPopup.isEnabled)
+    }
+
+    func testPreviewPanelDropsStaleAsyncAvailabilityProbeAfterClose() throws {
+        LocalizationManager.shared.language = .en
+        let probeGate = PreviewAvailabilityProbeGate()
+
+        AIPreviewPanel.present(
+            input: "**bold**",
+            kind: .removeMarkdown,
+            sourceApp: nil,
+            modelAvailable: false,
+            clipboardWriter: { _ in true },
+            onReplace: { _, _ in XCTFail("Presenting a preview must never replace on its own") },
+            availabilityProbe: {
+                await probeGate.wait()
+            }
+        )
+
+        let panel = try openPanel()
+        let (_, kindPopup) = try popups(in: panel)
+        let initialCount = kindPopup.itemArray.count
+        XCTAssertFalse(kindPopup.isEnabled)
+
+        AIPreviewPanel.close()
+        Task { await probeGate.resolve(with: .available) }
+        let settleDeadline = Date().addingTimeInterval(0.15)
+        while Date() < settleDeadline {
+            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        }
+
+        XCTAssertFalse(AIPreviewPanel.isOpen)
+        XCTAssertEqual(
+            kindPopup.itemArray.count,
+            initialCount,
+            "A closed preview panel must drop stale async availability probe results"
+        )
+    }
+
+    func testPreviewPanelUnlocksKindPopupOnSuccessfulModelBackedCompletion() throws {
+        LocalizationManager.shared.language = .en
+        let expectedFullKinds = AITransformKind.palette(modelAvailable: true)
+        var deliverCompletion: (@Sendable (Result<String, AITransformError>) -> Void)?
+
+        AIPreviewPanel.present(
+            input: "Teh quick brown fox",
+            kind: .proofread,
+            sourceApp: nil,
+            modelAvailable: false,
+            clipboardWriter: { _ in true },
+            onReplace: { _, _ in XCTFail("Presenting a preview must never replace on its own") },
+            generationRunner: { _, _, _, _, _, _, completion in
+                deliverCompletion = completion
+                return AITransformDiscardHandle.unattached()
+            }
+        )
+
+        let panel = try openPanel()
+        let (_, kindPopup) = try popups(in: panel)
+        XCTAssertLessThan(kindPopup.itemArray.count, expectedFullKinds.count)
+
+        deliverCompletion?(.success("The quick brown fox"))
+        let deadline = Date().addingTimeInterval(3.0)
+        while kindPopup.itemArray.count < expectedFullKinds.count, Date() < deadline {
+            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        }
+
+        XCTAssertEqual(
+            kindPopup.itemArray.compactMap { $0.representedObject as? String },
+            expectedFullKinds.map(\.rawValue),
+            "Successful model-backed completion must unlock all model-backed kinds in kindPopup"
+        )
+        XCTAssertEqual(
+            kindPopup.selectedItem?.representedObject as? String,
+            AITransformKind.proofread.rawValue
+        )
+        XCTAssertTrue(kindPopup.isEnabled)
+    }
+}
+
+private actor PreviewAvailabilityProbeGate {
+    private var resolved: AIModelAvailability?
+    private var waiters: [CheckedContinuation<AIModelAvailability, Never>] = []
+
+    func wait() async -> AIModelAvailability {
+        if let resolved {
+            return resolved
+        }
+        return await withCheckedContinuation { continuation in
+            waiters.append(continuation)
+        }
+    }
+
+    func resolve(with availability: AIModelAvailability) {
+        resolved = availability
+        let pending = waiters
+        waiters.removeAll()
+        for continuation in pending {
+            continuation.resume(returning: availability)
+        }
+    }
 }

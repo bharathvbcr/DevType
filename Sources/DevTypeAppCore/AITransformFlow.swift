@@ -11,6 +11,29 @@ enum AITransformFlow {
     /// trigger's own keystrokes already replaced).
     typealias Inject = (_ text: String, _ sourceApp: NSRunningApplication?, _ replacing: SelectionReplacement?) -> Void
 
+    /// Resolves live AI model availability without blocking the main thread: returns `.available`
+    /// immediately when the synchronous cache snapshot is already available, otherwise probes
+    /// `AITransformRouter.shared.availability()` asynchronously and delivers on `@MainActor`.
+    static func resolveAvailability(
+        synchronous: () -> AIModelAvailability = { AITextTransformSupport.availability },
+        probe: @escaping @Sendable () async -> AIModelAvailability = {
+            await AITransformRouter.shared.availability()
+        },
+        completion: @escaping @MainActor (AIModelAvailability) -> Void
+    ) {
+        let syncAvailability = synchronous()
+        if case .available = syncAvailability {
+            MainActor.assumeIsolated {
+                completion(.available)
+            }
+            return
+        }
+        Task { @MainActor in
+            let liveAvailability = await probe()
+            completion(liveAvailability)
+        }
+    }
+
     /// Hotkey path: gate on prefs / OS / selection, then show the action picker.
     static func presentFromHotkey(
         loc: LocalizationManager = .shared,
@@ -111,17 +134,7 @@ enum AITransformFlow {
                 }
             }
 
-            let syncAvailability = AITextTransformSupport.availability
-            if case .available = syncAvailability {
-                MainActor.assumeIsolated {
-                    presentPicker(.available)
-                }
-                return
-            }
-            Task { @MainActor in
-                let liveAvailability = await AITransformRouter.shared.availability()
-                presentPicker(liveAvailability)
-            }
+            resolveAvailability(completion: presentPicker)
         }
     }
 
@@ -136,7 +149,18 @@ enum AITransformFlow {
         modelAvailable: Bool? = nil,
         loc: LocalizationManager = .shared,
         checklistStore: OnboardingChecklistStore = .shared,
+        isOwnProcess: (NSRunningApplication?) -> Bool = {
+            SourceAppDelivery.entryUnavailability(sourceApp: $0) == .ownProcess
+        },
+        readSelection: @escaping (@escaping (SelectionReader.Outcome) -> Void) -> Void = {
+            SelectionReader.readSelectionForExplicitAIAction(completion: $0)
+        },
         nestedSnippetLookup: @escaping () -> (String) -> String? = { defaultNestedSnippetLookup() },
+        synchronousAvailability: () -> AIModelAvailability = { AITextTransformSupport.availability },
+        asyncAvailability: @escaping @Sendable () async -> AIModelAvailability = {
+            await AITransformRouter.shared.availability()
+        },
+        runStep: PromptRunStep? = nil,
         onSnippetUsed: ((UUID) -> Void)? = nil,
         onInject: @escaping Inject
     ) {
@@ -149,22 +173,8 @@ enum AITransformFlow {
             return
         }
 
-        if picked.kind.requiresModel {
-            switch AITextTransformSupport.availability {
-            case .available:
-                break
-            case .unavailable(let reason):
-                softAlert(
-                    title: loc.s("ai.alert.unavailable.title"),
-                    message: localizedAvailability(reason, loc: loc),
-                    loc: loc
-                )
-                return
-            }
-        }
-
         let frontmostApp = NSWorkspace.shared.frontmostApplication
-        if SourceAppDelivery.entryUnavailability(sourceApp: frontmostApp) == .ownProcess {
+        if isOwnProcess(frontmostApp) {
             softAlert(
                 title: SelectionReader.Failure.noSourceSelection.title(loc: loc),
                 message: SelectionReader.Failure.noSourceSelection.message(loc: loc),
@@ -175,34 +185,63 @@ enum AITransformFlow {
 
         hotkeyReadGeneration &+= 1
         let generation = hotkeyReadGeneration
-        SelectionReader.readSelectionForExplicitAIAction { outcome in
-            guard generation == hotkeyReadGeneration else { return }
-            let selection: SelectionReader.Result
-            switch outcome {
-            case .selection(let resolved):
-                selection = resolved
-            case .failure(let failure):
-                softAlert(
-                    title: failure.title(loc: loc),
-                    message: failure.message(loc: loc),
-                    loc: loc
-                )
-                return
-            }
 
-            resolvePromptAndRun(
-                input: selection.text,
-                picked: picked,
-                sourceApp: frontmostApp,
-                forcePreview: picked.requiresPreview,
-                replacing: selection.replacement,
-                modelAvailable: modelAvailable,
-                nestedSnippetLookup: nestedSnippetLookup(),
-                loc: loc,
-                checklistStore: checklistStore,
-                onSnippetUsed: onSnippetUsed,
-                onInject: onInject
-            )
+        let proceedWithSelection: @MainActor (Bool?) -> Void = { resolvedModelAvailable in
+            guard generation == hotkeyReadGeneration else { return }
+            readSelection { outcome in
+                guard generation == hotkeyReadGeneration else { return }
+                let selection: SelectionReader.Result
+                switch outcome {
+                case .selection(let resolved):
+                    selection = resolved
+                case .failure(let failure):
+                    softAlert(
+                        title: failure.title(loc: loc),
+                        message: failure.message(loc: loc),
+                        loc: loc
+                    )
+                    return
+                }
+
+                resolvePromptAndRun(
+                    input: selection.text,
+                    picked: picked,
+                    sourceApp: frontmostApp,
+                    forcePreview: picked.requiresPreview,
+                    replacing: selection.replacement,
+                    modelAvailable: resolvedModelAvailable,
+                    nestedSnippetLookup: nestedSnippetLookup(),
+                    loc: loc,
+                    checklistStore: checklistStore,
+                    onSnippetUsed: onSnippetUsed,
+                    runStep: runStep,
+                    onInject: onInject
+                )
+            }
+        }
+
+        if picked.kind.requiresModel {
+            resolveAvailability(
+                synchronous: synchronousAvailability,
+                probe: asyncAvailability
+            ) { availability in
+                guard generation == hotkeyReadGeneration else { return }
+                switch availability {
+                case .available:
+                    proceedWithSelection(modelAvailable ?? true)
+                case .unavailable(let reason):
+                    softAlert(
+                        title: loc.s("ai.alert.unavailable.title"),
+                        message: localizedAvailability(reason, loc: loc),
+                        loc: loc
+                    )
+                }
+            }
+            return
+        }
+
+        MainActor.assumeIsolated {
+            proceedWithSelection(modelAvailable)
         }
     }
 
@@ -409,6 +448,9 @@ enum AITransformFlow {
         },
         nestedSnippetLookup: @escaping () -> (String) -> String? = { defaultNestedSnippetLookup() },
         modelAvailability: () -> AIModelAvailability = { AITextTransformSupport.availability },
+        asyncModelAvailability: @escaping @Sendable () async -> AIModelAvailability = {
+            await AITransformRouter.shared.availability()
+        },
         runStep: PromptRunStep? = nil,
         onInject: @escaping Inject
     ) {
@@ -445,71 +487,8 @@ enum AITransformFlow {
             return
         }
 
-        let availability = modelAvailability()
-        if picked.kind.requiresModel {
-            switch availability {
-            case .available:
-                break
-            case .unavailable(let reason):
-                softAlert(
-                    title: loc.s("ai.alert.unavailable.title"),
-                    message: localizedAvailability(reason, loc: loc),
-                    loc: loc
-                )
-                return
-            }
-        }
-
-        let execute: (SelectionReader.Result, NSRunningApplication?) -> Void = { resolved, targetApp in
-            resolvePromptAndRun(
-                input: resolved.text,
-                picked: picked,
-                sourceApp: targetApp,
-                forcePreview: picked.requiresPreview,
-                replacing: resolved.replacement,
-                modelAvailable: availability == .available,
-                nestedSnippetLookup: nestedSnippetLookup(),
-                loc: loc,
-                checklistStore: checklistStore,
-                runStep: runStep,
-                onInject: onInject
-            )
-        }
-
-        switch selectionSource {
-        case .captured(let outcome):
-            snippetReadGeneration &+= 1
-            let generation = snippetReadGeneration
-            switch outcome {
-            case .selection(let resolved):
-                execute(resolved, sourceApp)
-            case .failure(.noFocusedElement):
-                guard let sourceApp else {
-                    softAlert(
-                        title: SelectionReader.Failure.noFocusedElement.title(loc: loc),
-                        message: SelectionReader.Failure.noFocusedElement.message(loc: loc),
-                        loc: loc
-                    )
-                    return
-                }
-                sourceApp.activate()
-                retrySnippetSelectionAfterFocus(
-                    sourceApp: sourceApp,
-                    generation: generation,
-                    loc: loc,
-                    readLiveSelection: readLiveSelection,
-                    onResolved: execute
-                )
-            case .failure(let failure):
-                softAlert(
-                    title: failure.title(loc: loc),
-                    message: failure.message(loc: loc),
-                    loc: loc
-                )
-                sourceApp?.activate()
-            }
-
-        case .readLive:
+        let targetAppForReadLive: NSRunningApplication?
+        if case .readLive = selectionSource {
             let targetApp = sourceApp ?? NSWorkspace.shared.frontmostApplication
             if isOwnProcess(targetApp) {
                 softAlert(
@@ -519,21 +498,102 @@ enum AITransformFlow {
                 )
                 return
             }
-            snippetReadGeneration &+= 1
-            let generation = snippetReadGeneration
-            readLiveSelection { outcome in
-                guard snippetReadGeneration == generation else { return }
+            targetAppForReadLive = targetApp
+        } else {
+            targetAppForReadLive = nil
+        }
+
+        snippetReadGeneration &+= 1
+        let generation = snippetReadGeneration
+
+        let continueWithAvailability: @MainActor (Bool?) -> Void = { resolvedModelAvailable in
+            guard snippetReadGeneration == generation else { return }
+            let execute: (SelectionReader.Result, NSRunningApplication?) -> Void = { resolved, targetApp in
+                resolvePromptAndRun(
+                    input: resolved.text,
+                    picked: picked,
+                    sourceApp: targetApp,
+                    forcePreview: picked.requiresPreview,
+                    replacing: resolved.replacement,
+                    modelAvailable: resolvedModelAvailable,
+                    nestedSnippetLookup: nestedSnippetLookup(),
+                    loc: loc,
+                    checklistStore: checklistStore,
+                    runStep: runStep,
+                    onInject: onInject
+                )
+            }
+
+            switch selectionSource {
+            case .captured(let outcome):
                 switch outcome {
                 case .selection(let resolved):
-                    execute(resolved, targetApp)
+                    execute(resolved, sourceApp)
+                case .failure(.noFocusedElement):
+                    guard let sourceApp else {
+                        softAlert(
+                            title: SelectionReader.Failure.noFocusedElement.title(loc: loc),
+                            message: SelectionReader.Failure.noFocusedElement.message(loc: loc),
+                            loc: loc
+                        )
+                        return
+                    }
+                    sourceApp.activate()
+                    retrySnippetSelectionAfterFocus(
+                        sourceApp: sourceApp,
+                        generation: generation,
+                        loc: loc,
+                        readLiveSelection: readLiveSelection,
+                        onResolved: execute
+                    )
                 case .failure(let failure):
                     softAlert(
                         title: failure.title(loc: loc),
                         message: failure.message(loc: loc),
                         loc: loc
                     )
+                    sourceApp?.activate()
+                }
+
+            case .readLive:
+                readLiveSelection { outcome in
+                    guard snippetReadGeneration == generation else { return }
+                    switch outcome {
+                    case .selection(let resolved):
+                        execute(resolved, targetAppForReadLive)
+                    case .failure(let failure):
+                        softAlert(
+                            title: failure.title(loc: loc),
+                            message: failure.message(loc: loc),
+                            loc: loc
+                        )
+                    }
                 }
             }
+        }
+
+        if picked.kind.requiresModel {
+            resolveAvailability(
+                synchronous: modelAvailability,
+                probe: asyncModelAvailability
+            ) { availability in
+                guard snippetReadGeneration == generation else { return }
+                switch availability {
+                case .available:
+                    continueWithAvailability(true)
+                case .unavailable(let reason):
+                    softAlert(
+                        title: loc.s("ai.alert.unavailable.title"),
+                        message: localizedAvailability(reason, loc: loc),
+                        loc: loc
+                    )
+                }
+            }
+            return
+        }
+
+        MainActor.assumeIsolated {
+            continueWithAvailability(nil)
         }
     }
 
@@ -695,17 +755,7 @@ enum AITransformFlow {
             )
         }
 
-        let syncAvailability = AITextTransformSupport.availability
-        if case .available = syncAvailability {
-            MainActor.assumeIsolated {
-                presentPicker(.available)
-            }
-            return
-        }
-        Task { @MainActor in
-            let liveAvailability = await AITransformRouter.shared.availability()
-            presentPicker(liveAvailability)
-        }
+        resolveAvailability(completion: presentPicker)
     }
 
     /// Shared transform entry: resolves output mode, then direct-inject or preview panel.
@@ -740,7 +790,7 @@ enum AITransformFlow {
                 sourceApp: sourceApp,
                 customInstructions: customInstructions,
                 restoreOnCancel: restoreOnCancel,
-                modelAvailable: modelAvailable ?? (AITextTransformSupport.availability == .available),
+                modelAvailable: modelAvailable,
                 loc: loc,
                 aboveWindow: aboveWindow,
                 onReplace: { text, app in
