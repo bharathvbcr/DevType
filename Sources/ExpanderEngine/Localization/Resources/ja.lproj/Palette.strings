@@ -44,6 +44,11 @@
 "palette.section.commands" = "コマンド";
 "palette.section.ai" = "AI";
 "palette.section.snippets" = "スニペット";
+"palette.section.otherApps" = "他のアプリ";
+"palette.muted.badge" = "ミュート中 — コピーのみ";
+"palette.muted.tooltip" = "このアプリはミュートされています。インライン検索はコピーモードに切り替わり、テキストを挿入しません。";
+"palette.delivery.mutedRefused" = "このアプリはミュートされているため、テキストの挿入をブロックしました。";
+"palette.delivery.outOfScopeRefused" = "このスニペットは他のアプリに限定されているため、テキストの挿入をブロックしました。";
 "palette.ai.subtitle" = "選択中のテキストをオンデバイスで変換";
 "palette.ai.local.subtitle" = "選択範囲をローカルで整形 — モデル不要";
 "palette.date.today" = "今日の日付";

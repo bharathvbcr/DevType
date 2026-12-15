@@ -432,7 +432,7 @@ enum LibraryExporter {
     ) -> String? {
         let snippets = groups.flatMap(\.snippets)
         let hasImages = snippets.contains(where: \.isImageSnippet)
-        let hasDevTypeOnlyFields = groups.contains(where: { $0.expansionPolicy != nil })
+        let hasDevTypeOnlyFields = groups.contains(where: { $0.expansionPolicy != nil || !$0.includeInQuickSearch })
             || snippets.contains(where: { !$0.aiTransform.isEmpty || $0.delimiterModeOverride != nil })
         let hasCSVOnlyOmissions = snippets.contains(where: { $0.propagateCase || $0.isMarkdownFormatted })
 
