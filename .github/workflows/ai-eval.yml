@@ -51,12 +51,22 @@ permissions:
 jobs:
   live-ai-eval:
     name: Live Apple Intelligence Eval (26 capabilities)
+    # Automatic triggers (pull_request, schedule) run only once the repository variable
+    # AI_EVAL_RUNNER is 'true', i.e. a self-hosted runner with these labels is registered;
+    # otherwise every PR and nightly run would sit queued with no runner to take it.
+    # workflow_dispatch is an explicit request and workflow_call is gated by its caller.
+    #
     # Security guardrail: never execute untrusted code from external fork pull requests
     # automatically on the self-hosted Mac. Fork PRs require maintainer review and an
     # explicit workflow_dispatch or merge to a trusted branch.
     if: >-
-      github.event_name != 'pull_request' ||
-      github.event.pull_request.head.repo.full_name == github.repository
+      (
+        (github.event_name != 'pull_request' && github.event_name != 'schedule') ||
+        vars.AI_EVAL_RUNNER == 'true'
+      ) && (
+        github.event_name != 'pull_request' ||
+        github.event.pull_request.head.repo.full_name == github.repository
+      )
     runs-on: [self-hosted, macOS, ARM64, macos-26]
     timeout-minutes: 60
     permissions:
