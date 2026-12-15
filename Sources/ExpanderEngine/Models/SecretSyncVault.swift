@@ -573,7 +573,8 @@ public enum SecretSyncVault {
         snippetStore: SnippetStore,
         secretStore: SecretStore? = nil,
         iterations: Int = defaultIterations,
-        now: Date = Date()
+        now: Date = Date(),
+        additionalTombstones: [UUID: Date] = [:]
     ) throws -> ReconciliationResult {
         guard !passphrase.isEmpty else { throw SyncError.emptyPassphrase }
         let resolvedSecretStore = secretStore ?? snippetStore.secretStore
@@ -597,7 +598,8 @@ public enum SecretSyncVault {
             secretStore: resolvedSecretStore,
             iterations: iterations,
             forceWrite: remotePayload == nil,
-            now: now
+            now: now,
+            additionalTombstones: additionalTombstones
         )
         rememberPassphrase(passphrase, for: packageURL)
         return result
@@ -613,7 +615,8 @@ public enum SecretSyncVault {
         snippetStore: SnippetStore,
         secretStore: SecretStore? = nil,
         iterations: Int = defaultIterations,
-        now: Date = Date()
+        now: Date = Date(),
+        additionalTombstones: [UUID: Date] = [:]
     ) throws -> ReconciliationResult {
         guard !passphrase.isEmpty else { throw SyncError.emptyPassphrase }
         let resolvedSecretStore = secretStore ?? snippetStore.secretStore
@@ -631,10 +634,38 @@ public enum SecretSyncVault {
             secretStore: resolvedSecretStore,
             iterations: iterations,
             forceWrite: false,
-            now: now
+            now: now,
+            additionalTombstones: additionalTombstones
         )
         rememberPassphrase(passphrase, for: packageURL)
         return result
+    }
+
+    /// If `packageURL` is unlocked in process memory and has a `secrets.syncvault`, reconciles
+    /// and pushes any newer local changes or tombstones, returning the reconciliation summary.
+    /// Returns `nil` when locked or disabled.
+    @discardableResult
+    public static func reconcileIfUnlocked(
+        in packageURL: URL,
+        snippetStore: SnippetStore,
+        secretStore: SecretStore? = nil,
+        iterations: Int = defaultIterations,
+        now: Date = Date(),
+        additionalTombstones: [UUID: Date] = [:]
+    ) throws -> ReconciliationResult? {
+        guard hasSyncVault(in: packageURL),
+              let passphrase = cachedPassphrase(for: packageURL) else {
+            return nil
+        }
+        return try reconcileFromPackage(
+            at: packageURL,
+            passphrase: passphrase,
+            snippetStore: snippetStore,
+            secretStore: secretStore,
+            iterations: iterations,
+            now: now,
+            additionalTombstones: additionalTombstones
+        )
     }
 
     /// If `packageURL` is unlocked in process memory and has a `secrets.syncvault`, reconciles
@@ -645,21 +676,17 @@ public enum SecretSyncVault {
         snippetStore: SnippetStore,
         secretStore: SecretStore? = nil,
         iterations: Int = defaultIterations,
-        now: Date = Date()
+        now: Date = Date(),
+        additionalTombstones: [UUID: Date] = [:]
     ) throws -> Bool {
-        guard hasSyncVault(in: packageURL),
-              let passphrase = cachedPassphrase(for: packageURL) else {
-            return false
-        }
-        _ = try reconcileFromPackage(
-            at: packageURL,
-            passphrase: passphrase,
+        try reconcileIfUnlocked(
+            in: packageURL,
             snippetStore: snippetStore,
             secretStore: secretStore,
             iterations: iterations,
-            now: now
-        )
-        return true
+            now: now,
+            additionalTombstones: additionalTombstones
+        ) != nil
     }
 
     // MARK: - Private Apply & Publish
@@ -672,11 +699,19 @@ public enum SecretSyncVault {
         secretStore: SecretStore,
         iterations: Int,
         forceWrite: Bool,
-        now: Date
+        now: Date,
+        additionalTombstones: [UUID: Date]
     ) throws -> ReconciliationResult {
         let localSecrets = snippetStore.loadSecrets()
         let localValues = secretStore.exportVaultValues(for: localSecrets.map(\.id))
-        let tombstones = localTombstones()
+        var tombstones = localTombstones()
+        for (id, date) in additionalTombstones {
+            if let existing = tombstones[id] {
+                tombstones[id] = max(existing, date)
+            } else {
+                tombstones[id] = date
+            }
+        }
 
         let plan = planReconciliation(
             remote: remotePayload,
@@ -751,7 +786,10 @@ public enum SecretSyncVault {
         }
 
         let deleteIDSet = Set(plan.deletes)
-        let mutationResult = snippetStore.mutateGroups { groups in
+        let mutationResult = snippetStore.mutateGroups(
+            safetyKind: nil,
+            origin: .remoteSyncApply
+        ) { groups in
             var document = SnippetDocument(groups: groups)
             if !deleteIDSet.isEmpty {
                 document.secrets.removeAll { deleteIDSet.contains($0.id) }

@@ -184,10 +184,14 @@ extension SnippetStore {
 
         let failureNotify = recordSaveFailureNotification(nil)
         let flat = sanitized.flatMap(\.snippets)
-        deliverListenersOnMain {
+        deliverListenersOnMain { [weak self] in
             failureNotify?()
             for listener in snippetListeners.values { listener(flat) }
-            for listener in groupListenersCopy.values { listener(sanitized) }
+            if let self {
+                self.notifyGroupListeners(groupListenersCopy, groups: sanitized, origin: .localMutation)
+            } else {
+                for listener in groupListenersCopy.values { listener(sanitized) }
+            }
         }
         return OverwriteResult(outcome: write.outcome, backupURL: write.backupURL)
     }

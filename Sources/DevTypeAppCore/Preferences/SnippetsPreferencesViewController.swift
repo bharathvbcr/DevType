@@ -10,6 +10,8 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
 
     private let operationCenter: AsyncOperationCenter
     private var operationObserverToken: UUID?
+    private let secretSyncCoordinator: SecretSyncCoordinator
+    private var secretSyncObserverToken: UUID?
     let restoreProgressRow: AsyncProgressRowView
 
     private let requireBiometrySwitch = NSSwitch()
@@ -22,8 +24,8 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     /// Only meaningful while the library lives somewhere the user chose; disabled otherwise.
     private var libraryStopSyncButton: CapsuleButton?
     private var libraryMigratePackageButton: CapsuleButton?
-    private var secretSyncVaultUnlockButton: CapsuleButton?
-    private let secretSyncVaultNoteLabel = DevTypeTheme.makeLabel(
+    private(set) var secretSyncVaultUnlockButton: CapsuleButton?
+    let secretSyncVaultNoteLabel = DevTypeTheme.makeLabel(
         "",
         style: .micro,
         color: DevTypeTheme.textTertiary,
@@ -46,16 +48,25 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         wrapping: true
     )
 
-    init(operationCenter: AsyncOperationCenter = .shared) {
+    init(
+        operationCenter: AsyncOperationCenter = .shared,
+        secretSyncCoordinator: SecretSyncCoordinator = .shared,
+        store: SnippetStore = .shared
+    ) {
         self.operationCenter = operationCenter
+        self.secretSyncCoordinator = secretSyncCoordinator
         self.restoreProgressRow = AsyncProgressRowView(
             operationCenter: operationCenter,
             kind: .libraryBackupRestore,
             symbol: "clock.arrow.circlepath"
         )
-        super.init()
+        super.init(store: store)
         operationObserverToken = operationCenter.addObserver(deliverInitial: false) { [weak self] _ in
             self?.refreshRestoreButtonState()
+        }
+        secretSyncObserverToken = secretSyncCoordinator.addStateObserver { [weak self] _ in
+            guard let self, self.isViewLoaded else { return }
+            self.refreshSecretSyncControls()
         }
     }
 
@@ -65,6 +76,9 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     deinit {
         if let operationObserverToken {
             operationCenter.removeObserver(operationObserverToken)
+        }
+        if let secretSyncObserverToken {
+            secretSyncCoordinator.removeStateObserver(secretSyncObserverToken)
         }
     }
 
@@ -296,20 +310,55 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
             secretSyncVaultSwitch.state = .off
             secretSyncVaultSwitch.isEnabled = false
             secretSyncVaultUnlockButton?.isHidden = true
+            secretSyncVaultNoteLabel.textColor = DevTypeTheme.textTertiary
             secretSyncVaultNoteLabel.stringValue = loc.s("secrets.syncVault.note.requiresPackage")
             return
         }
         let hasVault = SecretSyncVault.hasSyncVault(in: packageURL)
         let isUnlocked = SecretSyncVault.isUnlocked(for: packageURL)
+        let syncState = secretSyncCoordinator.state
+        let isSyncing = syncState == .syncing
         secretSyncVaultSwitch.state = hasVault ? .on : .off
-        secretSyncVaultSwitch.isEnabled = availability.canGate
-        secretSyncVaultUnlockButton?.isHidden = !(hasVault && !isUnlocked)
+        secretSyncVaultSwitch.isEnabled = availability.canGate && !isSyncing
+
         if !hasVault {
+            secretSyncVaultUnlockButton?.isHidden = true
+            secretSyncVaultNoteLabel.textColor = DevTypeTheme.textTertiary
             secretSyncVaultNoteLabel.stringValue = loc.s("secrets.syncVault.note.off")
-        } else if isUnlocked {
-            secretSyncVaultNoteLabel.stringValue = loc.s("secrets.syncVault.note.unlocked")
+            return
+        }
+
+        if isUnlocked {
+            secretSyncVaultUnlockButton?.isHidden = false
+            secretSyncVaultUnlockButton?.title = loc.s("secrets.syncVault.syncNowButton")
+            secretSyncVaultUnlockButton?.setSymbol("arrow.triangle.2.circlepath")
+            secretSyncVaultUnlockButton?.isEnabled = !isSyncing
         } else {
-            secretSyncVaultNoteLabel.stringValue = loc.s("secrets.syncVault.note.locked")
+            secretSyncVaultUnlockButton?.isHidden = false
+            secretSyncVaultUnlockButton?.title = loc.s("secrets.syncVault.unlockButton")
+            secretSyncVaultUnlockButton?.setSymbol("lock.open")
+            secretSyncVaultUnlockButton?.isEnabled = availability.canGate && !isSyncing
+        }
+
+        switch syncState {
+        case .syncing:
+            secretSyncVaultNoteLabel.textColor = DevTypeTheme.textTertiary
+            secretSyncVaultNoteLabel.stringValue = loc.s("secrets.syncVault.note.syncing")
+        case .pendingWhileLocked:
+            secretSyncVaultNoteLabel.textColor = DevTypeTheme.statusOrange
+            secretSyncVaultNoteLabel.stringValue = loc.s("secrets.syncVault.note.pendingWhileLocked")
+        case .error(let syncError):
+            secretSyncVaultNoteLabel.textColor = DevTypeTheme.statusOrange
+            let detail = SecretSyncVaultFlow.errorMessage(
+                for: syncError ?? SecretSyncVault.SyncError.ioFailed,
+                loc: loc
+            )
+            secretSyncVaultNoteLabel.stringValue = loc.s("secrets.syncVault.note.error", detail)
+        case .idle:
+            secretSyncVaultNoteLabel.textColor = DevTypeTheme.textTertiary
+            secretSyncVaultNoteLabel.stringValue = isUnlocked
+                ? loc.s("secrets.syncVault.note.unlocked")
+                : loc.s("secrets.syncVault.note.locked")
         }
     }
 
@@ -323,6 +372,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
                 in: packageURL,
                 from: view.window,
                 store: store,
+                coordinator: secretSyncCoordinator,
                 loc: loc
             ) { [weak self] in
                 self?.refreshSecretSyncControls()
@@ -331,6 +381,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
             SecretSyncVaultFlow.beginDisable(
                 in: packageURL,
                 from: view.window,
+                coordinator: secretSyncCoordinator,
                 loc: loc
             ) { [weak self] in
                 self?.refreshSecretSyncControls()
@@ -340,13 +391,26 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
 
     @objc private func secretSyncVaultUnlockClicked() {
         guard let packageURL = store.activePackageURL else { return }
-        SecretSyncVaultFlow.beginEnableOrUnlock(
-            in: packageURL,
-            from: view.window,
-            store: store,
-            loc: loc
-        ) { [weak self] in
-            self?.refreshSecretSyncControls()
+        if SecretSyncVault.isUnlocked(for: packageURL) {
+            SecretSyncVaultFlow.beginSyncNow(
+                in: packageURL,
+                from: view.window,
+                store: store,
+                coordinator: secretSyncCoordinator,
+                loc: loc
+            ) { [weak self] in
+                self?.refreshSecretSyncControls()
+            }
+        } else {
+            SecretSyncVaultFlow.beginEnableOrUnlock(
+                in: packageURL,
+                from: view.window,
+                store: store,
+                coordinator: secretSyncCoordinator,
+                loc: loc
+            ) { [weak self] in
+                self?.refreshSecretSyncControls()
+            }
         }
     }
 
