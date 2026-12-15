@@ -165,6 +165,25 @@ let package = Package(
             name: "AIEvalHarness",
             dependencies: ["AIEvalCore", "ExpanderEngine"]
         ),
+        // Developer and release-gate tooling, not shipped in DevType.app: pure models, CLI
+        // parsing, linear leak-slope math, and proc_pid_rusage child sampling for the multi-minute
+        // release-mode resource soak harness.
+        .target(
+            name: "ResourceSoakCore",
+            dependencies: ["ExpanderEngine"]
+        ),
+        // `Scripts/run-resource-soak.sh`. Runs multi-minute idle timer soak, headless expansion
+        // bursts, and live `whisper-server` RSS + ResourceGovernor eviction profiling.
+        .executableTarget(
+            name: "ResourceSoak",
+            dependencies: ["ResourceSoakCore", "ExpanderEngine"],
+            linkerSettings: [
+                .linkedFramework("AppKit"),
+                .linkedFramework("ApplicationServices"),
+                .linkedFramework("Carbon"),
+                .linkedFramework("CoreGraphics")
+            ]
+        ),
         // Test support, not product code: the single reader source-contract tests use so a contract
         // covers a whole `Type.swift` + `Type+*.swift` family. Test targets cannot share a file.
         .target(
@@ -222,6 +241,10 @@ let package = Package(
         .testTarget(
             name: "AIEvalCoreTests",
             dependencies: ["AIEvalCore", "ExpanderEngine", "TestWindowShield"]
+        ),
+        .testTarget(
+            name: "ResourceSoakCoreTests",
+            dependencies: ["ResourceSoakCore", "ExpanderEngine", "TestWindowShield"]
         )
     ]
 )
