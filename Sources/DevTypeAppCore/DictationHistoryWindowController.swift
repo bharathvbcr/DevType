@@ -61,6 +61,7 @@ final class DictationHistoryWindowController: AccessibleWindowController,
     private let preflightEvaluator: () -> VoiceRecoveryInsertPreflight
     private let onInsertHandler: (@MainActor (RecoverableVoiceSession, String) -> Void)?
     private let loc: LocalizationManager
+    private let accessibilityCoordinator: VoiceWindowAccessibilityCoordinator
 
     // MARK: - State
 
@@ -180,7 +181,8 @@ final class DictationHistoryWindowController: AccessibleWindowController,
             VoiceRecoveryInsertPreflight.evaluate()
         },
         onInsertHandler: (@MainActor (RecoverableVoiceSession, String) -> Void)? = nil,
-        localization: LocalizationManager = .shared
+        localization: LocalizationManager = .shared,
+        accessibilityCoordinator: VoiceWindowAccessibilityCoordinator? = nil
     ) {
         self.recoveryService = recoveryService
         self.baseDirectory = baseDirectory
@@ -196,6 +198,8 @@ final class DictationHistoryWindowController: AccessibleWindowController,
         self.preflightEvaluator = preflightEvaluator
         self.onInsertHandler = onInsertHandler
         self.loc = localization
+        self.accessibilityCoordinator = accessibilityCoordinator
+            ?? VoiceWindowAccessibilityCoordinator(localization: localization)
 
         let frontmost = NSWorkspace.shared.frontmostApplication
         if frontmost?.processIdentifier != ProcessInfo.processInfo.processIdentifier {
@@ -285,6 +289,7 @@ final class DictationHistoryWindowController: AccessibleWindowController,
     func handleWindowWillClose() {
         audioPlayer.stop()
         cancelRetranscription()
+        accessibilityCoordinator.reset()
         if Self.sharedController === self {
             Self.sharedController = nil
         }
@@ -480,6 +485,7 @@ final class DictationHistoryWindowController: AccessibleWindowController,
         retranscribeSpinner.controlSize = .small
         retranscribeSpinner.isDisplayedWhenStopped = false
         retranscribeSpinner.translatesAutoresizingMaskIntoConstraints = false
+        retranscribeSpinner.setAccessibilityLabel(loc.s("voice.history.retranscribe.spinner.ax"))
 
         let retranscribeRow = NSStackView(views: [
             enginePopup,
@@ -677,6 +683,7 @@ final class DictationHistoryWindowController: AccessibleWindowController,
     func applySearchQuery(_ query: String) {
         currentQuery = query
         reloadHistory()
+        accessibilityCoordinator.announceSearchResults(count: sessions.count)
     }
 
     func selectSession(_ session: RecoverableVoiceSession?) {
@@ -797,6 +804,7 @@ final class DictationHistoryWindowController: AccessibleWindowController,
                         self?.loc.s("voice.history.retranscribe.consentRequired") ?? "",
                         isError: true
                     )
+                    self?.accessibilityCoordinator.announceRetranscription(.consentRequired)
                 },
                 onConfirm: { [weak self] in
                     VoicePreferences.hasCloudAudioConsent = true
@@ -821,6 +829,7 @@ final class DictationHistoryWindowController: AccessibleWindowController,
         isRetranscribing = true
         retranscribeSpinner.dtBindIndeterminateProgress(isRunning: true)
         setRetranscribeStatus(loc.s("voice.history.retranscribe.running"), isError: false)
+        accessibilityCoordinator.announceRetranscription(.started)
         updateActionButtonStates()
 
         let handler = retranscribeHandler
@@ -833,9 +842,13 @@ final class DictationHistoryWindowController: AccessibleWindowController,
                 self.retranscriptionTask = nil
                 self.reloadHistory(preservingSelection: session.id)
                 self.transcriptTextView.string = result.finalTranscript.text
+                let providerName = result.resolvedSpeechProvider.displayName
                 self.setRetranscribeStatus(
-                    self.loc.s("voice.history.retranscribe.done", result.resolvedSpeechProvider.displayName),
+                    self.loc.s("voice.history.retranscribe.done", providerName),
                     isError: false
+                )
+                self.accessibilityCoordinator.announceRetranscription(
+                    .completed(providerName: providerName)
                 )
                 self.updateActionButtonStates()
             } catch is CancellationError {
@@ -853,6 +866,7 @@ final class DictationHistoryWindowController: AccessibleWindowController,
                     self.loc.s("voice.history.retranscribe.consentRequired"),
                     isError: true
                 )
+                self.accessibilityCoordinator.announceRetranscription(.consentRequired)
                 self.updateActionButtonStates()
             } catch {
                 guard let self else { return }
@@ -863,6 +877,7 @@ final class DictationHistoryWindowController: AccessibleWindowController,
                     self.loc.s("voice.history.retranscribe.failed"),
                     isError: true
                 )
+                self.accessibilityCoordinator.announceRetranscription(.failed)
                 self.updateActionButtonStates()
             }
         }
@@ -1052,7 +1067,8 @@ final class DictationHistoryWindowController: AccessibleWindowController,
             preview: preview,
             hasAudio: session.audioFileURL != nil,
             isDelivered: session.isDelivered,
-            statusText: loc.s(session.isDelivered ? "voice.history.status.delivered" : "voice.history.status.undelivered")
+            statusText: loc.s(session.isDelivered ? "voice.history.status.delivered" : "voice.history.status.undelivered"),
+            loc: loc
         )
         return cell
     }
@@ -1176,6 +1192,7 @@ private final class DictationHistoryRowView: NSTableCellView {
         audioIndicator.translatesAutoresizingMaskIntoConstraints = false
         audioIndicator.image = NSImage(systemSymbolName: "waveform", accessibilityDescription: nil)
         audioIndicator.contentTintColor = DevTypeTheme.accent
+        audioIndicator.setAccessibilityElement(false)
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
 
         previewLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -1213,12 +1230,22 @@ private final class DictationHistoryRowView: NSTableCellView {
         preview: String,
         hasAudio: Bool,
         isDelivered: Bool,
-        statusText: String
+        statusText: String,
+        loc: LocalizationManager = .shared
     ) {
         timestampLabel.stringValue = timestamp
         audioIndicator.isHidden = !hasAudio
         statusLabel.stringValue = statusText
         statusLabel.textColor = isDelivered ? DevTypeTheme.statusGreen : DevTypeTheme.statusOrange
         previewLabel.stringValue = preview
+        dtApplyRowAccessibility(
+            VoiceWindowAccessibilityCoordinator.dictationHistoryRowDescriptor(
+                timestamp: timestamp,
+                preview: preview,
+                hasAudio: hasAudio,
+                statusText: statusText,
+                localization: loc
+            )
+        )
     }
 }
