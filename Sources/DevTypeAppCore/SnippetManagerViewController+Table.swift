@@ -3,7 +3,7 @@ import Carbon.HIToolbox
 import ExpanderEngine
 
 /// One snippet row: enable switch, pin button, title + preview + tags, trigger pill, usage count.
-private final class SnippetRowView: NSView {
+final class SnippetRowView: NSView {
     /// Longest trigger the pill may show before it truncates. Past this the row's
     /// title and preview would be starved of space.
     private static let maxPillWidth: CGFloat = 150

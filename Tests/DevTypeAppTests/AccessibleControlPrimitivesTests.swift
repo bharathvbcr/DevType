@@ -609,7 +609,7 @@ final class AccessibleControlPrimitivesTests: XCTestCase {
             completed: false,
             actionBadgeTitle: "Try",
             actionBadgeTint: DevTypeTheme.accent,
-            actionBadgeFont: DevTypeTheme.font(.micro, .semibold),
+            actionBadgeStyle: .micro,
             target: spy,
             action: #selector(ActionSpy.primaryTapped)
         )
