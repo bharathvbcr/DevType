@@ -125,6 +125,7 @@
 "prefs.snippets.restore.kind.pre-restore" = "복원 전";
 "prefs.snippets.restore.kind.pre-reset" = "기본값으로 재설정 전";
 "prefs.snippets.restore.kind.pre-replace-import" = "그룹 대체 가져오기 전";
+"prefs.snippets.restore.kind.pre-merge-import" = "병합 가져오기 전";
 "prefs.snippets.restore.kind.pre-bulk-delete" = "일괄 삭제 전";
 "prefs.snippets.restore.kind.pre-save-as" = "라이브러리 이동 전";
 "prefs.snippets.restore.kind.pre-stop-sync" = "동기화 중지 전";

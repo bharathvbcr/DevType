@@ -127,6 +127,7 @@
 "prefs.snippets.restore.kind.pre-restore" = "before a restore";
 "prefs.snippets.restore.kind.pre-reset" = "before Reset to Defaults";
 "prefs.snippets.restore.kind.pre-replace-import" = "before Replace Group import";
+"prefs.snippets.restore.kind.pre-merge-import" = "before Merge import";
 "prefs.snippets.restore.kind.pre-bulk-delete" = "before bulk deletion";
 "prefs.snippets.restore.kind.pre-save-as" = "before Move Library";
 "prefs.snippets.restore.kind.pre-stop-sync" = "before Stop Syncing";
