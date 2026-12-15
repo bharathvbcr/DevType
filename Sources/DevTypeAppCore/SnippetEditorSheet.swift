@@ -86,6 +86,10 @@ enum SnippetEditorSheet {
         )
         panel.keyboardPolicy = .form
         DevTypeTheme.styleFloatingPanel(panel)
+        let panelTitle = loc.s(existing == nil ? "editor.add" : "editor.edit")
+        panel.title = panelTitle
+        panel.setAccessibilityTitle(panelTitle)
+        panel.setAccessibilityLabel(panelTitle)
 
         let snippetGroups = SnippetDocument(groups: groups).groups
         let controller = SnippetEditorController(
@@ -184,12 +188,12 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
 
     let titleField = GlassTextField()
     let triggerField = GlassTextField()
-    let groupPopup = NSPopUpButton()
-    let aiTransformPopup = NSPopUpButton()
-    let delimiterModePopup = NSPopUpButton()
+    let groupPopup = DevTypeTheme.makePopUpButton()
+    let aiTransformPopup = DevTypeTheme.makePopUpButton()
+    let delimiterModePopup = DevTypeTheme.makePopUpButton()
     let delimiterInheritedBadge = PillBadgeView(text: "", tint: DevTypeTheme.statusBlue)
     let scriptStatusBadge = PillBadgeView(text: "", tint: DevTypeTheme.statusOrange, showsDot: true)
-    let replacementView = NSTextView()
+    let replacementView = FormMultilineTextView()
     let stage = ExpansionStageView()
     var enabledChip: ToggleChip!
     var caseChip: ToggleChip!
@@ -206,7 +210,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     var markdownBarHeightConstraint: NSLayoutConstraint?
     var markdownFormatButtons: [MarkdownIconButton] = []
     weak var markdownPreviewToggle: MarkdownPreviewToggleButton?
-    let markdownPreviewView = NSTextView()
+    let markdownPreviewView = FormMultilineTextView()
     weak var markdownPreviewScroll: NSScrollView?
     var isMarkdownPreviewActive = false
     let errorLabel = DevTypeTheme.makeLabel("", style: .caption2, weight: .medium, color: DevTypeTheme.accentBright, wrapping: true)
@@ -263,8 +267,10 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     weak var imageButton: NSButton?
     /// Audio preview pill in the composer toolbar (Listen / Stop).
     weak var listenButton: ComposerPillButton?
-    private(set) var isAuditioningSpeech = false
-    private var speechObserverToken: UUID?
+    private var auditionHandle: SpeechPlaybackHandle?
+    private var auditionHandleObserverToken: UUID?
+    var isAuditioningSpeech: Bool { auditionHandle?.isActive ?? false }
+    private var speechEnabledObserver: NSObjectProtocol?
     private var imageMaterializationObserver: NSObjectProtocol?
     var imagePreviewBar: NSView!
     let imagePreviewView = ThemedImageView(
@@ -382,9 +388,17 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         // remembered across launches.
         self.guideVisible = (existing == nil) && !SnippetEditorGuideView.isDismissed
         super.init(nibName: nil, bundle: nil)
-        self.speechObserverToken = speechController.addStateObserver { [weak self] isSpeaking in
-            guard let self, !isSpeaking, self.isAuditioningSpeech else { return }
-            self.isAuditioningSpeech = false
+        self.speechEnabledObserver = NotificationCenter.default.addObserver(
+            forName: VoicePreferences.speechSynthesisEnabledDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            if !self.speechController.isSpeechSynthesisEnabled {
+                // Handle-scoped: stops only this sheet's audition, never live speech that
+                // preempted it.
+                self.stopAuditionSpeechIfNeeded()
+            }
             self.updateListenButtonState()
         }
     }
@@ -395,14 +409,17 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     required init?(coder: NSCoder) { nil }
 
     deinit {
-        if let speechObserverToken {
-            speechController.removeStateObserver(speechObserverToken)
+        if let handle = auditionHandle {
+            if let token = auditionHandleObserverToken {
+                handle.removeStateObserver(token)
+            }
+            handle.stop()
+        }
+        if let speechEnabledObserver {
+            NotificationCenter.default.removeObserver(speechEnabledObserver)
         }
         if let imageMaterializationObserver {
             NotificationCenter.default.removeObserver(imageMaterializationObserver)
-        }
-        if isAuditioningSpeech {
-            speechController.stop()
         }
         // The task captures `self` weakly, so this is not a leak fix — it stops a model
         // request whose answer nothing will read from holding the adapter warm.
@@ -1097,17 +1114,13 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         scheduleTagSuggestion()
     }
 
-
-    /// §2: Tab hops to the next editable span of the macro that was just
-    /// inserted. With no pending span we return `false`, so AppKit's default
-    /// (inserting a literal tab, which snippet bodies legitimately need) is
-    /// unchanged.
+    /// Delegates Tab / Shift-Tab / Option-Tab handling (including `beforeTabTraversal`
+    /// placeholder stepping and IME marked-text precedence) to `ModalSheetKeyboardPolicy`.
+    /// In `replacementView`, plain Tab hops to the next pending macro placeholder and otherwise
+    /// inserts a literal tab (snippet bodies legitimately need one, via
+    /// `plainTabInsertsLiteralTab`); Control-Tab and Shift-Tab move focus out of the editor.
     func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
-        guard textView === replacementView else { return false }
-        if commandSelector == #selector(NSResponder.insertTab(_:)) {
-            return advanceToNextPlaceholder()
-        }
-        return false
+        ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(commandSelector, in: textView)
     }
 
     func controlTextDidChange(_ notification: Notification) {
@@ -1139,26 +1152,57 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             stopAuditionSpeechIfNeeded()
             return
         }
+        guard speechController.isSpeechSynthesisEnabled else {
+            updateListenButtonState()
+            return
+        }
         let spokenText = renderedAuditionSpeechText()
         guard !spokenText.isEmpty else {
             updateListenButtonState()
             return
         }
-        isAuditioningSpeech = true
+        let handle = speechController.speakHandle(spokenText)
+        if let previousHandle = auditionHandle, let previousToken = auditionHandleObserverToken {
+            previousHandle.removeStateObserver(previousToken)
+        }
+        auditionHandle = handle
+        let observerToken = handle.addStateObserver { [weak self, weak handle] state in
+            guard let self, let handle, state.isTerminal else { return }
+            guard self.auditionHandle === handle else { return }
+            self.auditionHandle = nil
+            self.auditionHandleObserverToken = nil
+            self.updateListenButtonState()
+        }
+        if auditionHandle === handle {
+            auditionHandleObserverToken = observerToken
+        }
         updateListenButtonState()
-        speechController.speak(spokenText)
     }
 
     func stopAuditionSpeechIfNeeded() {
-        guard isAuditioningSpeech else { return }
-        isAuditioningSpeech = false
-        speechController.stop()
+        guard let handle = detachAuditionHandle() else { return }
+        handle.stop()
         updateListenButtonState()
     }
 
+    /// Releases this sheet's audition handle and its observer without stopping it.
+    private func detachAuditionHandle() -> SpeechPlaybackHandle? {
+        guard let handle = auditionHandle else { return nil }
+        if let token = auditionHandleObserverToken {
+            handle.removeStateObserver(token)
+            auditionHandleObserverToken = nil
+        }
+        auditionHandle = nil
+        return handle
+    }
+
     func updateListenButtonState() {
+        let isSpeechEnabled = speechController.isSpeechSynthesisEnabled
+        if !isSpeechEnabled, let handle = detachAuditionHandle() {
+            handle.stop()
+        }
         let hasText = !renderedAuditionSpeechText().isEmpty
-        listenButton?.isEnabled = !isSaving && (isAuditioningSpeech || hasText)
+        listenButton?.isEnabled = !isSaving && isSpeechEnabled && (isAuditioningSpeech || hasText)
         listenButton?.update(
             title: loc.s(isAuditioningSpeech ? "editor.listen.stop" : "editor.listen"),
             symbol: isAuditioningSpeech ? "stop.fill" : "speaker.wave.2"

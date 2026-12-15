@@ -278,11 +278,11 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
     // MARK: - KeyViewLoop & SecretEditorController
 
     func testKeyViewLoopConnectsVisibleViewsCircularly() {
-        let first = NSView()
-        let hidden = NSView()
+        let first = NSButton()
+        let hidden = NSButton()
         hidden.isHidden = true
-        let second = NSView()
-        let third = NSView()
+        let second = NSButton()
+        let third = NSButton()
 
         KeyViewLoop.connect([first, hidden, second, third])
 
@@ -290,6 +290,53 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
         XCTAssertTrue(second.nextKeyView === third)
         XCTAssertTrue(third.nextKeyView === first)
         XCTAssertNil(hidden.nextKeyView)
+    }
+
+    func testKeyViewLoopSkipsHiddenAncestorsDisabledControlsAndClearsStaleLinks() {
+        let first = NSButton()
+        let disabled = NSButton()
+        disabled.isEnabled = false
+        disabled.nextKeyView = first
+
+        let hiddenContainer = NSView()
+        hiddenContainer.isHidden = true
+        let childInHiddenAncestor = NSButton()
+        hiddenContainer.addSubview(childInHiddenAncestor)
+        childInHiddenAncestor.nextKeyView = first
+
+        let nonFocusable = NSView()
+        nonFocusable.nextKeyView = first
+
+        let second = NSButton()
+
+        let active = KeyViewLoop.connect([first, disabled, childInHiddenAncestor, nonFocusable, second])
+
+        XCTAssertEqual(active.count, 2)
+        XCTAssertTrue(active[0] === first)
+        XCTAssertTrue(active[1] === second)
+        XCTAssertTrue(first.nextKeyView === second)
+        XCTAssertTrue(second.nextKeyView === first)
+        XCTAssertNil(disabled.nextKeyView)
+        XCTAssertNil(childInHiddenAncestor.nextKeyView)
+        XCTAssertNil(nonFocusable.nextKeyView)
+    }
+
+    func testManagerListErgonomicsUpdateSelectionActionControlsReportsStateChanges() {
+        let ergonomics = ManagerListErgonomics()
+        let edit = NSButton()
+        let delete = NSButton()
+
+        XCTAssertTrue(ergonomics.updateSelectionActionControls([edit, delete], isEnabled: false))
+        XCTAssertFalse(edit.isEnabled)
+        XCTAssertFalse(delete.isEnabled)
+
+        // Calling again with the same state reports no change.
+        XCTAssertFalse(ergonomics.updateSelectionActionControls([edit, delete], isEnabled: false))
+
+        XCTAssertTrue(ergonomics.updateSelectionActionControls([edit, delete], isEnabled: true))
+        XCTAssertTrue(edit.isEnabled)
+        XCTAssertTrue(delete.isEnabled)
+        XCTAssertFalse(ergonomics.updateSelectionActionControls([edit, delete], isEnabled: true))
     }
 
     func testSecretEditorKeyViewLoopSurvivesSwapValueTwins() throws {
@@ -452,6 +499,65 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
         XCTAssertEqual(controller.snippets.count, 2)
         XCTAssertEqual(controller.tableView.selectedRow, 1)
         XCTAssertEqual(controller.snippets[1].id, second.id)
+    }
+
+    func testSnippetManagerDisablesEditAndDeleteWhenSelectionCountIsNotOne() throws {
+        let first = SnippetModel(title: "Alpha", triggerKeyword: ";a", replacementText: "alpha")
+        let second = SnippetModel(title: "Beta", triggerKeyword: ";b", replacementText: "beta")
+        let store = try makeStore(snippets: [first, second])
+        SnippetManagerViewController.libraryOverride = store
+        defer { SnippetManagerViewController.libraryOverride = nil }
+
+        let controller = SnippetManagerViewController()
+        _ = controller.view
+
+        let editButton = try XCTUnwrap(controller.keyLoopEditSnippetButton)
+        let deleteButton = try XCTUnwrap(controller.keyLoopDeleteSnippetButton)
+
+        // Initial load with zero rows selected: Edit and Delete are disabled and excluded from Tab traversal.
+        XCTAssertEqual(controller.tableView.selectedRowIndexes.count, 0)
+        XCTAssertFalse(editButton.isEnabled)
+        XCTAssertFalse(deleteButton.isEnabled)
+        let initialLoop = walkKeyViewLoop(startingAt: controller.tableView)
+        XCTAssertFalse(initialLoop.contains(where: { $0 === editButton }))
+        XCTAssertFalse(initialLoop.contains(where: { $0 === deleteButton }))
+        XCTAssertNil(editButton.nextKeyView)
+        XCTAssertNil(deleteButton.nextKeyView)
+
+        // Selecting a single row enables Edit and Delete and includes them in the key-view loop.
+        controller.tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        controller.tableViewSelectionDidChange(Notification(name: NSTableView.selectionDidChangeNotification, object: controller.tableView))
+        XCTAssertTrue(editButton.isEnabled)
+        XCTAssertTrue(deleteButton.isEnabled)
+        let singleSelectionLoop = walkKeyViewLoop(startingAt: controller.tableView)
+        XCTAssertTrue(singleSelectionLoop.contains(where: { $0 === editButton }))
+        XCTAssertTrue(singleSelectionLoop.contains(where: { $0 === deleteButton }))
+
+        // Selecting multiple rows (bulk mode) disables Edit and Delete and excludes them from Tab traversal.
+        controller.tableView.selectRowIndexes(IndexSet([0, 1]), byExtendingSelection: false)
+        controller.tableViewSelectionDidChange(Notification(name: NSTableView.selectionDidChangeNotification, object: controller.tableView))
+        XCTAssertFalse(editButton.isEnabled)
+        XCTAssertFalse(deleteButton.isEnabled)
+        let multiSelectionLoop = walkKeyViewLoop(startingAt: controller.tableView)
+        XCTAssertFalse(multiSelectionLoop.contains(where: { $0 === editButton }))
+        XCTAssertFalse(multiSelectionLoop.contains(where: { $0 === deleteButton }))
+        XCTAssertNil(editButton.nextKeyView)
+        XCTAssertNil(deleteButton.nextKeyView)
+
+        // Filtering out the selected row on reload clears selection and disables Edit and Delete again.
+        controller.tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        controller.tableViewSelectionDidChange(Notification(name: NSTableView.selectionDidChangeNotification, object: controller.tableView))
+        XCTAssertTrue(editButton.isEnabled)
+        controller.filterField.stringValue = "Beta"
+        controller.applyFilterAndReloadTable()
+        XCTAssertEqual(controller.tableView.selectedRowIndexes.count, 0)
+        XCTAssertFalse(editButton.isEnabled)
+        XCTAssertFalse(deleteButton.isEnabled)
+        let filteredLoop = walkKeyViewLoop(startingAt: controller.tableView)
+        XCTAssertFalse(filteredLoop.contains(where: { $0 === editButton }))
+        XCTAssertFalse(filteredLoop.contains(where: { $0 === deleteButton }))
+        XCTAssertNil(editButton.nextKeyView)
+        XCTAssertNil(deleteButton.nextKeyView)
     }
 
     // MARK: - SecretManagerViewController
@@ -1263,14 +1369,21 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
         let importSheet = SnippetImportPreviewSheet(previewSet: previewSet, onConfirm: { _ in }, onCancel: nil)
         _ = importSheet.view
         var importRows: [NSView] = []
+        var allowedImportInteractiveChildren = Set<ObjectIdentifier>()
         for row in 0..<importSheet.numberOfRows(in: importSheet.tableView) {
             if let cell = importSheet.tableView(importSheet.tableView, viewFor: nil, row: row) {
                 importRows.append(cell)
+                if let children = cell.accessibilityChildren() as? [NSView] {
+                    for child in children {
+                        allowedImportInteractiveChildren.insert(ObjectIdentifier(child))
+                    }
+                }
             }
         }
         assertAccessibilityTreeAudit(
             in: importSheet.view,
             extraRows: importRows,
+            allowedInteractiveChildrenInRows: allowedImportInteractiveChildren,
             context: "SnippetImportPreviewSheet"
         )
 
@@ -1439,5 +1552,121 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
         disableButton.sendAction(disableButton.action, to: disableButton.target)
         wait(for: [conflictResolved], timeout: 5)
         XCTAssertEqual(conflictAnnouncements.last?.0, loc.s("library.health.conflictsNone"))
+    }
+
+    @MainActor
+    func testSecretEditorKeyViewLoopExcludesDisabledControlsDuringAuthAndSaveAndMovesFocus() throws {
+        let secret = SecretModel(title: "Prod API")
+        let store = try makeStore(secrets: [secret])
+        var pendingReveal: ((Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>) -> Void)?
+        let saveGate = DispatchSemaphore(value: 0)
+        defer { saveGate.signal() }
+
+        let resources = SnippetEditResourceAccess(
+            importImage: { _ in .failure(.unavailable) },
+            deleteImage: { _ in .failure(.unavailable) },
+            readSecret: { _ in .missing },
+            storeSecret: { _, _ in
+                _ = saveGate.wait(timeout: .now() + 5)
+                return .failure(.unavailable)
+            },
+            removeSecret: { _ in .success(()) },
+            protectSecretFromOrphanPurge: { _ in nil }
+        )
+        let editor = SecretEditorController(
+            existing: secret,
+            store: store,
+            resources: resources,
+            revealStoredValue: { _, completion in
+                pendingReveal = completion
+            },
+            announce: { _, _ in },
+            onDismiss: {}
+        )
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: SecretEditorSheet.panelSize),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentViewController = editor
+        _ = editor.view
+        editor.viewDidAppear()
+
+        XCTAssertEqual(editor.keyViewLoopCoordinator.activeViews.count, 7)
+
+        // Focus revealButton, then start auth -> revealButton disables, leaves the loop, and
+        // focus moves to the next eligible control (tagsField).
+        _ = window.makeFirstResponder(editor.revealButtonForTesting)
+        editor.revealButtonForTesting.performClick(nil)
+
+        XCTAssertFalse(editor.revealButtonForTesting.isEnabled)
+        let authLoop = walkKeyViewLoop(startingAt: editor.nameField)
+        XCTAssertEqual(authLoop.count, 6)
+        XCTAssertFalse(authLoop.contains(where: { $0 === editor.revealButtonForTesting }))
+        XCTAssertNil(editor.revealButtonForTesting.nextKeyView)
+        XCTAssertTrue(
+            window.firstResponder === editor.tagsField ||
+                window.firstResponder === editor.tagsField.currentEditor(),
+            "Disabling focused revealButton must move focus to the next eligible view"
+        )
+
+        // Cancelling auth restores revealButton to the 7-control closed loop.
+        pendingReveal?(.failure(.authenticationCancelled))
+        let restoredAfterAuth = walkKeyViewLoop(startingAt: editor.nameField)
+        XCTAssertEqual(restoredAfterAuth.count, 7)
+        XCTAssertTrue(restoredAfterAuth.contains(where: { $0 === editor.revealButtonForTesting }))
+
+        // Starting an async save disables all controls and clears the active key-view loop.
+        editor.valueField.stringValue = "synthetic-replacement"
+        editor.saveTapped()
+        XCTAssertTrue(editor.isSaving)
+        XCTAssertTrue(editor.keyViewLoopCoordinator.activeViews.isEmpty)
+
+        // Releasing the save failure restores all 7 controls into the closed loop.
+        saveGate.signal()
+        let deadline = Date().addingTimeInterval(5)
+        while editor.isSaving && Date() < deadline {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005))
+        }
+        XCTAssertFalse(editor.isSaving)
+        let restoredAfterSave = walkKeyViewLoop(startingAt: editor.nameField)
+        XCTAssertEqual(restoredAfterSave.count, 7)
+        XCTAssertTrue(restoredAfterSave.last?.nextKeyView === editor.nameField)
+    }
+
+    @MainActor
+    func testSecretEditorScrollContainerClampsAndKeepsFooterVisibleAtEnlargedTextScale() throws {
+        let store = try makeStore()
+        WindowContentSizeLock.visibleFrameOverride = NSRect(x: 0, y: 0, width: 1_280, height: 420)
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.5))
+        defer {
+            SecretEditorSheet.dismiss()
+            WindowContentSizeLock.visibleFrameOverride = nil
+            ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.0))
+        }
+
+        SecretEditorSheet.present(from: nil, existing: nil, store: store)
+        let panel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? SecretEditorKeyablePanel }.first
+        )
+        let root = try XCTUnwrap(panel.contentView)
+        root.layoutSubtreeIfNeeded()
+        panel.layoutIfNeeded()
+
+        XCTAssertLessThanOrEqual(
+            panel.contentRect(forFrameRect: panel.frame).height,
+            420 - 32 + 0.5
+        )
+        let scrollContainer = try XCTUnwrap(
+            descendants(of: root).compactMap { $0 as? ThemedSheetScrollContainer }.first
+        )
+        XCTAssertTrue(scrollContainer.isClamped)
+        XCTAssertTrue(scrollContainer.scrollView.hasVerticalScroller)
+        let footerFrame = scrollContainer.footerView.convert(scrollContainer.footerView.bounds, to: root)
+        XCTAssertTrue(
+            root.bounds.contains(footerFrame),
+            "SecretEditorSheet footer must stay pinned inside the panel bounds when clamped"
+        )
     }
 }

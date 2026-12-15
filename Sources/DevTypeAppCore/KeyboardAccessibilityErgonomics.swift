@@ -175,14 +175,28 @@ final class SearchFieldTableHandoffDelegate: NSObject, NSSearchFieldDelegate {
     }
 }
 
-/// Connects an ordered list of views into a closed circular `nextKeyView` loop.
+/// Connects an ordered list of views into a closed circular `nextKeyView` loop,
+/// filtering with `KeyViewLoopCoordinator.isEligible` and clearing stale `nextKeyView`
+/// links on excluded views.
 enum KeyViewLoop {
-    static func connect(_ views: [NSView]) {
-        let active = views.filter { !$0.isHidden }
-        guard !active.isEmpty else { return }
+    @discardableResult
+    static func connect(_ views: [NSView]) -> [NSView] {
+        var seen = Set<ObjectIdentifier>()
+        var active: [NSView] = []
+        for view in views {
+            let id = ObjectIdentifier(view)
+            guard seen.insert(id).inserted else { continue }
+            if KeyViewLoopCoordinator.isEligible(view) {
+                active.append(view)
+            } else {
+                view.nextKeyView = nil
+            }
+        }
+        guard !active.isEmpty else { return [] }
         for index in active.indices {
             active[index].nextKeyView = active[(index + 1) % active.count]
         }
+        return active
     }
 }
 
@@ -441,13 +455,29 @@ final class ManagerListErgonomics {
         return rows
     }
 
+    /// Updates `isEnabled` on selection-bound controls and returns `true` when any control's
+    /// enabled state changed so callers can rebuild their key-view loop.
+    @discardableResult
+    func updateSelectionActionControls(
+        _ controls: [NSControl],
+        isEnabled: Bool
+    ) -> Bool {
+        var didChange = false
+        for control in controls where control.isEnabled != isEnabled {
+            control.isEnabled = isEnabled
+            didChange = true
+        }
+        return didChange
+    }
+
     /// Connects a closed key-view loop and inserts `emptyState.focusableCTAButton` (when visible)
     /// right after `anchor` (or at the end when `anchor` is omitted or absent).
+    @discardableResult
     func connectKeyViewLoop(
         _ views: [NSView],
         emptyState: EmptyStateView?,
         after anchor: NSView? = nil
-    ) {
+    ) -> [NSView] {
         var chain = views
         if let cta = emptyState?.focusableCTAButton {
             if let anchor, let index = chain.firstIndex(where: { $0 === anchor }) {
@@ -456,7 +486,7 @@ final class ManagerListErgonomics {
                 chain.append(cta)
             }
         }
-        KeyViewLoop.connect(chain)
+        return KeyViewLoop.connect(chain)
     }
 
     /// Announces either an empty-state explanation or the plural-aware results count using the

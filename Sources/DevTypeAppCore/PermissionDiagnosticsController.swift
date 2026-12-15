@@ -296,7 +296,7 @@ final class PermissionDiagnosticsController: NSViewController {
         emptyLabel.preferredMaxLayoutWidth = 520
         crashHistoryEmptyLabel = emptyLabel
 
-        let popup = NSPopUpButton(frame: .zero, pullsDown: false)
+        let popup = DevTypeTheme.makePopUpButton()
         popup.translatesAutoresizingMaskIntoConstraints = false
         popup.target = self
         popup.action = #selector(crashHistorySelectionChanged(_:))
@@ -404,10 +404,9 @@ final class PermissionDiagnosticsController: NSViewController {
 
         // Live filter — a full OSLog dump is long; substring filtering keeps the
         // one interesting subsystem in view without scrolling.
-        let filter = NSSearchField()
+        let filter = DevTypeTheme.makeSearchField(style: .caption)
         filter.translatesAutoresizingMaskIntoConstraints = false
         filter.placeholderString = loc.s("diagnostics.logs.filter")
-        filter.dtBindFont(style: .caption)
         filter.sendsSearchStringImmediately = true
         filter.sendsWholeSearchString = false
         filter.target = self
@@ -504,6 +503,14 @@ final class PermissionDiagnosticsController: NSViewController {
             action: #selector(refreshDiagnosticLogs)
         )
         refreshLogsButton = refreshButton
+
+        // CapsuleButton hugs its title at required priority. These rows are stretched to the
+        // card's width (fillEqually + the width constraints below), so required hugging would
+        // instead pin the card — and through it the whole Recovery window content — to the sum
+        // of the button titles, squeezing every wrapping label above into a narrow column.
+        for button in [copyButton, exportButton, reportButton, refreshButton] {
+            button.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        }
 
         let primaryRow = NSStackView(views: [copyButton, exportButton])
         primaryRow.orientation = .horizontal

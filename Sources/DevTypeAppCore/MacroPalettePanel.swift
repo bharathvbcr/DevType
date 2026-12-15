@@ -71,12 +71,14 @@ enum MacroPalettePanel {
         )
         panel.contentView = controller.view
         controller.rebuildKeyViewLoop(in: panel)
-        // Width and maximum height stay at the declared panel size (theme-scaled); the height
-        // follows the catalogue down to 360pt, and overflow scrolls inside the sheet container.
+        // The declared panel size, theme-scaled; overflow scrolls inside the sheet container.
+        // The height is not left to the fitting pass: the results table scrolls, so its rows
+        // never reach the body's fitting height, and a 360pt floor only let the sheet settle
+        // at its bare chrome (416pt) instead of the palette size the list is designed for.
         panel.dtLockContentSize(
             fitting: WindowContentSizeLock.FittingPolicy(
                 baseWidth: panelSize.width,
-                minHeight: 360,
+                minHeight: panelSize.height,
                 maxHeight: panelSize.height
             ),
             scrollContainer: controller.sheetScrollContainer
@@ -316,7 +318,7 @@ final class MacroPaletteController: AccessiblePanelController,
         searchField.textColor = DevTypeTheme.textPrimary
         searchField.isBezeled = false
         searchField.drawsBackground = false
-        searchField.focusRingType = .none
+        searchField.focusRingType = .exterior
         // §4: the visual caption is a separate view, so VoiceOver cannot infer it.
         searchField.setAccessibilityLabel(loc.s("ax.macroPalette.search"))
 
@@ -462,7 +464,7 @@ final class MacroPaletteController: AccessiblePanelController,
             color: DevTypeTheme.accent.withAlphaComponent(0.7)
         )
         icon.imageScaling = .scaleProportionallyUpOrDown
-        icon.setAccessibilityElement(false)
+        icon.dtSetAccessibilityElement(false)
 
         let title = DevTypeTheme.makeLabel(
             loc.s("macro.palette.empty"),

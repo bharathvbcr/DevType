@@ -1,4 +1,5 @@
 import AppKit
+import ExpanderEngine
 import XCTest
 @testable import DevTypeAppCore
 
@@ -169,15 +170,66 @@ final class StatusItemInteractionTests: XCTestCase {
             openMenu: { _ in menus += 1 }
         )
         for _ in 0..<1_000 {
-            context.refresh(secureInputActive: false, isSpeaking: true)
+            context.refresh(secureInputActive: false, speechState: .speaking)
             interaction.activate(button, event: nil)
-            context.refresh(secureInputActive: true, isSpeaking: true)
+            context.refresh(secureInputActive: true, speechState: .paused)
             interaction.activate(button, event: nil)
-            context.refresh(secureInputActive: false, isSpeaking: false)
+            context.refresh(secureInputActive: false, speechState: .idle)
             interaction.activate(button, event: nil)
         }
         XCTAssertEqual(stops, 1_000)
         XCTAssertEqual(searches, 1_000)
         XCTAssertEqual(menus, 1_000)
+    }
+
+    func testVoiceOverCustomActionAndShowMenuOpenFullMenuInEveryState() throws {
+        _ = NSApplication.shared
+        let button = NSButton()
+        var secure = true
+        var speaking = false
+        var menuIsOpen = false
+        var searches = 0
+        var stops = 0
+        var menus = 0
+        let interaction = StatusItemInteraction(
+            button: button,
+            offersCopySecret: { secure },
+            offersStopSpeaking: { speaking },
+            openSearchSecrets: { searches += 1 },
+            stopSpeaking: { stops += 1 },
+            openMenu: { sender in
+                XCTAssertTrue(sender === button)
+                menus += 1
+            },
+            canOpenMenu: { !menuIsOpen }
+        )
+        XCTAssertTrue(button.target === interaction)
+
+        let actions = try XCTUnwrap(button.accessibilityCustomActions())
+        XCTAssertEqual(actions.count, 1)
+        let openMenuAction = actions[0]
+        XCTAssertEqual(openMenuAction.name, LocalizationManager.shared.s("ax.status.item.openMenu"))
+
+        // Secure Input active: VoiceOver action and showMenu still open the full menu.
+        XCTAssertEqual(openMenuAction.handler?(), true)
+        XCTAssertTrue(interaction.showMenu())
+        XCTAssertEqual(searches, 0)
+        XCTAssertEqual(stops, 0)
+        XCTAssertEqual(menus, 2)
+
+        // Speech playback active: VoiceOver action and showMenu still open the full menu.
+        secure = false
+        speaking = true
+        XCTAssertEqual(openMenuAction.handler?(), true)
+        XCTAssertTrue(interaction.showMenu(from: button))
+        XCTAssertEqual(searches, 0)
+        XCTAssertEqual(stops, 0)
+        XCTAssertEqual(menus, 4)
+
+        // Duplicate open guard when menu is already open.
+        menuIsOpen = true
+        XCTAssertEqual(openMenuAction.handler?(), false)
+        XCTAssertFalse(interaction.showMenu())
+        XCTAssertEqual(menus, 4)
     }
 }

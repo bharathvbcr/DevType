@@ -505,16 +505,23 @@ public actor WhisperRuntimeActor {
 
         loadSequence &+= 1
         let sequence = loadSequence
+        // The load clears its own slot, on this actor, before its task completes. Clearing it from
+        // the caller after `task.value` returned was not enough: awaiting an already-completed task
+        // does not suspend, so a waiter for another model that resumed first found the finished
+        // load still in flight, looped above without ever yielding the actor, and the caller whose
+        // cleanup would have broken the loop could never run (a spinning, permanent hang).
         let task = Task<WhisperContextHandle, Error> {
-            try await self.loadContext(modelID: modelID, artifact: artifact, cancellationFlag: cancellationFlag)
+            defer { self.finishInFlightLoad(sequence: sequence) }
+            return try await self.loadContext(modelID: modelID, artifact: artifact, cancellationFlag: cancellationFlag)
         }
         inFlightLoad = (modelID, sequence, task)
-        defer {
-            if inFlightLoad?.sequence == sequence {
-                inFlightLoad = nil
-            }
-        }
         return try await task.value
+    }
+
+    private func finishInFlightLoad(sequence: UInt64) {
+        if inFlightLoad?.sequence == sequence {
+            inFlightLoad = nil
+        }
     }
 
     private func loadContext(

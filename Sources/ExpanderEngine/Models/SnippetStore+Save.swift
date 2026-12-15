@@ -379,6 +379,9 @@ extension SnippetStore {
         return SerializedCommit(write: write, notify: notify)
     }
 
+    /// Upper bound on the orphan-secret passes one cleanup request runs while passes keep deferring.
+    static let maxDeferredSecretCleanupPasses = 3
+
     /// Drop keychain entries for snippets that no longer exist.
     ///
     /// Guarded by `secretPurgeEnabled` because a store instance built over a *partial* library —
@@ -402,10 +405,26 @@ extension SnippetStore {
         keepingLatest latestLiveIDs: () -> Set<UUID>?
     ) -> SecretStore.PurgeSummary {
         guard secretPurgeEnabled else { return .init() }
-        let summary = secretStore.purgeOrphans(
-            keepingLatest: latestLiveIDs,
-            confirmingLatest: { [weak self] in self?.confirmedLiveSecretIDsForCleanup() },
-            mayDelete: { [weak self] id in self?.mayPurgeOrphanSecret(id) ?? false })
+        var summary = SecretStore.PurgeSummary()
+        var passes = 0
+        // The confirmation inside each delete runs under the secret backing's lock, so it may only
+        // *try* `rmwLock` (a save holding it can be waiting on that backing) and defers when the
+        // lock is busy. Since the deferred image sweep runs under `rmwLock` after every backup
+        // prune, a pass that starts just after a save routinely finds it held and defers deletions
+        // that are otherwise authorised. Wait for the holder here, where no backing lock is held,
+        // and retry — bounded, and only while a pass deferred something. A deferral for missing
+        // authority (no cache, unobserved external write) just repeats and stays pending.
+        repeat {
+            if passes > 0 {
+                rmwLock.lock()
+                rmwLock.unlock()
+            }
+            summary = secretStore.purgeOrphans(
+                keepingLatest: latestLiveIDs,
+                confirmingLatest: { [weak self] in self?.confirmedLiveSecretIDsForCleanup() },
+                mayDelete: { [weak self] id in self?.mayPurgeOrphanSecret(id) ?? false })
+            passes += 1
+        } while summary.deferred > 0 && passes < Self.maxDeferredSecretCleanupPasses
         saveBlockLock.lock()
         _pendingSecretCleanupCount = summary.pending
         saveBlockLock.unlock()

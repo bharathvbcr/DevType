@@ -86,6 +86,7 @@
 "ax.disabled" = "Disabled";
 "ax.status.item" = "DevType status";
 "ax.status.item.help" = "DevType text expander. %@. Click for the DevType menu.";
+"ax.status.item.openMenu" = "Open DevType Menu";
 "ax.menu.header" = "DevType version %@, status %@";
 "ax.searchResults" = "Search results";
 "ax.searchRow" = "%@, %@, in group %@";
@@ -122,6 +123,8 @@
 "ax.announce.expansion.refused.inlineKey" = "Expansion blocked: inline key macro cannot be inserted mid-text";
 "ax.announce.expansion.refused.userInput" = "Expansion cancelled: typing continued";
 "ax.announce.expansion.refused.fillInAborted" = "Expansion cancelled";
+"ax.announce.expansion.refused.pipelineRefused" = "Expansion refused: target could not accept text";
+"ax.announce.expansion.refused.pipelineFailedSilent" = "Expansion failed: text could not be inserted";
 "ax.announce.expansion.undoSucceeded" = "Expansion undone";
 "ax.announce.expansion.undoFailed" = "Could not undo expansion";
 "ax.announce.expansion.secureInputPaused" = "Expansion paused for Secure Input";
@@ -368,7 +371,7 @@
 "permission.dragCompanion.instruction.accessibility" = "Drag this icon into the Accessibility list, then turn on DevType.";
 "permission.dragCompanion.instruction.inputMonitoring" = "Drag this icon into the Input Monitoring list, then turn on DevType.";
 "permission.dragCompanion.unpackaged.instruction" = "Dragging is unavailable for an unpackaged build. Move DevType.app to /Applications, or click Reveal in Finder to locate this binary.";
-"permission.dragCompanion.relocated.instruction" = "DevType is running outside /Applications. Move DevType.app to /Applications and relaunch before dragging so macOS permissions stay valid.";
+"permission.dragCompanion.relocated.instruction" = "DevType is running outside /Applications or ~/Applications. Move DevType.app to /Applications or ~/Applications and relaunch before dragging so macOS permissions stay valid.";
 "permission.dragCompanion.status.waiting.accessibility" = "Waiting for Accessibility…";
 "permission.dragCompanion.status.waiting.inputMonitoring" = "Waiting for Input Monitoring…";
 "permission.dragCompanion.status.granted.accessibility" = "Accessibility granted";
@@ -381,7 +384,7 @@
 "permission.dragCompanion.copiedAppPath" = "App path copied";
 "permission.dragCompanion.close" = "Close";
 "permission.dragCompanion.dragHelp" = "Drag DevType.app into the System Settings list, or press Space or Return to reveal it in Finder.";
-"permission.dragCompanion.relocated.dragHelp" = "Move DevType.app to /Applications and relaunch to enable dragging";
+"permission.dragCompanion.relocated.dragHelp" = "Move DevType.app to /Applications or ~/Applications and relaunch to enable dragging";
 "permission.dragCompanion.ax.panel" = "DevType permission helper";
 
 /* Script Macro Editor Accessibility */

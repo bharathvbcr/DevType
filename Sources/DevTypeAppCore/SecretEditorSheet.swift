@@ -46,21 +46,22 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
     typealias AccessibilityAnnouncer = (String, NSAccessibilityPriorityLevel) -> Void
 
     let nameField = NSTextField()
-    /// The concealed field. `revealedField` is its plain-text twin; exactly one of the two is in
-    /// the view hierarchy at any moment, so the editor always presents three editable text
-    /// fields — name, value, tags — and never four.
-    let valueField = NSSecureTextField()
-    let revealedField = NSTextField()
+    /// Owns the concealed (`NSSecureTextField`) and revealed (`NSTextField`) twins so exactly one
+    /// is installed in the view hierarchy at any moment and swaps never hijack focus from other
+    /// fields.
+    let valueFieldPair = ConcealableFieldPair()
+    var valueField: NSSecureTextField { valueFieldPair.concealedField }
+    var revealedField: NSTextField { valueFieldPair.revealedField }
     let tagsField = NSTextField()
     private let revealButton = CapsuleButton(title: "", symbol: "eye", style: .secondary, target: nil, action: nil)
     private let authSpinner = NSProgressIndicator()
-    private var isRevealed = false
+    private var isRevealed: Bool { valueFieldPair.isRevealed }
     private let valueRow = NSStackView()
     private let revealNotice = NSTextField(wrappingLabelWithString: "")
     private let unchangedHint = NSTextField(wrappingLabelWithString: "")
     private let errorLabel = NSTextField(wrappingLabelWithString: "")
     private let recoveryButton = CapsuleButton(title: "", style: .secondary, target: nil, action: nil)
-    let enabledButton = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    let enabledButton = DevTypeTheme.makeButton(checkboxWithTitle: "", target: nil, action: nil)
     private let existing: SecretModel?
     private let draft: SecretModel
     private let store: SnippetStore
@@ -94,8 +95,11 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
     private var isAuthenticating = false
     /// Prevents duplicate save submissions or premature cancel while an async save is in flight.
     private(set) var isSaving = false
+    let keyViewLoopCoordinator = KeyViewLoopCoordinator()
     private var cancelButton: CapsuleButton?
     private var saveButton: CapsuleButton?
+    private var savingStatusStack: NSStackView?
+    private var savingSpinner: NSProgressIndicator?
 
     var revealButtonForTesting: NSButton { revealButton }
 
@@ -130,27 +134,32 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
     required init?(coder: NSCoder) { nil }
 
     /// The field currently presenting the value. Exactly one of the twins is ever installed.
-    private var activeValueField: NSTextField { isRevealed ? revealedField : valueField }
+    private var activeValueField: NSTextField { valueFieldPair.activeField }
 
     /// What the user has typed, whichever twin is showing it.
-    var secretValue: String { activeValueField.stringValue }
+    var secretValue: String { valueFieldPair.stringValue }
 
     override func loadView() {
         let root = ThemedSurfaceView(
-            frame: NSRect(x: 0, y: 0, width: 480, height: 390),
+            frame: NSRect(origin: .zero, size: SecretEditorSheet.panelSize),
             background: { DevTypeTheme.windowBackground }
         )
         view = root
 
+        let sheetScroll = ThemedSheetScrollContainer()
+        root.addSubview(sheetScroll)
+        let body = sheetScroll.bodyView
+        let footer = sheetScroll.footerView
+
         nameField.stringValue = draft.displayTitle
         nameField.identifier = .init("secret.name")
-        valueField.identifier = .init("secret.value")
-        revealedField.identifier = .init("secret.value.revealed")
         let valuePlaceholder = loc.s(existing == nil ? "editor.secret.placeholder" : "editor.secret.unchanged")
-        valueField.placeholderString = valuePlaceholder
-        revealedField.placeholderString = valuePlaceholder
-        valueField.delegate = self
-        revealedField.delegate = self
+        valueFieldPair.configure(
+            placeholder: valuePlaceholder,
+            delegate: self,
+            concealedIdentifier: .init("secret.value"),
+            revealedIdentifier: .init("secret.value.revealed")
+        )
         tagsField.stringValue = draft.tags.joined(separator: ", ")
         enabledButton.title = loc.s("editor.enabled")
         enabledButton.state = draft.enabled ? .on : .off
@@ -158,6 +167,7 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
         errorLabel.textColor = .systemRed
         errorLabel.dtBindFont(style: .caption2)
         errorLabel.maximumNumberOfLines = 3
+        errorLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         recoveryButton.identifier = .init("secret.recovery")
         recoveryButton.target = self
@@ -169,6 +179,7 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
         revealNotice.dtBindFont(style: .caption2)
         revealNotice.textColor = DevTypeTheme.textTertiary
         revealNotice.isHidden = true
+        revealNotice.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         // Editing never prefills a value, so say what blank means rather than letting the user
         // guess whether saving wipes the stored one.
@@ -176,6 +187,7 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
         unchangedHint.dtBindFont(style: .caption2)
         unchangedHint.textColor = DevTypeTheme.textTertiary
         unchangedHint.isHidden = existing == nil
+        unchangedHint.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         authSpinner.style = .spinning
         authSpinner.controlSize = .small
@@ -189,18 +201,47 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
         revealButton.action = #selector(toggleReveal)
         applyRevealState()
 
+        let hairline = DevTypeTheme.makeHairline()
+        footer.addSubview(hairline)
+
+        let savingSpinner = NSProgressIndicator()
+        savingSpinner.style = .spinning
+        savingSpinner.controlSize = .small
+        savingSpinner.isIndeterminate = true
+        savingSpinner.isDisplayedWhenStopped = false
+        savingSpinner.translatesAutoresizingMaskIntoConstraints = false
+        self.savingSpinner = savingSpinner
+
+        let savingStatusLabel = DevTypeTheme.makeLabel(
+            loc.s("editor.saving"),
+            style: .caption2,
+            weight: .medium,
+            color: DevTypeTheme.textSecondary
+        )
+        savingStatusLabel.translatesAutoresizingMaskIntoConstraints = false
+        savingStatusLabel.lineBreakMode = .byTruncatingTail
+        savingStatusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let savingStatusStack = NSStackView(views: [savingSpinner, savingStatusLabel])
+        savingStatusStack.identifier = .init("secret.savingStatus")
+        savingStatusStack.orientation = .horizontal
+        savingStatusStack.alignment = .centerY
+        savingStatusStack.spacing = 6
+        savingStatusStack.translatesAutoresizingMaskIntoConstraints = false
+        savingStatusStack.isHidden = true
+        self.savingStatusStack = savingStatusStack
+        footer.addSubview(savingStatusStack)
+
         let save = CapsuleButton(title: loc.s("secrets.save"), style: .primary, target: self, action: #selector(saveTapped))
+        save.identifier = .init("secret.save")
         save.keyEquivalent = "\r"
         self.saveButton = save
         let cancel = CapsuleButton(title: loc.s("common.cancel"), target: self, action: #selector(cancelTapped))
+        cancel.identifier = .init("secret.cancel")
         cancel.keyEquivalent = "\u{1b}"
         self.cancelButton = cancel
-        let buttonSpacer = NSView()
-        buttonSpacer.translatesAutoresizingMaskIntoConstraints = false
-        buttonSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let buttons = NSStackView(views: [buttonSpacer, cancel, save])
-        buttons.orientation = .horizontal
-        buttons.spacing = 8
+        footer.addSubview(cancel)
+        footer.addSubview(save)
 
         let badge = IconBadgeView(symbol: "key.fill", tint: DevTypeTheme.accent, size: 34, pointSize: 15)
         let heading = DevTypeTheme.makeLabel(loc.s(existing == nil ? "secrets.add" : "secrets.edit"),
@@ -208,10 +249,13 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
         let subtitle = DevTypeTheme.makeLabel(loc.s("secrets.editor.subtitle"),
                                               style: .caption2, color: DevTypeTheme.textTertiary,
                                               wrapping: true)
+        subtitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let headingText = NSStackView(views: [heading, subtitle])
         headingText.orientation = .vertical
         headingText.alignment = .leading
         headingText.spacing = 2
+        headingText.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        headingText.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let header = NSStackView(views: [badge, headingText])
         header.orientation = .horizontal
         header.alignment = .centerY
@@ -220,7 +264,7 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
         valueRow.orientation = .horizontal
         valueRow.alignment = .centerY
         valueRow.spacing = 8
-        valueRow.addArrangedSubview(valueField)
+        valueFieldPair.install(in: valueRow, at: 0)
         valueRow.addArrangedSubview(authSpinner)
         valueRow.addArrangedSubview(revealButton)
         revealButton.setContentHuggingPriority(.required, for: .horizontal)
@@ -234,15 +278,18 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
         stack.setCustomSpacing(16, after: header)
 
         // Caption and accessibility wiring in one pass, so a field cannot gain a caption without
-        // the association VoiceOver reads it by. Both value twins share the one caption: they are
-        // two presentations of a single field, not two fields. `P1UICompletionTests` pins this.
+        // the association VoiceOver reads it by. Both value twins share the one caption via
+        // `ConcealableFieldPair.bindAccessibility`: they are two presentations of a single field,
+        // not two fields. `P1UICompletionTests` pins this.
         var captions: [String: NSTextField] = [:]
-        for (key, field) in [("secrets.name", nameField), ("secrets.value", valueField),
-                             ("secrets.value", revealedField), ("secrets.tags", tagsField)] {
+        for (key, field) in [("secrets.name", nameField), ("secrets.value", valueField), ("secrets.tags", tagsField)] {
             let label = captions[key] ?? DevTypeTheme.makeFieldCaption(loc.s(key))
             captions[key] = label
             field.setAccessibilityLabel(loc.s(key))
             field.setAccessibilityTitleUIElement(label)
+        }
+        if let valueCaption = captions["secrets.value"] {
+            valueFieldPair.bindAccessibility(label: loc.s("secrets.value"), titleUIElement: valueCaption)
         }
         func caption(_ key: String) -> NSTextField {
             captions[key] ?? DevTypeTheme.makeFieldCaption(loc.s(key))
@@ -265,24 +312,51 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
         stack.addArrangedSubview(enabledButton)
         stack.addArrangedSubview(errorLabel)
         stack.addArrangedSubview(recoveryButton)
-        stack.setCustomSpacing(14, after: errorLabel)
-        stack.addArrangedSubview(buttons)
 
         stack.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(stack)
+        body.addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 24),
-            stack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -24),
-            stack.topAnchor.constraint(equalTo: root.topAnchor, constant: 22),
-            stack.bottomAnchor.constraint(lessThanOrEqualTo: root.bottomAnchor, constant: -22),
+            sheetScroll.topAnchor.constraint(equalTo: root.topAnchor),
+            sheetScroll.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            sheetScroll.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            sheetScroll.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+
+            stack.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 24),
+            stack.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -24),
+            stack.topAnchor.constraint(equalTo: body.topAnchor, constant: 22),
+            stack.bottomAnchor.constraint(equalTo: body.bottomAnchor, constant: -16),
+
+            header.widthAnchor.constraint(equalTo: stack.widthAnchor),
             nameField.widthAnchor.constraint(equalTo: stack.widthAnchor),
             tagsField.widthAnchor.constraint(equalTo: stack.widthAnchor),
             valueRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            unchangedHint.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            revealNotice.widthAnchor.constraint(equalTo: stack.widthAnchor),
             errorLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            subtitle.widthAnchor.constraint(lessThanOrEqualToConstant: 380)
+
+            hairline.topAnchor.constraint(equalTo: footer.topAnchor),
+            hairline.leadingAnchor.constraint(equalTo: footer.leadingAnchor, constant: 16),
+            hairline.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -16),
+
+            savingStatusStack.leadingAnchor.constraint(equalTo: footer.leadingAnchor, constant: 24),
+            savingStatusStack.centerYAnchor.constraint(equalTo: cancel.centerYAnchor),
+            savingStatusStack.trailingAnchor.constraint(lessThanOrEqualTo: cancel.leadingAnchor, constant: -10),
+
+            cancel.topAnchor.constraint(equalTo: hairline.bottomAnchor, constant: 12),
+            cancel.trailingAnchor.constraint(equalTo: save.leadingAnchor, constant: -8),
+            cancel.bottomAnchor.constraint(equalTo: footer.bottomAnchor, constant: -16),
+
+            save.topAnchor.constraint(equalTo: hairline.bottomAnchor, constant: 12),
+            save.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -24),
+            save.bottomAnchor.constraint(equalTo: footer.bottomAnchor, constant: -16)
         ])
         rebuildKeyViewLoop()
         initialMetadataSnapshot = currentMetadataSnapshot()
+    }
+
+    override func viewDidAppear() {
+        super.viewDidAppear()
+        rebuildKeyViewLoop()
     }
 
     override func viewDidLoad() {
@@ -362,7 +436,7 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
     }
 
     @objc private func recoveryTapped() {
-        guard let existing, let failure = pendingRecoveryFailure, !isAuthenticating else { return }
+        guard let existing, let failure = pendingRecoveryFailure, !isAuthenticating, !isSaving else { return }
         secretAccessCoordinator.recover(from: failure, for: existing.snippetAdapter) { [weak self] in
             self?.authenticateThenReveal()
         }
@@ -388,6 +462,7 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
     /// first — through the one gated resolver, so this surface cannot become the path around
     /// Touch ID that the next one copies.
     @objc private func toggleReveal() {
+        guard !isSaving else { return }
         if !isRevealed, needsStoredValue {
             authenticateThenReveal()
             return
@@ -404,11 +479,12 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
     /// Nothing reaches the screen until the gate says so: on cancellation or failure the value
     /// stays concealed, so a refused prompt can never be mistaken for an empty secret.
     private func authenticateThenReveal() {
-        guard let existing, !isAuthenticating else { return }
+        guard let existing, !isAuthenticating, !isSaving else { return }
         isAuthenticating = true
         setError("")
         clearRecoveryAction()
         applyRevealState()
+        rebuildKeyViewLoop()
         if let customAnnounce {
             customAnnounce(loc.s("secrets.value.authenticating"), .medium)
         } else {
@@ -423,22 +499,30 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
                 self.loadedValueDigest = Self.digest(value)
                 self.clearRecoveryAction()
                 // The concealed twin is the installed one here, so the swap carries it across.
-                self.valueField.stringValue = value
+                self.valueFieldPair.stringValue = value
                 self.swapValueTwins()
             case .success(.plainText):
                 self.applyRevealState()
+                self.rebuildKeyViewLoop()
                 self.setError(self.loc.s("editor.transaction.secretReadFailed"))
-                self.vaultAccessibilityCoordinator.restoreFocus(to: self.revealButton)
+                if !self.isSaving {
+                    self.vaultAccessibilityCoordinator.restoreFocus(to: self.revealButton)
+                }
             case .failure(let failure):
                 self.applyRevealState()
+                self.rebuildKeyViewLoop()
                 // A dismissed prompt is the user's own decision, already visible to them.
                 if failure.isSilent {
-                    self.vaultAccessibilityCoordinator.restoreFocus(to: self.revealButton)
+                    if !self.isSaving {
+                        self.vaultAccessibilityCoordinator.restoreFocus(to: self.revealButton)
+                    }
                     return
                 }
                 self.setError(self.revealFailureMessage(failure))
                 self.configureRecoveryAction(for: failure)
-                self.vaultAccessibilityCoordinator.restoreFocus(to: self.revealButton)
+                if !self.isSaving {
+                    self.vaultAccessibilityCoordinator.restoreFocus(to: self.revealButton)
+                }
             }
         }
     }
@@ -466,20 +550,12 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
         }
     }
 
-    /// Swaps the concealed and plain twins in place rather than keeping both installed, so the
-    /// editor never presents a fourth editable field and the hidden twin cannot be read by
-    /// anything walking the view tree.
+    /// Swaps the concealed and plain twins in place via `ConcealableFieldPair`, preserving
+    /// focus in unrelated fields (such as `nameField` or `tagsField`) and transferring focus
+    /// and caret position only when the outgoing value twin owned first responder.
     private func swapValueTwins() {
-        let carried = activeValueField.stringValue
-        let outgoing = activeValueField
-        isRevealed.toggle()
-        let incoming = activeValueField
-        incoming.stringValue = carried
-        outgoing.stringValue = ""
-        valueRow.removeArrangedSubview(outgoing)
-        outgoing.removeFromSuperview()
-        outgoing.nextKeyView = nil
-        valueRow.insertArrangedSubview(incoming, at: 0)
+        let targetWindow = (!isSaving && isViewLoaded) ? view.window : nil
+        guard valueFieldPair.setRevealed(!isRevealed, window: targetWindow) else { return }
         applyRevealState()
         rebuildKeyViewLoop()
         let transitionKey = isRevealed ? "secrets.value.revealed" : "secrets.value.concealed"
@@ -492,17 +568,88 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
                 deduplicate: false
             )
         }
-        view.window?.makeFirstResponder(incoming)
-        if let editor = incoming.currentEditor() {
-            editor.selectedRange = NSRange(location: carried.count, length: 0)
-        }
     }
 
-    private func rebuildKeyViewLoop() {
-        var chain: [NSView] = [nameField, activeValueField, revealButton, tagsField, enabledButton, recoveryButton]
-        if let cancelButton { chain.append(cancelButton) }
-        if let saveButton { chain.append(saveButton) }
-        KeyViewLoop.connect(chain)
+    @discardableResult
+    func rebuildKeyViewLoop(in window: NSWindow? = nil) -> [NSView] {
+        let formSection: [NSView] = [nameField, activeValueField, revealButton, tagsField, enabledButton, recoveryButton]
+        let footerSection: [NSView] = [cancelButton, saveButton].compactMap { $0 }
+        let targetWindow = window ?? (isViewLoaded ? view.window : nil)
+        let active = keyViewLoopCoordinator.update(
+            sections: [formSection, footerSection],
+            in: targetWindow,
+            preferredInitialFirstResponder: nameField
+        )
+        ensureFirstResponderIsEligible(
+            in: targetWindow,
+            orderedCandidates: formSection + footerSection,
+            activeViews: active
+        )
+        return active
+    }
+
+    private func ensureFirstResponderIsEligible(
+        in window: NSWindow?,
+        orderedCandidates: [NSView],
+        activeViews: [NSView]
+    ) {
+        guard let window, !activeViews.isEmpty, let focused = focusedControl(in: window) else { return }
+        guard !KeyViewLoopCoordinator.isEligible(focused) else { return }
+        if let index = orderedCandidates.firstIndex(where: { $0 === focused }) {
+            let tail = orderedCandidates.suffix(from: orderedCandidates.index(after: index))
+            let head = orderedCandidates.prefix(upTo: index)
+            if let next = (Array(tail) + Array(head)).first(where: { candidate in
+                activeViews.contains(where: { $0 === candidate })
+            }) {
+                _ = window.makeFirstResponder(next)
+                return
+            }
+        }
+        _ = window.makeFirstResponder(activeViews[0])
+    }
+
+    private func focusedControl(in window: NSWindow) -> NSView? {
+        guard let responderView = window.firstResponder as? NSView else { return nil }
+        if let textView = responderView as? NSTextView, let delegateView = textView.delegate as? NSView {
+            return delegateView
+        }
+        return responderView
+    }
+
+    private func focusValidationField(_ field: NSView) {
+        field.scrollToVisible(field.bounds)
+        view.window?.makeFirstResponder(field)
+    }
+
+    private func applySavingState(announce: Bool = false) {
+        let editable = !isSaving
+        nameField.isEnabled = editable
+        valueFieldPair.isEnabled = editable
+        tagsField.isEnabled = editable
+        enabledButton.isEnabled = editable
+        revealButton.isEnabled = editable && !isAuthenticating
+        recoveryButton.isEnabled = editable
+        cancelButton?.isEnabled = editable
+        saveButton?.isEnabled = editable
+        saveButton?.title = loc.s(isSaving ? "editor.saving.button" : "secrets.save")
+        savingStatusStack?.isHidden = !isSaving
+        if isSaving && !DevTypeAccessibility.reduceMotion {
+            savingSpinner?.startAnimation(nil)
+        } else {
+            savingSpinner?.stopAnimation(nil)
+        }
+        if announce && isSaving {
+            if let customAnnounce {
+                customAnnounce(loc.s("editor.saving"), .medium)
+            } else {
+                vaultAccessibilityCoordinator.announceLocalized(
+                    key: "editor.saving",
+                    priority: .medium,
+                    deduplicate: false
+                )
+            }
+        }
+        rebuildKeyViewLoop()
     }
 
     private func applyRevealState() {
@@ -519,7 +666,7 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
         } else {
             authSpinner.stopAnimation(nil)
             authSpinner.isHidden = true
-            revealButton.isEnabled = true
+            revealButton.isEnabled = !isSaving
             revealButton.title = loc.s(isRevealed ? "secrets.value.hide" : "secrets.value.show")
             revealButton.setSymbol(isRevealed ? "eye.slash" : "eye")
         }
@@ -559,11 +706,13 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
         let name = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, name.count <= 256 else {
             setError(loc.s("secrets.name.required"))
+            focusValidationField(nameField)
             return
         }
         let value = secretValue
         guard existing != nil || !value.isEmpty else {
             setError(loc.s("editor.secret.placeholder"))
+            focusValidationField(activeValueField)
             return
         }
         var candidate = draft
@@ -574,7 +723,7 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
         candidate.enabled = enabledButton.state == .on
         candidate.updatedAt = Date()
         isSaving = true
-        saveButton?.isEnabled = false
+        applySavingState(announce: true)
         transaction.saveAsync(
             on: store.mutationQueue,
             snippet: candidate.snippetAdapter,
@@ -586,31 +735,32 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
                 .mutating(store: store, mutation: { groups in
                     SecretLibraryEdit.applying(candidate, replacing: existing, to: &groups)
                 }, finalize: { _, _ in })
-            }
-        ) { [weak self] outcome in
-            guard let self else { return }
-            self.isSaving = false
-            self.saveButton?.isEnabled = true
-            switch outcome {
-            case .committed:
-                self.markSecretVaultConfiguredIfEligible()
-                self.clearValueFields()
-                self.onDismiss()
-            case .committedWithWarning:
-                self.markSecretVaultConfiguredIfEligible()
-                self.setError(self.loc.s("editor.transaction.commitWarning.message"))
-            case .failed(let failure):
-                let key: String
-                switch failure {
-                case .secretRead: key = "editor.transaction.secretReadFailed"
-                case .secretWrite: key = "editor.transaction.secretWriteFailed"
-                case .rollback: key = "editor.transaction.rollbackFailed"
-                case .persistence: key = "secrets.save.failed"
-                case .imageStaging, .commitCleanup: key = "editor.transaction.commitWarning.message"
+            },
+            completion: { [weak self] outcome in
+                guard let self else { return }
+                self.isSaving = false
+                self.applySavingState()
+                switch outcome {
+                case .committed:
+                    self.markSecretVaultConfiguredIfEligible()
+                    self.clearValueFields()
+                    self.onDismiss()
+                case .committedWithWarning:
+                    self.markSecretVaultConfiguredIfEligible()
+                    self.setError(self.loc.s("editor.transaction.commitWarning.message"))
+                case .failed(let failure):
+                    let key: String
+                    switch failure {
+                    case .secretRead: key = "editor.transaction.secretReadFailed"
+                    case .secretWrite: key = "editor.transaction.secretWriteFailed"
+                    case .rollback: key = "editor.transaction.rollbackFailed"
+                    case .persistence: key = "secrets.save.failed"
+                    case .imageStaging, .commitCleanup: key = "editor.transaction.commitWarning.message"
+                    }
+                    self.setError(self.loc.s(key))
                 }
-                self.setError(self.loc.s(key))
             }
-        }
+        )
     }
 
     private func currentMetadataSnapshot() -> MetadataSnapshot {
@@ -679,13 +829,13 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
     /// if it is not cleared, and a dismissed editor must not leave a value anywhere in the view
     /// tree for a later reader to find.
     private func clearValueFields() {
-        valueField.stringValue = ""
-        revealedField.stringValue = ""
+        valueFieldPair.clear()
         loadedValueDigest = nil
     }
 }
 
 enum SecretEditorSheet {
+    static let panelSize = NSSize(width: 480, height: 410)
     private static let presenter = ModalSheetPresenter(context: "SecretEditor")
 
     static var isOpen: Bool { presenter.isOpen }
@@ -707,13 +857,12 @@ enum SecretEditorSheet {
         if let host, host.attachedSheet != nil { return }
         let panelTitle = loc.s(existing == nil ? "secrets.add" : "secrets.edit")
         let panel = SecretEditorKeyablePanel(
-            contentRect: NSRect(x: 0, y: 0, width: 480, height: 410),
+            contentRect: NSRect(origin: .zero, size: panelSize),
             styleMask: [.titled],
             backing: .buffered,
             defer: false
         )
-        panel.title = panelTitle
-        panel.setAccessibilityTitle(panelTitle)
+        panel.configureTitle(panelTitle)
         panel.keyboardPolicy = .form
         let controller = SecretEditorController(
             existing: existing,
@@ -737,6 +886,7 @@ enum SecretEditorSheet {
             )
         }
         panel.contentViewController = controller
+        panel.dtLockContentSize(panelSize)
         panel.submitHandler = { [weak controller] in
             controller?.saveTapped()
         }

@@ -53,6 +53,20 @@ final class AppearanceReactiveThemeTests: XCTestCase {
         return try XCTUnwrap(captured)
     }
 
+    /// Resolves `color` the way the app sees Increased Contrast: under the high-contrast appearance
+    /// with ThemeEngine's snapshot reporting contrast. AppKit only honours a high-contrast
+    /// appearance requested by name while the system setting is on (otherwise it degrades to
+    /// Aqua / Dark Aqua), so the snapshot is what makes this independent of the host setting.
+    private func resolvedHighContrast(_ color: NSColor, appearance name: NSAppearance.Name) throws -> RGBA {
+        MainActor.assumeIsolated {
+            ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(increaseContrast: true))
+        }
+        defer {
+            MainActor.assumeIsolated { ThemeEngine.shared.resetSimulation() }
+        }
+        return try resolved(color, appearance: name)
+    }
+
     private func resolved(_ cgColor: CGColor?) throws -> RGBA {
         let unwrapped = try XCTUnwrap(cgColor)
         let nsColor = try XCTUnwrap(NSColor(cgColor: unwrapped))
@@ -96,8 +110,12 @@ final class AppearanceReactiveThemeTests: XCTestCase {
     // MARK: - Semantic tokens
 
     func testSemanticTokensResolveDistinctlyInLightAndDarkMode() throws {
-        DevTypeAccessibility.increaseContrastOverride = false
+        let bundle = DevTypeTheme.resourceBundle()
         let tokens: [(String, NSColor)] = [
+            ("accent", DevTypeTheme.accent),
+            ("accentBright", DevTypeTheme.accentBright),
+            ("accentDeep", DevTypeTheme.accentDeep),
+            ("accentMid", DevTypeTheme.accentMid),
             ("windowBackground", DevTypeTheme.windowBackground),
             ("cardBackground", DevTypeTheme.cardBackground),
             ("cardBackgroundSolid", DevTypeTheme.cardBackgroundSolid),
@@ -109,18 +127,57 @@ final class AppearanceReactiveThemeTests: XCTestCase {
             ("subtleControlBorder", DevTypeTheme.subtleControlBorder),
             ("subtleControlBorderHover", DevTypeTheme.subtleControlBorderHover),
             ("swatchSelectionRing", DevTypeTheme.swatchSelectionRing),
-            ("rowSeparator", DevTypeTheme.rowSeparator)
+            ("focusRingHighContrast", DevTypeTheme.focusRingHighContrast),
+            ("rowSeparator", DevTypeTheme.rowSeparator),
+            ("textPrimary", DevTypeTheme.textPrimary),
+            ("textSecondary", DevTypeTheme.textSecondary),
+            ("textTertiary", DevTypeTheme.textTertiary),
+            ("statusGreen", DevTypeTheme.statusGreen),
+            ("statusOrange", DevTypeTheme.statusOrange),
+            ("statusGray", DevTypeTheme.statusGray),
+            ("statusBlue", DevTypeTheme.statusBlue),
+            ("statusPurple", DevTypeTheme.statusPurple),
+            ("starterChipSelectedFill", DevTypeTheme.starterChipSelectedFill),
+            ("starterChipBorder", DevTypeTheme.starterChipBorder),
+            ("starterChipBorderHover", DevTypeTheme.starterChipBorderHover)
         ]
 
         for (name, color) in tokens {
+            XCTAssertNotNil(
+                NSColor(named: NSColor.Name(name), bundle: bundle),
+                "DevTypeTheme.\(name) must load from Colors.xcassets in \(DevTypeTheme.resourceBundleName)"
+            )
             let light = try resolved(color, appearance: .aqua)
             let dark = try resolved(color, appearance: .darkAqua)
+            let highContrastLight = try resolvedHighContrast(color, appearance: .accessibilityHighContrastAqua)
+            let highContrastDark = try resolvedHighContrast(color, appearance: .accessibilityHighContrastDarkAqua)
             XCTAssertNotEqual(
                 light,
                 dark,
                 "DevTypeTheme.\(name) must resolve to distinct Light Mode and Dark Mode values"
             )
+            XCTAssertNotEqual(
+                light,
+                highContrastLight,
+                "DevTypeTheme.\(name) must resolve to distinct standard and High Contrast Light values"
+            )
+            XCTAssertNotEqual(
+                dark,
+                highContrastDark,
+                "DevTypeTheme.\(name) must resolve to distinct standard and High Contrast Dark values"
+            )
+            XCTAssertNotEqual(
+                highContrastLight,
+                highContrastDark,
+                "DevTypeTheme.\(name) must resolve to distinct High Contrast Light and High Contrast Dark values"
+            )
         }
+
+        XCTAssertEqual(
+            try resolved(DevTypeTheme.cardBorder, appearance: .accessibilityHighContrastDarkAqua),
+            try resolved(DevTypeTheme.hairline, appearance: .accessibilityHighContrastDarkAqua),
+            "DevTypeTheme.cardBorder must dynamically track DevTypeTheme.hairline"
+        )
     }
 
     // MARK: - ThemedSurfaceView
@@ -163,6 +220,7 @@ final class AppearanceReactiveThemeTests: XCTestCase {
         XCTAssertNotEqual(normalLight, normalDark, "HairlineView must update on Light/Dark switch")
 
         DevTypeAccessibility.increaseContrastOverride = true
+        window.appearance = NSAppearance(named: .accessibilityHighContrastDarkAqua)
         postDisplayOptionsDidChange()
         let highContrastDark = try resolved(hairline.layer?.backgroundColor)
         XCTAssertGreaterThan(
@@ -282,6 +340,10 @@ final class AppearanceReactiveThemeTests: XCTestCase {
 
     func testDisplayOptionObservingViewsDeallocateCleanly() {
         weak var weakSurface: ThemedSurfaceView?
+        weak var weakImageView: ThemedImageView?
+        weak var weakButton: ThemedButton?
+        weak var weakScrollView: ThemedScrollView?
+        weak var weakStarterChip: StarterTriggerChipButton?
         weak var weakHairline: HairlineView?
         weak var weakContainer: GlassContainerView?
         weak var weakCard: GlassCardView?
@@ -289,19 +351,46 @@ final class AppearanceReactiveThemeTests: XCTestCase {
         autoreleasepool {
             let surface = ThemedSurfaceView(
                 background: { DevTypeTheme.editorWellBackground },
-                observesDisplayOptions: true
+                border: { DevTypeTheme.hairline },
+                borderWidth: 1
+            )
+            let imageView = ThemedImageView(
+                border: { DevTypeTheme.hairline },
+                borderWidth: 1
+            )
+            let button = ThemedButton(
+                background: { DevTypeTheme.subtleControlFill },
+                border: { DevTypeTheme.subtleControlBorder },
+                borderWidth: 1
+            )
+            let scrollView = ThemedScrollView(
+                border: { DevTypeTheme.hairline },
+                borderWidth: 1
+            )
+            let starterChip = StarterTriggerChipButton(
+                snippet: SnippetModel(title: "Signature", triggerKeyword: ";sig", replacementText: "Best"),
+                target: nil,
+                action: nil
             )
             let hairline = HairlineView()
             let container = GlassContainerView()
             let card = GlassCardView()
 
             weakSurface = surface
+            weakImageView = imageView
+            weakButton = button
+            weakScrollView = scrollView
+            weakStarterChip = starterChip
             weakHairline = hairline
             weakContainer = container
             weakCard = card
         }
 
         XCTAssertNil(weakSurface, "ThemedSurfaceView must not leak via display options observer")
+        XCTAssertNil(weakImageView, "ThemedImageView must not leak via display options observer")
+        XCTAssertNil(weakButton, "ThemedButton must not leak via display options observer")
+        XCTAssertNil(weakScrollView, "ThemedScrollView must not leak via display options observer")
+        XCTAssertNil(weakStarterChip, "StarterTriggerChipButton must not leak via display options observer")
         XCTAssertNil(weakHairline, "HairlineView must not leak via display options observer")
         XCTAssertNil(weakContainer, "GlassContainerView must not leak via display options observer")
         XCTAssertNil(weakCard, "GlassCardView must not leak via display options observer")
@@ -352,6 +441,7 @@ final class AppearanceReactiveThemeTests: XCTestCase {
         XCTAssertEqual(darkBG, try resolved(DevTypeTheme.editorWellBackground, appearance: .darkAqua))
 
         DevTypeAccessibility.increaseContrastOverride = true
+        panel.appearance = NSAppearance(named: .accessibilityHighContrastDarkAqua)
         postDisplayOptionsDidChange()
         let highContrastBorder = try resolved(previewBox.layer?.borderColor)
         let highContrastDivider = try resolved(divider.layer?.backgroundColor)
@@ -394,6 +484,7 @@ final class AppearanceReactiveThemeTests: XCTestCase {
         XCTAssertEqual(areaDarkBG, try resolved(DevTypeTheme.editorWellBackground, appearance: .darkAqua))
 
         DevTypeAccessibility.increaseContrastOverride = true
+        window.appearance = NSAppearance(named: .accessibilityHighContrastDarkAqua)
         postDisplayOptionsDidChange()
         XCTAssertGreaterThan(try resolved(previewBox.layer?.borderColor).a, previewDarkBorder.a)
         XCTAssertGreaterThan(try resolved(areaBox.layer?.borderColor).a, areaDarkBorder.a)
@@ -431,6 +522,7 @@ final class AppearanceReactiveThemeTests: XCTestCase {
         XCTAssertEqual(keptDarkBG, try resolved(DevTypeTheme.subtleControlFill, appearance: .darkAqua))
 
         DevTypeAccessibility.increaseContrastOverride = true
+        window.appearance = NSAppearance(named: .accessibilityHighContrastDarkAqua)
         postDisplayOptionsDidChange()
         XCTAssertGreaterThan(try resolved(delimiterChip.layer?.borderColor).a, delimiterDarkBorder.a)
         XCTAssertGreaterThan(try resolved(keptDelimiterChip.layer?.borderColor).a, keptDarkBorder.a)
@@ -501,6 +593,7 @@ final class AppearanceReactiveThemeTests: XCTestCase {
         XCTAssertNotEqual(escLightBorder, escDarkBorder, "VoiceHUD Esc hint border must update on appearance change")
 
         DevTypeAccessibility.increaseContrastOverride = true
+        hud.appearance = NSAppearance(named: .accessibilityHighContrastDarkAqua)
         postDisplayOptionsDidChange()
         XCTAssertGreaterThan(
             try resolved(escHint.layer?.borderColor).a,
@@ -528,5 +621,145 @@ final class AppearanceReactiveThemeTests: XCTestCase {
         XCTAssertEqual(darkBG, try resolved(DevTypeTheme.statusOrange.withAlphaComponent(0.14), appearance: .darkAqua))
         XCTAssertEqual(lightBorder, try resolved(DevTypeTheme.statusOrange.withAlphaComponent(0.32), appearance: .aqua))
         XCTAssertEqual(darkBorder, try resolved(DevTypeTheme.statusOrange.withAlphaComponent(0.32), appearance: .darkAqua))
+    }
+
+    @MainActor
+    func testThemedWrappersAndStarterChipScaleBordersAndColorsUnderHighContrastByDefault() throws {
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(increaseContrast: false))
+
+        let surface = ThemedSurfaceView(
+            background: { DevTypeTheme.editorWellBackground },
+            border: { DevTypeTheme.subtleControlBorder },
+            borderWidth: 1,
+            cornerRadius: 8
+        )
+        let borderlessSurface = ThemedSurfaceView(
+            background: { DevTypeTheme.editorWellBackground },
+            borderWidth: 0
+        )
+        let imageView = ThemedImageView(
+            background: { DevTypeTheme.subtleControlFill },
+            border: { DevTypeTheme.subtleControlBorder },
+            borderWidth: 1,
+            cornerRadius: 6
+        )
+        let button = ThemedButton(
+            background: { DevTypeTheme.subtleControlFill },
+            border: { DevTypeTheme.subtleControlBorder },
+            borderWidth: 1,
+            cornerRadius: 6
+        )
+        let scrollView = ThemedScrollView(
+            border: { DevTypeTheme.hairline },
+            borderWidth: 1,
+            cornerRadius: 6
+        )
+        let starterChip = StarterTriggerChipButton(
+            snippet: SnippetModel(title: "Signature", triggerKeyword: ";sig", replacementText: "Best"),
+            target: nil,
+            action: nil
+        )
+
+        let stack = NSStackView(views: [surface, borderlessSurface, imageView, button, scrollView, starterChip])
+        let window = hostInWindow(stack)
+        window.appearance = NSAppearance(named: .darkAqua)
+
+        XCTAssertEqual(surface.layer?.borderWidth ?? 0, 1.0, accuracy: 0.001)
+        XCTAssertEqual(borderlessSurface.layer?.borderWidth ?? 0, 0.0, accuracy: 0.001)
+        XCTAssertEqual(imageView.layer?.borderWidth ?? 0, 1.0, accuracy: 0.001)
+        XCTAssertEqual(button.layer?.borderWidth ?? 0, 1.0, accuracy: 0.001)
+        XCTAssertEqual(scrollView.layer?.borderWidth ?? 0, 1.0, accuracy: 0.001)
+        XCTAssertEqual(starterChip.layer?.borderWidth ?? 0, 1.0, accuracy: 0.001)
+
+        let normalSurfaceBorder = try resolved(surface.layer?.borderColor)
+        let normalImageBorder = try resolved(imageView.layer?.borderColor)
+        let normalButtonBorder = try resolved(button.layer?.borderColor)
+        let normalScrollBorder = try resolved(scrollView.layer?.borderColor)
+        let normalChipBorder = try resolved(starterChip.layer?.borderColor)
+
+        window.appearance = NSAppearance(named: .accessibilityHighContrastDarkAqua)
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(increaseContrast: true))
+
+        XCTAssertEqual(surface.layer?.borderWidth ?? 0, 1.5, accuracy: 0.001)
+        XCTAssertEqual(borderlessSurface.layer?.borderWidth ?? 0, 0.0, accuracy: 0.001)
+        XCTAssertEqual(imageView.layer?.borderWidth ?? 0, 1.5, accuracy: 0.001)
+        XCTAssertEqual(button.layer?.borderWidth ?? 0, 1.5, accuracy: 0.001)
+        XCTAssertEqual(scrollView.layer?.borderWidth ?? 0, 1.5, accuracy: 0.001)
+        XCTAssertEqual(starterChip.layer?.borderWidth ?? 0, 1.5, accuracy: 0.001)
+
+        XCTAssertNotEqual(try resolved(surface.layer?.borderColor), normalSurfaceBorder)
+        XCTAssertNotEqual(try resolved(imageView.layer?.borderColor), normalImageBorder)
+        XCTAssertNotEqual(try resolved(button.layer?.borderColor), normalButtonBorder)
+        XCTAssertNotEqual(try resolved(scrollView.layer?.borderColor), normalScrollBorder)
+        XCTAssertNotEqual(try resolved(starterChip.layer?.borderColor), normalChipBorder)
+    }
+
+    @MainActor
+    func testPanelSearchFieldsUseNativeFocusRingsAndNewTagFieldRetainsVisibleFocus() throws {
+        _ = NSApplication.shared
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-focus-ring-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = SnippetStore(fileURL: tempDir.appendingPathComponent("snippets.json"))
+
+        let makePanelWindow: (NSView) -> NSWindow = { view in
+            let rect = NSRect(x: 0, y: 0, width: 640, height: 480)
+            let window = NSWindow(
+                contentRect: rect,
+                styleMask: [.titled],
+                backing: .buffered,
+                defer: false
+            )
+            view.frame = rect
+            window.contentView = view
+            window.contentView?.layoutSubtreeIfNeeded()
+            return window
+        }
+
+        let inlineSearch = InlineSearchController(
+            store: store,
+            loc: .shared,
+            mode: .insert,
+            context: .none,
+            onPick: { _ in },
+            onCancel: {}
+        )
+        let inlineWindow = makePanelWindow(inlineSearch.view)
+        _ = inlineWindow
+        XCTAssertEqual(inlineSearch.searchField.focusRingType, .exterior)
+        let inlineContainer = try XCTUnwrap(inlineSearch.searchField.superview)
+        let inlineFrame = inlineSearch.searchField.frame
+        XCTAssertGreaterThanOrEqual(inlineFrame.minX, 8, "InlineSearchPanel searchField needs leading clearance for exterior focus ring")
+        XCTAssertGreaterThanOrEqual(inlineContainer.bounds.maxX - inlineFrame.maxX, 8, "InlineSearchPanel searchField needs trailing clearance for exterior focus ring")
+
+        let macroPalette = MacroPaletteController(
+            loc: .shared,
+            onPick: { _ in },
+            onCancel: {}
+        )
+        let macroWindow = makePanelWindow(macroPalette.view)
+        _ = macroWindow
+        XCTAssertEqual(macroPalette.searchField.focusRingType, .exterior)
+        let macroContainer = try XCTUnwrap(macroPalette.searchField.superview)
+        let macroFrame = macroPalette.searchField.frame
+        XCTAssertGreaterThanOrEqual(macroFrame.minX, 8, "MacroPalettePanel searchField needs leading clearance for exterior focus ring")
+        XCTAssertGreaterThanOrEqual(macroContainer.bounds.maxX - macroFrame.maxX, 8, "MacroPalettePanel searchField needs trailing clearance for exterior focus ring")
+
+        let editor = SnippetEditorController(
+            existing: nil,
+            draft: nil,
+            groups: [],
+            currentGroupID: nil,
+            loc: .shared,
+            persist: { _, _ in .refused(.failed("test host")) },
+            onDismiss: {}
+        )
+        let editorWindow = makePanelWindow(editor.view)
+        DevTypeFocusRing.keyWindowOverride = true
+        defer { DevTypeFocusRing.keyWindowOverride = nil }
+        XCTAssertTrue(editorWindow.makeFirstResponder(editor.newTagField))
+        XCTAssertTrue(editor.newTagField.isShowingFocusRing, "SnippetEditorSheet.newTagField must retain a visible focus ring when focused")
     }
 }

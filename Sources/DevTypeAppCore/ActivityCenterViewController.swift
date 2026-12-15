@@ -115,7 +115,7 @@ final class ActivityHistoryEmptyStateView: NSTableCellView {
             stack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 16),
             stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -16)
         ])
-        setAccessibilityElement(true)
+        dtSetAccessibilityElement(true)
         setAccessibilityRole(.group)
         applyPresentation(presentation)
     }

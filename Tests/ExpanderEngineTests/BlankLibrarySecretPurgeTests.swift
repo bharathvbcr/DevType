@@ -967,6 +967,9 @@ final class MissingLibrarySecretPurgeTests: XCTestCase {
 
     /// A blank load after this session introduced a secret starts the session set over: the
     /// real library the blank read lost may still reference it, so it is kept.
+    ///
+    /// Since PR #237 a blank file latches saves instead of loading as an empty library; the way
+    /// past it is the alerts' Overwrite (`forceOverwriteLibrary`). The secret must survive that.
     func testABlankLoadForgetsWhatTheSessionIntroduced() throws {
         let start = try coldStartOnAMissingLibrary()
         let x = SnippetModel(title: "X", triggerKeyword: ";x", replacementText: "", isSecret: true)
@@ -975,9 +978,10 @@ final class MissingLibrarySecretPurgeTests: XCTestCase {
 
         try Data().write(to: start.file)
         start.store.reloadFromDisk()
-        XCTAssertTrue(start.store.loadSnippets().isEmpty)
         let plain = SnippetModel(title: "P", triggerKeyword: ";p", replacementText: "p")
-        XCTAssertTrue(start.store.saveGroups([SnippetGroup(name: "General", snippets: [plain])]).didSave)
+        XCTAssertFalse(start.store.saveGroups([SnippetGroup(name: "General", snippets: [plain])]).didSave,
+                       "#237: a blank file latches ordinary saves")
+        XCTAssertTrue(start.store.forceOverwriteLibrary(with: [SnippetGroup(name: "General", snippets: [plain])]).didSave)
 
         XCTAssertEqual(start.store.retryOrphanSecretCleanup().removed, 0)
         XCTAssertEqual(start.store.secretStore.secret(for: x.id), "x-value", "X may still be in the lost library")

@@ -84,7 +84,7 @@ private final class SecretRowView: NSView {
         titleLabel.textColor = secret.enabled ? DevTypeTheme.textPrimary : DevTypeTheme.textTertiary
         toolTip = secret.displayTitle
         // One spoken string per row: VoiceOver should not make the reader assemble four labels.
-        setAccessibilityElement(true)
+        dtSetAccessibilityElement(true)
         setAccessibilityRole(.staticText)
         setAccessibilityLabel(
             [secret.displayTitle,
@@ -311,7 +311,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     private let loc: LocalizationManager
     private var highlightSetup: Bool
     private let vaultBanner = VaultHealthBannerView()
-    private let search = NSSearchField()
+    private let search = DevTypeTheme.makeSearchField()
     private var searchFieldHandoff: SearchFieldTableHandoffDelegate?
     private let keyEpochBanner = GlassCardView(
         cornerRadius: DevTypeTheme.Radius.card,
@@ -392,6 +392,9 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     var vaultBannerActionButtonForTesting: NSButton? { vaultBanner.focusableActionButton }
     var vaultCoordinatorForTesting: SecretVaultOperationCoordinator { vaultCoordinator }
     var isVaultOperationSpinnerActiveForTesting: Bool { !vaultOperationSpinner.isHidden }
+    var vaultOperationSpinnerForTesting: NSProgressIndicator { vaultOperationSpinner }
+    var exportVaultButtonForTesting: NSButton? { exportVaultButton }
+    var restoreVaultButtonForTesting: NSButton? { restoreVaultButton }
     var keyGuardTextForTesting: String { keyGuardBadge.accessibilityValue() as? String ?? "" }
     var clearClipboardButtonForTesting: NSButton { clearClipboardButton }
     var tableViewForTesting: NSTableView { table }
@@ -408,7 +411,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
          secretAccessCoordinator: SecretAccessCoordinator = .shared,
          vaultAccessibilityCoordinator: SecretVaultAccessibilityCoordinator? = nil,
          listErgonomics: ManagerListErgonomics? = nil,
-         vaultMonitor: VaultHealthMonitor = .shared,
+         vaultMonitor: VaultHealthMonitor? = nil,
          vaultCoordinator: SecretVaultOperationCoordinator? = nil,
          clock: @escaping () -> Date = Date.init,
          highlightSetup: Bool = false,
@@ -446,14 +449,22 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
                 announcementCoordinator: SecretVaultAccessibilityCoordinator.shared.announcementCoordinator
             )
         }
-        self.vaultMonitor = vaultMonitor
+        // The banner must describe the vault this manager edits. A manager over another secret
+        // store (a scratch library, a test) gets its own monitor instead of inheriting the
+        // process-wide one, whose condition reflects the shared vault and would otherwise take
+        // the single banner slot from this store's setup and key-epoch banners.
+        let resolvedVaultMonitor = vaultMonitor ?? (resolvedSecretStore === SecretStore.shared
+            ? .shared
+            : VaultHealthMonitor(store: resolvedSecretStore))
+        self.vaultMonitor = resolvedVaultMonitor
         self.vaultCoordinator = vaultCoordinator ?? SecretVaultOperationCoordinator(
             store: store,
             secretStore: resolvedSecretStore,
             biometricGate: biometricGate,
             defaults: defaults,
-            vaultMonitor: vaultMonitor,
-            loc: loc
+            vaultMonitor: resolvedVaultMonitor,
+            loc: loc,
+            accessibilityCoordinator: self.vaultAccessibilityCoordinator
         )
         self.clock = clock
         self.highlightSetup = highlightSetup
@@ -520,6 +531,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         }
         keyEpochBannerIcon.contentTintColor = DevTypeTheme.statusOrange
         keyEpochBannerIcon.translatesAutoresizingMaskIntoConstraints = false
+        keyEpochBannerIcon.dtSetAccessibilityElement(false)
         keyEpochBannerIcon.setContentHuggingPriority(.required, for: .horizontal)
         keyEpochBannerIcon.setContentCompressionResistancePriority(.required, for: .horizontal)
 
@@ -661,6 +673,9 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         vaultOperationSpinner.isDisplayedWhenStopped = false
         vaultOperationSpinner.translatesAutoresizingMaskIntoConstraints = false
         vaultOperationSpinner.isHidden = true
+        vaultOperationSpinner.setAccessibilityLabel(
+            SecretVaultOperationCoordinator.State.idle.accessibilityStatus.spinnerLabel(loc: loc)
+        )
         buttons.addArrangedSubview(vaultOperationSpinner)
 
         vaultButtons = [exportBtn, restoreBtn]
@@ -879,7 +894,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
 
         protectionStepIcon.translatesAutoresizingMaskIntoConstraints = false
         protectionStepIcon.imageScaling = .scaleProportionallyDown
-        protectionStepIcon.setAccessibilityElement(false)
+        protectionStepIcon.dtSetAccessibilityElement(false)
         protectionStepLabel.lineBreakMode = .byTruncatingTail
         protectionStepLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
@@ -904,7 +919,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
 
         secretStepIcon.translatesAutoresizingMaskIntoConstraints = false
         secretStepIcon.imageScaling = .scaleProportionallyDown
-        secretStepIcon.setAccessibilityElement(false)
+        secretStepIcon.dtSetAccessibilityElement(false)
         secretStepLabel.stringValue = loc.s("secrets.setup.step.addSecret")
         secretStepLabel.lineBreakMode = .byTruncatingTail
         secretStepLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -1072,18 +1087,35 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         } else {
             running = false
         }
-        if running {
-            vaultOperationSpinner.isHidden = false
-            vaultOperationSpinner.startAnimation(nil)
-        } else {
-            vaultOperationSpinner.stopAnimation(nil)
-            vaultOperationSpinner.isHidden = true
+        vaultOperationSpinner.setAccessibilityLabel(
+            state.accessibilityStatus.spinnerLabel(loc: loc)
+        )
+        vaultOperationSpinner.isHidden = !running
+        vaultOperationSpinner.dtBindIndeterminateProgress(isRunning: running)
+        if busy {
+            let disablingButtons: [NSView] = [
+                exportVaultButton,
+                restoreVaultButton,
+                bannerRestoreButton,
+                bannerResetButton,
+                enableProtectionButton
+            ].compactMap { $0 }
+            let fallbackCandidates: [NSView] = secrets.isEmpty
+                ? [actionButtons.first, table, search, lockStatusButton].compactMap { $0 }
+                : [table, actionButtons.first, search, lockStatusButton].compactMap { $0 }
+            for button in disablingButtons {
+                vaultAccessibilityCoordinator.restoreFocus(
+                    to: fallbackCandidates,
+                    whenHiding: button
+                )
+            }
         }
         exportVaultButton?.isEnabled = !busy
         restoreVaultButton?.isEnabled = !busy
         bannerRestoreButton?.isEnabled = !busy
         bannerResetButton?.isEnabled = !busy
         enableProtectionButton.isEnabled = !busy
+        rebuildKeyViewLoop()
     }
 
     @objc private func enableProtectionFromBanner() {

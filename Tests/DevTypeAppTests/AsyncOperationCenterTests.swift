@@ -685,12 +685,136 @@ final class AsyncOperationCenterTests: XCTestCase {
         hud.close()
     }
 
+    func testActivityStatusHUDPanelReusesRowAndProgressBarAndLabelsIndicators() throws {
+        func descendants(of view: NSView) -> [NSView] {
+            [view] + view.subviews.flatMap { descendants(of: $0) }
+        }
+
+        let center = AsyncOperationCenter()
+        let panel = ActivityStatusHUDPanel(operationCenter: center)
+        defer { panel.orderOut(nil) }
+
+        let opID = try XCTUnwrap(
+            center.begin(
+                kind: .updateInstall,
+                title: "Updating DevType…",
+                detail: "Downloading…",
+                progress: .determinate(0.2),
+                showsInFloatingHUD: true,
+                onCancel: {}
+            )
+        )
+
+        let contentView = try XCTUnwrap(panel.contentView)
+        let initialBar = try XCTUnwrap(
+            descendants(of: contentView).compactMap { $0 as? AsyncProgressBarView }.first
+        )
+        let initialRowView = try XCTUnwrap(initialBar.superview?.superview)
+        XCTAssertEqual(initialBar.accessibilityLabel(), "Updating DevType…")
+        XCTAssertEqual(initialBar.fraction, 0.2, accuracy: 0.001)
+
+        center.updateProgress(
+            id: opID,
+            progress: .determinate(0.75),
+            detail: "75%",
+            title: "Installing DevType…"
+        )
+
+        let updatedBar = try XCTUnwrap(
+            descendants(of: contentView).compactMap { $0 as? AsyncProgressBarView }.first
+        )
+        let updatedRowView = try XCTUnwrap(updatedBar.superview?.superview)
+        XCTAssertTrue(initialBar === updatedBar, "HUD must reuse AsyncProgressBarView across progress updates.")
+        XCTAssertTrue(initialRowView === updatedRowView, "HUD must reuse the same row view across updates.")
+        XCTAssertEqual(updatedBar.accessibilityLabel(), "Installing DevType…")
+        XCTAssertEqual(updatedBar.fraction, 0.75, accuracy: 0.001)
+
+        // Switching to indeterminate exposes a spinner labeled with operation.title.
+        center.updateProgress(
+            id: opID,
+            progress: .indeterminate,
+            detail: "Verifying…",
+            title: "Verifying Update…"
+        )
+        let spinner = try XCTUnwrap(
+            descendants(of: contentView).compactMap { $0 as? NSProgressIndicator }.first
+        )
+        XCTAssertEqual(spinner.accessibilityLabel(), "Verifying Update…")
+        XCTAssertTrue(
+            descendants(of: contentView).compactMap { $0 as? AsyncProgressBarView }.isEmpty,
+            "Determinate progress bar should be removed when operation becomes indeterminate."
+        )
+
+        center.finish(id: opID)
+    }
+
+    func testActivityStatusHUDPanelAnnouncesCompletionWithoutDuplicatingCancelOrFailure() throws {
+        let previousObserver = DevTypeAccessibility.announcementObserverForTesting
+        defer { DevTypeAccessibility.announcementObserverForTesting = previousObserver }
+
+        var announced: [String] = []
+        DevTypeAccessibility.announcementObserverForTesting = { message, _ in
+            announced.append(message)
+        }
+
+        let center = AsyncOperationCenter()
+        let panel = ActivityStatusHUDPanel(operationCenter: center)
+        defer { panel.orderOut(nil) }
+
+        // 1. Normal completion announces start and completion.
+        let completedID = try XCTUnwrap(
+            center.begin(
+                kind: .updateCheck,
+                title: "Checking for Updates…",
+                showsInFloatingHUD: true
+            )
+        )
+        announced.removeAll()
+        center.finish(id: completedID)
+        XCTAssertEqual(
+            announced,
+            [LocalizationManager.shared.s("activity.ops.completed", "Checking for Updates…")]
+        )
+
+        // 2. Cancellation announces only cancellation (from AsyncOperationCenter.cancel), not completion.
+        let cancelledID = try XCTUnwrap(
+            center.begin(
+                kind: .aiTransform,
+                title: "Running Proofread…",
+                showsInFloatingHUD: true,
+                onCancel: {}
+            )
+        )
+        announced.removeAll()
+        XCTAssertTrue(center.cancel(id: cancelledID))
+        XCTAssertEqual(
+            announced,
+            [LocalizationManager.shared.s("activity.ops.cancelled", "Running Proofread…")]
+        )
+
+        // 3. Failure outcome suppresses HUD completion speech so caller error toasts/alerts own feedback.
+        let failedID = try XCTUnwrap(
+            center.begin(
+                kind: .updateInstall,
+                title: "Updating DevType…",
+                showsInFloatingHUD: true
+            )
+        )
+        announced.removeAll()
+        center.finish(id: failedID, outcome: .failed)
+        XCTAssertTrue(
+            announced.isEmpty,
+            "Failed operations must not emit a completion announcement from the HUD."
+        )
+    }
+
     func testAsyncActivityLocalizationKeysResolveInAllLanguages() {
         let keys = [
             "activity.ops.header",
             "activity.ops.runningCount",
             "activity.ops.continuesInMenuBar",
             "activity.ops.cancelled",
+            "activity.ops.completed",
             "activity.op.ai.running",
             "activity.op.whisper.title",
             "activity.op.whisper.downloading",

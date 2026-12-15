@@ -74,6 +74,9 @@ let package = Package(
         .target(
             name: "DevTypeAppCore",
             dependencies: ["ExpanderEngine", "DevTypeSafety"],
+            resources: [
+                .process("Resources")
+            ],
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("AVFoundation"),
@@ -122,7 +125,9 @@ let package = Package(
         // the app bundle and never executed on GitHub-hosted headless runners.
         .executableTarget(
             name: "BaselineBench",
-            dependencies: ["BaselineBenchCore", "SafariHarnessCore"],
+            // DevTypeSafety: its AppKit surface orders its window through the ObjC catch, like
+            // every other window in Sources (DevTypeSafetyTests scans them all).
+            dependencies: ["BaselineBenchCore", "ExpanderEngine", "SafariHarnessCore", "DevTypeSafety"],
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("ApplicationServices"),
@@ -162,6 +167,25 @@ let package = Package(
         .executableTarget(
             name: "AIEvalHarness",
             dependencies: ["AIEvalCore", "ExpanderEngine"]
+        ),
+        // Developer and release-gate tooling, not shipped in DevType.app: pure models, CLI
+        // parsing, linear leak-slope math, and proc_pid_rusage child sampling for the multi-minute
+        // release-mode resource soak harness.
+        .target(
+            name: "ResourceSoakCore",
+            dependencies: ["ExpanderEngine"]
+        ),
+        // `Scripts/run-resource-soak.sh`. Runs multi-minute idle timer soak, headless expansion
+        // bursts, and live `whisper-server` RSS + ResourceGovernor eviction profiling.
+        .executableTarget(
+            name: "ResourceSoak",
+            dependencies: ["ResourceSoakCore", "ExpanderEngine"],
+            linkerSettings: [
+                .linkedFramework("AppKit"),
+                .linkedFramework("ApplicationServices"),
+                .linkedFramework("Carbon"),
+                .linkedFramework("CoreGraphics")
+            ]
         ),
         // Test support, not product code: the single reader source-contract tests use so a contract
         // covers a whole `Type.swift` + `Type+*.swift` family. Test targets cannot share a file.
@@ -220,6 +244,10 @@ let package = Package(
         .testTarget(
             name: "AIEvalCoreTests",
             dependencies: ["AIEvalCore", "ExpanderEngine", "TestWindowShield"]
+        ),
+        .testTarget(
+            name: "ResourceSoakCoreTests",
+            dependencies: ["ResourceSoakCore", "ExpanderEngine", "TestWindowShield"]
         )
     ]
 )

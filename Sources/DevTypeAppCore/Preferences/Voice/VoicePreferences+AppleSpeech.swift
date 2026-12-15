@@ -109,10 +109,11 @@ extension VoicePreferencesViewController {
                         for: engine,
                         speechAuthorization: authorization
                     )
-                    self.voiceEngineStatusLabels[engine]?.stringValue = presentation.text
-                    self.voiceEngineStatusLabels[engine]?.textColor = presentation.color
-                    self.voiceEngineStatusLabels[engine]?.toolTip = presentation.detail
-                    self.voiceEngineStatusLabels[engine]?.setAccessibilityLabel(presentation.text)
+                    self.voiceEngineInventoryRows[engine]?.updateStatus(
+                        text: presentation.text,
+                        color: presentation.color,
+                        detail: presentation.detail
+                    )
                 }
             }
         }

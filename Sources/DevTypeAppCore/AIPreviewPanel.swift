@@ -60,6 +60,7 @@ enum AIPreviewPanel {
         onReplace: @escaping (String, NSRunningApplication?) -> Void,
         onCancel: (() -> Void)? = nil,
         generationRunner: AIPreviewGenerationRunner? = nil,
+        availabilityProbe: (@Sendable () async -> AIModelAvailability)? = nil,
         onAnnouncement: ((String, NSAccessibilityPriorityLevel) -> Void)? = nil
     ) {
         if isOpen { close() }
@@ -76,6 +77,7 @@ enum AIPreviewPanel {
             onReplace: onReplace,
             onCancel: onCancel,
             generationRunner: generationRunner,
+            availabilityProbe: availabilityProbe,
             onAnnouncement: onAnnouncement
         )
     }
@@ -115,6 +117,7 @@ enum AIPreviewPanel {
         onReplace: @escaping (String, NSRunningApplication?) -> Void,
         onCancel: (() -> Void)?,
         generationRunner: AIPreviewGenerationRunner?,
+        availabilityProbe: (@Sendable () async -> AIModelAvailability)?,
         onAnnouncement: ((String, NSAccessibilityPriorityLevel) -> Void)?
     ) {
         suspension = EventTapEngine.shared.suspendMatching(reason: "AIPreviewPanel")
@@ -132,6 +135,10 @@ enum AIPreviewPanel {
         )
         panel.keyboardPolicy = .aiPreview
         DevTypeTheme.styleFloatingPanel(panel)
+        let panelTitle = loc.s(kind.localizationKey)
+        panel.title = panelTitle
+        panel.setAccessibilityTitle(panelTitle)
+        panel.setAccessibilityLabel(panelTitle)
         panel.becomesKeyOnlyIfNeeded = false
         if let aboveWindow {
             panel.level = FloatingPanelChrome.elevatedLevel(above: aboveWindow, defaultLevel: panel.level)
@@ -167,6 +174,7 @@ enum AIPreviewPanel {
                 restoreErasedTriggerAndClose()
             },
             generationRunner: generationRunner,
+            availabilityProbe: availabilityProbe,
             onAnnouncement: onAnnouncement
         )
         panel.contentView = controller.view
@@ -780,7 +788,10 @@ private final class AIPreviewController: NSViewController {
     private let sourceApp: NSRunningApplication?
     /// The user's own instruction, fixed for the life of the panel.
     private let authoredInstructions: String?
-    private let modelAvailable: Bool
+    private var modelAvailable: Bool
+    private let shouldProbeModelAvailability: Bool
+    private let availabilityProbe: (@Sendable () async -> AIModelAvailability)?
+    private var availabilityProbeTask: Task<Void, Never>?
     /// The tone menu's preset, if any. Kept apart from `authoredInstructions` so choosing a
     /// tone refines the request instead of replacing it — this used to be one stored property,
     /// and picking a tone silently discarded whatever the user had typed.
@@ -891,14 +902,19 @@ private final class AIPreviewController: NSViewController {
         onReplace: @escaping (String, NSRunningApplication?) -> Void,
         onCancel: @escaping () -> Void,
         generationRunner: AIPreviewGenerationRunner?,
+        availabilityProbe: (@Sendable () async -> AIModelAvailability)?,
         onAnnouncement: ((String, NSAccessibilityPriorityLevel) -> Void)?
     ) {
         self.input = input
         self.kind = kind
         self.sourceApp = sourceApp
         self.authoredInstructions = customInstructions
-        self.modelAvailable = modelAvailable
+        let resolvedModelAvailable = modelAvailable
             ?? (generationRunner != nil || AITextTransformSupport.availability == .available)
+        self.modelAvailable = resolvedModelAvailable
+        self.availabilityProbe = availabilityProbe
+        self.shouldProbeModelAvailability = availabilityProbe != nil
+            || (modelAvailable == nil && !resolvedModelAvailable)
         self.supersededHandle = superseding
         self.loc = loc
         self.isCurrent = isCurrent
@@ -923,6 +939,8 @@ private final class AIPreviewController: NSViewController {
     /// wait for it to unwind rather than be refused `.busy` by a panel that no longer exists.
     func teardown() -> AITransformDiscardHandle? {
         generation &+= 1
+        availabilityProbeTask?.cancel()
+        availabilityProbeTask = nil
         let abandoned = discardHandle ?? supersededHandle
         discardHandle = nil
         supersededHandle = nil
@@ -986,9 +1004,8 @@ private final class AIPreviewController: NSViewController {
         headerText.translatesAutoresizingMaskIntoConstraints = false
 
         // Tone popup
-        tonePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+        tonePopup = DevTypeTheme.makePopUpButton(style: .caption2, weight: .medium)
         tonePopup.translatesAutoresizingMaskIntoConstraints = false
-        tonePopup.dtBindFont(style: .caption2, weight: .medium)
         tonePopup.addItem(withTitle: loc.s("ai.preview.tone.default"))
         tonePopup.addItem(withTitle: loc.s("ai.preview.tone.professional"))
         tonePopup.addItem(withTitle: loc.s("ai.preview.tone.casual"))
@@ -998,23 +1015,10 @@ private final class AIPreviewController: NSViewController {
         tonePopup.setAccessibilityLabel(loc.s("ai.preview.tone.label"))
         syncTonePopupAvailability()
 
-        kindPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+        kindPopup = DevTypeTheme.makePopUpButton(style: .caption2, weight: .medium)
         kindPopup.translatesAutoresizingMaskIntoConstraints = false
-        kindPopup.dtBindFont(style: .caption2, weight: .medium)
         kindPopup.setAccessibilityLabel(loc.s("ai.preview.kind"))
-        var availableKinds = AITransformKind.palette(modelAvailable: modelAvailable)
-        if !availableKinds.contains(kind) {
-            availableKinds.insert(kind, at: 0)
-        }
-        for k in availableKinds {
-            let item = NSMenuItem(title: loc.s(k.localizationKey), action: nil, keyEquivalent: "")
-            item.representedObject = k.rawValue
-            kindPopup.menu?.addItem(item)
-        }
-        if let idx = availableKinds.firstIndex(of: kind) {
-            kindPopup.selectItem(at: idx)
-        }
-        kindPopup.isEnabled = availableKinds.count > 1
+        rebuildKindPopup()
         kindPopup.target = self
         kindPopup.action = #selector(kindChanged)
 
@@ -1040,11 +1044,12 @@ private final class AIPreviewController: NSViewController {
         diffToolbar.translatesAutoresizingMaskIntoConstraints = false
         diffToolbar.isHidden = true
 
-        diffModeControl = NSSegmentedControl(
+        diffModeControl = DevTypeTheme.makeSegmentedControl(
             labels: [loc.s("ai.preview.mode.unified"), loc.s("ai.preview.mode.split")],
             trackingMode: .selectOne,
             target: self,
-            action: #selector(diffModeChanged(_:))
+            action: #selector(diffModeChanged(_:)),
+            style: .caption2
         )
         diffModeControl.translatesAutoresizingMaskIntoConstraints = false
         diffModeControl.controlSize = .small
@@ -1058,7 +1063,7 @@ private final class AIPreviewController: NSViewController {
             masksToBounds: true
         )
         removedDot.translatesAutoresizingMaskIntoConstraints = false
-        removedDot.setAccessibilityElement(false)
+        removedDot.dtSetAccessibilityElement(false)
         NSLayoutConstraint.activate([
             removedDot.widthAnchor.constraint(equalToConstant: 6),
             removedDot.heightAnchor.constraint(equalToConstant: 6)
@@ -1070,7 +1075,7 @@ private final class AIPreviewController: NSViewController {
             masksToBounds: true
         )
         addedDot.translatesAutoresizingMaskIntoConstraints = false
-        addedDot.setAccessibilityElement(false)
+        addedDot.dtSetAccessibilityElement(false)
         NSLayoutConstraint.activate([
             addedDot.widthAnchor.constraint(equalToConstant: 6),
             addedDot.heightAnchor.constraint(equalToConstant: 6)
@@ -1428,7 +1433,49 @@ private final class AIPreviewController: NSViewController {
     }
 
     func startGeneration() {
+        refreshModelAvailabilityIfNeeded()
         beginTransform()
+    }
+
+    private func rebuildKindPopup() {
+        guard kindPopup != nil else { return }
+        kindPopup.removeAllItems()
+        var availableKinds = AITransformKind.palette(modelAvailable: modelAvailable)
+        if !availableKinds.contains(kind) {
+            availableKinds.insert(kind, at: 0)
+        }
+        for k in availableKinds {
+            let item = NSMenuItem(title: loc.s(k.localizationKey), action: nil, keyEquivalent: "")
+            item.representedObject = k.rawValue
+            kindPopup.menu?.addItem(item)
+        }
+        if let idx = availableKinds.firstIndex(of: kind) {
+            kindPopup.selectItem(at: idx)
+        }
+        kindPopup.isEnabled = availableKinds.count > 1
+    }
+
+    private func promoteModelAvailabilityIfNeeded() {
+        guard !modelAvailable else { return }
+        modelAvailable = true
+        rebuildKindPopup()
+        rebuildKeyViewLoop()
+    }
+
+    private func refreshModelAvailabilityIfNeeded() {
+        guard shouldProbeModelAvailability, !modelAvailable else { return }
+        availabilityProbeTask?.cancel()
+        let probe = availabilityProbe ?? { await AITransformRouter.shared.refreshedAvailability() }
+        availabilityProbeTask = Task { [weak self] in
+            let availability = await probe()
+            guard !Task.isCancelled else { return }
+            await MainActor.run { [weak self] in
+                guard let self, self.isCurrent() else { return }
+                if case .available = availability {
+                    self.promoteModelAvailabilityIfNeeded()
+                }
+            }
+        }
     }
 
     private func beginTransform() {
@@ -1478,9 +1525,15 @@ private final class AIPreviewController: NSViewController {
         diffButton.isEnabled = false
         diffButton.isHidden = false
         diffButton.title = loc.s("ai.preview.diff")
-        titleLabel.stringValue = loc.s(kind.localizationKey)
+        let panelTitle = loc.s(kind.localizationKey)
+        titleLabel.stringValue = panelTitle
+        if let window = view.window {
+            window.title = panelTitle
+            window.setAccessibilityTitle(panelTitle)
+            window.setAccessibilityLabel(panelTitle)
+        }
         rebuildKeyViewLoop()
-        postAnnouncement(loc.s("ai.preview.announce.started", loc.s(kind.localizationKey)))
+        postAnnouncement(loc.s("ai.preview.announce.started", panelTitle))
 
         if let local = AILocalTransform.run(kind: kind, input: input) {
             applyCompletion(local, generation: generation)
@@ -1610,6 +1663,9 @@ private final class AIPreviewController: NSViewController {
             diffButton.isEnabled = AIPreviewWordDiff.offersDiff(kind: kind, input: input, result: text)
             errorLabel.isHidden = true
             updateDeltas(for: text)
+            if kind.requiresModel {
+                promoteModelAvailabilityIfNeeded()
+            }
             rebuildKeyViewLoop()
             postAnnouncement(loc.s("ai.preview.announce.completed", loc.s(kind.localizationKey)))
         case .failure(let error):

@@ -67,6 +67,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     private let isTapRunningProvider: () -> Bool
     private let runTestExpansionHandler: ((NSWindow?) -> Void)?
     private let openSettingsHandler: ((PermissionKind) -> Void)?
+    private let settingsDeepLinker: SettingsDeepLinker
     private let relaunchHandler: (() -> Bool)?
     private let requestPermissionHandler: ((PermissionKind) -> Void)?
     private let requestSettleInterval: TimeInterval
@@ -112,7 +113,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         observesDisplayOptions: true
     )
     private let anomalyLabel = NSTextField(wrappingLabelWithString: "")
-    private let troubleshootingDisclosureButton = NSButton(
+    private let troubleshootingDisclosureButton = DevTypeTheme.makeButton(
         title: LocalizationManager.shared.s("onboarding.troubleshooting.title"),
         target: nil,
         action: nil
@@ -155,7 +156,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     private var primaryButton: CapsuleButton?
     private var secondaryButton: CapsuleButton?
     private var utilityButton: CapsuleButton?
-    private let cancelButton = NSButton(
+    private let cancelButton = DevTypeTheme.makeButton(
         title: LocalizationManager.shared.s("onboarding.skip"),
         target: nil,
         action: nil
@@ -211,6 +212,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         isTapRunningProvider: @escaping () -> Bool = { EventTapEngine.shared.isTapRunning },
         runTestExpansionHandler: ((NSWindow?) -> Void)? = nil,
         openSettingsHandler: ((PermissionKind) -> Void)? = nil,
+        settingsDeepLinker: SettingsDeepLinker = .shared,
         relaunchHandler: (() -> Bool)? = nil,
         requestPermissionHandler: ((PermissionKind) -> Void)? = nil,
         dragCompanion: PermissionDragCompanionController? = nil,
@@ -227,6 +229,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         self.isTapRunningProvider = isTapRunningProvider
         self.runTestExpansionHandler = runTestExpansionHandler
         self.openSettingsHandler = openSettingsHandler
+        self.settingsDeepLinker = settingsDeepLinker
         self.relaunchHandler = relaunchHandler
         self.requestPermissionHandler = requestPermissionHandler
         self.requestSettleInterval = requestSettleInterval
@@ -635,7 +638,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     override func viewDidDisappear() {
         super.viewDidDisappear()
         clearDragCompanionTracking()
-        SettingsDeepLinker.shared.cancelPendingOpen()
+        settingsDeepLinker.cancelPendingOpen()
         stopLiveRefresh()
         pendingRequestSettle?.cancel()
         pendingRequestSettle = nil
@@ -1365,7 +1368,9 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
             )
             ProcessIdentity.markOnboardingCompleted(
                 cdHash: hash,
-                path: ProcessIdentity.shared.bundlePath
+                path: ProcessIdentity.shared.bundlePath,
+                posture: latest.canListenTap ? .completedFull : .completedAccessibilityOnly,
+                defaults: defaults
             )
             onFinished(true)
             closeWindowProgrammatically()
@@ -1419,10 +1424,17 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     }
 
     private func openSettings(for kind: PermissionKind) {
-        if let openSettingsHandler {
-            openSettingsHandler(kind)
-        } else {
-            presentOpenSettings(for: kind)
+        presentOpenSettings(for: kind)
+    }
+
+    private func recordPermissionReviewAttempt(for kind: PermissionKind) {
+        switch kind {
+        case .inputMonitoring:
+            didAttemptInputMonitoringRequest = true
+        case .accessibility:
+            didAttemptAccessibilityRequest = true
+        case .postEvent, .microphone, .speechRecognition:
+            break
         }
     }
 
@@ -1869,13 +1881,23 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         DevTypeLog.permission.info(
             "[Permission] onboarding Open Settings kind=\(DevTypeLog.kindName(kind), privacy: .public)"
         )
-        SettingsDeepLinker.shared.open(for: kind) { [weak self] result in
+        if let openSettingsHandler {
+            // Injected opener (tests): treat the hand-off as an opened pane.
+            recordPermissionReviewAttempt(for: kind)
+            render()
+            openSettingsHandler(kind)
+            return
+        }
+        settingsDeepLinker.open(for: kind) { [weak self] result in
             guard let self else { return }
             if !result.didOpen {
                 DevTypeLog.permission.error(
                     "[Permission] onboarding Open Settings failed kind=\(DevTypeLog.kindName(kind), privacy: .public)"
                 )
             } else {
+                // Only a pane the user could actually reach counts as an attempt: a failed open
+                // must not unlock the step-2 bypass or Limited Mode.
+                self.recordPermissionReviewAttempt(for: kind)
                 self.dragCompanion.show(for: kind, anchorScreen: self.view.window?.screen)
             }
             let hint = self.openSettingsHint(
@@ -1933,6 +1955,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     var limitedModeBannerForTesting: NSView { limitedModeBanner }
     var limitedModeActionButtonForTesting: NSButton { limitedModeActionButton }
     var limitedModeTextForTesting: String { limitedModeLabel.stringValue }
+    var didAttemptInputMonitoringRequestForTesting: Bool { didAttemptInputMonitoringRequest }
     var didAttemptAccessibilityRequestForTesting: Bool { didAttemptAccessibilityRequest }
     var isObservingSystemSettingsActivationForTesting: Bool { systemSettingsActivationObserver != nil }
 

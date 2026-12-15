@@ -1,5 +1,6 @@
 import AppKit
 import ExpanderEngine
+import SourceTreeTestSupport
 import XCTest
 @testable import DevTypeAppCore
 
@@ -1098,7 +1099,10 @@ final class PermissionOnboardingUXTests: XCTestCase {
             "home.setupIncomplete.title",
             "home.setupIncomplete.message",
             "home.setupIncomplete.resume",
-            "home.setupIncomplete.recovery"
+            "home.setupIncomplete.recovery",
+            "home.axOnlyBanner.title",
+            "home.axOnlyBanner.message",
+            "home.axOnlyBanner.action"
         ]
         for language in AppLanguage.concreteCases {
             let table = LocalizationManager.stringTable(for: language)
@@ -1166,5 +1170,223 @@ final class PermissionOnboardingUXTests: XCTestCase {
         setupWindow.orderOut(nil)
         appDelegate.refreshStatusItemUIForTesting()
         XCTAssertFalse(completeSetupItem.isHidden)
+    }
+
+    func testOpenSettingsUnlocksStep2BypassAndSteps3And4LimitedMode() {
+        _ = NSApplication.shared
+        LocalizationManager.shared.language = .en
+        let loc = LocalizationManager.shared
+        let denied = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        var openedKinds: [PermissionKind] = []
+
+        let controller = PermissionOnboardingController(
+            permissionSnapshotProvider: { denied },
+            isTapRunningProvider: { false },
+            openSettingsHandler: { openedKinds.append($0) },
+            onFinished: { _ in }
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.setContentSize(NSSize(width: 620, height: 640))
+
+        // Step 2: Open Settings records Input Monitoring attempt and reveals Continue without Listening.
+        controller.setStepForTesting(.inputMonitoring)
+        XCTAssertFalse(controller.didAttemptInputMonitoringRequestForTesting)
+        XCTAssertEqual(controller.primaryButtonForTesting?.title, loc.s("onboarding.request"))
+
+        controller.secondaryButtonForTesting?.performClick(nil)
+        XCTAssertEqual(openedKinds, [.inputMonitoring])
+        XCTAssertTrue(controller.didAttemptInputMonitoringRequestForTesting)
+        XCTAssertEqual(controller.primaryButtonForTesting?.title, loc.s("onboarding.continueWithoutListen"))
+
+        // Step 3: Open Settings records Accessibility attempt and reveals Limited Mode banner/button.
+        controller.setStepForTesting(.accessibilityAndPost)
+        XCTAssertFalse(controller.didAttemptAccessibilityRequestForTesting)
+        XCTAssertTrue(controller.limitedModeBannerForTesting.isHidden)
+        XCTAssertTrue(controller.limitedModeActionButtonForTesting.isHidden)
+
+        controller.secondaryButtonForTesting?.performClick(nil)
+        XCTAssertEqual(openedKinds, [.inputMonitoring, .accessibility])
+        XCTAssertTrue(controller.didAttemptAccessibilityRequestForTesting)
+        XCTAssertFalse(controller.limitedModeBannerForTesting.isHidden)
+        XCTAssertFalse(controller.limitedModeActionButtonForTesting.isHidden)
+
+        // Step 4: fresh controller clicking sandbox Open Settings unlocks Limited Mode as well.
+        var step4OpenedKinds: [PermissionKind] = []
+        let step4Controller = PermissionOnboardingController(
+            permissionSnapshotProvider: { denied },
+            isTapRunningProvider: { false },
+            openSettingsHandler: { step4OpenedKinds.append($0) },
+            onFinished: { _ in }
+        )
+        let step4Window = NSWindow(contentViewController: step4Controller)
+        step4Window.styleMask = [.titled, .closable, .miniaturizable]
+        step4Window.setContentSize(NSSize(width: 620, height: 640))
+        step4Controller.setStepForTesting(.done)
+        XCTAssertTrue(step4Controller.limitedModeBannerForTesting.isHidden)
+
+        step4Controller.sandboxOpenSettingsButtonForTesting.performClick(nil)
+        XCTAssertEqual(step4OpenedKinds, [.accessibility])
+        XCTAssertTrue(step4Controller.didAttemptAccessibilityRequestForTesting)
+        XCTAssertFalse(step4Controller.limitedModeBannerForTesting.isHidden)
+        XCTAssertFalse(step4Controller.limitedModeActionButtonForTesting.isHidden)
+    }
+
+    func testFailedOpenSettingsDoesNotUnlockStep2BypassOrLimitedMode() {
+        _ = NSApplication.shared
+        LocalizationManager.shared.language = .en
+        let loc = LocalizationManager.shared
+        let denied = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        var attemptedURLs: [URL] = []
+
+        // macOS rejects both the modern and the legacy Settings URL.
+        let controller = PermissionOnboardingController(
+            permissionSnapshotProvider: { denied },
+            isTapRunningProvider: { false },
+            settingsDeepLinker: SettingsDeepLinker(openURL: { attemptedURLs.append($0); return false }),
+            onFinished: { _ in }
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.setContentSize(NSSize(width: 620, height: 640))
+
+        controller.setStepForTesting(.inputMonitoring)
+        controller.secondaryButtonForTesting?.performClick(nil)
+        XCTAssertEqual(attemptedURLs.count, 2)
+        XCTAssertFalse(controller.didAttemptInputMonitoringRequestForTesting)
+        XCTAssertEqual(controller.primaryButtonForTesting?.title, loc.s("onboarding.request"))
+
+        controller.setStepForTesting(.accessibilityAndPost)
+        controller.secondaryButtonForTesting?.performClick(nil)
+        XCTAssertEqual(attemptedURLs.count, 4)
+        XCTAssertFalse(controller.didAttemptAccessibilityRequestForTesting)
+        XCTAssertTrue(controller.limitedModeBannerForTesting.isHidden)
+        XCTAssertTrue(controller.limitedModeActionButtonForTesting.isHidden)
+    }
+
+    func testFinishingOnboardingPersistsAcceptedPosture() throws {
+        _ = NSApplication.shared
+
+        let axOnlySuite = "com.devtype.tests.onboarding.finish.axOnly.\(UUID().uuidString)"
+        let axOnlyDefaults = try XCTUnwrap(UserDefaults(suiteName: axOnlySuite))
+        defer { axOnlyDefaults.removePersistentDomain(forName: axOnlySuite) }
+
+        let axOnlyController = PermissionOnboardingController(
+            defaults: axOnlyDefaults,
+            permissionSnapshotProvider: {
+                PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: false)
+            },
+            isTapRunningProvider: { false },
+            onFinished: { _ in }
+        )
+        let axOnlyWindow = NSWindow(contentViewController: axOnlyController)
+        axOnlyWindow.styleMask = [.titled, .closable, .miniaturizable]
+        axOnlyController.setStepForTesting(.done)
+        axOnlyController.primaryButtonForTesting?.performClick(nil)
+
+        XCTAssertEqual(
+            ProcessIdentity.onboardingPosture(defaults: axOnlyDefaults),
+            .completedAccessibilityOnly
+        )
+
+        let fullSuite = "com.devtype.tests.onboarding.finish.full.\(UUID().uuidString)"
+        let fullDefaults = try XCTUnwrap(UserDefaults(suiteName: fullSuite))
+        defer { fullDefaults.removePersistentDomain(forName: fullSuite) }
+
+        let fullController = PermissionOnboardingController(
+            defaults: fullDefaults,
+            permissionSnapshotProvider: {
+                PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: true)
+            },
+            isTapRunningProvider: { true },
+            onFinished: { _ in }
+        )
+        let fullWindow = NSWindow(contentViewController: fullController)
+        fullWindow.styleMask = [.titled, .closable, .miniaturizable]
+        fullController.setStepForTesting(.done)
+        fullController.primaryButtonForTesting?.performClick(nil)
+
+        XCTAssertEqual(
+            ProcessIdentity.onboardingPosture(defaults: fullDefaults),
+            .completedFull
+        )
+    }
+
+    func testHomeAccessibilityOnlyBannerVisibilityAndFixPermissionsAction() throws {
+        _ = NSApplication.shared
+        LocalizationManager.shared.language = .en
+        let loc = LocalizationManager.shared
+
+        let suite = "com.devtype.tests.home.axOnlyBanner.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        var snapshot = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: false)
+        var recoveryCalls = 0
+        let home = HomeViewController(
+            defaults: defaults,
+            permissionSnapshotProvider: { snapshot },
+            isTapRunningProvider: { false },
+            openPermissionRecovery: { recoveryCalls += 1 }
+        )
+        home.view.frame = NSRect(x: 0, y: 0, width: 700, height: 600)
+        home.view.layoutSubtreeIfNeeded()
+
+        let setupBanner = try XCTUnwrap(home.setupIncompleteBannerForTesting)
+        let axOnlyBanner = try XCTUnwrap(home.accessibilityOnlyBannerForTesting)
+        let fixButton = try XCTUnwrap(home.accessibilityOnlyFixPermissionsButtonForTesting)
+
+        // Hidden before onboarding completes.
+        XCTAssertTrue(setupBanner.isHidden)
+        XCTAssertTrue(axOnlyBanner.isHidden)
+
+        // Deferred onboarding shows setupIncompleteBanner only.
+        ProcessIdentity.markOnboardingDeferred(defaults: defaults)
+        home.refresh()
+        XCTAssertFalse(setupBanner.isHidden)
+        XCTAssertTrue(axOnlyBanner.isHidden)
+
+        // Completed Accessibility-only with missing Input Monitoring shows inline AX-only banner.
+        ProcessIdentity.markOnboardingCompleted(
+            cdHash: "test-hash",
+            path: "/Applications/DevType.app",
+            posture: .completedAccessibilityOnly,
+            defaults: defaults
+        )
+        home.refresh()
+        XCTAssertTrue(setupBanner.isHidden)
+        XCTAssertFalse(axOnlyBanner.isHidden)
+        XCTAssertEqual(fixButton.title, loc.s("home.axOnlyBanner.action"))
+
+        fixButton.performClick(nil)
+        XCTAssertEqual(recoveryCalls, 1)
+
+        // Once Input Monitoring is granted, the inline AX-only banner hides.
+        snapshot = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: false)
+        home.refresh()
+        XCTAssertTrue(axOnlyBanner.isHidden)
+
+        // Full completion posture does not show the AX-only banner.
+        snapshot = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: false)
+        ProcessIdentity.markOnboardingCompleted(
+            cdHash: "test-hash",
+            path: "/Applications/DevType.app",
+            posture: .completedFull,
+            defaults: defaults
+        )
+        home.refresh()
+        XCTAssertTrue(axOnlyBanner.isHidden)
+    }
+
+    func testStartupRoutingDelegatesToPermissionLaunchRouter() throws {
+        let startupSource = try SourceTree.text("Sources/DevTypeAppCore/AppDelegate+Startup.swift")
+        let body = try SourceTree.functionBody(
+            "func presentOnboardingOrRecoveryIfNeeded()",
+            in: startupSource
+        )
+        XCTAssertTrue(body.contains("PermissionLaunchRouter.decide("))
+        XCTAssertFalse(body.contains("snapshot.blocksDefaultEventTap"))
+        XCTAssertTrue(body.contains("isOnboardingVisible || onboardingPresentationInFlight"))
+        XCTAssertTrue(body.contains("isPermissionRecoveryVisible"))
     }
 }

@@ -131,9 +131,9 @@ final class PermissionDragCompanionController {
         copyFeedbackWorkItem?.cancel()
     }
 
-    /// Classifies the running bundle into canonical `/Applications/DevType.app`,
-    /// a packaged `.app` running from another path (DMG, Downloads, `.build`, etc.),
-    /// or an unpackaged binary.
+    /// Classifies the running bundle into an installed `.app` under `/Applications` or
+    /// `~/Applications` (including subfolders), a packaged `.app` running from another path
+    /// (DMG, Downloads, `.build`, etc.), or an unpackaged binary.
     static func classifyBundleState(isPackaged: Bool, bundlePath: String) -> BundleState {
         guard isPackaged else { return .unpackaged }
         return ProcessIdentity.isInstalledAtPreferredPath(bundlePath: bundlePath)

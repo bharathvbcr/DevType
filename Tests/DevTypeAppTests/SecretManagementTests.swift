@@ -907,12 +907,13 @@ final class SecretManagementTests: XCTestCase {
             manager.vaultSyncDetailsButtonForTesting,
             "Tab order must visit vaultSyncBar controls after the lock status pill"
         )
+        // The in-memory store reports vault sync unprovisioned, so the switch is disabled and
+        // (PR #302: KeyViewLoop skips disabled controls) left out of the Tab loop with its stale
+        // link cleared; Tab goes from the sync details button straight to the banner action.
+        XCTAssertFalse(manager.isVaultSyncToggleEnabledForTesting)
+        XCTAssertNil(manager.vaultSyncSwitchForTesting.nextKeyView)
         XCTAssertEqual(
             manager.vaultSyncDetailsButtonForTesting.nextKeyView,
-            manager.vaultSyncSwitchForTesting
-        )
-        XCTAssertEqual(
-            manager.vaultSyncSwitchForTesting.nextKeyView,
             manager.enableProtectionButtonForTesting,
             "Visible banner action button must sit in the key view loop after vaultSyncBar"
         )
@@ -1420,6 +1421,231 @@ final class SecretManagementTests: XCTestCase {
         XCTAssertEqual(result, .failed(LocalizationManager.shared.s("secrets.vault.export.authUnavailable")))
         XCTAssertNotEqual(result, .authorized)
         XCTAssertEqual(stub.evaluateCount, 0)
+    }
+
+    func testSecretEditorValidationRoutesFocusToInvalidField() throws {
+        let store = try store()
+        let values = Values()
+        let editor = SecretEditorController(
+            existing: nil,
+            store: store,
+            resources: values.access,
+            announce: { _, _ in },
+            onDismiss: { XCTFail("Invalid draft dismissed") }
+        )
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: SecretEditorSheet.panelSize),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentViewController = editor
+        _ = editor.view
+
+        func isFocused(_ field: NSTextField) -> Bool {
+            window.firstResponder === field || window.firstResponder === field.currentEditor()
+        }
+
+        // Blank name focuses nameField.
+        _ = window.makeFirstResponder(editor.tagsField)
+        editor.saveTapped()
+        XCTAssertEqual(try errorText(editor), LocalizationManager.shared.s("secrets.name.required"))
+        XCTAssertTrue(isFocused(editor.nameField), "Blank name validation must focus nameField")
+
+        // Oversized name (> 256 chars) focuses nameField.
+        editor.nameField.stringValue = String(repeating: "x", count: 257)
+        editor.valueField.stringValue = "synthetic"
+        _ = window.makeFirstResponder(editor.tagsField)
+        editor.saveTapped()
+        XCTAssertEqual(try errorText(editor), LocalizationManager.shared.s("secrets.name.required"))
+        XCTAssertTrue(isFocused(editor.nameField), "Oversized name validation must focus nameField")
+
+        // Empty concealed value focuses valueField.
+        editor.nameField.stringValue = "Valid Secret"
+        editor.valueField.stringValue = ""
+        _ = window.makeFirstResponder(editor.tagsField)
+        editor.saveTapped()
+        XCTAssertEqual(try errorText(editor), LocalizationManager.shared.s("editor.secret.placeholder"))
+        XCTAssertTrue(isFocused(editor.valueField), "Empty value validation must focus concealed valueField")
+
+        // Empty revealed value focuses revealedField.
+        editor.revealButtonForTesting.performClick(nil)
+        _ = window.makeFirstResponder(editor.tagsField)
+        editor.saveTapped()
+        XCTAssertEqual(try errorText(editor), LocalizationManager.shared.s("editor.secret.placeholder"))
+        XCTAssertTrue(isFocused(editor.revealedField), "Empty revealed value validation must focus revealedField")
+    }
+
+    func testSecretEditorLocksControlsAndShowsSavingStatusDuringAsyncSave() throws {
+        let secret = SecretModel(title: "Deploy Key")
+        let store = try store(secrets: [secret])
+        let saveGate = DispatchSemaphore(value: 0)
+        defer { saveGate.signal() }
+
+        let resources = SnippetEditResourceAccess(
+            importImage: { _ in .failure(.unavailable) },
+            deleteImage: { _ in .failure(.unavailable) },
+            readSecret: { _ in .missing },
+            storeSecret: { _, _ in
+                _ = saveGate.wait(timeout: .now() + 5)
+                return .failure(.unavailable)
+            },
+            removeSecret: { _ in .success(()) },
+            protectSecretFromOrphanPurge: { _ in nil }
+        )
+
+        var pendingReveal: ((Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>) -> Void)?
+        var announced: [(String, NSAccessibilityPriorityLevel)] = []
+        let editor = SecretEditorController(
+            existing: secret,
+            store: store,
+            resources: resources,
+            revealStoredValue: { _, completion in
+                pendingReveal = completion
+            },
+            announce: { message, priority in
+                announced.append((message, priority))
+            },
+            onDismiss: { XCTFail("Failed save must not dismiss") }
+        )
+        _ = editor.view
+
+        let loc = LocalizationManager.shared
+        let cancelButton = try XCTUnwrap(
+            descendants(editor.view).compactMap { $0 as? NSButton }
+                .first { $0.identifier?.rawValue == "secret.cancel" }
+        )
+        let saveButton = try XCTUnwrap(
+            descendants(editor.view).compactMap { $0 as? NSButton }
+                .first { $0.identifier?.rawValue == "secret.save" }
+        )
+        let savingStatusStack = try XCTUnwrap(
+            descendants(editor.view).first { $0.identifier?.rawValue == "secret.savingStatus" }
+        )
+
+        XCTAssertTrue(savingStatusStack.isHidden)
+        XCTAssertEqual(saveButton.title, loc.s("secrets.save"))
+
+        // Start a reveal prompt concurrently, then trigger an async save.
+        editor.revealButtonForTesting.performClick(nil)
+        editor.valueField.stringValue = "synthetic-updated-secret"
+        editor.saveTapped()
+
+        XCTAssertTrue(editor.isSaving)
+        XCTAssertFalse(editor.nameField.isEnabled)
+        XCTAssertFalse(editor.valueField.isEnabled)
+        XCTAssertFalse(editor.revealedField.isEnabled)
+        XCTAssertFalse(editor.tagsField.isEnabled)
+        XCTAssertFalse(editor.enabledButton.isEnabled)
+        XCTAssertFalse(editor.revealButtonForTesting.isEnabled)
+        XCTAssertFalse(cancelButton.isEnabled)
+        XCTAssertFalse(saveButton.isEnabled)
+        XCTAssertEqual(saveButton.title, loc.s("editor.saving.button"))
+        XCTAssertFalse(savingStatusStack.isHidden)
+        XCTAssertTrue(announced.contains { $0.0 == loc.s("editor.saving") })
+
+        // Finishing the concurrent reveal while isSaving is true must not re-enable revealButton.
+        pendingReveal?(.failure(.authenticationCancelled))
+        XCTAssertFalse(
+            editor.revealButtonForTesting.isEnabled,
+            "revealButton must stay disabled while an async save is in flight"
+        )
+
+        // Release the save failure and verify all controls and titles restore cleanly.
+        saveGate.signal()
+        waitForSave(editor)
+
+        XCTAssertTrue(editor.nameField.isEnabled)
+        XCTAssertTrue(editor.valueField.isEnabled)
+        XCTAssertTrue(editor.revealedField.isEnabled)
+        XCTAssertTrue(editor.tagsField.isEnabled)
+        XCTAssertTrue(editor.enabledButton.isEnabled)
+        XCTAssertTrue(editor.revealButtonForTesting.isEnabled)
+        XCTAssertTrue(cancelButton.isEnabled)
+        XCTAssertTrue(saveButton.isEnabled)
+        XCTAssertEqual(saveButton.title, loc.s("secrets.save"))
+        XCTAssertTrue(savingStatusStack.isHidden)
+    }
+
+    func testSecretEditorPreservesNameAndTagsFocusDuringTouchIDLock() throws {
+        let suite = "SecretManagementTests.lockFocus.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let stub = StubBiometricAuthenticator(availability: .biometry("Touch ID"), outcomes: [.authorized, .authorized])
+        let gate = BiometricGate(authenticator: stub, defaults: defaults)
+        let coordinator = SecretAccessCoordinator(gate: gate)
+
+        let secret = SecretModel(title: "Deploy Token", tags: ["prod"])
+        let editor = SecretEditorController(
+            existing: secret,
+            store: try store(secrets: [secret]),
+            resources: Values().access,
+            revealStoredValue: { _, completion in
+                gate.authorize(reason: "reveal") { _ in
+                    completion(.success(.secret("synthetic-stored-secret")))
+                }
+            },
+            announce: { _, _ in },
+            secretAccessCoordinator: coordinator,
+            onDismiss: {}
+        )
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: SecretEditorSheet.panelSize),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentViewController = editor
+        defer { window.close() }
+        _ = editor.view
+
+        func isFocused(_ field: NSTextField) -> Bool {
+            window.firstResponder === field || window.firstResponder === field.currentEditor()
+        }
+
+        // Reveal secret, then focus nameField and trigger Touch ID lock.
+        try revealButton(editor).performClick(nil)
+        XCTAssertEqual(editor.revealedField.stringValue, "synthetic-stored-secret")
+        XCTAssertTrue(window.makeFirstResponder(editor.nameField))
+        XCTAssertTrue(isFocused(editor.nameField))
+
+        gate.invalidate()
+        XCTAssertEqual(editor.revealedField.stringValue, "")
+        XCTAssertEqual(editor.valueField.stringValue, "")
+        XCTAssertTrue(isFocused(editor.nameField), "Touch ID lock must not hijack focus from nameField")
+
+        // Re-reveal secret, focus tagsField, and trigger Touch ID lock again.
+        try revealButton(editor).performClick(nil)
+        XCTAssertEqual(editor.revealedField.stringValue, "synthetic-stored-secret")
+        XCTAssertTrue(window.makeFirstResponder(editor.tagsField))
+        XCTAssertTrue(isFocused(editor.tagsField))
+
+        gate.invalidate()
+        XCTAssertEqual(editor.revealedField.stringValue, "")
+        XCTAssertEqual(editor.valueField.stringValue, "")
+        XCTAssertTrue(isFocused(editor.tagsField), "Touch ID lock must not hijack focus from tagsField")
+    }
+    func testKeyEpochBannerIconIsHiddenFromAccessibility() throws {
+        let store = try store()
+        let manager = SecretManagerViewController(
+            store: store,
+            onCopy: { _ in },
+            onRepair: {}
+        )
+        _ = manager.view
+
+        let banner = try XCTUnwrap(
+            descendants(manager.view).first { $0.identifier?.rawValue == "secrets.keyEpochBanner" }
+        )
+        let icon = try XCTUnwrap(
+            descendants(banner).compactMap { $0 as? NSImageView }.first
+        )
+        XCTAssertFalse(
+            icon.isAccessibilityElement(),
+            "Decorative keyEpochBannerIcon must be hidden from VoiceOver"
+        )
     }
 
 }

@@ -314,9 +314,13 @@ final class DevTypeArchiveTests: XCTestCase {
         let plan = try SnippetImporter.prepareImport(from: archiveURL, imageStore: importImageStore)
         XCTAssertEqual(plan.imageCount, 1)
 
-        // Make the store's target file path an unwritable directory so commit fails.
+        // Make the store's target file path an unwritable directory so commit fails. Since PR #278
+        // an empty directory is a valid directory-format library, so give it a visible entry that
+        // is not one: the path is then neither a library file nor a library directory.
         let brokenStoreURL = dir.appendingPathComponent("unwritable-store-dir", isDirectory: true)
         try FileManager.default.createDirectory(at: brokenStoreURL, withIntermediateDirectories: true)
+        try Data("not a library".utf8).write(to: brokenStoreURL.appendingPathComponent("unrelated.txt"))
+        XCTAssertFalse(LibraryDirectoryFormat.isDirectoryLibrary(at: brokenStoreURL))
         let failingStore = SnippetStore(fileURL: brokenStoreURL)
 
         let (_, summary) = failingStore.commitImport(plan, mode: .merge)

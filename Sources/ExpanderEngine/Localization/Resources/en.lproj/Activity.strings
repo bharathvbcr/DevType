@@ -62,9 +62,10 @@
 "status.restricted" = "Restricted";
 "status.paused" = "Paused";
 "status.secure" = "Secure Input";
-"status.secure.copyHelp" = "Secure Input is active. Click %@ to open Search Secrets, choose a secret, then press ⌘V in the password field. Right-click or Control-click for the DevType menu. Typed expansion stays paused.";
+"status.secure.copyHelp" = "Secure Input is active. Click %@ to open Search Secrets, choose a secret, then press ⌘V in the password field. Right-click, Control-click, or use the VoiceOver Open DevType Menu action for the DevType menu. Typed expansion stays paused.";
 "status.speaking" = "Speaking";
-"status.speaking.stopHelp" = "DevType is speaking. Click %@ to stop playback immediately. Right-click or Control-click for the DevType menu.";
+"status.speaking.stopHelp" = "DevType is speaking. Click %@ to stop playback immediately. Right-click, Control-click, or use the VoiceOver Open DevType Menu action for the DevType menu.";
+"status.speaking.pausedStopHelp" = "Speech playback is paused. Click %@ to stop playback immediately. Right-click, Control-click, or use the VoiceOver Open DevType Menu action for the DevType menu.";
 "status.needsPermissions" = "Needs Permissions";
 "status.tapFailed" = "Tap Failed";
 "status.injectIssue" = "Inject Issue";
@@ -157,6 +158,9 @@
 "home.setupIncomplete.message" = "DevType is running in Limited Mode until macOS permissions are granted.";
 "home.setupIncomplete.resume" = "Resume Setup";
 "home.setupIncomplete.recovery" = "Permission Recovery";
+"home.axOnlyBanner.title" = "Live Listening Is Off";
+"home.axOnlyBanner.message" = "DevType completed setup with Accessibility only. Grant Input Monitoring to expand snippets automatically as you type.";
+"home.axOnlyBanner.action" = "Fix Permissions";
 "home.status.title" = "Engine Status";
 "home.status.active" = "DevType is Active & Expanding";
 "home.status.paused" = "Expansion Paused";
@@ -361,6 +365,7 @@
 "activity.ops.runningCount" = "%d running";
 "activity.ops.continuesInMenuBar" = "Continues in menu bar if closed";
 "activity.ops.cancelled" = "Cancelled %@";
+"activity.ops.completed" = "Completed %@";
 "activity.op.ai.running" = "Running %@…";
 "activity.op.whisper.title" = "Local Whisper model";
 "activity.op.whisper.downloading" = "Downloading…";
@@ -403,10 +408,10 @@
 "crash.sections.title" = "Included Diagnostic Sections";
 "crash.toggle.identity" = "Include binary identity & capabilities";
 "crash.toggle.logs" = "Include recent diagnostic logs (OSLog & mirror)";
-"crash.toggle.ips" = "Include validated .ips crash report";
-"crash.toggle.ips.named" = "Include validated .ips crash report (%@)";
+"crash.toggle.ips" = "Include validated .ips crash report (home paths redacted unless binary identity is enabled)";
+"crash.toggle.ips.named" = "Include validated .ips crash report (%@ — home paths redacted unless binary identity is enabled)";
 "crash.toggle.ips.unavailable" = "Include validated .ips crash report (not available)";
-"crash.privacy.note" = "Nothing is sent automatically. All crash records stay on your Mac unless you attach the exported .zip bundle to a GitHub issue.";
+"crash.privacy.note" = "Nothing is sent automatically. Home paths and host identifiers in .ips reports are redacted by default unless you enable binary identity. All crash records stay on your Mac unless you attach the exported .zip bundle to a GitHub issue.";
 "crash.preview.title" = "Bundle Contents Preview";
 "crash.preview.loading" = "Loading diagnostic preview…";
 "crash.status.ready" = "Choose which sections to include, then export a .zip bundle or dismiss.";

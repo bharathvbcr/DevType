@@ -35,10 +35,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var stopSpeakingMenuItem: NSMenuItem?
     /// Status-menu entry that gives the Voice HUD explicit keyboard focus; shown only while the HUD is visible.
     var focusVoiceHUDMenuItem: NSMenuItem?
-    /// True while DevType is actively speaking playback audio. Main-thread only.
-    var isSpeaking = false
-    /// True while active speech playback is paused. Main-thread only.
-    var isSpeechPaused = false
+    /// Current speech playback state mirrored from `speechController`. Main-thread only.
+    var speechPlaybackState: SpeechPlaybackState = .idle
+    /// True while DevType has active speech playback (speaking or paused). Main-thread only.
+    var isSpeaking: Bool { speechPlaybackState.isActive }
     /// Invoked once when the user stops active speech from the menu bar button or menu item.
     var stopSpeakingHandler: (() -> Void)?
     /// Invoked when the user pauses or resumes active speech from the menu bar or global hotkey.
@@ -85,6 +85,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var speechController: SpeechPlaybackControlling = VoiceSpeechController.shared
     /// Registration that mirrors `speechController` playback into the menu-bar speaking status.
     var speechObserverToken: UUID?
+    /// Notification observer syncing `speakSelectionMenuItem` when Read Aloud is toggled.
+    var speechEnabledObserver: NSObjectProtocol?
     /// Privacy-aware admission gate enforced before Speak Selection playback.
     var speechAdmissionGate: SpeechSynthesisAdmissionGate = .live()
     /// Selection reader closure used by Speak Selection triggers (injectable for tests).
@@ -221,6 +223,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         startSecureInputMonitoring()
         LastExternalAppTracker.shared.start()
         syncSelectionMonitorWithAIPreferences()
+        AITransformRouter.shared.warmUpLocalAvailabilityInBackground()
         wireTapHealth()
         // §9.1: start mirroring the unified log into process memory immediately, so the
         // diagnostic report can answer for incidents older than what logd retains.
@@ -388,6 +391,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         if let speechObserverToken {
             speechController.removeStateObserver(speechObserverToken)
             self.speechObserverToken = nil
+        }
+        if let speechEnabledObserver {
+            NotificationCenter.default.removeObserver(speechEnabledObserver)
+            self.speechEnabledObserver = nil
         }
 
         // Before anything else can fail: quitting must not be the way a copied secret outlives
