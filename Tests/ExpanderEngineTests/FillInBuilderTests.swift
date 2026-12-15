@@ -188,6 +188,24 @@ final class FillInBuilderTests: XCTestCase {
         )
     }
 
+    /// Fill-in macros written back to back (as the Fill-In Builder composes sections) stay two
+    /// macros: `%%` before a fill keyword or section marker is a terminator, not an escape.
+    func testBackToBackFillInsAreNotReadAsAnEscapedPercent() {
+        XCTAssertEqual(
+            MacroParser.parse("%filltext:name=A%%filltext:name=B%"),
+            [.fillText(name: "A", defaultValue: ""), .fillText(name: "B", defaultValue: "")]
+        )
+        XCTAssertEqual(
+            MacroParser.parse("%fillpart:name=P:default=yes%%filltext:name=X:default=1%%fillpartend%"),
+            [.fillPartStart(name: "P", defaultOn: true), .fillText(name: "X", defaultValue: "1"), .fillPartEnd]
+        )
+        // An ordinary escaped percent is unchanged.
+        XCTAssertEqual(
+            MacroParser.parse("%filltext:name=D:default=50%%off%"),
+            [.fillText(name: "D", defaultValue: "50%off")]
+        )
+    }
+
     /// A built conditional whose default label carried a `:` reads back with that same label
     /// as its default instead of a truncated one plus a phantom branch option.
     func testBuiltConditionalDefaultWithAColonRoundTrips() throws {

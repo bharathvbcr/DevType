@@ -436,7 +436,8 @@ public enum FillInBuilder {
             let character = text[index]
             if character == "%" {
                 let next = text.index(after: index)
-                if honorsEscapes, next < text.endIndex, text[next] == "%" {
+                if honorsEscapes, next < text.endIndex, text[next] == "%",
+                   !MacroParser.sectionMarkerFollows(text[text.index(after: next)...]) {
                     body.append("%")
                     index = text.index(after: next)
                     continue

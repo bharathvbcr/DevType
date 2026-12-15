@@ -233,6 +233,20 @@ public enum MacroParser {
         max(200_000, content.count * 4)
     }
 
+    /// Fill-in macros and section markers that legitimately follow a fill-in body back to back,
+    /// as the Fill-In Builder composes them: `%fillpart:name=P:default=yes%%fillcond:…%`,
+    /// `%filltext:name=X%%fillbranch:B%`, `…%%fillcondend%`, `…%%fillpartend%`. A `%%` followed
+    /// by one is a terminator and the next macro, not an escaped percent; `50%%off` still escapes.
+    private static let sectionMarkersAfterBody = [
+        "fillbranch:", "fillcond:", "fillcondend%", "fillpart:", "fillpartend%",
+        "filltext:", "fillarea:", "fillpopup:"
+    ]
+
+    /// True when `text` (the characters after a `%%` pair) starts one of `sectionMarkersAfterBody`.
+    static func sectionMarkerFollows(_ text: Substring) -> Bool {
+        sectionMarkersAfterBody.contains { text.hasPrefix($0) }
+    }
+
     private static func scanBody(
         _ rest: Substring,
         from bodyStart: Substring.Index,
@@ -247,7 +261,8 @@ public enum MacroParser {
             let character = rest[index]
             if character == "%" {
                 let next = rest.index(after: index)
-                if honorsEscapes, next < rest.endIndex, rest[next] == "%" {
+                if honorsEscapes, next < rest.endIndex, rest[next] == "%",
+                   !sectionMarkerFollows(rest[rest.index(after: next)...]) {
                     body.append("%")
                     index = rest.index(after: next)
                     continue

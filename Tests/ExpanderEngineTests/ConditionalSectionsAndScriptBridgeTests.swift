@@ -29,13 +29,13 @@ final class ConditionalSectionsAndScriptBridgeTests: XCTestCase {
         XCTAssertEqual(probe.fillFields[2].name, "Email")
         XCTAssertEqual(
             probe.fillFields[2].visibilityPaths,
-            [[FillFieldCondition(controllerFieldID: 1, requiredValue: "Email")]]
+            [[.branchSelected(fieldID: 1, branch: "Email")]]
         )
 
         XCTAssertEqual(probe.fillFields[3].name, "Phone")
         XCTAssertEqual(
             probe.fillFields[3].visibilityPaths,
-            [[FillFieldCondition(controllerFieldID: 1, requiredValue: "SMS")]]
+            [[.branchSelected(fieldID: 1, branch: "SMS")]]
         )
 
         let defaults = Dictionary(uniqueKeysWithValues: probe.fillFields.map { ($0.id, $0.defaultValue) })
@@ -101,10 +101,10 @@ final class ConditionalSectionsAndScriptBridgeTests: XCTestCase {
             + "%fillcondend%"
 
         XCTAssertEqual(MacroPreview.render(template), "Reply: Dear Customer,")
-        XCTAssertEqual(SpeechMacroRenderer.render(template), "Reply: Dear Customer,")
+        XCTAssertEqual(SpeechMacroRenderer(labels: .init()).render(template), "Reply: Dear Customer,")
     }
 
-    func testFillInBuilderGeneratesLocatesAndValidatesConditionalSections() {
+    func testFillInBuilderGeneratesLocatesAndValidatesConditionalSections() throws {
         let spec = FillInSpec(
             kind: .conditional,
             name: "Mode",
@@ -114,15 +114,17 @@ final class ConditionalSectionsAndScriptBridgeTests: XCTestCase {
                 FillInBranch(label: "Detailed", content: "Full report")
             ]
         )
-        let token = FillInBuilder.build(spec)
+        let token = try spec.buildToken()
         XCTAssertEqual(
             token,
-            "%fillcond:name=Mode:default=Short%%fillbranch:Short%Brief reply%fillbranch:Detailed%Full report%fillcondend%"
+            // The builder lists every branch in the header; the parser also accepts a header that
+            // lists only the default and infers the rest from the `%fillbranch:` labels.
+            "%fillcond:name=Mode:Short:Detailed:default=Short%%fillbranch:Short%Brief reply%fillbranch:Detailed%Full report%fillcondend%"
         )
 
         let document = "Prefix \(token) Suffix"
         let cursorOffset = ("Prefix " as NSString).length + 10
-        let located = FillInBuilder.locateToken(in: document, at: cursorOffset)
+        let located = FillInBuilder.locateToken(in: document, caretUTF16: cursorOffset)
         XCTAssertNotNil(located)
         XCTAssertEqual(located?.spec.kind, .conditional)
         XCTAssertEqual(located?.spec.name, "Mode")
@@ -132,16 +134,14 @@ final class ConditionalSectionsAndScriptBridgeTests: XCTestCase {
         for marker in ["%fillcond:", "%fillbranch:", "%fillcondend%", "%fillpart:", "%fillpartend%"] {
             XCTAssertTrue(FillInBuilder.reservedContentMarkers.contains(marker), marker)
         }
-        XCTAssertNotNil(
-            FillInBuilder.validationFeedback(
-                for: FillInSpec(
-                    kind: .conditional,
-                    name: "Bad",
-                    defaultValue: "A",
-                    branches: [FillInBranch(label: "A", content: "Nested %fillcondend%")]
-                )
-            )
+        let nested = FillInSpec(
+            kind: .conditional,
+            name: "Bad",
+            defaultValue: "A",
+            branches: [FillInBranch(label: "A", content: "Nested %fillcondend%")]
         )
+        XCTAssertFalse(FillInBuilder.contentIsRepresentable(nested.branches[0].content))
+        XCTAssertThrowsError(try nested.buildToken())
     }
 
     // MARK: - Branch-Aware Script Filtering & Trust Preservation
@@ -177,7 +177,7 @@ final class ConditionalSectionsAndScriptBridgeTests: XCTestCase {
             approvedCommands: approvedCommands,
             fillValues: [0: "DevType", 1: "Status", 2: "feature/x", 3: "25"]
         )
-        XCTAssertEqual(statusExec.commands, [ScriptMacroCommand(kind: .shell, command: "echo status")])
+        XCTAssertEqual(statusExec.commands, [ScriptCommandDescriptor(kind: .shell, command: "echo status", syntax: .textExpander)])
         XCTAssertEqual(statusExec.fillInputs["Repo"], "DevType")
         XCTAssertEqual(statusExec.fillInputs["Action"], "Status")
         XCTAssertEqual(statusExec.fillInputs["Branch"], "feature/x")
@@ -189,7 +189,7 @@ final class ConditionalSectionsAndScriptBridgeTests: XCTestCase {
             approvedCommands: approvedCommands,
             fillValues: [0: "DevType", 1: "Log", 2: "feature/x", 3: "25"]
         )
-        XCTAssertEqual(logExec.commands, [ScriptMacroCommand(kind: .shell, command: "echo log")])
+        XCTAssertEqual(logExec.commands, [ScriptCommandDescriptor(kind: .shell, command: "echo log", syntax: .mustache)])
         XCTAssertEqual(logExec.fillInputs["Limit"], "25")
         XCTAssertNil(logExec.fillInputs["Branch"])
 
@@ -207,7 +207,8 @@ final class ConditionalSectionsAndScriptBridgeTests: XCTestCase {
     func testFillEnvironmentKeySanitizationAndPayloadBounds() {
         XCTAssertEqual(ScriptMacroRunner.fillEnvironmentKey(for: "Customer Name"), "DEVTYPE_FILL_CUSTOMER_NAME")
         XCTAssertEqual(ScriptMacroRunner.fillEnvironmentKey(for: "ticket-id #1"), "DEVTYPE_FILL_TICKET_ID_1")
-        XCTAssertEqual(ScriptMacroRunner.fillEnvironmentKey(for: "  !!!  "), "DEVTYPE_FILL_FIELD")
+        // A name with no ASCII alphanumerics has no safe key; the source documents `nil` here.
+        XCTAssertNil(ScriptMacroRunner.fillEnvironmentKey(for: "  !!!  "))
 
         let oversized = ["Payload": String(repeating: "x", count: 1_024)]
         let envTooLarge = ScriptMacroRunner.buildFillPayload(from: oversized, maxEnvBytes: 256, maxStdinBytes: 4_096)
@@ -231,9 +232,10 @@ final class ConditionalSectionsAndScriptBridgeTests: XCTestCase {
         ]
 
         // Read both sanitized env var and JSON stdin; command string itself contains no interpolated value.
-        let command = ScriptMacroCommand(
+        let command = ScriptCommandDescriptor(
             kind: .shell,
-            command: #"printf '%s|%s' "$DEVTYPE_FILL_USER_NAME" "$(cat)""#
+            command: #"printf '%s|%s' "$DEVTYPE_FILL_USER_NAME" "$(cat)""#,
+            syntax: .textExpander
         )
         let result = ScriptMacroRunner.runSync(command, timeout: 2.0, fillInputs: inputs)
         guard case .success(let output) = result else {
