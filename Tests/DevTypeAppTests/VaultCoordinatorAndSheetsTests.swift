@@ -435,11 +435,13 @@ final class VaultCoordinatorAndSheetsTests: XCTestCase {
 
         let loop = walkKeyViewLoop(startingAt: manager.lockStatusButtonForTesting)
         let syncDetailsIdx = try XCTUnwrap(loop.firstIndex(where: { $0 === manager.vaultSyncDetailsButtonForTesting }))
-        let syncSwitchIdx = try XCTUnwrap(loop.firstIndex(where: { $0 === manager.vaultSyncSwitchForTesting }))
         let recoverIdx = try XCTUnwrap(loop.firstIndex(where: { $0 === recoverButton }))
 
-        XCTAssertLessThan(syncDetailsIdx, syncSwitchIdx)
-        XCTAssertLessThan(syncSwitchIdx, recoverIdx, "Tab order must visit vaultSyncBar before Recover Vault banner")
+        // The in-memory store reports vault sync unprovisioned, so the switch is disabled and
+        // (PR #302: KeyViewLoop skips disabled controls) not a Tab stop.
+        XCTAssertFalse(manager.isVaultSyncToggleEnabledForTesting)
+        XCTAssertFalse(loop.contains(where: { $0 === manager.vaultSyncSwitchForTesting }))
+        XCTAssertLessThan(syncDetailsIdx, recoverIdx, "Tab order must visit vaultSyncBar before Recover Vault banner")
 
         // Verify VaultHealthBannerView scales vertically beyond 44pt at 1.5x Dynamic Type without clipping.
         MainActor.assumeIsolated { ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.5)) }

@@ -907,12 +907,13 @@ final class SecretManagementTests: XCTestCase {
             manager.vaultSyncDetailsButtonForTesting,
             "Tab order must visit vaultSyncBar controls after the lock status pill"
         )
+        // The in-memory store reports vault sync unprovisioned, so the switch is disabled and
+        // (PR #302: KeyViewLoop skips disabled controls) left out of the Tab loop with its stale
+        // link cleared; Tab goes from the sync details button straight to the banner action.
+        XCTAssertFalse(manager.isVaultSyncToggleEnabledForTesting)
+        XCTAssertNil(manager.vaultSyncSwitchForTesting.nextKeyView)
         XCTAssertEqual(
             manager.vaultSyncDetailsButtonForTesting.nextKeyView,
-            manager.vaultSyncSwitchForTesting
-        )
-        XCTAssertEqual(
-            manager.vaultSyncSwitchForTesting.nextKeyView,
             manager.enableProtectionButtonForTesting,
             "Visible banner action button must sit in the key view loop after vaultSyncBar"
         )
