@@ -125,6 +125,7 @@
 "prefs.snippets.restore.kind.pre-restore" = "復元前";
 "prefs.snippets.restore.kind.pre-reset" = "デフォルトへリセット前";
 "prefs.snippets.restore.kind.pre-replace-import" = "グループ置換インポート前";
+"prefs.snippets.restore.kind.pre-merge-import" = "マージインポート前";
 "prefs.snippets.restore.kind.pre-bulk-delete" = "一括削除前";
 "prefs.snippets.restore.kind.pre-save-as" = "ライブラリの移動前";
 "prefs.snippets.restore.kind.pre-stop-sync" = "同期の停止前";
