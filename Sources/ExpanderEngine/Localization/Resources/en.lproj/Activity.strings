@@ -41,7 +41,13 @@
 "menu.hotkeys.toggle" = "Keyboard Shortcuts";
 "menu.conflicts.toggle" = "Trigger Conflict Warnings";
 "menu.mute.front" = "Mute Frontmost App";
+"menu.mute.front.named" = "Mute %@";
+"menu.unmute.front" = "Unmute Frontmost App";
+"menu.unmute.front.named" = "Unmute %@";
 "menu.mute.apps" = "Muted Apps…";
+"toast.appMuted" = "Muted in %@";
+"toast.appUnmuted" = "Unmuted in %@";
+"toast.muteFrontmost.unavailable" = "No active external app to mute";
 "menu.quit" = "Quit DevType";
 "menu.checkForUpdates" = "Check for Updates…";
 "menu.help" = "Help";
@@ -61,6 +67,7 @@
 "status.denied" = "Denied";
 "status.restricted" = "Restricted";
 "status.paused" = "Paused";
+"status.muted" = "Muted";
 "status.secure" = "Secure Input";
 "status.secure.copyHelp" = "Secure Input is active. Click %@ to open Search Secrets, choose a secret, then press ⌘V in the password field. Right-click, Control-click, or use the VoiceOver Open DevType Menu action for the DevType menu. Typed expansion stays paused.";
 "status.speaking" = "Speaking";
@@ -73,6 +80,7 @@
 "status.tooltip.needsPermissions" = "%@. Open Permission Recovery (⌘⇧P).";
 "status.tooltip.eventTapRequirements" = "Input Monitoring and Accessibility are both required for the typing monitor.";
 "status.tooltip.paused" = "DevType is paused.";
+"status.tooltip.muted" = "DevType is muted in the frontmost app.";
 "status.tooltip.active" = "DevType native macOS text expander.";
 "status.tooltip.degraded" = "%@. The typing monitor is active, but text insertion is degraded. Open Permission Recovery (⌘⇧P).";
 "status.tooltip.injectIssue" = "DevType is running, but the last text insertion failed. Open Permission Recovery (⌘⇧P).";
@@ -359,6 +367,8 @@
 "menu.resumeSpeaking" = "Resume Speaking";
 "home.hotkeys.speakSelection" = "Speak Selection";
 "home.hotkeys.pauseResumeSpeech" = "Pause or Resume Speech";
+"home.hotkeys.toggleExpansion" = "Pause or Resume Expansion";
+"home.hotkeys.toggleMuteFrontmostApp" = "Mute or Unmute Frontmost App";
 
 /* Async Activity Coordinator */
 "activity.ops.header" = "Active Tasks";

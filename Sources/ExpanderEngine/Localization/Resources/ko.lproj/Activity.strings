@@ -41,7 +41,13 @@
 "menu.hotkeys.toggle" = "키보드 단축키";
 "menu.conflicts.toggle" = "트리거 충돌 경고";
 "menu.mute.front" = "최상위 앱 음소거";
+"menu.mute.front.named" = "%@ 음소거";
+"menu.unmute.front" = "최상위 앱 음소거 해제";
+"menu.unmute.front.named" = "%@ 음소거 해제";
 "menu.mute.apps" = "음소거된 앱…";
+"toast.appMuted" = "%@에서 음소거됨";
+"toast.appUnmuted" = "%@에서 음소거 해제됨";
+"toast.muteFrontmost.unavailable" = "음소거할 활성 외부 앱이 없습니다";
 "menu.quit" = "DevType 종료";
 "menu.checkForUpdates" = "업데이트 확인…";
 "menu.help" = "도움말";
@@ -59,6 +65,7 @@
 "status.denied" = "거부됨";
 "status.restricted" = "제한됨";
 "status.paused" = "일시정지";
+"status.muted" = "음소거됨";
 "status.secure" = "보안 입력";
 "status.secure.copyHelp" = "보안 입력이 활성화되어 있습니다. %@을 클릭하여 비밀 검색을 열고 비밀을 선택한 다음 암호 입력란에서 ⌘V를 누르세요. 오른쪽 클릭, Control-클릭 또는 VoiceOver의 DevType 메뉴 열기 동작으로 DevType 메뉴를 열 수 있습니다. 입력 확장은 일시 정지된 상태로 유지됩니다.";
 "status.speaking" = "말하는 중";
@@ -71,6 +78,7 @@
 "status.tooltip.needsPermissions" = "%@. 권한 복구(⌘⇧P)를 여세요.";
 "status.tooltip.eventTapRequirements" = "입력 감시에는 입력 모니터링과 손쉬운 사용이 모두 필요합니다.";
 "status.tooltip.paused" = "DevType가 일시 정지되었습니다.";
+"status.tooltip.muted" = "최상위 앱에서 DevType가 음소거되어 있습니다.";
 "status.tooltip.active" = "DevType 기본 macOS 텍스트 확장기.";
 "status.tooltip.degraded" = "%@. 입력 감시는 활성 상태이지만 텍스트 삽입 기능이 제한됩니다. 권한 복구(⌘⇧P)를 여세요.";
 "status.tooltip.injectIssue" = "DevType가 실행 중이지만 마지막 텍스트 삽입에 실패했습니다. 권한 복구(⌘⇧P)를 여세요.";
@@ -350,6 +358,8 @@
 "menu.resumeSpeaking" = "말하기 재개";
 "home.hotkeys.speakSelection" = "선택 항목 말하기";
 "home.hotkeys.pauseResumeSpeech" = "말하기 일시정지 또는 재개";
+"home.hotkeys.toggleExpansion" = "확장 일시정지 또는 재개";
+"home.hotkeys.toggleMuteFrontmostApp" = "최상위 앱 음소거 전환";
 
 /* Async Activity Coordinator */
 "activity.ops.header" = "실행 중인 작업";

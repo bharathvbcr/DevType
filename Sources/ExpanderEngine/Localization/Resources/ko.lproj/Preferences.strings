@@ -478,6 +478,10 @@
 "prefs.hotkeys.speakSelection.hint" = "앱을 전환하지 않고 선택한 텍스트를 읽습니다. 다시 누르면 중지됩니다.";
 "prefs.hotkeys.pauseResumeSpeech" = "말하기 일시정지 또는 재개";
 "prefs.hotkeys.pauseResumeSpeech.hint" = "재생 중인 말하기를 일시정지하고 같은 위치에서 다시 시작합니다. 음성 HUD나 메뉴 막대를 사용하려면 설정하지 않고 두세요.";
+"prefs.hotkeys.toggleExpansion" = "확장 일시정지 또는 재개";
+"prefs.hotkeys.toggleExpansion.hint" = "텍스트 확장을 전역으로 일시정지하거나 재개합니다. 메뉴 막대에서 전환하려면 설정하지 않고 두세요.";
+"prefs.hotkeys.toggleMuteFrontmostApp" = "최상위 앱 음소거 전환";
+"prefs.hotkeys.toggleMuteFrontmostApp.hint" = "활성 외부 앱의 음소거 상태를 전환합니다. 메뉴 막대를 사용하려면 설정하지 않고 두세요.";
 
 /* Voice History & Storage */
 "prefs.voice.history.card" = "받아쓰기 기록 및 저장 공간";

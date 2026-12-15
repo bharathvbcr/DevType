@@ -84,6 +84,304 @@ enum AppBundlePicker {
     }
 }
 
+// MARK: - Shared running-app picker menu
+
+/// Snapshot of a running user-facing application suitable for quick selection menus.
+struct RunningAppCandidate: Equatable {
+    let bundleIdentifier: String
+    let localizedName: String
+    let icon: NSImage?
+
+    static func == (lhs: RunningAppCandidate, rhs: RunningAppCandidate) -> Bool {
+        lhs.bundleIdentifier == rhs.bundleIdentifier && lhs.localizedName == rhs.localizedName
+    }
+}
+
+private final class RunningAppsMenuActionProxy: NSObject {
+    private let onSelectApp: (String) -> Void
+    private let onBrowse: () -> Void
+
+    init(onSelectApp: @escaping (String) -> Void, onBrowse: @escaping () -> Void) {
+        self.onSelectApp = onSelectApp
+        self.onBrowse = onBrowse
+    }
+
+    @objc func selectApp(_ sender: NSMenuItem) {
+        guard let bundleID = sender.representedObject as? String, !bundleID.isEmpty else { return }
+        onSelectApp(bundleID)
+    }
+
+    @objc func browse(_ sender: NSMenuItem) {
+        onBrowse()
+    }
+}
+
+/// Builds and presents an anchored `NSMenu` listing currently running regular apps
+/// (excluding DevType itself) followed by a `Browse Applications…` fallback.
+enum RunningAppsMenu {
+    typealias RawApplicationDescriptor = (
+        bundleIdentifier: String?,
+        localizedName: String?,
+        activationPolicy: NSApplication.ActivationPolicy,
+        icon: NSImage?
+    )
+
+    static func candidates(
+        from applications: [NSRunningApplication] = NSWorkspace.shared.runningApplications,
+        excludingSelfBundleID: String? = Bundle.main.bundleIdentifier
+    ) -> [RunningAppCandidate] {
+        let descriptors: [RawApplicationDescriptor] = applications.map { app in
+            (
+                bundleIdentifier: app.bundleIdentifier,
+                localizedName: app.localizedName,
+                activationPolicy: app.activationPolicy,
+                icon: app.icon
+            )
+        }
+        return candidates(from: descriptors, excludingSelfBundleID: excludingSelfBundleID)
+    }
+
+    static func candidates(
+        from descriptors: [RawApplicationDescriptor],
+        excludingSelfBundleID: String?
+    ) -> [RunningAppCandidate] {
+        let normalizedSelf = excludingSelfBundleID?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        var seenLowercased: Set<String> = []
+        var result: [RunningAppCandidate] = []
+
+        for app in descriptors {
+            guard app.activationPolicy == .regular else { continue }
+            guard let rawBundleID = app.bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !rawBundleID.isEmpty else {
+                continue
+            }
+            if let normalizedSelf,
+               !normalizedSelf.isEmpty,
+               rawBundleID.caseInsensitiveCompare(normalizedSelf) == .orderedSame {
+                continue
+            }
+            let lower = rawBundleID.lowercased()
+            guard seenLowercased.insert(lower).inserted else { continue }
+            let trimmedName = app.localizedName?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let displayName = (trimmedName?.isEmpty == false ? trimmedName : nil) ?? rawBundleID
+            let icon = app.icon.map { AppIdentityResolver.resizedIcon($0) }
+            result.append(RunningAppCandidate(
+                bundleIdentifier: rawBundleID,
+                localizedName: displayName,
+                icon: icon
+            ))
+        }
+
+        return result.sorted { lhs, rhs in
+            let order = lhs.localizedName.localizedCaseInsensitiveCompare(rhs.localizedName)
+            if order != .orderedSame { return order == .orderedAscending }
+            return lhs.bundleIdentifier.localizedCaseInsensitiveCompare(rhs.bundleIdentifier) == .orderedAscending
+        }
+    }
+
+    static func makeMenu(
+        candidates: [RunningAppCandidate],
+        browseTitle: String,
+        onSelectApp: @escaping (String) -> Void,
+        onBrowse: @escaping () -> Void
+    ) -> (menu: NSMenu, proxy: AnyObject) {
+        let menu = NSMenu()
+        let proxy = RunningAppsMenuActionProxy(onSelectApp: onSelectApp, onBrowse: onBrowse)
+
+        for candidate in candidates {
+            let item = NSMenuItem(
+                title: candidate.localizedName,
+                action: #selector(RunningAppsMenuActionProxy.selectApp(_:)),
+                keyEquivalent: ""
+            )
+            item.target = proxy
+            item.representedObject = candidate.bundleIdentifier
+            item.image = candidate.icon
+            menu.addItem(item)
+        }
+
+        if !candidates.isEmpty {
+            menu.addItem(NSMenuItem.separator())
+        }
+
+        let browseItem = NSMenuItem(
+            title: browseTitle,
+            action: #selector(RunningAppsMenuActionProxy.browse(_:)),
+            keyEquivalent: ""
+        )
+        browseItem.target = proxy
+        browseItem.image = DevTypeTheme.menuIcon("folder")
+        menu.addItem(browseItem)
+
+        return (menu, proxy)
+    }
+
+    static func present(
+        from anchor: NSView,
+        window: NSWindow?,
+        browsePrompt: String,
+        browseTitle: String,
+        excludedSelfBundleID: String? = Bundle.main.bundleIdentifier,
+        applications: [NSRunningApplication] = NSWorkspace.shared.runningApplications,
+        onSelect: @escaping ([String]) -> Void
+    ) {
+        let items = candidates(from: applications, excludingSelfBundleID: excludedSelfBundleID)
+        let (menu, proxy) = makeMenu(
+            candidates: items,
+            browseTitle: browseTitle,
+            onSelectApp: { bundleID in onSelect([bundleID]) },
+            onBrowse: {
+                AppBundlePicker.present(from: window, prompt: browsePrompt, completion: onSelect)
+            }
+        )
+        withExtendedLifetime(proxy) {
+            menu.popUp(
+                positioning: nil,
+                at: NSPoint(x: 0, y: anchor.bounds.height + 4),
+                in: anchor
+            )
+        }
+    }
+}
+
+// MARK: - Shared app identity resolution & table row
+
+struct AppIdentity {
+    let bundleIdentifier: String
+    let displayName: String
+    let icon: NSImage
+    let isInstalled: Bool
+}
+
+struct AppIdentityResolver {
+    let urlForBundleID: (String) -> URL?
+    let displayNameForURL: (URL) -> String?
+    let iconForFile: (String) -> NSImage
+    let genericAppIcon: () -> NSImage
+
+    static let live = AppIdentityResolver(
+        urlForBundleID: { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) },
+        displayNameForURL: { url in
+            if let bundle = Bundle(url: url) {
+                if let display = (bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines),
+                   !display.isEmpty {
+                    return display
+                }
+                if let name = (bundle.object(forInfoDictionaryKey: "CFBundleName") as? String)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines),
+                   !name.isEmpty {
+                    return name
+                }
+            }
+            let fallback = FileManager.default.displayName(atPath: url.path)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if fallback.lowercased().hasSuffix(".app") {
+                return String(fallback.dropLast(4))
+            }
+            return fallback.isEmpty ? nil : fallback
+        },
+        iconForFile: { NSWorkspace.shared.icon(forFile: $0) },
+        genericAppIcon: { NSWorkspace.shared.icon(for: .application) }
+    )
+
+    func resolve(_ bundleID: String) -> AppIdentity {
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty, let appURL = urlForBundleID(trimmed) {
+            let resolvedName = displayNameForURL(appURL) ?? trimmed
+            return AppIdentity(
+                bundleIdentifier: trimmed,
+                displayName: resolvedName,
+                icon: Self.resizedIcon(iconForFile(appURL.path)),
+                isInstalled: true
+            )
+        }
+        return AppIdentity(
+            bundleIdentifier: trimmed,
+            displayName: trimmed,
+            icon: Self.resizedIcon(genericAppIcon()),
+            isInstalled: false
+        )
+    }
+
+    static func resizedIcon(_ image: NSImage, size: CGFloat = 16) -> NSImage {
+        let copy = (image.copy() as? NSImage) ?? image
+        copy.size = NSSize(width: size, height: size)
+        return copy
+    }
+}
+
+/// Table row displaying a 16pt application icon, localized app name, and secondary monospaced
+/// bundle identifier. Falls back cleanly to a generic application icon and raw bundle ID when
+/// the app is not currently installed.
+final class AppIdentityRowView: NSView {
+    private let iconView = NSImageView()
+    private let nameLabel = NSTextField(labelWithString: "")
+    private let bundleIDLabel = NSTextField(labelWithString: "")
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setupUI()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func setupUI() {
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconView.imageScaling = .scaleProportionallyUpOrDown
+
+        nameLabel.translatesAutoresizingMaskIntoConstraints = false
+        nameLabel.lineBreakMode = .byTruncatingTail
+        nameLabel.dtBindFont(style: .footnote, weight: .medium)
+        nameLabel.textColor = DevTypeTheme.textPrimary
+        nameLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        nameLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+
+        bundleIDLabel.translatesAutoresizingMaskIntoConstraints = false
+        bundleIDLabel.lineBreakMode = .byTruncatingTail
+        bundleIDLabel.dtBindFont(style: .micro, family: .monospaced)
+        bundleIDLabel.textColor = DevTypeTheme.textSecondary
+        bundleIDLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        bundleIDLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        let stack = NSStackView(views: [iconView, nameLabel, bundleIDLabel])
+        stack.orientation = .horizontal
+        stack.alignment = .centerY
+        stack.spacing = 6
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            iconView.widthAnchor.constraint(equalToConstant: 16),
+            iconView.heightAnchor.constraint(equalToConstant: 16),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -4),
+            stack.centerYAnchor.constraint(equalTo: centerYAnchor)
+        ])
+    }
+
+    func configure(bundleID: String, resolver: AppIdentityResolver = .live) {
+        let identity = resolver.resolve(bundleID)
+        iconView.image = identity.icon
+        nameLabel.stringValue = identity.displayName
+        let showsSecondary = identity.isInstalled
+            && identity.displayName.caseInsensitiveCompare(identity.bundleIdentifier) != .orderedSame
+        bundleIDLabel.stringValue = showsSecondary ? identity.bundleIdentifier : ""
+        bundleIDLabel.isHidden = !showsSecondary
+        let axLabel = showsSecondary
+            ? "\(identity.displayName) (\(identity.bundleIdentifier))"
+            : identity.bundleIdentifier
+        dtApplyAccessibility(role: .staticText, label: axLabel)
+        dtHideSubviewsFromAccessibility()
+    }
+
+    var iconImageForTesting: NSImage? { iconView.image }
+    var primaryTextForTesting: String { nameLabel.stringValue }
+    var secondaryTextForTesting: String { bundleIDLabel.isHidden ? "" : bundleIDLabel.stringValue }
+}
+
 // MARK: - Reusable app list editor view
 
 struct AppListEditorConfiguration {
@@ -305,7 +603,7 @@ final class AppListEditorView: NSView, NSTableViewDataSource, NSTableViewDelegat
 
     private func setupUI() {
         tableView.headerView = nil
-        tableView.dtBindRowHeight(base: 22)
+        tableView.dtBindRowHeight(base: 26)
         tableView.backgroundColor = .clear
         tableView.gridStyleMask = []
         tableView.usesAlternatingRowBackgroundColors = false
@@ -477,7 +775,13 @@ final class AppListEditorView: NSView, NSTableViewDataSource, NSTableViewDelegat
     }
 
     @objc private func chooseAppTapped() {
-        AppBundlePicker.present(from: window, prompt: config.chooseAppTitle) { [weak self] ids in
+        RunningAppsMenu.present(
+            from: chooseAppButton,
+            window: window,
+            browsePrompt: config.chooseAppTitle,
+            browseTitle: LocalizationManager.shared.s("applist.browseApplications"),
+            excludedSelfBundleID: config.excludedSelfBundleID()
+        ) { [weak self] ids in
             self?.addEntries(ids)
         }
     }
@@ -508,19 +812,15 @@ final class AppListEditorView: NSView, NSTableViewDataSource, NSTableViewDelegat
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard items.indices.contains(row) else { return nil }
         let identifier = NSUserInterfaceItemIdentifier("appListRow.\(config.columnIdentifier)")
-        let label: NSTextField
-        if let reused = tableView.makeView(withIdentifier: identifier, owner: self) as? NSTextField {
-            label = reused
+        let rowView: AppIdentityRowView
+        if let reused = tableView.makeView(withIdentifier: identifier, owner: self) as? AppIdentityRowView {
+            rowView = reused
         } else {
-            label = NSTextField(labelWithString: "")
-            label.identifier = identifier
-            label.lineBreakMode = .byTruncatingTail
+            rowView = AppIdentityRowView()
+            rowView.identifier = identifier
         }
-        label.dtBindFont(style: .caption2, family: .monospaced)
-        label.stringValue = items[row]
-        label.textColor = DevTypeTheme.textPrimary
-        label.setAccessibilityLabel(items[row])
-        return label
+        rowView.configure(bundleID: items[row])
+        return rowView
     }
 
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {

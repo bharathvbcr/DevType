@@ -353,6 +353,7 @@
 "appscope.bundleID.placeholder" = "com.example.App";
 "appscope.bundleID.duplicate" = "すでにこのリストにあります。";
 "appscope.chooseApp" = "アプリを選択…";
+"applist.browseApplications" = "アプリケーションを参照…";
 "appscope.remove" = "削除";
 "appscope.chip.all" = "すべてのアプリ";
 "appscope.chip.only.other" = "%d 個のアプリのみ";

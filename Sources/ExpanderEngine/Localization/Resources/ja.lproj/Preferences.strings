@@ -478,6 +478,10 @@
 "prefs.hotkeys.speakSelection.hint" = "アプリを切り替えずに選択テキストを読み上げます。もう一度押すと停止します。";
 "prefs.hotkeys.pauseResumeSpeech" = "読み上げを一時停止／再開";
 "prefs.hotkeys.pauseResumeSpeech.hint" = "再生中の読み上げを一時停止し、同じ位置から再開します。音声 HUD やメニューバーで操作する場合は未設定のままにしてください。";
+"prefs.hotkeys.toggleExpansion" = "展開を一時停止／再開";
+"prefs.hotkeys.toggleExpansion.hint" = "テキスト展開をグローバルに一時停止または再開します。メニューバーから切り替える場合は未設定のままにしてください。";
+"prefs.hotkeys.toggleMuteFrontmostApp" = "最前面アプリのミュートを切り替え";
+"prefs.hotkeys.toggleMuteFrontmostApp.hint" = "アクティブな外部アプリのミュート状態を切り替えます。メニューバーから操作する場合は未設定のままにしてください。";
 
 /* Voice History & Storage */
 "prefs.voice.history.card" = "ディクテーション履歴とストレージ";
