@@ -169,6 +169,10 @@ public enum DevTypeJSONImporter {
         public var sourcePath: String
         public var mutedApps: [String]?
         public var preferences: SyncedPreferencesSnapshot?
+        public var injectionPolicies: AppInjectionPolicySnapshot?
+        /// True when the package carried `injection-policies.json` but it could not be decoded
+        /// (malformed, newer schema, or oversized); reported as an import note, never as absent.
+        public var injectionPoliciesUnreadable: Bool
         public var encryptedSyncVault: Data?
         public var skippedSecrets: Int
         public var clearedImagePaths: Int
@@ -235,9 +239,27 @@ public enum DevTypeJSONImporter {
                 sourcePath: packageURL.path
             )
             try budget.consumeBytes(data.count, from: prefsURL)
-            preferences = try? JSONDecoder().decode(SyncedPreferencesSnapshot.self, from: data)
+            preferences = (try? SyncedPreferencesStore.decodeSnapshot(from: data))
+                ?? (try? JSONDecoder().decode(SyncedPreferencesSnapshot.self, from: data))
         } else {
             preferences = nil
+        }
+
+        let injectionPolicies: AppInjectionPolicySnapshot?
+        let injectionPoliciesUnreadable: Bool
+        let policiesURL = LibraryPackage.injectionPoliciesFileURL(in: packageURL)
+        if FileManager.default.fileExists(atPath: policiesURL.path) {
+            try budget.registerFile(policiesURL)
+            let data = try readBoundedPackageMember(
+                at: policiesURL,
+                maxBytes: LibraryPackage.maxSidecarBytes,
+                sourcePath: packageURL.path
+            )
+            try budget.consumeBytes(data.count, from: policiesURL)
+            (injectionPolicies, injectionPoliciesUnreadable) = decodeInjectionPolicies(data)
+        } else {
+            injectionPolicies = nil
+            injectionPoliciesUnreadable = false
         }
 
         let encryptedSyncVault: Data?
@@ -261,6 +283,8 @@ public enum DevTypeJSONImporter {
             sourcePath: packageURL.path,
             mutedApps: mutedApps,
             preferences: preferences,
+            injectionPolicies: injectionPolicies,
+            injectionPoliciesUnreadable: injectionPoliciesUnreadable,
             encryptedSyncVault: encryptedSyncVault,
             imageStore: imageStore,
             budget: budget,
@@ -336,9 +360,24 @@ public enum DevTypeJSONImporter {
         let preferences: SyncedPreferencesSnapshot?
         if let prefsData = entriesByMemberPath[LibraryPackage.preferencesFileName],
            prefsData.count <= LibraryPackage.maxSidecarBytes {
-            preferences = try? JSONDecoder().decode(SyncedPreferencesSnapshot.self, from: prefsData)
+            preferences = (try? SyncedPreferencesStore.decodeSnapshot(from: prefsData))
+                ?? (try? JSONDecoder().decode(SyncedPreferencesSnapshot.self, from: prefsData))
         } else {
             preferences = nil
+        }
+
+        let injectionPolicies: AppInjectionPolicySnapshot?
+        let injectionPoliciesUnreadable: Bool
+        if let policiesData = entriesByMemberPath[LibraryPackage.injectionPoliciesFileName] {
+            if policiesData.count <= LibraryPackage.maxSidecarBytes {
+                (injectionPolicies, injectionPoliciesUnreadable) = decodeInjectionPolicies(policiesData)
+            } else {
+                injectionPolicies = nil
+                injectionPoliciesUnreadable = true
+            }
+        } else {
+            injectionPolicies = nil
+            injectionPoliciesUnreadable = false
         }
 
         let encryptedSyncVault: Data?
@@ -354,6 +393,8 @@ public enum DevTypeJSONImporter {
             sourcePath: zipURL.path,
             mutedApps: mutedApps,
             preferences: preferences,
+            injectionPolicies: injectionPolicies,
+            injectionPoliciesUnreadable: injectionPoliciesUnreadable,
             encryptedSyncVault: encryptedSyncVault,
             imageStore: imageStore,
             budget: budget,
@@ -376,6 +417,8 @@ public enum DevTypeJSONImporter {
         sourcePath: String,
         mutedApps: [String]?,
         preferences: SyncedPreferencesSnapshot?,
+        injectionPolicies: AppInjectionPolicySnapshot?,
+        injectionPoliciesUnreadable: Bool,
         encryptedSyncVault: Data?,
         imageStore: ImageAttachmentStore,
         budget: SnippetImporter.ResourceBudget,
@@ -539,6 +582,8 @@ public enum DevTypeJSONImporter {
             sourcePath: sourcePath,
             mutedApps: mutedApps,
             preferences: preferences,
+            injectionPolicies: injectionPolicies,
+            injectionPoliciesUnreadable: injectionPoliciesUnreadable,
             encryptedSyncVault: encryptedSyncVault,
             skippedSecrets: skippedSecrets,
             clearedImagePaths: clearedImagePaths,
@@ -548,6 +593,21 @@ public enum DevTypeJSONImporter {
             diagnostics: diagnostics,
             stagedAttachments: stagedAttachments
         )
+    }
+
+    /// Decodes a package's `injection-policies.json`. A file that is present but cannot be
+    /// decoded is reported as unreadable rather than treated as if the package had none.
+    private static func decodeInjectionPolicies(
+        _ data: Data
+    ) -> (snapshot: AppInjectionPolicySnapshot?, unreadable: Bool) {
+        do {
+            return (try AppInjectionPolicyStore.decodeSnapshot(from: data), false)
+        } catch {
+            DevTypeLog.store.error(
+                "[Import] injection-policies.json could not be decoded \(DevTypeLog.errorMetadata(error), privacy: .public)"
+            )
+            return (nil, true)
+        }
     }
 
     private static func readBoundedPackageMember(

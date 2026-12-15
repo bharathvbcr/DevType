@@ -13,14 +13,14 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
 
     weak var hotkeyManager: HotkeyManager?
 
-    let voiceModelPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let voiceModelPopup = DevTypeTheme.makePopUpButton()
     let voiceEngines = TranscriptionEngine.allCases
-    let voiceTonePopup = NSPopUpButton(frame: .zero, pullsDown: false)
-    let voiceLanguagePopup = NSPopUpButton(frame: .zero, pullsDown: false)
-    let voiceLiveDeliveryPopup = NSPopUpButton(frame: .zero, pullsDown: false)
-    let voiceAudioRetentionPopup = NSPopUpButton(frame: .zero, pullsDown: false)
-    let voiceTranscriptRetentionPopup = NSPopUpButton(frame: .zero, pullsDown: false)
-    let voiceHistoryDiskCapPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let voiceTonePopup = DevTypeTheme.makePopUpButton()
+    let voiceLanguagePopup = DevTypeTheme.makePopUpButton()
+    let voiceLiveDeliveryPopup = DevTypeTheme.makePopUpButton()
+    let voiceAudioRetentionPopup = DevTypeTheme.makePopUpButton()
+    let voiceTranscriptRetentionPopup = DevTypeTheme.makePopUpButton()
+    let voiceHistoryDiskCapPopup = DevTypeTheme.makePopUpButton()
     let voiceTracingSwitch = NSSwitch()
     let voiceTraceStatusLabel = DevTypeTheme.makeLabel(
         "",
@@ -29,11 +29,11 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         wrapping: true
     )
     let voiceProofreadSwitch = NSSwitch()
-    let appleSpeechAssetButton = NSButton()
+    let appleSpeechAssetButton = DevTypeTheme.makeButton()
     weak var appleSpeechAssetRow: NSView?
-    let whisperModelPopup = NSPopUpButton(frame: .zero, pullsDown: false)
-    let whisperDownloadButton = NSButton()
-    let whisperDeleteButton = NSButton()
+    let whisperModelPopup = DevTypeTheme.makePopUpButton()
+    let whisperDownloadButton = DevTypeTheme.makeButton()
+    let whisperDeleteButton = DevTypeTheme.makeButton()
     let whisperModelStatusLabel = DevTypeTheme.makeLabel(
         "",
         style: .micro,
@@ -65,10 +65,11 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         color: DevTypeTheme.textTertiary
     )
     let voicePerAppBundleField = NSTextField()
-    let voicePerAppTonePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let voicePerAppTonePopup = DevTypeTheme.makePopUpButton()
     var voicePerAppToneEntries: [(bundleID: String, tone: ToneCategory)] = []
     var voiceShortcutRecorder: ShortcutRecorderView?
-    let voiceActivationModeControl = NSSegmentedControl()
+    let voiceActivationModeControl = DevTypeTheme.makeSegmentedControl()
+    var voiceQuickPickGroup: AccessibleChipRadioGroup?
     var voiceQuickPickButtons: [VoiceModifierKey: CapsuleButton] = [:]
     let voiceFnTipLabel = DevTypeTheme.makeLabel(
         "",
@@ -98,10 +99,11 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         color: DevTypeTheme.textTertiary
     )
     let voiceTriggerPhraseField = NSTextField()
-    let voiceTriggerActionPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let voiceTriggerActionPopup = DevTypeTheme.makePopUpButton()
     var voiceTriggerEntries: [(phrase: String, action: String)] = []
     var voiceMicPermissionPill: PillBadgeView?
     var voiceSpeechPermissionPill: PillBadgeView?
+    var voiceEngineInventoryRows: [TranscriptionEngine: AccessibleInventoryRow] = [:]
     var voiceEngineStatusLabels: [TranscriptionEngine: NSTextField] = [:]
     var appleSpeechReadiness: ProviderReadiness?
     var appleSpeechAnalyzerReadiness: ProviderReadiness?
@@ -132,7 +134,7 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     var geminiKeyValidationTask: Task<Void, Never>?
     let geminiConfigContainer = NSStackView()
     let localLLMEndpointField = NSTextField()
-    let localLLMModelPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let localLLMModelPopup = DevTypeTheme.makePopUpButton()
     let localLLMModelField = NSTextField()
     var localLLMScanButton: CapsuleButton?
     var localLLMStatusPill: PillBadgeView?
@@ -151,10 +153,10 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         color: DevTypeTheme.textTertiary,
         wrapping: true
     )
-    let voiceSpeechVoicePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let voiceSpeechVoicePopup = DevTypeTheme.makePopUpButton()
     let voiceSpeechAutoDetectLanguageSwitch = NSSwitch()
     var voiceSpeechAvailableVoices: [SpeechVoiceDescriptor] = []
-    let voiceSpeechRatePresetsControl = NSSegmentedControl()
+    let voiceSpeechRatePresetsControl = DevTypeTheme.makeSegmentedControl()
     let voiceSpeechRateSlider = NSSlider()
     let voiceSpeechPitchSlider = NSSlider()
     let voiceSpeechVolumeSlider = NSSlider()
@@ -173,6 +175,9 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         style: .caption2, family: .monospaced,
         color: DevTypeTheme.textSecondary
     )
+    var voiceSpeechRateSliderRow: AccessibleSliderRow?
+    var voiceSpeechPitchSliderRow: AccessibleSliderRow?
+    var voiceSpeechVolumeSliderRow: AccessibleSliderRow?
     var voiceSpeechPreviewButton: CapsuleButton?
     var voiceSpeechResetButton: CapsuleButton?
     var speechPreviewRestartWorkItem: DispatchWorkItem?
@@ -333,10 +338,11 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
                 speechAuthorization: speechAuthorization,
                 geminiState: geminiState
             )
-            voiceEngineStatusLabels[engine]?.stringValue = presentation.text
-            voiceEngineStatusLabels[engine]?.textColor = presentation.color
-            voiceEngineStatusLabels[engine]?.toolTip = presentation.detail
-            voiceEngineStatusLabels[engine]?.setAccessibilityLabel(presentation.text)
+            voiceEngineInventoryRows[engine]?.updateStatus(
+                text: presentation.text,
+                color: presentation.color,
+                detail: presentation.detail
+            )
         }
         refreshAppleSpeechReadiness()
         refreshWhisperReadiness()

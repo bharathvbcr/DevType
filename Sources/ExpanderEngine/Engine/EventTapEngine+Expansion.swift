@@ -922,12 +922,21 @@ extension EventTapEngine {
             replayKeptDelimiter: replayKeptDelimiter,
             trace: trace
         ) { [weak self] outcome in
-            if outcome.isConfirmedSuccess {
-                DispatchQueue.main.async {
-                    self?.onExpansionSucceeded?(snippet)
-                }
-            }
+            self?.handlePipelineInjectOutcome(outcome, snippet: snippet)
             self?.endExpansion()
+        }
+    }
+
+    func handlePipelineInjectOutcome(
+        _ outcome: PermissionCoordinator.InjectOutcome,
+        snippet: SnippetModel
+    ) {
+        if outcome.isConfirmedSuccess {
+            DispatchQueue.main.async { [weak self] in
+                self?.onExpansionSucceeded?(snippet)
+            }
+        } else if let refusalReason = outcome.expansionRefusalReason {
+            notifyExpansionRefused(refusalReason)
         }
     }
 
@@ -1371,11 +1380,7 @@ extension EventTapEngine {
             replayKeptDelimiter: replayKeptDelimiter
         ) { [weak self] outcome in
             suspension.release()
-            if outcome.isConfirmedSuccess {
-                DispatchQueue.main.async {
-                    self?.onExpansionSucceeded?(snippet)
-                }
-            }
+            self?.handlePipelineInjectOutcome(outcome, snippet: snippet)
         }
     }
 

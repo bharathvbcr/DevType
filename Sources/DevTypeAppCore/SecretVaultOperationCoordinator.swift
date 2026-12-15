@@ -17,10 +17,86 @@ final class SecretVaultOperationCoordinator {
         case resetVault
     }
 
+    struct AccessibilityStatus: Equatable {
+        /// Localization key for the spinner's accessibility label (non-empty in all states).
+        let spinnerLabelKey: String
+        /// Localization key announced via VoiceOver on transition into this state (`nil` for `.idle`).
+        let announcementKey: String?
+        /// Announcement priority passed to `SecretVaultAccessibilityCoordinator`.
+        let priority: NSAccessibilityPriorityLevel
+
+        func spinnerLabel(loc: LocalizationManager = .shared) -> String {
+            loc.s(spinnerLabelKey)
+        }
+
+        func announcementMessage(loc: LocalizationManager = .shared) -> String? {
+            announcementKey.map { loc.s($0) }
+        }
+    }
+
     enum State: Equatable {
         case idle
         case authorizing(Operation)
         case running(Operation)
+
+        var accessibilityStatus: AccessibilityStatus {
+            switch self {
+            case .idle:
+                return AccessibilityStatus(
+                    spinnerLabelKey: "secrets.vault.busy.idle",
+                    announcementKey: nil,
+                    priority: .medium
+                )
+            case .authorizing(.toggleBiometry):
+                return AccessibilityStatus(
+                    spinnerLabelKey: "secrets.vault.busy.authorizingBiometry",
+                    announcementKey: "secrets.vault.busy.authorizingBiometry",
+                    priority: .medium
+                )
+            case .authorizing(.exportVault):
+                return AccessibilityStatus(
+                    spinnerLabelKey: "secrets.vault.busy.authorizingExport",
+                    announcementKey: "secrets.vault.busy.authorizingExport",
+                    priority: .medium
+                )
+            case .authorizing(.restoreVault):
+                return AccessibilityStatus(
+                    spinnerLabelKey: "secrets.vault.busy.authorizingRestore",
+                    announcementKey: "secrets.vault.busy.authorizingRestore",
+                    priority: .medium
+                )
+            case .authorizing(.resetVault):
+                return AccessibilityStatus(
+                    spinnerLabelKey: "secrets.vault.busy.authorizingReset",
+                    announcementKey: "secrets.vault.busy.authorizingReset",
+                    priority: .medium
+                )
+            case .running(.toggleBiometry):
+                return AccessibilityStatus(
+                    spinnerLabelKey: "secrets.vault.busy.updatingBiometry",
+                    announcementKey: "secrets.vault.busy.updatingBiometry",
+                    priority: .medium
+                )
+            case .running(.exportVault):
+                return AccessibilityStatus(
+                    spinnerLabelKey: "secrets.vault.busy.exporting",
+                    announcementKey: "secrets.vault.busy.exporting",
+                    priority: .medium
+                )
+            case .running(.restoreVault):
+                return AccessibilityStatus(
+                    spinnerLabelKey: "secrets.vault.busy.restoring",
+                    announcementKey: "secrets.vault.busy.restoring",
+                    priority: .medium
+                )
+            case .running(.resetVault):
+                return AccessibilityStatus(
+                    spinnerLabelKey: "secrets.vault.busy.resetting",
+                    announcementKey: "secrets.vault.busy.resetting",
+                    priority: .medium
+                )
+            }
+        }
     }
 
     typealias BiometryRequestHandler = (
@@ -63,6 +139,7 @@ final class SecretVaultOperationCoordinator {
     private let defaults: UserDefaults
     private let vaultMonitor: VaultHealthMonitor
     private let loc: LocalizationManager
+    private let accessibilityCoordinator: SecretVaultAccessibilityCoordinator
     private let biometryRequester: BiometryRequestHandler
     private let exportHandler: ExportFlowHandler
     private let restoreHandler: RestoreFlowHandler
@@ -77,6 +154,14 @@ final class SecretVaultOperationCoordinator {
     private(set) var state: State = .idle {
         didSet {
             guard state != oldValue else { return }
+            let status = state.accessibilityStatus
+            if let announcementKey = status.announcementKey {
+                accessibilityCoordinator.announceLocalized(
+                    key: announcementKey,
+                    priority: status.priority,
+                    deduplicate: false
+                )
+            }
             for observer in stateObservers.values {
                 observer(state)
             }
@@ -92,6 +177,7 @@ final class SecretVaultOperationCoordinator {
         defaults: UserDefaults = .standard,
         vaultMonitor: VaultHealthMonitor = .shared,
         loc: LocalizationManager = .shared,
+        accessibilityCoordinator: SecretVaultAccessibilityCoordinator = .shared,
         biometryRequester: @escaping BiometryRequestHandler = { requested, defaults, gate, completion in
             SecretPreferences.requestRequireBiometry(
                 requested,
@@ -137,6 +223,7 @@ final class SecretVaultOperationCoordinator {
         self.defaults = defaults
         self.vaultMonitor = vaultMonitor
         self.loc = loc
+        self.accessibilityCoordinator = accessibilityCoordinator
         self.biometryRequester = biometryRequester
         self.exportHandler = exportHandler
         self.restoreHandler = restoreHandler

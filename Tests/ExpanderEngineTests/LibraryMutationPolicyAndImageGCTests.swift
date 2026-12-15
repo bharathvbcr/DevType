@@ -189,6 +189,93 @@ final class LibraryMutationPolicyAndImageGCTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: newest.url), bytesBefore)
     }
 
+    func testMergeImportUpdatingExistingSnippetsEscalatesToPreMergeImportAndFailsClosedWhenBackupsFail() throws {
+        let store = makeStore()
+        let existing = SnippetGroup(name: "Team", snippets: [snippet(":shared"), snippet(":local")])
+        XCTAssertTrue(store.saveGroups([existing]).didSave)
+        let bytesBefore = try Data(contentsOf: file)
+
+        let incoming = [
+            SnippetGroup(
+                name: "Team",
+                snippets: [
+                    SnippetModel(title: ":shared", triggerKeyword: ":shared", replacementText: "updated-body")
+                ]
+            )
+        ]
+        try blockBackupsDirectory()
+        let refused = store.importGroups(incoming, mode: .merge)
+        XCTAssertFalse(refused.outcome.didSave, "merge import updating existing snippets must fail closed when backup fails")
+        XCTAssertEqual(try Data(contentsOf: file), bytesBefore)
+        XCTAssertEqual(store.loadSnippets().first { $0.triggerKeyword == ":shared" }?.replacementText, "body-:shared")
+
+        try FileManager.default.removeItem(at: support.appendingPathComponent("Backups"))
+        let committed = store.importGroups(incoming, mode: .merge)
+        XCTAssertEqual(committed.outcome, .saved)
+        XCTAssertEqual(committed.snippetsUpdated, 1)
+        let newest = try XCTUnwrap(store.backups.entries().first)
+        XCTAssertEqual(newest.kind, .preMergeImport)
+        XCTAssertEqual(try Data(contentsOf: newest.url), bytesBefore)
+        XCTAssertEqual(store.loadSnippets().first { $0.triggerKeyword == ":shared" }?.replacementText, "updated-body")
+    }
+
+    func testMergeImportOverOversizedLibraryWritesPreMergeImportBackupInsteadOfSavedWithoutBackup() throws {
+        let store = makeStore()
+        let oversizedSnippet = SnippetModel(
+            title: ":big",
+            triggerKeyword: ":big",
+            replacementText: String(repeating: "x", count: LibraryBackupStore.maximumBackupBytes)
+        )
+        XCTAssertEqual(store.saveGroups([SnippetGroup(name: "Team", snippets: [oversizedSnippet])]), .saved)
+        let bytesBefore = try Data(contentsOf: file)
+        XCTAssertGreaterThan(bytesBefore.count, LibraryBackupStore.maximumBackupBytes)
+
+        let incoming = [
+            SnippetGroup(
+                name: "Team",
+                snippets: [
+                    SnippetModel(title: ":big", triggerKeyword: ":big", replacementText: "updated-big")
+                ]
+            )
+        ]
+        let committed = store.importGroups(incoming, mode: .merge)
+        XCTAssertEqual(committed.outcome, .saved)
+        XCTAssertEqual(committed.snippetsUpdated, 1)
+        let newest = try XCTUnwrap(store.backups.entries().first)
+        XCTAssertEqual(newest.kind, .preMergeImport)
+        XCTAssertEqual(try Data(contentsOf: newest.url), bytesBefore)
+        XCTAssertEqual(store.loadSnippets().first { $0.triggerKeyword == ":big" }?.replacementText, "updated-big")
+    }
+
+    func testAdditiveOrUnchangedMergeImportStaysOnRollingBackups() throws {
+        let store = makeStore()
+        let existing = SnippetGroup(name: "Team", snippets: [snippet(":existing")])
+        XCTAssertTrue(store.saveGroups([existing]).didSave)
+
+        let additive = store.importGroups([SnippetGroup(name: "Team", snippets: [snippet(":added")])], mode: .merge)
+        XCTAssertEqual(additive.outcome, .saved)
+        XCTAssertEqual(additive.snippetsAdded, 1)
+        XCTAssertEqual(additive.snippetsUpdated, 0)
+        XCTAssertEqual(store.backups.entries().first?.kind, .save)
+
+        let backupCountBeforeUnchanged = store.backups.entries().count
+        let unchanged = store.importGroups([SnippetGroup(name: "Team", snippets: [snippet(":existing")])], mode: .merge)
+        XCTAssertEqual(unchanged.outcome, .saved)
+        XCTAssertEqual(unchanged.snippetsUpdated, 0)
+        XCTAssertEqual(unchanged.snippetsUnchanged, 1)
+        XCTAssertEqual(store.backups.entries().count, backupCountBeforeUnchanged)
+        XCTAssertFalse(store.backups.entries().contains { $0.kind == .preMergeImport })
+
+        try blockBackupsDirectory()
+        let additiveWithoutBackup = store.importGroups(
+            [SnippetGroup(name: "Team", snippets: [snippet(":added2")])],
+            mode: .merge
+        )
+        guard case .savedWithoutBackup = additiveWithoutBackup.outcome else {
+            return XCTFail("Expected additive merge to stay on rolling backup, got \(additiveWithoutBackup.outcome)")
+        }
+    }
+
     // MARK: - Backup warning channel
 
     func testSavedWithoutBackupPublishesBackupWarningAndClearsOnNextHealthySave() throws {

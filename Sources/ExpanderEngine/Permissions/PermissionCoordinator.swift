@@ -172,6 +172,19 @@ public final class PermissionCoordinator {
                 return false
             }
         }
+
+        /// Maps terminal delivery failures to the corresponding `ExpansionRefusalReason`.
+        /// `.postedUnverified` returns `nil` because the pipeline cannot prove whether paste landed.
+        public var expansionRefusalReason: ExpansionRefusalReason? {
+            switch self {
+            case .refused:
+                return .pipelineRefused
+            case .failedSilent:
+                return .pipelineFailedSilent
+            case .succeeded, .degradedAXOnly, .postedUnverified:
+                return nil
+            }
+        }
     }
 
     /// Provenance captured at refuse time for diagnostics (distinct from a later live gate probe).

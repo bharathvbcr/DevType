@@ -162,12 +162,13 @@ public enum SnippetExporter {
 
     /// Builds a lossless `.devtype.zip` archive representing a `.devtype` package bundle:
     /// `snippets.json`, `Images/<safe name>`, and optional `muted-apps.json`, `preferences.json`,
-    /// and `secrets.syncvault`. Preserves image-only snippets and strips any secret records from
-    /// `snippets.json`.
+    /// `injection-policies.json`, and `secrets.syncvault`. Preserves image-only snippets and strips
+    /// any secret records from `snippets.json`.
     public static func devTypePackageZipData(
         from groups: [SnippetGroup],
         mutedApps: [String]? = nil,
         preferences: SyncedPreferencesSnapshot? = nil,
+        injectionPolicies: AppInjectionPolicySnapshot? = nil,
         encryptedSyncVault: Data? = nil,
         options: Options = .default
     ) throws -> Data {
@@ -175,6 +176,7 @@ public enum SnippetExporter {
             from: groups,
             mutedApps: mutedApps,
             preferences: preferences,
+            injectionPolicies: injectionPolicies,
             encryptedSyncVault: encryptedSyncVault,
             options: options
         )
@@ -206,6 +208,13 @@ public enum SnippetExporter {
                 compress: true
             ))
         }
+        if let injectionPoliciesData = prepared.injectionPoliciesData {
+            entries.append(InMemoryZipWriter.Entry(
+                name: LibraryPackage.injectionPoliciesFileName,
+                data: injectionPoliciesData,
+                compress: true
+            ))
+        }
         if let encryptedSyncVault = prepared.encryptedSyncVault {
             entries.append(InMemoryZipWriter.Entry(
                 name: LibraryPackage.secretSyncVaultFileName,
@@ -222,6 +231,7 @@ public enum SnippetExporter {
         to packageURL: URL,
         mutedApps: [String]? = nil,
         preferences: SyncedPreferencesSnapshot? = nil,
+        injectionPolicies: AppInjectionPolicySnapshot? = nil,
         encryptedSyncVault: Data? = nil,
         options: Options = .default
     ) throws {
@@ -229,6 +239,7 @@ public enum SnippetExporter {
             from: groups,
             mutedApps: mutedApps,
             preferences: preferences,
+            injectionPolicies: injectionPolicies,
             encryptedSyncVault: encryptedSyncVault,
             options: options
         )
@@ -261,6 +272,12 @@ public enum SnippetExporter {
                     options: .atomic
                 )
             }
+            if let injectionPoliciesData = prepared.injectionPoliciesData {
+                try injectionPoliciesData.write(
+                    to: LibraryPackage.injectionPoliciesFileURL(in: staging),
+                    options: .atomic
+                )
+            }
             if let encryptedSyncVault = prepared.encryptedSyncVault {
                 try FilePermissions.atomicWrite(
                     encryptedSyncVault,
@@ -283,6 +300,7 @@ public enum SnippetExporter {
         let images: [(fileName: String, data: Data)]
         let mutedAppsData: Data?
         let preferencesData: Data?
+        let injectionPoliciesData: Data?
         let encryptedSyncVault: Data?
     }
 
@@ -290,6 +308,7 @@ public enum SnippetExporter {
         from groups: [SnippetGroup],
         mutedApps: [String]?,
         preferences: SyncedPreferencesSnapshot?,
+        injectionPolicies: AppInjectionPolicySnapshot?,
         encryptedSyncVault: Data?,
         options: Options
     ) throws -> PreparedPackagePayload {
@@ -345,6 +364,13 @@ public enum SnippetExporter {
             preferencesData = nil
         }
 
+        let injectionPoliciesData: Data?
+        if let injectionPolicies {
+            injectionPoliciesData = try AppInjectionPolicyStore.encodeSnapshot(injectionPolicies)
+        } else {
+            injectionPoliciesData = nil
+        }
+
         let validatedVault: Data?
         if let encryptedSyncVault, !encryptedSyncVault.isEmpty,
            encryptedSyncVault.count <= SecretSyncVault.maximumVaultBytes {
@@ -358,6 +384,7 @@ public enum SnippetExporter {
             images: imageFiles,
             mutedAppsData: mutedAppsData,
             preferencesData: preferencesData,
+            injectionPoliciesData: injectionPoliciesData,
             encryptedSyncVault: validatedVault
         )
     }

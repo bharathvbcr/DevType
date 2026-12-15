@@ -265,7 +265,7 @@ public final class VoiceHUDPanel: NSPanel {
         self.micImageView = NSImageView(image: micIcon ?? NSImage())
         self.micImageView.translatesAutoresizingMaskIntoConstraints = false
         self.micImageView.setContentHuggingPriority(.required, for: .horizontal)
-        self.micImageView.setAccessibilityElement(false)
+        self.micImageView.dtSetAccessibilityElement(false)
 
         super.init(
             contentRect: NSRect(x: 0, y: 0, width: Self.baseWidth, height: Self.baseHeight),
@@ -504,7 +504,7 @@ public final class VoiceHUDPanel: NSPanel {
         )
         container.identifier = NSUserInterfaceItemIdentifier("voice.hud.escHint")
         container.translatesAutoresizingMaskIntoConstraints = false
-        container.setAccessibilityElement(false)
+        container.dtSetAccessibilityElement(false)
 
         let label = DevTypeTheme.makeLabel(
             text,
@@ -514,7 +514,7 @@ public final class VoiceHUDPanel: NSPanel {
             color: DevTypeTheme.textTertiary
         )
         label.translatesAutoresizingMaskIntoConstraints = false
-        label.setAccessibilityElement(false)
+        label.dtSetAccessibilityElement(false)
         container.addSubview(label)
         NSLayoutConstraint.activate([
             label.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 5),
@@ -1937,7 +1937,7 @@ final class FluidWaveVisualizerView: NSView, ThemeReactive {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        setAccessibilityElement(false)
+        dtSetAccessibilityElement(false)
         ThemeEngine.shared.register(self, applyImmediately: false)
     }
 

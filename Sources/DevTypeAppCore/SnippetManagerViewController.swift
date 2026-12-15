@@ -75,9 +75,10 @@ final class SnippetManagerViewController:
     var groupScroll = NSScrollView()
     var tableView = KeyCommandTableView()
     var scrollView = NSScrollView()
-    var filterField = NSSearchField()
+    var filterField = DevTypeTheme.makeSearchField()
     var searchFieldHandoff: SearchFieldTableHandoffDelegate?
     let listErgonomics = ManagerListErgonomics()
+    let focusManager = WindowFocusManager()
     var announcementCoordinator: VoiceOverAnnouncementCoordinator { listErgonomics.announcementCoordinator }
     var hasCompletedInitialLoad = false
     var pendingMutationSelectionClamp = false
@@ -87,9 +88,12 @@ final class SnippetManagerViewController:
     private var addGroupCaptionButtonWidthConstraint: NSLayoutConstraint?
     private var addGroupCaptionButtonHeightConstraint: NSLayoutConstraint?
     var keyLoopNewGroupButton: NSView?
-    var keyLoopAddSnippetButton: NSView?
-    var keyLoopEditSnippetButton: NSView?
-    var keyLoopDeleteSnippetButton: NSView?
+    var keyLoopAddSnippetButton: SplitCapsuleButton?
+    var keyLoopEditSnippetButton: CapsuleButton?
+    var keyLoopDeleteSnippetButton: CapsuleButton?
+    var singleSelectionActionControls: [NSControl] {
+        [keyLoopEditSnippetButton, keyLoopDeleteSnippetButton].compactMap { $0 }
+    }
     var keyLoopStatsButton: NSView?
     var keyLoopUtilityOverflowButton: NSView?
     var keyLoopBulkSelectAllButton: NSView?
@@ -142,7 +146,7 @@ final class SnippetManagerViewController:
     // Density & Filter Chips
     var activeFilter: SnippetListFilter = .all
     var isCompactDensity: Bool = false
-    let densityControl = NSSegmentedControl()
+    let densityControl = DevTypeTheme.makeSegmentedControl()
     private let filterChipsStack = NSStackView()
     private let filterOverflow = NSScrollView()
     var filterChipButtons: [SnippetFilterChip: CapsuleButton] = [:]
@@ -155,7 +159,7 @@ final class SnippetManagerViewController:
     weak var bulkOverflowButton: NSPopUpButton?
 
     // §4.6: sorting + undo.
-    var sortPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    var sortPopup = DevTypeTheme.makePopUpButton()
     var sortMode: SnippetSortMode = {
         let raw = UserDefaults.standard.integer(forKey: SnippetSortMode.defaultsKey)
         return SnippetSortMode(rawValue: raw) ?? .manual
@@ -353,7 +357,7 @@ final class SnippetManagerViewController:
         addGroupCaptionButton.imageScaling = .scaleProportionallyUpOrDown
         addGroupCaptionButton.imagePosition = .imageOnly
         addGroupCaptionButton.toolTip = loc.s("manager.group.add")
-        addGroupCaptionButton.setAccessibilityElement(true)
+        addGroupCaptionButton.dtSetAccessibilityElement(true)
         addGroupCaptionButton.setAccessibilityRole(.button)
         addGroupCaptionButton.setAccessibilityLabel(loc.s("manager.group.add"))
         addGroupCaptionButton.target = self
@@ -740,9 +744,21 @@ final class SnippetManagerViewController:
         )
         searchFieldHandoff = handoff
         filterField.delegate = handoff
-        rebuildKeyViewLoop()
+        mainView.onDidMoveToWindow = { [weak self] window in
+            guard let self else { return }
+            if let window {
+                self.attachFocusManager(to: window)
+            } else {
+                self.focusManager.detach()
+            }
+        }
+        listErgonomics.updateSelectionActionControls(
+            singleSelectionActionControls,
+            isEnabled: tableView.selectedRowIndexes.count == 1
+        )
 
         self.view = mainView
+        rebuildKeyViewLoop()
     }
 
     /// A compact pull-down preserves every secondary action without forcing translated
@@ -754,12 +770,11 @@ final class SnippetManagerViewController:
         symbol: String,
         actions: [(title: String, action: Selector)]
     ) -> NSPopUpButton {
-        let popup = NSPopUpButton(frame: .zero, pullsDown: true)
+        let popup = DevTypeTheme.makePopUpButton(pullsDown: true, style: .caption2, weight: .semibold)
         popup.identifier = NSUserInterfaceItemIdentifier(identifier)
         popup.translatesAutoresizingMaskIntoConstraints = false
         popup.controlSize = .small
         popup.bezelStyle = .rounded
-        popup.dtBindFont(style: .caption2, weight: .semibold)
         popup.addItem(withTitle: title)
         popup.item(at: 0)?.image = DevTypeTheme.tintedSymbol(
             symbol,
@@ -824,12 +839,16 @@ final class SnippetManagerViewController:
 
     override func viewWillAppear() {
         super.viewWillAppear()
+        if let window = view.window {
+            attachFocusManager(to: window)
+        }
         // §4.5: `incrementUsage` no longer fires store listeners, so the `×N`
         // column is refreshed on appearance rather than waiting for a push.
         applyFilterAndReloadTable()
     }
 
     deinit {
+        focusManager.detach()
         filterDebounce?.cancel()
         listErgonomics.resetAnnouncements()
         if let token = listenerToken {
