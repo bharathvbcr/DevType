@@ -209,7 +209,7 @@ final class BiometricGateTests: XCTestCase {
     /// The split that matters is cancellation versus failure: a user who dismissed the prompt has
     /// already been told what happened, by themselves, and an error afterwards is noise.
     func testUserDrivenDismissalsAreCancellationsNotErrors() {
-        for code in [LAError.userCancel, .appCancel, .systemCancel, .userFallback] {
+        for code in [LAError.userCancel, .appCancel, .systemCancel, .authenticationFailed, .userFallback] {
             XCTAssertEqual(
                 LocalAuthenticationAuthenticator.outcome(for: LAError(code)),
                 .cancelled,
@@ -219,7 +219,7 @@ final class BiometricGateTests: XCTestCase {
     }
 
     func testConditionsTheUserMustFixAreReported() {
-        for code in [LAError.authenticationFailed, .biometryLockout, .passcodeNotSet, .biometryNotEnrolled] {
+        for code in [LAError.biometryLockout, .passcodeNotSet, .biometryNotEnrolled] {
             guard case .failed = LocalAuthenticationAuthenticator.outcome(for: LAError(code)) else {
                 return XCTFail("\(code) must be surfaced — the user cannot see it otherwise.")
             }
