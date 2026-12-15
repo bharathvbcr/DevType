@@ -6,7 +6,7 @@ final class MarkdownRichTextCompilerTests: XCTestCase {
 
     // MARK: - SnippetModel storage & Codable
 
-    func testSnippetModelCompilesMarkdownOnlyWhenTheFormatSaysMarkdown() throws {
+    func testSnippetModelCompilesMarkdownOnlyWhenTheFormatSaysMarkdown() {
         // isPlainText == false predates Markdown support and expanded as plain text; without an
         // explicit contentFormat it must keep doing so.
         let legacy = SnippetModel(
@@ -175,7 +175,7 @@ final class MarkdownRichTextCompilerTests: XCTestCase {
 
         let start = CFAbsoluteTimeGetCurrent()
         let output = MarkdownRichTextCompiler.compile(typical)
-        let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
+        let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1_000.0
 
         XCTAssertFalse(output.html.isEmpty)
         XCTAssertFalse(output.rtf.isEmpty)
@@ -305,19 +305,19 @@ final class MarkdownRichTextCompilerTests: XCTestCase {
         for _ in 0..<iterations {
             _ = MarkdownRichTextCompiler.compile(multiParagraph)
         }
-        let fullElapsedMs = (CFAbsoluteTimeGetCurrent() - fullStart) * 1000.0
+        let fullElapsedMs = (CFAbsoluteTimeGetCurrent() - fullStart) * 1_000.0
 
         let previewStart = CFAbsoluteTimeGetCurrent()
         for _ in 0..<iterations {
             _ = MarkdownRichTextCompiler.compilePreview(multiParagraph)
         }
-        let previewElapsedMs = (CFAbsoluteTimeGetCurrent() - previewStart) * 1000.0
+        let previewElapsedMs = (CFAbsoluteTimeGetCurrent() - previewStart) * 1_000.0
 
         let plainStart = CFAbsoluteTimeGetCurrent()
         for _ in 0..<iterations {
             _ = MarkdownRichTextCompiler.compilePlainText(multiParagraph)
         }
-        let plainElapsedMs = (CFAbsoluteTimeGetCurrent() - plainStart) * 1000.0
+        let plainElapsedMs = (CFAbsoluteTimeGetCurrent() - plainStart) * 1_000.0
 
         XCTAssertLessThan(
             previewElapsedMs,
@@ -781,5 +781,322 @@ final class MarkdownRichTextCompilerTests: XCTestCase {
             )
             XCTAssertEqual(MarkdownRichTextCompiler.escapeMarkdownString(sample), viaRanges, sample)
         }
+    }
+
+    // MARK: - CommonMark & GFM AST constructs
+
+    func testHeadingsH1ThroughH6RenderScaledFontsAndSemanticHTML() throws {
+        let markdown = """
+        # Level 1
+
+        ## Level 2
+
+        ### Level 3
+
+        #### Level 4
+
+        ##### Level 5
+
+        ###### Level 6
+        """
+        let compiled = MarkdownRichTextCompiler.compile(markdown)
+        let html = try XCTUnwrap(String(bytes: compiled.html, encoding: .utf8))
+
+        for level in 1...6 {
+            XCTAssertTrue(html.contains("<h\(level)>Level \(level)</h\(level)>"), html)
+            XCTAssertTrue(compiled.plainText.contains("Level \(level)"))
+        }
+
+        // Verify strictly descending font sizes across H1 through H6 in NSAttributedString.
+        let nsAttr = compiled.attributedString.string as NSString
+        var sizes: [CGFloat] = []
+        for level in 1...6 {
+            let range = nsAttr.range(of: "Level \(level)")
+            XCTAssertNotEqual(range.location, NSNotFound)
+            let font = try XCTUnwrap(compiled.attributedString.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont)
+            sizes.append(font.pointSize)
+        }
+        for idx in 1..<sizes.count {
+            XCTAssertGreaterThan(sizes[idx - 1], sizes[idx], "Expected H\(idx) (\(sizes[idx - 1])pt) > H\(idx + 1) (\(sizes[idx])pt)")
+        }
+
+        let preview = MarkdownRichTextCompiler.compilePreview(markdown)
+        XCTAssertEqual(preview.plainText, compiled.plainText)
+        XCTAssertEqual(preview.attributedString, compiled.attributedString)
+        XCTAssertEqual(MarkdownRichTextCompiler.compilePlainText(markdown), compiled.plainText)
+    }
+
+    func testFencedIndentedAndMermaidCodeBlocksPreserveContentVerbatim() throws {
+        let markdown = """
+        ```bash
+        # Comment should stay verbatim
+        -v --flag
+        echo "hello"
+        ```
+
+        ```mermaid
+        graph TD
+            A[Start] --> B[End]
+            %% comment
+        ```
+
+            indented_code()
+            # not a heading
+        """
+        let compiled = MarkdownRichTextCompiler.compile(markdown)
+        let html = try XCTUnwrap(String(bytes: compiled.html, encoding: .utf8))
+
+        XCTAssertTrue(html.contains("<pre><code class=\"language-bash\"># Comment should stay verbatim\n-v --flag\necho \"hello\"</code></pre>"), html)
+        XCTAssertTrue(html.contains("<pre><code class=\"language-mermaid\">graph TD\n    A[Start] --&gt; B[End]\n    %% comment</code></pre>"), html)
+        XCTAssertTrue(html.contains("<pre><code>indented_code()\n# not a heading</code></pre>"), html)
+        XCTAssertFalse(html.contains("<h1>"), html)
+        XCTAssertFalse(html.contains("<ul>"), html)
+
+        XCTAssertTrue(compiled.plainText.contains("# Comment should stay verbatim"))
+        XCTAssertTrue(compiled.plainText.contains("A[Start] --> B[End]"))
+        XCTAssertTrue(compiled.plainText.contains("indented_code()"))
+
+        let nsAttr = compiled.attributedString.string as NSString
+        let mermaidRange = nsAttr.range(of: "graph TD")
+        XCTAssertNotEqual(mermaidRange.location, NSNotFound)
+        let codeFont = try XCTUnwrap(compiled.attributedString.attribute(.font, at: mermaidRange.location, effectiveRange: nil) as? NSFont)
+        XCTAssertTrue(codeFont.fontDescriptor.symbolicTraits.contains(.monoSpace))
+        XCTAssertNotNil(compiled.attributedString.attribute(.backgroundColor, at: mermaidRange.location, effectiveRange: nil))
+    }
+
+    func testGFMPipeTableRendersTextTableSemanticHTMLAndTabSeparatedPlainText() throws {
+        let markdown = """
+        | Name | Status | Score |
+        | :--- | :---: | ---: |
+        | **Alpha** | `ok` | 99 |
+        | Beta | pending | 42 |
+        """
+        let compiled = MarkdownRichTextCompiler.compile(markdown)
+        let html = try XCTUnwrap(String(bytes: compiled.html, encoding: .utf8))
+
+        XCTAssertTrue(html.contains("<table>"), html)
+        XCTAssertTrue(html.contains("<thead><tr><th style=\"text-align:left\">Name</th><th style=\"text-align:center\">Status</th><th style=\"text-align:right\">Score</th></tr></thead>"), html)
+        XCTAssertTrue(html.contains("<tbody><tr><td style=\"text-align:left\"><strong>Alpha</strong></td><td style=\"text-align:center\"><code>ok</code></td><td style=\"text-align:right\">99</td></tr><tr><td style=\"text-align:left\">Beta</td><td style=\"text-align:center\">pending</td><td style=\"text-align:right\">42</td></tr></tbody></table>"), html)
+
+        XCTAssertEqual(
+            compiled.plainText,
+            "Name\tStatus\tScore\nAlpha\tok\t99\nBeta\tpending\t42"
+        )
+
+        // Verify NSTextTableBlock is present in NSAttributedString.
+        var foundTextTable = false
+        compiled.attributedString.enumerateAttribute(
+            .paragraphStyle,
+            in: NSRange(location: 0, length: compiled.attributedString.length),
+            options: []
+        ) { value, _, stop in
+            if let style = value as? NSParagraphStyle,
+               style.textBlocks.contains(where: { $0 is NSTextTableBlock }) {
+                foundTextTable = true
+                stop.pointee = true
+            }
+        }
+        XCTAssertTrue(foundTextTable, "Expected NSTextTableBlock in attributedString for GFM table")
+
+        let preview = MarkdownRichTextCompiler.compilePreview(markdown)
+        XCTAssertEqual(preview.plainText, compiled.plainText)
+        XCTAssertEqual(preview.attributedString, compiled.attributedString)
+        XCTAssertEqual(MarkdownRichTextCompiler.compilePlainText(markdown), compiled.plainText)
+    }
+
+    func testNestedListsAndGFMTaskListsPreserveDepthAndCheckboxes() throws {
+        let markdown = """
+        - Parent item
+          - Nested bullet
+            1. Deep ordered one
+            2. Deep ordered two
+        - [ ] Open task
+        - [x] Completed task
+        """
+        let compiled = MarkdownRichTextCompiler.compile(markdown)
+        let html = try XCTUnwrap(String(bytes: compiled.html, encoding: .utf8))
+
+        XCTAssertTrue(html.contains("<ul><li>Parent item"), html)
+        XCTAssertTrue(html.contains("<ul><li>Nested bullet"), html)
+        XCTAssertTrue(html.contains("<ol><li>Deep ordered one</li><li>Deep ordered two</li></ol>"), html)
+        XCTAssertTrue(html.contains("<input type=\"checkbox\" disabled> Open task"), html)
+        XCTAssertTrue(html.contains("<input type=\"checkbox\" checked disabled> Completed task"), html)
+
+        XCTAssertEqual(
+            compiled.plainText,
+            """
+            • Parent item
+              • Nested bullet
+                1. Deep ordered one
+                2. Deep ordered two
+            [ ] Open task
+            [x] Completed task
+            """
+        )
+
+        let nsAttr = compiled.attributedString.string as NSString
+        let nestedRange = nsAttr.range(of: "Nested bullet")
+        let deepRange = nsAttr.range(of: "Deep ordered one")
+        XCTAssertNotEqual(nestedRange.location, NSNotFound)
+        XCTAssertNotEqual(deepRange.location, NSNotFound)
+        let nestedStyle = try XCTUnwrap(compiled.attributedString.attribute(.paragraphStyle, at: nestedRange.location, effectiveRange: nil) as? NSParagraphStyle)
+        let deepStyle = try XCTUnwrap(compiled.attributedString.attribute(.paragraphStyle, at: deepRange.location, effectiveRange: nil) as? NSParagraphStyle)
+        XCTAssertGreaterThan(nestedStyle.firstLineHeadIndent, 0)
+        XCTAssertGreaterThan(deepStyle.firstLineHeadIndent, nestedStyle.firstLineHeadIndent)
+    }
+
+    func testThematicBreaksRenderHorizontalRuleAcrossOutputs() throws {
+        for rule in ["---", "***", "___"] {
+            let markdown = "Before\n\n\(rule)\n\nAfter"
+            let compiled = MarkdownRichTextCompiler.compile(markdown)
+            let html = try XCTUnwrap(String(bytes: compiled.html, encoding: .utf8))
+            XCTAssertTrue(html.contains("<p>Before</p><hr><p>After</p>"), "Failed for rule \(rule): \(html)")
+            XCTAssertEqual(compiled.plainText, "Before\n\n---\n\nAfter")
+            XCTAssertTrue(compiled.attributedString.string.contains("────────"))
+        }
+    }
+
+    func testReferenceLinksResolveDocumentWideAndEnforceLinkPolicy() throws {
+        let markdown = """
+        See [DevType Docs][docs] and [Blocked Link][bad].
+
+        [docs]: https://devtype.app/docs
+        [bad]: javascript:inert
+        """
+        let compiled = MarkdownRichTextCompiler.compile(markdown)
+        let html = try XCTUnwrap(String(bytes: compiled.html, encoding: .utf8))
+
+        XCTAssertEqual(compiled.plainText, "See DevType Docs and Blocked Link.")
+        XCTAssertTrue(html.contains("<a href=\"https://devtype.app/docs\">DevType Docs</a>"), html)
+        XCTAssertFalse(html.contains("javascript:"), html)
+        XCTAssertTrue(html.contains("Blocked Link"), html)
+
+        let nsAttr = compiled.attributedString.string as NSString
+        let docsRange = nsAttr.range(of: "DevType Docs")
+        let blockedRange = nsAttr.range(of: "Blocked Link")
+        XCTAssertNotEqual(docsRange.location, NSNotFound)
+        XCTAssertNotEqual(blockedRange.location, NSNotFound)
+        XCTAssertNotNil(compiled.attributedString.attribute(.link, at: docsRange.location, effectiveRange: nil))
+        XCTAssertNil(compiled.attributedString.attribute(.link, at: blockedRange.location, effectiveRange: nil))
+    }
+
+    func testAutolinksAndRawHTMLAreSanitizedAndEscaped() throws {
+        let safeAutolink = MarkdownRichTextCompiler.compile("Visit <https://example.com> now")
+        let safeHTML = try XCTUnwrap(String(bytes: safeAutolink.html, encoding: .utf8))
+        XCTAssertTrue(safeHTML.contains("<a href=\"https://example.com\">https://example.com</a>"), safeHTML)
+        XCTAssertTrue(hasLinkAttribute(in: safeAutolink.attributedString))
+
+        let unsafeAutolink = MarkdownRichTextCompiler.compile("Avoid <javascript:inert> and <file:///etc/passwd>")
+        let unsafeHTML = try XCTUnwrap(String(bytes: unsafeAutolink.html, encoding: .utf8))
+        XCTAssertFalse(unsafeHTML.contains("<a href"), unsafeHTML)
+        XCTAssertFalse(hasLinkAttribute(in: unsafeAutolink.attributedString))
+        XCTAssertTrue(unsafeAutolink.plainText.contains("javascript:inert"))
+
+        let rawHTMLDoc = """
+        <script>alert("xss")</script>
+
+        Inline <b>raw</b> tag.
+        """
+        let escapedCompiled = MarkdownRichTextCompiler.compile(rawHTMLDoc)
+        let escapedHTML = try XCTUnwrap(String(bytes: escapedCompiled.html, encoding: .utf8))
+        XCTAssertFalse(escapedHTML.contains("<script>"), escapedHTML)
+        XCTAssertFalse(escapedHTML.contains("<b>"), escapedHTML)
+        XCTAssertTrue(escapedHTML.contains("&lt;script&gt;alert(\"xss\")&lt;/script&gt;"), escapedHTML)
+        XCTAssertTrue(escapedHTML.contains("&lt;b&gt;raw&lt;/b&gt;"), escapedHTML)
+    }
+
+    func testEscapedMacroLiteralsGuardTablePipesAndLineStartBlockPrefixes() throws {
+        let pipeExpanded = MacroRenderer.expand(
+            content: "| Key | Value |\n| --- | --- |\n| note | {{clipboard}} |",
+            clipboardText: "left | right"
+        )
+        let pipeCompiled = MarkdownRichTextCompiler.compile(
+            pipeExpanded.text,
+            literalRanges: pipeExpanded.literalRanges
+        )
+        let pipeHTML = try XCTUnwrap(String(bytes: pipeCompiled.html, encoding: .utf8))
+        XCTAssertTrue(pipeHTML.contains("<td>left | right</td>"), pipeHTML)
+        XCTAssertEqual(pipeCompiled.plainText, "Key\tValue\nnote\tleft | right")
+
+        let prefixExpanded = MacroRenderer.expand(
+            content: "{{clipboard}}",
+            clipboardText: "# Not Heading\n> Not Quote\n- Not List\n1. Not Ordered"
+        )
+        let prefixCompiled = MarkdownRichTextCompiler.compile(
+            prefixExpanded.text,
+            literalRanges: prefixExpanded.literalRanges
+        )
+        let prefixHTML = try XCTUnwrap(String(bytes: prefixCompiled.html, encoding: .utf8))
+        XCTAssertFalse(prefixHTML.contains("<h1>"), prefixHTML)
+        XCTAssertFalse(prefixHTML.contains("<blockquote>"), prefixHTML)
+        XCTAssertFalse(prefixHTML.contains("<ul>"), prefixHTML)
+        XCTAssertFalse(prefixHTML.contains("<ol>"), prefixHTML)
+        XCTAssertTrue(prefixCompiled.plainText.contains("# Not Heading"))
+        XCTAssertTrue(prefixCompiled.plainText.contains("> Not Quote"))
+        XCTAssertTrue(prefixCompiled.plainText.contains("- Not List"))
+        XCTAssertTrue(prefixCompiled.plainText.contains("1. Not Ordered"))
+    }
+
+    func testParityAndMonotonicOffsetMapAcrossAllCommonMarkAndGFMConstructs() throws {
+        let fullDoc = """
+        #### Deep Heading
+
+        ```mermaid
+        graph LR
+            A --> B
+        ```
+
+        | Col A | Col B |
+        | --- | --- |
+        | one | two |
+
+        - Parent
+          - [x] Child done
+          - [ ] Child todo
+
+        ---
+
+        See [reference][ref].
+
+        [ref]: https://devtype.app
+        """
+        let full = MarkdownRichTextCompiler.compile(fullDoc)
+        let preview = MarkdownRichTextCompiler.compilePreview(fullDoc)
+        let plain = MarkdownRichTextCompiler.compilePlainText(fullDoc)
+        let standaloneMap = MarkdownRichTextCompiler.compileOffsetMap(fullDoc)
+
+        XCTAssertEqual(plain, full.plainText)
+        XCTAssertEqual(preview.plainText, full.plainText)
+        XCTAssertEqual(preview.attributedString, full.attributedString)
+        XCTAssertEqual(standaloneMap, full.offsetMap)
+
+        // Verify strict non-decreasing monotonicity and endpoint bounds across every raw UTF-16 offset.
+        let rawLen = (fullDoc as NSString).length
+        let plainLen = (full.plainText as NSString).length
+        var prev = 0
+        for rawOffset in 0...rawLen {
+            let projected = full.projectCursorOffset(rawOffset)
+            XCTAssertGreaterThanOrEqual(projected, prev, "Offset map regressed at raw UTF-16 \(rawOffset)")
+            XCTAssertLessThanOrEqual(projected, plainLen, "Offset map exceeded plainText length at \(rawOffset)")
+            prev = projected
+        }
+        XCTAssertEqual(full.projectCursorOffset(rawLen), plainLen)
+
+        // Verify exact cursor projection inside code blocks, tables, and nested task lists.
+        try assertProjectedCursor(
+            template: "```swift\nlet x = {{cursor}}1\n```",
+            expectedPlainText: "let x = 1",
+            expectedPrefixBeforeCursor: "let x = "
+        )
+        try assertProjectedCursor(
+            template: "| A | B |\n| --- | --- |\n| one | t{{cursor}}wo |",
+            expectedPlainText: "A\tB\none\ttwo",
+            expectedPrefixBeforeCursor: "A\tB\none\tt"
+        )
+        try assertProjectedCursor(
+            template: "- Parent\n  - [x] Do{{cursor}}ne",
+            expectedPlainText: "• Parent\n  [x] Done",
+            expectedPrefixBeforeCursor: "• Parent\n  [x] Do"
+        )
     }
 }
