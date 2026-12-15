@@ -175,16 +175,20 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     )
     var voiceSpeechPreviewButton: CapsuleButton?
     var voiceSpeechResetButton: CapsuleButton?
+    var speechPreviewRestartWorkItem: DispatchWorkItem?
+    let speechPreviewDebounceDelay: TimeInterval
 
     init(
         operationCenter: AsyncOperationCenter = .shared,
         onLocalizationBlockingOperationDidEnd: (() -> Void)? = nil,
         speechSynthesizer: SpeechSynthesizing = VoiceSpeechController.shared.makePreviewSynthesizer(),
+        speechPreviewDebounceDelay: TimeInterval = 0.15,
         syncedPreferencesStore: SyncedPreferencesStore = .shared
     ) {
         self.operationCenter = operationCenter
         self.onLocalizationBlockingOperationDidEnd = onLocalizationBlockingOperationDidEnd
         self.speechSynthesizer = speechSynthesizer
+        self.speechPreviewDebounceDelay = max(0, speechPreviewDebounceDelay)
         self.syncedPreferencesStore = syncedPreferencesStore
         super.init()
         wasWhisperDownloadActive = operationCenter.isRunning(.whisperModelDownload)
@@ -208,6 +212,8 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         if let syncedPreferencesListenerToken {
             syncedPreferencesStore.removeListener(syncedPreferencesListenerToken)
         }
+        speechPreviewRestartWorkItem?.cancel()
+        speechPreviewRestartWorkItem = nil
         speechSynthesizer.onSpeakingStateChanged = nil
         speechSynthesizer.stop()
         appleSpeechReadinessTask?.cancel()

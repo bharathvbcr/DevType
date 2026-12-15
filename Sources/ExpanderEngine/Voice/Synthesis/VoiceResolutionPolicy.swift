@@ -1,3 +1,4 @@
+import AVFAudio
 import Foundation
 import NaturalLanguage
 
@@ -137,11 +138,16 @@ public struct VoiceResolutionPolicy: Sendable {
     public static let shared = VoiceResolutionPolicy()
 
     private let languageDetector: any SpokenTextLanguageDetecting
+    private let defaultVoiceIdentifierProvider: @Sendable (String) -> String?
 
     public init(
-        languageDetector: any SpokenTextLanguageDetecting = NaturalLanguageSpokenTextDetector()
+        languageDetector: any SpokenTextLanguageDetecting = NaturalLanguageSpokenTextDetector(),
+        defaultVoiceIdentifierProvider: @escaping @Sendable (String) -> String? = {
+            AVSpeechSynthesisVoice(language: $0)?.identifier
+        }
     ) {
         self.languageDetector = languageDetector
+        self.defaultVoiceIdentifierProvider = defaultVoiceIdentifierProvider
     }
 
     /// Filters `candidates` to admitted built-in Apple voices and stably ranks them by `quality`
@@ -254,13 +260,16 @@ public struct VoiceResolutionPolicy: Sendable {
 
                 if let explicitMatch = admitted.first(where: { $0.identifier == trimmed }) {
                     if let detectedLanguage,
-                       !Self.languagesSharePrimarySubtag(explicitMatch.language, detectedLanguage),
-                       let routedVoice = Self.bestVoice(matchingLanguage: detectedLanguage, in: admitted) {
-                        return .success(VoiceResolutionOutcome(
-                            voice: routedVoice,
-                            reason: .languageRouted,
-                            detectedLanguage: detectedLanguage
-                        ))
+                       !Self.languagesSharePrimarySubtag(explicitMatch.language, detectedLanguage) {
+                        let nonNovelty = admitted.filter { !$0.isNoveltyVoice }
+                        let routingPool = nonNovelty.isEmpty ? admitted : nonNovelty
+                        if let routedVoice = bestVoice(matchingLanguage: detectedLanguage, in: routingPool) {
+                            return .success(VoiceResolutionOutcome(
+                                voice: routedVoice,
+                                reason: .languageRouted,
+                                detectedLanguage: detectedLanguage
+                            ))
+                        }
                     }
                     return .success(VoiceResolutionOutcome(
                         voice: explicitMatch,
@@ -270,7 +279,7 @@ public struct VoiceResolutionPolicy: Sendable {
                 }
 
                 // Syntactically valid `com.apple.` voice is no longer installed: fall back cleanly.
-                guard let fallbackVoice = Self.selectBestVoice(
+                guard let fallbackVoice = selectBestVoice(
                     detectedLanguage: detectedLanguage,
                     preferredLanguage: preferredLanguage,
                     from: admitted
@@ -287,7 +296,7 @@ public struct VoiceResolutionPolicy: Sendable {
             }
         }
 
-        guard let selectedVoice = Self.selectBestVoice(
+        guard let selectedVoice = selectBestVoice(
             detectedLanguage: detectedLanguage,
             preferredLanguage: preferredLanguage,
             from: admitted
@@ -309,6 +318,9 @@ public struct VoiceResolutionPolicy: Sendable {
     ) -> [SynthesisVoiceCandidate] {
         voices.enumerated()
             .sorted { lhs, rhs in
+                if lhs.element.isNoveltyVoice != rhs.element.isNoveltyVoice {
+                    return !lhs.element.isNoveltyVoice
+                }
                 if lhs.element.quality != rhs.element.quality {
                     return lhs.element.quality > rhs.element.quality
                 }
@@ -317,60 +329,177 @@ public struct VoiceResolutionPolicy: Sendable {
             .map(\.element)
     }
 
-    private static func selectBestVoice(
+    private func selectBestVoice(
         detectedLanguage: String?,
         preferredLanguage: String,
         from admitted: [SynthesisVoiceCandidate]
     ) -> SynthesisVoiceCandidate? {
         guard !admitted.isEmpty else { return nil }
 
+        let nonNovelty = admitted.filter { !$0.isNoveltyVoice }
+        let pool = nonNovelty.isEmpty ? admitted : nonNovelty
+
         if let detectedLanguage,
-           let detectedMatch = bestVoice(matchingLanguage: detectedLanguage, in: admitted) {
+           let detectedMatch = bestVoice(matchingLanguage: detectedLanguage, in: pool) {
             return detectedMatch
         }
 
-        if let preferredMatch = bestVoice(matchingLanguage: preferredLanguage, in: admitted) {
+        if let preferredMatch = bestVoice(matchingLanguage: preferredLanguage, in: pool) {
             return preferredMatch
         }
 
-        if let englishMatch = bestVoice(matchingLanguage: "en", in: admitted) {
+        if let englishMatch = bestVoice(matchingLanguage: "en", in: pool) {
             return englishMatch
         }
 
-        return admitted[0]
+        return pool[0]
     }
 
-    private static func bestVoice(
+    private func bestVoice(
         matchingLanguage language: String,
         in rankedAdmitted: [SynthesisVoiceCandidate]
     ) -> SynthesisVoiceCandidate? {
-        let normalizedTarget = normalizeLanguageTag(language)
+        let normalizedTarget = Self.normalizeLanguageTag(language)
         guard !normalizedTarget.isEmpty else { return nil }
 
-        if let exactMatch = rankedAdmitted.first(where: {
-            normalizeLanguageTag($0.language) == normalizedTarget
-        }) {
-            return exactMatch
+        let exactMatches = rankedAdmitted.filter {
+            Self.normalizeLanguageTag($0.language) == normalizedTarget
+        }
+        if !exactMatches.isEmpty {
+            return preferredVoice(forLanguage: normalizedTarget, among: exactMatches)
         }
 
-        let targetPrimary = primaryLanguageSubtag(fromNormalized: normalizedTarget)
+        if let mappedTags = Self.scriptMappedLanguageTags(forNormalized: normalizedTarget) {
+            for tag in mappedTags {
+                let tagMatches = rankedAdmitted.filter {
+                    Self.normalizeLanguageTag($0.language) == tag
+                }
+                if !tagMatches.isEmpty {
+                    return preferredVoice(
+                        forLanguage: tag,
+                        fallbackQueryLanguage: normalizedTarget,
+                        among: tagMatches
+                    )
+                }
+            }
+        }
+
+        let targetPrimary = Self.primaryLanguageSubtag(fromNormalized: normalizedTarget)
         guard !targetPrimary.isEmpty else { return nil }
 
-        return rankedAdmitted.first {
-            primaryLanguageSubtag(fromNormalized: normalizeLanguageTag($0.language)) == targetPrimary
+        let primaryMatches = rankedAdmitted.filter {
+            Self.primaryLanguageSubtag(fromNormalized: Self.normalizeLanguageTag($0.language)) == targetPrimary
         }
+        if !primaryMatches.isEmpty {
+            return preferredVoice(forLanguage: normalizedTarget, among: primaryMatches)
+        }
+
+        return nil
+    }
+
+    private func preferredVoice(
+        forLanguage queryLanguage: String,
+        fallbackQueryLanguage: String? = nil,
+        among matches: [SynthesisVoiceCandidate]
+    ) -> SynthesisVoiceCandidate {
+        let topCandidate = matches[0]
+        let queries = [queryLanguage, fallbackQueryLanguage, topCandidate.language].compactMap { $0 }
+        var seenQueries = Set<String>()
+        for query in queries where seenQueries.insert(query).inserted {
+            if let defaultID = defaultVoiceIdentifierProvider(query),
+               let defaultMatch = matches.first(where: { $0.identifier == defaultID }),
+               !defaultMatch.isNoveltyVoice,
+               defaultMatch.quality >= topCandidate.quality {
+                return defaultMatch
+            }
+        }
+        return topCandidate
+    }
+
+    private static func scriptMappedLanguageTags(forNormalized tag: String) -> [String]? {
+        if tag == "zh-hans" || tag.hasPrefix("zh-hans-") {
+            return ["zh-cn", "zh-sg"]
+        }
+        if tag == "zh-hant" || tag.hasPrefix("zh-hant-") {
+            return ["zh-tw", "zh-hk", "zh-mo"]
+        }
+        return nil
+    }
+
+    private static func chineseDialectGroup(forNormalized tag: String) -> String? {
+        let subtags = tag.split(separator: "-").map(String.init)
+        guard subtags.first == "zh" else { return nil }
+        let rest = Set(subtags.dropFirst())
+        if rest.contains("hk") || rest.contains("mo") || rest.contains("yue") {
+            return "cantonese"
+        }
+        if rest.contains("hans") || rest.contains("cn") || rest.contains("sg") {
+            return "simplified"
+        }
+        if rest.contains("hant") || rest.contains("tw") {
+            return "traditional"
+        }
+        return nil
     }
 
     private static func languagesSharePrimarySubtag(_ lhs: String, _ rhs: String) -> Bool {
-        let left = primaryLanguageSubtag(fromNormalized: normalizeLanguageTag(lhs))
-        let right = primaryLanguageSubtag(fromNormalized: normalizeLanguageTag(rhs))
-        return !left.isEmpty && left == right
+        let normalizedLeft = normalizeLanguageTag(lhs)
+        let normalizedRight = normalizeLanguageTag(rhs)
+        let left = primaryLanguageSubtag(fromNormalized: normalizedLeft)
+        let right = primaryLanguageSubtag(fromNormalized: normalizedRight)
+        guard !left.isEmpty, left == right else { return false }
+        if left == "zh",
+           let leftGroup = chineseDialectGroup(forNormalized: normalizedLeft),
+           let rightGroup = chineseDialectGroup(forNormalized: normalizedRight) {
+            return leftGroup == rightGroup
+        }
+        return true
     }
 
     private static func normalizeLanguageTag(_ tag: String) -> String {
-        tag.trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "_", with: "-")
-            .lowercased()
+        let trimmed = tag.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty else { return "" }
+
+        let basePart: String
+        let keywordPart: Substring?
+        if let atIndex = trimmed.firstIndex(of: "@") {
+            basePart = String(trimmed[..<atIndex])
+            keywordPart = trimmed[trimmed.index(after: atIndex)...]
+        } else {
+            basePart = trimmed
+            keywordPart = nil
+        }
+
+        let normalizedBase = basePart.replacingOccurrences(of: "_", with: "-")
+        guard !normalizedBase.isEmpty else { return "" }
+
+        if let keywordPart, !hasRegionSubtag(inNormalized: normalizedBase),
+           let region = extractRegionKeyword(from: keywordPart) {
+            return "\(normalizedBase)-\(region)"
+        }
+        return normalizedBase
+    }
+
+    private static func hasRegionSubtag(inNormalized tag: String) -> Bool {
+        let subtags = tag.split(separator: "-")
+        return subtags.dropFirst().contains { subtag in
+            (subtag.count == 2 && subtag.allSatisfy { $0.isASCII && $0.isLetter })
+                || (subtag.count == 3 && subtag.allSatisfy { $0.isASCII && $0.isNumber })
+        }
+    }
+
+    private static func extractRegionKeyword(from keywords: Substring) -> String? {
+        for entry in keywords.split(separator: ";") {
+            let trimmedEntry = entry.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmedEntry.hasPrefix("rg=") else { continue }
+            let value = trimmedEntry.dropFirst(3)
+            guard value.count == 6, value.hasSuffix("zzzz") else { continue }
+            let region = value.prefix(2)
+            if region.allSatisfy({ $0.isASCII && $0.isLetter }) {
+                return String(region)
+            }
+        }
+        return nil
     }
 
     private static func primaryLanguageSubtag(fromNormalized tag: String) -> String {
