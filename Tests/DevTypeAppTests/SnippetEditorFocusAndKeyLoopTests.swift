@@ -777,4 +777,51 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
         XCTAssertTrue(resumedLoop.contains(where: { $0 === triggerField }))
         XCTAssertTrue(resumedLoop.contains(where: { $0 === saveButton }))
     }
+
+    func testConflictResolverRowCallbacksCoalesceIntoOneKeyViewLoopRebuild() throws {
+        let previousDetection = SnippetStore.isConflictDetectionEnabled
+        SnippetStore.isConflictDetectionEnabled = true
+        defer { SnippetStore.isConflictDetectionEnabled = previousDetection }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-conflict-coalesce-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = SnippetStore(fileURL: tempDir.appendingPathComponent("snippets.json"))
+        var snippets: [SnippetModel] = []
+        for index in 0..<40 {
+            snippets.append(SnippetModel(title: "A\(index)", triggerKeyword: ":dup\(index)", replacementText: "one"))
+            snippets.append(SnippetModel(title: "B\(index)", triggerKeyword: ":dup\(index)", replacementText: "two"))
+        }
+        XCTAssertTrue(store.saveGroups([SnippetGroup(name: "General", snippets: snippets)]).didSave)
+
+        let controller = SnippetConflictResolverSheet(store: store)
+        _ = controller.view
+        let rowCount = controller.numberOfRows(in: controller.tableView)
+        XCTAssertGreaterThanOrEqual(rowCount, 40)
+
+        // A reloadData pass delivers one didAdd/didRemove per visible row; each used to rebuild
+        // the whole loop (O(n^2)). They must coalesce into a single rebuild per runloop pass.
+        let before = controller.keyViewLoopRebuildCount
+        for row in 0..<rowCount {
+            controller.tableView(controller.tableView, didRemove: NSTableRowView(), forRow: row)
+            controller.tableView(controller.tableView, didAdd: NSTableRowView(), forRow: row)
+        }
+        XCTAssertEqual(controller.keyViewLoopRebuildCount, before, "row callbacks must not rebuild synchronously")
+
+        let deadline = Date().addingTimeInterval(5)
+        while controller.keyViewLoopRebuildCount == before, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertEqual(controller.keyViewLoopRebuildCount, before + 1)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(controller.keyViewLoopRebuildCount, before + 1, "exactly one coalesced rebuild")
+
+        // An explicit rebuild before the deferred one runs satisfies it.
+        controller.tableView(controller.tableView, didAdd: NSTableRowView(), forRow: 0)
+        _ = controller.rebuildKeyViewLoop()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(controller.keyViewLoopRebuildCount, before + 2)
+    }
 }

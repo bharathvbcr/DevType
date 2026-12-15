@@ -74,6 +74,10 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
     private var closeButton: CapsuleButton?
     private let resolvingSpinner = NSProgressIndicator()
     private let keyViewLoopCoordinator = KeyViewLoopCoordinator()
+    private var keyViewLoopRebuildScheduled = false
+    private var rowViewsRemovedSinceLastRebuild: [NSView] = []
+    /// Number of key-view-loop rebuilds so far; tests read it to prove row callbacks coalesce.
+    private(set) var keyViewLoopRebuildCount = 0
     private let summaryLabel = DevTypeTheme.makeLabel(
         "",
         style: .caption, weight: .medium,
@@ -199,12 +203,20 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
 
     @discardableResult
     func rebuildKeyViewLoop(in window: NSWindow? = nil, excluding excludedView: NSView? = nil) -> [NSView] {
+        // Any rebuild satisfies a pending coalesced one; rows removed since the last rebuild stay out.
+        keyViewLoopRebuildScheduled = false
+        keyViewLoopRebuildCount += 1
+        var excludedRowViews = rowViewsRemovedSinceLastRebuild
+        rowViewsRemovedSinceLastRebuild.removeAll()
+        if let excludedView {
+            excludedRowViews.append(excludedView)
+        }
         let headerSection: [NSView] = [closeButton].compactMap { $0 }
         var rowControls: [NSView] = []
         if !snapshot.rows.isEmpty {
             for rowIndex in 0..<tableView.numberOfRows {
                 if let rowView = tableView.view(atColumn: 0, row: rowIndex, makeIfNecessary: false) as? ConflictRowView,
-                   rowView !== excludedView {
+                   !excludedRowViews.contains(where: { $0 === rowView }) {
                     rowControls.append(contentsOf: rowView.focusableControls)
                 }
             }
@@ -382,12 +394,26 @@ final class SnippetConflictResolverSheet: NSViewController, NSTableViewDataSourc
            let conflictRowView = rowView.view(atColumn: 0) as? ConflictRowView {
             conflictRowView.setControlsEnabled(false)
         }
-        rebuildKeyViewLoop()
+        scheduleKeyViewLoopRebuild()
     }
 
     func tableView(_ tableView: NSTableView, didRemove rowView: NSTableRowView, forRow row: Int) {
-        let removedView: NSView? = rowView.numberOfColumns > 0 ? (rowView.view(atColumn: 0) as? NSView) : nil
-        rebuildKeyViewLoop(excluding: removedView)
+        if rowView.numberOfColumns > 0, let removedView = rowView.view(atColumn: 0) as? NSView {
+            rowViewsRemovedSinceLastRebuild.append(removedView)
+        }
+        scheduleKeyViewLoopRebuild()
+    }
+
+    /// `reloadData` adds and removes every visible row in one pass, and each rebuild walks every
+    /// row, so rebuilding per callback is O(n^2). Row callbacks coalesce into one rebuild on the
+    /// next main-queue turn; an explicit `rebuildKeyViewLoop` before then satisfies it.
+    private func scheduleKeyViewLoopRebuild() {
+        guard !keyViewLoopRebuildScheduled else { return }
+        keyViewLoopRebuildScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.keyViewLoopRebuildScheduled else { return }
+            self.rebuildKeyViewLoop()
+        }
     }
 
     private func makeEmptyState() -> NSView {
