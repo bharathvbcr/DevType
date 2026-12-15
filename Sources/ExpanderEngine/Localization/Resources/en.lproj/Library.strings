@@ -793,6 +793,10 @@
 "import.preview.badge.unapprovedScript" = "Unapproved Script";
 "alert.import.note.executableReview.one" = "%d executable snippet was imported as unapproved and requires review before running.";
 "alert.import.note.executableReview.other" = "%d executable snippets were imported as unapproved and require review before running.";
+"import.preview.sidecars.title" = "Also restore from package:";
+"import.preview.sidecars.mutedApps.one" = "Restore %d muted app";
+"import.preview.sidecars.mutedApps.other" = "Restore %d muted apps";
+"import.preview.sidecars.preferences" = "Restore portable preferences";
 "editor.script.badge.unapproved" = "Unapproved Script";
 "editor.script.badge.approved" = "Approved Script";
 "editor.script.trust.unapproved.title" = "Script Approval Required";

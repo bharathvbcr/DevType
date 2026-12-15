@@ -236,7 +236,8 @@ public enum DevTypeJSONImporter {
                 sourcePath: packageURL.path
             )
             try budget.consumeBytes(data.count, from: prefsURL)
-            preferences = try? JSONDecoder().decode(SyncedPreferencesSnapshot.self, from: data)
+            preferences = (try? SyncedPreferencesStore.decodeSnapshot(from: data))
+                ?? (try? JSONDecoder().decode(SyncedPreferencesSnapshot.self, from: data))
         } else {
             preferences = nil
         }
@@ -353,7 +354,8 @@ public enum DevTypeJSONImporter {
         let preferences: SyncedPreferencesSnapshot?
         if let prefsData = entriesByMemberPath[LibraryPackage.preferencesFileName],
            prefsData.count <= LibraryPackage.maxSidecarBytes {
-            preferences = try? JSONDecoder().decode(SyncedPreferencesSnapshot.self, from: prefsData)
+            preferences = (try? SyncedPreferencesStore.decodeSnapshot(from: prefsData))
+                ?? (try? JSONDecoder().decode(SyncedPreferencesSnapshot.self, from: prefsData))
         } else {
             preferences = nil
         }

@@ -760,6 +760,9 @@
 "import.preview.filter.needsReview" = "검토 필요";
 "import.preview.badge.unapprovedScript" = "미승인 스크립트";
 "alert.import.note.executableReview.other" = "실행 가능한 스니펫 %d개가 미승인 상태로 가져와졌습니다. 실행하기 전에 검토 및 승인이 필요합니다.";
+"import.preview.sidecars.title" = "패키지 설정 함께 복원:";
+"import.preview.sidecars.mutedApps.other" = "음소거된 앱 %d개 복원";
+"import.preview.sidecars.preferences" = "휴대용 환경설정 복원";
 "editor.script.badge.unapproved" = "미승인 스크립트";
 "editor.script.badge.approved" = "승인된 스크립트";
 "editor.script.trust.unapproved.title" = "스크립트 승인 필요";

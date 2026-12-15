@@ -760,6 +760,9 @@
 "import.preview.filter.needsReview" = "要確認";
 "import.preview.badge.unapprovedScript" = "未承認スクリプト";
 "alert.import.note.executableReview.other" = "%d 件の実行可能スニペットが未承認として読み込まれました。実行前に確認と承認が必要です。";
+"import.preview.sidecars.title" = "パッケージ設定も復元:";
+"import.preview.sidecars.mutedApps.other" = "ミュート中のアプリ %d 件を復元";
+"import.preview.sidecars.preferences" = "ポータブル設定を復元";
 "editor.script.badge.unapproved" = "未承認スクリプト";
 "editor.script.badge.approved" = "承認済みスクリプト";
 "editor.script.trust.unapproved.title" = "スクリプトの承認が必要です";

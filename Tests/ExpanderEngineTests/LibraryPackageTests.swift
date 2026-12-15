@@ -807,4 +807,121 @@ final class LibraryPackageTests: XCTestCase {
         XCTAssertNil(SecretSyncVault.lastKnownVaultDigest(for: pkg))
         XCTAssertFalse(SecretSyncVault.hasExternalVaultChange(in: pkg))
     }
+
+    // MARK: - 5. Package Sidecar Propagation & AppMuteStore.merge(_:)
+
+    func testPrepareImportPropagatesPackageSidecarsAndVaultNoteForDirectoryAndZip() throws {
+        let snippetA = SnippetModel(title: "Alpha", triggerKeyword: ":alpha", replacementText: "One")
+        let snippetB = SnippetModel(title: "Beta", triggerKeyword: ":beta", replacementText: "Two")
+        let groups = [SnippetGroup(name: "Backup", snippets: [snippetA, snippetB])]
+        let muted = ["com.example.AppOne", "com.example.AppTwo"]
+        let snapshot = SyncedPreferencesSnapshot(
+            expansionUndoEnabled: false,
+            appLanguageRawValue: "ja",
+            conflictDetectionEnabled: false,
+            voiceSoundFeedback: true
+        )
+        let vaultStub = Data("encrypted-vault-bytes".utf8)
+
+        let pkgURL = root.appendingPathComponent("Exported.devtype", isDirectory: true)
+        try SnippetExporter.writeDevTypePackage(
+            from: groups,
+            to: pkgURL,
+            mutedApps: muted,
+            preferences: snapshot,
+            encryptedSyncVault: vaultStub
+        )
+
+        let dirPlan = try SnippetImporter.prepareImport(from: pkgURL)
+        XCTAssertEqual(dirPlan.kind, .devTypePackage)
+        XCTAssertFalse(dirPlan.isBatchImport)
+        XCTAssertEqual(dirPlan.mutedApps, muted)
+        XCTAssertEqual(dirPlan.restorableMutedAppCount, 2)
+        XCTAssertTrue(dirPlan.hasMutedAppsSidecar)
+        XCTAssertTrue(dirPlan.hasPreferencesSidecar)
+        XCTAssertTrue(dirPlan.hasRestorableSidecars)
+        XCTAssertEqual(dirPlan.preferences?.expansionUndoEnabled, false)
+        XCTAssertEqual(dirPlan.preferences?.appLanguageRawValue, "ja")
+        XCTAssertEqual(dirPlan.preferences?.conflictDetectionEnabled, false)
+        XCTAssertEqual(dirPlan.preferences?.voiceSoundFeedback, true)
+        XCTAssertTrue(dirPlan.hasEncryptedSyncVault)
+        XCTAssertTrue(dirPlan.notes.contains(.encryptedSyncVaultNotRestored))
+
+        // Overwrite preferences.json with ISO-8601 encoding (as written by SyncedPreferencesStore)
+        // and confirm DevTypeJSONImporter still decodes it cleanly.
+        let isoPrefsData = try SyncedPreferencesStore.encodeSnapshot(snapshot)
+        try isoPrefsData.write(to: LibraryPackage.preferencesFileURL(in: pkgURL), options: .atomic)
+        let isoPlan = try SnippetImporter.prepareImport(from: pkgURL)
+        XCTAssertEqual(isoPlan.preferences?.appLanguageRawValue, "ja")
+        XCTAssertEqual(isoPlan.preferences?.voiceSoundFeedback, true)
+
+        // Remediations preserve sidecar payloads and explicit selection flags.
+        let remediated = dirPlan.applyingRemediations(
+            excludedSnippetIDs: [snippetB.id],
+            restoreMutedApps: true,
+            restorePreferences: true
+        )
+        XCTAssertEqual(remediated.snippetCount, 1)
+        XCTAssertEqual(remediated.mutedApps, muted)
+        XCTAssertEqual(remediated.preferences?.appLanguageRawValue, "ja")
+        XCTAssertTrue(remediated.hasEncryptedSyncVault)
+        XCTAssertTrue(remediated.restoreMutedApps)
+        XCTAssertTrue(remediated.restorePreferences)
+        XCTAssertFalse(remediated.isBatchImport)
+
+        // .devtype.zip round-trip also propagates sidecars and vault flag.
+        let zipURL = root.appendingPathComponent("Exported.devtype.zip")
+        try SnippetExporter.devTypePackageZipData(
+            from: groups,
+            mutedApps: muted,
+            preferences: snapshot,
+            encryptedSyncVault: vaultStub
+        ).write(to: zipURL, options: .atomic)
+
+        let zipPlan = try SnippetImporter.prepareImport(from: zipURL)
+        XCTAssertEqual(zipPlan.kind, .devTypePackage)
+        XCTAssertFalse(zipPlan.isBatchImport)
+        XCTAssertEqual(zipPlan.mutedApps, muted)
+        XCTAssertEqual(zipPlan.preferences?.appLanguageRawValue, "ja")
+        XCTAssertTrue(zipPlan.hasEncryptedSyncVault)
+        XCTAssertTrue(zipPlan.notes.contains(.encryptedSyncVaultNotRestored))
+
+        // Multi-package batch import marks isBatchImport = true even when all sources are packages.
+        let batchPlan = try SnippetImporter.prepareImport(from: [pkgURL, zipURL])
+        XCTAssertTrue(batchPlan.isBatchImport)
+        XCTAssertEqual(batchPlan.mutedApps, muted)
+        XCTAssertTrue(batchPlan.hasPreferencesSidecar)
+        XCTAssertTrue(batchPlan.hasEncryptedSyncVault)
+    }
+
+    func testAppMuteStoreMergeUnionsEntriesAndExcludesEmptyAndSelfBundleIDs() throws {
+        let muteFile = root.appendingPathComponent("muted-apps.json")
+        let store = AppMuteStore(fileURL: muteFile)
+        store.selfBundleIdentifierProvider = { "com.devtype.app" }
+        store.mute("com.example.Existing")
+
+        let added = store.merge([
+            "com.example.Existing",
+            "COM.EXAMPLE.EXISTING",
+            "  com.example.Imported  ",
+            "",
+            "   ",
+            "com.devtype.app",
+            "COM.DEVTYPE.APP",
+            "com.example.Second"
+        ])
+
+        XCTAssertEqual(added, 2)
+        XCTAssertEqual(
+            store.allMuted(),
+            ["com.example.Existing", "com.example.Imported", "com.example.Second"]
+        )
+        XCTAssertFalse(store.isMuted("com.devtype.app"))
+
+        let reloaded = AppMuteStore(fileURL: muteFile)
+        XCTAssertEqual(
+            reloaded.allMuted(),
+            ["com.example.Existing", "com.example.Imported", "com.example.Second"]
+        )
+    }
 }
