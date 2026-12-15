@@ -12,8 +12,10 @@ final class PerGroupLibraryDirectoryTests: XCTestCase {
     private var file: URL!
     private var defaultsSuite: String!
     private var defaults: UserDefaults!
+    private var previousActiveLibraryDirectory: URL?
 
     override func setUpWithError() throws {
+        previousActiveLibraryDirectory = SnippetStore.activeLibraryDirectory
         root = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("devtype-dir-lib-\(UUID().uuidString)", isDirectory: true)
         support = root.appendingPathComponent("support", isDirectory: true)
@@ -24,6 +26,8 @@ final class PerGroupLibraryDirectoryTests: XCTestCase {
     }
 
     override func tearDownWithError() throws {
+        SnippetStore.setActiveLibraryDirectory(previousActiveLibraryDirectory)
+        ImageAttachmentStore.shared.forgetAdoptedLibraryLocationForTesting()
         defaults.removePersistentDomain(forName: defaultsSuite)
         if let walker = FileManager.default.enumerator(atPath: root.path) {
             for case let relative as String in walker {
@@ -291,8 +295,8 @@ final class PerGroupLibraryDirectoryTests: XCTestCase {
         XCTAssertTrue(mergedSnippets.contains { $0.triggerKeyword == ":rem" })
 
         // Git merge conflict markers in a group file are detected and resolvable.
-        let localJSON = String(decoding: try encoder.encode(loaded[0]), as: UTF8.self)
-        let remoteJSON = String(decoding: remoteData, as: UTF8.self)
+        let localJSON = try XCTUnwrap(String(bytes: try encoder.encode(loaded[0]), encoding: .utf8))
+        let remoteJSON = try XCTUnwrap(String(bytes: remoteData, encoding: .utf8))
         let gitConflicted = "<<<<<<< HEAD\n\(localJSON)\n=======\n\(remoteJSON)\n>>>>>>> origin/main\n"
         try Data(gitConflicted.utf8).write(to: firstGroupFile)
 
@@ -392,5 +396,333 @@ final class PerGroupLibraryDirectoryTests: XCTestCase {
         let reread = LibraryDirectoryFormat.readDirectory(at: dir)
         XCTAssertTrue(reread.document?.groups.contains { $0.id == foreign.id } ?? false,
                       "The concurrently added group is read back on the next load")
+    }
+
+    // MARK: - Typed LibraryLocation & Unified Migration Coordinator
+
+    func testLibraryLocationResolvesAllThreeLayoutsAccurately() throws {
+        let fm = FileManager.default
+
+        // 1. Monolithic JSON file
+        let looseDir = root.appendingPathComponent("LooseSync", isDirectory: true)
+        try fm.createDirectory(at: looseDir, withIntermediateDirectories: true)
+        let looseFile = looseDir.appendingPathComponent("snippets.json")
+        let monoLocation = LibraryLocation.resolve(from: looseFile)
+        XCTAssertEqual(monoLocation, .monolithicFile(looseFile))
+        XCTAssertEqual(monoLocation.storageURL, looseFile)
+        XCTAssertEqual(monoLocation.rootDirectory.standardizedFileURL, looseDir.standardizedFileURL)
+        XCTAssertEqual(
+            monoLocation.imagesDirectory.standardizedFileURL,
+            looseDir.appendingPathComponent("Images", isDirectory: true).standardizedFileURL
+        )
+        XCTAssertNil(monoLocation.packageURL)
+        XCTAssertEqual(monoLocation.persistedPath, looseFile.path)
+        XCTAssertFalse(monoLocation.isDirectory)
+        XCTAssertFalse(monoLocation.isPackage)
+
+        // 2. .devtype package (resolved from both package URL and inner snippets.json URL)
+        let pkgParent = root.appendingPathComponent("PackageParent", isDirectory: true)
+        try fm.createDirectory(at: pkgParent, withIntermediateDirectories: true)
+        let pkgURL = LibraryPackage.packageURL(in: pkgParent)
+        try LibraryPackage.ensurePackageStructure(at: pkgURL)
+        let pkgSnippets = LibraryPackage.snippetsFileURL(in: pkgURL)
+
+        let fromPkg = LibraryLocation.resolve(from: pkgURL)
+        let fromInnerFile = LibraryLocation.resolve(from: pkgSnippets)
+        XCTAssertEqual(fromPkg, .package(packageURL: pkgURL))
+        XCTAssertEqual(fromInnerFile, .package(packageURL: pkgURL))
+        XCTAssertEqual(fromPkg.storageURL.standardizedFileURL, pkgSnippets.standardizedFileURL)
+        XCTAssertEqual(fromPkg.rootDirectory.standardizedFileURL, pkgURL.standardizedFileURL)
+        XCTAssertEqual(
+            fromPkg.imagesDirectory.standardizedFileURL,
+            LibraryPackage.imagesDirectoryURL(in: pkgURL).standardizedFileURL
+        )
+        XCTAssertEqual(fromPkg.packageURL?.standardizedFileURL, pkgURL.standardizedFileURL)
+        XCTAssertEqual(fromPkg.persistedPath, pkgSnippets.path)
+        XCTAssertFalse(fromPkg.isDirectory)
+        XCTAssertTrue(fromPkg.isPackage)
+
+        // 3. Per-group directory library
+        let dirLib = root.appendingPathComponent("PerGroupLib", isDirectory: true)
+        _ = try LibraryDirectoryFormat.writeDirectory(
+            at: dirLib,
+            document: SnippetDocument(groups: sampleGroups())
+        )
+        let dirLocation = LibraryLocation.resolve(from: dirLib)
+        XCTAssertEqual(dirLocation, .directory(dirLib))
+        XCTAssertEqual(dirLocation.storageURL.standardizedFileURL, dirLib.standardizedFileURL)
+        XCTAssertEqual(dirLocation.rootDirectory.standardizedFileURL, dirLib.standardizedFileURL)
+        XCTAssertEqual(
+            dirLocation.imagesDirectory.standardizedFileURL,
+            dirLib.appendingPathComponent("Images", isDirectory: true).standardizedFileURL
+        )
+        XCTAssertNil(dirLocation.packageURL)
+        XCTAssertEqual(dirLocation.persistedPath, dirLib.path)
+        XCTAssertTrue(dirLocation.isDirectory)
+        XCTAssertFalse(dirLocation.isPackage)
+    }
+
+    func testDirectoryLibraryStartupAndImageAdoptionUseLibraryDirInsteadOfParent() throws {
+        let dirLib = root.appendingPathComponent("SyncedDirLib", isDirectory: true)
+        _ = try LibraryDirectoryFormat.writeDirectory(
+            at: dirLib,
+            document: SnippetDocument(groups: sampleGroups())
+        )
+        defaults.set(dirLib.path, forKey: SnippetStore.DeviceStateKey.storeLocationPath)
+
+        let resolved = SnippetStore.resolveLocation(environment: [:], defaults: defaults)
+        XCTAssertTrue(resolved.expectsExistingLibrary)
+        XCTAssertEqual(resolved.libraryLocation, .directory(dirLib))
+        XCTAssertEqual(resolved.fileURL.standardizedFileURL, dirLib.standardizedFileURL)
+
+        let store = SnippetStore(
+            location: resolved,
+            deviceDefaults: defaults,
+            localSupportDirectory: support,
+            watcherFactory: { _ in nil }
+        )
+        XCTAssertEqual(store.activeLibraryLocation, .directory(dirLib))
+        XCTAssertEqual(
+            SnippetStore.activeLibraryDirectory?.standardizedFileURL,
+            dirLib.standardizedFileURL,
+            "Startup on a directory library must point activeLibraryDirectory at the library folder, not its parent"
+        )
+
+        let expectedImagesDir = dirLib.appendingPathComponent("Images", isDirectory: true)
+        let isolatedImageStore = ImageAttachmentStore(adoptedDirectory: support.appendingPathComponent("Images", isDirectory: true))
+        isolatedImageStore.adoptLibraryLocation(dirLib, migrate: false)
+        XCTAssertEqual(
+            isolatedImageStore.imagesDirectory.standardizedFileURL,
+            expectedImagesDir.standardizedFileURL,
+            "Raw-URL adoptLibraryLocation must resolve directory libraries to <libraryDir>/Images"
+        )
+
+        let typedImageStore = ImageAttachmentStore(adoptedDirectory: support.appendingPathComponent("Images", isDirectory: true))
+        typedImageStore.adoptLibraryLocation(.directory(dirLib), migrate: false)
+        XCTAssertEqual(
+            typedImageStore.imagesDirectory.standardizedFileURL,
+            expectedImagesDir.standardizedFileURL
+        )
+    }
+
+    func testMigrateDefaultLocalLibraryPersistsPathCopiesImagesAndReopensOnRelaunch() throws {
+        let fm = FileManager.default
+        let sourceImages = support.appendingPathComponent("Images", isDirectory: true)
+        try fm.createDirectory(at: sourceImages, withIntermediateDirectories: true)
+        let imagePayload = Data("png-attachment-bytes".utf8)
+        try imagePayload.write(to: sourceImages.appendingPathComponent("badge.png"))
+
+        let store = makeStore(expectsExisting: false)
+        var groups = sampleGroups()
+        groups[0].snippets.append(
+            SnippetModel(title: "Badge", triggerKeyword: ":badge", replacementText: "", imagePath: "badge.png")
+        )
+        XCTAssertTrue(store.saveGroups(groups).didSave)
+        let originalBytes = try Data(contentsOf: file)
+
+        let imageStore = ImageAttachmentStore(adoptedDirectory: sourceImages)
+        let targetDir = root.appendingPathComponent("MigratedDirLib", isDirectory: true)
+        let migration = store.migrateToDirectoryLibrary(at: targetDir, imageStore: imageStore)
+
+        XCTAssertTrue(migration.success, migration.message ?? "Migration failed")
+        XCTAssertEqual(migration.directoryURL?.standardizedFileURL, targetDir.standardizedFileURL)
+        XCTAssertNotNil(migration.preMigrationBackupURL)
+        XCTAssertEqual(try Data(contentsOf: file), originalBytes, "Original snippets.json must remain intact")
+        XCTAssertTrue(store.isUsingConfiguredLocation, "Migrated default library must set expectsExistingLibrary")
+        XCTAssertEqual(store.activeLibraryLocation, .directory(targetDir))
+        XCTAssertEqual(
+            SnippetStore.activeLibraryDirectory?.standardizedFileURL,
+            targetDir.standardizedFileURL
+        )
+        XCTAssertEqual(
+            defaults.string(forKey: SnippetStore.DeviceStateKey.storeLocationPath),
+            targetDir.path,
+            "Migrating a default local library must persist targetDir.path for relaunch"
+        )
+
+        let targetImages = targetDir.appendingPathComponent("Images", isDirectory: true)
+        XCTAssertEqual(
+            imageStore.imagesDirectory.standardizedFileURL,
+            targetImages.standardizedFileURL,
+            "ImageAttachmentStore must adopt <targetDir>/Images after migration"
+        )
+        XCTAssertEqual(
+            try Data(contentsOf: targetImages.appendingPathComponent("badge.png")),
+            imagePayload
+        )
+
+        // Relaunch via resolveLocation(defaults:) must reopen the directory library.
+        let relaunchedLocation = SnippetStore.resolveLocation(environment: [:], defaults: defaults)
+        XCTAssertTrue(relaunchedLocation.expectsExistingLibrary)
+        XCTAssertEqual(relaunchedLocation.libraryLocation, .directory(targetDir))
+        let relaunchedStore = SnippetStore(
+            location: relaunchedLocation,
+            deviceDefaults: defaults,
+            localSupportDirectory: support,
+            watcherFactory: { _ in nil }
+        )
+        XCTAssertEqual(relaunchedStore.layoutMode, .directory)
+        XCTAssertTrue(relaunchedStore.loadGroups().flatMap(\.snippets).contains { $0.triggerKeyword == ":badge" })
+    }
+
+    func testLinkSaveAsAndStopSyncingDirectoryLibraryPreservesImagesInExpectedLocations() throws {
+        let fm = FileManager.default
+        let syncedDir = root.appendingPathComponent("CloudDirLib", isDirectory: true)
+        let syncedGroups = [
+            SnippetGroup(name: "Docs", snippets: [
+                SnippetModel(title: "Diagram", triggerKeyword: ":diag", replacementText: "", imagePath: "diagram.png")
+            ])
+        ]
+        _ = try LibraryDirectoryFormat.writeDirectory(
+            at: syncedDir,
+            document: SnippetDocument(groups: syncedGroups)
+        )
+        let syncedImages = syncedDir.appendingPathComponent("Images", isDirectory: true)
+        try fm.createDirectory(at: syncedImages, withIntermediateDirectories: true)
+        let diagramPayload = Data("diagram-bytes".utf8)
+        try diagramPayload.write(to: syncedImages.appendingPathComponent("diagram.png"))
+
+        let store = makeStore(expectsExisting: false)
+        XCTAssertTrue(store.saveGroups(sampleGroups()).didSave)
+        let imageStore = ImageAttachmentStore(
+            adoptedDirectory: support.appendingPathComponent("Images", isDirectory: true)
+        )
+
+        // 1. Link the directory library
+        let linkDone = expectation(description: "link directory library")
+        var linkResult: SnippetStore.RelocationResult?
+        store.linkToSnippetsAsync(at: syncedDir, imageStore: imageStore) { result in
+            linkResult = result
+            linkDone.fulfill()
+        }
+        wait(for: [linkDone], timeout: 5.0)
+
+        let linked = try XCTUnwrap(linkResult)
+        XCTAssertTrue(linked.success, linked.message ?? "Link failed")
+        XCTAssertEqual(store.activeLibraryLocation, .directory(syncedDir))
+        XCTAssertEqual(
+            SnippetStore.activeLibraryDirectory?.standardizedFileURL,
+            syncedDir.standardizedFileURL
+        )
+        XCTAssertEqual(
+            imageStore.imagesDirectory.standardizedFileURL,
+            syncedImages.standardizedFileURL
+        )
+        XCTAssertEqual(
+            defaults.string(forKey: SnippetStore.DeviceStateKey.storeLocationPath),
+            syncedDir.path
+        )
+
+        // 2. Save As from active directory library into a .devtype package
+        let pkgParent = root.appendingPathComponent("CloudPackages", isDirectory: true)
+        try fm.createDirectory(at: pkgParent, withIntermediateDirectories: true)
+        let saveAsDone = expectation(description: "save directory library as package")
+        var saveAsResult: SnippetStore.RelocationResult?
+        store.saveSnippetsAsAsync(toDirectory: pkgParent, imageStore: imageStore) { result in
+            saveAsResult = result
+            saveAsDone.fulfill()
+        }
+        wait(for: [saveAsDone], timeout: 5.0)
+
+        let savedAs = try XCTUnwrap(saveAsResult)
+        XCTAssertTrue(savedAs.success, savedAs.message ?? "Save As failed")
+        let expectedPkg = LibraryPackage.packageURL(in: pkgParent)
+        let expectedPkgImages = LibraryPackage.imagesDirectoryURL(in: expectedPkg)
+        XCTAssertEqual(store.activeLibraryLocation, .package(packageURL: expectedPkg))
+        XCTAssertEqual(
+            imageStore.imagesDirectory.standardizedFileURL,
+            expectedPkgImages.standardizedFileURL
+        )
+        XCTAssertEqual(
+            try Data(contentsOf: expectedPkgImages.appendingPathComponent("diagram.png")),
+            diagramPayload
+        )
+
+        // 3. Re-link to the directory library, then Stop Syncing back to local default
+        let relinkDone = expectation(description: "relink directory library")
+        store.linkToSnippetsAsync(at: syncedDir, imageStore: imageStore) { _ in
+            relinkDone.fulfill()
+        }
+        wait(for: [relinkDone], timeout: 5.0)
+
+        let stopDone = expectation(description: "stop syncing directory library")
+        var stopResult: SnippetStore.RelocationResult?
+        store.stopSyncingAsync(imageStore: imageStore) { result in
+            stopResult = result
+            stopDone.fulfill()
+        }
+        wait(for: [stopDone], timeout: 5.0)
+
+        let stopped = try XCTUnwrap(stopResult)
+        XCTAssertTrue(stopped.success, stopped.message ?? "Stop Syncing failed")
+        XCTAssertNil(defaults.string(forKey: SnippetStore.DeviceStateKey.storeLocationPath))
+        let localImages = support.appendingPathComponent("Images", isDirectory: true)
+        XCTAssertEqual(
+            imageStore.imagesDirectory.standardizedFileURL,
+            localImages.standardizedFileURL
+        )
+        XCTAssertEqual(
+            try Data(contentsOf: localImages.appendingPathComponent("diagram.png")),
+            diagramPayload
+        )
+    }
+
+    func testMigrateToDirectoryLibraryRollsBackStagedImagesOnStagingOrVerificationFailure() throws {
+        let fm = FileManager.default
+        let sourceImages = support.appendingPathComponent("Images", isDirectory: true)
+        try fm.createDirectory(at: sourceImages, withIntermediateDirectories: true)
+        try Data("first-img".utf8).write(to: sourceImages.appendingPathComponent("a.png"))
+        try Data("second-img".utf8).write(to: sourceImages.appendingPathComponent("b.png"))
+
+        let store = makeStore(expectsExisting: false)
+        XCTAssertTrue(store.saveGroups(sampleGroups()).didSave)
+        let originalData = try Data(contentsOf: file)
+        let imageStore = ImageAttachmentStore(adoptedDirectory: sourceImages)
+
+        enum StagingFailure: Error { case diskFull }
+
+        // A. Rollback when staging an image fails mid-copy
+        let stagingFailDir = root.appendingPathComponent("StageFailLib", isDirectory: true)
+        let stagingFailure = store.migrateToDirectoryLibrary(
+            at: stagingFailDir,
+            imageStore: imageStore,
+            imageStager: { src, dst in
+                if src.lastPathComponent == "b.png" {
+                    throw StagingFailure.diskFull
+                }
+                try fm.copyItem(at: src, to: dst)
+            }
+        )
+        XCTAssertFalse(stagingFailure.success)
+        XCTAssertNil(stagingFailure.directoryURL)
+        XCTAssertFalse(
+            fm.fileExists(atPath: stagingFailDir.appendingPathComponent("Images/a.png").path),
+            "Partially staged images must be rolled back on copy failure"
+        )
+        XCTAssertNil(defaults.string(forKey: SnippetStore.DeviceStateKey.storeLocationPath))
+        XCTAssertEqual(store.layoutMode, .monolithicFile)
+        XCTAssertEqual(imageStore.imagesDirectory.standardizedFileURL, sourceImages.standardizedFileURL)
+        XCTAssertEqual(try Data(contentsOf: file), originalData)
+
+        // B. Rollback when directory read-back verification fails
+        let verifyFailDir = root.appendingPathComponent("VerifyFailLib", isDirectory: true)
+        let verifyFailure = store.migrateToDirectoryLibrary(
+            at: verifyFailDir,
+            imageStore: imageStore,
+            verifyDirectory: { _, _ in false }
+        )
+        XCTAssertFalse(verifyFailure.success)
+        XCTAssertNil(verifyFailure.directoryURL)
+        XCTAssertFalse(
+            fm.fileExists(atPath: verifyFailDir.appendingPathComponent("Images/a.png").path),
+            "Staged target images must be rolled back when directory verification fails"
+        )
+        XCTAssertFalse(
+            fm.fileExists(atPath: verifyFailDir.appendingPathComponent("Images/b.png").path)
+        )
+        XCTAssertNil(defaults.string(forKey: SnippetStore.DeviceStateKey.storeLocationPath))
+        XCTAssertEqual(store.layoutMode, .monolithicFile)
+        XCTAssertEqual(imageStore.imagesDirectory.standardizedFileURL, sourceImages.standardizedFileURL)
+        XCTAssertEqual(try Data(contentsOf: file), originalData)
     }
 }

@@ -30,7 +30,7 @@ extension SnippetStore {
             // Reentrancy guard: an apply in flight is generating these events itself.
             guard isCurrent, !applying else { return }
 
-            if LibraryPackage.isPackageURL(self.fileURL.deletingLastPathComponent()) {
+            if self.libraryLocation.packageURL != nil {
                 AppMuteStore.shared.reloadFromDisk()
                 SyncedPreferencesStore.shared.reloadFromDisk()
             }
@@ -91,7 +91,7 @@ extension SnippetStore {
         defer { rmwLock.unlock() }
 
         let loaded = Self.loadFrom(
-            Location(fileURL: fileURL, expectsExistingLibrary: expectsExistingLibrary),
+            Location(libraryLocation: libraryLocation, expectsExistingLibrary: expectsExistingLibrary),
             backups: backups
         )
         recordLoadedDigest(loaded)
@@ -178,7 +178,7 @@ extension SnippetStore {
         lock.unlock()
         invokeConcurrencyProbe(\.externalReloadDidAdopt)
 
-        if LibraryPackage.isPackageURL(fileURL.deletingLastPathComponent()) {
+        if libraryLocation.packageURL != nil {
             ImageAttachmentStore.shared.prefetchReferencedImages(in: loaded.groups)
         }
 

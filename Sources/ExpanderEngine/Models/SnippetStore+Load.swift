@@ -241,7 +241,7 @@ extension SnippetStore {
     /// in the cache, where orphan cleanup and listeners would read it as a deliberate wipe).
     func loadGroupsUnlockedReportingTrust() -> (groups: [SnippetGroup], trustworthy: Bool) {
         let loaded = Self.loadFrom(
-            Location(fileURL: fileURL, expectsExistingLibrary: expectsExistingLibrary),
+            Location(libraryLocation: libraryLocation, expectsExistingLibrary: expectsExistingLibrary),
             backups: backups
         )
         recordLoadedDigest(loaded)
