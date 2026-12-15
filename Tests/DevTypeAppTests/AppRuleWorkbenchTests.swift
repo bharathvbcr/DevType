@@ -134,10 +134,70 @@ final class AppRuleWorkbenchTests: XCTestCase {
         XCTAssertFalse(muteStore.isMuted("com.apple.Notes"))
     }
 
+    /// Integration of #333 and #345: approved global mutes are part of `commitPlan`, the single
+    /// post-commit step that also applies the package sidecars, rather than a second call site.
     func testSnippetImportFlowCommitsGlobalMutesOnlyAfterSuccessfulSave() throws {
         let source = try SourceTree.text("Sources/DevTypeAppCore/SnippetImportFlow.swift")
         XCTAssertTrue(source.contains("let committed = store.commitImport(remediatedPlan, mode: mode)"))
-        XCTAssertTrue(source.contains("if committed.summary.outcome.didSave {"))
-        XCTAssertTrue(source.contains("Self.applyApprovedGlobalMutes(from: remediatedPlan, to: .shared)"))
+        XCTAssertTrue(source.contains("guard committed.summary.outcome.didSave else {"))
+        XCTAssertTrue(source.contains("applyApprovedGlobalMutes(from: remediatedPlan, to: muteStore)"))
+        XCTAssertFalse(source.contains("Self.applyApprovedGlobalMutes(from: remediatedPlan, to: .shared)"))
+
+        let root = try makeEspansoFixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let plan = try SnippetImporter.prepareImport(from: root)
+        XCTAssertTrue(plan.approvedGlobalMuteBundleIDs.contains("com.apple.Terminal"))
+
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DevTypeMuteCommitPlan-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let suite = "devtype.apprules.commit.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        // A refused save mutes nothing.
+        let corruptSnippets = directory.appendingPathComponent("snippets.json")
+        try Data("{not-json".utf8).write(to: corruptSnippets)
+        let failMuteStore = AppMuteStore(fileURL: directory.appendingPathComponent("fail-muted-apps.json"))
+        let failed = SnippetImportFlow.commitPlan(
+            plan,
+            mode: .merge,
+            store: SnippetStore(
+                location: .init(fileURL: corruptSnippets, expectsExistingLibrary: true),
+                deviceDefaults: defaults,
+                localSupportDirectory: directory,
+                watcherFactory: { _ in nil }
+            ),
+            muteStore: failMuteStore,
+            preferencesStore: SyncedPreferencesStore(defaults: defaults, localDirectory: directory),
+            injectionPolicyStore: AppInjectionPolicyStore(
+                fileURL: directory.appendingPathComponent("fail-injection-policies.json")
+            )
+        )
+        XCTAssertFalse(failed.summary.outcome.didSave)
+        XCTAssertFalse(failMuteStore.isMuted("com.apple.Terminal"))
+
+        // A successful save applies the approved mute through the same step.
+        let goodDir = directory.appendingPathComponent("good", isDirectory: true)
+        try FileManager.default.createDirectory(at: goodDir, withIntermediateDirectories: true)
+        let muteStore = AppMuteStore(fileURL: goodDir.appendingPathComponent("muted-apps.json"))
+        let committed = SnippetImportFlow.commitPlan(
+            plan,
+            mode: .merge,
+            store: SnippetStore(
+                location: .init(fileURL: goodDir.appendingPathComponent("snippets.json"), expectsExistingLibrary: false),
+                deviceDefaults: defaults,
+                localSupportDirectory: goodDir,
+                watcherFactory: { _ in nil }
+            ),
+            muteStore: muteStore,
+            preferencesStore: SyncedPreferencesStore(defaults: defaults, localDirectory: goodDir),
+            injectionPolicyStore: AppInjectionPolicyStore(
+                fileURL: goodDir.appendingPathComponent("injection-policies.json")
+            )
+        )
+        XCTAssertTrue(committed.summary.outcome.didSave)
+        XCTAssertTrue(muteStore.isMuted("com.apple.Terminal"))
     }
 }

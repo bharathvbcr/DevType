@@ -975,7 +975,9 @@ final class SnippetOperationProgressPresentationTests: XCTestCase {
             .mutedAppsRestored(3),
             .preferencesRestored,
             .sidecarsSkipped,
-            .encryptedSyncVaultNotRestored
+            .encryptedSyncVaultNotRestored,
+            .injectionPoliciesRestored,
+            .injectionPoliciesUnreadable
         ]
 
         for language in AppLanguage.concreteCases {
@@ -992,7 +994,127 @@ final class SnippetOperationProgressPresentationTests: XCTestCase {
             let rendered = sidecarNotes.map { SnippetImportFlow.localizedNote($0, loc: loc) }
             XCTAssertTrue(rendered[0].contains("3"))
             XCTAssertTrue(rendered[3].contains("secrets.syncvault"))
+            XCTAssertTrue(rendered[5].contains("injection-policies.json"))
             XCTAssertFalse(rendered.joined().contains("alert.import.note"))
         }
+    }
+
+    /// #319 parses a package's `injection-policies.json`; #333 made package sidecars opt-in.
+    /// Delivery rules are the third sidecar: never pre-selected, in the key-view loop, and
+    /// replaced only by `commitPlan` after the snippet save succeeds.
+    func testInjectionPoliciesSidecarIsOptInAndAppliedOnlyAfterASuccessfulSave() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DevTypeInjectionSidecar-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let suite = "devtype.sidecar.policies.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let imported = AppInjectionPolicySnapshot(
+            globalPolicy: AppInjectionPolicy(backend: .unicode),
+            appPolicies: ["com.example.Imported": AppInjectionPolicy(backend: .clipboard)]
+        )
+        let pkgURL = directory.appendingPathComponent("Rules.devtype", isDirectory: true)
+        try SnippetExporter.writeDevTypePackage(
+            from: [SnippetGroup(name: "Imported", snippets: [
+                SnippetModel(title: "Greet", triggerKeyword: ":hi", replacementText: "Hello")
+            ])],
+            to: pkgURL,
+            injectionPolicies: imported
+        )
+        let basePlan = try SnippetImporter.prepareImport(from: pkgURL)
+        XCTAssertTrue(basePlan.hasInjectionPoliciesSidecar)
+        XCTAssertTrue(basePlan.hasRestorableSidecars)
+        XCTAssertFalse(basePlan.restoreInjectionPolicies)
+        XCTAssertEqual(basePlan.injectionPolicies?.appPolicies["com.example.Imported"]?.backend, .clipboard)
+
+        let sheet = SnippetImportPreviewSheet(
+            previewSet: SnippetStore.previewImportAllModes(basePlan, against: []),
+            onConfirmPlan: { _, _ in },
+            onCancel: nil
+        )
+        _ = sheet.view
+        let checkbox = try XCTUnwrap(sheet.restoreInjectionPoliciesCheckbox)
+        XCTAssertEqual(checkbox.state, .off)
+        XCTAssertFalse(sheet.currentPlan.restoreInjectionPolicies)
+        XCTAssertTrue(sheet.rebuildKeyViewLoop().contains(where: { $0 === checkbox }))
+        sheet.setRestoreInjectionPolicies(true)
+        XCTAssertEqual(checkbox.state, .on)
+        XCTAssertTrue(sheet.currentPlan.restoreInjectionPolicies)
+
+        let localDir = directory.appendingPathComponent("local-support", isDirectory: true)
+        try FileManager.default.createDirectory(at: localDir, withIntermediateDirectories: true)
+        let muteStore = AppMuteStore(fileURL: localDir.appendingPathComponent("muted-apps.json"))
+        let prefsStore = SyncedPreferencesStore(defaults: defaults, localDirectory: localDir)
+        let policyStore = AppInjectionPolicyStore(
+            fileURL: localDir.appendingPathComponent(LibraryPackage.injectionPoliciesFileName)
+        )
+        policyStore.setPolicy(AppInjectionPolicy(backend: .unicode), for: "com.example.Local")
+        let store = SnippetStore(
+            location: .init(fileURL: localDir.appendingPathComponent("snippets.json"), expectsExistingLibrary: false),
+            deviceDefaults: defaults,
+            localSupportDirectory: localDir,
+            watcherFactory: { _ in nil }
+        )
+
+        // Unchecked (the default): local rules untouched and the skip is reported.
+        let skipped = SnippetImportFlow.commitPlan(
+            basePlan,
+            mode: .merge,
+            store: store,
+            muteStore: muteStore,
+            preferencesStore: prefsStore,
+            injectionPolicyStore: policyStore
+        )
+        XCTAssertTrue(skipped.summary.outcome.didSave)
+        XCTAssertEqual(policyStore.policy(for: "com.example.Local")?.backend, .unicode)
+        XCTAssertNil(policyStore.policy(for: "com.example.Imported"))
+        XCTAssertTrue(skipped.result.notes.contains(.sidecarsSkipped))
+        XCTAssertFalse(skipped.result.notes.contains(.injectionPoliciesRestored))
+
+        let checkedPlan = basePlan.withSidecarRestoration(mutedApps: false, preferences: false, injectionPolicies: true)
+        XCTAssertTrue(checkedPlan.restoreInjectionPolicies)
+
+        // Checked but the snippet save is refused: the rules are not touched.
+        let failDir = directory.appendingPathComponent("fail-support", isDirectory: true)
+        try FileManager.default.createDirectory(at: failDir, withIntermediateDirectories: true)
+        let corruptSnippets = failDir.appendingPathComponent("snippets.json")
+        try Data("{not-json".utf8).write(to: corruptSnippets)
+        let failPolicyStore = AppInjectionPolicyStore(
+            fileURL: failDir.appendingPathComponent(LibraryPackage.injectionPoliciesFileName)
+        )
+        let failStore = SnippetStore(
+            location: .init(fileURL: corruptSnippets, expectsExistingLibrary: true),
+            deviceDefaults: defaults,
+            localSupportDirectory: failDir,
+            watcherFactory: { _ in nil }
+        )
+        let failed = SnippetImportFlow.commitPlan(
+            checkedPlan,
+            mode: .merge,
+            store: failStore,
+            muteStore: AppMuteStore(fileURL: failDir.appendingPathComponent("muted-apps.json")),
+            preferencesStore: SyncedPreferencesStore(defaults: defaults, localDirectory: failDir),
+            injectionPolicyStore: failPolicyStore
+        )
+        XCTAssertFalse(failed.summary.outcome.didSave)
+        XCTAssertEqual(failPolicyStore.currentSnapshot(), AppInjectionPolicySnapshot())
+
+        // Checked and saved: the package's rules replace the local ones.
+        let restored = SnippetImportFlow.commitPlan(
+            checkedPlan,
+            mode: .merge,
+            store: store,
+            muteStore: muteStore,
+            preferencesStore: prefsStore,
+            injectionPolicyStore: policyStore
+        )
+        XCTAssertTrue(restored.summary.outcome.didSave)
+        XCTAssertEqual(policyStore.policy(for: "com.example.Imported")?.backend, .clipboard)
+        XCTAssertNil(policyStore.policy(for: "com.example.Local"))
+        XCTAssertEqual(policyStore.globalPolicy().backend, .unicode)
+        XCTAssertTrue(restored.result.notes.contains(.injectionPoliciesRestored))
+        XCTAssertFalse(restored.result.notes.contains(.sidecarsSkipped))
     }
 }

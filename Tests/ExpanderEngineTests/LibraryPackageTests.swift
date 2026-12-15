@@ -924,4 +924,39 @@ final class LibraryPackageTests: XCTestCase {
             ["com.example.Existing", "com.example.Imported", "com.example.Second"]
         )
     }
+
+    /// #319 decoded `injection-policies.json` with `try?`, so a malformed file looked exactly like
+    /// a package without one. It is now reported as an import note.
+    func testUnreadableInjectionPoliciesSidecarIsReportedAsANoteNotSilentlyDropped() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DevTypeBadPolicies-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let pkgURL = root.appendingPathComponent("Bad.devtype", isDirectory: true)
+        try SnippetExporter.writeDevTypePackage(
+            from: [SnippetGroup(name: "G", snippets: [
+                SnippetModel(title: "A", triggerKeyword: ":a", replacementText: "a")
+            ])],
+            to: pkgURL
+        )
+        let policiesURL = LibraryPackage.injectionPoliciesFileURL(in: pkgURL)
+
+        try Data("{not json".utf8).write(to: policiesURL)
+        let malformed = try SnippetImporter.prepareImport(from: pkgURL)
+        XCTAssertNil(malformed.injectionPolicies)
+        XCTAssertFalse(malformed.hasInjectionPoliciesSidecar)
+        XCTAssertTrue(malformed.notes.contains(.injectionPoliciesUnreadable))
+
+        let future = #"{"version": 99, "globalPolicy": {"backend": "auto"}, "appPolicies": {}}"#
+        try Data(future.utf8).write(to: policiesURL)
+        XCTAssertTrue(try SnippetImporter.prepareImport(from: pkgURL).notes.contains(.injectionPoliciesUnreadable))
+
+        try AppInjectionPolicyStore.encodeSnapshot(AppInjectionPolicySnapshot(
+            appPolicies: ["com.example.A": AppInjectionPolicy(backend: .clipboard)]
+        )).write(to: policiesURL)
+        let wellFormed = try SnippetImporter.prepareImport(from: pkgURL)
+        XCTAssertEqual(wellFormed.injectionPolicies?.appPolicies["com.example.A"]?.backend, .clipboard)
+        XCTAssertFalse(wellFormed.notes.contains(.injectionPoliciesUnreadable))
+        XCTAssertFalse(wellFormed.restoreInjectionPolicies)
+    }
 }

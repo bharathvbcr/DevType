@@ -302,11 +302,7 @@ enum SnippetImportFlow {
                                     (result: SnippetImporter.ImportResult, summary: SnippetStore.ImportSummary),
                                     Error
                                 >
-                                let committed = commitPlan(remediatedPlan, mode: mode, store: store)
-                                if committed.summary.outcome.didSave {
-                                    Self.applyApprovedGlobalMutes(from: remediatedPlan, to: .shared)
-                                }
-                                outcome = .success(committed)
+                                outcome = .success(commitPlan(remediatedPlan, mode: mode, store: store))
                                 DispatchQueue.main.async {
                                     committingProgress.dismiss()
                                     operationGate.finish()
@@ -329,24 +325,30 @@ enum SnippetImportFlow {
         }
     }
 
-    /// Commits `remediatedPlan` into `store` and, only if the snippet library save succeeds,
-    /// applies any user-selected package sidecars (`muted-apps.json` and `preferences.json`).
+    /// The single post-commit step of an import. Commits `remediatedPlan` into `store` and,
+    /// only if the snippet library save succeeds, applies everything else the user approved in
+    /// the preview: the selected package sidecars (`muted-apps.json`, `preferences.json`,
+    /// `injection-policies.json`) and the Espanso app rules approved for a global mute. A
+    /// refused save changes none of them.
     internal static func commitPlan(
         _ remediatedPlan: SnippetImporter.ImportPlan,
         mode: SnippetStore.ImportMode,
         store: SnippetStore,
         muteStore: AppMuteStore = .shared,
-        preferencesStore: SyncedPreferencesStore = .shared
+        preferencesStore: SyncedPreferencesStore = .shared,
+        injectionPolicyStore: AppInjectionPolicyStore = .shared
     ) -> (result: SnippetImporter.ImportResult, summary: SnippetStore.ImportSummary) {
         let committed = store.commitImport(remediatedPlan, mode: mode)
         guard committed.summary.outcome.didSave else {
             return committed
         }
 
+        applyApprovedGlobalMutes(from: remediatedPlan, to: muteStore)
         let sidecarNotes = applySelectedSidecars(
             from: remediatedPlan,
             muteStore: muteStore,
-            preferencesStore: preferencesStore
+            preferencesStore: preferencesStore,
+            injectionPolicyStore: injectionPolicyStore
         )
         guard !sidecarNotes.isEmpty else {
             return committed
@@ -360,7 +362,8 @@ enum SnippetImportFlow {
     private static func applySelectedSidecars(
         from plan: SnippetImporter.ImportPlan,
         muteStore: AppMuteStore,
-        preferencesStore: SyncedPreferencesStore
+        preferencesStore: SyncedPreferencesStore,
+        injectionPolicyStore: AppInjectionPolicyStore
     ) -> [SnippetImporter.ImportNote] {
         var notes: [SnippetImporter.ImportNote] = []
         var skippedAnySidecar = false
@@ -383,6 +386,15 @@ enum SnippetImportFlow {
                     persistToDisk: preferencesStore.isFollowingLibraryPackage
                 )
                 notes.append(.preferencesRestored)
+            } else {
+                skippedAnySidecar = true
+            }
+        }
+
+        if plan.hasInjectionPoliciesSidecar, let injectionPolicies = plan.injectionPolicies {
+            if plan.restoreInjectionPolicies {
+                injectionPolicyStore.replaceAll(injectionPolicies)
+                notes.append(.injectionPoliciesRestored)
             } else {
                 skippedAnySidecar = true
             }
@@ -459,7 +471,7 @@ enum SnippetImportFlow {
     }
 
     /// Commits approved global `AppMuteStore` mutes from a remediated import plan.
-    /// Called strictly after `SnippetStore.commitImport` succeeds (`didSave == true`).
+    /// Called only from `commitPlan`, strictly after `SnippetStore.commitImport` succeeds.
     static func applyApprovedGlobalMutes(
         from plan: SnippetImporter.ImportPlan,
         to muteStore: AppMuteStore = .shared

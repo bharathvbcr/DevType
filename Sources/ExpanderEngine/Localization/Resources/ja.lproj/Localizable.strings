@@ -102,6 +102,8 @@
 "alert.import.note.preferencesRestored" = "ポータブル設定を復元しました。";
 "alert.import.note.sidecarsSkipped" = "選択されなかったパッケージ設定はスキップされ、ローカル設定はそのまま保持されました。";
 "alert.import.note.encryptedSyncVaultNotRestored" = "暗号化されたシークレットボールト (secrets.syncvault) は復元されませんでした。シークレットを復元するには、パッケージをリンクするかボールトのロックを個別に解除してください。";
+"alert.import.note.injectionPoliciesRestored" = "アプリ別の入力方式ルールをパッケージのルールに置き換えました。";
+"alert.import.note.injectionPoliciesUnreadable" = "パッケージのアプリ別入力方式ルール (injection-policies.json) を読み取れなかったため、インポートしませんでした。";
 "alert.import.saveFailed.title" = "インポートは保存されませんでした";
 "alert.import.saveFailed.remote" = "インポートを保存する前に、別の場所でスニペットライブラリが変更されました。ライブラリを再読み込みして変更を確認し、もう一度インポートしてください。";
 "alert.import.saveFailed.schema" = "このスニペットライブラリは新しいバージョンの DevType で作成されています。インポートする前に DevType を更新してください。";

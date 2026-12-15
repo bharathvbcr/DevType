@@ -816,6 +816,7 @@
 "import.preview.sidecars.mutedApps.one" = "Restore %d muted app";
 "import.preview.sidecars.mutedApps.other" = "Restore %d muted apps";
 "import.preview.sidecars.preferences" = "Restore portable preferences";
+"import.preview.sidecars.injectionPolicies" = "Replace per-app delivery rules";
 "editor.script.badge.unapproved" = "Unapproved Script";
 "editor.script.badge.approved" = "Approved Script";
 "editor.script.trust.unapproved.title" = "Script Approval Required";

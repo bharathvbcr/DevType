@@ -782,6 +782,7 @@
 "import.preview.sidecars.title" = "パッケージ設定も復元:";
 "import.preview.sidecars.mutedApps.other" = "ミュート中のアプリ %d 件を復元";
 "import.preview.sidecars.preferences" = "ポータブル設定を復元";
+"import.preview.sidecars.injectionPolicies" = "アプリ別の入力方式ルールを置き換える";
 "editor.script.badge.unapproved" = "未承認スクリプト";
 "editor.script.badge.approved" = "承認済みスクリプト";
 "editor.script.trust.unapproved.title" = "スクリプトの承認が必要です";

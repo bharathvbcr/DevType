@@ -179,6 +179,7 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
     internal private(set) var sidecarStrip: NSView?
     internal private(set) var restoreMutedAppsCheckbox: NSButton?
     internal private(set) var restorePreferencesCheckbox: NSButton?
+    internal private(set) var restoreInjectionPoliciesCheckbox: NSButton?
     private var countLabel: NSTextField?
     private var confirmButton: CapsuleButton?
     private let tabControl: NSSegmentedControl = DevTypeTheme.makeSegmentedControl()
@@ -201,6 +202,8 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
     private(set) var tokenRemediations: [UUID: [String: SnippetImporter.ImportRemediationAction]] = [:]
     private(set) var restoreMutedApps: Bool
     private(set) var restorePreferences: Bool
+    /// Per-app delivery rules replace the local ones wholesale, so they are never pre-selected.
+    private(set) var restoreInjectionPolicies = false
     private var hasCustomizedMutedApps = false
     private var hasCustomizedPreferences = false
     private(set) var appRuleRemediations: [UUID: SnippetImporter.AppRuleRemediation] = [:]
@@ -227,7 +230,8 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
             tokenRemediations: tokenRemediations,
             appRuleRemediations: appRuleRemediations,
             restoreMutedApps: restoreMutedApps,
-            restorePreferences: restorePreferences
+            restorePreferences: restorePreferences,
+            restoreInjectionPolicies: restoreInjectionPolicies
         )
     }
 
@@ -677,9 +681,15 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
         syncSidecarCheckboxes()
     }
 
+    func setRestoreInjectionPolicies(_ enabled: Bool) {
+        restoreInjectionPolicies = enabled && basePreviewSet.plan.hasInjectionPoliciesSidecar
+        syncSidecarCheckboxes()
+    }
+
     private func syncSidecarCheckboxes() {
         restoreMutedAppsCheckbox?.state = restoreMutedApps ? .on : .off
         restorePreferencesCheckbox?.state = restorePreferences ? .on : .off
+        restoreInjectionPoliciesCheckbox?.state = restoreInjectionPolicies ? .on : .off
     }
 
     private func makeSidecarRestoreStrip(for plan: SnippetImporter.ImportPlan) -> NSView {
@@ -733,6 +743,21 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
             arrangedViews.append(checkbox)
         }
 
+        if plan.hasInjectionPoliciesSidecar {
+            let title = loc.s("import.preview.sidecars.injectionPolicies")
+            let checkbox = NSButton(
+                checkboxWithTitle: title,
+                target: self,
+                action: #selector(injectionPoliciesCheckboxChanged(_:))
+            )
+            checkbox.dtBindFont(style: .caption, weight: .medium)
+            checkbox.state = restoreInjectionPolicies ? .on : .off
+            checkbox.setAccessibilityLabel(title)
+            checkbox.translatesAutoresizingMaskIntoConstraints = false
+            restoreInjectionPoliciesCheckbox = checkbox
+            arrangedViews.append(checkbox)
+        }
+
         let row = NSStackView(views: arrangedViews)
         row.orientation = .horizontal
         row.alignment = .centerY
@@ -756,6 +781,10 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
 
     @objc private func preferencesCheckboxChanged(_ sender: NSButton) {
         setRestorePreferences(sender.state == .on)
+    }
+
+    @objc private func injectionPoliciesCheckboxChanged(_ sender: NSButton) {
+        setRestoreInjectionPolicies(sender.state == .on)
     }
 
     private func navigateMode(by delta: Int) {
@@ -1002,7 +1031,11 @@ final class SnippetImportPreviewSheet: NSViewController, NSTableViewDataSource, 
 
     @discardableResult
     func rebuildKeyViewLoop(in window: NSWindow? = nil) -> [NSView] {
-        let sidecarSection: [NSView] = [restoreMutedAppsCheckbox, restorePreferencesCheckbox].compactMap { $0 }
+        let sidecarSection: [NSView] = [
+            restoreMutedAppsCheckbox,
+            restorePreferencesCheckbox,
+            restoreInjectionPoliciesCheckbox
+        ].compactMap { $0 }
         let toolbarSection: [NSView] = [tabControl] + filterChipBar.chipButtons
         let footerSection: [NSView] = [exportButton, restoreExcludedButton, cancelButton, confirmButton].compactMap { $0 }
         let targetWindow = window ?? (isViewLoaded ? view.window : nil)
