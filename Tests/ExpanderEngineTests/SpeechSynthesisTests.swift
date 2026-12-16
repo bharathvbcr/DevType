@@ -2721,7 +2721,7 @@ final class SpeechSynthesisTests: XCTestCase {
             "```\nafter"
         )
 
-        XCTAssertEqual(renderer.render(#"\# literal heading"#), "# literal heading")
+        XCTAssertEqual(renderer.render(##"\# literal heading"##), "# literal heading")
         XCTAssertEqual(renderer.render(#"\- literal bullet"#), "- literal bullet")
         XCTAssertEqual(renderer.render(#"Version 1\.0"#), "Version 1.0")
         XCTAssertEqual(
