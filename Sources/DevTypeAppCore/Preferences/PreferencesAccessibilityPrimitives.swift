@@ -80,6 +80,7 @@ final class AccessibleSliderRow: PreferenceRowView {
         valueLabel.alignment = .right
         valueLabel.setContentHuggingPriority(.required, for: .horizontal)
         valueLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        valueLabel.dtBindMinWidth(base: valueLabelWidth)
 
         if let titleLabel {
             addSubview(titleLabel)
@@ -92,7 +93,6 @@ final class AccessibleSliderRow: PreferenceRowView {
                 slider.widthAnchor.constraint(equalToConstant: sliderWidth ?? 190),
                 slider.centerYAnchor.constraint(equalTo: centerYAnchor),
                 slider.trailingAnchor.constraint(equalTo: valueLabel.leadingAnchor, constant: -10),
-                valueLabel.widthAnchor.constraint(equalToConstant: valueLabelWidth),
                 valueLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
                 valueLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
                 heightAnchor.constraint(greaterThanOrEqualToConstant: 26)
@@ -104,7 +104,6 @@ final class AccessibleSliderRow: PreferenceRowView {
                 slider.leadingAnchor.constraint(equalTo: leadingAnchor),
                 slider.centerYAnchor.constraint(equalTo: centerYAnchor),
                 slider.trailingAnchor.constraint(equalTo: valueLabel.leadingAnchor, constant: -10),
-                valueLabel.widthAnchor.constraint(equalToConstant: valueLabelWidth),
                 valueLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
                 valueLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
                 heightAnchor.constraint(greaterThanOrEqualToConstant: 24)
@@ -261,7 +260,8 @@ final class AccessibleInventoryRow: NSStackView {
         edgeInsets = NSEdgeInsets(top: 6, left: 10, bottom: 6, right: 10)
         translatesAutoresizingMaskIntoConstraints = false
 
-        sourceLabel.widthAnchor.constraint(equalToConstant: 76).isActive = true
+        sourceLabel.dtBindMinWidth(base: 76)
+        sourceLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         statusLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 176).isActive = true
         nameLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
         statusLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)

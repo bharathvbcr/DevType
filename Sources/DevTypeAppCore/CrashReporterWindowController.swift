@@ -90,6 +90,7 @@ final class CrashReporterWindowController: AccessibleWindowController {
     private(set) var revealButton: CapsuleButton?
     private(set) var reportIssueButton: CapsuleButton?
     private(set) var dismissButton: CapsuleButton?
+    private var actionBar: WrappingActionBarView?
 
     override var keyViewLoopSections: [[NSView]] {
         [
@@ -191,6 +192,9 @@ final class CrashReporterWindowController: AccessibleWindowController {
 
     private func buildContentView() -> NSView {
         let root = ThemedSurfaceView(background: { DevTypeTheme.windowBackground })
+        let sheetScroll = ThemedSheetScrollContainer()
+        let body = sheetScroll.bodyView
+        let footer = sheetScroll.footerView
 
         let headerView = DevTypeTheme.makeBrandHeader(
             title: loc.s("crash.header.title"),
@@ -209,7 +213,6 @@ final class CrashReporterWindowController: AccessibleWindowController {
             wrapping: true
         )
         status.translatesAutoresizingMaskIntoConstraints = false
-        status.preferredMaxLayoutWidth = 580
         statusLabel = status
 
         let exportBtn = CapsuleButton(
@@ -250,42 +253,61 @@ final class CrashReporterWindowController: AccessibleWindowController {
         dismissBtn.keyEquivalent = "\u{1b}"
         dismissButton = dismissBtn
 
-        let actionRow = NSStackView(views: [dismissBtn, reportBtn, revealBtn, exportBtn])
-        actionRow.orientation = .horizontal
-        actionRow.spacing = 8
-        actionRow.translatesAutoresizingMaskIntoConstraints = false
+        let actionRow = WrappingActionBarView(
+            buttons: [dismissBtn, reportBtn, revealBtn, exportBtn],
+            fallbackWidth: Self.defaultContentSize.width - 44
+        )
+        actionBar = actionRow
 
-        root.addSubview(headerView)
-        root.addSubview(summaryCard)
-        root.addSubview(sectionsCard)
-        root.addSubview(previewCard)
-        root.addSubview(status)
-        root.addSubview(actionRow)
+        let footerHairline = HairlineView()
+        footerHairline.translatesAutoresizingMaskIntoConstraints = false
+
+        body.addSubview(headerView)
+        body.addSubview(summaryCard)
+        body.addSubview(sectionsCard)
+        body.addSubview(previewCard)
+        body.addSubview(status)
+
+        footer.addSubview(footerHairline)
+        footer.addSubview(actionRow)
+
+        root.addSubview(sheetScroll)
 
         NSLayoutConstraint.activate([
-            headerView.topAnchor.constraint(equalTo: root.topAnchor, constant: 42),
-            headerView.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 22),
-            headerView.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -22),
+            sheetScroll.topAnchor.constraint(equalTo: root.topAnchor),
+            sheetScroll.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            sheetScroll.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            sheetScroll.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+
+            headerView.topAnchor.constraint(equalTo: body.topAnchor, constant: 42),
+            headerView.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 22),
+            headerView.trailingAnchor.constraint(lessThanOrEqualTo: body.trailingAnchor, constant: -22),
 
             summaryCard.topAnchor.constraint(equalTo: headerView.bottomAnchor, constant: 14),
-            summaryCard.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 22),
-            summaryCard.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -22),
+            summaryCard.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 22),
+            summaryCard.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -22),
 
             sectionsCard.topAnchor.constraint(equalTo: summaryCard.bottomAnchor, constant: 12),
-            sectionsCard.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 22),
-            sectionsCard.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -22),
+            sectionsCard.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 22),
+            sectionsCard.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -22),
 
             previewCard.topAnchor.constraint(equalTo: sectionsCard.bottomAnchor, constant: 12),
-            previewCard.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 22),
-            previewCard.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -22),
+            previewCard.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 22),
+            previewCard.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -22),
 
             status.topAnchor.constraint(equalTo: previewCard.bottomAnchor, constant: 10),
-            status.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 22),
-            status.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -22),
+            status.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 22),
+            status.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -22),
+            status.bottomAnchor.constraint(equalTo: body.bottomAnchor, constant: -12),
 
-            actionRow.topAnchor.constraint(equalTo: status.bottomAnchor, constant: 10),
-            actionRow.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -22),
-            actionRow.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -18)
+            footerHairline.topAnchor.constraint(equalTo: footer.topAnchor),
+            footerHairline.leadingAnchor.constraint(equalTo: footer.leadingAnchor),
+            footerHairline.trailingAnchor.constraint(equalTo: footer.trailingAnchor),
+
+            actionRow.topAnchor.constraint(equalTo: footerHairline.bottomAnchor, constant: 10),
+            actionRow.leadingAnchor.constraint(equalTo: footer.leadingAnchor, constant: 22),
+            actionRow.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -22),
+            actionRow.bottomAnchor.constraint(equalTo: footer.bottomAnchor, constant: -18)
         ])
 
         return root
@@ -406,7 +428,6 @@ final class CrashReporterWindowController: AccessibleWindowController {
             color: DevTypeTheme.textSecondary,
             wrapping: true
         )
-        privacy.preferredMaxLayoutWidth = 540
         privacyNoteLabel = privacy
 
         let stack = NSStackView(views: [identityBox, logsBox, ipsBox, privacy])
@@ -516,6 +537,7 @@ final class CrashReporterWindowController: AccessibleWindowController {
 
     func refreshLocalization() {
         applyLocalizedCopy()
+        actionBar?.refreshWrapping()
     }
 
     private func applyLocalizedCopy() {
@@ -731,5 +753,90 @@ final class CrashReporterWindowController: AccessibleWindowController {
         guard !didNotifyDismissal else { return }
         didNotifyDismissal = true
         onDismiss(incident.id)
+    }
+}
+
+/// Action-button bar that stays on a single horizontal row when space permits and
+/// wraps cleanly into two horizontal rows when text scale or narrow window width
+/// exceeds the available horizontal budget.
+private final class WrappingActionBarView: NSStackView, ThemeReactive {
+    private let buttons: [NSButton]
+    private let buttonSpacing: CGFloat
+    private let fallbackWidth: CGFloat
+    private var rowStacks: [NSStackView] = []
+    private var isWrapped = false
+
+    init(buttons: [NSButton], spacing: CGFloat = 8, fallbackWidth: CGFloat) {
+        self.buttons = buttons
+        self.buttonSpacing = spacing
+        self.fallbackWidth = fallbackWidth
+        super.init(frame: .zero)
+        orientation = .vertical
+        alignment = .trailing
+        self.spacing = spacing
+        translatesAutoresizingMaskIntoConstraints = false
+        updateLayout(forAvailableWidth: fallbackWidth)
+        ThemeEngine.shared.register(self, applyImmediately: false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func refreshWrapping() {
+        let width = bounds.width > 0 ? bounds.width : fallbackWidth
+        updateLayout(forAvailableWidth: width)
+        needsLayout = true
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        refreshWrapping()
+    }
+
+    override func layout() {
+        if bounds.width > 0 {
+            updateLayout(forAvailableWidth: bounds.width)
+        }
+        super.layout()
+    }
+
+    private func updateLayout(forAvailableWidth availableWidth: CGFloat) {
+        let singleRowWidth = buttons.reduce(CGFloat(0)) { partial, button in
+            partial + button.fittingSize.width
+        } + buttonSpacing * CGFloat(max(0, buttons.count - 1))
+        let shouldWrap = singleRowWidth > availableWidth && buttons.count > 2
+        if !rowStacks.isEmpty && shouldWrap == isWrapped {
+            return
+        }
+
+        for row in rowStacks {
+            for view in row.arrangedSubviews {
+                row.removeArrangedSubview(view)
+                view.removeFromSuperview()
+            }
+            removeArrangedSubview(row)
+            row.removeFromSuperview()
+        }
+        rowStacks.removeAll()
+
+        let groups: [[NSButton]]
+        if shouldWrap {
+            let splitIndex = buttons.count / 2
+            groups = [Array(buttons[..<splitIndex]), Array(buttons[splitIndex...])]
+        } else {
+            groups = [buttons]
+        }
+
+        for group in groups {
+            let row = NSStackView(views: group)
+            row.orientation = .horizontal
+            row.alignment = .centerY
+            row.spacing = buttonSpacing
+            row.translatesAutoresizingMaskIntoConstraints = false
+            addArrangedSubview(row)
+            rowStacks.append(row)
+        }
+
+        isWrapped = shouldWrap
+        invalidateIntrinsicContentSize()
     }
 }

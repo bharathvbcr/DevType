@@ -20,6 +20,7 @@ final class PreferencesViewController: NSViewController {
 
     private(set) var navRows: [SidebarNavRow] = []
     private(set) var selectedTab: PreferencesTab = .home
+    private(set) var sidebarWidthConstraint: NSLayoutConstraint?
     let focusManager = WindowFocusManager()
     private var panes: [PreferencesTab: NSView] = [:]
     /// Host every pane is pinned into. Retained so panes can be built on first selection
@@ -254,11 +255,12 @@ final class PreferencesViewController: NSViewController {
         root.addSubview(separator)
         root.addSubview(content)
 
+        sidebarWidthConstraint = sidebar.dtBindWidth(base: 196)
+
         NSLayoutConstraint.activate([
             sidebar.topAnchor.constraint(equalTo: root.topAnchor),
             sidebar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             sidebar.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-            sidebar.widthAnchor.constraint(equalToConstant: 196),
 
             brand.topAnchor.constraint(equalTo: sidebar.topAnchor, constant: 44),
             brand.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 16),

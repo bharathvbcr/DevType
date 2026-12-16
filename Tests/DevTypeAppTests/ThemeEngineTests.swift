@@ -1494,4 +1494,478 @@ final class ThemeEngineTests: XCTestCase {
             "Every startAnimation(_:) call in DevTypeAppCore must either use dtBindIndeterminateProgress(isRunning:) or guard with reduceMotion. Unguarded files: \(unguarded.joined(separator: ", "))"
         )
     }
+
+    // MARK: - Width Bindings, Contrast Primitives & Nine-Surface Scaling Guardrails
+
+    func testBoundWidthAndMinWidthScaleWithTextSizeAndDeallocateCleanly() {
+        _ = NSApplication.shared
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.0))
+
+        weak var weakFixed: NSView?
+        weak var weakMin: NSView?
+
+        autoreleasepool {
+            let fixedView = NSView()
+            let widthConstraint = fixedView.dtBindWidth(base: 196)
+            XCTAssertTrue(widthConstraint.isActive)
+            XCTAssertEqual(widthConstraint.relation, .equal)
+            XCTAssertEqual(widthConstraint.constant, 196, accuracy: 0.001)
+
+            let minView = NSView()
+            let minWidthConstraint = minView.dtBindMinWidth(base: 52)
+            XCTAssertTrue(minWidthConstraint.isActive)
+            XCTAssertEqual(minWidthConstraint.relation, .greaterThanOrEqual)
+            XCTAssertEqual(minWidthConstraint.constant, 52, accuracy: 0.001)
+
+            ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.5))
+            XCTAssertEqual(widthConstraint.constant, 294, accuracy: 0.001)
+            XCTAssertEqual(minWidthConstraint.constant, 78, accuracy: 0.001)
+
+            weakFixed = fixedView
+            weakMin = minView
+        }
+
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.0))
+        XCTAssertNil(weakFixed)
+        XCTAssertNil(weakMin)
+    }
+
+    func testLibraryDiffReviewSheetScalesRowHeightsLiveAt15x() {
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.0))
+
+        let added = SnippetModel(title: "Added", triggerKeyword: ":add", replacementText: "new body")
+        let baseline = [SnippetGroup(name: "General", snippets: [])]
+        let candidate = [SnippetGroup(name: "General", snippets: [added])]
+        let diff = LibraryDiff.compute(from: baseline, to: candidate)
+        let backup = SnippetStore.LibraryBackup(
+            url: URL(fileURLWithPath: "/tmp/2026-01-01-save.json"),
+            createdAt: Date(),
+            kind: .save,
+            snippetCount: 1
+        )
+
+        let sheet = LibraryDiffReviewSheet(
+            mode: .backupRestore(backup: backup),
+            diff: diff,
+            onAction: { _ in }
+        )
+        _ = sheet.view
+
+        XCTAssertEqual(sheet.tableView(sheet.tableView, heightOfRow: 0), 28, accuracy: 0.001)
+        XCTAssertEqual(sheet.tableView(sheet.tableView, heightOfRow: 1), 58, accuracy: 0.001)
+        XCTAssertEqual(sheet.tableView(sheet.tableView, heightOfRow: 99), 54, accuracy: 0.001)
+        XCTAssertEqual(sheet.tableView.rowHeight, 54, accuracy: 0.001)
+
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.5))
+
+        XCTAssertEqual(sheet.tableView(sheet.tableView, heightOfRow: 0), 42, accuracy: 0.001)
+        XCTAssertEqual(sheet.tableView(sheet.tableView, heightOfRow: 1), 87, accuracy: 0.001)
+        XCTAssertEqual(sheet.tableView(sheet.tableView, heightOfRow: 99), 81, accuracy: 0.001)
+        XCTAssertEqual(sheet.tableView.rowHeight, 81, accuracy: 0.001)
+    }
+
+    func testPreferencesSidebarWidthScalesTo294At15x() throws {
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.0))
+        let controller = PreferencesViewController(hotkeyManager: nil)
+        _ = controller.view
+
+        let sidebarWidth = try XCTUnwrap(controller.sidebarWidthConstraint)
+        XCTAssertEqual(sidebarWidth.constant, 196, accuracy: 0.001)
+
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.5))
+        XCTAssertEqual(sidebarWidth.constant, 294, accuracy: 0.001)
+    }
+
+    func testSidebarNavRowContrastIndicatorAndBoundedTruncation() {
+        ThemeEngine.shared.applySimulatedSnapshot(
+            ThemeSnapshot(
+                textScale: 1.0,
+                increaseContrast: false,
+                differentiateWithoutColor: false
+            )
+        )
+        let row = SidebarNavRow(tab: .general, index: 0, target: nil, action: nil)
+        row.isSelectedRow = true
+        let window = hostInWindow(row)
+        _ = window
+
+        XCTAssertFalse(row.isShowingSelectionIndicatorBar)
+        XCTAssertEqual(row.activeSelectionBorderWidth, 1.0, accuracy: 0.001)
+
+        ThemeEngine.shared.applySimulatedSnapshot(
+            ThemeSnapshot(
+                textScale: 1.5,
+                increaseContrast: true,
+                differentiateWithoutColor: true
+            )
+        )
+
+        XCTAssertTrue(row.isShowingSelectionIndicatorBar)
+        XCTAssertEqual(row.activeSelectionBorderWidth, 2.0, accuracy: 0.001)
+
+        let narrowBounds = NSRect(x: 0, y: 0, width: 120, height: 45)
+        let textRect = row.titleDrawingRect(for: narrowBounds, iconWidth: 18, textHeight: 20)
+        XCTAssertGreaterThanOrEqual(textRect.minX, 34)
+        XCTAssertLessThanOrEqual(textRect.maxX, narrowBounds.width)
+        XCTAssertGreaterThan(textRect.width, 0)
+
+        row.frame = narrowBounds
+        row.display()
+    }
+
+    func testAccessibleSliderRowAndInventoryRowScaleMinWidthsAt15x() throws {
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.0))
+
+        let sliderRow = AccessibleSliderRow(
+            title: "Speaking Rate",
+            range: 0.5...2.0,
+            value: 1.0,
+            formatValue: { String(format: "%.1f×", $0) }
+        )
+        let inventoryRow = AccessibleInventoryRow(
+            name: "Apple Speech",
+            source: "Built-in",
+            statusText: "Ready",
+            statusColor: DevTypeTheme.statusGreen
+        )
+
+        let sliderWidth = try XCTUnwrap(
+            sliderRow.valueLabel.constraints.first {
+                $0.firstAttribute == .width && $0.relation == .greaterThanOrEqual
+            }
+        )
+        let sourceWidth = try XCTUnwrap(
+            inventoryRow.sourceLabel.constraints.first {
+                $0.firstAttribute == .width && $0.relation == .greaterThanOrEqual
+            }
+        )
+
+        XCTAssertEqual(sliderWidth.constant, 52, accuracy: 0.001)
+        XCTAssertEqual(sourceWidth.constant, 76, accuracy: 0.001)
+
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.5))
+
+        XCTAssertEqual(sliderWidth.constant, 78, accuracy: 0.001)
+        XCTAssertEqual(sourceWidth.constant, 114, accuracy: 0.001)
+    }
+
+    func testPreferencesTableRowLabelsScaleFontsLiveWithoutReload() throws {
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.0))
+
+        let pane = PreferencesPaneViewController()
+        let table = NSTableView()
+        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("col"))
+        table.addTableColumn(column)
+
+        let monoLabel = pane.makeRowLabel(
+            in: table,
+            column: column,
+            text: "⌘⇧K  ·  Insert",
+            style: .caption2,
+            family: .monospaced
+        )
+        let systemLabel = pane.makeRowLabel(
+            in: table,
+            column: nil,
+            text: "Natural tone",
+            style: .caption2,
+            family: .system
+        )
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ThemeEngineDelivery-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let policyStore = AppInjectionPolicyStore(fileURL: tempDir.appendingPathComponent("policies.json"))
+        let editor = DeliveryRulesEditorView(
+            policyStore: policyStore,
+            excludedSelfBundleID: { "com.devtype.DevType" },
+            announcement: { _ in },
+            feedbackSound: {}
+        )
+        editor.bundleIDField.stringValue = "com.example.Editor"
+        editor.saveRuleTapped()
+        let deliveryLabel = try XCTUnwrap(
+            editor.tableView(editor.rulesTableView, viewFor: nil, row: 0) as? NSTextField
+        )
+
+        let baseMonoSize = try XCTUnwrap(monoLabel.font?.pointSize)
+        let baseSystemSize = try XCTUnwrap(systemLabel.font?.pointSize)
+        let baseDeliverySize = try XCTUnwrap(deliveryLabel.font?.pointSize)
+
+        let maxSnapshot = ThemeSnapshot(textScale: 1.5)
+        ThemeEngine.shared.applySimulatedSnapshot(maxSnapshot)
+
+        XCTAssertGreaterThan(try XCTUnwrap(monoLabel.font?.pointSize), baseMonoSize)
+        XCTAssertGreaterThan(try XCTUnwrap(systemLabel.font?.pointSize), baseSystemSize)
+        XCTAssertGreaterThan(try XCTUnwrap(deliveryLabel.font?.pointSize), baseDeliverySize)
+        XCTAssertEqual(
+            monoLabel.font?.pointSize,
+            maxSnapshot.font(for: .caption2, family: .monospaced).pointSize
+        )
+        XCTAssertEqual(
+            systemLabel.font?.pointSize,
+            maxSnapshot.font(for: .caption2, family: .system).pointSize
+        )
+        XCTAssertEqual(
+            deliveryLabel.font?.pointSize,
+            maxSnapshot.font(for: .caption2, family: .monospaced).pointSize
+        )
+    }
+
+    func testIconBadgeViewRegeneratesSymbolBitmapOnContrastAndAppearanceChanges() throws {
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(increaseContrast: false))
+
+        weak var weakBadge: IconBadgeView?
+
+        try autoreleasepool {
+            let badge = IconBadgeView(symbol: "gearshape", tint: DevTypeTheme.accent)
+            let window = hostInWindow(badge)
+            window.appearance = NSAppearance(named: .darkAqua)
+
+            let imageView = try XCTUnwrap(findView(ofType: NSImageView.self, in: badge))
+            let initialImage = try XCTUnwrap(imageView.image)
+            XCTAssertEqual(badge.layer?.borderWidth ?? 0, 1.0, accuracy: 0.001)
+
+            window.appearance = NSAppearance(named: .accessibilityHighContrastDarkAqua)
+            ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(increaseContrast: true))
+
+            let updatedImage = try XCTUnwrap(imageView.image)
+            XCTAssertTrue(
+                updatedImage !== initialImage,
+                "IconBadgeView.applyTint must regenerate its tinted symbol bitmap on appearance/contrast updates"
+            )
+            XCTAssertEqual(badge.layer?.borderWidth ?? 0, 1.5, accuracy: 0.001)
+
+            weakBadge = badge
+        }
+
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(increaseContrast: false))
+        XCTAssertNil(weakBadge)
+    }
+
+    func testStatsSparklineViewReactsToIncreaseContrastAndDifferentiateWithoutColor() {
+        ThemeEngine.shared.applySimulatedSnapshot(
+            ThemeSnapshot(increaseContrast: false, differentiateWithoutColor: false)
+        )
+
+        weak var weakSparkline: StatsSparklineView?
+
+        autoreleasepool {
+            let sparkline = StatsSparklineView()
+            sparkline.setPoints([1, 4, 2, 7, 5])
+            let window = hostInWindow(sparkline)
+            _ = window
+
+            XCTAssertEqual(sparkline.strokeAlpha, 0.6, accuracy: 0.001)
+            XCTAssertEqual(sparkline.strokeLineWidth, 2.0, accuracy: 0.001)
+            XCTAssertFalse(sparkline.showsPointMarkers)
+
+            ThemeEngine.shared.applySimulatedSnapshot(
+                ThemeSnapshot(increaseContrast: true, differentiateWithoutColor: true)
+            )
+
+            XCTAssertEqual(sparkline.strokeAlpha, 1.0, accuracy: 0.001)
+            XCTAssertEqual(sparkline.strokeLineWidth, 2.5, accuracy: 0.001)
+            XCTAssertTrue(sparkline.showsPointMarkers)
+
+            sparkline.display()
+            weakSparkline = sparkline
+        }
+
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(increaseContrast: false))
+        XCTAssertNil(weakSparkline)
+    }
+
+    func testCrashReporterScrollsVerticallyAndKeepsFooterButtonsInBoundsAt15x() throws {
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.5))
+
+        let incident = CrashIncidentRecord(
+            appVersion: "1.4.0",
+            macOSVersion: "Version 15.0",
+            ipsFilename: nil,
+            exceptionType: "EXC_BREAKPOINT",
+            faultingQueue: "com.devtype.main"
+        )
+        let controller = CrashReporterWindowController(
+            incident: incident,
+            loadPreviewImmediately: false
+        )
+        defer { controller.close() }
+
+        let window = try XCTUnwrap(controller.window)
+        window.setContentSize(CrashReporterWindowController.minimumContentSize)
+        let root = try XCTUnwrap(window.contentView)
+        root.layoutSubtreeIfNeeded()
+        window.layoutIfNeeded()
+        root.layoutSubtreeIfNeeded()
+
+        let scrollContainer = try XCTUnwrap(findView(ofType: ThemedSheetScrollContainer.self, in: root))
+        let status = try XCTUnwrap(controller.statusLabel)
+        XCTAssertTrue(status.isDescendant(of: scrollContainer.bodyView))
+        XCTAssertEqual(status.preferredMaxLayoutWidth, 0, accuracy: 0.001)
+
+        let buttons = [
+            try XCTUnwrap(controller.dismissButton),
+            try XCTUnwrap(controller.reportIssueButton),
+            try XCTUnwrap(controller.revealButton),
+            try XCTUnwrap(controller.exportButton)
+        ]
+        for button in buttons {
+            XCTAssertTrue(
+                button.isDescendant(of: scrollContainer.footerView),
+                "CrashReporter footer button \(button.title) must live inside ThemedSheetScrollContainer.footerView"
+            )
+            let frameInRoot = button.convert(button.bounds, to: root)
+            XCTAssertTrue(
+                root.bounds.insetBy(dx: -0.5, dy: -0.5).contains(frameInRoot),
+                "CrashReporter footer button \(button.title) (\(frameInRoot)) must stay inside window bounds (\(root.bounds)) at 1.5x"
+            )
+        }
+    }
+
+    func testPermissionDragCompanionScalesWidthLiveClampsToVisibleFrameAndDeallocates() throws {
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.0))
+
+        weak var weakController: PermissionDragCompanionController?
+        var simulatedVisibleFrame = NSRect(x: 0, y: 0, width: 1_440, height: 900)
+
+        try autoreleasepool {
+            let controller = PermissionDragCompanionController(
+                probe: {
+                    PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+                },
+                isPackagedProvider: { true },
+                bundleURLProvider: { URL(fileURLWithPath: "/Applications/DevType.app") },
+                revealInFinder: { _ in },
+                copyPath: { _ in },
+                pollInterval: 0,
+                autoDismissDelay: 0,
+                visibleFrameProvider: { simulatedVisibleFrame }
+            )
+            controller.show(for: .accessibility)
+            let panel = try XCTUnwrap(controller.panelForTesting)
+            XCTAssertEqual(panel.contentRect(forFrameRect: panel.frame).width, 300, accuracy: 0.5)
+
+            ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.5))
+            XCTAssertEqual(panel.contentRect(forFrameRect: panel.frame).width, 450, accuracy: 0.5)
+
+            controller.dismiss()
+
+            simulatedVisibleFrame = NSRect(x: 0, y: 0, width: 400, height: 700)
+            controller.show(for: .accessibility)
+            let compactPanel = try XCTUnwrap(controller.panelForTesting)
+            XCTAssertLessThanOrEqual(
+                compactPanel.contentRect(forFrameRect: compactPanel.frame).width,
+                376.5,
+                "PermissionDragCompanionController must clamp scaled width to visibleFrame"
+            )
+            controller.dismiss()
+
+            weakController = controller
+        }
+
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.0))
+        XCTAssertNil(weakController)
+    }
+
+    // MARK: - Additional Scaling & Font Source-Contract Guardrails
+
+    private func staticFontAssignmentViolations(in text: String, fileName: String) throws -> [String] {
+        let pattern = try NSRegularExpression(pattern: #"\.font\s*="#)
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        return pattern.firstMatch(in: text, range: range) != nil ? [fileName] : []
+    }
+
+    func testNoStaticFontAssignmentsInPreferencesSources() throws {
+        let prefsRoot = SourceTree.root.appendingPathComponent("Sources/DevTypeAppCore/Preferences")
+        guard let enumerator = FileManager.default.enumerator(
+            at: prefsRoot,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) else {
+            XCTFail("Could not enumerate Sources/DevTypeAppCore/Preferences")
+            return
+        }
+
+        var violations: [String] = []
+        for case let url as URL in enumerator where url.pathExtension == "swift" {
+            let text = try String(contentsOf: url, encoding: .utf8)
+            violations.append(
+                contentsOf: try staticFontAssignmentViolations(in: text, fileName: url.lastPathComponent)
+            )
+        }
+        XCTAssertTrue(
+            violations.isEmpty,
+            "Static .font = assignments are forbidden in Preferences; bind fonts with dtBindFont(...) or DevTypeTheme.makeLabel(...). Found in: \(violations.joined(separator: ", "))"
+        )
+
+        let synthetic = "label.font = DevTypeTheme.mono(.caption2)"
+        XCTAssertFalse(try staticFontAssignmentViolations(in: synthetic, fileName: "SyntheticPrefs.swift").isEmpty)
+    }
+
+    private func unscaledHeightOfRowViolations(in text: String, fileName: String) throws -> [String] {
+        let signaturePattern = try NSRegularExpression(
+            pattern: #"func\s+tableView\s*\([^)]*heightOfRow\s+[A-Za-z0-9_]+\s*:\s*Int\s*\)\s*->\s*CGFloat\s*\{"#
+        )
+        let literalReturnPattern = try NSRegularExpression(
+            pattern: #"\breturn\s+[0-9]+(?:\.[0-9]+)?\b"#
+        )
+        let range = NSRange(text.startIndex..<text.endIndex, in: text)
+        var violations: [String] = []
+
+        for match in signaturePattern.matches(in: text, range: range) {
+            guard let matchRange = Range(match.range, in: text) else { continue }
+            var depth = 0
+            var cursor = text.index(before: matchRange.upperBound)
+            var bodyEnd = text.endIndex
+            while cursor < text.endIndex {
+                let ch = text[cursor]
+                if ch == "{" {
+                    depth += 1
+                } else if ch == "}" {
+                    depth -= 1
+                    if depth == 0 {
+                        bodyEnd = text.index(after: cursor)
+                        break
+                    }
+                }
+                cursor = text.index(after: cursor)
+            }
+            let body = String(text[matchRange.lowerBound..<bodyEnd])
+            let bodyRange = NSRange(body.startIndex..<body.endIndex, in: body)
+            let hasLiteralReturn = literalReturnPattern.firstMatch(in: body, range: bodyRange) != nil
+            let usesThemeScaling = body.contains("rowHeight(base:")
+                || body.contains("ThemeEngine.shared.snapshot")
+                || body.contains("ThemeEngine.currentSnapshot")
+            if hasLiteralReturn || !usesThemeScaling {
+                violations.append(fileName)
+            }
+        }
+        return violations
+    }
+
+    func testAllHeightOfRowDelegatesScaleWithThemeSnapshot() throws {
+        var violations: [String] = []
+        for url in try appCoreSwiftFiles() {
+            let text = try String(contentsOf: url, encoding: .utf8)
+            violations.append(
+                contentsOf: try unscaledHeightOfRowViolations(in: text, fileName: url.lastPathComponent)
+            )
+        }
+        XCTAssertTrue(
+            violations.isEmpty,
+            "Every tableView(_:heightOfRow:) delegate must scale row heights via ThemeSnapshot. Found unscaled delegates in: \(violations.joined(separator: ", "))"
+        )
+
+        let synthetic = """
+        func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
+            return 58
+        }
+        """
+        XCTAssertFalse(
+            try unscaledHeightOfRowViolations(in: synthetic, fileName: "SyntheticSheet.swift").isEmpty
+        )
+    }
 }
