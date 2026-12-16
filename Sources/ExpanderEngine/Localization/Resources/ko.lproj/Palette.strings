@@ -30,6 +30,9 @@
 "fillin.builder.update" = "업데이트";
 "editor.fillin" = "입력 필드";
 "editor.hint.fillin" = "입력 필드를 시각적으로 삽입하거나 편집";
+"search.panel.title" = "명령 팔레트";
+"search.panel.title.copy" = "명령 팔레트 — 복사";
+"search.panel.title.copySecrets" = "시크릿 복사";
 "search.placeholder" = "스니펫, AI 도구, 명령 검색…";
 "search.hint.navigate" = "이동";
 "search.hint.expand" = "실행";

@@ -9,7 +9,9 @@ extension SnippetEditorController {
         // The composer is pinned top and bottom, so it absorbs the guide's
         // height automatically — there is no second constant to keep in step.
         guideHeightConstraint?.constant = guideVisible ? SnippetEditorGuideView.preferredHeight : 0
-        guideView?.isHidden = !guideVisible
+        if let guideView {
+            setViewVisibility(guideView, isHidden: !guideVisible)
+        }
         let key = guideVisible ? "guide.hide" : "guide.show"
         helpButton?.toolTip = loc.s(key)
         helpButton?.setAccessibilityLabel(loc.s(key))

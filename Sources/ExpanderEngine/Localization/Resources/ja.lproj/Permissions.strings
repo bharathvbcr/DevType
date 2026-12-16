@@ -92,6 +92,8 @@
 "ax.searchRow.disabled" = "%@、%@、グループ %@、無効";
 "ax.searchRow.help" = "Return で展開します。Command-%d でこの結果にジャンプします。";
 "ax.searchRow.helpNoJump" = "Return で展開します。";
+"ax.searchRow.copyHelp" = "Return でコピーします。Command-%d でこの結果にジャンプします。";
+"ax.searchRow.copyHelpNoJump" = "Return でコピーします。";
 "ax.searchRow.image" = "画像スニペット";
 "ax.snippetsTable" = "スニペット";
 "ax.groupsTable" = "スニペットグループ";
@@ -398,3 +400,4 @@
 "ax.editor.script.approve" = "スクリプトコマンドを承認";
 "ax.editor.script.revoke" = "スクリプトの承認を取り消す";
 "ax.editor.script.testRun" = "承認済みスクリプトマクロをテスト実行";
+"ax.editor.script.testing" = "スクリプトマクロをテスト実行中";

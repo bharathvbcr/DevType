@@ -30,6 +30,9 @@
 "fillin.builder.update" = "更新";
 "editor.fillin" = "入力欄";
 "editor.hint.fillin" = "入力フィールドを視覚的に挿入または編集";
+"search.panel.title" = "コマンドパレット";
+"search.panel.title.copy" = "コマンドパレット — コピー";
+"search.panel.title.copySecrets" = "シークレットをコピー";
 "search.placeholder" = "スニペット、AI、コマンドを検索…";
 "search.hint.navigate" = "移動";
 "search.hint.expand" = "実行";
