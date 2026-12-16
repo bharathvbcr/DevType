@@ -25,7 +25,7 @@ final class WindowFocusManager {
         }
     }
 
-    private let coordinator = KeyViewLoopCoordinator()
+    let coordinator = KeyViewLoopCoordinator()
     private weak var window: NSWindow?
     private weak var rootView: NSView?
     private var preferredInitialFirstResponderProvider: (() -> NSView?)?

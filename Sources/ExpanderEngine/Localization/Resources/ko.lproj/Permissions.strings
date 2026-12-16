@@ -92,6 +92,8 @@
 "ax.searchRow.disabled" = "%@, %@, 그룹 %@, 비활성화됨";
 "ax.searchRow.help" = "Return을 눌러 확장합니다. Command-%d로 이 결과로 이동합니다.";
 "ax.searchRow.helpNoJump" = "Return을 눌러 확장합니다.";
+"ax.searchRow.copyHelp" = "Return을 눌러 복사합니다. Command-%d로 이 결과로 이동합니다.";
+"ax.searchRow.copyHelpNoJump" = "Return을 눌러 복사합니다.";
 "ax.searchRow.image" = "이미지 스니펫";
 "ax.snippetsTable" = "스니펫";
 "ax.groupsTable" = "스니펫 그룹";
@@ -121,11 +123,11 @@
 "ax.announce.expansion.refused.renderFailed" = "확장 실패: 스니펫을 생성할 수 없습니다";
 "ax.announce.expansion.refused.permissions" = "확장 차단됨: 손쉬운 사용 권한이 필요합니다";
 "ax.announce.expansion.refused.aiTransform" = "AI 변환 확장을 완료할 수 없습니다";
-"ax.announce.expansion.refused.inlineKey" = "확장 차단됨: 텍스트 중간에 키 매크로를 삽입할 수 없습니다";
+"ax.announce.expansion.refused.inlineKey" = "확장 차단됨: 여기서는 텍스트 중간의 키 매크로를 실행할 수 없습니다";
 "ax.announce.expansion.refused.userInput" = "확장 취소됨: 입력이 계속되었습니다";
 "ax.announce.expansion.refused.fillInAborted" = "확장이 취소되었습니다";
 "ax.announce.expansion.refused.pipelineRefused" = "확장 거부됨: 대상 입력 필드에 텍스트를 삽입할 수 없습니다";
-"ax.announce.expansion.refused.pipelineFailedSilent" = "확장 실패: 텍스트를 삽입할 수 없습니다";
+"ax.announce.expansion.refused.pipelineFailedSilent" = "확장 중단됨: 텍스트를 끝까지 삽입할 수 없습니다";
 "ax.announce.expansion.undoSucceeded" = "확장이 실행 취소되었습니다";
 "ax.announce.expansion.undoFailed" = "확장을 실행 취소할 수 없습니다";
 "ax.announce.expansion.secureInputPaused" = "보안 입력으로 인해 확장이 일시 중지되었습니다";
@@ -357,7 +359,7 @@
 "recovery.refuse.undo" = "원래 삽입을 확인할 수 없어 실행 취소가 거부되었습니다. 대신 앱에서 ⌘Z를 사용하세요 — DevType은 자신이 했다고 증명할 수 없는 편집을 되돌리지 않습니다.";
 "recovery.refuse.selectionSource" = "원본 필드를 더 이상 사용할 수 없어 생성된 텍스트를 전달하지 못했습니다. 해당 필드를 다시 클릭한 뒤 시도하세요.";
 "recovery.refuse.selectionReplace" = "바꿀 텍스트가 더 이상 선택되어 있지 않아 결과를 붙여넣지 않았습니다(붙여넣으면 원본 옆에 추가되었을 것입니다). 결과는 클립보드에 있습니다. 원본 텍스트를 선택하고 ⌘V를 누르세요.";
-"recovery.refuse.inlineKey" = "이 스니펫은 본문 앞에서 키를 누릅니다. DevType은 스니펫 맨 끝에서만 키를 누를 수 있으므로 확장하지 않았습니다. 키 매크로를 끝으로 옮기거나 스니펫을 나누세요.";
+"recovery.refuse.inlineKey" = "이 스니펫은 본문 앞에서 키를 누릅니다. 비밀 스니펫, 인라인 검색, 팔레트에서는 스니펫 맨 끝에서만 키를 누를 수 있으므로 확장하지 않았습니다. 약어를 입력해 확장하거나, 키 매크로를 끝으로 옮기거나, 스니펫을 나누세요.";
 "inject.selectionReplaceRefused" = "선택 영역이 바뀌었습니다 — 결과를 복사했습니다. 원본 텍스트를 선택하고 ⌘V를 누르세요.";
 "inject.selectionReplaceRefusedNoCopy" = "선택 영역이 바뀌었습니다 — 아무것도 붙여넣지 않았고 결과를 복사하지 못했습니다.";
 "inject.replaceNotLanded" = "결과가 붙여넣어졌는지 확인하지 못했습니다 — 결과를 복사했습니다. 없으면 원본 텍스트를 선택하고 ⌘V를 누르세요.";
@@ -401,3 +403,13 @@
 "ax.editor.script.approve" = "스크립트 명령 승인";
 "ax.editor.script.revoke" = "스크립트 승인 취소";
 "ax.editor.script.testRun" = "승인된 스크립트 매크로 테스트 실행";
+"ax.editor.script.testing" = "스크립트 매크로 테스트 실행 중";
+
+/* Snippet Manager Accessibility Coordinator */
+"ax.sidebar.smartView" = "스마트 보기: %@";
+"ax.sidebar.tag" = "태그 %@";
+"ax.announce.inspector.shown" = "인스펙터 표시됨";
+"ax.announce.inspector.hidden" = "인스펙터 숨김";
+"ax.announce.manager.mutationCommitted" = "%@ 완료됨";
+"ax.announce.manager.undone" = "%@ 실행 취소됨";
+"ax.announce.manager.redone" = "%@ 다시 실행됨";

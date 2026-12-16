@@ -201,6 +201,7 @@
 "home.aiSandbox.action.openPreferences" = "AI 설정 열기";
 "home.aiSandbox.status.transformed" = "샌드박스에서 로컬로 변환됨";
 "home.aiSandbox.status.copied" = "클립보드에 복사됨";
+"home.aiSandbox.status.reset" = "샘플 텍스트를 복원했습니다";
 "home.aiSandbox.editor.axLabel" = "AI 변환 샌드박스 텍스트 편집기";
 "home.checklist.title" = "시작하기";
 "home.checklist.progress" = "%d / %d 완료";

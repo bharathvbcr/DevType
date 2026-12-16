@@ -54,6 +54,7 @@ final class SnippetManagerViewController:
     NSOutlineViewDelegate,
     NSMenuDelegate,
     NSWindowDelegate,
+    NSPopoverDelegate,
     ThemeReactive {
     /// Tests point the manager at a temporary library. Production leaves this nil.
     static var libraryOverride: SnippetStore?
@@ -71,6 +72,10 @@ final class SnippetManagerViewController:
     /// duplication is rejected, refused or fails. Without it, compensation would look for the
     /// staged name in the process-global attachment directory the override deliberately avoids.
     var deleteStagedImageOverride: ((String) -> Bool)?
+    /// Test seam for intercepting `Add Subgroup` (`⇧⌘N`) without presenting a modal sheet.
+    var presentAddSubgroupOverrideForTesting: ((UUID) -> Void)?
+    /// Test seam for intercepting `Move to Group` (`⌃⌘M`) menu pop-up without blocking the run loop.
+    var presentMoveToGroupMenuOverrideForTesting: ((NSMenu, NSPoint, NSView) -> Void)?
 
     var groupOutline = KeyCommandOutlineView()
     var groupScroll = NSScrollView()
@@ -80,6 +85,10 @@ final class SnippetManagerViewController:
     var searchFieldHandoff: SearchFieldTableHandoffDelegate?
     let listErgonomics = ManagerListErgonomics()
     let focusManager = WindowFocusManager()
+    lazy var accessibilityCoordinator = SnippetManagerAccessibilityCoordinator(
+        announcementCoordinator: listErgonomics.announcementCoordinator,
+        localization: loc
+    )
     var announcementCoordinator: VoiceOverAnnouncementCoordinator { listErgonomics.announcementCoordinator }
     var hasCompletedInitialLoad = false
     var pendingMutationSelectionClamp = false
@@ -160,12 +169,25 @@ final class SnippetManagerViewController:
     var utilityActionBar: NSStackView?
     weak var bulkOverflowButton: NSPopUpButton?
 
-    // Inline Inspector (third column)
+    // Inline Inspector (third column or adaptive popover below 940pt)
     let inspectorCard = GlassCardView(tint: DevTypeTheme.accent.withAlphaComponent(0.05))
-    lazy var inspectorController = SnippetInspectorPaneController(loc: loc)
+    let inspectorPopover = NSPopover()
+    lazy var inspectorController = SnippetInspectorPaneController(
+        loc: loc,
+        accessibilityCoordinator: accessibilityCoordinator
+    )
     var userWantsInspectorVisible: Bool
     private(set) var isInspectorCurrentlyVisible = false
+    private(set) var isInspectorDocked = false
+    private(set) var isInspectorPopoverShown = false
+    var isTransitioningInspectorHost = false
+    var isConfirmingInspectorDiscard = false
+    /// Set when AppKit dismisses the compact-width popover on its own (an outside click on a
+    /// semitransient popover). The user's docked preference is left alone, so widening past
+    /// 940pt re-docks the inspector; only the compact popover stays down until asked for again.
+    var isInspectorPopoverDismissedTransiently = false
     var inspectorToggleButton: GlassIconButton?
+    var inspectorDockedConstraints: [NSLayoutConstraint] = []
     var listCardTrailingToMainConstraint: NSLayoutConstraint?
     var listCardTrailingToInspectorConstraint: NSLayoutConstraint?
     var inspectorWidthConstraint: NSLayoutConstraint?
@@ -263,6 +285,12 @@ final class SnippetManagerViewController:
             if KeyboardNavigation.isNewItemShortcut(event) {
                 self.addSnippet()
                 return true
+            }
+            if KeyboardNavigation.isAddSubgroupShortcut(event) {
+                return self.performAddSubgroupCommand()
+            }
+            if KeyboardNavigation.isMoveToGroupShortcut(event) {
+                return self.presentMoveToGroupMenuForSelection()
             }
             let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
             if flags == [.option, .command],
@@ -565,10 +593,12 @@ final class SnippetManagerViewController:
         listContent.addSubview(emptyState)
         mainView.addSubview(listCard)
 
-        // MARK: Inline Inspector — collapsible third glass card
+        // MARK: Inline Inspector — collapsible third glass card or adaptive popover
         inspectorCard.identifier = NSUserInterfaceItemIdentifier("manager.inspectorCard")
         inspectorCard.translatesAutoresizingMaskIntoConstraints = false
         inspectorCard.isHidden = true
+        inspectorPopover.delegate = self
+        inspectorPopover.behavior = .semitransient
         addChild(inspectorController)
         let inspectorView = inspectorController.view
         inspectorView.translatesAutoresizingMaskIntoConstraints = false
@@ -584,16 +614,30 @@ final class SnippetManagerViewController:
         inspectorController.onRequestAdvancedEditor = { [weak self] snippet in
             self?.openAdvancedEditorFromInspector(for: snippet)
         }
+        inspectorController.onRequestToggleInspector = { [weak self] in
+            self?.toggleInspector()
+        }
+        inspectorController.onRequestDismissPopover = { [weak self] in
+            guard let self, self.isInspectorPopoverShown else { return }
+            self.setInspectorUserPreference(false)
+        }
         inspectorController.onDraftStateChanged = { [weak self] in
-            self?.rebuildKeyViewLoop()
+            guard let self else { return }
+            self.updateInspectorToggleAppearance()
+            if self.isInspectorPopoverShown {
+                self.inspectorController.configurePopoverKeyViewLoop()
+            } else {
+                self.rebuildKeyViewLoop()
+            }
         }
 
-        NSLayoutConstraint.activate([
+        inspectorDockedConstraints = [
             inspectorView.topAnchor.constraint(equalTo: inspectorCard.contentView.topAnchor),
             inspectorView.leadingAnchor.constraint(equalTo: inspectorCard.contentView.leadingAnchor),
             inspectorView.trailingAnchor.constraint(equalTo: inspectorCard.contentView.trailingAnchor),
             inspectorView.bottomAnchor.constraint(equalTo: inspectorCard.contentView.bottomAnchor)
-        ])
+        ]
+        NSLayoutConstraint.activate(inspectorDockedConstraints)
 
         NSLayoutConstraint.activate([
             filterOverflow.topAnchor.constraint(equalTo: listContent.topAnchor, constant: 8),
@@ -756,7 +800,13 @@ final class SnippetManagerViewController:
         mainView.addSubview(bulkBar)
 
         let preferredFilterWidth = filterField.widthAnchor.constraint(equalToConstant: 200)
-        preferredFilterWidth.priority = .defaultHigh
+        // Below the window's stay-put priority so narrowing the window shrinks the filter
+        // field toward its 110pt minimum instead of the field holding the window open at
+        // its preferred width; otherwise the header alone keeps the manager wider than the
+        // 940pt breakpoint and the compact popover inspector can never be reached.
+        preferredFilterWidth.priority = NSLayoutConstraint.Priority(
+            NSLayoutConstraint.Priority.windowSizeStayPut.rawValue - 1
+        )
 
         let listTrailingMain = listCard.trailingAnchor.constraint(equalTo: mainView.trailingAnchor, constant: -16)
         let listTrailingInspector = listCard.trailingAnchor.constraint(equalTo: inspectorCard.leadingAnchor, constant: -12)
@@ -960,6 +1010,7 @@ final class SnippetManagerViewController:
         if flushPendingInspectorEditIfValid() {
             return true
         }
+        ensureInspectorVisibleForInvalidDraft()
         confirmDiscardInvalidInspectorDraft(
             onProceed: {
                 sender.close()
@@ -973,7 +1024,17 @@ final class SnippetManagerViewController:
         isInspectorCurrentlyVisible = visible
     }
 
+    func setInspectorHostingState(docked: Bool, popoverShown: Bool) {
+        isInspectorDocked = docked
+        isInspectorPopoverShown = popoverShown
+        isInspectorCurrentlyVisible = docked || popoverShown
+    }
+
     deinit {
+        inspectorPopover.delegate = nil
+        if inspectorPopover.isShown {
+            inspectorPopover.close()
+        }
         if let window = viewIfLoaded?.window, window.delegate === self {
             window.delegate = nil
         }

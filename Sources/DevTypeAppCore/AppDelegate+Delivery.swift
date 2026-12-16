@@ -391,6 +391,8 @@ extension AppDelegate {
             ToastPanel.show(failure.message, symbol: "exclamationmark.triangle.fill", preempt: true)
             return
         }
+        // Inline Search delivers through the secure clipboard paste, which never runs inline keys
+        // (the pipeline refuses them there too): say so before the source app is reactivated.
         if resolved.hasInlineKey {
             ToastPanel.show(
                 TextInjectionPipeline.inlineKeyRefusalMessage,
@@ -419,7 +421,8 @@ extension AppDelegate {
                     snapshot: snapshot,
                     isTerminal: isTerminal,
                     needsCursorHID: needsCursor,
-                    isMultiLine: resolved.text.contains(where: \.isNewline)
+                    isMultiLine: resolved.text.contains(where: \.isNewline),
+                    hasKeySegments: resolved.hasKeySegments
                 )
                 if case .refuse(let reason) = plan {
                     reportDeliveryPlanRefusal(reason: reason, path: "searchExpansionPlanRefused")
@@ -436,6 +439,7 @@ extension AppDelegate {
                     preResolvedText: resolved.text,
                     preResolvedCursorOffset: resolved.cursorOffset,
                     preResolvedLiteralRanges: resolved.literalRanges,
+                    preResolvedSegments: resolved.segments,
                     trailingKeys: resolved.trailingKeys,
                     secureClipboardPaste: true,
                     shouldContinue: shouldContinue,

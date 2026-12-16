@@ -50,6 +50,14 @@ enum InlineSearchPanel {
             }
         }
 
+        var titleKey: String {
+            switch self {
+            case .insert: return "search.panel.title"
+            case .copy: return "search.panel.title.copy"
+            case .copySecrets: return "search.panel.title.copySecrets"
+            }
+        }
+
         /// Palette commands (date tools, AI, navigation) are noise when the question is "which
         /// secret", and none of them can produce one.
         var showsCommands: Bool { self != .copySecrets }
@@ -200,9 +208,15 @@ enum InlineSearchPanel {
 
     private static var panel: FormKeyablePanel?
     private static var controller: InlineSearchController?
+    private static var activeSourceApp: NSRunningApplication?
     /// This panel's claim on matching being suspended — see `EventTapEngine.MatchingSuspension`.
     private static var suspension: EventTapEngine.MatchingSuspension?
     private static let dismissWatchers = PanelDismissWatchers()
+
+    /// Test hooks for deterministic verification of source-app reactivation on `toggle` close.
+    static var sourceAppProviderForTesting: (() -> NSRunningApplication?)?
+    static var sourceAppActivatorForTesting: ((NSRunningApplication) -> Void)?
+    static var activePanelForTesting: FormKeyablePanel? { panel }
 
     /// The open whose selection read is in flight. `open` reads off main and builds the panel when
     /// the read lands, so between the two there is no panel and `isOpen` is false. Only the open
@@ -221,7 +235,9 @@ enum InlineSearchPanel {
         // A second press while the first is still reading is "never mind", exactly as it is once
         // the panel is up — not a second palette queued behind the first.
         if isOpen || isOpening {
+            let priorApp = activeSourceApp
             close()
+            reactivateSourceApp(priorApp)
         } else {
             open(store: store, loc: loc, mode: mode, onPick: onPick)
         }
@@ -230,6 +246,7 @@ enum InlineSearchPanel {
     static func close() {
         openGeneration &+= 1
         isOpening = false
+        activeSourceApp = nil
         removeDismissWatchers()
         panel?.close()
         panel = nil
@@ -239,6 +256,15 @@ enum InlineSearchPanel {
         // whatever suspension is live by then.
         suspension?.release()
         suspension = nil
+    }
+
+    private static func reactivateSourceApp(_ app: NSRunningApplication?) {
+        guard let app else { return }
+        if let activator = sourceAppActivatorForTesting {
+            activator(app)
+        } else {
+            app.activate()
+        }
     }
 
     /// Selection state, reduced to what ranking needs.
@@ -266,7 +292,8 @@ enum InlineSearchPanel {
         // Explicit opens must show the requested mode even when another palette is up.
         // Release the previous panel's matching suspension and dismissal observers first.
         close()
-        let sourceApp = NSWorkspace.shared.frontmostApplication
+        let sourceApp = sourceAppProviderForTesting?() ?? NSWorkspace.shared.frontmostApplication
+        activeSourceApp = sourceApp
         let effectiveMode = resolvedMode(requested: mode, sourceApp: sourceApp)
         let isSourceAppMuted = sourceApp?.bundleIdentifier.map { AppMuteStore.shared.isMuted($0) } ?? false
         let scopeContext = capturedScopeContext(sourceApp: sourceApp)
@@ -324,6 +351,7 @@ enum InlineSearchPanel {
         )
         panel.keyboardPolicy = .inlineSearchPalette
         DevTypeTheme.styleFloatingPanel(panel)
+        panel.configureTitle(loc.s(mode.titleKey))
         panel.becomesKeyOnlyIfNeeded = false
 
         let controller = InlineSearchController(
@@ -339,7 +367,7 @@ enum InlineSearchPanel {
             },
             onCancel: {
                 close()
-                sourceApp?.activate()
+                reactivateSourceApp(sourceApp)
             }
         )
         panel.contentView = controller.view
@@ -421,7 +449,7 @@ enum InlineSearchPanel {
 
 // MARK: - Header cell
 
-private final class PaletteHeaderCellView: NSView {
+final class PaletteHeaderCellView: NSView {
     private let label = DevTypeTheme.makeLabel("", style: .tiny, weight: .bold, color: DevTypeTheme.textTertiary)
 
     override init(frame frameRect: NSRect) {
@@ -433,15 +461,15 @@ private final class PaletteHeaderCellView: NSView {
             label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
             label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2)
         ])
-        dtHideSubviewsFromAccessibility()
-        dtSetAccessibilityElement(false)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     func configure(section: PaletteSection, loc: LocalizationManager) {
-        label.stringValue = loc.s(section.titleKey).uppercased()
+        let title = loc.s(section.titleKey)
+        label.stringValue = title.uppercased()
+        dtApplyRowAccessibility(RowAccessibilityDescriptor(role: .staticText, label: title))
     }
 }
 
@@ -559,7 +587,7 @@ final class SearchHitCellView: NSView {
         )
     }
 
-    func configureSnippet(with hit: SearchHit, jumpNumber: Int?) {
+    func configureSnippet(with hit: SearchHit, jumpNumber: Int?, copiesOnReturn: Bool = false) {
         let loc = LocalizationManager.shared
         let isDimmed = !hit.snippet.enabled || hit.isOutOfScope
         alphaValue = hit.isOutOfScope ? 0.65 : 1.0
@@ -651,13 +679,21 @@ final class SearchHitCellView: NSView {
             : resolvedTrigger
         let spokenDetail = hit.snippet.isImageSnippet ? loc.s("ax.searchRow.image") : previewText
         let labelKey = hit.snippet.enabled ? "ax.searchRow" : "ax.searchRow.disabled"
+        let effectiveCopyMode = copiesOnReturn || hit.isOutOfScope
+        let helpText: String
+        if effectiveCopyMode {
+            helpText = jumpNumber.map { loc.s("ax.searchRow.copyHelp", $0) }
+                ?? loc.s("ax.searchRow.copyHelpNoJump")
+        } else {
+            helpText = jumpNumber.map { loc.s("ax.searchRow.help", $0) }
+                ?? loc.s("ax.searchRow.helpNoJump")
+        }
         dtApplyRowAccessibility(
             RowAccessibilityDescriptor(
                 role: .row,
                 label: loc.s(labelKey, spokenTrigger, hit.snippet.displayTitle, hit.groupName),
                 value: spokenDetail,
-                help: jumpNumber.map { loc.s("ax.searchRow.help", $0) }
-                    ?? loc.s("ax.searchRow.helpNoJump"),
+                help: helpText,
                 isEnabled: true
             )
         )
@@ -712,7 +748,7 @@ final class SearchHitCellView: NSView {
 
 // MARK: - Controller
 
-final class InlineSearchController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate {
+final class InlineSearchController: AccessiblePanelController, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate {
     private let store: SnippetStore
     private let loc: LocalizationManager
     private let mode: InlineSearchPanel.Mode
@@ -734,7 +770,6 @@ final class InlineSearchController: NSViewController, NSTableViewDataSource, NST
     private var rows: [PaletteListRow] = []
     private var selection = 0
     private var didFinish = false
-    private let keyViewLoopCoordinator = KeyViewLoopCoordinator()
     private var listenerToken: UUID?
     private var speechObserverToken: UUID?
     private var speechEnabledObserver: NSObjectProtocol?
@@ -790,10 +825,9 @@ final class InlineSearchController: NSViewController, NSTableViewDataSource, NST
         self.scopeContext = scopeContext
         self.isSourceAppMuted = isSourceAppMuted
         self.speechController = speechController
-        self.announcementCoordinator = announcementCoordinator
         self.onPick = onPick
         self.onCancel = onCancel
-        super.init(nibName: nil, bundle: nil)
+        super.init(announcementCoordinator: announcementCoordinator)
     }
 
     @available(*, unavailable)
@@ -1123,31 +1157,26 @@ final class InlineSearchController: NSViewController, NSTableViewDataSource, NST
         view.window?.makeFirstResponder(searchField)
     }
 
-    @discardableResult
-    func rebuildKeyViewLoop(in panel: FormKeyablePanel? = nil) -> [NSView] {
-        let targetPanel = panel ?? (isViewLoaded ? view.window as? FormKeyablePanel : nil)
+    override var automaticallyFocusesOnAppear: Bool { false }
+
+    override var preferredInitialFocusView: NSView? { searchField }
+
+    override var keyViewLoopSections: [[NSView]] {
         let hasSelectableRows = rows.contains(where: \.isSelectable)
         let tableSection: [NSView] = hasSelectableRows ? [tableView] : []
         let previewSpeechControls: [NSView] = isPreviewVisible
             ? previewPane.speechControlBar.keyLoopControls
             : []
-        let active = keyViewLoopCoordinator.update(
-            sections: [
-                [searchField],
-                tableSection,
-                previewSpeechControls,
-                [actionsButton]
-            ],
-            in: targetPanel,
-            preferredInitialFirstResponder: searchField
-        )
-        if let targetPanel,
-           let responderView = targetPanel.firstResponder as? NSView,
-           responderView === actionsButton,
-           responderView.isHiddenOrHasHiddenAncestor {
-            targetPanel.makeFirstResponder(searchField)
-        }
-        return active
+        let previewSection: [NSView] = (isPreviewVisible && !previewPane.bodyScrollView.isHidden)
+            ? [previewPane.bodyTextView]
+            : []
+        return [
+            [searchField],
+            tableSection,
+            previewSpeechControls,
+            previewSection,
+            [actionsButton]
+        ]
     }
 
     func controlTextDidChange(_ obj: Notification) {
@@ -1256,7 +1285,6 @@ final class InlineSearchController: NSViewController, NSTableViewDataSource, NST
 
     private var emptyTitleLabel: NSTextField?
     private var emptySubtitleLabel: NSTextField?
-    let announcementCoordinator: VoiceOverAnnouncementCoordinator
     private var hasLoadedInitialHits = false
 
     var displayedRowsForTesting: [PaletteListRow] { rows }
@@ -1396,7 +1424,7 @@ final class InlineSearchController: NSViewController, NSTableViewDataSource, NST
         guard isPreviewVisible != visible else { return }
         isPreviewVisible = visible
         previewDivider.isHidden = !visible
-        previewPane.isHidden = !visible
+        setViewVisibility(previewPane, isHidden: !visible)
         scrollViewTrailingToRootConstraint?.isActive = !visible
         scrollViewTrailingToDividerConstraint?.isActive = visible
         previewWidthConstraint?.isActive = visible
@@ -1440,6 +1468,7 @@ final class InlineSearchController: NSViewController, NSTableViewDataSource, NST
     private func updatePreviewPane() {
         guard isPreviewVisible else { return }
         previewPane.configure(for: selectedRow, loc: loc)
+        rebuildKeyViewLoop()
     }
 
     private func updateFooterActionsVisibility() {
@@ -1447,7 +1476,7 @@ final class InlineSearchController: NSViewController, NSTableViewDataSource, NST
         let hasSnippet = hit != nil
         let copiesRow = mode.copiesSelection || (hit?.isOutOfScope ?? false)
         primaryActionHintLabel?.stringValue = loc.s(copiesRow ? "search.hint.copy" : "search.hint.expand")
-        actionsButton.isHidden = !hasSnippet
+        setViewVisibility(actionsButton, isHidden: !hasSnippet)
         if !hasSnippet {
             closeActionPopover(restoreFocus: false)
         }
@@ -1477,8 +1506,8 @@ final class InlineSearchController: NSViewController, NSTableViewDataSource, NST
 
     func closeActionPopover(restoreFocus: Bool) {
         guard !actionPopover.isHidden else { return }
-        actionPopover.isHidden = true
         actionsButton.isPopoverOpen = false
+        setViewVisibility(actionPopover, isHidden: true)
         if restoreFocus {
             focusSearch()
             announcementCoordinator.announceImmediate(loc.s("ax.announce.actionsClosed"))
@@ -1767,7 +1796,11 @@ final class InlineSearchController: NSViewController, NSTableViewDataSource, NST
                 cell.identifier = identifier
             }
             let jump = jumpNumber(forSelectableRow: row)
-            cell.configureSnippet(with: hit, jumpNumber: jump)
+            cell.configureSnippet(
+                with: hit,
+                jumpNumber: jump,
+                copiesOnReturn: mode.copiesSelection || hit.isOutOfScope
+            )
             return cell
         }
     }

@@ -716,7 +716,7 @@
 "import.diagnostic.reason.scriptImportedLiterally" = "Downgraded: Script as literal text";
 "import.diagnostic.reason.markdownImportedLiterally" = "Downgraded: Markdown as plain text";
 "import.diagnostic.reason.uppercaseStyleNotAdapted" = "Downgraded: Default case shape";
-"import.diagnostic.reason.inlineKeyMacro" = "Downgraded: Inline key macro (trailing keys only)";
+"import.diagnostic.reason.inlineKeyMacro" = "Downgraded: Inline key macro (runs when typed; Inline Search and the palette refuse it)";
 "import.diagnostic.reason.unsupportedKeyMacro" = "Downgraded: Unsupported key macro";
 "import.diagnostic.reason.externalImageCleared" = "Downgraded: External image reference cleared";
 "import.diagnostic.reason.dynamicPlaceholderNotAdapted" = "Downgraded: Dynamic placeholder imported literally";
@@ -916,6 +916,10 @@
 "inspector.error.scriptRequiresAdvanced" = "Shell and script macros must be authored and approved in Advanced Editor.";
 "inspector.error.fillInRequiresAdvanced" = "Fill-in macros must be authored in Advanced Editor.";
 "inspector.error.parameterizedRequiresAdvanced" = "Parameterized trigger placeholders must be configured in Advanced Editor.";
+"inspector.save.tooltip" = "Save inline edits (⌘S)";
+"inspector.revert.tooltip" = "Revert unsaved edits (Esc)";
+"inspector.toggle.docked.tooltip" = "Toggle Inspector Sidebar (⌥⌘I)";
+"inspector.toggle.popover.tooltip" = "Toggle Inspector Popover (⌥⌘I)";
 
 /* Trigger Aliases */
 "editor.aliases.add.placeholder" = "Add alias…";

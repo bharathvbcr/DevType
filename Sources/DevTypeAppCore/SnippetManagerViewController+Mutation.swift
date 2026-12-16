@@ -103,13 +103,16 @@ extension SnippetManagerViewController {
         actionName: String,
         hadStagedImages: Bool = false,
         registerUndoOnCommit: Bool = true,
+        announcementKind: SnippetManagerAccessibilityCoordinator.MutationAnnouncementKind? = nil,
         onCommit: (() -> Void)? = nil
     ) {
+        var committedAnnouncement: SnippetManagerAccessibilityCoordinator.MutationAnnouncementKind?
         switch (result, completion) {
         case let (.saved(before, after), .committed(allowsUndo, cleanupFailures)):
             if allowsUndo && registerUndoOnCommit {
                 registerUndo(restoring: before, expectedCurrent: after, actionName: actionName)
             }
+            committedAnnouncement = announcementKind ?? .committed(actionName: actionName)
             onCommit?()
             if cleanupFailures > 0 { presentResourceCleanupFailure(count: cleanupFailures) }
 
@@ -145,6 +148,9 @@ extension SnippetManagerViewController {
 
         reloadGroups(clampSelectionOnRemoval: true)
         pendingMutationSelectionClamp = false
+        if let committedAnnouncement {
+            accessibilityCoordinator.announceMutation(committedAnnouncement)
+        }
     }
 
     static func deleteManagedImage(
@@ -182,6 +188,7 @@ extension SnippetManagerViewController {
     ) {
         snippetUndoManager.registerUndo(withTarget: snippetUndoTarget) { target in
             guard let owner = target.owner else { return }
+            let isRedo = owner.snippetUndoManager.isRedoing
             // Register the inverse action synchronously while UndoManager is still
             // in its undoing/redoing state so it lands on the opposite stack.
             owner.registerUndo(
@@ -214,7 +221,10 @@ extension SnippetManagerViewController {
                         result,
                         completion: completion,
                         actionName: actionName,
-                        registerUndoOnCommit: false
+                        registerUndoOnCommit: false,
+                        announcementKind: isRedo
+                            ? .redone(actionName: actionName)
+                            : .undone(actionName: actionName)
                     )
                 }
             }
@@ -368,6 +378,7 @@ extension SnippetManagerViewController {
                         }
                         self.groups = after
                         self.reloadGroups(clampSelectionOnRemoval: true)
+                        self.accessibilityCoordinator.announceMutation(.committed(actionName: actionName))
                         if existing == nil {
                             OnboardingChecklistStore.shared.markCustomSnippetCreated()
                         }

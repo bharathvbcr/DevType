@@ -841,7 +841,9 @@ extension EventTapEngine {
             )
             return
         }
-        if resolved.hasInlineKey {
+        // A secret is never typed segment by segment: a Tab between two pieces could land the
+        // password in whatever field takes focus. Ordinary snippets run their inline keys in order.
+        if resolved.hasInlineKey, snippet.isSecret {
             refuseAfterSwallow(
                 reason: TextInjectionPipeline.inlineKeyRefusalMessage,
                 drop: .inlineKeyRefused,
@@ -892,7 +894,8 @@ extension EventTapEngine {
             snapshot: snapshot,
             isTerminal: shellLike,
             needsCursorHID: needsCursor,
-            isMultiLine: resolved.text.contains(where: \.isNewline)
+            isMultiLine: resolved.text.contains(where: \.isNewline),
+            hasKeySegments: resolved.hasKeySegments
         )
         if case .refuse(let reason) = plan {
             refuseAfterSwallow(
@@ -914,17 +917,29 @@ extension EventTapEngine {
             totalUTF16Length: resolved.text.utf16.count
         )
         let injectedText: String
+        let appendedTail: String
         let replayKeptDelimiter: Bool
         switch keptDelimiterAction {
         case .none:
             injectedText = resolved.text + textSuffix
+            appendedTail = textSuffix
             replayKeptDelimiter = false
         case .appendText(let kept):
             injectedText = resolved.text + kept + textSuffix
+            appendedTail = kept + textSuffix
             replayKeptDelimiter = false
         case .replaySwallowedKey:
             injectedText = resolved.text + textSuffix
+            appendedTail = textSuffix
             replayKeptDelimiter = true
+        }
+        var injectedSegments = resolved.segments
+        if !appendedTail.isEmpty {
+            if case .text(let lastText, let lastRanges)? = injectedSegments.last {
+                injectedSegments[injectedSegments.count - 1] = .text(lastText + appendedTail, literalRanges: lastRanges)
+            } else {
+                injectedSegments.append(.text(appendedTail))
+            }
         }
 
         pipeline.inject(
@@ -940,6 +955,7 @@ extension EventTapEngine {
             preResolvedText: injectedText,
             preResolvedCursorOffset: resolved.cursorOffset,
             preResolvedLiteralRanges: resolved.literalRanges,
+            preResolvedSegments: injectedSegments,
             trailingKeys: resolved.trailingKeys,
             snippetLookup: lookup,
             targetFocus: gateFocus.map { .resolved($0) } ?? .live,
@@ -1386,7 +1402,8 @@ extension EventTapEngine {
             snapshot: snapshot,
             isTerminal: mainProbe.shellLike,
             needsCursorHID: needsCursor,
-            isMultiLine: resolved.text.contains(where: \.isNewline)
+            isMultiLine: resolved.text.contains(where: \.isNewline),
+            hasKeySegments: resolved.hasKeySegments
         )
         if case .refuse(let reason) = plan {
             trace?.cancel()
@@ -1410,17 +1427,29 @@ extension EventTapEngine {
             totalUTF16Length: resolved.text.utf16.count
         )
         let injectedText: String
+        let appendedTail: String
         let replayKeptDelimiter: Bool
         switch keptDelimiterAction {
         case .none:
             injectedText = resolved.text + textSuffix
+            appendedTail = textSuffix
             replayKeptDelimiter = false
         case .appendText(let kept):
             injectedText = resolved.text + kept + textSuffix
+            appendedTail = kept + textSuffix
             replayKeptDelimiter = false
         case .replaySwallowedKey:
             injectedText = resolved.text + textSuffix
+            appendedTail = textSuffix
             replayKeptDelimiter = true
+        }
+        var injectedSegments = resolved.segments
+        if !appendedTail.isEmpty {
+            if case .text(let lastText, let lastRanges)? = injectedSegments.last {
+                injectedSegments[injectedSegments.count - 1] = .text(lastText + appendedTail, literalRanges: lastRanges)
+            } else {
+                injectedSegments.append(.text(appendedTail))
+            }
         }
 
         let suspension = suspendMatching(reason: "scriptMacroInject")
@@ -1437,6 +1466,7 @@ extension EventTapEngine {
             preResolvedText: injectedText,
             preResolvedCursorOffset: resolved.cursorOffset,
             preResolvedLiteralRanges: resolved.literalRanges,
+            preResolvedSegments: injectedSegments,
             trailingKeys: resolved.trailingKeys,
             snippetLookup: lookup,
             targetFocus: mainProbe.decision.focus.element.map { .resolved($0) } ?? .live,

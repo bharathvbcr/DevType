@@ -9,7 +9,7 @@ import ExpanderEngine
 /// `DevType.app` icon carrying `Bundle.main.bundleURL`, polls live permission status, and
 /// auto-dismisses once the target permission turns granted.
 @MainActor
-final class PermissionDragCompanionController {
+final class PermissionDragCompanionController: ThemeReactive {
     static let panelWidth: CGFloat = 300
     static let minimumPanelHeight: CGFloat = 296
     static let defaultPollInterval: TimeInterval = 1.0
@@ -59,6 +59,10 @@ final class PermissionDragCompanionController {
 
     private var panel: NSPanel?
     private var glassContainer: GlassContainerView?
+    /// Holds the content at the scaled, screen-clamped width. Without it the borderless
+    /// panel settles at its content's compressed fitting width (the title yields), not at
+    /// the width `resizeAndPosition` asked for.
+    private var glassWidthConstraint: NSLayoutConstraint?
     private var rootStack: NSStackView?
     private var headerIconBadge: IconBadgeView?
     private var titleLabel: NSTextField?
@@ -120,6 +124,12 @@ final class PermissionDragCompanionController {
         self.announcementCoordinator = announcementCoordinator
         self.visibleFrameProvider = visibleFrameProvider
         self.onPermissionGranted = onPermissionGranted
+        ThemeEngine.shared.register(self, applyImmediately: false)
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        guard let activePanel = panel else { return }
+        resizeAndPosition(activePanel, snapshot: snapshot)
     }
 
     deinit {
@@ -240,6 +250,7 @@ final class PermissionDragCompanionController {
         guard let activePanel = panel else { return }
         panel = nil
         glassContainer = nil
+        glassWidthConstraint = nil
         rootStack = nil
         headerIconBadge = nil
         titleLabel = nil
@@ -330,6 +341,9 @@ final class PermissionDragCompanionController {
         glass.frame = NSRect(x: 0, y: 0, width: Self.panelWidth, height: Self.minimumPanelHeight)
         buildContent(in: glass.contentView)
         created.contentView = glass
+        let widthConstraint = glass.widthAnchor.constraint(equalToConstant: Self.panelWidth)
+        widthConstraint.isActive = true
+        glassWidthConstraint = widthConstraint
 
         panel = created
         glassContainer = glass
@@ -627,14 +641,13 @@ final class PermissionDragCompanionController {
         }
     }
 
-    private func resizeAndPosition(_ activePanel: NSPanel) {
-        glassContainer?.layoutSubtreeIfNeeded()
-        let contentHeight = rootStack?.fittingSize.height ?? Self.minimumPanelHeight
-        let targetHeight = max(Self.minimumPanelHeight, ceil(contentHeight + 32))
-        let targetSize = NSSize(width: Self.panelWidth, height: targetHeight)
-        glassContainer?.frame = NSRect(origin: .zero, size: targetSize)
-        activePanel.setContentSize(targetSize)
-
+    private func resizeAndPosition(
+        _ activePanel: NSPanel,
+        snapshot explicitSnapshot: ThemeSnapshot? = nil
+    ) {
+        // A default argument is evaluated in a nonisolated context, so the main-actor
+        // ThemeEngine snapshot is resolved here instead of in the parameter default.
+        let snapshot = explicitSnapshot ?? ThemeEngine.shared.snapshot
         let visibleFrame: NSRect?
         if let pinnedScreen, NSScreen.screens.contains(where: { $0 === pinnedScreen }) {
             let currentFrame = pinnedScreen.visibleFrame
@@ -648,8 +661,41 @@ final class PermissionDragCompanionController {
             visibleFrame = resolved
         }
 
+        let scaledWidth = snapshot.scaled(Self.panelWidth)
+        let horizontalInset: CGFloat = 24
+        let targetWidth: CGFloat
+        if let visibleFrame, visibleFrame.width > horizontalInset {
+            targetWidth = min(scaledWidth, floor(visibleFrame.width - horizontalInset))
+        } else {
+            targetWidth = scaledWidth
+        }
+
+        glassWidthConstraint?.constant = targetWidth
+        instructionLabel?.preferredMaxLayoutWidth = max(120, targetWidth - 36)
+        statusPill?.maximumWidth = max(120, targetWidth - 32)
+        glassContainer?.frame = NSRect(
+            origin: .zero,
+            size: NSSize(
+                width: targetWidth,
+                height: max(Self.minimumPanelHeight, glassContainer?.frame.height ?? Self.minimumPanelHeight)
+            )
+        )
+        glassContainer?.layoutSubtreeIfNeeded()
+
+        let contentHeight = rootStack?.fittingSize.height ?? Self.minimumPanelHeight
+        var targetHeight = max(Self.minimumPanelHeight, ceil(contentHeight + 32))
+        if let visibleFrame, visibleFrame.height > 24 {
+            targetHeight = min(targetHeight, floor(visibleFrame.height - 24))
+        }
+        let targetSize = NSSize(width: targetWidth, height: targetHeight)
+        glassContainer?.frame = NSRect(origin: .zero, size: targetSize)
+        activePanel.setContentSize(targetSize)
+        // Apply the width constraint now so a live text-size change lands in this pass rather
+        // than on the next layout, and position from the size the panel actually settled at.
+        activePanel.layoutIfNeeded()
+
         if let visibleFrame {
-            let origin = Self.frameOrigin(panelSize: targetSize, visibleFrame: visibleFrame)
+            let origin = Self.frameOrigin(panelSize: activePanel.frame.size, visibleFrame: visibleFrame)
             activePanel.setFrameOrigin(origin)
         }
     }

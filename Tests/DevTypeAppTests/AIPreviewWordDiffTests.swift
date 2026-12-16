@@ -100,37 +100,40 @@ final class AIPreviewWordDiffTests: XCTestCase {
         XCTAssertLessThan(light.r, 0.20, "Light Mode unchanged diff text must remain dark")
     }
 
-    func testSideBySideBuildersHighlightDeletionsAndInsertionsAt13pt() throws {
+    /// Side by Side renders each hunk as an original/transformed cell pair (#412). The
+    /// segment builders those cells use must keep 13pt text and mark the change with a
+    /// non-color cue: strikethrough on removed words, underline on added words.
+    func testSideBySideSegmentBuildersHighlightDeletionsAndInsertionsAt13pt() throws {
         DevTypeAccessibility.differentiateWithoutColorOverride = false
         DevTypeAccessibility.increaseContrastOverride = false
 
-        let original = AIPreviewWordDiff.attributedOriginal(
-            from: "alpha beta delta",
-            to: "alpha gamma delta"
+        let hunk = try XCTUnwrap(
+            AIPreviewWordDiff.hunks(from: "alpha beta delta", to: "alpha gamma delta").first
         )
-        XCTAssertEqual(original.string, "alpha beta delta")
+
+        let original = AIPreviewWordDiff.attributedOriginalSegment(for: hunk)
+        XCTAssertTrue(original.string.contains("beta"))
+        XCTAssertFalse(original.string.contains("gamma"))
         let originalNS = original.string as NSString
-        let origUnchanged = original.attributes(at: originalNS.range(of: "alpha ").location, effectiveRange: nil)
-        XCTAssertEqual((origUnchanged[.font] as? NSFont)?.pointSize, 13)
-        XCTAssertNotNil(origUnchanged[.foregroundColor] as? NSColor)
-        XCTAssertNil(origUnchanged[.strikethroughStyle])
+        let origContext = original.attributes(at: originalNS.range(of: "alpha").location, effectiveRange: nil)
+        XCTAssertEqual((origContext[.font] as? NSFont)?.pointSize, 13)
+        XCTAssertNotNil(origContext[.foregroundColor] as? NSColor)
+        XCTAssertNil(origContext[.strikethroughStyle])
 
         let origDeleted = original.attributes(at: originalNS.range(of: "beta").location, effectiveRange: nil)
         XCTAssertEqual((origDeleted[.font] as? NSFont)?.pointSize, 13)
         XCTAssertEqual(origDeleted[.strikethroughStyle] as? Int, NSUnderlineStyle.single.rawValue)
 
-        let updated = AIPreviewWordDiff.attributedUpdated(
-            from: "alpha beta delta",
-            to: "alpha gamma delta"
-        )
-        XCTAssertEqual(updated.string, "alpha gamma delta")
-        let updatedNS = updated.string as NSString
-        let updUnchanged = updated.attributes(at: updatedNS.range(of: "alpha ").location, effectiveRange: nil)
-        XCTAssertEqual((updUnchanged[.font] as? NSFont)?.pointSize, 13)
-        XCTAssertNotNil(updUnchanged[.foregroundColor] as? NSColor)
-        XCTAssertNil(updUnchanged[.underlineStyle])
+        let transformed = AIPreviewWordDiff.attributedTransformedSegment(for: hunk)
+        XCTAssertTrue(transformed.string.contains("gamma"))
+        XCTAssertFalse(transformed.string.contains("beta"))
+        let transformedNS = transformed.string as NSString
+        let updContext = transformed.attributes(at: transformedNS.range(of: "alpha").location, effectiveRange: nil)
+        XCTAssertEqual((updContext[.font] as? NSFont)?.pointSize, 13)
+        XCTAssertNotNil(updContext[.foregroundColor] as? NSColor)
+        XCTAssertNil(updContext[.underlineStyle])
 
-        let updInserted = updated.attributes(at: updatedNS.range(of: "gamma").location, effectiveRange: nil)
+        let updInserted = transformed.attributes(at: transformedNS.range(of: "gamma").location, effectiveRange: nil)
         XCTAssertEqual((updInserted[.font] as? NSFont)?.pointSize, 13)
         XCTAssertEqual(updInserted[.underlineStyle] as? Int, NSUnderlineStyle.single.rawValue)
     }
@@ -146,6 +149,15 @@ final class AIPreviewWordDiffTests: XCTestCase {
         let standardInsertBG = try XCTUnwrap(
             standard.attribute(.backgroundColor, at: standardNS.range(of: "gamma").location, effectiveRange: nil) as? NSColor
         )
+        // The diff tints are dynamic catalog colors that read the contrast preference when they
+        // resolve, so resolve the standard ones now, before the overrides change.
+        var standardResolved: [NSAppearance.Name: (delete: CGFloat, insert: CGFloat)] = [:]
+        for appearance: NSAppearance.Name in [.aqua, .darkAqua] {
+            standardResolved[appearance] = (
+                try resolvedSRGB(standardDeleteBG, appearance: appearance).a,
+                try resolvedSRGB(standardInsertBG, appearance: appearance).a
+            )
+        }
 
         DevTypeAccessibility.differentiateWithoutColorOverride = true
         DevTypeAccessibility.increaseContrastOverride = true
@@ -159,8 +171,80 @@ final class AIPreviewWordDiffTests: XCTestCase {
 
         let highContrastDeleteBG = try XCTUnwrap(betaAttrs[.backgroundColor] as? NSColor)
         let highContrastInsertBG = try XCTUnwrap(gammaAttrs[.backgroundColor] as? NSColor)
-        XCTAssertGreaterThan(highContrastDeleteBG.alphaComponent, standardDeleteBG.alphaComponent)
-        XCTAssertGreaterThan(highContrastInsertBG.alphaComponent, standardInsertBG.alphaComponent)
+        for appearance: NSAppearance.Name in [.aqua, .darkAqua] {
+            let std = try XCTUnwrap(standardResolved[appearance])
+            let hcDelete = try resolvedSRGB(highContrastDeleteBG, appearance: appearance)
+            XCTAssertGreaterThan(hcDelete.a, std.delete, "High-contrast delete tint must be stronger in \(appearance.rawValue)")
+
+            let hcInsert = try resolvedSRGB(highContrastInsertBG, appearance: appearance)
+            XCTAssertGreaterThan(hcInsert.a, std.insert, "High-contrast insert tint must be stronger in \(appearance.rawValue)")
+        }
+    }
+
+    func testDiffColorContrastMeetsWCAGInDefaultAndHighContrastModes() throws {
+        defer { MainActor.assumeIsolated { ThemeEngine.shared.resetSimulation() } }
+
+        func linearize(_ channel: CGFloat) -> Double {
+            let value = Double(channel)
+            return value <= 0.039_28 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+        }
+
+        func relativeLuminance(_ color: SRGBColor) -> Double {
+            0.212_6 * linearize(color.r) + 0.715_2 * linearize(color.g) + 0.072_2 * linearize(color.b)
+        }
+
+        func composite(_ fg: SRGBColor, over bg: SRGBColor) -> SRGBColor {
+            let alpha = fg.a
+            return SRGBColor(
+                r: fg.r * alpha + bg.r * (1 - alpha),
+                g: fg.g * alpha + bg.g * (1 - alpha),
+                b: fg.b * alpha + bg.b * (1 - alpha),
+                a: 1
+            )
+        }
+
+        func contrastRatio(_ fg: SRGBColor, against bg: SRGBColor) -> Double {
+            let l1 = relativeLuminance(fg)
+            let l2 = relativeLuminance(bg)
+            return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+        }
+
+        let modes: [(increaseContrast: Bool, appearance: NSAppearance.Name, minRatio: Double, label: String)] = [
+            (false, .aqua, 4.5, "default Light"),
+            (false, .darkAqua, 4.5, "default Dark"),
+            (true, .aqua, 7.0, "High Contrast Light"),
+            (true, .darkAqua, 7.0, "High Contrast Dark")
+        ]
+
+        for mode in modes {
+            MainActor.assumeIsolated {
+                ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(increaseContrast: mode.increaseContrast))
+            }
+            let surfaces = [
+                try resolvedSRGB(DevTypeTheme.windowBackground, appearance: mode.appearance),
+                try resolvedSRGB(DevTypeTheme.cardBackgroundSolid, appearance: mode.appearance)
+            ]
+
+            for (name, attrs) in [
+                ("delete", AIPreviewWordDiff.deletedAttributes()),
+                ("insert", AIPreviewWordDiff.insertedAttributes())
+            ] {
+                let fgColor = try XCTUnwrap(attrs[.foregroundColor] as? NSColor)
+                let bgColor = try XCTUnwrap(attrs[.backgroundColor] as? NSColor)
+                let fg = try resolvedSRGB(fgColor, appearance: mode.appearance)
+                let bg = try resolvedSRGB(bgColor, appearance: mode.appearance)
+
+                for surface in surfaces {
+                    let compositedBG = composite(bg, over: surface)
+                    let ratio = contrastRatio(fg, against: compositedBG)
+                    XCTAssertGreaterThanOrEqual(
+                        ratio,
+                        mode.minRatio,
+                        "\(name) diff text in \(mode.label) must achieve at least \(mode.minRatio):1 (got \(String(format: "%.2f", ratio)):1)"
+                    )
+                }
+            }
+        }
     }
 
     private struct SRGBColor: Equatable {

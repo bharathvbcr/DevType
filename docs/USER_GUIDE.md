@@ -131,8 +131,15 @@ Typing the trigger opens a dialog for the field values before expansion. Multi-l
 ### Parameterized Triggers
 You can embed typed wildcard slots directly in a trigger — such as `:pr{num:digits}` with a body of `https://github.com/org/repo/pull/{{num}}` — so typing `:pr42` followed by a delimiter expands to `https://github.com/org/repo/pull/42`. Parameterized triggers require at least a 2-character literal prefix, support up to 2 slots (`digits`, `word`, `alnum`, `any`) separated by a literal, and are capped at **128** compiled parameterized triggers per library (triggers past 128 do not fire and are reported in diagnostics).
 
-### Trailing Keystroke Macros (`%key:`)
-Keystroke macros such as `%key:enter%` and `%key:tab%` work **only as trailing keys** at the very end of a snippet after all text and other macros. Inline `%key:` tokens placed before text, a caret, or another macro are refused rather than typed out of order.
+### Keystroke Macros (`%key:`)
+Keystroke macros press a key at their position in the snippet, so `Jane%key:tab%Doe` types `Jane` in one field, presses Tab, and types `Doe` in the next. Supported keys: `enter`/`return`, `tab`, `shift-tab`, `esc`/`escape`, `space`, `up`, `down`, `left`, `right`, `backspace`/`delete`, `forward-delete`, `home`, `end`, `pageup`, `pagedown`. Command, Control, Option and Fn chords and function keys are never pressed; imports flag them as unsupported. A snippet may press at most 32 keys. Keys need the **Post Events** permission.
+
+Typed expansion stops early, leaving what it has already typed, when:
+- the text before a key could not be confirmed (a Unicode-typed segment, or a paste the app does not let DevType read back) and the app's **Post-Paste Actions** delivery rule (General > Delivery Rules) is not **Cursor & Trailing Keys**;
+- a Tab, Shift-Tab, Return or Escape moves focus to something that is not an editable text field, or to a password field;
+- you type, switch apps, or press Escape.
+
+A stopped expansion is announced to VoiceOver and is never offered for undo. Secret snippets, Inline Search, the palette and hotkeys press keys only at the very end of a snippet: an inline key there is refused, so a password is never typed into whatever field a Tab lands on.
 
 For the full list of tags, modifiers, and parameterized trigger rules, see the [Macro Reference Guide](MACRO_REFERENCE.md).
 

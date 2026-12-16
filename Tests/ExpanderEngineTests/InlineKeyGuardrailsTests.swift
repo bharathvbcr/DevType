@@ -267,8 +267,11 @@ final class InlineKeyGuardrailsTests: XCTestCase {
         XCTAssertEqual(TextInjectionPipeline.inlineKeyRefusalMessage, LocalizationManager.shared.s(key))
     }
 
-    // MARK: - TextInjectionPipeline refusal before trigger mutation
+    // MARK: - TextInjectionPipeline refusal before trigger mutation (secret snippets)
 
+    /// A secret is never typed segment by segment: a Tab between two pieces could carry the
+    /// password into whatever field takes focus. A secret's value never lives in `SnippetModel`,
+    /// so its text arrives pre-resolved, as it does from the vault.
     func testPipelineRefusesInlineKeySnippetWithoutErasingTriggerOrMutatingClipboard() throws {
         let harness = try InjectionHarness()
         let originalClipboard = "preserve-user-clipboard"
@@ -281,11 +284,14 @@ final class InlineKeyGuardrailsTests: XCTestCase {
         var outcome: PermissionCoordinator.InjectOutcome?
         var finished = false
         harness.pipeline.inject(
-            snippet: SnippetModel(title: "Form", triggerKeyword: trigger, replacementText: "Jane%key:tab%Doe"),
+            snippet: SnippetModel(title: "Form", triggerKeyword: trigger, replacementText: "", isSecret: true),
             triggerLength: (trigger as NSString).length,
             swallowed: .notSwallowed,
             clipboardOverride: "",
             erasePlan: ErasePlan(text: trigger),
+            preResolvedText: "JaneDoe",
+            preResolvedSegments: [.text("Jane"), .key("tab"), .text("Doe")],
+            trailingKeys: ["tab"],
             targetFocus: .resolved(harness.field),
             completion: { outcome = $0; finished = true }
         )
@@ -304,6 +310,34 @@ final class InlineKeyGuardrailsTests: XCTestCase {
         XCTAssertEqual(harness.backspaces, 0, "Refused inline-key snippet must not erase the trigger")
         XCTAssertEqual(harness.chords, 0, "Refused inline-key snippet must not paste")
         XCTAssertEqual(harness.page.value(of: harness.field), seededField)
+        XCTAssertEqual(harness.board.string(forType: .string), originalClipboard)
+    }
+
+    // MARK: - TextInjectionPipeline ordered inline key execution
+
+    func testPipelineExpandsInlineKeySnippetSequentiallyAndPreservesClipboard() throws {
+        let harness = try InjectionHarness()
+        let originalClipboard = "preserve-user-clipboard"
+        harness.seedUserClipboard(originalClipboard)
+
+        let trigger = ";form"
+        harness.seed("prefix: \(trigger)")
+
+        var outcome: PermissionCoordinator.InjectOutcome?
+        var finished = false
+        harness.pipeline.inject(
+            snippet: SnippetModel(title: "Form", triggerKeyword: trigger, replacementText: "Jane%key:tab%Doe"),
+            triggerLength: (trigger as NSString).length,
+            swallowed: .notSwallowed,
+            clipboardOverride: "",
+            erasePlan: ErasePlan(text: trigger),
+            targetFocus: .resolved(harness.field),
+            completion: { outcome = $0; finished = true }
+        )
+        harness.pump(in: self, timeout: 10, "inline key expansion to finish") { finished }
+
+        XCTAssertEqual(outcome?.isConfirmedSuccess, true)
+        XCTAssertEqual(harness.backspaces, trigger.count)
         XCTAssertEqual(harness.board.string(forType: .string), originalClipboard)
     }
 
@@ -334,7 +368,7 @@ final class InlineKeyGuardrailsTests: XCTestCase {
 
     // MARK: - PaletteMacros copy
 
-    func testPaletteKeyTabDoesNotAdvertiseInlineNextFieldTabbing() throws {
+    func testPaletteKeyTabAdvertisesInlineExecution() throws {
         let savedLanguage = UserDefaults.standard.string(forKey: LocalizationManager.deviceKey)
         defer {
             if let savedLanguage {
@@ -346,17 +380,17 @@ final class InlineKeyGuardrailsTests: XCTestCase {
 
         let tabDescriptor = try XCTUnwrap(PaletteMacroTable.all.first { $0.id == "key.tab" })
         XCTAssertEqual(tabDescriptor.token, "%key:tab%")
-        XCTAssertFalse(
+        XCTAssertTrue(
             tabDescriptor.keywords.lowercased().contains("next field"),
-            "Macro Palette must not advertise inline next-field tabbing for %key:tab%"
+            "Macro Palette should advertise inline next-field tabbing for %key:tab%"
         )
 
         let loc = LocalizationManager()
         loc.language = .en
         let detail = tabDescriptor.detail(using: loc).lowercased()
         XCTAssertTrue(
-            detail.contains("trailing") && detail.contains("end"),
-            "Key macro detail should clarify trailing-only execution at the end of a snippet: \(detail)"
+            detail.contains("inline"),
+            "Key macro detail should describe inline execution at this position: \(detail)"
         )
     }
 

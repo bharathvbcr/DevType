@@ -462,6 +462,8 @@ private var dtControlFontBindingKey: UInt8 = 0
 private var dtTextViewFontBindingKey: UInt8 = 0
 private var dtTableRowHeightBindingKey: UInt8 = 0
 private var dtHeightBindingKey: UInt8 = 0
+private var dtWidthBindingKey: UInt8 = 0
+private var dtMinWidthBindingKey: UInt8 = 0
 private var dtProgressBindingKey: UInt8 = 0
 
 @MainActor
@@ -516,7 +518,7 @@ private final class TextViewFontThemeBinding: ThemeReactive {
 }
 
 @MainActor
-private final class HeightConstraintThemeBinding: ThemeReactive {
+private final class ScaledConstraintThemeBinding: ThemeReactive {
     private weak var constraint: NSLayoutConstraint?
     private let base: CGFloat
 
@@ -644,8 +646,44 @@ extension NSView {
                 equalToConstant: ThemeEngine.shared.snapshot.scaled(base)
             )
             constraint.isActive = true
-            let binding = HeightConstraintThemeBinding(constraint: constraint, base: base)
+            let binding = ScaledConstraintThemeBinding(constraint: constraint, base: base)
             objc_setAssociatedObject(self, &dtHeightBindingKey, binding, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+            ThemeEngine.shared.register(binding)
+            return constraint
+        }
+    }
+
+    /// Activates a width constraint of `base` points at 1.0× that scales live with
+    /// `ThemeSnapshot.textScale`, for sidebars and fixed columns whose content grows
+    /// with text size. Returns the constraint so callers can adjust its priority; the
+    /// view keeps the binding alive.
+    @discardableResult
+    func dtBindWidth(base: CGFloat) -> NSLayoutConstraint {
+        MainActor.assumeIsolated {
+            let constraint = widthAnchor.constraint(
+                equalToConstant: ThemeEngine.shared.snapshot.scaled(base)
+            )
+            constraint.isActive = true
+            let binding = ScaledConstraintThemeBinding(constraint: constraint, base: base)
+            objc_setAssociatedObject(self, &dtWidthBindingKey, binding, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+            ThemeEngine.shared.register(binding)
+            return constraint
+        }
+    }
+
+    /// Activates a minimum width constraint of `base` points at 1.0× that scales live with
+    /// `ThemeSnapshot.textScale`, for aligned value readouts and metadata columns that must
+    /// expand uniformly without clipping. Returns the constraint so callers can adjust its
+    /// priority; the view keeps the binding alive.
+    @discardableResult
+    func dtBindMinWidth(base: CGFloat) -> NSLayoutConstraint {
+        MainActor.assumeIsolated {
+            let constraint = widthAnchor.constraint(
+                greaterThanOrEqualToConstant: ThemeEngine.shared.snapshot.scaled(base)
+            )
+            constraint.isActive = true
+            let binding = ScaledConstraintThemeBinding(constraint: constraint, base: base)
+            objc_setAssociatedObject(self, &dtMinWidthBindingKey, binding, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
             ThemeEngine.shared.register(binding)
             return constraint
         }

@@ -30,6 +30,9 @@
 "fillin.builder.update" = "Update";
 "editor.fillin" = "Fill-In";
 "editor.hint.fillin" = "Insert or edit a fill-in field visually";
+"search.panel.title" = "Command Palette";
+"search.panel.title.copy" = "Command Palette — Copy";
+"search.panel.title.copySecrets" = "Copy Secret";
 "search.placeholder" = "Search snippets, AI tools, commands…";
 "search.hint.navigate" = "Navigate";
 "search.hint.expand" = "Run";
@@ -212,10 +215,21 @@
 "macro.counterStep.detail" = "A named counter that advances by the step you type.";
 "macro.calc" = "Calculation";
 "macro.calc.detail" = "Evaluates a small arithmetic expression.";
+"macro.keyShiftTab" = "Key: Shift+Tab";
 "macro.keyEscape" = "Key: Escape";
 "macro.keySpace" = "Key: Space";
-"macro.key.detail" = "Trailing key only — place at the end of the snippet to press this key after text expansion. Needs the Post Events permission.";
-"inject.refused.inlineKey" = "Inline key macros are not supported — DevType presses a key only at the very end of a snippet, after it expands.";
+"macro.keyUp" = "Key: Up Arrow";
+"macro.keyDown" = "Key: Down Arrow";
+"macro.keyLeft" = "Key: Left Arrow";
+"macro.keyRight" = "Key: Right Arrow";
+"macro.keyBackspace" = "Key: Backspace";
+"macro.keyForwardDelete" = "Key: Forward Delete";
+"macro.keyHome" = "Key: Home";
+"macro.keyEnd" = "Key: End";
+"macro.keyPageUp" = "Key: Page Up";
+"macro.keyPageDown" = "Key: Page Down";
+"macro.key.detail" = "Presses this key inline at this position during expansion. If the text before it could not be confirmed, expansion stops there instead. Needs the Post Events permission.";
+"inject.refused.inlineKey" = "Inline key macros do not run here — secret snippets, Inline Search and the palette press keys only at the very end of a snippet.";
 "macro.nested.detail" = "Inserts another snippet by its trigger, up to ten levels deep.";
 
 /* §4.2: shortcut recorder. */

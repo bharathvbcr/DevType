@@ -14,13 +14,28 @@ public enum ExpansionUndoPolicy {
     static func undoPointAllowed(
         trailingKeys: [String],
         cursorOffset: Int?,
-        totalUTF16: Int
+        totalUTF16: Int,
+        hasKeySegments: Bool = false
     ) -> Bool {
-        guard trailingKeys.isEmpty else { return false }
+        guard trailingKeys.isEmpty, !hasKeySegments else { return false }
         if let cursorOffset {
             return cursorOffset >= 0 && cursorOffset <= totalUTF16
         }
         return true
+    }
+
+    static func undoPointAllowed(
+        segments: [ExpansionSegment],
+        cursorOffset: Int?,
+        totalUTF16: Int
+    ) -> Bool {
+        let hasKeys = segments.contains(where: \.isKey)
+        return undoPointAllowed(
+            trailingKeys: [],
+            cursorOffset: cursorOffset,
+            totalUTF16: totalUTF16,
+            hasKeySegments: hasKeys
+        )
     }
 
     /// Whether an image expansion may leave an undo point. Image undo is one blind Backspace

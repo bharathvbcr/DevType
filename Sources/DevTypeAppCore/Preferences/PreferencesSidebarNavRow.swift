@@ -121,17 +121,57 @@ final class SidebarNavRow: NSButton, ThemeReactive {
         super.keyDown(with: event)
     }
 
+    /// True when the 3pt leading selection indicator bar is rendered for this row.
+    var isShowingSelectionIndicatorBar: Bool {
+        isSelectedRow && lastSnapshot.differentiateWithoutColor
+    }
+
+    /// Active border width for the selected row pill under the current contrast snapshot.
+    var activeSelectionBorderWidth: CGFloat {
+        guard isSelectedRow else { return 0 }
+        return DevTypeTheme.selectionHighlightStyle(
+            for: lastSnapshot,
+            isEmphasized: true,
+            isHovering: hovering,
+            baseFillAlpha: 0.24
+        ).strokeWidth
+    }
+
+    /// Bounded rect used to draw the sidebar title with tail truncation.
+    func titleDrawingRect(for bounds: NSRect, iconWidth: CGFloat, textHeight: CGFloat) -> NSRect {
+        let textX = max(34, 10 + iconWidth + 10)
+        let trailingPadding: CGFloat = 10
+        let availableWidth = max(0, bounds.width - textX - trailingPadding)
+        return NSRect(
+            x: textX,
+            y: (bounds.height - textHeight) / 2,
+            width: availableWidth,
+            height: textHeight
+        )
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         let rect = bounds.insetBy(dx: 1, dy: 1.5)
         let path = NSBezierPath(roundedRect: rect, xRadius: 7, yRadius: 7)
         if isSelectedRow {
-            DevTypeTheme.accent.withAlphaComponent(hovering ? 0.30 : 0.24).setFill()
+            let selectionStyle = DevTypeTheme.selectionHighlightStyle(
+                for: lastSnapshot,
+                isEmphasized: true,
+                isHovering: hovering,
+                baseFillAlpha: 0.24
+            )
+            selectionStyle.fillColor.setFill()
             path.fill()
-            DevTypeTheme.accent.withAlphaComponent(0.45).setStroke()
-            path.lineWidth = lastSnapshot.borderWidth
-            path.stroke()
+            if let strokeColor = selectionStyle.strokeColor {
+                strokeColor.setStroke()
+                path.lineWidth = selectionStyle.strokeWidth
+                path.stroke()
+            }
+            if selectionStyle.showsLeadingIndicatorBar {
+                DevTypeTheme.drawSelectionIndicatorBar(in: rect)
+            }
         } else if hovering {
-            DevTypeTheme.contrastOverlay(0.07).setFill()
+            DevTypeTheme.contrastOverlay(lastSnapshot.increaseContrast ? 0.14 : 0.07).setFill()
             path.fill()
         }
 
@@ -144,6 +184,7 @@ final class SidebarNavRow: NSButton, ThemeReactive {
             weight: .semibold,
             color: tint
         )
+        let iconWidth = icon?.size.width ?? 12
         let iconY = (bounds.height - (icon?.size.height ?? 0)) / 2
         icon?.draw(
             in: NSRect(x: 10, y: iconY, width: icon?.size.width ?? 0, height: icon?.size.height ?? 0),
@@ -154,15 +195,15 @@ final class SidebarNavRow: NSButton, ThemeReactive {
             hints: nil
         )
 
+        let paragraphStyle = NSMutableParagraphStyle()
+        paragraphStyle.lineBreakMode = .byTruncatingTail
         let attributes: [NSAttributedString.Key: Any] = [
             .font: lastSnapshot.font(for: .callout, weight: isSelectedRow ? .semibold : .medium),
-            .foregroundColor: isSelectedRow ? DevTypeTheme.textPrimary : DevTypeTheme.textSecondary
+            .foregroundColor: isSelectedRow ? DevTypeTheme.textPrimary : DevTypeTheme.textSecondary,
+            .paragraphStyle: paragraphStyle
         ]
         let textSize = (title as NSString).size(withAttributes: attributes)
-        let textX = max(34, 10 + (icon?.size.width ?? 12) + 10)
-        (title as NSString).draw(
-            at: NSPoint(x: textX, y: (bounds.height - textSize.height) / 2),
-            withAttributes: attributes
-        )
+        let textRect = titleDrawingRect(for: bounds, iconWidth: iconWidth, textHeight: textSize.height)
+        (title as NSString).draw(in: textRect, withAttributes: attributes)
     }
 }

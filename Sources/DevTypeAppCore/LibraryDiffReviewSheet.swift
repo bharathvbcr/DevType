@@ -486,10 +486,11 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
     }
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-        guard rows.indices.contains(row) else { return 54 }
+        let snapshot = ThemeEngine.shared.snapshot
+        guard rows.indices.contains(row) else { return snapshot.rowHeight(base: 54) }
         switch rows[row] {
-        case .groupHeader: return 28
-        case .snippetChange: return 58
+        case .groupHeader: return snapshot.rowHeight(base: 28)
+        case .snippetChange: return snapshot.rowHeight(base: 58)
         }
     }
 
