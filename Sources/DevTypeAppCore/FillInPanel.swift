@@ -29,6 +29,7 @@ enum FillInPanel {
         fields: [FillField],
         loc: LocalizationManager = .shared,
         draftStore: FillInDraftStore = .shared,
+        aboveWindow: NSWindow? = nil,
         preview: (([Int: String]) -> FillInPreview)? = nil,
         completion: @escaping ([Int: String]?) -> Void
     ) -> NSPanel {
@@ -51,6 +52,10 @@ enum FillInPanel {
         DevTypeTheme.styleFloatingPanel(panel)
         panel.becomesKeyOnlyIfNeeded = false
         panel.autorecalculatesKeyViewLoop = false
+        if let aboveWindow {
+            panel.level = FloatingPanelChrome.elevatedLevel(above: aboveWindow, defaultLevel: panel.level)
+            panel.worksWhenModal = true
+        }
 
         var finished = false
         let finish: ([Int: String]?) -> Void = { values in

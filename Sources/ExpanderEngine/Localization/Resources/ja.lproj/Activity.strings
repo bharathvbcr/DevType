@@ -200,6 +200,7 @@
 "home.aiSandbox.action.openPreferences" = "AI 設定を開く";
 "home.aiSandbox.status.transformed" = "サンドボックス内でローカル変換しました";
 "home.aiSandbox.status.copied" = "クリップボードにコピーしました";
+"home.aiSandbox.status.reset" = "サンプルテキストを復元しました";
 "home.aiSandbox.editor.axLabel" = "AI 変換サンドボックスのテキストエディタ";
 "home.checklist.title" = "はじめに";
 "home.checklist.progress" = "%d / %d 完了";

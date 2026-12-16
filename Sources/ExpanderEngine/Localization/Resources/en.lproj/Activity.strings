@@ -209,6 +209,7 @@
 "home.aiSandbox.action.openPreferences" = "Open AI Preferences";
 "home.aiSandbox.status.transformed" = "Transformed locally in sandbox";
 "home.aiSandbox.status.copied" = "Copied to clipboard";
+"home.aiSandbox.status.reset" = "Sample text restored";
 "home.aiSandbox.editor.axLabel" = "AI Transform Sandbox text editor";
 "home.checklist.title" = "Getting Started";
 "home.checklist.progress" = "%d of %d complete";

@@ -976,6 +976,58 @@ final class AITransformFlowTests: XCTestCase {
         XCTAssertEqual(secondRuns, 1)
         XCTAssertEqual(firstRuns, 0, "A superseded saved-snippet probe must be dropped")
     }
+
+    func testResolvePromptAndRunForwardsAboveWindowAndInvokesOnCancelWhenFillInCancels() throws {
+        let hostWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 320),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        hostWindow.level = .modalPanel
+        defer {
+            FillInPanel.dismissFromOutsideInteraction()
+            hostWindow.close()
+        }
+
+        let picked = AIActionSelection(
+            kind: .custom,
+            customInstructions: "Rewrite for %filltext:name=Audience%",
+            snippetID: UUID(),
+            snippetTitle: "Audience Rewrite"
+        )
+        var cancelCount = 0
+        var injectCount = 0
+
+        AITransformFlow.resolvePromptAndRun(
+            input: "Hello world",
+            picked: picked,
+            sourceApp: nil,
+            forcePreview: true,
+            replacing: nil,
+            nestedSnippetLookup: { _ in nil },
+            clipboardText: nil,
+            aboveWindow: hostWindow,
+            onCancel: { cancelCount += 1 },
+            onInject: { _, _, _ in injectCount += 1 }
+        )
+
+        let fillPanel = try XCTUnwrap(
+            NSApp.windows
+                .compactMap { $0 as? FormKeyablePanel }
+                .first { $0.isVisible && $0.keyboardPolicy == .form }
+        )
+        XCTAssertGreaterThan(
+            fillPanel.level.rawValue,
+            hostWindow.level.rawValue,
+            "FillInPanel presented from sandbox must sit strictly above aboveWindow"
+        )
+        XCTAssertTrue(fillPanel.worksWhenModal)
+
+        FillInPanel.dismissFromOutsideInteraction()
+        XCTAssertEqual(cancelCount, 1, "Cancelling FillInPanel must invoke onCancel")
+        XCTAssertEqual(injectCount, 0)
+    }
 }
 
 private actor StaleProbeAvailabilityGate {

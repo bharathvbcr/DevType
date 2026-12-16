@@ -51,6 +51,30 @@ extension DevTypeTheme {
             highContrastLight: NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 1.0),
             highContrastDark: NSColor(srgbRed: 0.09, green: 0.045, blue: 0.038, alpha: 1.0)
         ),
+        "diffDeleteBackground": ThemeColorVariants(
+            light: NSColor(srgbRed: 0.85, green: 0.14, blue: 0.14, alpha: 0.12),
+            dark: NSColor(srgbRed: 0.95, green: 0.24, blue: 0.22, alpha: 0.18),
+            highContrastLight: NSColor(srgbRed: 0.8, green: 0.1, blue: 0.1, alpha: 0.18),
+            highContrastDark: NSColor(srgbRed: 0.95, green: 0.24, blue: 0.22, alpha: 0.26)
+        ),
+        "diffDeleteForeground": ThemeColorVariants(
+            light: NSColor(srgbRed: 0.64, green: 0.07, blue: 0.07, alpha: 1.0),
+            dark: NSColor(srgbRed: 1.0, green: 0.56, blue: 0.54, alpha: 1.0),
+            highContrastLight: NSColor(srgbRed: 0.42, green: 0.02, blue: 0.02, alpha: 1.0),
+            highContrastDark: NSColor(srgbRed: 1.0, green: 0.72, blue: 0.7, alpha: 1.0)
+        ),
+        "diffInsertBackground": ThemeColorVariants(
+            light: NSColor(srgbRed: 0.12, green: 0.62, blue: 0.26, alpha: 0.12),
+            dark: NSColor(srgbRed: 0.18, green: 0.76, blue: 0.34, alpha: 0.18),
+            highContrastLight: NSColor(srgbRed: 0.1, green: 0.56, blue: 0.22, alpha: 0.18),
+            highContrastDark: NSColor(srgbRed: 0.18, green: 0.76, blue: 0.34, alpha: 0.26)
+        ),
+        "diffInsertForeground": ThemeColorVariants(
+            light: NSColor(srgbRed: 0.05, green: 0.42, blue: 0.16, alpha: 1.0),
+            dark: NSColor(srgbRed: 0.46, green: 0.92, blue: 0.56, alpha: 1.0),
+            highContrastLight: NSColor(srgbRed: 0.01, green: 0.26, blue: 0.07, alpha: 1.0),
+            highContrastDark: NSColor(srgbRed: 0.66, green: 0.98, blue: 0.72, alpha: 1.0)
+        ),
         "editorWellBackground": ThemeColorVariants(
             light: NSColor(srgbRed: 0.16, green: 0.11, blue: 0.09, alpha: 0.055),
             dark: NSColor(srgbRed: 0.0, green: 0.0, blue: 0.0, alpha: 0.24),

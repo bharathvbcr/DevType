@@ -420,6 +420,83 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
         XCTAssertFalse(AISandboxSheet.isOpen)
     }
 
+    func testAISandboxSheetEmitsLocalizedVoiceOverAnnouncementsOnTransformAndReset() throws {
+        _ = NSApplication.shared
+        let previousLanguage = LocalizationManager.shared.language
+        defer {
+            DevTypeAccessibility.announcementObserverForTesting = nil
+            AISandboxSheet.dismiss()
+            LocalizationManager.shared.language = previousLanguage
+        }
+
+        for language in AppLanguage.allCases where language != .system {
+            LocalizationManager.shared.language = language
+            let loc = LocalizationManager.shared
+            var announcements: [String] = []
+            DevTypeAccessibility.announcementObserverForTesting = { message, _ in
+                announcements.append(message)
+            }
+
+            let suiteName = "com.devtype.tests.aiSandboxAnnouncements.\(language.rawValue).\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+            defer { defaults.removePersistentDomain(forName: suiteName) }
+            let checklistStore = OnboardingChecklistStore(defaults: defaults, notificationCenter: NotificationCenter())
+
+            var cancelNext = true
+            AISandboxSheet.present(
+                from: nil,
+                initialText: "Initial text",
+                readinessText: "Ready",
+                loc: loc,
+                checklistStore: checklistStore,
+                launchTransform: { input, _, onComplete, onCancel in
+                    if cancelNext {
+                        onCancel()
+                    } else {
+                        onComplete("Updated: \(input)")
+                    }
+                }
+            )
+
+            let sheet = try XCTUnwrap(AISandboxSheet.activeControllerForTesting)
+            let sheetViews = descendants(of: sheet.view)
+            let transformBtn = try XCTUnwrap(
+                sheetViews.compactMap { $0 as? NSButton }.first {
+                    $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.transform")
+                }
+            )
+            let resetBtn = try XCTUnwrap(
+                sheetViews.compactMap { $0 as? NSButton }.first {
+                    $0.identifier == NSUserInterfaceItemIdentifier("home.aiSandbox.reset")
+                }
+            )
+
+            // Cancelling clears active transform session and restores focus to editorTextView.
+            transformBtn.performClick(nil)
+            XCTAssertFalse(sheet.hasActiveTransformSession)
+            XCTAssertTrue(sheet.view.window?.firstResponder === sheet.editorTextView)
+
+            // Completing a transform announces the localized transformed status.
+            cancelNext = false
+            announcements.removeAll()
+            transformBtn.performClick(nil)
+            XCTAssertTrue(
+                announcements.contains(loc.s("home.aiSandbox.status.transformed")),
+                "\(language.rawValue): expected transform completion announcement, got \(announcements)"
+            )
+
+            // Resetting the sample announces the localized reset status.
+            announcements.removeAll()
+            resetBtn.performClick(nil)
+            XCTAssertTrue(
+                announcements.contains(loc.s("home.aiSandbox.status.reset")),
+                "\(language.rawValue): expected sample reset announcement, got \(announcements)"
+            )
+
+            AISandboxSheet.dismiss()
+        }
+    }
+
     func testHomeAndAISandboxGateOnAIEnabledAndOfferPreferencesRecovery() throws {
         _ = NSApplication.shared
         AISandboxSheet.dismiss()

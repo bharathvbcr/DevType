@@ -465,12 +465,14 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
             guard let self else { return }
             self.hasActiveTransformSession = false
             self.editorTextView.string = transformed
-            self.statusLabel.stringValue = self.loc.s("home.aiSandbox.status.transformed")
+            let status = self.loc.s("home.aiSandbox.status.transformed")
+            self.statusLabel.stringValue = status
             self.hideCopyFeedback()
             self.updateActionStates()
             self.checklistStore.markAITransformCompleted()
             self.onTransformCompleted?()
             self.restoreFocusToEditor()
+            DevTypeAccessibility.announce(status)
         }
 
         let handleCancel: () -> Void = { [weak self] in
@@ -499,6 +501,7 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
         hideCopyFeedback()
         updateActionStates()
         focusEditor()
+        DevTypeAccessibility.announce(loc.s("home.aiSandbox.status.reset"))
     }
 
     @objc func copyTapped() {
