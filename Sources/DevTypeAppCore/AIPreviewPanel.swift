@@ -1,6 +1,32 @@
 import AppKit
 import ExpanderEngine
 
+/// Describes where an accepted AI transform delivers its result and how undo should route.
+enum AIDeliveryContext {
+    /// Replaces text in an external macOS application via `SourceAppDelivery`.
+    case externalApp(NSRunningApplication?)
+    /// Replaces text inside an in-app DevType editor (such as `AISandboxSheet`),
+    /// supplying a weak-capturing undo closure for DevType's global Undo Last AI action.
+    case inAppEditor(undoAction: () -> Void)
+
+    var externalSourceApp: NSRunningApplication? {
+        switch self {
+        case .externalApp(let app): return app
+        case .inAppEditor: return nil
+        }
+    }
+}
+
+/// Single source of truth for `AIPreviewController` visibility, button enablement,
+/// shortcut gating, and preferred focus target.
+enum AIPreviewPresentationState: Equatable {
+    case loading
+    case streaming
+    case ready
+    case partialFailure(String)
+    case emptyFailure(String)
+}
+
 /// Streaming preview for an AI transform result.
 ///
 /// Spinner until the first non-nil snapshot (measured via `AIDiagnosticsStore.TransformRun.timeToFirstTokenMilliseconds`), then streamed text.
@@ -54,6 +80,7 @@ enum AIPreviewPanel {
         modelAvailable: Bool? = nil,
         loc: LocalizationManager = .shared,
         aboveWindow: NSWindow? = nil,
+        deliveryContext: AIDeliveryContext? = nil,
         clipboardWriter: @escaping (String) -> Bool = {
             PasteboardBroker.shared.writeUserClipboardString($0)
         },
@@ -67,7 +94,7 @@ enum AIPreviewPanel {
         open(
             input: input,
             kind: kind,
-            sourceApp: sourceApp,
+            deliveryContext: deliveryContext ?? .externalApp(sourceApp),
             customInstructions: customInstructions,
             restoreOnCancel: restoreOnCancel,
             modelAvailable: modelAvailable,
@@ -107,7 +134,7 @@ enum AIPreviewPanel {
     private static func open(
         input: String,
         kind: AITransformKind,
-        sourceApp: NSRunningApplication?,
+        deliveryContext: AIDeliveryContext,
         customInstructions: String?,
         restoreOnCancel: String?,
         modelAvailable: Bool?,
@@ -120,6 +147,7 @@ enum AIPreviewPanel {
         availabilityProbe: (@Sendable () async -> AIModelAvailability)?,
         onAnnouncement: ((String, NSAccessibilityPriorityLevel) -> Void)?
     ) {
+        let sourceApp = deliveryContext.externalSourceApp
         suspension = EventTapEngine.shared.suspendMatching(reason: "AIPreviewPanel")
         let token = UUID()
         generationToken = token
@@ -165,8 +193,14 @@ enum AIPreviewPanel {
                 pendingRestoreOnCancel = nil
                 pendingRestoreSourceApp = nil
                 pendingOnCancel = nil
-                AIUndoStore.stash(input, sourcePID: (app ?? sourceApp)?.processIdentifier)
-                ToastPanel.show(loc.s("ai.preview.undoToast"), symbol: "arrow.uturn.backward.circle")
+                switch deliveryContext {
+                case .externalApp(let contextApp):
+                    AIUndoStore.stash(input, sourcePID: (app ?? contextApp)?.processIdentifier)
+                    ToastPanel.show(loc.s("ai.preview.undoToast"), symbol: "arrow.uturn.backward.circle")
+                case .inAppEditor(let undoAction):
+                    AIUndoStore.stashInAppEditor(input, undoAction: undoAction)
+                    ToastPanel.show(loc.s("ai.preview.undoToast.inApp"), symbol: "arrow.uturn.backward.circle")
+                }
                 close(resumeMatching: true)
                 onReplace(text, app)
             },
@@ -830,10 +864,20 @@ private final class AIPreviewController: NSViewController {
     }
 
     private var resultText = ""
+    private var presentationState: AIPreviewPresentationState = .loading
     private var splitScrollObservers: [NSObjectProtocol] = []
     private var isSyncingSplitScroll = false
     private var showingDiff = false
     private var diffMode: DiffMode = .unified
+
+    private var canShowDiff: Bool {
+        switch presentationState {
+        case .ready, .partialFailure:
+            return AIPreviewWordDiff.offersDiff(kind: kind, input: input, result: resultText)
+        case .loading, .streaming, .emptyFailure:
+            return false
+        }
+    }
     private lazy var accessibilityCoordinator = FloatingPanelAccessibilityCoordinator(
         keyViewLoopCoordinator: KeyViewLoopCoordinator(),
         announcementCoordinator: VoiceOverAnnouncementCoordinator(
@@ -868,8 +912,13 @@ private final class AIPreviewController: NSViewController {
     }
 
     private var preferredResultFocusView: NSView {
-        guard showingDiff else { return textView }
-        return diffMode == .split ? transformedTextView : diffListView.tableView
+        switch presentationState {
+        case .emptyFailure:
+            return retryButton
+        case .loading, .streaming, .ready, .partialFailure:
+            guard showingDiff else { return textView }
+            return diffMode == .split ? transformedTextView : diffListView.tableView
+        }
     }
 
     private var scrollView = NSScrollView()
@@ -878,6 +927,7 @@ private final class AIPreviewController: NSViewController {
     private let originalTextView = NSTextView()
     private let transformedScrollView = NSScrollView()
     private let transformedTextView = NSTextView()
+    private let failureView = AIPreviewFailureView()
     private let wordsDeltaPill = PillBadgeView(text: "", tint: DevTypeTheme.statusBlue)
     private let charsDeltaPill = PillBadgeView(text: "", tint: DevTypeTheme.textTertiary)
 
@@ -1059,6 +1109,8 @@ private final class AIPreviewController: NSViewController {
         diffModeControl.dtBindFont(style: .caption2, weight: .medium)
         diffModeControl.selectedSegment = diffMode.rawValue
         diffModeControl.setAccessibilityLabel(loc.s("ai.preview.diff.mode"))
+        diffModeControl.toolTip = "\(loc.s("ai.preview.diff.mode")) (⇧⌘D)"
+        diffModeControl.setAccessibilityHelp("⇧⌘D")
 
         let removedDot = ThemedSurfaceView(
             background: { NSColor.systemRed },
@@ -1234,6 +1286,10 @@ private final class AIPreviewController: NSViewController {
         errorLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         root.addSubview(errorLabel)
 
+        failureView.translatesAutoresizingMaskIntoConstraints = false
+        failureView.isHidden = true
+        root.addSubview(failureView)
+
         let hairline = DevTypeTheme.makeHairline()
         root.addSubview(hairline)
 
@@ -1258,6 +1314,7 @@ private final class AIPreviewController: NSViewController {
 
         diffButton = CapsuleButton(
             title: loc.s("ai.preview.diff"),
+            shortcutHint: "⌘D",
             style: .secondary,
             target: self,
             action: #selector(diffTapped)
@@ -1370,6 +1427,11 @@ private final class AIPreviewController: NSViewController {
             errorLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 18),
             errorLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -18),
             errorLabel.bottomAnchor.constraint(equalTo: hairline.topAnchor, constant: -10),
+
+            failureView.topAnchor.constraint(equalTo: badge.bottomAnchor, constant: 14),
+            failureView.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
+            failureView.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
+            failureView.bottomAnchor.constraint(equalTo: hairline.topAnchor, constant: -10),
 
             hairline.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
             hairline.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
@@ -1501,36 +1563,10 @@ private final class AIPreviewController: NSViewController {
         partialCoalescer.cancel()
         resultText = ""
         showingDiff = false
-        updateResultAccessibilityLabel()
-        diffToolbar.isHidden = true
-        diffListView.isHidden = true
         diffListView.update(hunks: [], loc: loc, resetScroll: true)
-        splitContainer.isHidden = true
         setPlainResultText("")
         originalTextView.textStorage?.setAttributedString(NSAttributedString(string: ""))
         transformedTextView.textStorage?.setAttributedString(NSAttributedString(string: ""))
-        scrollView.isHidden = true
-        spinner.isHidden = false
-        waitingLabel.isHidden = false
-        if DevTypeAccessibility.reduceMotion {
-            spinner.stopAnimation(nil)
-        } else {
-            spinner.startAnimation(nil)
-        }
-        streamingSpinner.stopAnimation(nil)
-        streamingSpinner.isHidden = true
-        streamingStack.isHidden = true
-        errorLabel.isHidden = true
-        errorLabel.stringValue = ""
-        wordsDeltaPill.isHidden = true
-        charsDeltaPill.isHidden = true
-        replaceButton.isEnabled = false
-        replaceAndCopyButton.isEnabled = false
-        copyButton.isEnabled = false
-        retryButton.isEnabled = false
-        diffButton.isEnabled = false
-        diffButton.isHidden = false
-        diffButton.title = loc.s("ai.preview.diff")
         let panelTitle = loc.s(kind.localizationKey)
         titleLabel.stringValue = panelTitle
         if let window = view.window {
@@ -1538,7 +1574,7 @@ private final class AIPreviewController: NSViewController {
             window.setAccessibilityTitle(panelTitle)
             window.setAccessibilityLabel(panelTitle)
         }
-        rebuildKeyViewLoop()
+        applyPresentationState(.loading)
         postAnnouncement(loc.s("ai.preview.announce.started", panelTitle))
 
         if let local = AILocalTransform.run(kind: kind, input: input) {
@@ -1602,22 +1638,6 @@ private final class AIPreviewController: NSViewController {
     /// out only the new tail; a revision of earlier text replaces the view.
     private func showPartial(_ partial: String, isStreaming: Bool = true) {
         guard isLive(partialGeneration), refusalGeneration != partialGeneration else { return }
-        if scrollView.isHidden {
-            spinner.stopAnimation(nil)
-            spinner.isHidden = true
-            waitingLabel.isHidden = true
-            scrollView.isHidden = false
-            rebuildKeyViewLoop()
-        }
-        if isStreaming {
-            streamingStack.isHidden = false
-            streamingSpinner.isHidden = false
-            if DevTypeAccessibility.reduceMotion {
-                streamingSpinner.stopAnimation(nil)
-            } else {
-                streamingSpinner.startAnimation(nil)
-            }
-        }
         if !showingDiff, let storage = textView.textStorage,
            let tail = AIPreviewPartialCoalescer.appendedTail(from: resultText, to: partial) {
             if !tail.isEmpty {
@@ -1628,7 +1648,11 @@ private final class AIPreviewController: NSViewController {
         }
         resultText = partial
         showingDiff = false
-        updateResultAccessibilityLabel()
+        if isStreaming, presentationState != .streaming {
+            applyPresentationState(.streaming)
+        } else {
+            updateResultAccessibilityLabel()
+        }
         textView.scrollToEndOfDocument(nil)
         updateDeltas(for: partial)
     }
@@ -1645,64 +1669,208 @@ private final class AIPreviewController: NSViewController {
         // coalescer's turn. A refusal is not insertable: that partial is not shown, and
         // anything already on screen is cleared. The error label stays.
         let unshownPartial = partialCoalescer.takePending()
-        stopPresentingWork()
+        discardHandle = nil
 
         // `.discarded` for the *live* request is unreachable from this panel — every discard
         // bumps the generation first, so such a notice is stale by construction and was
         // refused above. If one ever does arrive, the spinner is already down and Retry is
         // live; there is no result and no failure to report.
-        if case .failure(.discarded) = result { return }
+        if case .failure(.discarded) = result {
+            stopPresentingWork()
+            return
+        }
 
         switch Self.normalized(result) {
         case .success(let text):
             resultText = text
             showingDiff = false
-            updateResultAccessibilityLabel()
-            diffToolbar.isHidden = true
-            diffListView.isHidden = true
-            splitContainer.isHidden = true
-            scrollView.isHidden = false
             setPlainResultText(text)
-            replaceButton.isEnabled = true
-            replaceAndCopyButton.isEnabled = true
-            copyButton.isEnabled = true
-            diffButton.isEnabled = AIPreviewWordDiff.offersDiff(kind: kind, input: input, result: text)
-            errorLabel.isHidden = true
             updateDeltas(for: text)
             if kind.requiresModel {
                 promoteModelAvailabilityIfNeeded()
             }
-            rebuildKeyViewLoop()
+            applyPresentationState(.ready)
             postAnnouncement(loc.s("ai.preview.announce.completed", loc.s(kind.localizationKey)))
         case .failure(let error):
             if error == .refusal {
                 refusalGeneration = generation
                 resultText = ""
                 setPlainResultText("")
-                scrollView.isHidden = true
                 showingDiff = false
-                updateResultAccessibilityLabel()
-                diffToolbar.isHidden = true
-                diffListView.isHidden = true
                 diffListView.update(hunks: [], loc: loc, resetScroll: true)
-                splitContainer.isHidden = true
-                wordsDeltaPill.isHidden = true
-                charsDeltaPill.isHidden = true
             } else if let unshownPartial, partialGeneration == generation {
                 showPartial(unshownPartial, isStreaming: false)
             }
             let message = AITransformFlow.localizedError(error, loc: loc)
+            if resultText.isEmpty {
+                applyPresentationState(.emptyFailure(message))
+            } else {
+                applyPresentationState(.partialFailure(message))
+            }
+            postAnnouncement(message, priority: .high)
+        }
+    }
+
+    /// Single source of truth driving all content view visibility, button enablement,
+    /// diff chrome, and key-view-loop focus handoff from `AIPreviewPresentationState`.
+    private func applyPresentationState(
+        _ state: AIPreviewPresentationState,
+        resetDiffScroll: Bool = false
+    ) {
+        presentationState = state
+
+        switch state {
+        case .loading:
+            showingDiff = false
+            spinner.isHidden = false
+            waitingLabel.isHidden = false
+            if DevTypeAccessibility.reduceMotion {
+                spinner.stopAnimation(nil)
+            } else {
+                spinner.startAnimation(nil)
+            }
+            streamingSpinner.stopAnimation(nil)
+            streamingSpinner.isHidden = true
+            streamingStack.isHidden = true
+            scrollView.isHidden = true
+            diffToolbar.isHidden = true
+            diffListView.isHidden = true
+            splitContainer.isHidden = true
+            errorLabel.isHidden = true
+            errorLabel.stringValue = ""
+            failureView.isHidden = true
+            failureView.clear()
+            wordsDeltaPill.isHidden = true
+            charsDeltaPill.isHidden = true
+            replaceButton.isEnabled = false
+            replaceAndCopyButton.isEnabled = false
+            copyButton.isEnabled = false
+            retryButton.isEnabled = false
+            diffButton.isEnabled = false
+            diffButton.isHidden = false
+            diffButton.title = loc.s("ai.preview.diff")
+
+        case .streaming:
+            showingDiff = false
+            spinner.stopAnimation(nil)
+            spinner.isHidden = true
+            waitingLabel.isHidden = true
+            streamingStack.isHidden = false
+            streamingSpinner.isHidden = false
+            if DevTypeAccessibility.reduceMotion {
+                streamingSpinner.stopAnimation(nil)
+            } else {
+                streamingSpinner.startAnimation(nil)
+            }
+            scrollView.isHidden = false
+            diffToolbar.isHidden = true
+            diffListView.isHidden = true
+            splitContainer.isHidden = true
+            errorLabel.isHidden = true
+            errorLabel.stringValue = ""
+            failureView.isHidden = true
+            failureView.clear()
+            replaceButton.isEnabled = false
+            replaceAndCopyButton.isEnabled = false
+            copyButton.isEnabled = false
+            retryButton.isEnabled = false
+            diffButton.isEnabled = false
+            diffButton.title = loc.s("ai.preview.diff")
+
+        case .ready:
+            spinner.stopAnimation(nil)
+            spinner.isHidden = true
+            waitingLabel.isHidden = true
+            streamingSpinner.stopAnimation(nil)
+            streamingSpinner.isHidden = true
+            streamingStack.isHidden = true
+            errorLabel.isHidden = true
+            errorLabel.stringValue = ""
+            failureView.isHidden = true
+            failureView.clear()
+            applyResultContentLayout(resetDiffScroll: resetDiffScroll)
+            let hasResult = !resultText.isEmpty
+            replaceButton.isEnabled = hasResult
+            replaceAndCopyButton.isEnabled = hasResult
+            copyButton.isEnabled = hasResult
+            retryButton.isEnabled = true
+            diffButton.isEnabled = canShowDiff
+
+        case .partialFailure(let message):
+            spinner.stopAnimation(nil)
+            spinner.isHidden = true
+            waitingLabel.isHidden = true
+            streamingSpinner.stopAnimation(nil)
+            streamingSpinner.isHidden = true
+            streamingStack.isHidden = true
+            failureView.isHidden = true
+            failureView.clear()
             errorLabel.stringValue = message
             errorLabel.isHidden = false
-            if resultText.isEmpty {
-                scrollView.isHidden = true
+            applyResultContentLayout(resetDiffScroll: resetDiffScroll)
+            let hasResult = !resultText.isEmpty
+            replaceButton.isEnabled = hasResult
+            replaceAndCopyButton.isEnabled = hasResult
+            copyButton.isEnabled = hasResult
+            retryButton.isEnabled = true
+            diffButton.isEnabled = canShowDiff
+
+        case .emptyFailure(let message):
+            showingDiff = false
+            spinner.stopAnimation(nil)
+            spinner.isHidden = true
+            waitingLabel.isHidden = true
+            streamingSpinner.stopAnimation(nil)
+            streamingSpinner.isHidden = true
+            streamingStack.isHidden = true
+            scrollView.isHidden = true
+            diffToolbar.isHidden = true
+            diffListView.isHidden = true
+            splitContainer.isHidden = true
+            errorLabel.isHidden = true
+            errorLabel.stringValue = ""
+            failureView.update(message: message)
+            failureView.isHidden = false
+            wordsDeltaPill.isHidden = true
+            charsDeltaPill.isHidden = true
+            replaceButton.isEnabled = false
+            replaceAndCopyButton.isEnabled = false
+            copyButton.isEnabled = false
+            diffButton.isEnabled = false
+            retryButton.isEnabled = true
+            diffButton.title = loc.s("ai.preview.diff")
+        }
+
+        updateResultAccessibilityLabel()
+        rebuildKeyViewLoop()
+    }
+
+    private func applyResultContentLayout(resetDiffScroll: Bool) {
+        if !canShowDiff {
+            showingDiff = false
+        }
+        if showingDiff {
+            diffButton.title = loc.s("ai.preview.result")
+            diffModeControl.selectedSegment = diffMode.rawValue
+            refreshDiffLegend()
+            diffToolbar.isHidden = false
+            scrollView.isHidden = true
+            switch diffMode {
+            case .unified:
+                diffListView.isHidden = false
+                splitContainer.isHidden = true
+            case .split:
+                diffListView.isHidden = true
+                splitContainer.isHidden = false
             }
-            replaceButton.isEnabled = !resultText.isEmpty
-            replaceAndCopyButton.isEnabled = !resultText.isEmpty
-            copyButton.isEnabled = !resultText.isEmpty
-            diffButton.isEnabled = AIPreviewWordDiff.offersDiff(kind: kind, input: input, result: resultText)
-            rebuildKeyViewLoop()
-            postAnnouncement(message, priority: .high)
+            renderActiveDiffContent(resetScroll: resetDiffScroll)
+        } else {
+            diffButton.title = loc.s("ai.preview.diff")
+            diffToolbar.isHidden = true
+            diffListView.isHidden = true
+            splitContainer.isHidden = true
+            scrollView.isHidden = resultText.isEmpty
+            setPlainResultText(resultText)
         }
     }
 
@@ -1794,6 +1962,14 @@ private final class AIPreviewController: NSViewController {
             )
             self.replaceAndCopyTapped()
             return true
+        case .toggleDiff:
+            guard canShowDiff else { return false }
+            diffTapped()
+            return true
+        case .toggleDiffMode:
+            guard canShowDiff else { return false }
+            toggleDiffModeFromShortcut()
+            return true
         default:
             return false
         }
@@ -1863,9 +2039,11 @@ private final class AIPreviewController: NSViewController {
     }
 
     @objc private func diffTapped() {
-        guard !resultText.isEmpty else { return }
+        guard canShowDiff else { return }
+        let resultPaneHadFocus = isResultPane(view.window?.firstResponder)
         showingDiff.toggle()
-        updateDiffViewState(resetScroll: true)
+        applyPresentationState(presentationState, resetDiffScroll: true)
+        restoreResultPaneFocus(hadFocus: resultPaneHadFocus)
         if showingDiff {
             postAnnouncement(loc.s("ai.preview.announce.showingDiff"))
         } else {
@@ -1873,12 +2051,24 @@ private final class AIPreviewController: NSViewController {
         }
     }
 
+    private func toggleDiffModeFromShortcut() {
+        guard canShowDiff else { return }
+        let resultPaneHadFocus = isResultPane(view.window?.firstResponder)
+        diffMode = diffMode == .unified ? .split : .unified
+        showingDiff = true
+        applyPresentationState(presentationState, resetDiffScroll: true)
+        restoreResultPaneFocus(hadFocus: resultPaneHadFocus)
+        announceDiffMode()
+    }
+
     @objc private func diffModeChanged(_ sender: NSSegmentedControl) {
         let nextMode: DiffMode = sender.selectedSegment == DiffMode.split.rawValue ? .split : .unified
         guard nextMode != diffMode else { return }
         diffMode = nextMode
         if showingDiff {
-            updateDiffViewState(resetScroll: true)
+            let resultPaneHadFocus = isResultPane(view.window?.firstResponder)
+            applyPresentationState(presentationState, resetDiffScroll: true)
+            restoreResultPaneFocus(hadFocus: resultPaneHadFocus)
             announceDiffMode()
         }
     }
@@ -1992,36 +2182,6 @@ private final class AIPreviewController: NSViewController {
         renderActiveDiffContent(resetScroll: false)
     }
 
-    private func updateDiffViewState(resetScroll: Bool) {
-        let resultPaneHadFocus = isResultPane(view.window?.firstResponder)
-        if showingDiff {
-            diffButton.title = loc.s("ai.preview.result")
-            diffModeControl.selectedSegment = diffMode.rawValue
-            refreshDiffLegend()
-            diffToolbar.isHidden = false
-            scrollView.isHidden = true
-            switch diffMode {
-            case .unified:
-                diffListView.isHidden = false
-                splitContainer.isHidden = true
-            case .split:
-                diffListView.isHidden = true
-                splitContainer.isHidden = false
-            }
-            renderActiveDiffContent(resetScroll: resetScroll)
-        } else {
-            diffButton.title = loc.s("ai.preview.diff")
-            diffToolbar.isHidden = true
-            diffListView.isHidden = true
-            splitContainer.isHidden = true
-            scrollView.isHidden = resultText.isEmpty
-            setPlainResultText(resultText)
-        }
-        updateResultAccessibilityLabel()
-        rebuildKeyViewLoop()
-        restoreResultPaneFocus(hadFocus: resultPaneHadFocus)
-    }
-
     private func renderActiveDiffContent(resetScroll: Bool) {
         switch diffMode {
         case .unified:
@@ -2099,6 +2259,86 @@ private final class AIPreviewController: NSViewController {
         case .split:
             postAnnouncement(loc.s("ai.preview.diff.announced.split"))
         }
+    }
+}
+
+// MARK: - Centered empty-failure view
+
+/// Dedicated centered recovery view shown in `AIPreviewPanel` when a transform fails
+/// with no partial output (`.emptyFailure`).
+final class AIPreviewFailureView: NSView {
+    private let card = ThemedSurfaceView(
+        background: { DevTypeTheme.cardBackground },
+        border: { DevTypeTheme.hairline },
+        borderWidth: 1,
+        cornerRadius: 12,
+        observesDisplayOptions: true
+    )
+    private let iconBadge = IconBadgeView(
+        symbol: "exclamationmark.triangle.fill",
+        tint: DevTypeTheme.statusOrange,
+        size: 36,
+        pointSize: 16
+    )
+    private let messageLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .callout,
+        color: DevTypeTheme.textPrimary,
+        wrapping: true
+    )
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setup()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    private func setup() {
+        identifier = NSUserInterfaceItemIdentifier("ai.preview.failureView")
+        card.translatesAutoresizingMaskIntoConstraints = false
+        iconBadge.translatesAutoresizingMaskIntoConstraints = false
+
+        messageLabel.translatesAutoresizingMaskIntoConstraints = false
+        messageLabel.alignment = .center
+        messageLabel.maximumNumberOfLines = 4
+        messageLabel.preferredMaxLayoutWidth = AIPreviewPanel.panelSize.width - 120
+        messageLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        messageLabel.isHidden = true
+
+        let stack = NSStackView(views: [iconBadge, messageLabel])
+        stack.orientation = .vertical
+        stack.alignment = .centerX
+        stack.spacing = 10
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        card.addSubview(stack)
+        addSubview(card)
+
+        NSLayoutConstraint.activate([
+            card.centerXAnchor.constraint(equalTo: centerXAnchor),
+            card.centerYAnchor.constraint(equalTo: centerYAnchor),
+            card.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 24),
+            card.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -24),
+            card.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 12),
+            card.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -12),
+
+            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 18),
+            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -18),
+            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 24),
+            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -24)
+        ])
+    }
+
+    func update(message: String) {
+        messageLabel.stringValue = message
+        messageLabel.isHidden = false
+    }
+
+    func clear() {
+        messageLabel.stringValue = ""
+        messageLabel.isHidden = true
     }
 }
 

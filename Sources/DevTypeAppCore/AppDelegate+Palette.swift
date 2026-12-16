@@ -566,7 +566,7 @@ extension AppDelegate {
     }
 
     func performUndoLastAI(sourceApp: NSRunningApplication?) {
-        guard let original = AIUndoStore.consume() else {
+        guard let entry = AIUndoStore.consumeEntry() else {
             refreshStatusItemUI()
             ToastPanel.show(
                 LocalizationManager.shared.s("ai.undo.empty"),
@@ -581,7 +581,12 @@ extension AppDelegate {
             LocalizationManager.shared.s("ai.undo.restored"),
             symbol: "arrow.uturn.backward.circle"
         )
-        injectPaletteText(original, sourceApp: sourceApp)
+        switch entry {
+        case .externalApp(let original, _):
+            injectPaletteText(original, sourceApp: sourceApp)
+        case .inAppEditor(_, let undoAction):
+            undoAction()
+        }
     }
 
     func presentAIPalette() {

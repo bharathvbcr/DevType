@@ -148,6 +148,7 @@
 "ai.preview.diff.announced.split" = "左右分割差分を表示中";
 "ai.preview.replaceAndCopy" = "置換してコピー";
 "ai.preview.undoToast" = "AI変換が適用されました。元のアプリで ⌘Z または元に戻すで復元できます。";
+"ai.preview.undoToast.inApp" = "AI変換が適用されました。サンドボックスで ⌘Z またはメニューの元に戻すで復元できます。";
 "ai.preview.tone.label" = "トーン/スタイル:";
 "ai.preview.tone.default" = "デフォルト";
 "ai.preview.tone.professional" = "プロフェッショナル";
