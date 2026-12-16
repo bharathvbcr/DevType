@@ -384,12 +384,16 @@ enum LibraryExporter {
                     restrictedTo: selectedIDs,
                     includeEncryptedSyncVault: includeEncryptedSyncVault
                 )
+                let packageLayout: LibraryLocation.PackageLayout = store.activeLibraryLocation.isPerGroupPackage
+                    ? .perGroup
+                    : .monolithicFile
                 let count = try write(
                     choice: choice,
                     groups: groups,
                     to: url,
                     protecting: store.activeLocationURL,
-                    encryptedSyncVault: encryptedSyncVault
+                    encryptedSyncVault: encryptedSyncVault,
+                    packageLayout: packageLayout
                 )
                 let notice = exportNotice(
                     for: choice,
@@ -449,6 +453,7 @@ enum LibraryExporter {
         to url: URL,
         protecting libraryURL: URL? = nil,
         encryptedSyncVault: Data? = nil,
+        packageLayout: LibraryLocation.PackageLayout = .monolithicFile,
         options: SnippetExporter.Options = .default
     ) throws -> Int {
         if let libraryURL, destination(url, overwrites: libraryURL) {
@@ -463,6 +468,7 @@ enum LibraryExporter {
                 preferences: SyncedPreferencesStore.shared.currentSnapshot(),
                 injectionPolicies: AppInjectionPolicyStore.shared.currentSnapshot(),
                 encryptedSyncVault: encryptedSyncVault,
+                layout: packageLayout,
                 options: options
             )
         case .devTypePackageZip:
@@ -472,6 +478,7 @@ enum LibraryExporter {
                 preferences: SyncedPreferencesStore.shared.currentSnapshot(),
                 injectionPolicies: AppInjectionPolicyStore.shared.currentSnapshot(),
                 encryptedSyncVault: encryptedSyncVault,
+                layout: packageLayout,
                 options: options
             ).write(to: url, options: .atomic)
         case .devTypeArchive:

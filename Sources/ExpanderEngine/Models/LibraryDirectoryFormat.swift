@@ -69,15 +69,9 @@ public enum LibraryDirectoryFormat {
         let compositeDigest: SnippetStore.FileDigest
     }
 
-    /// Returns true only when `url` is an existing directory laid out as a per-group library:
-    /// it holds `manifest.json` (or its iCloud placeholder) or a `groups/` directory, or it is
-    /// a freshly created empty folder chosen for directory storage.
-    ///
-    /// A path that does not exist is never a directory library: an evicted or missing configured
-    /// location must surface as a missing library, not be seeded as an empty directory. A
-    /// `.devtype` package is its own storage format and is never treated as this layout.
-    public static func isDirectoryLibrary(at url: URL) -> Bool {
-        guard url.pathExtension.lowercased() != "devtype" else { return false }
+    /// Returns true when `url` is an existing directory containing per-group layout markers
+    /// (`manifest.json`, its iCloud placeholder `.manifest.json.icloud`, or a `groups/` folder).
+    public static func hasPerGroupMarkers(at url: URL) -> Bool {
         let fm = FileManager.default
         var isDirectory: ObjCBool = false
         guard fm.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue else {
@@ -92,6 +86,26 @@ public enum LibraryDirectoryFormat {
            groupsIsDirectory.boolValue {
             return true
         }
+        return false
+    }
+
+    /// Returns true only when `url` is an existing directory laid out as a per-group library:
+    /// it holds `manifest.json` (or its iCloud placeholder) or a `groups/` directory, or — for
+    /// non-package directories — it is a freshly created empty folder chosen for directory storage.
+    ///
+    /// A path that does not exist is never a directory library: an evicted or missing configured
+    /// location must surface as a missing library, not be seeded as an empty directory. An empty
+    /// `.devtype` package defaults to monolithic `snippets.json` unless per-group markers exist.
+    public static func isDirectoryLibrary(at url: URL) -> Bool {
+        let fm = FileManager.default
+        var isDirectory: ObjCBool = false
+        guard fm.fileExists(atPath: url.path, isDirectory: &isDirectory), isDirectory.boolValue else {
+            return false
+        }
+        if hasPerGroupMarkers(at: url) {
+            return true
+        }
+        guard !LibraryPackage.isPackageURL(url) else { return false }
         let visibleEntries = (try? fm.contentsOfDirectory(atPath: url.path))?
             .filter { !$0.hasPrefix(".") } ?? []
         return visibleEntries.isEmpty
@@ -356,19 +370,12 @@ public enum LibraryDirectoryFormat {
         return out
     }
 
-    /// Writes a `SnippetDocument` into `root`, rewriting ONLY files whose SHA-256 digest
-    /// changed relative to `previousDigests` (or that do not yet exist on disk) and removing
-    /// group files for deleted groups. Every written file is written atomically.
-    static func writeDirectory(
-        at root: URL,
-        document: SnippetDocument,
-        previousDigests: [String: SnippetStore.FileDigest] = [:]
-    ) throws -> WriteResult {
-        let fm = FileManager.default
-        let groupsDir = groupsDirectoryURL(in: root)
-        try fm.createDirectory(at: root, withIntermediateDirectories: true)
-        try fm.createDirectory(at: groupsDir, withIntermediateDirectories: true)
-
+    /// Encodes a `SnippetDocument` into its deterministic per-group file payloads
+    /// (`manifest.json`, `secrets.json`, and `groups/<slug>-<idPrefix>.json`) without
+    /// touching the filesystem.
+    static func encodedFiles(
+        for document: SnippetDocument
+    ) throws -> (payloads: [String: Data], groupFileNames: Set<String>) {
         let normalized = SnippetDocument(
             schemaVersion: max(document.schemaVersion, SnippetDocument.currentSchemaVersion),
             groups: document.groups,
@@ -398,6 +405,25 @@ public enum LibraryDirectoryFormat {
         )
         desiredPayloads[manifestFileName] = try encoder.encode(manifest)
         desiredPayloads[secretsFileName] = try encoder.encode(normalized.secrets)
+        return (desiredPayloads, usedGroupFiles)
+    }
+
+    /// Writes a `SnippetDocument` into `root`, rewriting ONLY files whose SHA-256 digest
+    /// changed relative to `previousDigests` (or that do not yet exist on disk) and removing
+    /// group files for deleted groups. Every written file is written atomically.
+    static func writeDirectory(
+        at root: URL,
+        document: SnippetDocument,
+        previousDigests: [String: SnippetStore.FileDigest] = [:]
+    ) throws -> WriteResult {
+        let fm = FileManager.default
+        let groupsDir = groupsDirectoryURL(in: root)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        try fm.createDirectory(at: groupsDir, withIntermediateDirectories: true)
+
+        let encoded = try encodedFiles(for: document)
+        let desiredPayloads = encoded.payloads
+        let usedGroupFiles = encoded.groupFileNames
 
         var newDigests: [String: SnippetStore.FileDigest] = [:]
         var written: [String] = []
@@ -453,7 +479,11 @@ public enum LibraryDirectoryFormat {
 
     /// Reads back a directory library and confirms it decodes identically to `expected`.
     static func verifyDirectory(at root: URL, expected: SnippetDocument) -> Bool {
-        let read = readDirectory(at: root)
+        verifyDirectory(at: root, expected: expected, coordinated: true)
+    }
+
+    static func verifyDirectory(at root: URL, expected: SnippetDocument, coordinated: Bool) -> Bool {
+        let read = readDirectory(at: root, coordinated: coordinated)
         guard read.failures.isEmpty, let decoded = read.document else { return false }
         let normalizedExpected = SnippetDocument(
             schemaVersion: max(expected.schemaVersion, SnippetDocument.currentSchemaVersion),

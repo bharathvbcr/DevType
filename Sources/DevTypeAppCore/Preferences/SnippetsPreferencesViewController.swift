@@ -40,6 +40,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     /// Only meaningful while the library lives somewhere the user chose; disabled otherwise.
     private var libraryStopSyncButton: CapsuleButton?
     private var libraryMigratePackageButton: CapsuleButton?
+    private var libraryConvertLayoutButton: CapsuleButton?
     private(set) var secretSyncVaultUnlockButton: CapsuleButton?
     private let secretSyncVaultNoteLabel = DevTypeTheme.makeLabel(
         "",
@@ -178,6 +179,15 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         )
         migratePackageButton.isHidden = true
         libraryMigratePackageButton = migratePackageButton
+        let convertLayoutButton = CapsuleButton(
+            title: loc.s("prefs.snippets.library.convertToPerGroup"),
+            symbol: "square.grid.2x2",
+            style: .secondary,
+            target: self,
+            action: #selector(libraryConvertLayoutClicked)
+        )
+        convertLayoutButton.isHidden = true
+        libraryConvertLayoutButton = convertLayoutButton
         let locationButtons = NSStackView(views: [
             CapsuleButton(
                 title: loc.s("prefs.snippets.library.move"),
@@ -194,6 +204,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
                 action: #selector(libraryLinkClicked)
             ),
             migratePackageButton,
+            convertLayoutButton,
             libraryStopSyncButton!
         ])
         locationButtons.orientation = .horizontal
@@ -594,6 +605,18 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
             .isEmpty == false
         libraryStopSyncButton?.isEnabled = isCustom
         libraryMigratePackageButton?.isHidden = !store.isUsingLegacyLooseSyncLocation
+        if store.activePackageURL != nil {
+            libraryConvertLayoutButton?.isHidden = false
+            if store.activeLibraryLocation.isPerGroupPackage {
+                libraryConvertLayoutButton?.title = loc.s("prefs.snippets.library.convertToSingleFile")
+                libraryConvertLayoutButton?.setSymbol("doc.text")
+            } else {
+                libraryConvertLayoutButton?.title = loc.s("prefs.snippets.library.convertToPerGroup")
+                libraryConvertLayoutButton?.setSymbol("square.grid.2x2")
+            }
+        } else {
+            libraryConvertLayoutButton?.isHidden = true
+        }
         refreshSecretSyncControls()
     }
 
@@ -609,11 +632,44 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         panel.title = loc.s("prefs.snippets.library.move")
         panel.message = loc.s("prefs.snippets.library.move.message")
         panel.prompt = loc.s("prefs.snippets.library.move")
+
+        let layoutLabel = DevTypeTheme.makeLabel(
+            loc.s("prefs.snippets.library.layout.label"),
+            style: .footnote,
+            weight: .medium,
+            color: .labelColor
+        )
+        let layoutPopup = DevTypeTheme.makePopUpButton(frame: NSRect(x: 0, y: 0, width: 240, height: 25))
+        layoutPopup.addItem(withTitle: loc.s("prefs.snippets.library.layout.singleFile"))
+        layoutPopup.lastItem?.tag = 0
+        layoutPopup.addItem(withTitle: loc.s("prefs.snippets.library.layout.perGroup"))
+        layoutPopup.lastItem?.tag = 1
+        layoutPopup.selectItem(withTag: store.activeLibraryLocation.isPerGroupPackage ? 1 : 0)
+        layoutPopup.setAccessibilityLabel(loc.s("prefs.snippets.library.layout.label"))
+
+        layoutLabel.translatesAutoresizingMaskIntoConstraints = false
+        layoutPopup.translatesAutoresizingMaskIntoConstraints = false
+        let accessory = NSView(frame: NSRect(x: 0, y: 0, width: 420, height: 44))
+        accessory.addSubview(layoutLabel)
+        accessory.addSubview(layoutPopup)
+        NSLayoutConstraint.activate([
+            layoutLabel.leadingAnchor.constraint(equalTo: accessory.leadingAnchor, constant: 16),
+            layoutLabel.centerYAnchor.constraint(equalTo: accessory.centerYAnchor),
+            layoutPopup.leadingAnchor.constraint(equalTo: layoutLabel.trailingAnchor, constant: 10),
+            layoutPopup.centerYAnchor.constraint(equalTo: accessory.centerYAnchor),
+            layoutPopup.trailingAnchor.constraint(lessThanOrEqualTo: accessory.trailingAnchor, constant: -16)
+        ])
+        panel.accessoryView = accessory
+
         presentLibraryPanel(panel) { [weak self] url in
             guard let self else { return }
+            let selectedLayout: LibraryLocation.PackageLayout = layoutPopup.selectedTag() == 1
+                ? .perGroup
+                : .monolithicFile
             self.runAsyncRelocation { token, progress, completion in
                 SnippetStore.shared.saveSnippetsAsAsync(
                     toDirectory: url,
+                    layout: selectedLayout,
                     cancellation: token,
                     progress: progress,
                     completion: completion
@@ -661,6 +717,46 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
             guard let self else { return }
             self.runAsyncRelocation { token, progress, completion in
                 SnippetStore.shared.migrateLegacySyncFolderToPackageAsync(
+                    cancellation: token,
+                    progress: progress,
+                    completion: completion
+                )
+            }
+        }
+    }
+
+    @objc private func libraryConvertLayoutClicked() {
+        guard store.activePackageURL != nil else { return }
+        let targetLayout: LibraryLocation.PackageLayout = store.activeLibraryLocation.isPerGroupPackage
+            ? .monolithicFile
+            : .perGroup
+        let title: String
+        let message: String
+        let confirmTitle: String
+        let style: NSAlert.Style
+        switch targetLayout {
+        case .perGroup:
+            title = loc.s("prefs.snippets.library.convertToPerGroup.title")
+            message = loc.s("prefs.snippets.library.convertToPerGroup.message")
+            confirmTitle = loc.s("prefs.snippets.library.convertToPerGroup.confirm")
+            style = .warning
+        case .monolithicFile:
+            title = loc.s("prefs.snippets.library.convertToSingleFile.title")
+            message = loc.s("prefs.snippets.library.convertToSingleFile.message")
+            confirmTitle = loc.s("prefs.snippets.library.convertToSingleFile.confirm")
+            style = .informational
+        }
+        DevTypeAlert.confirm(
+            title: title,
+            message: message,
+            confirmTitle: confirmTitle,
+            style: style,
+            window: view.window
+        ) { [weak self] in
+            guard let self else { return }
+            self.runAsyncRelocation { token, progress, completion in
+                SnippetStore.shared.convertPackageLayoutAsync(
+                    to: targetLayout,
                     cancellation: token,
                     progress: progress,
                     completion: completion

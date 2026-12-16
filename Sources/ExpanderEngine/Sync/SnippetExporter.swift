@@ -161,15 +161,17 @@ public enum SnippetExporter {
     // MARK: - DevType Package (.devtype & .devtype.zip)
 
     /// Builds a lossless `.devtype.zip` archive representing a `.devtype` package bundle:
-    /// `snippets.json`, `Images/<safe name>`, and optional `muted-apps.json`, `preferences.json`,
-    /// `injection-policies.json`, and `secrets.syncvault`. Preserves image-only snippets and strips
-    /// any secret records from `snippets.json`.
+    /// either monolithic `snippets.json` or per-group `manifest.json`, `secrets.json`, and
+    /// `groups/*.json`, along with `Images/<safe name>` and optional `muted-apps.json`,
+    /// `preferences.json`, `injection-policies.json`, and `secrets.syncvault`. Preserves
+    /// image-only snippets and strips any secret records from the exported snippet payload.
     public static func devTypePackageZipData(
         from groups: [SnippetGroup],
         mutedApps: [String]? = nil,
         preferences: SyncedPreferencesSnapshot? = nil,
         injectionPolicies: AppInjectionPolicySnapshot? = nil,
         encryptedSyncVault: Data? = nil,
+        layout: LibraryLocation.PackageLayout = .monolithicFile,
         options: Options = .default
     ) throws -> Data {
         let prepared = try preparePackagePayload(
@@ -180,13 +182,28 @@ public enum SnippetExporter {
             encryptedSyncVault: encryptedSyncVault,
             options: options
         )
-        var entries: [InMemoryZipWriter.Entry] = [
-            InMemoryZipWriter.Entry(
+        var entries: [InMemoryZipWriter.Entry] = []
+        switch layout {
+        case .monolithicFile:
+            entries.append(InMemoryZipWriter.Entry(
                 name: LibraryPackage.snippetsFileName,
                 data: prepared.snippetsJSON,
                 compress: true
+            ))
+        case .perGroup:
+            let encoded = try LibraryDirectoryFormat.encodedFiles(
+                for: SnippetDocument(groups: prepared.rewrittenGroups)
             )
-        ]
+            for relativePath in encoded.payloads.keys.sorted() {
+                if let data = encoded.payloads[relativePath] {
+                    entries.append(InMemoryZipWriter.Entry(
+                        name: relativePath,
+                        data: data,
+                        compress: true
+                    ))
+                }
+            }
+        }
         for image in prepared.images {
             entries.append(InMemoryZipWriter.Entry(
                 name: "\(LibraryPackage.imagesDirectoryName)/\(image.fileName)",
@@ -233,6 +250,7 @@ public enum SnippetExporter {
         preferences: SyncedPreferencesSnapshot? = nil,
         injectionPolicies: AppInjectionPolicySnapshot? = nil,
         encryptedSyncVault: Data? = nil,
+        layout: LibraryLocation.PackageLayout = .monolithicFile,
         options: Options = .default
     ) throws {
         let prepared = try preparePackagePayload(
@@ -249,10 +267,27 @@ public enum SnippetExporter {
         let staging = parent.appendingPathComponent(".devtype-package-\(UUID().uuidString)", isDirectory: true)
         try LibraryPackage.ensurePackageStructure(at: staging)
         do {
-            try prepared.snippetsJSON.write(
-                to: LibraryPackage.snippetsFileURL(in: staging),
-                options: .atomic
-            )
+            switch layout {
+            case .monolithicFile:
+                try prepared.snippetsJSON.write(
+                    to: LibraryPackage.snippetsFileURL(in: staging),
+                    options: .atomic
+                )
+            case .perGroup:
+                let groupsDir = LibraryDirectoryFormat.groupsDirectoryURL(in: staging)
+                try fm.createDirectory(at: groupsDir, withIntermediateDirectories: true)
+                let encoded = try LibraryDirectoryFormat.encodedFiles(
+                    for: SnippetDocument(groups: prepared.rewrittenGroups)
+                )
+                for relativePath in encoded.payloads.keys.sorted() {
+                    if let data = encoded.payloads[relativePath] {
+                        try data.write(
+                            to: staging.appendingPathComponent(relativePath),
+                            options: .atomic
+                        )
+                    }
+                }
+            }
             let imagesDir = LibraryPackage.imagesDirectoryURL(in: staging)
             for image in prepared.images {
                 try image.data.write(
@@ -296,6 +331,7 @@ public enum SnippetExporter {
     }
 
     private struct PreparedPackagePayload {
+        let rewrittenGroups: [SnippetGroup]
         let snippetsJSON: Data
         let images: [(fileName: String, data: Data)]
         let mutedAppsData: Data?
@@ -380,6 +416,7 @@ public enum SnippetExporter {
         }
 
         return PreparedPackagePayload(
+            rewrittenGroups: rewrittenGroups,
             snippetsJSON: snippetsJSON,
             images: imageFiles,
             mutedAppsData: mutedAppsData,

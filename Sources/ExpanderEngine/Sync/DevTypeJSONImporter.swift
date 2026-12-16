@@ -205,14 +205,20 @@ public enum DevTypeJSONImporter {
         budget: SnippetImporter.ResourceBudget,
         stageAttachments: Bool
     ) throws -> PackageImportResult {
-        let snippetsURL = LibraryPackage.snippetsFileURL(in: packageURL)
-        try budget.registerFile(snippetsURL)
-        let snippetsData = try readBoundedPackageMember(
-            at: snippetsURL,
-            maxBytes: SnippetImporter.SnippetImportLimits.maxSourceFileBytes,
-            sourcePath: packageURL.path
-        )
-        try budget.consumeBytes(snippetsData.count, from: snippetsURL)
+        let document: SnippetDocument
+        if LibraryDirectoryFormat.hasPerGroupMarkers(at: packageURL) {
+            document = try readPerGroupPackageDocument(in: packageURL, budget: budget)
+        } else {
+            let snippetsURL = LibraryPackage.snippetsFileURL(in: packageURL)
+            try budget.registerFile(snippetsURL)
+            let snippetsData = try readBoundedPackageMember(
+                at: snippetsURL,
+                maxBytes: SnippetImporter.SnippetImportLimits.maxSourceFileBytes,
+                sourcePath: packageURL.path
+            )
+            try budget.consumeBytes(snippetsData.count, from: snippetsURL)
+            document = try decodeMonolithicPackageDocument(from: snippetsData, sourcePath: packageURL.path)
+        }
 
         let mutedApps: [String]?
         let mutedURL = LibraryPackage.mutedAppsFileURL(in: packageURL)
@@ -279,7 +285,7 @@ public enum DevTypeJSONImporter {
 
         let imagesDir = LibraryPackage.imagesDirectoryURL(in: packageURL)
         return try importPackageDocument(
-            snippetsData: snippetsData,
+            document: document,
             sourcePath: packageURL.path,
             mutedApps: mutedApps,
             preferences: preferences,
@@ -345,7 +351,16 @@ public enum DevTypeJSONImporter {
             }
         }
 
-        guard let snippetsData = entriesByMemberPath[LibraryPackage.snippetsFileName] else {
+        let document: SnippetDocument
+        if let snippetsData = entriesByMemberPath[LibraryPackage.snippetsFileName] {
+            document = try decodeMonolithicPackageDocument(from: snippetsData, sourcePath: zipURL.path)
+        } else if let manifestData = entriesByMemberPath[LibraryDirectoryFormat.manifestFileName] {
+            document = try decodePerGroupPackageDocument(
+                manifestData: manifestData,
+                entriesByMemberPath: entriesByMemberPath,
+                sourcePath: zipURL.path
+            )
+        } else {
             throw SnippetImporter.ImportError.malformedSource(zipURL.path)
         }
 
@@ -389,7 +404,7 @@ public enum DevTypeJSONImporter {
         }
 
         return try importPackageDocument(
-            snippetsData: snippetsData,
+            document: document,
             sourcePath: zipURL.path,
             mutedApps: mutedApps,
             preferences: preferences,
@@ -412,19 +427,10 @@ public enum DevTypeJSONImporter {
         }
     }
 
-    private static func importPackageDocument(
-        snippetsData: Data,
-        sourcePath: String,
-        mutedApps: [String]?,
-        preferences: SyncedPreferencesSnapshot?,
-        injectionPolicies: AppInjectionPolicySnapshot?,
-        injectionPoliciesUnreadable: Bool,
-        encryptedSyncVault: Data?,
-        imageStore: ImageAttachmentStore,
-        budget: SnippetImporter.ResourceBudget,
-        stageAttachments: Bool,
-        loadImageData: (String) throws -> Data?
-    ) throws -> PackageImportResult {
+    private static func decodeMonolithicPackageDocument(
+        from snippetsData: Data,
+        sourcePath: String
+    ) throws -> SnippetDocument {
         if let version = sniffSchemaVersion(in: snippetsData),
            version > SnippetDocument.currentSchemaVersion {
             throw SnippetImporter.ImportError.unsupportedSchemaVersion(version)
@@ -440,6 +446,224 @@ public enum DevTypeJSONImporter {
         if document.schemaVersion > SnippetDocument.currentSchemaVersion {
             throw SnippetImporter.ImportError.unsupportedSchemaVersion(document.schemaVersion)
         }
+        return document
+    }
+
+    private static func readPerGroupPackageDocument(
+        in packageURL: URL,
+        budget: SnippetImporter.ResourceBudget
+    ) throws -> SnippetDocument {
+        let fm = FileManager.default
+        let manifestURL = LibraryDirectoryFormat.manifestURL(in: packageURL)
+        try budget.registerFile(manifestURL)
+        let manifestData = try readBoundedPackageMember(
+            at: manifestURL,
+            maxBytes: SnippetImporter.SnippetImportLimits.maxSourceFileBytes,
+            sourcePath: packageURL.path
+        )
+        try budget.consumeBytes(manifestData.count, from: manifestURL)
+
+        let manifest = try decodePerGroupManifest(from: manifestData, sourcePath: packageURL.path)
+
+        let decoder = JSONDecoder()
+        var decodedSecrets: [SecretModel] = []
+        let secretsURL = LibraryDirectoryFormat.secretsURL(in: packageURL)
+        if fm.fileExists(atPath: secretsURL.path) {
+            try budget.registerFile(secretsURL)
+            let secretsData = try readBoundedPackageMember(
+                at: secretsURL,
+                maxBytes: SnippetImporter.SnippetImportLimits.maxSourceFileBytes,
+                sourcePath: packageURL.path
+            )
+            try budget.consumeBytes(secretsData.count, from: secretsURL)
+            if !SnippetStore.isBlankLibraryPayload(secretsData) {
+                do {
+                    decodedSecrets = try decoder.decode([SecretModel].self, from: secretsData)
+                } catch {
+                    throw SnippetImporter.ImportError.malformedSource(packageURL.path)
+                }
+            }
+        }
+
+        let groupsDir = LibraryDirectoryFormat.groupsDirectoryURL(in: packageURL)
+        var diskGroupNames: [String] = []
+        if fm.fileExists(atPath: groupsDir.path) {
+            let values = try? groupsDir.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey])
+            if values?.isSymbolicLink == true || values?.isDirectory != true {
+                throw SnippetImporter.ImportError.unsafeArchiveEntry
+            }
+            diskGroupNames = ((try? fm.contentsOfDirectory(atPath: groupsDir.path)) ?? [])
+                .filter { $0.hasSuffix(".json") && !LibraryDirectoryFormat.isProviderConflictCopyName($0) }
+                .sorted()
+        }
+
+        var seenFileNames = Set<String>()
+        var filesToRead: [String] = []
+        for entry in manifest.groups {
+            guard isSafePerGroupFileName(entry.fileName) else {
+                throw SnippetImporter.ImportError.unsafeArchiveEntry
+            }
+            if seenFileNames.insert(entry.fileName).inserted {
+                filesToRead.append(entry.fileName)
+            }
+        }
+        for name in diskGroupNames where isSafePerGroupFileName(name) && seenFileNames.insert(name).inserted {
+            filesToRead.append(name)
+        }
+
+        var decodedGroups: [SnippetGroup] = []
+        decodedGroups.reserveCapacity(filesToRead.count)
+        for fileName in filesToRead {
+            let fileURL = groupsDir.appendingPathComponent(fileName)
+            guard fm.fileExists(atPath: fileURL.path) else {
+                throw SnippetImporter.ImportError.malformedSource(packageURL.path)
+            }
+            try budget.registerFile(fileURL)
+            let groupData = try readBoundedPackageMember(
+                at: fileURL,
+                maxBytes: SnippetImporter.SnippetImportLimits.maxSourceFileBytes,
+                sourcePath: packageURL.path
+            )
+            try budget.consumeBytes(groupData.count, from: fileURL)
+            let group: SnippetGroup
+            do {
+                group = try decoder.decode(SnippetGroup.self, from: groupData)
+            } catch {
+                throw SnippetImporter.ImportError.malformedSource(packageURL.path)
+            }
+            guard group.id != SnippetDocument.secretGroupID else {
+                throw SnippetImporter.ImportError.malformedSource(packageURL.path)
+            }
+            decodedGroups.append(group)
+        }
+
+        return SnippetDocument(
+            schemaVersion: manifest.schemaVersion,
+            groups: decodedGroups,
+            secrets: decodedSecrets
+        )
+    }
+
+    private static func decodePerGroupPackageDocument(
+        manifestData: Data,
+        entriesByMemberPath: [String: Data],
+        sourcePath: String
+    ) throws -> SnippetDocument {
+        let manifest = try decodePerGroupManifest(from: manifestData, sourcePath: sourcePath)
+        let decoder = JSONDecoder()
+
+        var decodedSecrets: [SecretModel] = []
+        if let secretsData = entriesByMemberPath[LibraryDirectoryFormat.secretsFileName],
+           !SnippetStore.isBlankLibraryPayload(secretsData) {
+            do {
+                decodedSecrets = try decoder.decode([SecretModel].self, from: secretsData)
+            } catch {
+                throw SnippetImporter.ImportError.malformedSource(sourcePath)
+            }
+        }
+
+        let groupsPrefix = "\(LibraryDirectoryFormat.groupsDirectoryName)/"
+        let archiveGroupNames = entriesByMemberPath.keys
+            .compactMap { key -> String? in
+                guard key.hasPrefix(groupsPrefix) else { return nil }
+                let name = String(key.dropFirst(groupsPrefix.count))
+                guard isSafePerGroupFileName(name),
+                      !LibraryDirectoryFormat.isProviderConflictCopyName(name) else {
+                    return nil
+                }
+                return name
+            }
+            .sorted()
+
+        var seenFileNames = Set<String>()
+        var filesToRead: [String] = []
+        for entry in manifest.groups {
+            guard isSafePerGroupFileName(entry.fileName) else {
+                throw SnippetImporter.ImportError.unsafeArchiveEntry
+            }
+            if seenFileNames.insert(entry.fileName).inserted {
+                filesToRead.append(entry.fileName)
+            }
+        }
+        for name in archiveGroupNames where seenFileNames.insert(name).inserted {
+            filesToRead.append(name)
+        }
+
+        var decodedGroups: [SnippetGroup] = []
+        decodedGroups.reserveCapacity(filesToRead.count)
+        for fileName in filesToRead {
+            guard let groupData = entriesByMemberPath["\(groupsPrefix)\(fileName)"] else {
+                throw SnippetImporter.ImportError.malformedSource(sourcePath)
+            }
+            let group: SnippetGroup
+            do {
+                group = try decoder.decode(SnippetGroup.self, from: groupData)
+            } catch {
+                throw SnippetImporter.ImportError.malformedSource(sourcePath)
+            }
+            guard group.id != SnippetDocument.secretGroupID else {
+                throw SnippetImporter.ImportError.malformedSource(sourcePath)
+            }
+            decodedGroups.append(group)
+        }
+
+        return SnippetDocument(
+            schemaVersion: manifest.schemaVersion,
+            groups: decodedGroups,
+            secrets: decodedSecrets
+        )
+    }
+
+    private static func decodePerGroupManifest(
+        from manifestData: Data,
+        sourcePath: String
+    ) throws -> LibraryDirectoryManifest {
+        if let version = sniffSchemaVersion(in: manifestData),
+           version > SnippetDocument.currentSchemaVersion {
+            throw SnippetImporter.ImportError.unsupportedSchemaVersion(version)
+        }
+        let manifest: LibraryDirectoryManifest
+        do {
+            manifest = try JSONDecoder().decode(LibraryDirectoryManifest.self, from: manifestData)
+        } catch {
+            throw SnippetImporter.ImportError.malformedSource(sourcePath)
+        }
+        if manifest.schemaVersion > SnippetDocument.currentSchemaVersion {
+            throw SnippetImporter.ImportError.unsupportedSchemaVersion(manifest.schemaVersion)
+        }
+        if manifest.formatVersion > LibraryDirectoryManifest.currentFormatVersion {
+            throw SnippetImporter.ImportError.unsupportedSchemaVersion(manifest.formatVersion)
+        }
+        return manifest
+    }
+
+    private static func isSafePerGroupFileName(_ fileName: String) -> Bool {
+        guard !fileName.isEmpty,
+              fileName.hasSuffix(".json"),
+              fileName != ".",
+              fileName != "..",
+              !fileName.hasPrefix("."),
+              !fileName.contains("/"),
+              !fileName.contains("\\"),
+              !fileName.contains("..") else {
+            return false
+        }
+        return true
+    }
+
+    private static func importPackageDocument(
+        document: SnippetDocument,
+        sourcePath: String,
+        mutedApps: [String]?,
+        preferences: SyncedPreferencesSnapshot?,
+        injectionPolicies: AppInjectionPolicySnapshot?,
+        injectionPoliciesUnreadable: Bool,
+        encryptedSyncVault: Data?,
+        imageStore: ImageAttachmentStore,
+        budget: SnippetImporter.ResourceBudget,
+        stageAttachments: Bool,
+        loadImageData: (String) throws -> Data?
+    ) throws -> PackageImportResult {
 
         var skippedSecrets = document.secrets.count
         var clearedImagePaths = 0

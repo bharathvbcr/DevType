@@ -158,7 +158,7 @@ extension SnippetStore {
         if !bypassHardFailure, let hard = hardFailure() { return DiskWrite(outcome: hard, backupURL: nil) }
         if !force, let blocked = blockedReason() { return DiskWrite(outcome: blocked, backupURL: nil) }
 
-        if LibraryDirectoryFormat.isDirectoryLibrary(at: fileURL) {
+        if libraryLocation.isDirectory || LibraryDirectoryFormat.isDirectoryLibrary(at: fileURL) {
             return writeDirectoryGroupsToDisk(
                 groups,
                 force: force,
