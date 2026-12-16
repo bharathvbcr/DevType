@@ -316,7 +316,7 @@ final class AdaptiveLayoutsAndVoiceOverTests: XCTestCase {
     // MARK: - Requirements 3 & 7: Onboarding sandbox label and resizable window
 
     func testOnboardingSandboxFieldHasLocalizedAccessibilityLabelAndTitleUIElement() throws {
-        let controller = PermissionOnboardingController()
+        let controller = PermissionOnboardingController(onFinished: { _ in })
         _ = controller.view
         let loc = LocalizationManager.shared
 
@@ -388,7 +388,8 @@ final class AdaptiveLayoutsAndVoiceOverTests: XCTestCase {
         let missing = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
         let controller = PermissionOnboardingController(
             permissionSnapshotProvider: { missing },
-            isTapRunningProvider: { false }
+            isTapRunningProvider: { false },
+            onFinished: { _ in }
         )
         let window = NSWindow(contentViewController: controller)
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
