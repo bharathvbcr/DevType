@@ -139,6 +139,11 @@ final class RecoveredDictationWindowController: NSWindowController {
             wrapping: true
         )
         guidance.translatesAutoresizingMaskIntoConstraints = false
+        // A wrapping label still reports its one-line width as its intrinsic width. At the
+        // default 750 compression resistance (above the window's 500 stay-put priority) the
+        // guidance sentence held the window content at that width (1032pt at 1.5x), so the
+        // window could not narrow and the button bar never wrapped. Let it wrap instead.
+        guidance.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let textView = NSTextView()
         textView.string = text
