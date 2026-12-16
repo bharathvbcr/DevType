@@ -220,7 +220,7 @@ public enum MarkdownRichTextCompiler {
     ) -> String {
         let normalized = normalizeWithoutOffsetMap(markdown, literalRanges: literalRanges)
         guard !normalized.isEmpty else { return "" }
-        let document = Document(parsing: normalized, options: [.disableSmartOpts, .disableSourcePosOpts])
+        let document = Document(parsing: normalized, options: [.disableSmartOpts])
         var compiler = ASTCompiler(
             normalized: normalized,
             baseFont: nil,
@@ -243,7 +243,7 @@ public enum MarkdownRichTextCompiler {
         guard !normalized.isEmpty else {
             return PreviewHTMLOutput(html: "", plainText: "")
         }
-        let document = Document(parsing: normalized, options: [.disableSmartOpts, .disableSourcePosOpts])
+        let document = Document(parsing: normalized, options: [.disableSmartOpts])
         var compiler = ASTCompiler(
             normalized: normalized,
             baseFont: nil,
@@ -268,7 +268,7 @@ public enum MarkdownRichTextCompiler {
         guard !normalized.isEmpty else {
             return PreviewOutput(plainText: "", attributedString: NSAttributedString())
         }
-        let document = Document(parsing: normalized, options: [.disableSmartOpts, .disableSourcePosOpts])
+        let document = Document(parsing: normalized, options: [.disableSmartOpts])
         var compiler = ASTCompiler(
             normalized: normalized,
             baseFont: baseFont,
@@ -549,14 +549,7 @@ public enum MarkdownRichTextCompiler {
         // MARK: - Block Visitors
 
         mutating func visitDocument(_ document: Document) {
-            var isFirst = true
-            for child in document.children {
-                if !isFirst {
-                    emitPlainAndAttributedSeparator("\n\n")
-                }
-                isFirst = false
-                visit(child)
-            }
+            visitBlockChildren(of: document, fallbackNewlines: 2)
         }
 
         mutating func visitHeading(_ heading: Heading) {
@@ -595,14 +588,7 @@ public enum MarkdownRichTextCompiler {
                 htmlParts.append("<blockquote>")
             }
             blockquoteDepth += 1
-            var isFirst = true
-            for child in blockQuote.children {
-                if !isFirst {
-                    emitPlainAndAttributedSeparator("\n\n")
-                }
-                isFirst = false
-                visit(child)
-            }
+            visitBlockChildren(of: blockQuote, fallbackNewlines: 2)
             blockquoteDepth -= 1
             if let range = blockQuote.range {
                 advanceRawToEnd(of: range)
@@ -617,14 +603,7 @@ public enum MarkdownRichTextCompiler {
                 htmlParts.append("<ul>")
             }
             listStack.append(.unordered)
-            var isFirst = true
-            for child in unorderedList.children {
-                if !isFirst {
-                    emitPlainAndAttributedSeparator("\n")
-                }
-                isFirst = false
-                visit(child)
-            }
+            visitBlockChildren(of: unorderedList, fallbackNewlines: 1)
             listStack.removeLast()
             if let range = unorderedList.range {
                 advanceRawToEnd(of: range)
@@ -644,14 +623,7 @@ public enum MarkdownRichTextCompiler {
                 }
             }
             listStack.append(.ordered(nextNumber: start))
-            var isFirst = true
-            for child in orderedList.children {
-                if !isFirst {
-                    emitPlainAndAttributedSeparator("\n")
-                }
-                isFirst = false
-                visit(child)
-            }
+            visitBlockChildren(of: orderedList, fallbackNewlines: 1)
             listStack.removeLast()
             if let range = orderedList.range {
                 advanceRawToEnd(of: range)
@@ -668,10 +640,8 @@ public enum MarkdownRichTextCompiler {
 
             let nestingDepth = max(0, listStack.count - 1)
             let indent = nestingDepth > 0 ? String(repeating: "  ", count: nestingDepth) : ""
-            let marker: String
-            if let checkbox = listItem.checkbox {
-                marker = checkbox == .checked ? "[x] " : "[ ] "
-            } else if let currentList = listStack.last {
+            var marker: String
+            if let currentList = listStack.last {
                 switch currentList {
                 case .unordered:
                     marker = "• "
@@ -681,6 +651,10 @@ public enum MarkdownRichTextCompiler {
                 }
             } else {
                 marker = "• "
+            }
+            // A task item keeps its list marker, so a checked item still reads as a list entry.
+            if let checkbox = listItem.checkbox {
+                marker += checkbox == .checked ? "[x] " : "[ ] "
             }
 
             let prefix = indent + marker
@@ -695,14 +669,7 @@ public enum MarkdownRichTextCompiler {
                 }
             }
 
-            var isFirst = true
-            for child in listItem.children {
-                if !isFirst {
-                    emitPlainAndAttributedSeparator("\n")
-                }
-                isFirst = false
-                visit(child)
-            }
+            visitBlockChildren(of: listItem, fallbackNewlines: 1)
 
             if let range = listItem.range {
                 advanceRawToEnd(of: range)
@@ -722,7 +689,9 @@ public enum MarkdownRichTextCompiler {
             let trimmedLang = codeBlock.language?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 
             if includeHTML {
-                let escapedCode = MarkdownRichTextCompiler.escapeHTML(codeBlock.code)
+                // The fence's closing newline is cmark's line terminator, not part of the code; the
+                // pasteboard HTML, plain text and preview all carry the same code text.
+                let escapedCode = MarkdownRichTextCompiler.escapeHTML(normalizedCode)
                 if !trimmedLang.isEmpty {
                     let escapedLang = MarkdownRichTextCompiler.escapeHTMLAttribute(trimmedLang)
                     htmlParts.append("<pre><code class=\"language-\(escapedLang)\">\(escapedCode)</code></pre>")
@@ -764,7 +733,7 @@ public enum MarkdownRichTextCompiler {
             }
             let text = stripSingleTrailingNewline(html.rawHTML)
             if includeHTML {
-                htmlParts.append("<p>\(MarkdownRichTextCompiler.escapeHTML(text))</p>")
+                htmlParts.append("<p>\(MarkdownRichTextCompiler.escapeHTMLAttribute(text))</p>")
             }
             plainParts.append(text)
             if includeAttributed {
@@ -811,7 +780,7 @@ public enum MarkdownRichTextCompiler {
             var isFirstCell = true
             for cell in tableHead.children {
                 if !isFirstCell {
-                    emitStructuralText(" | ", font: currentBaseFont())
+                    emitStructuralText("\t", font: currentBaseFont())
                 }
                 isFirstCell = false
                 visit(cell)
@@ -849,7 +818,7 @@ public enum MarkdownRichTextCompiler {
             var isFirstCell = true
             for cell in tableRow.children {
                 if !isFirstCell {
-                    emitStructuralText(" | ", font: currentBaseFont())
+                    emitStructuralText("\t", font: currentBaseFont())
                 }
                 isFirstCell = false
                 visit(cell)
@@ -1036,7 +1005,9 @@ public enum MarkdownRichTextCompiler {
         mutating func visitInlineHTML(_ inlineHTML: InlineHTML) {
             let raw = inlineHTML.rawHTML
             if includeHTML {
-                htmlParts.append(MarkdownRichTextCompiler.escapeHTML(raw))
+                // Raw HTML is shown as text, never injected; quotes are escaped too so no
+                // fragment of it can close an attribute in a consumer that re-wraps this HTML.
+                htmlParts.append(MarkdownRichTextCompiler.escapeHTMLAttribute(raw))
             }
             plainParts.append(raw)
             if includeAttributed {
@@ -1076,6 +1047,42 @@ public enum MarkdownRichTextCompiler {
         }
 
         // MARK: - Helpers
+
+        /// Visits block children, separating them in plain text by as many newlines as the source
+        /// has line breaks between them: one for adjacent lines, two across a blank line, and so on.
+        /// This keeps the line structure the pre-AST renderer preserved (`# A\n# B` stays two
+        /// adjacent lines, a closing fence followed directly by text stays one line apart).
+        /// `fallbackNewlines` applies only when cmark reports no source position.
+        private mutating func visitBlockChildren(of parent: Markup, fallbackNewlines: Int) {
+            var previous: Markup?
+            for child in parent.children {
+                if let previous {
+                    let newlines: Int
+                    if let previousEnd = contentEndLine(of: previous),
+                       let nextStart = child.range?.lowerBound.line {
+                        newlines = max(1, nextStart - previousEnd)
+                    } else {
+                        newlines = fallbackNewlines
+                    }
+                    emitPlainAndAttributedSeparator(String(repeating: "\n", count: newlines))
+                }
+                previous = child
+                visit(child)
+            }
+        }
+
+        /// The last source line holding content of `markup`. cmark extends a list's (and list
+        /// item's) range over trailing blank lines, so containers are measured by their last
+        /// descendant block instead.
+        private func contentEndLine(of markup: Markup) -> Int? {
+            var node = markup
+            while node is ListItemContainer || node is ListItem || node is BlockQuote,
+                  node.childCount > 0,
+                  let last = node.child(at: node.childCount - 1) {
+                node = last
+            }
+            return node.range?.upperBound.line ?? markup.range?.upperBound.line
+        }
 
         private func isTightSingleParagraphInListItem(_ paragraph: Paragraph) -> Bool {
             guard let listItem = paragraph.parent as? ListItem else { return false }

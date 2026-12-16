@@ -809,6 +809,17 @@ final class MarkdownRichTextCompilerTests: XCTestCase {
         }
     }
 
+    /// Plain text keeps the source's line gaps between blocks, as the line-based renderer did:
+    /// adjacent lines stay one newline apart and each blank line adds one, in every compile path.
+    func testPlainTextKeepsTheSourceLineGapsBetweenBlocksInEveryCompilePath() {
+        let source = "# Title\n\nBody\n- item\n- [x] done\n\n\nEnd\n\n> quote"
+        let expected = "Title\n\nBody\n• item\n• [x] done\n\n\nEnd\n\nquote"
+        XCTAssertEqual(MarkdownRichTextCompiler.compile(source).plainText, expected)
+        XCTAssertEqual(MarkdownRichTextCompiler.compilePlainText(source), expected)
+        XCTAssertEqual(MarkdownRichTextCompiler.compilePreviewHTML(source).plainText, expected)
+        XCTAssertEqual(MarkdownRichTextCompiler.compilePreview(source).plainText, expected)
+    }
+
     func testFencedCodeBlocksAndMermaidStayCleanCodeInPasteboardAndHTML() throws {
         let source = """
         ```swift
