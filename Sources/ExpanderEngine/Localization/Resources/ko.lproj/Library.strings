@@ -684,7 +684,7 @@
 "import.diagnostic.reason.scriptImportedLiterally" = "축소 변환: 스크립트를 일반 텍스트로";
 "import.diagnostic.reason.markdownImportedLiterally" = "축소 변환: Markdown을 일반 텍스트로";
 "import.diagnostic.reason.uppercaseStyleNotAdapted" = "축소 변환: 기본 대소문자 형식";
-"import.diagnostic.reason.inlineKeyMacro" = "축소 변환: 본문 중간 키 매크로(끝 위치만 지원)";
+"import.diagnostic.reason.inlineKeyMacro" = "축소 변환: 본문 중간 키 매크로(약어 입력 시에만 실행, 인라인 검색과 팔레트에서는 거부)";
 "import.diagnostic.reason.unsupportedKeyMacro" = "축소 변환: 지원되지 않는 키 매크로";
 "import.diagnostic.reason.externalImageCleared" = "축소 변환: 외부 이미지 참조 제거됨";
 "import.diagnostic.reason.dynamicPlaceholderNotAdapted" = "축소 변환: 동적 자리 표시자를 일반 텍스트로 가져옴";

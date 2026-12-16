@@ -146,6 +146,8 @@ AI replacement, palette insertion and search expansion restore their captured so
 
 The broker checks operation lifetime, clipboard generation, original ownership count and target immediately before posting, including the Command-to-V modifier gap. HID key bursts check before each pair and release already-posted modifiers. Cursor positioning and trailing keys share the same lifetime. These checks reduce avoidable races; global keyboard events do not form an atomic transaction with another application.
 
+**Ordered key segments.** A typed expansion whose `%key:` macros sit between pieces of text runs as ordered segments in `TextInjectionPipeline.executeMultiSegmentExpansion`: one guarded trigger erase, then each text segment through the same Unicode, AX-direct or clipboard path (clipboard segments share one `PasteboardBroker.ClipboardSession`, so the user's clipboard is snapshotted once and restored once), and each key through `HIDKeyPoster.postKeySpecAsync`. Three rules bound it. A key after a text segment whose delivery was not confirmed goes out only when `PostPasteActionCoordinator.continueAfterUnverifiedSegment` allows it — the same `PostPasteActionMode` owner as trailing keys after an unverified paste — after the host settle delay and a fresh continuation check. After Tab, Shift-Tab, Return or Escape, the next text segment needs an editable, non-secure focused element (`multiSegmentTextTargetAllowed`). More than `maximumKeySegments` (32) keys is refused before mutation. Any stop before the last segment completes `.failedSilent` (announced, never undoable). Secret snippets and the secure clipboard paste refuse inline keys outright (`InjectRefusalKind.inlineKeyRefusalPath`, `MatchDropReason.inlineKeyRefused`).
+
 Copy and paste share one `HIDKeyPoster` command-chord owner. It allocates modifier-release and letter events before posting, rechecks permission and continuation after the modifier gap, and releases Command on refusal. Unmapped keyboard characters return no virtual key; each command chooses its own physical C/V fallback.
 
 The available write paths are:
@@ -204,7 +206,7 @@ flowchart LR
 - **TextExpander Syntax (`%...%`)**:
   - Fill-ins: `%filltext:name=X%`, `%fillarea%`, `%fillpopup%`, optional `%fillpart:name=X:default=yes% … %fillpartend%` sections.
   - `%date:FORMAT%` (presets/patterns/offsets), TextExpander date math via `%@+1D%`.
-  - `%clipboard`, `%|` (cursor position), `%key:enter%` / `return` / `tab` / `esc` / `space`.
+  - `%clipboard`, `%|` (cursor position), `%key:…%` keys (`enter`/`return`, `tab`, `shift-tab`, `esc`, `space`, arrows, `backspace`, `forward-delete`, `home`/`end`, `pageup`/`pagedown`; `HIDKeyPoster.parseKeySpec` parses no other chord). `MacroDocument` keeps each key as an anchor in the rendered text, and `MacroRenderer` splits the result into ordered `ExpansionSegment`s.
   - `%snippet:<abbrev>%` nesting with the same depth/budget bounds.
   - Generated values `%uuid%`, `%random:1-100%`, `%counter:name%`; case blocks `%case:upper% … %caseend%`.
   - `%%` escapes a literal `%` inside macro bodies; unknown `%…%` sequences pass through untouched.

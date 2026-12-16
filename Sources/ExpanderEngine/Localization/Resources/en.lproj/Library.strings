@@ -716,7 +716,7 @@
 "import.diagnostic.reason.scriptImportedLiterally" = "Downgraded: Script as literal text";
 "import.diagnostic.reason.markdownImportedLiterally" = "Downgraded: Markdown as plain text";
 "import.diagnostic.reason.uppercaseStyleNotAdapted" = "Downgraded: Default case shape";
-"import.diagnostic.reason.inlineKeyMacro" = "Downgraded: Inline key macro (trailing keys only)";
+"import.diagnostic.reason.inlineKeyMacro" = "Downgraded: Inline key macro (runs when typed; Inline Search and the palette refuse it)";
 "import.diagnostic.reason.unsupportedKeyMacro" = "Downgraded: Unsupported key macro";
 "import.diagnostic.reason.externalImageCleared" = "Downgraded: External image reference cleared";
 "import.diagnostic.reason.dynamicPlaceholderNotAdapted" = "Downgraded: Dynamic placeholder imported literally";
