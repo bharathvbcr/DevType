@@ -1,7 +1,40 @@
 import AppKit
+import CoreAudio
 import ExpanderEngine
 import XCTest
 @testable import DevTypeAppCore
+
+private final class PreviewStaticOutputInspector: OutputDeviceInspecting, @unchecked Sendable {
+    func defaultOutputDevice() -> AudioObjectID? { 10 }
+    func transportType(of device: AudioObjectID) -> UInt32? {
+        _ = device
+        return kAudioDeviceTransportTypeBuiltIn
+    }
+    func currentOutputRoute() -> AudioDeviceRoute {
+        AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+    }
+    func startObservingDefaultOutputChanges(_ onChange: @escaping @Sendable (AudioDeviceRoute) -> Void) {
+        _ = onChange
+    }
+    func stopObservingDefaultOutputChanges() {}
+}
+
+private struct PreviewNoOpCuePlayer: VoiceSoundCuePlaying {
+    func play(_ cue: VoiceSoundCue) async {
+        _ = cue
+    }
+}
+
+private func makePreviewTestingArbitrator() -> VoiceAudioArbitrator {
+    VoiceAudioArbitrator(
+        outputInspector: PreviewStaticOutputInspector(),
+        readInputRoute: {
+            AudioDeviceRoute(deviceID: 11, transportType: kAudioDeviceTransportTypeBuiltIn)
+        },
+        soundPlayer: PreviewNoOpCuePlayer(),
+        startCueSettlingNanoseconds: 0
+    )
+}
 
 private final class PreviewTestSpeechBackend: SpeechSynthesizingBackend, @unchecked Sendable {
     private let lock = UnfairLock()
@@ -765,6 +798,7 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makePreviewTestingArbitrator(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
         )
@@ -1156,6 +1190,7 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makePreviewTestingArbitrator(),
             isEnabledProvider: { VoicePreferences.isSpeechSynthesisEnabled },
             preferredLanguageProvider: { "en-US" }
         )
@@ -1225,6 +1260,7 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makePreviewTestingArbitrator(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
         )
@@ -1259,6 +1295,7 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makePreviewTestingArbitrator(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
         )

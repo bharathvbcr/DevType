@@ -21,6 +21,7 @@ final class FakeSpeechSynthesizerBackend: SpeechSynthesizingBackend, @unchecked 
     private var resumeCountStorage = 0
     private var stopCountStorage = 0
     private var routeResetCountStorage = 0
+    private var operationsStorage: [String] = []
     var speakShouldSucceed = true
     var pauseShouldSucceed = true
     var resumeShouldSucceed = true
@@ -55,6 +56,10 @@ final class FakeSpeechSynthesizerBackend: SpeechSynthesizingBackend, @unchecked 
         lock.withLock { routeResetCountStorage }
     }
 
+    var operations: [String] {
+        lock.withLock { operationsStorage }
+    }
+
     func setEventHandler(_ handler: (@Sendable (SessionGeneration, SpeechSynthesisDelegateEvent) -> Void)?) {
         lock.withLock {
             eventHandler = handler
@@ -74,6 +79,7 @@ final class FakeSpeechSynthesizerBackend: SpeechSynthesizingBackend, @unchecked 
         generation: SessionGeneration
     ) -> Bool {
         lock.withLock {
+            operationsStorage.append("speak")
             spokenCallsStorage.append(SpokenCall(
                 text: text,
                 voiceIdentifier: voiceIdentifier,
@@ -110,6 +116,7 @@ final class FakeSpeechSynthesizerBackend: SpeechSynthesizingBackend, @unchecked 
 
     func resetForRouteChange() {
         lock.withLock {
+            operationsStorage.append("resetForRouteChange")
             routeResetCountStorage += 1
             stopCountStorage += 1
         }
@@ -184,6 +191,7 @@ final class SpeechSynthesisTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
             diagnosticsRecorder: makeIsolatedRecorder(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
@@ -249,6 +257,7 @@ final class SpeechSynthesisTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
             diagnosticsRecorder: makeIsolatedRecorder(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
@@ -347,6 +356,7 @@ final class SpeechSynthesisTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
             diagnosticsRecorder: makeIsolatedRecorder(),
             providerDescriptor: cloudDescriptor,
             isEnabledProvider: { true }
@@ -371,6 +381,7 @@ final class SpeechSynthesisTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
             diagnosticsRecorder: recorder,
             isEnabledProvider: { true }
         )
@@ -416,6 +427,7 @@ final class SpeechSynthesisTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { true }),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
             diagnosticsRecorder: makeIsolatedRecorder(),
             isEnabledProvider: { true }
         )
@@ -440,6 +452,7 @@ final class SpeechSynthesisTests: XCTestCase {
                 maximumUTF8Bytes: 64,
                 isSecureContext: { false }
             ),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
             diagnosticsRecorder: makeIsolatedRecorder(),
             isEnabledProvider: { true }
         )
@@ -731,6 +744,7 @@ final class SpeechSynthesisTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
             diagnosticsRecorder: recorder,
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
@@ -844,6 +858,7 @@ final class SpeechSynthesisTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
             diagnosticsRecorder: makeIsolatedRecorder(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
@@ -896,6 +911,7 @@ final class SpeechSynthesisTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
             diagnosticsRecorder: makeIsolatedRecorder(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
@@ -953,6 +969,7 @@ final class SpeechSynthesisTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { true }),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
             diagnosticsRecorder: makeIsolatedRecorder(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
@@ -1722,6 +1739,7 @@ final class SpeechSynthesisTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
             diagnosticsRecorder: recorder,
             isEnabledProvider: { false },
             preferredLanguageProvider: { "en-US" }
@@ -2031,6 +2049,7 @@ final class SpeechSynthesisTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
             diagnosticsRecorder: makeIsolatedRecorder(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
@@ -2059,6 +2078,7 @@ final class SpeechSynthesisTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
             diagnosticsRecorder: makeIsolatedRecorder(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
@@ -2144,6 +2164,7 @@ final class SpeechSynthesisTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
             diagnosticsRecorder: makeIsolatedRecorder(),
             voiceResolutionPolicy: policy,
             isEnabledProvider: { true },
@@ -2205,6 +2226,7 @@ final class SpeechSynthesisTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
             diagnosticsRecorder: makeIsolatedRecorder(),
             voiceResolutionPolicy: policy,
             isEnabledProvider: { true },
@@ -2247,6 +2269,7 @@ final class SpeechSynthesisTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
             diagnosticsRecorder: makeIsolatedRecorder(),
             voiceResolutionPolicy: VoiceResolutionPolicy(
                 languageDetector: StubLanguageDetector(
@@ -2289,6 +2312,7 @@ final class SpeechSynthesisTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
             diagnosticsRecorder: makeIsolatedRecorder(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
@@ -3037,6 +3061,7 @@ final class SpeechSynthesisTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
             speechRenderer: renderer,
             snippetLookup: { abbrev in
                 abbrev == "sig" ? "Thanks, **Support**" : nil
@@ -3090,6 +3115,7 @@ final class SpeechSynthesisTests: XCTestCase {
                 maximumUTF8Bytes: 32,
                 isSecureContext: { false }
             ),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
             snippetLookup: lookup,
             diagnosticsRecorder: makeIsolatedRecorder(),
             isEnabledProvider: { true }
@@ -3393,6 +3419,7 @@ final class SpeechSynthesisTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: VoiceAudioArbitrator.makeTestingInstance(),
             diagnosticsRecorder: makeIsolatedRecorder(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
@@ -3424,6 +3451,272 @@ final class SpeechSynthesisTests: XCTestCase {
         XCTAssertTrue(currentState.isActive, "Deallocating a preempted AVSpeechOutputService must not stop active speech")
 
         await coordinator.stop()
+    }
+
+    // MARK: - Persistent Idle Route Observer & Eager Backend Reset
+
+    func testIdleOutputRouteChangeResetsBackendAfterDebounceWithoutLeavingIdle() async throws {
+        VoicePreferences.isVoiceTracingEnabled = true
+        let recorder = makeIsolatedRecorder()
+        let inspector = SynthesisMockOutputDeviceInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let arbitrator = makeArbitrator(inspector: inspector, recorder: recorder)
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: arbitrator,
+            diagnosticsRecorder: recorder,
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" },
+            routeRecoveryDebounceNanoseconds: 25_000_000,
+            maximumRouteRecoveryAttempts: 3
+        )
+
+        // Complete an initial utterance so the coordinator is wired and back in .idle.
+        let gen1 = try await coordinator.speak("Initial utterance")
+        await coordinator.handleDelegateEvent(.didFinish, generation: gen1)
+        let idleBefore = await coordinator.currentState
+        let leaseBefore = await arbitrator.isOutputLeaseActive
+        XCTAssertEqual(idleBefore, .idle)
+        XCTAssertFalse(leaseBefore)
+        XCTAssertEqual(backend.routeResetCount, 0)
+
+        let observedStates = LockedSynthesisArray<SpeechSynthesisState>()
+        let observerID = await coordinator.addStateChangeObserver { state, _ in
+            observedStates.append(state)
+        }
+        defer {
+            Task { await coordinator.removeStateChangeObserver(observerID) }
+        }
+
+        // Switching to Bluetooth headphones while idle must reset the backend after debounce.
+        inspector.emitRouteChange(
+            AudioDeviceRoute(deviceID: 42, transportType: kAudioDeviceTransportTypeBluetooth)
+        )
+
+        let deadline = Date().addingTimeInterval(2)
+        while backend.routeResetCount < 1 && Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        XCTAssertEqual(backend.routeResetCount, 1)
+        let stateAfterReset = await coordinator.currentState
+        XCTAssertEqual(stateAfterReset, .idle)
+        XCTAssertTrue(observedStates.values.isEmpty, "Idle route reset must not change state from .idle")
+
+        // Next utterance starts without paying another backend reset on the speak path.
+        _ = try await coordinator.speak("After idle headphone switch")
+        XCTAssertEqual(backend.routeResetCount, 1)
+        XCTAssertEqual(backend.spokenCalls.count, 2)
+        await coordinator.stop()
+    }
+
+    func testRapidIdleOutputRouteChangesCoalesceIntoSingleBackendReset() async throws {
+        let recorder = makeIsolatedRecorder()
+        let inspector = SynthesisMockOutputDeviceInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let arbitrator = makeArbitrator(inspector: inspector, recorder: recorder)
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: arbitrator,
+            diagnosticsRecorder: recorder,
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" },
+            routeRecoveryDebounceNanoseconds: 60_000_000,
+            maximumRouteRecoveryAttempts: 3
+        )
+
+        let gen1 = try await coordinator.speak("Warm up")
+        await coordinator.handleDelegateEvent(.didFinish, generation: gen1)
+        let idleState = await coordinator.currentState
+        XCTAssertEqual(idleState, .idle)
+
+        // Emit rapid Bluetooth settling events inside the 60 ms debounce window.
+        inspector.emitRouteChange(AudioDeviceRoute(deviceID: 20, transportType: kAudioDeviceTransportTypeUSB))
+        try await Task.sleep(nanoseconds: 10_000_000)
+        inspector.emitRouteChange(AudioDeviceRoute(deviceID: 30, transportType: kAudioDeviceTransportTypeBluetooth))
+        try await Task.sleep(nanoseconds: 10_000_000)
+        inspector.emitRouteChange(AudioDeviceRoute(deviceID: 30, transportType: kAudioDeviceTransportTypeBluetoothLE))
+
+        let deadline = Date().addingTimeInterval(2)
+        while backend.routeResetCount < 1 && Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        // Wait past another debounce interval to ensure no duplicate resets fire.
+        try await Task.sleep(nanoseconds: 100_000_000)
+
+        XCTAssertEqual(backend.routeResetCount, 1, "Rapid idle route changes must coalesce into one reset")
+        let finalState = await coordinator.currentState
+        XCTAssertEqual(finalState, .idle)
+    }
+
+    func testSpeakBeforeIdleDebounceFinishesCancelsPendingTaskAndResetsSynchronouslyBeforeSpeaking() async throws {
+        let recorder = makeIsolatedRecorder()
+        let inspector = SynthesisMockOutputDeviceInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let arbitrator = makeArbitrator(inspector: inspector, recorder: recorder)
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: arbitrator,
+            diagnosticsRecorder: recorder,
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" },
+            routeRecoveryDebounceNanoseconds: 300_000_000,
+            maximumRouteRecoveryAttempts: 3
+        )
+
+        let gen1 = try await coordinator.speak("First utterance")
+        await coordinator.handleDelegateEvent(.didFinish, generation: gen1)
+        XCTAssertEqual(backend.operations, ["speak"])
+
+        // Trigger an idle route change with a long (300 ms) debounce window.
+        inspector.emitRouteChange(
+            AudioDeviceRoute(deviceID: 55, transportType: kAudioDeviceTransportTypeBluetooth)
+        )
+        // Give the arbitrator Task a brief moment to deliver the event to the coordinator.
+        try await Task.sleep(nanoseconds: 25_000_000)
+        XCTAssertEqual(backend.routeResetCount, 0, "Idle reset must still be debouncing")
+
+        // Speak before the debounce elapses: must cancel pending task and reset synchronously before speak.
+        _ = try await coordinator.speak("Speak immediately on new route")
+        XCTAssertEqual(backend.routeResetCount, 1)
+        XCTAssertEqual(backend.operations, ["speak", "resetForRouteChange", "speak"])
+
+        // Wait past the original 300 ms debounce window to confirm the cancelled idle task never fires.
+        try await Task.sleep(nanoseconds: 350_000_000)
+        XCTAssertEqual(backend.routeResetCount, 1, "Cancelled idle reset task must not run while active")
+
+        await coordinator.stop()
+    }
+
+    func testSpeakFailsWithOutputDeviceUnavailableAndReleasesLeaseWhenNoOutputDevice() async throws {
+        let recorder = makeIsolatedRecorder()
+        let inspector = SynthesisMockOutputDeviceInspector(
+            route: AudioDeviceRoute(deviceID: nil, transportType: nil)
+        )
+        let arbitrator = makeArbitrator(inspector: inspector, recorder: recorder)
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: arbitrator,
+            diagnosticsRecorder: recorder,
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+
+        do {
+            _ = try await coordinator.speak("Should fail without output device")
+            XCTFail("Expected outputDeviceUnavailable failure")
+        } catch let error as SpeechSynthesisFailure {
+            XCTAssertEqual(error, .outputDeviceUnavailable)
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+
+        XCTAssertTrue(backend.spokenCalls.isEmpty, "backend.speak must not be invoked when no output device exists")
+        let leaseActive = await arbitrator.isOutputLeaseActive
+        let currentState = await coordinator.currentState
+        XCTAssertFalse(leaseActive, "OutputLease must be released on outputDeviceUnavailable")
+        XCTAssertEqual(currentState, .idle)
+
+        let diagnostics = recorder.recentTerminalDiagnostics()
+        XCTAssertEqual(diagnostics.count, 1)
+        XCTAssertEqual(diagnostics.first?.stage, .synthesis)
+        XCTAssertEqual(diagnostics.first?.code, .failure(.deviceChangeInterrupted))
+        XCTAssertEqual(diagnostics.first?.recoverability, .userActionRequired)
+    }
+
+    func testIdleDisconnectToNilOutputDeviceEmitsNoFailureOrTerminalDiagnosticUntilSpeak() async throws {
+        let recorder = makeIsolatedRecorder()
+        let inspector = SynthesisMockOutputDeviceInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let arbitrator = makeArbitrator(inspector: inspector, recorder: recorder)
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: arbitrator,
+            diagnosticsRecorder: recorder,
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" },
+            routeRecoveryDebounceNanoseconds: 20_000_000,
+            maximumRouteRecoveryAttempts: 3
+        )
+
+        let playbackFailures = LockedSynthesisArray<SpeechSynthesisFailure>()
+        let terminalDiagnostics = LockedSynthesisArray<VoiceTerminalDiagnostic>()
+        await coordinator.setOnPlaybackFailure { playbackFailures.append($0) }
+        await coordinator.setOnTerminalDiagnostic { terminalDiagnostics.append($0) }
+
+        let gen1 = try await coordinator.speak("Before disconnect")
+        await coordinator.handleDelegateEvent(.didFinish, generation: gen1)
+
+        // Unplug the only output device while idle.
+        inspector.emitRouteChange(AudioDeviceRoute(deviceID: nil, transportType: nil))
+        try await Task.sleep(nanoseconds: 80_000_000)
+
+        XCTAssertTrue(playbackFailures.values.isEmpty, "Idle disconnect must not emit onPlaybackFailure")
+        XCTAssertTrue(terminalDiagnostics.values.isEmpty, "Idle disconnect must not emit terminal diagnostics")
+        XCTAssertTrue(recorder.recentTerminalDiagnostics().isEmpty)
+        XCTAssertEqual(backend.routeResetCount, 0)
+
+        // Attempting to speak now must fail with outputDeviceUnavailable and record the diagnostic.
+        do {
+            _ = try await coordinator.speak("After idle disconnect")
+            XCTFail("Expected outputDeviceUnavailable failure")
+        } catch let error as SpeechSynthesisFailure {
+            XCTAssertEqual(error, .outputDeviceUnavailable)
+        }
+
+        XCTAssertEqual(backend.spokenCalls.count, 1)
+        XCTAssertEqual(terminalDiagnostics.values.count, 1)
+        XCTAssertEqual(recorder.recentTerminalDiagnostics().count, 1)
+        let leaseActive = await arbitrator.isOutputLeaseActive
+        XCTAssertFalse(leaseActive)
+    }
+
+    func testEphemeralCoordinatorDeallocatesCleanlyAfterRegisteringPersistentRouteObserver() async throws {
+        let recorder = makeIsolatedRecorder()
+        let inspector = SynthesisMockOutputDeviceInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let arbitrator = makeArbitrator(inspector: inspector, recorder: recorder)
+        let backend = FakeSpeechSynthesizerBackend()
+
+        weak var weakCoordinator: SpeechSynthesisCoordinator?
+        do {
+            let ephemeral = SpeechSynthesisCoordinator(
+                backend: backend,
+                admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+                audioArbitrator: arbitrator,
+                diagnosticsRecorder: recorder,
+                isEnabledProvider: { true },
+                preferredLanguageProvider: { "en-US" }
+            )
+            weakCoordinator = ephemeral
+            let gen = try await ephemeral.speak("Ephemeral utterance")
+            await ephemeral.handleDelegateEvent(.didFinish, generation: gen)
+        }
+
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertNil(weakCoordinator, "Persistent route observer must not retain SpeechSynthesisCoordinator")
+
+        // Emitting a route change after deallocation must be a safe no-op.
+        inspector.emitRouteChange(
+            AudioDeviceRoute(deviceID: 77, transportType: kAudioDeviceTransportTypeBluetooth)
+        )
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(backend.routeResetCount, 0)
     }
 
     func testPostLeaseDisablementFinishesUtteranceObserverAndResetsOutputService() async throws {

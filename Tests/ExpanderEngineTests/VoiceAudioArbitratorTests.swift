@@ -1228,4 +1228,55 @@ final class VoiceAudioArbitratorTests: XCTestCase {
         return flag.isSet
     }
 
+    func testCurrentOutputRouteQueriesInspectorAndPersistentObserverReceivesIdleChanges() async throws {
+        let builtIn = AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        let inspector = MockOutputDeviceInspector(route: builtIn)
+        let arbitrator = VoiceAudioArbitrator(
+            outputInspector: inspector,
+            readInputRoute: {
+                AudioDeviceRoute(deviceID: 11, transportType: kAudioDeviceTransportTypeBuiltIn)
+            },
+            soundPlayer: SpySoundCuePlayer(),
+            diagnosticsRecorder: try makeDiagnosticsRecorder(),
+            startCueSettlingNanoseconds: 0
+        )
+
+        let initialRoute = await arbitrator.currentOutputRoute()
+        XCTAssertEqual(initialRoute, builtIn)
+
+        actor RouteCollector {
+            private(set) var routes: [AudioDeviceRoute] = []
+            func append(_ route: AudioDeviceRoute) { routes.append(route) }
+        }
+        let collector = RouteCollector()
+        let observerID = await arbitrator.addOutputRouteObserver { route in
+            await collector.append(route)
+        }
+
+        let outputActive = await arbitrator.isOutputLeaseActive
+        let captureActive = await arbitrator.isCaptureLeaseActive
+        XCTAssertFalse(outputActive)
+        XCTAssertFalse(captureActive)
+
+        let bluetooth = AudioDeviceRoute(deviceID: 42, transportType: kAudioDeviceTransportTypeBluetooth)
+        inspector.emitRouteChange(bluetooth)
+
+        let deadline = Date().addingTimeInterval(2)
+        while await collector.routes.isEmpty && Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        let delivered = await collector.routes
+        XCTAssertEqual(delivered, [bluetooth])
+        let updatedRoute = await arbitrator.currentOutputRoute()
+        XCTAssertEqual(updatedRoute, bluetooth)
+
+        await arbitrator.removeOutputRouteObserver(observerID)
+        let usb = AudioDeviceRoute(deviceID: 55, transportType: kAudioDeviceTransportTypeUSB)
+        inspector.emitRouteChange(usb)
+        try await Task.sleep(nanoseconds: 40_000_000)
+
+        let afterRemoval = await collector.routes
+        XCTAssertEqual(afterRemoval, [bluetooth], "Removed persistent observer must not receive further updates")
+    }
 }
