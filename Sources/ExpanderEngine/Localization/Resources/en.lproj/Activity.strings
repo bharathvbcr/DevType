@@ -8,6 +8,7 @@
 "menu.stopSpeaking" = "Stop Speaking";
 "menu.requireTouchID" = "Require %@";
 "menu.requireTouchID.generic" = "Require authentication";
+"menu.lockSecretsNow" = "Lock Secrets Now";
 "menu.searchSecrets" = "Search Secrets…";
 "menu.searchSecrets.placeholder" = "Search secrets to copy…";
 "menu.copySecret.empty" = "No secrets yet";

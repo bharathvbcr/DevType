@@ -93,7 +93,11 @@ struct SnippetEditResourceAccess {
             },
             performSecretTransaction: secretStore.performExclusiveTransaction,
             recordSecretDeletion: { id in
-                SecretSyncVault.recordLocalDeletion(id: id)
+                SecretSyncVault.recordLocalDeletion(
+                    id: id,
+                    packageURL: snippetStore.activePackageURL,
+                    secretStore: secretStore
+                )
             },
             pushSecretSyncIfUnlocked: {
                 guard let packageURL = snippetStore.activePackageURL,

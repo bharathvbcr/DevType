@@ -147,6 +147,7 @@ enum InlineSearchPanel {
     enum SnippetAction: Equatable {
         case expand
         case copy
+        case readAloud
         case togglePin
         case edit
         case duplicate
@@ -155,24 +156,39 @@ enum InlineSearchPanel {
 
     /// Valid actions for `snippet` in `mode`.
     ///
-    /// Secret snippets never expose edit, duplicate, or delete from the palette so
-    /// `SecretManagerViewController` safeguards and keychain delete confirmations stay intact.
+    /// Secret snippets never expose edit, duplicate, delete, or read-aloud from the palette so
+    /// `SecretManagerViewController` safeguards, keychain delete confirmations, and speech
+    /// secret refusal invariants stay intact.
     static func availableActions(
         for snippet: SnippetModel,
         mode: Mode,
-        isOutOfScope: Bool = false
+        isOutOfScope: Bool = false,
+        isSpeechEnabled: Bool = VoicePreferences.isSpeechSynthesisEnabled
     ) -> [SnippetAction] {
         let copyOnly = mode.copiesSelection || isOutOfScope
         if snippet.isSecret {
             return copyOnly ? [.copy] : [.expand, .copy]
         }
+        let canReadAloud = isSpeechEnabled
+            && !snippet.isImageSnippet
+            && !snippet.isAITransformSnippet
         if copyOnly {
-            return [.copy, .togglePin, .edit, .duplicate, .delete]
+            var actions: [SnippetAction] = [.copy]
+            if canReadAloud {
+                actions.append(.readAloud)
+            }
+            actions.append(contentsOf: [.togglePin, .edit, .duplicate, .delete])
+            return actions
         }
         if snippet.isAITransformSnippet {
             return [.expand, .togglePin, .edit, .duplicate, .delete]
         }
-        return [.expand, .copy, .togglePin, .edit, .duplicate, .delete]
+        var actions: [SnippetAction] = [.expand, .copy]
+        if canReadAloud {
+            actions.append(.readAloud)
+        }
+        actions.append(contentsOf: [.togglePin, .edit, .duplicate, .delete])
+        return actions
     }
 
     /// Result of committing a palette row.
@@ -1054,6 +1070,7 @@ final class InlineSearchController: NSViewController, NSTableViewDataSource, NST
         routingTask?.cancel()
         routingTask = nil
         routedResult = nil
+        previewPane.stopSpeechPlayback()
         closeActionPopover(restoreFocus: false)
         // Remove here, not just in deinit: every re-appear registered a fresh group
         // listener while the old one stayed live until deallocation — a panel that
@@ -1070,10 +1087,14 @@ final class InlineSearchController: NSViewController, NSTableViewDataSource, NST
         let targetPanel = panel ?? (isViewLoaded ? view.window as? FormKeyablePanel : nil)
         let hasSelectableRows = rows.contains(where: \.isSelectable)
         let tableSection: [NSView] = hasSelectableRows ? [tableView] : []
+        let previewSpeechControls: [NSView] = isPreviewVisible
+            ? previewPane.speechControlBar.keyLoopControls
+            : []
         let active = keyViewLoopCoordinator.update(
             sections: [
                 [searchField],
                 tableSection,
+                previewSpeechControls,
                 [actionsButton]
             ],
             in: targetPanel,
@@ -1340,7 +1361,10 @@ final class InlineSearchController: NSViewController, NSTableViewDataSource, NST
 
         if visible {
             updatePreviewPane()
+        } else {
+            previewPane.stopSpeechPlayback()
         }
+        rebuildKeyViewLoop()
         view.layoutSubtreeIfNeeded()
         if announce {
             announcementCoordinator.announceImmediate(
@@ -1434,6 +1458,11 @@ final class InlineSearchController: NSViewController, NSTableViewDataSource, NST
             mode: mode,
             isOutOfScope: hit.isOutOfScope
         ).contains(action) else { return }
+        if action == .readAloud, isPreviewVisible {
+            closeActionPopover(restoreFocus: true)
+            _ = previewPane.startSpeechPlaybackIfEligible()
+            return
+        }
         closeActionPopover(restoreFocus: false)
         commit(.snippet(hit.snippet, action: action))
     }
@@ -1599,6 +1628,7 @@ final class InlineSearchController: NSViewController, NSTableViewDataSource, NST
         // All mouse, Return, and jump-key paths finish this panel exactly once.
         guard !didFinish else { return }
         didFinish = true
+        previewPane.stopSpeechPlayback()
         lappi.recordOutcome(Self.lappiPicked(pick), query: CommandPaletteCatalog.boundedQuery(searchField.stringValue))
         onPick(pick)
     }
@@ -1606,6 +1636,7 @@ final class InlineSearchController: NSViewController, NSTableViewDataSource, NST
     @objc func cancel() {
         guard !didFinish else { return }
         didFinish = true
+        previewPane.stopSpeechPlayback()
         lappi.recordOutcome(.cancel, query: CommandPaletteCatalog.boundedQuery(searchField.stringValue))
         onCancel()
     }
@@ -1944,6 +1975,7 @@ private final class PaletteActionPopoverView: NSView {
         switch action {
         case .expand: return loc.s("palette.action.run")
         case .copy: return loc.s("palette.action.copy")
+        case .readAloud: return loc.s("palette.action.readAloud")
         case .togglePin: return loc.s(isPinned ? "palette.action.unpin" : "palette.action.pin")
         case .edit: return loc.s("palette.action.edit")
         case .duplicate: return loc.s("palette.action.duplicate")
@@ -1955,6 +1987,7 @@ private final class PaletteActionPopoverView: NSView {
         switch action {
         case .expand: return "play.fill"
         case .copy: return "doc.on.doc"
+        case .readAloud: return "speaker.wave.2"
         case .togglePin: return isPinned ? "pin.slash" : "pin"
         case .edit: return "pencil"
         case .duplicate: return "plus.square.on.square"
@@ -1966,6 +1999,7 @@ private final class PaletteActionPopoverView: NSView {
         switch action {
         case .expand: return "↩"
         case .copy: return mode.copiesSelection ? "↩" : "⌘↩"
+        case .readAloud: return ""
         case .togglePin: return ""
         case .edit: return "⌘E"
         case .duplicate: return "⌘D"

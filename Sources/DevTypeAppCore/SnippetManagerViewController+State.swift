@@ -593,6 +593,11 @@ extension SnippetManagerViewController {
         )
         let previousDocked = isInspectorDocked
         let previousPopover = isInspectorPopoverShown
+        let wasVisible = isInspectorCurrentlyVisible
+        if wasVisible && targetMode == .hidden {
+            _ = flushPendingInspectorEditIfValid()
+            inspectorController.stopSpeechPlayback()
+        }
 
         switch targetMode {
         case .docked:
@@ -612,6 +617,9 @@ extension SnippetManagerViewController {
             listCardTrailingToMainConstraint?.isActive = true
             let shown = presentInspectorInPopover()
             setInspectorHostingState(docked: false, popoverShown: shown)
+            if wasVisible && !shown {
+                inspectorController.stopSpeechPlayback()
+            }
 
         case .hidden:
             closeInspectorPopoverForTransition()
@@ -774,6 +782,7 @@ extension SnippetManagerViewController {
             inspectorPopover.contentViewController = nil
         }
         attachInspectorToCard()
+        inspectorController.stopSpeechPlayback()
         setInspectorHostingState(docked: false, popoverShown: false)
         userWantsInspectorVisible = false
         SnippetInspectorLayoutPolicy.savePersistedVisibility(false)

@@ -235,6 +235,7 @@
 "palette.command.createSnippetFromClipboard.detail" = "현재 클립보드 텍스트를 새 스니펫으로 저장";
 "palette.action.run" = "스니펫 실행";
 "palette.action.copy" = "클립보드에 복사";
+"palette.action.readAloud" = "소리 내어 읽기";
 "palette.action.pin" = "스니펫 고정";
 "palette.action.unpin" = "스니펫 고정 해제";
 "palette.snippet.pinned.toast" = "“%@” 고정됨";

@@ -235,6 +235,7 @@
 "palette.command.createSnippetFromClipboard.detail" = "現在のクリップボードのテキストを新しいスニペットとして保存";
 "palette.action.run" = "スニペットを実行";
 "palette.action.copy" = "クリップボードにコピー";
+"palette.action.readAloud" = "読み上げ";
 "palette.action.pin" = "スニペットをピン留め";
 "palette.action.unpin" = "スニペットのピン留めを解除";
 "palette.snippet.pinned.toast" = "「%@」をピン留めしました";
