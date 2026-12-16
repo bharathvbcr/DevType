@@ -177,7 +177,7 @@ public final class TextInjectionPipeline {
         self.clipboard = clipboard
         self.eraser = eraser
         timing = InjectTimingStore.shared
-        postPasteCoordinator = PostPasteActionCoordinator(timing: timing)
+        postPasteCoordinator = PostPasteActionCoordinator(timing: timing, policyStore: policyStore)
         self.telemetry = telemetry
         self.policyStore = policyStore
         self.selectionConfirmer = selectionConfirmer

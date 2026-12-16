@@ -165,6 +165,144 @@ final class LibraryConflictRecoveryTests: XCTestCase {
             versions: versions, io: io, validate: { _ in XCTFail() }
         ) else { return XCTFail() }
     }
+
+    func testMultiVersionRecoveryBacksUpAllAlternativesBeforeRemovingAnyVersion() throws {
+        let f = try Fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+
+        let alt1 = f.root.appendingPathComponent("alt-1.json")
+        let alt2 = f.root.appendingPathComponent("alt-2.json")
+        let alt3 = f.root.appendingPathComponent("alt-3.json")
+        let data1 = Data("version-one".utf8)
+        let data2 = Data("version-two".utf8)
+        let data3 = Data("version-three".utf8)
+        try data1.write(to: alt1)
+        try data2.write(to: alt2)
+        try data3.write(to: alt3)
+
+        var removedOrder: [String] = []
+        let versions = [(alt1, "alt-1"), (alt2, "alt-2"), (alt3, "alt-3")].map { url, label in
+            LibraryConflictRecovery.Version(url: url, remove: {
+                XCTAssertEqual(try Data(contentsOf: f.file), f.selected)
+                removedOrder.append(label)
+                try FileManager.default.removeItem(at: url)
+            })
+        }
+
+        let outcome = LibraryConflictRecovery.resolve(
+            fileURL: f.file,
+            recoveryRoot: f.recoveryRoot,
+            localCandidate: f.selected,
+            versions: versions,
+            validate: { XCTAssertEqual($0, f.selected) }
+        )
+        guard case .adopted(let adopted, let recoveryURL, nil) = outcome else {
+            return XCTFail("Expected verified adoption, got \(outcome)")
+        }
+        XCTAssertEqual(adopted, f.selected)
+        XCTAssertEqual(removedOrder, ["alt-1", "alt-2", "alt-3"])
+        XCTAssertEqual(try Data(contentsOf: recoveryURL.appendingPathComponent("alternative-0.json")), data1)
+        XCTAssertEqual(try Data(contentsOf: recoveryURL.appendingPathComponent("alternative-1.json")), data2)
+        XCTAssertEqual(try Data(contentsOf: recoveryURL.appendingPathComponent("alternative-2.json")), data3)
+    }
+
+    func testLibraryDiffMergeDeduplicatesSnippetsMovedAcrossGroups() {
+        let engID = UUID()
+        let personalID = UUID()
+        let archiveID = UUID()
+
+        let movedRemoteNewerID = UUID()
+        let movedLocalNewerID = UUID()
+        let movedToNewGroupID = UUID()
+        let stayedLocalInNewGroupID = UUID()
+
+        let localDoc = SnippetDocument(groups: [
+            SnippetGroup(id: engID, name: "Engineering", snippets: [
+                SnippetModel(
+                    id: movedRemoteNewerID,
+                    title: "Moved Remote Newer",
+                    triggerKeyword: ";mrn",
+                    replacementText: "older local",
+                    updatedAt: Date(timeIntervalSince1970: 100)
+                ),
+                SnippetModel(
+                    id: movedLocalNewerID,
+                    title: "Moved Local Newer",
+                    triggerKeyword: ";mln",
+                    replacementText: "newer local",
+                    updatedAt: Date(timeIntervalSince1970: 300)
+                ),
+                SnippetModel(
+                    id: movedToNewGroupID,
+                    title: "Moved To New Group",
+                    triggerKeyword: ";mng",
+                    replacementText: "old location",
+                    updatedAt: Date(timeIntervalSince1970: 100)
+                ),
+                SnippetModel(
+                    id: stayedLocalInNewGroupID,
+                    title: "Stayed Local",
+                    triggerKeyword: ";sln",
+                    replacementText: "newer in eng",
+                    updatedAt: Date(timeIntervalSince1970: 400)
+                )
+            ]),
+            SnippetGroup(id: personalID, name: "Personal", snippets: [])
+        ])
+
+        let remoteDoc = SnippetDocument(groups: [
+            SnippetGroup(id: engID, name: "Engineering", snippets: []),
+            SnippetGroup(id: personalID, name: "Personal", snippets: [
+                SnippetModel(
+                    id: movedRemoteNewerID,
+                    title: "Moved Remote Newer",
+                    triggerKeyword: ";mrn",
+                    replacementText: "newer remote",
+                    updatedAt: Date(timeIntervalSince1970: 200)
+                ),
+                SnippetModel(
+                    id: movedLocalNewerID,
+                    title: "Moved Local Newer",
+                    triggerKeyword: ";mln",
+                    replacementText: "older remote",
+                    updatedAt: Date(timeIntervalSince1970: 150)
+                )
+            ]),
+            SnippetGroup(id: archiveID, name: "Archive", snippets: [
+                SnippetModel(
+                    id: movedToNewGroupID,
+                    title: "Moved To New Group",
+                    triggerKeyword: ";mng",
+                    replacementText: "moved to archive",
+                    updatedAt: Date(timeIntervalSince1970: 250)
+                ),
+                SnippetModel(
+                    id: stayedLocalInNewGroupID,
+                    title: "Stayed Local",
+                    triggerKeyword: ";sln",
+                    replacementText: "stale archive copy",
+                    updatedAt: Date(timeIntervalSince1970: 120)
+                )
+            ])
+        ])
+
+        let merged = LibraryDiff.merge(local: localDoc, remote: remoteDoc)
+        let allSnippets = merged.groups.flatMap(\.snippets)
+        XCTAssertEqual(allSnippets.count, Set(allSnippets.map(\.id)).count, "Merged library must have zero duplicate snippet UUIDs")
+
+        let engGroup = merged.groups.first(where: { $0.id == engID })
+        let personalGroup = merged.groups.first(where: { $0.id == personalID })
+        let archiveGroup = merged.groups.first(where: { $0.id == archiveID })
+
+        XCTAssertEqual(Set(engGroup?.snippets.map(\.id) ?? []), [movedLocalNewerID, stayedLocalInNewGroupID])
+        XCTAssertEqual(Set(personalGroup?.snippets.map(\.id) ?? []), [movedRemoteNewerID])
+        XCTAssertEqual(Set(archiveGroup?.snippets.map(\.id) ?? []), [movedToNewGroupID])
+
+        XCTAssertEqual(personalGroup?.snippets.first?.replacementText, "newer remote")
+        XCTAssertEqual(archiveGroup?.snippets.first?.replacementText, "moved to archive")
+        XCTAssertEqual(engGroup?.snippets.first(where: { $0.id == movedLocalNewerID })?.replacementText, "newer local")
+        XCTAssertEqual(engGroup?.snippets.first(where: { $0.id == stayedLocalInNewGroupID })?.replacementText, "newer in eng")
+    }
 }
 
 /// Retention for the recovery folders `resolve` leaves behind: the newest 10 and anything younger

@@ -149,6 +149,11 @@ enum SecretMenuFlow {
         if snippet.isImageSnippet {
             return .failure(.imageSnippet(snippet.imagePath))
         }
+        // AI-transform snippets execute on selected text in another app; copying their raw
+        // prompt instructions or treating an empty replacement body as an empty snippet is wrong.
+        if snippet.isAITransformSnippet {
+            return .failure(.aiTransformSnippet)
+        }
         let rendered = MacroRenderer.expand(
             content: snippet.replacementText,
             fillValues: fillValues,
@@ -192,6 +197,8 @@ enum SecretMenuFlow {
         case secretUnavailable
         /// An image snippet: copyable, but as image data rather than as text.
         case imageSnippet(String)
+        /// An AI-transform snippet: runs on selected text in another app rather than copying text.
+        case aiTransformSnippet
         /// A plain snippet that renders to nothing — copying "" would silently wipe the clipboard.
         case emptySnippet
         /// The snippet contains fill-in fields that must be collected before copying.

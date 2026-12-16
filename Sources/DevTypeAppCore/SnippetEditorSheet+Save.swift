@@ -77,6 +77,7 @@ extension SnippetEditorController {
         snippet.isCaseSensitive = caseSensitive
         snippet.propagateCase = !caseSensitive && propagateCaseChip.isOn
         snippet.isRegexTrigger = regexChip.isOn
+        snippet.ignoreGroupAffixes = ignoreGroupAffixesChip.isOn
         snippet.delimiterModeOverride = selectedDelimiterModeOverride
         snippet.requireWordBoundary = effectiveMode.requiresDelimiter
         snippet.isPlainText = plainChip.isOn

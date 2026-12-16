@@ -184,8 +184,9 @@ enum SnippetImportFlow {
         }
     }
 
-    /// Directly imports live macOS Text Replacements from the local global preferences domain
-    /// and routes them through the standard preview sheet and commit flow.
+    /// Directly imports live macOS Text Replacements from the local KeyboardServices
+    /// database (falling back to global preferences) and routes them through the standard
+    /// preview sheet and commit flow.
     static func presentLiveMacOSTextReplacements(
         from window: NSWindow?,
         store: SnippetStore = .shared,
@@ -301,7 +302,7 @@ enum SnippetImportFlow {
                                     (result: SnippetImporter.ImportResult, summary: SnippetStore.ImportSummary),
                                     Error
                                 >
-                                outcome = .success(store.commitImport(remediatedPlan, mode: mode))
+                                outcome = .success(commitPlan(remediatedPlan, mode: mode, store: store))
                                 DispatchQueue.main.async {
                                     committingProgress.dismiss()
                                     operationGate.finish()
@@ -322,6 +323,88 @@ enum SnippetImportFlow {
                 }
             }
         }
+    }
+
+    /// The single post-commit step of an import. Commits `remediatedPlan` into `store` and,
+    /// only if the snippet library save succeeds, applies everything else the user approved in
+    /// the preview: the selected package sidecars (`muted-apps.json`, `preferences.json`,
+    /// `injection-policies.json`) and the Espanso app rules approved for a global mute. A
+    /// refused save changes none of them.
+    internal static func commitPlan(
+        _ remediatedPlan: SnippetImporter.ImportPlan,
+        mode: SnippetStore.ImportMode,
+        store: SnippetStore,
+        muteStore: AppMuteStore = .shared,
+        preferencesStore: SyncedPreferencesStore = .shared,
+        injectionPolicyStore: AppInjectionPolicyStore = .shared
+    ) -> (result: SnippetImporter.ImportResult, summary: SnippetStore.ImportSummary) {
+        let committed = store.commitImport(remediatedPlan, mode: mode)
+        guard committed.summary.outcome.didSave else {
+            return committed
+        }
+
+        applyApprovedGlobalMutes(from: remediatedPlan, to: muteStore)
+        let sidecarNotes = applySelectedSidecars(
+            from: remediatedPlan,
+            muteStore: muteStore,
+            preferencesStore: preferencesStore,
+            injectionPolicyStore: injectionPolicyStore
+        )
+        guard !sidecarNotes.isEmpty else {
+            return committed
+        }
+        return (
+            result: committed.result.appendingNotes(sidecarNotes),
+            summary: committed.summary
+        )
+    }
+
+    private static func applySelectedSidecars(
+        from plan: SnippetImporter.ImportPlan,
+        muteStore: AppMuteStore,
+        preferencesStore: SyncedPreferencesStore,
+        injectionPolicyStore: AppInjectionPolicyStore
+    ) -> [SnippetImporter.ImportNote] {
+        var notes: [SnippetImporter.ImportNote] = []
+        var skippedAnySidecar = false
+
+        if plan.hasMutedAppsSidecar, let mutedApps = plan.mutedApps {
+            if plan.restoreMutedApps {
+                let mergedCount = muteStore.merge(mutedApps)
+                if mergedCount > 0 {
+                    notes.append(.mutedAppsRestored(mergedCount))
+                }
+            } else {
+                skippedAnySidecar = true
+            }
+        }
+
+        if plan.hasPreferencesSidecar, let preferences = plan.preferences {
+            if plan.restorePreferences {
+                preferencesStore.applySnapshot(
+                    preferences,
+                    persistToDisk: preferencesStore.isFollowingLibraryPackage
+                )
+                notes.append(.preferencesRestored)
+            } else {
+                skippedAnySidecar = true
+            }
+        }
+
+        if plan.hasInjectionPoliciesSidecar, let injectionPolicies = plan.injectionPolicies {
+            if plan.restoreInjectionPolicies {
+                injectionPolicyStore.replaceAll(injectionPolicies)
+                notes.append(.injectionPoliciesRestored)
+            } else {
+                skippedAnySidecar = true
+            }
+        }
+
+        if skippedAnySidecar {
+            notes.append(.sidecarsSkipped)
+        }
+
+        return notes
     }
 
     /// Runs `SnippetLibraryTagger` over the library and writes the result back.
@@ -385,6 +468,17 @@ enum SnippetImportFlow {
 
     private static func resetImportState() {
         operationGate.finish()
+    }
+
+    /// Commits approved global `AppMuteStore` mutes from a remediated import plan.
+    /// Called only from `commitPlan`, strictly after `SnippetStore.commitImport` succeeds.
+    static func applyApprovedGlobalMutes(
+        from plan: SnippetImporter.ImportPlan,
+        to muteStore: AppMuteStore = .shared
+    ) {
+        for bundleID in plan.approvedGlobalMuteBundleIDs {
+            muteStore.mute(bundleID)
+        }
     }
 
     internal typealias ImportOutcome = Result<
@@ -567,8 +661,8 @@ enum SnippetImportFlow {
             case .unrecognizedSource: return loc.s("alert.import.failed.unsupported")
             case .noImportableSnippets(let source)
                 where source == MacOSTextReplacementImporter.liveSourceIdentifier:
-                // Recent macOS keeps Text Replacements in a KeyboardServices database rather than
-                // the global preferences domain, so the live read can come back empty.
+                // KeyboardServices TextReplacements.db, global preferences domain, and
+                // .GlobalPreferences.plist all had no importable text replacements.
                 return loc.s("alert.import.failed.liveMacOSEmpty")
             case .noImportableSnippets: return loc.s("alert.import.failed.empty")
             case .resourceLimitExceeded(.fileCount):

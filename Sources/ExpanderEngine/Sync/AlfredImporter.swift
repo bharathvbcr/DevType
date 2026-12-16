@@ -122,17 +122,17 @@ public enum AlfredImporter {
                 continue
             }
 
-            let trigger = keywordPrefix + rawKeyword + keywordSuffix
+            let effectiveTrigger = keywordPrefix + rawKeyword + keywordSuffix
             let adapted = DynamicPlaceholderAdapter.adapt(payload.snippet, dialect: .alfred)
-            let resolvedTitle = rawTitle.isEmpty ? trigger : rawTitle
+            let resolvedTitle = rawTitle.isEmpty ? effectiveTrigger : rawTitle
 
             if SnippetImporter.SnippetImportLimits.isOversized(
-                trigger: trigger,
+                trigger: effectiveTrigger,
                 replacement: adapted.text
             ) {
                 skippedOversized += 1
                 diagnostics.append(SnippetImporter.ImportDiagnostic(
-                    trigger: trigger,
+                    trigger: effectiveTrigger,
                     title: resolvedTitle,
                     groupName: groupName,
                     severity: .skipped,
@@ -149,7 +149,7 @@ public enum AlfredImporter {
             let enabled = !(payload.dontautoexpand ?? false)
             let snippet = SnippetModel(
                 title: resolvedTitle,
-                triggerKeyword: trigger,
+                triggerKeyword: rawKeyword,
                 replacementText: adapted.text,
                 isCaseSensitive: false,
                 requireWordBoundary: true,
@@ -161,7 +161,7 @@ public enum AlfredImporter {
             var seenUnsupportedTokens: Set<String> = []
             for node in adapted.unsupportedNodes where seenUnsupportedTokens.insert(node.rawToken).inserted {
                 diagnostics.append(SnippetImporter.ImportDiagnostic(
-                    trigger: trigger,
+                    trigger: effectiveTrigger,
                     title: resolvedTitle,
                     groupName: groupName,
                     severity: .downgraded,
@@ -176,7 +176,7 @@ public enum AlfredImporter {
             var seenApproximateTokens: Set<String> = []
             for node in adapted.approximateNodes where seenApproximateTokens.insert(node.rawToken).inserted {
                 diagnostics.append(SnippetImporter.ImportDiagnostic(
-                    trigger: trigger,
+                    trigger: effectiveTrigger,
                     title: resolvedTitle,
                     groupName: groupName,
                     severity: .downgraded,
@@ -190,7 +190,7 @@ public enum AlfredImporter {
 
             if adapted.nodes.contains(where: { $0.confidence == .exact }) {
                 diagnostics.append(SnippetImporter.ImportDiagnostic(
-                    trigger: trigger,
+                    trigger: effectiveTrigger,
                     title: resolvedTitle,
                     groupName: groupName,
                     severity: .translated,
@@ -202,7 +202,14 @@ public enum AlfredImporter {
             }
         }
 
-        let groups = snippets.isEmpty ? [] : [SnippetGroup(name: groupName, snippets: snippets)]
+        let groups = snippets.isEmpty
+            ? []
+            : [SnippetGroup(
+                name: groupName,
+                snippets: snippets,
+                triggerPrefix: keywordPrefix,
+                triggerSuffix: keywordSuffix
+            )]
         return ImportResult(
             groups: groups,
             snippetCount: snippets.count,

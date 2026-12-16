@@ -23,6 +23,8 @@ extension CommandPaletteCatalog {
         let semanticBoostIDs: [String]
         let routedText: String?
         let context: PaletteContext
+        let copyMode: Bool
+        let scopeContext: ScopeMatchContext?
         /// Revision of whatever stores the caller's boost closures actually read. The two
         /// shared revisions above cannot stand in for them: a caller boosting from its own
         /// store would mutate that store without moving `shared.revision`, leaving the cache
@@ -137,6 +139,7 @@ extension CommandPaletteCatalog {
         aiDisabledReason: String? = nil,
         context: PaletteContext = .none,
         clipboardChangeCount: Int? = nil,
+        copyMode: Bool = false,
         limit: Int = 40
     ) -> [PaletteCommandHit] {
         guard limit > 0 else { return [] }
@@ -144,14 +147,17 @@ extension CommandPaletteCatalog {
         var hits: [PaletteCommandHit] = []
 
         if let typed = parseTypedQuery(trimmed) {
-            hits.append(contentsOf: hitsForTypedQuery(
+            let typedHits = hitsForTypedQuery(
                 typed,
                 loc: loc,
                 now: now,
                 locale: locale,
                 timeZone: timeZone,
                 aiDisabledReason: aiDisabledReason
-            ))
+            )
+            hits.append(contentsOf: copyMode
+                ? typedHits.filter(\.command.action.isAvailableInCopyMode)
+                : typedHits)
         }
 
         if trimmed.isEmpty {
@@ -174,6 +180,7 @@ extension CommandPaletteCatalog {
             let byID = commandsByID()
             for (index, id) in suggestedIDs.enumerated() {
                 guard let command = byID[id] else { continue }
+                if copyMode, !command.action.isAvailableInCopyMode { continue }
                 if case .undoAI = command.action, !AIUndoStore.hasUndo { continue }
                 var score = (id == "ai.undo" ? 100 : max(1, 40 - index))
                 if let boost = commandUsageBoost?(command.id) {
@@ -230,6 +237,7 @@ extension CommandPaletteCatalog {
         var scoresByID: [String: [Int?]] = [:]
         var discriminating = [Bool](repeating: false, count: scoredTerms.count)
         for entry in index.entries {
+            if copyMode, !entry.command.action.isAvailableInCopyMode { continue }
             if case .undoAI = entry.command.action, !AIUndoStore.hasUndo { continue }
             let scores = termScores(entry: entry, terms: scoredTerms)
             for (i, value) in scores.enumerated()
@@ -281,6 +289,7 @@ extension CommandPaletteCatalog {
             let byID = commandsByID()
             for (offset, id) in semanticBoostIDs.enumerated() {
                 guard !admitted.contains(id), let command = byID[id] else { continue }
+                if copyMode, !command.action.isAvailableInCopyMode { continue }
                 if case .undoAI = command.action, !AIUndoStore.hasUndo { continue }
                 // Same veto the lexical pass applies: a command that misses a term the
                 // catalogue understands is not a candidate, however close it looks in
@@ -343,7 +352,9 @@ extension CommandPaletteCatalog {
         libraryRevision: UInt64? = nil,
         libraryID: UUID? = nil,
         routedResult: PaletteToolRouter.Routed? = nil,
-        context: PaletteContext = .none
+        context: PaletteContext = .none,
+        copyMode: Bool = false,
+        scopeContext: ScopeMatchContext? = nil
     ) -> [PaletteListRow] {
         guard queryIssue(for: query) == nil else { return [] }
         let trimmed = boundedQuery(query)
@@ -371,6 +382,8 @@ extension CommandPaletteCatalog {
             semanticBoostIDs: semanticBoostIDs,
             routedText: routedResult.flatMap { $0.query == trimmed ? $0.text : nil },
             context: context,
+            copyMode: copyMode,
+            scopeContext: scopeContext,
             boostRevision: boostRevision ?? 0,
             boostSource: boostSource
         ) : nil
@@ -408,22 +421,39 @@ extension CommandPaletteCatalog {
             aiDisabledReason: aiDisabledReason,
             context: context,
             clipboardChangeCount: clipboardChangeCount,
+            copyMode: copyMode,
             limit: isExplicitCommandQuery ? max(commandLimit, 50) : commandLimit
         )
 
         let pinnedSnippetHits: [SearchHit]
         let snippetHits: [SearchHit]
+        let outOfScopeSnippetHits: [SearchHit]
         if isExplicitCommandQuery {
             pinnedSnippetHits = []
             snippetHits = []
+            outOfScopeSnippetHits = []
         } else if trimmed.isEmpty {
             // One locked copy of the stats instead of two lock round trips per comparison.
             let usageStats = UsageStatsStore.shared.allStats()
             let rankedEmptyHits = groups
-                .filter(\.enabled)
+                .filter { group in
+                    guard group.enabled && group.includeInQuickSearch else { return false }
+                    if let scopeContext {
+                        return group.appliesTo(context: scopeContext)
+                    }
+                    return true
+                }
                 .flatMap { group in
                     group.snippets
-                        .filter { $0.enabled && ($0.isSecret || !$0.triggerKeyword.isEmpty) }
+                        .filter { snippet in
+                            guard snippet.enabled && (snippet.isSecret || !snippet.triggerKeyword.isEmpty) else {
+                                return false
+                            }
+                            if let scopeContext {
+                                return snippet.appliesTo(context: scopeContext)
+                            }
+                            return true
+                        }
                         .map { snippet in
                             let boost = usageBoost?(snippet.id) ?? UsageStatsStore.shared.rankBoost(for: snippet.id)
                             return SearchHit(
@@ -450,19 +480,70 @@ extension CommandPaletteCatalog {
                 .filter { !$0.snippet.isPinned }
                 .prefix(remainingLimit)
                 .map { $0 }
+            outOfScopeSnippetHits = []
         } else {
             pinnedSnippetHits = []
-            snippetHits = SnippetSearch.run(
-                query: trimmed,
-                in: groups,
-                includeDisabled: false,
-                limit: snippetLimit,
-                boost: usageBoost,
-                boostRevision: boostRevision,
-                boostSource: boostSource,
-                revision: libraryRevision,
-                libraryID: libraryID
-            )
+            let hasQuickSearchExclusion = groups.contains { $0.enabled && !$0.includeInQuickSearch }
+            let searchableGroups = hasQuickSearchExclusion
+                ? groups.filter { $0.enabled && $0.includeInQuickSearch }
+                : groups
+            let searchRevision = hasQuickSearchExclusion ? nil : libraryRevision
+            let searchLibraryID = hasQuickSearchExclusion ? nil : libraryID
+
+            if let scopeContext {
+                // Partition before applying `snippetLimit` so out-of-scope hits cannot crowd
+                // in-scope hits out of the primary section.
+                let allHits = SnippetSearch.run(
+                    query: trimmed,
+                    in: searchableGroups,
+                    includeDisabled: false,
+                    limit: nil,
+                    boost: usageBoost,
+                    boostRevision: boostRevision,
+                    boostSource: boostSource,
+                    revision: searchRevision,
+                    libraryID: searchLibraryID
+                )
+                let groupsByID = Dictionary(
+                    searchableGroups.map { ($0.id, $0) },
+                    uniquingKeysWith: { first, _ in first }
+                )
+                var inScope: [SearchHit] = []
+                var outOfScope: [SearchHit] = []
+                for hit in allHits {
+                    let groupApplies = groupsByID[hit.groupID]?.appliesTo(context: scopeContext) ?? true
+                    if groupApplies && hit.snippet.appliesTo(context: scopeContext) {
+                        if inScope.count < snippetLimit {
+                            inScope.append(hit)
+                        }
+                    } else if outOfScope.count < snippetLimit {
+                        outOfScope.append(SearchHit(
+                            snippet: hit.snippet,
+                            groupID: hit.groupID,
+                            groupName: hit.groupName,
+                            score: hit.score,
+                            highlights: hit.highlights,
+                            isOutOfScope: true,
+                            effectiveTrigger: hit.effectiveTrigger
+                        ))
+                    }
+                }
+                snippetHits = inScope
+                outOfScopeSnippetHits = outOfScope
+            } else {
+                snippetHits = SnippetSearch.run(
+                    query: trimmed,
+                    in: searchableGroups,
+                    includeDisabled: false,
+                    limit: snippetLimit,
+                    boost: usageBoost,
+                    boostRevision: boostRevision,
+                    boostSource: boostSource,
+                    revision: searchRevision,
+                    libraryID: searchLibraryID
+                )
+                outOfScopeSnippetHits = []
+            }
         }
 
         var rows: [PaletteListRow] = []
@@ -505,6 +586,11 @@ extension CommandPaletteCatalog {
         for entry in ordered where !entry.rows.isEmpty {
             rows.append(.header(entry.section))
             rows.append(contentsOf: entry.rows)
+        }
+
+        if !outOfScopeSnippetHits.isEmpty {
+            rows.append(.header(.otherApps))
+            rows.append(contentsOf: outOfScopeSnippetHits.map { .snippet($0) })
         }
 
         guard let cacheKey else { return rows }

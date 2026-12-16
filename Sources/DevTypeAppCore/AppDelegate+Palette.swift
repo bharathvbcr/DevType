@@ -83,14 +83,8 @@ extension AppDelegate {
         case .speakSelection:
             runPaletteSpeakSelection(sourceApp: sourceApp, selection: selection)
 
-        case .togglePauseSpeaking:
-            togglePauseSpeaking(nil)
-            sourceApp?.activate()
-
-        case .stopSpeaking:
-            speechSelectionGeneration &+= 1
-            speechController.stop()
-            sourceApp?.activate()
+        case .togglePauseSpeaking, .stopSpeaking:
+            handleModeIndependentPaletteCommand(command.action, sourceApp: sourceApp)
 
         case .navigate(let target):
             handlePaletteNavigation(target, sourceApp: sourceApp, selection: selection)
@@ -98,7 +92,7 @@ extension AppDelegate {
     }
 
     /// Copy-mode palette command dispatch: text-producing commands copy to the clipboard without
-    /// touching `SourceAppDelivery`, navigation commands still open their target DevType screens,
+    /// touching `SourceAppDelivery`, navigation and speech playback commands still execute,
     /// and selection-only commands are ignored cleanly.
     func handleCopyPaletteCommand(
         _ command: PaletteCommand,
@@ -128,8 +122,56 @@ extension AppDelegate {
             }
             handlePaletteNavigation(target, sourceApp: sourceApp, selection: selection)
 
+        case .openTranscriptionStudio:
+            if !command.isEphemeral {
+                CommandUsageStatsStore.shared.recordUsage(for: command.id)
+            }
+            openTranscriptionStudio(nil)
+
+        case .togglePauseSpeaking, .stopSpeaking:
+            if !command.isEphemeral {
+                CommandUsageStatsStore.shared.recordUsage(for: command.id)
+            }
+            handleModeIndependentPaletteCommand(command.action, sourceApp: sourceApp)
+
         case .ignore:
-            return
+            let message: String
+            switch command.action {
+            case .clipboard:
+                message = loc.s("palette.tool.clipboard.empty")
+            case .date, .generate, .insert:
+                message = loc.s("palette.copy.empty")
+            default:
+                message = loc.s("palette.copy.unavailable")
+            }
+            ToastPanel.show(
+                message,
+                symbol: "exclamationmark.triangle.fill",
+                preempt: true
+            )
+        }
+    }
+
+    /// Executes mode-independent playback control commands identically from insert and copy palette modes.
+    @discardableResult
+    private func handleModeIndependentPaletteCommand(
+        _ action: PaletteCommandAction,
+        sourceApp: NSRunningApplication?
+    ) -> Bool {
+        switch action {
+        case .togglePauseSpeaking:
+            togglePauseSpeaking(nil)
+            sourceApp?.activate()
+            return true
+
+        case .stopSpeaking:
+            speechSelectionGeneration &+= 1
+            speechController.stop()
+            sourceApp?.activate()
+            return true
+
+        default:
+            return false
         }
     }
 
@@ -370,6 +412,15 @@ extension AppDelegate {
         selection: SelectionReader.Outcome
     ) {
         speechSelectionGeneration &+= 1
+        guard speechController.isSpeechSynthesisEnabled else {
+            sourceApp?.activate()
+            if speechController.isSpeaking {
+                speechController.stop()
+            } else {
+                presentSpeechDisabledToast()
+            }
+            return
+        }
         switch selection {
         case .selection(let resolved):
             sourceApp?.activate()
@@ -399,6 +450,14 @@ extension AppDelegate {
         sourceApp: NSRunningApplication,
         remainingPolls: Int = SelectionReader.sourceFocusMaxPolls
     ) {
+        guard speechController.isSpeechSynthesisEnabled else {
+            if speechController.isSpeaking {
+                speechController.stop()
+            } else {
+                presentSpeechDisabledToast()
+            }
+            return
+        }
         let generation = speechSelectionGeneration
         switch SelectionReader.sourceFocusRetryDecision(
             sourcePID: sourceApp.processIdentifier,
@@ -420,6 +479,14 @@ extension AppDelegate {
         case .read:
             speakSelectionReader { [weak self] outcome in
                 guard let self, self.speechSelectionGeneration == generation else { return }
+                guard self.speechController.isSpeechSynthesisEnabled else {
+                    if self.speechController.isSpeaking {
+                        self.speechController.stop()
+                    } else {
+                        self.presentSpeechDisabledToast()
+                    }
+                    return
+                }
                 self.handleSpeakSelectionOutcome(outcome)
             }
 

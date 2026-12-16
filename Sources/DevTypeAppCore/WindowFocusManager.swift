@@ -320,7 +320,7 @@ final class WindowFocusManager {
         if let textView = view as? NSTextView {
             return textView.isEditable || textView.isSelectable
         }
-        if view is ShortcutRecorderView || view is DraggableAppBundleView {
+        if view is ShortcutRecorderView || view is DraggableAppBundleView || view is TranscriptionDropZoneView {
             return true
         }
         return false

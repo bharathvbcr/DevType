@@ -8,11 +8,13 @@ extension SnippetEditorController {
     /// hero chip, the guide's live rule sentence, and validation.
     func triggerDidChange() {
         let raw = triggerField.stringValue
+        let effective = effectiveTriggerForDraft(rawTrigger: raw)
+        let displayTrigger = effective.isEmpty ? raw : effective
         refreshDelimiterModePopup()
         let effectiveMode = effectiveDelimiterModeForDraft()
         let effectiveSet = effectiveDelimiterSetForDraft()
-        stage.updateTrigger(raw, delimiterMode: effectiveMode, delimiterSet: effectiveSet)
-        guideView?.update(trigger: raw, requireWordBoundary: effectiveMode.requiresDelimiter)
+        stage.updateTrigger(displayTrigger, delimiterMode: effectiveMode, delimiterSet: effectiveSet)
+        guideView?.update(trigger: displayTrigger, requireWordBoundary: effectiveMode.requiresDelimiter)
         dispatch(.triggerEvaluated(evaluateTriggerValidation()))
         rebuildKeyViewLoop()
     }
@@ -25,6 +27,8 @@ extension SnippetEditorController {
             return .empty
         }
         let isRegex = regexChip?.isOn ?? false
+        let ignoreAffixes = ignoreGroupAffixesChip?.isOn ?? false
+        let effectiveTrigger = effectiveTriggerForDraft(rawTrigger: trigger)
         if isRegex {
             if trigger.count > LinearRegex.maxPatternLength {
                 return .tooLong(limit: LinearRegex.maxPatternLength)
@@ -41,15 +45,15 @@ extension SnippetEditorController {
                 }
                 return .invalidRegex(detail: error.detailDescription)
             }
-        } else if trigger.count > AbbreviationMatcher.matchableTriggerLimit {
+        } else if effectiveTrigger.count > AbbreviationMatcher.matchableTriggerLimit {
             return .tooLong(limit: AbbreviationMatcher.matchableTriggerLimit)
         }
         let effectiveMode = effectiveDelimiterModeForDraft()
         // Literal, parameterized and regex triggers are mutually exclusive: with the Regex chip on,
         // braces are regex quantifiers (`\d{2}`), never placeholders.
         var isParameterized = false
-        if !isRegex, ParameterizedTriggerParser.containsPlaceholderSyntax(trigger) {
-            switch ParameterizedTriggerParser.parse(trigger) {
+        if !isRegex, ParameterizedTriggerParser.containsPlaceholderSyntax(effectiveTrigger) {
+            switch ParameterizedTriggerParser.parse(effectiveTrigger) {
             case .failure(let error):
                 return .invalidParameterizedTrigger(error)
             case .success:
@@ -69,11 +73,12 @@ extension SnippetEditorController {
             enabled: enabledChip?.isOn ?? true,
             excludingID: existing?.id,
             groups: groups,
-            isParameterizedTrigger: isParameterized
+            isParameterizedTrigger: isParameterized,
+            ignoreGroupAffixes: ignoreAffixes
         ) {
             return SnippetEditorTriggerValidation.fromConflict(
                 conflict,
-                fallbackTrigger: triggerField.stringValue
+                fallbackTrigger: effectiveTrigger
             )
         }
         return .valid
@@ -164,7 +169,8 @@ extension SnippetEditorController {
             }
             return loc.s("editor.trigger.regexRule")
         }
-        if case .success(let template) = ParameterizedTriggerParser.parse(trigger) {
+        let effectiveTrigger = effectiveTriggerForDraft(rawTrigger: trigger)
+        if case .success(let template) = ParameterizedTriggerParser.parse(effectiveTrigger) {
             let placeholders = template.slots.map { "{{\($0.name)}}" }.joined(separator: ", ")
             return loc.s("editor.trigger.parameterizedHint", placeholders)
         }
@@ -177,7 +183,7 @@ extension SnippetEditorController {
                 : loc.s("editor.trigger.inherits", modeName, group.name)
         }
         return TriggerRuleDescription.text(
-            for: trigger,
+            for: effectiveTrigger,
             requireWordBoundary: effectiveMode.requiresDelimiter,
             loc: loc
         )
@@ -258,6 +264,7 @@ extension SnippetEditorController {
         caseChip?.isEnabled = editable
         propagateCaseChip?.isEnabled = editable
         regexChip?.isEnabled = editable
+        ignoreGroupAffixesChip?.isEnabled = editable
         plainChip?.isEnabled = editable
         appScopeChip?.isEnabled = editable
         for chip in existingTagChips { chip.isEnabled = editable }
