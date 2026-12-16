@@ -89,6 +89,8 @@ public actor SpeechSynthesisCoordinator {
     private var stateChangeObservers: [UUID: @Sendable (SpeechSynthesisState, String) -> Void] = [:]
     private var utteranceStateObservers: [UUID: @Sendable (SpeechSynthesisState, String, UUID?) -> Void] = [:]
     private var perUtteranceObservers: [UUID: @Sendable (SpeechUtteranceLifecycleState) -> Void] = [:]
+    private var perUtteranceProgressObservers: [UUID: @Sendable (SpeechSynthesisProgress) -> Void] = [:]
+    private var utteranceProgressObservers: [UUID: @Sendable (UUID, SpeechSynthesisProgress) -> Void] = [:]
     private var onTerminalDiagnostic: (@Sendable (VoiceTerminalDiagnostic) -> Void)?
     private var onPlaybackFailure: (@Sendable (SpeechSynthesisFailure) -> Void)?
 
@@ -184,6 +186,30 @@ public actor SpeechSynthesisCoordinator {
 
     public func removeUtteranceObserver(for utteranceID: UUID) {
         perUtteranceObservers.removeValue(forKey: utteranceID)
+    }
+
+    public func registerUtteranceProgressObserver(
+        for utteranceID: UUID,
+        handler: @escaping @Sendable (SpeechSynthesisProgress) -> Void
+    ) {
+        perUtteranceProgressObservers[utteranceID] = handler
+    }
+
+    public func removeUtteranceProgressObserver(for utteranceID: UUID) {
+        perUtteranceProgressObservers.removeValue(forKey: utteranceID)
+    }
+
+    @discardableResult
+    public func addUtteranceProgressObserver(
+        _ handler: @escaping @Sendable (UUID, SpeechSynthesisProgress) -> Void
+    ) -> UUID {
+        let id = UUID()
+        utteranceProgressObservers[id] = handler
+        return id
+    }
+
+    public func removeUtteranceProgressObserver(_ id: UUID) {
+        utteranceProgressObservers.removeValue(forKey: id)
     }
 
     public func setOnTerminalDiagnostic(_ handler: (@Sendable (VoiceTerminalDiagnostic) -> Void)?) {
@@ -548,6 +574,7 @@ public actor SpeechSynthesisCoordinator {
             totalUTF16Length: activeTotalUTF16Length
         )
         notifyActiveUtterance(.speaking)
+        notifyActiveUtteranceProgress(initialProgress)
         transition(to: .speaking(generation: activeGen, progress: initialProgress))
         return activeGen
     }
@@ -674,6 +701,7 @@ public actor SpeechSynthesisCoordinator {
                     totalUTF16Length: activeTotalUTF16Length
                 )
                 notifyActiveUtterance(.speaking)
+                notifyActiveUtteranceProgress(resumedProgress)
                 transition(to: .speaking(generation: activeGen, progress: resumedProgress))
                 return true
             }
@@ -790,6 +818,7 @@ public actor SpeechSynthesisCoordinator {
                     utf16Length: length,
                     totalUTF16Length: activeTotalUTF16Length
                 )
+                notifyActiveUtteranceProgress(progress)
                 transition(to: .speaking(generation: gen, progress: progress))
             case .resuming(let gen, _) where gen == eventGeneration:
                 let baseOffset = activeUtterance?.segmentUTF16Offset ?? 0
@@ -1048,6 +1077,7 @@ public actor SpeechSynthesisCoordinator {
             utf16Length: 0,
             totalUTF16Length: activeTotalUTF16Length
         )
+        notifyActiveUtteranceProgress(resumedProgress)
         transition(to: .speaking(generation: recoveryGen, progress: resumedProgress))
     }
 
@@ -1210,6 +1240,14 @@ public actor SpeechSynthesisCoordinator {
         perUtteranceObservers[activeUtteranceID]?(playbackState)
     }
 
+    private func notifyActiveUtteranceProgress(_ progress: SpeechSynthesisProgress) {
+        guard let activeUtteranceID else { return }
+        perUtteranceProgressObservers[activeUtteranceID]?(progress)
+        for observer in utteranceProgressObservers.values {
+            observer(activeUtteranceID, progress)
+        }
+    }
+
     private func finishActiveUtterance(with terminalState: SpeechUtteranceLifecycleState) {
         guard let id = activeUtteranceID else { return }
         activeUtteranceID = nil
@@ -1217,11 +1255,13 @@ public actor SpeechSynthesisCoordinator {
     }
 
     private func completeUtterance(_ id: UUID, with terminalState: SpeechUtteranceLifecycleState) {
+        perUtteranceProgressObservers.removeValue(forKey: id)
         let observer = perUtteranceObservers.removeValue(forKey: id)
         observer?(terminalState)
     }
 
     private func failUtterance(_ id: UUID, failure: SpeechSynthesisFailure) {
+        perUtteranceProgressObservers.removeValue(forKey: id)
         let observer = perUtteranceObservers.removeValue(forKey: id)
         observer?(.failed(failure))
     }

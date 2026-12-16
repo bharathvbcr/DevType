@@ -826,6 +826,7 @@
 "manager.sidebar.section.tags" = "タグ";
 "manager.sidebar.pinned" = "ピン留め";
 "manager.group.addSubgroup" = "新規サブグループ…";
+"manager.snippet.listen" = "読み上げ";
 "manager.snippet.pin" = "ピン留め";
 "manager.snippet.unpin" = "ピン留めを解除";
 "manager.undo.pin" = "スニペットをピン留め";

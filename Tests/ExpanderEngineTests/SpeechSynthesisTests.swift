@@ -4489,4 +4489,55 @@ final class SpeechSynthesisTests: XCTestCase {
 
         await coordinator.stop()
     }
+
+    func testCoordinatorForwardsUTF16ProgressRangesToObserversAndCleansUpOnFinish() async throws {
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            diagnosticsRecorder: makeIsolatedRecorder(),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+
+        let lock = UnfairLock()
+        var globalEvents: [(SessionGeneration, SpeechSynthesisProgress)] = []
+        var perUtteranceEvents: [SpeechSynthesisProgress] = []
+
+        let globalToken = await coordinator.addUtteranceProgressObserver { gen, progress in
+            lock.withLock { globalEvents.append((gen, progress)) }
+        }
+        defer {
+            Task { await coordinator.removeUtteranceProgressObserver(globalToken) }
+        }
+
+        let utteranceID = UUID()
+        await coordinator.registerUtteranceProgressObserver(for: utteranceID) { progress in
+            lock.withLock { perUtteranceEvents.append(progress) }
+        }
+
+        let gen = try await coordinator.speak("Hello DevType world", utteranceID: utteranceID)
+        await coordinator.handleDelegateEvent(.willSpeak(utf16Location: 0, utf16Length: 5), generation: gen)
+        await coordinator.handleDelegateEvent(.willSpeak(utf16Location: 6, utf16Length: 7), generation: gen)
+        await coordinator.handleDelegateEvent(.willSpeak(utf16Location: 14, utf16Length: 5), generation: gen)
+        await coordinator.handleDelegateEvent(.didFinish, generation: gen)
+
+        // Stale event after completion must be ignored.
+        await coordinator.handleDelegateEvent(.willSpeak(utf16Location: 0, utf16Length: 5), generation: gen)
+
+        let recordedPerUtterance = lock.withLock { perUtteranceEvents }
+        let recordedGlobal = lock.withLock { globalEvents }
+
+        XCTAssertEqual(
+            recordedPerUtterance,
+            [
+                SpeechSynthesisProgress(utf16Location: 0, utf16Length: 0, totalUTF16Length: 19),
+                SpeechSynthesisProgress(utf16Location: 0, utf16Length: 5, totalUTF16Length: 19),
+                SpeechSynthesisProgress(utf16Location: 6, utf16Length: 7, totalUTF16Length: 19),
+                SpeechSynthesisProgress(utf16Location: 14, utf16Length: 5, totalUTF16Length: 19)
+            ]
+        )
+        XCTAssertEqual(recordedGlobal.count, 4)
+        XCTAssertTrue(recordedGlobal.allSatisfy { $0.0 == gen })
+    }
 }

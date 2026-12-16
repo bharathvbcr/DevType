@@ -177,3 +177,15 @@
 "voice.studio.announced.completed" = "%@ の文字起こしが完了しました";
 "voice.studio.announced.failed" = "%@ の文字起こしに失敗しました";
 "voice.studio.announced.cancelled" = "%@ の文字起こしをキャンセルしました";
+
+/* Inline Speech Playback */
+"voice.inline.play" = "再生";
+"voice.inline.pause" = "一時停止";
+"voice.inline.resume" = "再開";
+"voice.inline.stop" = "停止";
+"voice.inline.status.ready" = "読み上げ";
+"voice.inline.status.speaking" = "読み上げ中…";
+"voice.inline.status.paused" = "一時停止中";
+"voice.inline.followAlong" = "単語ハイライト有効";
+"voice.inline.bar.ax" = "音声読み上げコントロール";
+"voice.inline.progress.ax" = "音声読み上げの進行状況";
