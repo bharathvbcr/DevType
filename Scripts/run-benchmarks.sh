@@ -14,6 +14,7 @@ OUTPUT_PATH="${DEVTYPE_BENCH_OUTPUT:-${ROOT}/.build/benchmark-report.json}"
 SWIFT_BIN="${DEVTYPE_SWIFT_BIN:-swift}"
 TIER="full"
 PR_FILTER='AuditBenchmarkTests|ExpansionHotPathBenchmarkTests|MarkdownCompilerBenchmarkTests|SelectionMonitorBenchmarkTests|TriggerConflictBenchmarkTests'
+MARKDOWN_FILTER='MarkdownCompilerBenchmarkTests'
 FULL_FILTER='AuditBenchmarkTests|ExpansionHotPathBenchmarkTests|FollowThroughBenchmarkTests|LocalAITransformBenchmarkTests|MarkdownCompilerBenchmarkTests|PaletteSearchBenchmarkTests|PostPasteActionCoordinatorBenchmarkTests|SelectionMonitorBenchmarkTests|SnippetStoreAsyncMutationBenchmarkTests|TriggerConflictBenchmarkTests|VoiceStreamingBenchmarkTests|AIMarkdownStripperBenchmarkTests'
 FILTER=""
 CUSTOM_FILTER=0
@@ -21,12 +22,13 @@ INCLUDE_AI_BENCHMARKS="${DEVTYPE_INCLUDE_AI_BENCH:-0}"
 
 usage() {
   cat <<'EOF'
-Usage: ./Scripts/run-benchmarks.sh [--tier pr|full] [--output <path>] [--filter <regex>] [--include-ai-benchmarks]
+Usage: ./Scripts/run-benchmarks.sh [--tier pr|markdown|full] [--output <path>] [--filter <regex>] [--include-ai-benchmarks]
 
 Options:
-  --tier <pr|full>         Benchmark tier to run (default: full).
-                           pr   = 5 deterministic hot-path suites for fast PR gating.
-                           full = all 11 required suites (+ AIMarkdownStripperBenchmarkTests).
+  --tier <pr|markdown|full> Benchmark tier to run (default: full).
+                            pr       = 5 deterministic hot-path suites for fast PR gating.
+                            markdown = MarkdownCompilerBenchmarkTests only for blocking Markdown CI gate.
+                            full     = all 11 required suites (+ AIMarkdownStripperBenchmarkTests).
   --output <path>          Destination JSON report path (default: .build/benchmark-report.json).
   --filter <regex>         Override the SwiftPM --filter regex (disables tier completeness check).
   --include-ai-benchmarks  Include live Apple Intelligence AITransformBenchmarkTests (requires macOS 26+).
@@ -38,7 +40,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --tier)
       if [[ $# -lt 2 ]]; then
-        echo "error: --tier requires 'pr' or 'full'" >&2
+        echo "error: --tier requires 'pr', 'markdown', or 'full'" >&2
         exit 2
       fi
       TIER="$2"
@@ -96,13 +98,18 @@ case "${TIER}" in
       FILTER="${PR_FILTER}"
     fi
     ;;
+  markdown)
+    if [[ "${CUSTOM_FILTER}" -eq 0 ]]; then
+      FILTER="${MARKDOWN_FILTER}"
+    fi
+    ;;
   full)
     if [[ "${CUSTOM_FILTER}" -eq 0 ]]; then
       FILTER="${FULL_FILTER}"
     fi
     ;;
   *)
-    echo "error: invalid --tier '${TIER}' (expected 'pr' or 'full')" >&2
+    echo "error: invalid --tier '${TIER}' (expected 'pr', 'markdown', or 'full')" >&2
     usage >&2
     exit 2
     ;;
@@ -254,7 +261,15 @@ full_suites = {
     "TriggerConflictTests",
     "VoiceStreamingBenchmarkTests",
 }
-expected_suites = set(pr_suites if tier == "pr" else full_suites)
+markdown_suites = {
+    "MarkdownCompilerBenchmarkTests",
+}
+if tier == "pr":
+    expected_suites = set(pr_suites)
+elif tier == "markdown":
+    expected_suites = set(markdown_suites)
+else:
+    expected_suites = set(full_suites)
 if include_ai_benchmarks:
     expected_suites.add("AITransformBenchmarkTests")
 if not custom_filter:

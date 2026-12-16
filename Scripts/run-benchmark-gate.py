@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Hosted benchmark gate wrapper with bounded single retry for transient runner jitter.
 
-Runs `Scripts/run-benchmarks.sh` for the requested tier (`pr` or `full`), evaluates the
+Runs `Scripts/run-benchmarks.sh` for the requested tier (`pr`, `markdown`, or `full`), evaluates the
 resulting JSON report via `Scripts/check-benchmark-baseline.py`, and — if any metrics fail
 due to timing regression or ceiling breach — retries only the failing suites once to filter
 transient `macos-26` CPU throttling while still failing deterministically on real regressions.
@@ -77,7 +77,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     )
     parser.add_argument(
         "--tier",
-        choices=("pr", "full"),
+        choices=("pr", "markdown", "full"),
         default="full",
         help="Benchmark tier to execute (default: full).",
     )

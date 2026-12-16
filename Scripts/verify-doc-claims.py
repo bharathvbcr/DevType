@@ -612,7 +612,16 @@ def verify_benchmark_ci_parity(repo_root: Path) -> list[str]:
     if claims_advisory:
         referenced_advisory: set[str] = set()
         for job_name, info in sorted(benchmark_jobs.items()):
-            if not re.search(r"^\s*continue-on-error:\s*true\b", info["header"], re.MULTILINE):
+            has_continue_on_error = bool(
+                re.search(r"^\s*continue-on-error:\s*true\b", info["header"], re.MULTILINE)
+            )
+            if job_name == "benchmark-markdown":
+                if has_continue_on_error:
+                    errors.append(
+                        f"{CI_WORKFLOW_REL} job '{job_name}' sets continue-on-error: true, "
+                        f"contradicting the enforced Markdown benchmark gate"
+                    )
+            elif not has_continue_on_error:
                 errors.append(
                     f"{CI_WORKFLOW_REL} job '{job_name}' lacks continue-on-error: true, "
                     f"contradicting the advisory status documented in {BENCHMARK_README_REL}"
