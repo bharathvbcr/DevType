@@ -3141,23 +3141,39 @@ public enum SecretPreferences {
         return current && !requested
     }
 
+    /// Result of requesting a change to the biometry requirement.
+    ///
+    /// Preserves both the value now **in force** (so UI controls can snap directly to ground truth)
+    /// and the underlying `BiometricGate.Outcome` (so callers can distinguish a silent user
+    /// cancellation from a system authentication failure).
+    public struct BiometryChangeResult: Equatable {
+        public let inForce: Bool
+        public let outcome: BiometricGate.Outcome
+
+        public init(inForce: Bool, outcome: BiometricGate.Outcome) {
+            self.inForce = inForce
+            self.outcome = outcome
+        }
+    }
+
     /// Apply a requested change to the requirement, authenticating the direction that weakens it.
     ///
     /// A cancelled or failed check leaves the requirement exactly as it was. `completion` always
-    /// reports the value now **in force** rather than the value requested, so a caller can drive
-    /// its switch or menu item straight from the answer instead of assuming the click took
-    /// effect. Always called on the main queue.
+    /// reports the value now **in force** alongside the `BiometricGate.Outcome` rather than the
+    /// value requested, so a caller can drive its switch or menu item straight from the answer
+    /// and surface system failures while keeping user cancellations silent. Always called on the
+    /// main queue.
     public static func requestRequireBiometry(
         _ enabled: Bool,
         defaults: UserDefaults = .standard,
         gate: BiometricGate = .shared,
         reason: String? = nil,
-        completion: @escaping (Bool) -> Void
+        completion: @escaping (BiometryChangeResult) -> Void
     ) {
         let availability = gate.availability()
         let current = requireBiometry(defaults: defaults, availability: availability)
 
-        func finish() {
+        func finish(outcome: BiometricGate.Outcome) {
             let inForce = requireBiometry(defaults: defaults, availability: gate.availability())
             // A requirement that is now in force has to bite on the next read rather than after
             // the current reuse window drains — including when it stayed on because the user
@@ -3167,16 +3183,17 @@ public enum SecretPreferences {
             } else {
                 gate.notifyStateChanged()
             }
+            let result = BiometryChangeResult(inForce: inForce, outcome: outcome)
             if Thread.isMainThread {
-                completion(inForce)
+                completion(result)
             } else {
-                DispatchQueue.main.async { completion(inForce) }
+                DispatchQueue.main.async { completion(result) }
             }
         }
 
         guard downgradeNeedsAuthorization(from: current, to: enabled, availability: availability) else {
             setRequireBiometry(enabled, defaults: defaults)
-            return finish()
+            return finish(outcome: .authorized)
         }
 
         // Ask now rather than accepting a check from up to 30 seconds ago. That reuse window
@@ -3194,7 +3211,7 @@ public enum SecretPreferences {
                 // commit a downgrade the user declined.
                 break
             }
-            finish()
+            finish(outcome: outcome)
         }
     }
 }

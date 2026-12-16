@@ -199,6 +199,10 @@ enum ToastPanel {
     private static var queue: [Pending] = []
     private static var shownAt: Date?
     private static var drainWorkItem: DispatchWorkItem?
+    /// Optional observer invoked on the main thread for every `ToastPanel.show` call (used by unit tests).
+    static var showObserverForTesting: (
+        (_ message: String, _ detail: String?, _ symbol: String, _ announce: Bool) -> Void
+    )?
 
     /// Display time for a message, scaled by how much there is to read.
     static func duration(for message: String, detail: String?) -> TimeInterval {
@@ -237,6 +241,8 @@ enum ToastPanel {
             }
             return
         }
+
+        showObserverForTesting?(message, detail, symbol, announce)
 
         // Announced whether or not anything is on screen. The panel is deliberately
         // non-activating and `ignoresMouseEvents`, so VoiceOver never moves focus to it — an

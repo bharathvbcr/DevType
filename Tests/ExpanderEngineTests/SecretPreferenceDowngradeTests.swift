@@ -29,19 +29,19 @@ final class SecretPreferenceDowngradeTests: XCTestCase {
         defaults store: UserDefaults,
         file: StaticString = #filePath,
         line: UInt = #line
-    ) -> Bool {
+    ) -> SecretPreferences.BiometryChangeResult {
         let done = expectation(description: "policy change settled")
-        var inForce: Bool?
+        var changeResult: SecretPreferences.BiometryChangeResult?
         SecretPreferences.requestRequireBiometry(enabled, defaults: store, gate: gate) { result in
-            inForce = result
+            changeResult = result
             done.fulfill()
         }
         wait(for: [done], timeout: 2)
-        guard let inForce else {
+        guard let changeResult else {
             XCTFail("completion never ran", file: file, line: line)
-            return true
+            return SecretPreferences.BiometryChangeResult(inForce: true, outcome: .cancelled)
         }
-        return inForce
+        return changeResult
     }
 
     // MARK: - The downgrade that used to be free
@@ -51,10 +51,11 @@ final class SecretPreferenceDowngradeTests: XCTestCase {
         defer { store.removePersistentDomain(forName: suite) }
         let (gate, stub) = gate([.cancelled])
 
-        let inForce = request(false, gate: gate, defaults: store)
+        let result = request(false, gate: gate, defaults: store)
 
         XCTAssertEqual(stub.evaluateCount, 1, "the user must be asked before the gate comes off")
-        XCTAssertTrue(inForce, "a declined downgrade must report the requirement still standing")
+        XCTAssertTrue(result.inForce, "a declined downgrade must report the requirement still standing")
+        XCTAssertEqual(result.outcome, .cancelled)
         XCTAssertTrue(
             SecretPreferences.requireBiometry(defaults: store, availability: .biometry("Touch ID")),
             "cancelling the check must not write the downgrade"
@@ -66,10 +67,11 @@ final class SecretPreferenceDowngradeTests: XCTestCase {
         defer { store.removePersistentDomain(forName: suite) }
         let (gate, stub) = gate([.failed("biometry lockout")])
 
-        let inForce = request(false, gate: gate, defaults: store)
+        let result = request(false, gate: gate, defaults: store)
 
         XCTAssertEqual(stub.evaluateCount, 1)
-        XCTAssertTrue(inForce)
+        XCTAssertTrue(result.inForce)
+        XCTAssertEqual(result.outcome, .failed("biometry lockout"))
         XCTAssertTrue(
             SecretPreferences.requireBiometry(defaults: store, availability: .biometry("Touch ID"))
         )
@@ -81,10 +83,11 @@ final class SecretPreferenceDowngradeTests: XCTestCase {
         defer { store.removePersistentDomain(forName: suite) }
         let (gate, stub) = gate([.authorized])
 
-        let inForce = request(false, gate: gate, defaults: store)
+        let result = request(false, gate: gate, defaults: store)
 
         XCTAssertEqual(stub.evaluateCount, 1)
-        XCTAssertFalse(inForce)
+        XCTAssertFalse(result.inForce)
+        XCTAssertEqual(result.outcome, .authorized)
         XCTAssertFalse(
             SecretPreferences.requireBiometry(defaults: store, availability: .biometry("Touch ID"))
         )
@@ -96,7 +99,8 @@ final class SecretPreferenceDowngradeTests: XCTestCase {
         defer { store.removePersistentDomain(forName: suite) }
         let (gate, _) = gate([.cancelled])
 
-        request(false, gate: gate, defaults: store)
+        let result = request(false, gate: gate, defaults: store)
+        XCTAssertEqual(result.outcome, .cancelled)
 
         XCTAssertTrue(
             BiometricGate.shouldGate(
@@ -127,10 +131,11 @@ final class SecretPreferenceDowngradeTests: XCTestCase {
         wait(for: [read], timeout: 2)
         XCTAssertEqual(stub.evaluateCount, 1)
 
-        let inForce = request(false, gate: gate, defaults: store)
+        let result = request(false, gate: gate, defaults: store)
 
         XCTAssertEqual(stub.evaluateCount, 2, "the downgrade must ask again, not ride the window")
-        XCTAssertTrue(inForce)
+        XCTAssertTrue(result.inForce)
+        XCTAssertEqual(result.outcome, .cancelled)
         XCTAssertTrue(
             SecretPreferences.requireBiometry(defaults: store, availability: .biometry("Touch ID"))
         )
@@ -144,10 +149,11 @@ final class SecretPreferenceDowngradeTests: XCTestCase {
         SecretPreferences.setRequireBiometry(false, defaults: store)
         let (gate, stub) = gate([.cancelled])
 
-        let inForce = request(true, gate: gate, defaults: store)
+        let result = request(true, gate: gate, defaults: store)
 
         XCTAssertEqual(stub.evaluateCount, 0, "adding a check is never worth a prompt")
-        XCTAssertTrue(inForce)
+        XCTAssertTrue(result.inForce)
+        XCTAssertEqual(result.outcome, .authorized)
     }
 
     /// Re-affirming a requirement that is already on is not a downgrade either.
@@ -156,7 +162,9 @@ final class SecretPreferenceDowngradeTests: XCTestCase {
         defer { store.removePersistentDomain(forName: suite) }
         let (gate, stub) = gate([.cancelled])
 
-        XCTAssertTrue(request(true, gate: gate, defaults: store))
+        let result = request(true, gate: gate, defaults: store)
+        XCTAssertTrue(result.inForce)
+        XCTAssertEqual(result.outcome, .authorized)
         XCTAssertEqual(stub.evaluateCount, 0)
     }
 
@@ -167,10 +175,11 @@ final class SecretPreferenceDowngradeTests: XCTestCase {
         defer { store.removePersistentDomain(forName: suite) }
         let (gate, stub) = gate([.cancelled], availability: .unavailable)
 
-        let inForce = request(false, gate: gate, defaults: store)
+        let result = request(false, gate: gate, defaults: store)
 
         XCTAssertEqual(stub.evaluateCount, 0)
-        XCTAssertFalse(inForce)
+        XCTAssertFalse(result.inForce)
+        XCTAssertEqual(result.outcome, .authorized)
     }
 
     // MARK: - Pure policy

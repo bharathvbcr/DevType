@@ -67,8 +67,8 @@ final class PermissionRecoveryController: NSViewController {
     }
 
     private let permissionSnapshotProvider: () -> PermissionSnapshot
+    private let bundlePathProvider: () -> String
     private let requestHandler: ((PermissionKind) -> Void)?
-    private let workspaceNotificationCenter: NotificationCenter
     private let requestSettleInterval: TimeInterval
     private let onStatusChanged: () -> Void
     private let refreshCoordinatorStatus: (_ presentTapFailureAlert: Bool) -> PermissionCoordinator.Status
@@ -131,14 +131,13 @@ final class PermissionRecoveryController: NSViewController {
     private var permissionCopy: PermissionCopy.Localized {
         PermissionCopy.localized(using: loc)
     }
-    private let dragCompanion: PermissionDragCompanionController
+    private let presentationCoordinator: PermissionRequestPresentationCoordinator
     let focusManager = WindowFocusManager()
-    private var systemSettingsActivationObserver: NSObjectProtocol?
-    private var activeDragCompanionKind: PermissionKind?
     private var liveRefresh: PermissionLiveRefreshController?
 
     init(
         permissionSnapshotProvider: @escaping () -> PermissionSnapshot = { PermissionProbe().snapshot() },
+        bundlePathProvider: @escaping () -> String = { ProcessIdentity.shared.bundlePath },
         requestHandler: ((PermissionKind) -> Void)? = nil,
         dragCompanion: PermissionDragCompanionController? = nil,
         workspaceNotificationCenter: NotificationCenter = NSWorkspace.shared.notificationCenter,
@@ -155,20 +154,25 @@ final class PermissionRecoveryController: NSViewController {
         }
     ) {
         self.permissionSnapshotProvider = permissionSnapshotProvider
+        self.bundlePathProvider = bundlePathProvider
         self.requestHandler = requestHandler
         // The default helper reads the same snapshot seam as this window, not live TCC.
-        self.dragCompanion = dragCompanion ?? PermissionDragCompanionController(probe: permissionSnapshotProvider)
-        self.workspaceNotificationCenter = workspaceNotificationCenter
+        let resolvedCompanion = dragCompanion ?? PermissionDragCompanionController(probe: permissionSnapshotProvider)
+        self.presentationCoordinator = PermissionRequestPresentationCoordinator(
+            dragCompanion: resolvedCompanion,
+            workspaceNotificationCenter: workspaceNotificationCenter
+        )
         self.requestSettleInterval = requestSettleInterval
         self.onStatusChanged = onStatusChanged
         self.refreshCoordinatorStatus = refreshCoordinatorStatus
         self.latestCoordinatorStatusProvider = latestCoordinatorStatusProvider
         self.engineStateProvider = engineStateProvider
         super.init(nibName: nil, bundle: nil)
-        if self.dragCompanion.onPermissionGranted == nil {
-            self.dragCompanion.onPermissionGranted = { [weak self] _, _ in
-                self?.handleDragCompanionPermissionGranted()
-            }
+        presentationCoordinator.anchorScreenProvider = { [weak self] in
+            self?.view.window?.screen
+        }
+        presentationCoordinator.onPermissionGranted = { [weak self] _, _ in
+            self?.handleDragCompanionPermissionGranted()
         }
         liveRefresh = PermissionLiveRefreshController(
             interval: Self.liveRefreshInterval,
@@ -186,9 +190,6 @@ final class PermissionRecoveryController: NSViewController {
 
     deinit {
         liveRefresh?.stop()
-        if let systemSettingsActivationObserver {
-            workspaceNotificationCenter.removeObserver(systemSettingsActivationObserver)
-        }
     }
 
     @available(*, unavailable)
@@ -487,7 +488,7 @@ final class PermissionRecoveryController: NSViewController {
     override func viewDidDisappear() {
         super.viewDidDisappear()
         liveRefresh?.stop()
-        clearDragCompanionTracking()
+        presentationCoordinator.dismissImmediately()
         SettingsDeepLinker.shared.cancelPendingOpen()
         requestGeneration &+= 1
         pendingRequestSettle?.cancel()
@@ -532,7 +533,7 @@ final class PermissionRecoveryController: NSViewController {
         }
         tabControl?.setLabel(loc.s("recovery.tab.status"), forSegment: Tab.status.rawValue)
         tabControl?.setLabel(loc.s("recovery.tab.diagnostics"), forSegment: Tab.diagnostics.rawValue)
-        dragCompanion.refreshLocalization()
+        presentationCoordinator.refreshLocalization()
         lastRenderedSignature = nil
         refreshPermissions(presentTapFailureAlert: false)
     }
@@ -685,14 +686,12 @@ final class PermissionRecoveryController: NSViewController {
         // next live tick only fires when TCC state actually moved.
         defer { liveRefresh?.recordSignature(currentRenderSignature(snapshot: snapshot)) }
         clearSettingsFallbackIfResolved(for: snapshot)
-        if let activeKind = activeDragCompanionKind,
-           PermissionDragCompanionController.isGranted(kind: activeKind, snapshot: snapshot) {
-            clearDragCompanionTracking()
-        }
+        presentationCoordinator.handlePermissionSnapshot(snapshot)
 
         let identity = ProcessIdentity.shared
         let bundleID = identity.bundleIdentifier
-        let appPath = identity.bundlePath
+        let appPath = bundlePathProvider()
+        let bundleInstallState = ProcessIdentity.classifyBundleInstallState(bundlePath: appPath)
         let resolvedCDHash = cdHash ?? identity.cachedCodeDirectoryHash
         let designatedRequirement = identity.cachedDesignatedRequirementString
 
@@ -705,8 +704,17 @@ final class PermissionRecoveryController: NSViewController {
         let buildPresent = identity.cachedDevelopmentBundlePresent
         let runningIDs = NSWorkspace.shared.runningApplications.map(\.bundleIdentifier)
         var warningBits: [String] = []
-        if let unpackaged = permissionCopy.unpackagedBinaryWarning(bundlePath: appPath) {
-            warningBits.append(unpackaged)
+        switch bundleInstallState {
+        case .unpackaged:
+            if let unpackaged = permissionCopy.unpackagedBinaryWarning(bundlePath: appPath) {
+                warningBits.append(unpackaged)
+            }
+        case .relocatedAppBundle:
+            if let relocated = permissionCopy.relocatedAppBundleWarning(bundlePath: appPath) {
+                warningBits.append(relocated)
+            }
+        case .installedAtPreferredPath:
+            break
         }
         if let dual = permissionCopy.dualInstallWarning(
             runningPath: appPath,
@@ -1198,7 +1206,7 @@ final class PermissionRecoveryController: NSViewController {
         }
         settingsFallbackTargetKind = kind
         settingsFallbackLabel.isHidden = false
-        dragCompanion.show(for: kind, anchorScreen: view.window?.screen)
+        presentationCoordinator.openSettingsSucceeded(for: kind, anchorScreen: view.window?.screen)
         refreshPermissions(presentTapFailureAlert: false)
     }
 
@@ -1220,55 +1228,8 @@ final class PermissionRecoveryController: NSViewController {
         openSettings(for: .postEvent)
     }
 
-    private static func isDragCompanionEligibleKind(_ kind: PermissionKind) -> Bool {
-        switch kind {
-        case .accessibility, .inputMonitoring:
-            return true
-        case .postEvent, .microphone, .speechRecognition:
-            return false
-        }
-    }
-
-    private func startObservingSystemSettingsActivation(for kind: PermissionKind) {
-        stopObservingSystemSettingsActivation()
-        guard Self.isDragCompanionEligibleKind(kind) else { return }
-        activeDragCompanionKind = kind
-        systemSettingsActivationObserver = workspaceNotificationCenter.addObserver(
-            forName: NSWorkspace.didActivateApplicationNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] notification in
-            self?.handleWorkspaceApplicationActivation(notification)
-        }
-    }
-
-    private func stopObservingSystemSettingsActivation() {
-        if let systemSettingsActivationObserver {
-            workspaceNotificationCenter.removeObserver(systemSettingsActivationObserver)
-            self.systemSettingsActivationObserver = nil
-        }
-        activeDragCompanionKind = nil
-    }
-
-    private func clearDragCompanionTracking() {
-        stopObservingSystemSettingsActivation()
-        dragCompanion.dismiss()
-    }
-
-    private func handleWorkspaceApplicationActivation(_ notification: Notification) {
-        guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-              let bundleIdentifier = app.bundleIdentifier else {
-            return
-        }
-        handleActivatedApplication(bundleIdentifier: bundleIdentifier)
-    }
-
     func handleActivatedApplication(bundleIdentifier: String) {
-        guard SettingsDeepLinker.systemSettingsBundleIdentifiers.contains(bundleIdentifier),
-              let kind = activeDragCompanionKind else {
-            return
-        }
-        dragCompanion.show(for: kind, anchorScreen: view.window?.screen)
+        presentationCoordinator.handleActivatedApplication(bundleIdentifier: bundleIdentifier)
     }
 
     /// Shared shape for all three Request buttons: show the "not listed?" hint up
@@ -1297,7 +1258,7 @@ final class PermissionRecoveryController: NSViewController {
         requestGeneration &+= 1
         let generation = requestGeneration
         pendingRequestSettle?.cancel()
-        startObservingSystemSettingsActivation(for: kind)
+        presentationCoordinator.beginRequest(for: kind)
 
         let identity = ProcessIdentity.shared
         settingsFallbackTargetKind = kind
@@ -1324,11 +1285,8 @@ final class PermissionRecoveryController: NSViewController {
                 self.settingsFallbackTargetKind = kind
                 self.settingsFallbackLabel.stringValue += "\n" + stillMissingHint
                 self.settingsFallbackLabel.isHidden = false
-                if Self.isDragCompanionEligibleKind(kind) {
-                    self.dragCompanion.show(for: kind, anchorScreen: self.view.window?.screen)
-                }
             } else {
-                self.clearDragCompanionTracking()
+                self.presentationCoordinator.handlePermissionSnapshot(self.permissionSnapshotProvider())
             }
             self.refreshPermissions()
         }
@@ -1426,9 +1384,14 @@ final class PermissionRecoveryController: NSViewController {
     var relaunchButtonForTesting: CapsuleButton? { relaunchButton }
     var summaryTextForTesting: String { summaryLabel.stringValue }
     var guidanceTextForTesting: String { guidanceLabel.stringValue }
+    var duplicateWarningTextForTesting: String { duplicateWarningLabel.stringValue }
+    var isDuplicateWarningHiddenForTesting: Bool { duplicateWarningLabel.isHidden }
     var settingsFallbackLabelForTesting: NSTextField { settingsFallbackLabel }
-    var dragCompanionForTesting: PermissionDragCompanionController { dragCompanion }
-    var isObservingSystemSettingsActivationForTesting: Bool { systemSettingsActivationObserver != nil }
+    var dragCompanionForTesting: PermissionDragCompanionController { presentationCoordinator.dragCompanion }
+    var presentationCoordinatorForTesting: PermissionRequestPresentationCoordinator { presentationCoordinator }
+    var isObservingSystemSettingsActivationForTesting: Bool {
+        presentationCoordinator.isObservingSystemSettingsActivation
+    }
     var renderCountForTesting: Int { renderCount }
     var isLiveRefreshRunningForTesting: Bool { liveRefresh?.isRunning == true }
     var lastDiagnosticsEvidenceForTesting: PermissionDiagnosticsController.Evidence? { lastDiagnosticsEvidence }
@@ -1437,6 +1400,14 @@ final class PermissionRecoveryController: NSViewController {
         settingsFallbackTargetKind = kind
         settingsFallbackLabel.stringValue = text
         settingsFallbackLabel.isHidden = false
+    }
+
+    func presentOpenResultForTesting(
+        _ result: SettingsDeepLinker.OpenResult,
+        kind: PermissionKind,
+        didRequest: Bool = false
+    ) {
+        presentOpenResult(result, kind: kind, didRequest: didRequest)
     }
 
     func setRequestInFlightForTesting(_ inFlight: Bool) {

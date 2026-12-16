@@ -313,8 +313,9 @@ if [[ ! -d "${ENGINE_RESOURCES_SRC}" ]]; then
   exit 1
 fi
 
-# Semantic color assets live in DevTypeAppCore's SwiftPM resource bundle, built next to the binary.
-# DevTypeTheme loads Colors.xcassets from Contents/Resources; without it Asset Catalog colors miss.
+# Semantic color assets (Colors.xcassets) and offline Markdown/Mermaid preview assets live in
+# DevTypeAppCore's SwiftPM resource bundle, built next to the binary.
+# DevTypeTheme and MarkdownPreviewWebController load them from Contents/Resources.
 APPCORE_RESOURCES_NAME="DevType_DevTypeAppCore.bundle"
 APPCORE_RESOURCES_SRC="$(dirname "${BINARY}")/${APPCORE_RESOURCES_NAME}"
 APPCORE_RESOURCES_DST="${RESOURCES_DIR}/${APPCORE_RESOURCES_NAME}"
@@ -690,6 +691,10 @@ if ! appcore_resources_match; then
 fi
 if [[ -z "$(find "${APPCORE_RESOURCES_DST}" -name 'Assets.car' -type f 2>/dev/null)" ]]; then
   echo "error: ${APPCORE_RESOURCES_NAME} carries no compiled Assets.car" >&2
+  exit 1
+fi
+if [[ -z "$(find "${APPCORE_RESOURCES_DST}" -path '*/MarkdownPreview/index.html' -type f 2>/dev/null)" ]]; then
+  echo "error: ${APPCORE_RESOURCES_NAME} carries no MarkdownPreview/index.html" >&2
   exit 1
 fi
 PACKAGED_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "${CONTENTS}/Info.plist")"

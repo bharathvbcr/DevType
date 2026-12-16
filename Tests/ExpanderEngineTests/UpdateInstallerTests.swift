@@ -17,6 +17,8 @@ final class UpdateInstallerTests: XCTestCase {
         if let tempRoot {
             try? FileManager.default.removeItem(at: tempRoot)
         }
+        try? FileManager.default.removeItem(at: UpdateInstaller.pendingCleanLaunchMarkerURL())
+        try? FileManager.default.removeItem(at: UpdateInstaller.rollbackCompletedMarkerURL())
         UpdatePreferences.reset()
         try super.tearDownWithError()
     }
@@ -342,11 +344,17 @@ final class UpdateInstallerTests: XCTestCase {
         pid: Int32,
         app: URL,
         previous: URL?,
-        openerExitCode: Int32 = 0
+        openerExitCode: Int32 = 0,
+        cleanLaunchMarkerURL: URL? = nil,
+        rollbackCompletedMarkerURL: URL? = nil,
+        watchdogMaxPolls: Int = 5,
+        processProbe: String? = nil,
+        openerBody: String? = nil
     ) throws -> [String] {
         let log = tempRoot.appendingPathComponent("opened-\(UUID().uuidString).log")
         let opener = tempRoot.appendingPathComponent("fake-open-\(UUID().uuidString)")
-        try Data("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '\(log.path)'\nexit \(openerExitCode)\n".utf8).write(to: opener)
+        let script = openerBody ?? "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '\(log.path)'\nexit \(openerExitCode)\n"
+        try Data(script.utf8).write(to: opener)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: opener.path)
 
         let process = Process()
@@ -357,7 +365,11 @@ final class UpdateInstallerTests: XCTestCase {
             currentPID: pid,
             pollInterval: "0.02",
             maxPolls: 5,
-            opener: opener.path
+            opener: opener.path,
+            cleanLaunchMarkerURL: cleanLaunchMarkerURL,
+            rollbackCompletedMarkerURL: rollbackCompletedMarkerURL,
+            watchdogMaxPolls: watchdogMaxPolls,
+            processProbe: processProbe
         )
         try process.run()
         process.waitUntilExit()
@@ -404,6 +416,315 @@ final class UpdateInstallerTests: XCTestCase {
             "1.6.0"
         )
         XCTAssertFalse(FileManager.default.fileExists(atPath: previous.path))
+    }
+
+    func testInstallWritesCleanLaunchMarkerAndConfirmCleanLaunchClearsBoth() async throws {
+        let targetApp = tempRoot.appendingPathComponent("DevType.app", isDirectory: true)
+        let sourceApp = tempRoot.appendingPathComponent("StagedSource/DevType.app", isDirectory: true)
+        try makeFakeAppBundle(at: targetApp, version: "1.6.0", build: "100")
+        try makeFakeAppBundle(at: sourceApp, version: "1.6.1", build: "101")
+        defer { try? FileManager.default.removeItem(at: UpdateInstaller.previousBackupURL(for: targetApp)) }
+
+        let installer = UpdateInstaller(processRunner: mockProcessRunner())
+        let expectedVersion = try XCTUnwrap(AppVersion("1.6.1"))
+        try await installer.installStagedBundle(
+            from: sourceApp,
+            to: targetApp,
+            expectedVersion: expectedVersion
+        )
+
+        let markerURL = UpdateInstaller.pendingCleanLaunchMarkerURL()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: markerURL.path))
+        let markerText = try String(contentsOf: markerURL, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertEqual(markerText, "1.6.1")
+        let dirAttrs = try FileManager.default.attributesOfItem(atPath: SupportDirectory.updateRollback.path)
+        XCTAssertEqual((dirAttrs[.posixPermissions] as? NSNumber)?.intValue, 0o700)
+
+        UpdateInstaller.confirmCleanLaunch(currentVersion: expectedVersion, markerURL: markerURL)
+        XCTAssertNil(UpdatePreferences.pendingCleanLaunchVersion)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: markerURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: UpdateInstaller.previousBackupURL(for: targetApp).path))
+    }
+
+    func testRelaunchHelperRestoresBackupWhenNewBuildExitsImmediatelyWithoutClearingMarker() throws {
+        let app = tempRoot.appendingPathComponent("DevType.app", isDirectory: true)
+        let rollbackDir = tempRoot.appendingPathComponent("Rollback", isDirectory: true)
+        let previous = rollbackDir.appendingPathComponent("DevType.app", isDirectory: true)
+        try makeFakeAppBundle(at: app, version: "1.6.1")
+        try makeFakeAppBundle(at: previous, version: "1.6.0")
+
+        let exeURL = app.appendingPathComponent("Contents/MacOS/\(UpdateInstaller.expectedExecutableName)")
+        try Data("#!/bin/sh\nexit 1\n".utf8).write(to: exeURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: exeURL.path)
+
+        XCTAssertTrue(UpdateInstaller.writePendingCleanLaunchMarker(version: "1.6.1", in: rollbackDir))
+        let marker = UpdateInstaller.pendingCleanLaunchMarkerURL(in: rollbackDir)
+        let rollbackMarker = UpdateInstaller.rollbackCompletedMarkerURL(in: rollbackDir)
+
+        let log = tempRoot.appendingPathComponent("opened-\(UUID().uuidString).log")
+        let openerBody = """
+        #!/bin/sh
+        printf '%s\\n' "$*" >> '\(log.path)'
+        "$1/Contents/MacOS/\(UpdateInstaller.expectedExecutableName)" >/dev/null 2>&1 &
+        exit 0
+        """
+
+        _ = try runRelaunchHelper(
+            pid: try exitedPID(),
+            app: app,
+            previous: previous,
+            cleanLaunchMarkerURL: marker,
+            rollbackCompletedMarkerURL: rollbackMarker,
+            watchdogMaxPolls: 5,
+            openerBody: openerBody
+        )
+
+        let opened = try String(contentsOf: log, encoding: .utf8).split(separator: "\n").map(String.init)
+        XCTAssertEqual(opened, [app.path, app.path], "open crashing build, restore backup, open restored build")
+        XCTAssertEqual(installedVersion(app), "1.6.0")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: previous.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: rollbackMarker.path))
+        let recorded = try String(contentsOf: rollbackMarker, encoding: .utf8)
+        XCTAssertTrue(recorded.contains("version=1.6.1"), recorded)
+    }
+
+    func testRelaunchHelperRestoresBackupWhenNewBuildCrashesAfterStarting() throws {
+        let app = tempRoot.appendingPathComponent("DevType.app", isDirectory: true)
+        let rollbackDir = tempRoot.appendingPathComponent("Rollback", isDirectory: true)
+        let previous = rollbackDir.appendingPathComponent("DevType.app", isDirectory: true)
+        try makeFakeAppBundle(at: app, version: "1.6.1")
+        try makeFakeAppBundle(at: previous, version: "1.6.0")
+
+        let exeURL = app.appendingPathComponent("Contents/MacOS/\(UpdateInstaller.expectedExecutableName)")
+        try Data("#!/bin/sh\nsleep 0.08\nexit 1\n".utf8).write(to: exeURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: exeURL.path)
+
+        XCTAssertTrue(UpdateInstaller.writePendingCleanLaunchMarker(version: "1.6.1", in: rollbackDir))
+        let marker = UpdateInstaller.pendingCleanLaunchMarkerURL(in: rollbackDir)
+        let rollbackMarker = UpdateInstaller.rollbackCompletedMarkerURL(in: rollbackDir)
+
+        let log = tempRoot.appendingPathComponent("opened-\(UUID().uuidString).log")
+        let openerBody = """
+        #!/bin/sh
+        printf '%s\\n' "$*" >> '\(log.path)'
+        "$1/Contents/MacOS/\(UpdateInstaller.expectedExecutableName)" >/dev/null 2>&1 &
+        exit 0
+        """
+
+        _ = try runRelaunchHelper(
+            pid: try exitedPID(),
+            app: app,
+            previous: previous,
+            cleanLaunchMarkerURL: marker,
+            rollbackCompletedMarkerURL: rollbackMarker,
+            watchdogMaxPolls: 25,
+            openerBody: openerBody
+        )
+
+        let opened = try String(contentsOf: log, encoding: .utf8).split(separator: "\n").map(String.init)
+        XCTAssertEqual(opened, [app.path, app.path])
+        XCTAssertEqual(installedVersion(app), "1.6.0")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: rollbackMarker.path))
+        let recorded = try String(contentsOf: rollbackMarker, encoding: .utf8)
+        XCTAssertTrue(recorded.contains("version=1.6.1"), recorded)
+        XCTAssertTrue(recorded.contains("reason=startup_crash"), recorded)
+    }
+
+    func testRelaunchHelperExitsCleanlyWhenUpdatedBuildConfirmsCleanLaunch() throws {
+        let app = tempRoot.appendingPathComponent("DevType.app", isDirectory: true)
+        let rollbackDir = tempRoot.appendingPathComponent("Rollback", isDirectory: true)
+        let previous = rollbackDir.appendingPathComponent("DevType.app", isDirectory: true)
+        try makeFakeAppBundle(at: app, version: "1.6.1")
+        try makeFakeAppBundle(at: previous, version: "1.6.0")
+
+        let expectedVersion = try XCTUnwrap(AppVersion("1.6.1"))
+        UpdatePreferences.recordInstalledUpdate(version: expectedVersion, assetSHA256: nil)
+        XCTAssertTrue(UpdateInstaller.writePendingCleanLaunchMarker(version: "1.6.1", in: rollbackDir))
+        let marker = UpdateInstaller.pendingCleanLaunchMarkerURL(in: rollbackDir)
+        let rollbackMarker = UpdateInstaller.rollbackCompletedMarkerURL(in: rollbackDir)
+
+        let log = tempRoot.appendingPathComponent("opened-\(UUID().uuidString).log")
+        let launchedFlag = tempRoot.appendingPathComponent("launched-\(UUID().uuidString)")
+        let opener = tempRoot.appendingPathComponent("fake-open-\(UUID().uuidString)")
+        try Data("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '\(log.path)'\ntouch '\(launchedFlag.path)'\nexit 0\n".utf8).write(to: opener)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: opener.path)
+
+        let probe = tempRoot.appendingPathComponent("fake-probe-\(UUID().uuidString)")
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: probe)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: probe.path)
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = UpdateInstaller.relaunchHelperArguments(
+            appURL: app,
+            previousBackupURL: previous,
+            currentPID: try exitedPID(),
+            pollInterval: "0.02",
+            maxPolls: 5,
+            opener: opener.path,
+            cleanLaunchMarkerURL: marker,
+            rollbackCompletedMarkerURL: rollbackMarker,
+            watchdogMaxPolls: 50,
+            processProbe: probe.path
+        )
+        try process.run()
+
+        let deadline = Date().addingTimeInterval(2.0)
+        while !FileManager.default.fileExists(atPath: launchedFlag.path), Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: launchedFlag.path))
+
+        UpdateInstaller.confirmCleanLaunch(currentVersion: expectedVersion, markerURL: marker)
+        process.waitUntilExit()
+
+        XCTAssertEqual(process.terminationStatus, 0)
+        let opened = try String(contentsOf: log, encoding: .utf8).split(separator: "\n").map(String.init)
+        XCTAssertEqual(opened, [app.path])
+        XCTAssertEqual(installedVersion(app), "1.6.1")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: previous.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: rollbackMarker.path))
+        XCTAssertNil(UpdatePreferences.pendingCleanLaunchVersion)
+    }
+
+    func testRelaunchHelperDoesNotFalseRollbackWhileProcessIsStillRunningUnderGatekeeper() throws {
+        let app = tempRoot.appendingPathComponent("DevType.app", isDirectory: true)
+        let rollbackDir = tempRoot.appendingPathComponent("Rollback", isDirectory: true)
+        let previous = rollbackDir.appendingPathComponent("DevType.app", isDirectory: true)
+        try makeFakeAppBundle(at: app, version: "1.6.1")
+        try makeFakeAppBundle(at: previous, version: "1.6.0")
+
+        XCTAssertTrue(UpdateInstaller.writePendingCleanLaunchMarker(version: "1.6.1", in: rollbackDir))
+        let marker = UpdateInstaller.pendingCleanLaunchMarkerURL(in: rollbackDir)
+        let rollbackMarker = UpdateInstaller.rollbackCompletedMarkerURL(in: rollbackDir)
+
+        let probe = tempRoot.appendingPathComponent("fake-probe-\(UUID().uuidString)")
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: probe)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: probe.path)
+
+        let opened = try runRelaunchHelper(
+            pid: try exitedPID(),
+            app: app,
+            previous: previous,
+            openerExitCode: 0,
+            cleanLaunchMarkerURL: marker,
+            rollbackCompletedMarkerURL: rollbackMarker,
+            watchdogMaxPolls: 4,
+            processProbe: probe.path
+        )
+
+        XCTAssertEqual(opened, [app.path])
+        XCTAssertEqual(installedVersion(app), "1.6.1")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: previous.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: rollbackMarker.path))
+    }
+
+    func testRelaunchWatchdogOutlastsASlowFirstLaunchAssessment() {
+        // The helper rolls back with reason startup_timeout when the new build is never seen
+        // running within the watchdog window; a first-launch Gatekeeper assessment of a freshly
+        // swapped bundle can take tens of seconds, so the window must be well past the 30 s
+        // old-process wait (and at least two minutes at the 0.1 s poll interval).
+        XCTAssertEqual(Double(UpdateInstaller.relaunchPollInterval), 0.1)
+        XCTAssertGreaterThanOrEqual(Double(UpdateInstaller.relaunchWatchdogMaxPolls) * 0.1, 120)
+        XCTAssertGreaterThan(UpdateInstaller.relaunchWatchdogMaxPolls, UpdateInstaller.relaunchMaxPolls)
+
+        let arguments = UpdateInstaller.relaunchHelperArguments(
+            appURL: URL(fileURLWithPath: "/Applications/DevType.app"),
+            previousBackupURL: URL(fileURLWithPath: "/tmp/Rollback/DevType.app"),
+            currentPID: 1
+        )
+        XCTAssertTrue(arguments.contains(String(UpdateInstaller.relaunchWatchdogMaxPolls)))
+    }
+
+    func testConfirmCleanLaunchReportsAndKeepsAMarkerForAnotherVersion() throws {
+        let rollbackDir = tempRoot.appendingPathComponent("Rollback", isDirectory: true)
+        let marker = UpdateInstaller.pendingCleanLaunchMarkerURL(in: rollbackDir)
+        let running = try XCTUnwrap(AppVersion("1.6.0"))
+
+        XCTAssertEqual(UpdateInstaller.confirmCleanLaunch(currentVersion: running, markerURL: marker), .noMarker)
+
+        XCTAssertTrue(UpdateInstaller.writePendingCleanLaunchMarker(version: "1.6.1", in: rollbackDir))
+        XCTAssertEqual(
+            UpdateInstaller.confirmCleanLaunch(currentVersion: running, markerURL: marker),
+            .keptForDifferentVersion(markerVersion: "1.6.1", runningVersion: "1.6.0")
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: marker.path))
+
+        let updated = try XCTUnwrap(AppVersion("1.6.1"))
+        XCTAssertEqual(UpdateInstaller.confirmCleanLaunch(currentVersion: updated, markerURL: marker), .cleared)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
+    }
+
+    func testRelaunchHelperWritesRollbackCompletedMarkerOnOpenerFailure() throws {
+        let app = tempRoot.appendingPathComponent("DevType.app", isDirectory: true)
+        let rollbackDir = tempRoot.appendingPathComponent("Rollback", isDirectory: true)
+        let previous = rollbackDir.appendingPathComponent("DevType.app", isDirectory: true)
+        try makeFakeAppBundle(at: app, version: "1.6.1")
+        try makeFakeAppBundle(at: previous, version: "1.6.0")
+
+        XCTAssertTrue(UpdateInstaller.writePendingCleanLaunchMarker(version: "1.6.1", in: rollbackDir))
+        let marker = UpdateInstaller.pendingCleanLaunchMarkerURL(in: rollbackDir)
+        let rollbackMarker = UpdateInstaller.rollbackCompletedMarkerURL(in: rollbackDir)
+
+        let opened = try runRelaunchHelper(
+            pid: try exitedPID(),
+            app: app,
+            previous: previous,
+            openerExitCode: 1,
+            cleanLaunchMarkerURL: marker,
+            rollbackCompletedMarkerURL: rollbackMarker
+        )
+
+        XCTAssertEqual(opened, [app.path, app.path])
+        XCTAssertEqual(installedVersion(app), "1.6.0")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: rollbackMarker.path))
+        let recorded = try String(contentsOf: rollbackMarker, encoding: .utf8)
+        XCTAssertTrue(recorded.contains("version=1.6.1"), recorded)
+        XCTAssertTrue(recorded.contains("reason=open_failed"), recorded)
+    }
+
+    func testReconcileAutomaticRollbackUpdatesPreferencesAndSuppressesReinstallLoop() throws {
+        let rollbackDir = tempRoot.appendingPathComponent("Rollback", isDirectory: true)
+        try FileManager.default.createDirectory(at: rollbackDir, withIntermediateDirectories: true)
+
+        let failedVersion = try XCTUnwrap(AppVersion("1.6.1"))
+        let restoredVersion = try XCTUnwrap(AppVersion("1.6.0"))
+        let newerVersion = try XCTUnwrap(AppVersion("1.6.2"))
+        let failedDigest = String(repeating: "a", count: 64)
+        let fixedDigest = String(repeating: "b", count: 64)
+
+        UpdatePreferences.recordInstalledUpdate(version: failedVersion, assetSHA256: failedDigest)
+        let rollbackMarker = UpdateInstaller.rollbackCompletedMarkerURL(in: rollbackDir)
+        try Data("version=1.6.1\nreason=startup_crash\n".utf8).write(to: rollbackMarker)
+
+        let info = UpdateInstaller.reconcileAutomaticRollbackIfNeeded(
+            currentVersion: restoredVersion,
+            rollbackDirectory: rollbackDir
+        )
+
+        XCTAssertEqual(
+            info,
+            AutomaticRollbackInfo(
+                failedVersion: "1.6.1",
+                restoredVersion: "1.6.0",
+                reason: .startupCrash
+            )
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: rollbackMarker.path))
+        XCTAssertNil(UpdatePreferences.pendingCleanLaunchVersion)
+        XCTAssertEqual(UpdatePreferences.installedVersion, "1.6.0")
+        XCTAssertNil(UpdatePreferences.installedAssetSHA256)
+        XCTAssertTrue(UpdatePreferences.isSkipped(failedVersion, assetSHA256: failedDigest))
+        XCTAssertFalse(UpdatePreferences.isSkipped(failedVersion, assetSHA256: fixedDigest))
+        XCTAssertFalse(UpdatePreferences.isSkipped(newerVersion))
+        XCTAssertNil(
+            UpdateInstaller.reconcileAutomaticRollbackIfNeeded(
+                currentVersion: restoredVersion,
+                rollbackDirectory: rollbackDir
+            )
+        )
     }
 
     // MARK: - Offline ReleaseNotesProvider

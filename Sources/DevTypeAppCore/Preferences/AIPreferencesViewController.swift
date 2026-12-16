@@ -596,6 +596,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
 
     @objc private func aiEnabledChanged() {
         AIPreferences.isEnabled = aiEnabledSwitch.state == .on
+        NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
         reload()
     }
 

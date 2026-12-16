@@ -1,0 +1,169 @@
+{
+  "categories" : {
+    "ATX headings" : {
+      "baselinePassRate" : 0.8333,
+      "minPassRate" : 0.8333,
+      "suite" : "commonmark"
+    },
+    "Autolinks" : {
+      "baselinePassRate" : 0.7894,
+      "minPassRate" : 0.7894,
+      "suite" : "commonmark"
+    },
+    "Backslash escapes" : {
+      "baselinePassRate" : 0.3076,
+      "minPassRate" : 0.3076,
+      "suite" : "commonmark"
+    },
+    "Blank lines" : {
+      "baselinePassRate" : 1,
+      "minPassRate" : 1,
+      "suite" : "commonmark"
+    },
+    "Block quotes" : {
+      "baselinePassRate" : 0.4,
+      "minPassRate" : 0.4,
+      "suite" : "commonmark"
+    },
+    "Code spans" : {
+      "baselinePassRate" : 0.8181,
+      "minPassRate" : 0.8181,
+      "suite" : "commonmark"
+    },
+    "Emphasis and strong emphasis" : {
+      "baselinePassRate" : 0.8333,
+      "minPassRate" : 0.8333,
+      "suite" : "commonmark"
+    },
+    "Entity and numeric character references" : {
+      "baselinePassRate" : 0.4117,
+      "minPassRate" : 0.4117,
+      "suite" : "commonmark"
+    },
+    "Fenced code blocks" : {
+      "baselinePassRate" : 0.1724,
+      "minPassRate" : 0.1724,
+      "suite" : "commonmark"
+    },
+    "GFM Autolinks" : {
+      "baselinePassRate" : 0.75,
+      "minPassRate" : 0.75,
+      "suite" : "gfm"
+    },
+    "GFM Disallowed Raw HTML" : {
+      "baselinePassRate" : 1,
+      "minPassRate" : 1,
+      "suite" : "gfm"
+    },
+    "GFM Strikethrough" : {
+      "baselinePassRate" : 1,
+      "minPassRate" : 1,
+      "suite" : "gfm"
+    },
+    "GFM Tables" : {
+      "baselinePassRate" : 1,
+      "minPassRate" : 1,
+      "suite" : "gfm"
+    },
+    "GFM Task list items" : {
+      "baselinePassRate" : 0,
+      "minPassRate" : 0,
+      "suite" : "gfm"
+    },
+    "HTML blocks" : {
+      "baselinePassRate" : 0,
+      "minPassRate" : 0,
+      "suite" : "commonmark"
+    },
+    "Hard line breaks" : {
+      "baselinePassRate" : 0.4,
+      "minPassRate" : 0.4,
+      "suite" : "commonmark"
+    },
+    "Images" : {
+      "baselinePassRate" : 0.0454,
+      "minPassRate" : 0.0454,
+      "suite" : "commonmark"
+    },
+    "Indented code blocks" : {
+      "baselinePassRate" : 0.0833,
+      "minPassRate" : 0.0833,
+      "suite" : "commonmark"
+    },
+    "Inlines" : {
+      "baselinePassRate" : 1,
+      "minPassRate" : 1,
+      "suite" : "commonmark"
+    },
+    "Link reference definitions" : {
+      "baselinePassRate" : 0.1481,
+      "minPassRate" : 0.1481,
+      "suite" : "commonmark"
+    },
+    "Links" : {
+      "baselinePassRate" : 0.1777,
+      "minPassRate" : 0.1777,
+      "suite" : "commonmark"
+    },
+    "List items" : {
+      "baselinePassRate" : 0.5208,
+      "minPassRate" : 0.5208,
+      "suite" : "commonmark"
+    },
+    "Lists" : {
+      "baselinePassRate" : 0.2692,
+      "minPassRate" : 0.2692,
+      "suite" : "commonmark"
+    },
+    "Mermaid Diagrams" : {
+      "baselinePassRate" : 1,
+      "minPassRate" : 1,
+      "suite" : "mermaid"
+    },
+    "Paragraphs" : {
+      "baselinePassRate" : 0.25,
+      "minPassRate" : 0.25,
+      "suite" : "commonmark"
+    },
+    "Precedence" : {
+      "baselinePassRate" : 1,
+      "minPassRate" : 1,
+      "suite" : "commonmark"
+    },
+    "Raw HTML" : {
+      "baselinePassRate" : 0.1,
+      "minPassRate" : 0.1,
+      "suite" : "commonmark"
+    },
+    "Setext headings" : {
+      "baselinePassRate" : 0.3333,
+      "minPassRate" : 0.3333,
+      "suite" : "commonmark"
+    },
+    "Soft line breaks" : {
+      "baselinePassRate" : 0,
+      "minPassRate" : 0,
+      "suite" : "commonmark"
+    },
+    "Tabs" : {
+      "baselinePassRate" : 0.1818,
+      "minPassRate" : 0.1818,
+      "suite" : "commonmark"
+    },
+    "Textual content" : {
+      "baselinePassRate" : 1,
+      "minPassRate" : 1,
+      "suite" : "commonmark"
+    },
+    "Thematic breaks" : {
+      "baselinePassRate" : 0.2631,
+      "minPassRate" : 0.2631,
+      "suite" : "commonmark"
+    }
+  },
+  "commonMarkSpecVersion" : "0.31.2",
+  "corpusVersion" : "1.0.0",
+  "defaultMaxRegression" : 0,
+  "docsCorpusMinPassRate" : 1,
+  "schemaVersion" : 1
+}

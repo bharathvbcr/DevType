@@ -632,6 +632,50 @@ final class AIPreviewPanelPresentationTests: XCTestCase {
         XCTAssertEqual(fixture.copied().count, 1, "a selection in the focused pane goes to the text system's copy")
     }
 
+    /// In plain mode ⌘C must also require first-responder focus on the result text view: a
+    /// stale selection left behind after focus moves to another control must not block copying
+    /// the whole result.
+    func testCommandCInPlainModeReadsOnlyFocusedTextViewSelection() throws {
+        LocalizationManager.shared.language = .en
+        let fixture = try diffFixture()
+        let resultView = try XCTUnwrap(visibleTextViews(in: fixture.content).first)
+        let cancelButton = try button(action: "cancelTapped", in: fixture.panel)
+
+        func commandC() throws {
+            let event = try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: .command,
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: fixture.panel.windowNumber, context: nil, characters: "c",
+                charactersIgnoringModifiers: "c", isARepeat: false, keyCode: 8
+            ))
+            NSApp.sendEvent(event)
+        }
+
+        XCTAssertTrue(fixture.panel.makeFirstResponder(resultView))
+        resultView.setSelectedRange(NSRange(location: 0, length: 4))
+        XCTAssertTrue(fixture.panel.makeFirstResponder(cancelButton))
+        XCTAssertGreaterThan(
+            resultView.selectedRange().length,
+            0,
+            "precondition: an unfocused selection remains in the plain text view"
+        )
+        try commandC()
+        XCTAssertEqual(
+            fixture.copied(),
+            ["Heading\n\nbold body"],
+            "an unfocused selection in plain mode must not block ⌘C from copying the whole result"
+        )
+
+        XCTAssertTrue(fixture.panel.makeFirstResponder(resultView))
+        resultView.setSelectedRange(NSRange(location: 0, length: 4))
+        try commandC()
+        XCTAssertEqual(
+            fixture.copied().count,
+            1,
+            "a selection in the focused plain text view goes to the text system's copy"
+        )
+    }
+
     // MARK: - Header menu synchronization
 
     /// Ported from #296: closing the panel must drop a still-pending availability probe.
@@ -709,7 +753,7 @@ final class AIPreviewPanelPresentationTests: XCTestCase {
         XCTAssertEqual(recordedCalls.last?.kind, .custom)
         XCTAssertEqual(recordedCalls.last?.instructions, "Translate into haiku")
 
-        // Switch to a built-in kind, then back to Custom — authored instructions must survive.
+        // Switch to a built-in kind — authored instructions must not leak into built-in prompts.
         let rewriteIndex = try XCTUnwrap(
             kindPopup.itemArray.firstIndex { $0.representedObject as? String == AITransformKind.rewrite.rawValue }
         )
@@ -717,13 +761,93 @@ final class AIPreviewPanelPresentationTests: XCTestCase {
         _ = kindPopup.target?.perform(kindPopup.action, with: kindPopup)
         XCTAssertEqual(recordedCalls.count, 2)
         XCTAssertEqual(recordedCalls.last?.kind, .rewrite)
+        XCTAssertNil(
+            recordedCalls.last?.instructions,
+            "Built-in kinds must not inherit authored .custom instructions"
+        )
 
+        // Refining a built-in kind with a tone preset must apply only the tone instruction.
+        let formalToneInstruction = "Maintain a formal, authoritative, and professional tone."
+        tonePopup.selectItem(at: 1)
+        _ = tonePopup.target?.perform(tonePopup.action, with: tonePopup)
+        XCTAssertEqual(recordedCalls.count, 3)
+        XCTAssertEqual(recordedCalls.last?.kind, .rewrite)
+        XCTAssertEqual(recordedCalls.last?.instructions, formalToneInstruction)
+
+        // Switching back to Custom merges authored instructions with the active tone, and clearing
+        // the tone restores authored instructions alone.
         let customIndex = try XCTUnwrap(
             kindPopup.itemArray.firstIndex { $0.representedObject as? String == AITransformKind.custom.rawValue }
         )
         kindPopup.selectItem(at: customIndex)
         _ = kindPopup.target?.perform(kindPopup.action, with: kindPopup)
-        XCTAssertEqual(recordedCalls.count, 3)
+        XCTAssertEqual(recordedCalls.count, 4)
+        XCTAssertEqual(recordedCalls.last?.kind, .custom)
+        XCTAssertEqual(
+            recordedCalls.last?.instructions,
+            AIActionSelection.merged(["Translate into haiku", formalToneInstruction])
+        )
+
+        tonePopup.selectItem(at: 0)
+        _ = tonePopup.target?.perform(tonePopup.action, with: tonePopup)
+        XCTAssertEqual(recordedCalls.count, 5)
+        XCTAssertEqual(recordedCalls.last?.kind, .custom)
+        XCTAssertEqual(recordedCalls.last?.instructions, "Translate into haiku")
+    }
+
+    /// When a preview opened with authored `.custom` instructions switches to another kind and
+    /// an async availability promotion rebuilds `kindPopup`, `.custom` must remain at index 0 so
+    /// the user can still return to their authored prompt.
+    func testCustomTransformRetainsCustomInKindMenuWhenAvailabilityPromotes() async throws {
+        LocalizationManager.shared.language = .en
+        let expectedAllKinds = AITransformKind.palette(modelAvailable: true)
+        let probeGate = PreviewStaleProbeGate()
+        var recordedCalls: [(kind: AITransformKind, instructions: String?)] = []
+
+        AIPreviewPanel.present(
+            input: "# Heading\n\n**bold** body",
+            kind: .custom,
+            sourceApp: nil,
+            customInstructions: "Translate into haiku",
+            modelAvailable: false,
+            clipboardWriter: { _ in true },
+            onReplace: { _, _ in XCTFail("Presenting a preview must never replace on its own") },
+            generationRunner: { kind, _, instructions, _, _, _, _ in
+                recordedCalls.append((kind, instructions))
+                return AITransformDiscardHandle.unattached()
+            },
+            availabilityProbe: { await probeGate.wait() }
+        )
+
+        let panel = try openPanel()
+        let (_, kindPopup) = try popups(in: panel)
+        XCTAssertEqual(kindPopup.selectedItem?.representedObject as? String, AITransformKind.custom.rawValue)
+
+        let localIndex = try XCTUnwrap(
+            kindPopup.itemArray.firstIndex { $0.representedObject as? String == AITransformKind.removeMarkdown.rawValue }
+        )
+        kindPopup.selectItem(at: localIndex)
+        _ = kindPopup.target?.perform(kindPopup.action, with: kindPopup)
+        XCTAssertEqual(kindPopup.selectedItem?.representedObject as? String, AITransformKind.removeMarkdown.rawValue)
+
+        await probeGate.resolve(with: .available)
+        let expectedMenuCount = expectedAllKinds.count + 1
+        let deadline = Date().addingTimeInterval(3.0)
+        while kindPopup.itemArray.count != expectedMenuCount, Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+
+        let rebuiltKinds = kindPopup.itemArray.compactMap { $0.representedObject as? String }
+        XCTAssertEqual(
+            rebuiltKinds.first,
+            AITransformKind.custom.rawValue,
+            "Rebuilding kindPopup after availability promotion must retain .custom at index 0"
+        )
+        XCTAssertEqual(rebuiltKinds.count, expectedMenuCount)
+        XCTAssertEqual(kindPopup.selectedItem?.representedObject as? String, AITransformKind.removeMarkdown.rawValue)
+
+        kindPopup.selectItem(at: 0)
+        _ = kindPopup.target?.perform(kindPopup.action, with: kindPopup)
         XCTAssertEqual(recordedCalls.last?.kind, .custom)
         XCTAssertEqual(recordedCalls.last?.instructions, "Translate into haiku")
     }

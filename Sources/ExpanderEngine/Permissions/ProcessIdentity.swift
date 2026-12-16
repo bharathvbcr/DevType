@@ -1,6 +1,16 @@
 import Cocoa
 import Foundation
 
+/// Shared install-state classification for Welcome, Recovery, and the drag companion.
+public enum BundleInstallState: Equatable, Sendable {
+    /// Packaged `.app` installed under `/Applications` or `~/Applications`.
+    case installedAtPreferredPath
+    /// Packaged `.app` running from another location (Downloads, Desktop, DMG, App Translocation, `.build`, etc.).
+    case relocatedAppBundle
+    /// Unpackaged raw binary (e.g. `swift run`).
+    case unpackaged
+}
+
 /// Process identity for TCC: bundle ID, path, cached CDHash, siblings, packaging checks.
 public final class ProcessIdentity {
     public static let shared = ProcessIdentity()
@@ -63,6 +73,11 @@ public final class ProcessIdentity {
     /// (subfolders included). See `isInstalledAtPreferredPath(bundlePath:homeDirectory:)`.
     public var isInstalledAtPreferredPath: Bool {
         Self.isInstalledAtPreferredPath(bundlePath: bundlePath)
+    }
+
+    /// Unified install-state classification for the running process.
+    public var bundleInstallState: BundleInstallState {
+        Self.classifyBundleInstallState(bundlePath: bundlePath)
     }
 
     /// Cached CDHash if already resolved for the current path; nil until async load finishes.
@@ -290,6 +305,32 @@ public final class ProcessIdentity {
         }
     }
 
+    /// Classifies a bundle path into `.installedAtPreferredPath`, `.relocatedAppBundle`,
+    /// or `.unpackaged`.
+    public static func classifyBundleInstallState(
+        bundlePath: String,
+        homeDirectory: String = FileManager.default.homeDirectoryForCurrentUser.path
+    ) -> BundleInstallState {
+        classifyBundleInstallState(
+            isPackaged: isPackagedAppBundle(bundlePath: bundlePath),
+            bundlePath: bundlePath,
+            homeDirectory: homeDirectory
+        )
+    }
+
+    /// Classifies a bundle path with an explicit packaging flag (used by surfaces that inject
+    /// `isPackaged` independently in tests).
+    public static func classifyBundleInstallState(
+        isPackaged: Bool,
+        bundlePath: String,
+        homeDirectory: String = FileManager.default.homeDirectoryForCurrentUser.path
+    ) -> BundleInstallState {
+        guard isPackaged else { return .unpackaged }
+        return isInstalledAtPreferredPath(bundlePath: bundlePath, homeDirectory: homeDirectory)
+            ? .installedAtPreferredPath
+            : .relocatedAppBundle
+    }
+
     public static func normalizedBundlePath(_ path: String) -> String {
         URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
     }
@@ -503,6 +544,20 @@ public final class ProcessIdentity {
     public static func unpackagedBinaryWarning(bundlePath: String) -> String? {
         guard !isPackagedAppBundle(bundlePath: bundlePath) else { return nil }
         return "This process is not a packaged .app (\(bundlePath)). Quit and open \(preferredInstalledAppPath) (or package + ./Scripts/install-app.sh) so TCC can list \(expectedBundleIdentifier)."
+    }
+
+    /// Warning when a packaged `.app` is running outside `/Applications` or `~/Applications`.
+    public static func relocatedAppBundleWarning(
+        bundlePath: String,
+        homeDirectory: String = FileManager.default.homeDirectoryForCurrentUser.path
+    ) -> String? {
+        guard classifyBundleInstallState(
+            bundlePath: bundlePath,
+            homeDirectory: homeDirectory
+        ) == .relocatedAppBundle else {
+            return nil
+        }
+        return "DevType is running from \(bundlePath) instead of \(preferredInstalledAppPath). Move DevType.app to /Applications or ~/Applications and relaunch so macOS permissions stay valid."
     }
 
     /// Warn when both Applications and a `.build` package exist — prefer Applications.
