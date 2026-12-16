@@ -75,6 +75,36 @@ extension SnippetEditorController {
         updateListenButtonState()
     }
 
+    private struct MarkdownPreviewCompilationSnapshot: Sendable {
+        let revision: UInt64
+        let renderWebPreview: Bool
+        let previewMarkdown: String
+        let previewLiteralRanges: [NSRange]
+        let stageRendered: String
+        let isDarkMode: Bool
+        let fontSize: CGFloat
+        let lastTestRunOutput: String?
+        let fillInsText: String?
+    }
+
+    private struct MarkdownPreviewCompilationResult: Sendable {
+        let revision: UInt64
+        let previewHTML: MarkdownRichTextCompiler.PreviewHTMLOutput?
+        let stageText: String
+        let isDarkMode: Bool
+        let fontSize: CGFloat
+        let lastTestRunOutput: String?
+        let fillInsText: String?
+    }
+
+    func cancelPendingPreviewCompilation() {
+        previewRefreshWorkItem?.cancel()
+        previewRefreshWorkItem = nil
+        previewCompilationWorkItem?.cancel()
+        previewCompilationWorkItem = nil
+        previewRevision &+= 1
+    }
+
     func schedulePreviewRefresh() {
         previewRefreshWorkItem?.cancel()
         let workItem = DispatchWorkItem { [weak self] in
@@ -90,8 +120,7 @@ extension SnippetEditorController {
     }
 
     func refreshPreview() {
-        previewRefreshWorkItem?.cancel()
-        previewRefreshWorkItem = nil
+        cancelPendingPreviewCompilation()
 
         if let aiKind = selectedAITransformKind {
             let kindName = loc.s(aiKind.localizationKey)
@@ -140,38 +169,93 @@ extension SnippetEditorController {
         let resolved = MacroParser.resolveNested(source, lookup: lookup)
         let fillCount = MacroParser.fillFields(in: MacroParser.parse(resolved)).count
         let stageRendered = MacroPreview.render(resolved)
-        let stageText: String
-        if isMarkdownMode {
-            if isMarkdownPreviewActive {
-                let previewInput = resolveMarkdownPreviewInput(
-                    for: source,
-                    preResolvedStage: stageRendered,
-                    lookup: lookup
-                )
-                let preview = MarkdownRichTextCompiler.compilePreviewHTML(
-                    previewInput.markdown,
-                    literalRanges: previewInput.literalRanges
-                )
-                markdownPreviewController.update(
-                    html: preview.html,
-                    plainText: preview.plainText,
-                    isDarkMode: isDarkPreviewAppearance,
-                    fontSize: DevTypeTheme.font(.callout).pointSize
-                )
-                if previewInput.literalRanges.isEmpty, previewInput.markdown == stageRendered {
+        let fillInsText = fillCount > 0 ? loc.s("editor.fillins", fillCount) : nil
+        guard isMarkdownMode else {
+            stage.updatePreview(
+                lastTestRunOutput ?? stageRendered,
+                fillInsText: fillInsText
+            )
+            return
+        }
+
+        let renderWebPreview = isMarkdownPreviewActive
+        let previewInput: (markdown: String, literalRanges: [NSRange])
+        if renderWebPreview {
+            previewInput = resolveMarkdownPreviewInput(
+                for: source,
+                preResolvedStage: stageRendered,
+                lookup: lookup
+            )
+        } else {
+            previewInput = (stageRendered, [])
+        }
+
+        let snapshot = MarkdownPreviewCompilationSnapshot(
+            revision: previewRevision,
+            renderWebPreview: renderWebPreview,
+            previewMarkdown: previewInput.markdown,
+            previewLiteralRanges: previewInput.literalRanges,
+            stageRendered: stageRendered,
+            isDarkMode: isDarkPreviewAppearance,
+            fontSize: DevTypeTheme.font(.callout).pointSize,
+            lastTestRunOutput: lastTestRunOutput,
+            fillInsText: fillInsText
+        )
+        let htmlCompiler = compilePreviewHTML
+        let plainTextCompiler = compilePreviewPlainText
+
+        let workItem = DispatchWorkItem { [weak self] in
+            let compiledHTML: MarkdownRichTextCompiler.PreviewHTMLOutput?
+            let stageText: String
+            if snapshot.renderWebPreview {
+                let preview = htmlCompiler(snapshot.previewMarkdown, snapshot.previewLiteralRanges)
+                compiledHTML = preview
+                if snapshot.previewLiteralRanges.isEmpty, snapshot.previewMarkdown == snapshot.stageRendered {
                     stageText = preview.plainText
                 } else {
-                    stageText = MarkdownRichTextCompiler.compilePlainText(stageRendered)
+                    stageText = plainTextCompiler(snapshot.stageRendered)
                 }
             } else {
-                stageText = MarkdownRichTextCompiler.compilePlainText(stageRendered)
+                compiledHTML = nil
+                stageText = plainTextCompiler(snapshot.stageRendered)
             }
-        } else {
-            stageText = stageRendered
+
+            let result = MarkdownPreviewCompilationResult(
+                revision: snapshot.revision,
+                previewHTML: compiledHTML,
+                stageText: stageText,
+                isDarkMode: snapshot.isDarkMode,
+                fontSize: snapshot.fontSize,
+                lastTestRunOutput: snapshot.lastTestRunOutput,
+                fillInsText: snapshot.fillInsText
+            )
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated {
+                    self?.applyCompiledMarkdownPreview(result)
+                }
+            }
+        }
+        previewCompilationWorkItem = workItem
+        previewCompilationQueue.async(execute: workItem)
+    }
+
+    private func applyCompiledMarkdownPreview(_ result: MarkdownPreviewCompilationResult) {
+        guard previewRevision == result.revision else { return }
+        previewCompilationWorkItem = nil
+        guard selectedAITransformKind == nil, !hasImage, !(plainChip?.isOn ?? true) else { return }
+
+        if let previewHTML = result.previewHTML, isMarkdownPreviewActive {
+            markdownPreviewController.update(
+                html: previewHTML.html,
+                plainText: previewHTML.plainText,
+                isDarkMode: result.isDarkMode,
+                fontSize: result.fontSize
+            )
         }
         stage.updatePreview(
-            lastTestRunOutput ?? stageText,
-            fillInsText: fillCount > 0 ? loc.s("editor.fillins", fillCount) : nil
+            result.lastTestRunOutput ?? result.stageText,
+            fillInsText: result.fillInsText
         )
+        onMarkdownPreviewApplied?(result.revision)
     }
 }

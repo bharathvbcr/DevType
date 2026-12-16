@@ -83,8 +83,7 @@ extension SnippetEditorController {
     }
 
     func tearDownMarkdownPreview() {
-        previewRefreshWorkItem?.cancel()
-        previewRefreshWorkItem = nil
+        cancelPendingPreviewCompilation()
         markdownPreviewController.tearDown()
     }
 
@@ -94,6 +93,7 @@ extension SnippetEditorController {
         markdownBarRule?.isHidden = !showMarkdown
         markdownBarHeightConstraint?.constant = showMarkdown ? max(28, ThemeEngine.shared.snapshot.scaled(28)) : 0
         if !showMarkdown {
+            cancelPendingPreviewCompilation()
             if isMarkdownPreviewActive {
                 isMarkdownPreviewActive = false
                 applyMarkdownPreviewVisibility()
@@ -111,8 +111,10 @@ extension SnippetEditorController {
         markdownPreviewView.isHidden = !showPreview
         replacementScroll?.isHidden = showPreview
         if showPreview {
+            _ = markdownPreviewController.ensureWebView()
             refreshPreview()
         } else if plainChip?.isOn ?? true {
+            cancelPendingPreviewCompilation()
             markdownPreviewController.tearDown()
         }
         rebuildKeyViewLoop()

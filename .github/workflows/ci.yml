@@ -282,6 +282,48 @@ jobs:
           retention-days: 30
           if-no-files-found: warn
 
+  benchmark-markdown:
+    name: Release benchmarks (macOS 26, Markdown gate)
+    runs-on: macos-26
+    timeout-minutes: 15
+    # Blocking pure-release Markdown benchmark gate on pull requests, main pushes,
+    # release workflow_call, and manual dispatch. Decoupled from provisional non-Markdown
+    # metrics in benchmark-pr and benchmark so Markdown and Mermaid regressions fail CI.
+    if: >-
+      github.event_name == 'pull_request' ||
+      github.event_name == 'workflow_call' ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Toolchain and build cache
+        uses: ./.github/actions/swift-build-cache
+        with:
+          runner: macos-26
+
+      - name: Run Markdown release benchmark gate
+        run: >-
+          python3 ./Scripts/run-benchmark-gate.py
+          --tier markdown
+          --baseline docs/benchmarks/hosted-macos-26-baseline.json
+          --output .build/benchmark-report-markdown.json
+          --strict-new
+          --max-retries 1
+          --markdown-summary "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload Markdown benchmark report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: benchmark-report-macos-26-markdown
+          path: .build/benchmark-report-markdown.json
+          retention-days: 30
+          if-no-files-found: warn
+
   resource-metrics-filter:
     name: Detect runtime paths for XCTMetric
     if: github.event_name == 'pull_request'

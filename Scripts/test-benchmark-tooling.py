@@ -410,6 +410,171 @@ class HostedBenchmarkJobTests(unittest.TestCase):
         self.assertIn("--strict-new", full_body)
         self.assertIn("--max-retries 1", full_body)
 
+    def test_blocking_markdown_benchmark_job_is_decoupled_from_advisory_jobs(self) -> None:
+        ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        md_body = ci.split("\n  benchmark-markdown:\n", 1)[1].split("\n  resource-metrics-filter:\n", 1)[0]
+        md_header = md_body.split("\n    steps:\n", 1)[0]
+        self.assertIn("runs-on: macos-26", md_header)
+        self.assertIn("timeout-minutes: 15", md_header)
+        self.assertNotIn("continue-on-error: true", md_body)
+        self.assertIn("github.event_name == 'pull_request'", md_header)
+        self.assertIn("github.event_name == 'workflow_call'", md_header)
+        self.assertIn("github.event_name == 'workflow_dispatch'", md_header)
+        self.assertIn("(github.event_name == 'push' && github.ref == 'refs/heads/main')", md_header)
+        self.assertIn("uses: ./.github/actions/swift-build-cache", md_body)
+        self.assertIn("--tier markdown", md_body)
+        self.assertIn("--baseline docs/benchmarks/hosted-macos-26-baseline.json", md_body)
+        self.assertIn("--output .build/benchmark-report-markdown.json", md_body)
+        self.assertIn("--strict-new", md_body)
+        self.assertIn("--max-retries 1", md_body)
+
+    def test_hosted_baseline_contains_all_six_non_provisional_markdown_metrics(self) -> None:
+        baseline = json.loads(HOSTED_BASELINE_PATH.read_text(encoding="utf-8"))
+        metrics = baseline["metrics"]
+        expected_ids = (
+            "markdown.single_doc_compile",
+            "markdown.large_doc_preview",
+            "markdown.large_doc_preview_html",
+            "markdown.docs_corpus_preview_41",
+            "markdown.docs_corpus_preview_html_42",
+            "markdown.webview_mermaid_preview_render",
+        )
+        markdown_entries = {
+            mid: entry
+            for mid, entry in metrics.items()
+            if entry.get("suite") == "MarkdownCompilerBenchmarkTests"
+        }
+        self.assertEqual(set(markdown_entries.keys()), set(expected_ids))
+        for metric_id in expected_ids:
+            entry = markdown_entries[metric_id]
+            self.assertNotIn("provisional", entry, f"{metric_id} must be non-provisional on macos-26")
+            self.assertGreater(entry["baseline_ms"], 0)
+            self.assertGreaterEqual(entry["ceiling_ms"], entry["baseline_ms"])
+            self.assertIn("noise_floor_ms", entry)
+            self.assertIn("macos-26", entry["provenance"])
+
+    def test_markdown_tier_gate_runs_six_metrics_and_blocks_regressions(self) -> None:
+        baseline = json.loads(HOSTED_BASELINE_PATH.read_text(encoding="utf-8"))
+        md_metrics = {
+            mid: {
+                "suite": entry["suite"],
+                "measured_ms": entry["baseline_ms"],
+                "ceiling_ms": entry["ceiling_ms"],
+            }
+            for mid, entry in baseline["metrics"].items()
+            if entry["suite"] == "MarkdownCompilerBenchmarkTests"
+        }
+        self.assertEqual(len(md_metrics), 6)
+
+        with tempfile.TemporaryDirectory(prefix="devtype-bench-md-tier-") as tmp:
+            tmp_dir = Path(tmp)
+            pass_runner = tmp_dir / "pass-runner.sh"
+            pass_payload = json.dumps(
+                {
+                    "schema_version": 1,
+                    "configuration": "release",
+                    "tier": "markdown",
+                    "executed_tests": 6,
+                    "suites": ["MarkdownCompilerBenchmarkTests"],
+                    "metrics": md_metrics,
+                }
+            )
+            pass_runner.write_text(
+                "#!/usr/bin/env bash\n"
+                "set -euo pipefail\n"
+                'OUT=""; TIER=""\n'
+                'while [[ $# -gt 0 ]]; do\n'
+                '  case "$1" in\n'
+                '    --output) OUT="$2"; shift 2 ;;\n'
+                '    --tier) TIER="$2"; shift 2 ;;\n'
+                '    *) shift ;;\n'
+                '  esac\n'
+                'done\n'
+                '[[ "${TIER}" == "markdown" ]] || exit 99\n'
+                f"cat <<'JSON' > \"${{OUT}}\"\n{pass_payload}\nJSON\n",
+                encoding="utf-8",
+            )
+            pass_runner.chmod(0o755)
+
+            out_pass = tmp_dir / "benchmark-report-markdown.json"
+            pass_res = subprocess.run(
+                [
+                    "python3",
+                    str(GATE_SCRIPT),
+                    "--tier",
+                    "markdown",
+                    "--baseline",
+                    str(HOSTED_BASELINE_PATH),
+                    "--output",
+                    str(out_pass),
+                    "--runner-script",
+                    str(pass_runner),
+                    "--strict-new",
+                    "--max-retries",
+                    "1",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=15,
+            )
+            self.assertEqual(pass_res.returncode, 0, pass_res.stdout + pass_res.stderr)
+            self.assertIn("6 metrics verified", pass_res.stdout)
+
+            # Simulate a regression in compilePreviewHTML: gate must fail non-zero after retry.
+            regressed_metrics = {k: dict(v) for k, v in md_metrics.items()}
+            regressed_metrics["markdown.large_doc_preview_html"]["measured_ms"] = 200.0
+            fail_payload = json.dumps(
+                {
+                    "schema_version": 1,
+                    "configuration": "release",
+                    "tier": "markdown",
+                    "executed_tests": 6,
+                    "suites": ["MarkdownCompilerBenchmarkTests"],
+                    "metrics": regressed_metrics,
+                }
+            )
+            fail_runner = tmp_dir / "fail-runner.sh"
+            fail_runner.write_text(
+                "#!/usr/bin/env bash\n"
+                "set -euo pipefail\n"
+                'OUT=""\n'
+                'while [[ $# -gt 0 ]]; do\n'
+                '  case "$1" in\n'
+                '    --output) OUT="$2"; shift 2 ;;\n'
+                '    *) shift ;;\n'
+                '  esac\n'
+                'done\n'
+                f"cat <<'JSON' > \"${{OUT}}\"\n{fail_payload}\nJSON\n",
+                encoding="utf-8",
+            )
+            fail_runner.chmod(0o755)
+
+            fail_res = subprocess.run(
+                [
+                    "python3",
+                    str(GATE_SCRIPT),
+                    "--tier",
+                    "markdown",
+                    "--baseline",
+                    str(HOSTED_BASELINE_PATH),
+                    "--output",
+                    str(tmp_dir / "benchmark-report-markdown-fail.json"),
+                    "--runner-script",
+                    str(fail_runner),
+                    "--strict-new",
+                    "--max-retries",
+                    "1",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=15,
+            )
+            self.assertEqual(fail_res.returncode, 1, fail_res.stdout + fail_res.stderr)
+            self.assertIn("markdown.large_doc_preview_html", fail_res.stdout)
+            self.assertIn("after bounded single retry", fail_res.stderr)
+
     def test_calibration_workflow_opens_pr_and_never_auto_merges(self) -> None:
         workflow = (ROOT / ".github/workflows/calibrate-benchmarks.yml").read_text(encoding="utf-8")
         self.assertIn("workflow_dispatch:", workflow)
@@ -1135,8 +1300,8 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             calibrated = json.loads(out_path.read_text(encoding="utf-8"))
-            # 48 rows from #367's calibration plus #364's three provisional rows.
-            self.assertEqual(len(baseline["metrics"]), 51)
+            # 48 rows from #367's calibration, 3 provisional rows from #364, plus 3 Markdown preview/Mermaid rows.
+            self.assertEqual(len(baseline["metrics"]), 54)
             self.assertEqual(len(calibrated["metrics"]), len(baseline["metrics"]))
             self.assertTrue(calibrated["calibration"]["pure_release"])
             self.assertEqual(calibrated["calibration"]["sample_count"], 5)
