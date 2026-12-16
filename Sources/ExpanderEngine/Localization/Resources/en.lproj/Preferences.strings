@@ -97,6 +97,7 @@
 "prefs.snippets.library.done.body" = "Now using:\n%@";
 "prefs.snippets.library.done.backup" = "A backup was saved to:\n%@";
 "prefs.snippets.library.done.images" = "Copied %d image attachment(s) to the new location.";
+"prefs.snippets.library.done.secretSyncVaultLocked" = "This package contains an encrypted secret sync vault. Unlock it with Touch ID and your sync passphrase to reconcile secrets onto this Mac.";
 "prefs.snippets.library.failed.title" = "Could Not Change Library Location";
 "prefs.snippets.library.progress.title" = "Updating Library Location";
 "prefs.snippets.library.progress.preflight" = "Checking library health…";
@@ -123,6 +124,7 @@
 "prefs.snippets.restore.reveal" = "Show Backups";
 "prefs.snippets.restore.done.title" = "Library Restored";
 "prefs.snippets.restore.done.body" = "Restored from the backup taken %@.";
+"prefs.snippets.restore.done.omittedSecrets" = "%d secret snippet(s) were not restored because their values were deleted.";
 "prefs.snippets.restore.failed.title" = "Could Not Restore the Library";
 "prefs.snippets.restore.kind.save" = "before an edit";
 "prefs.snippets.restore.kind.pre-overwrite" = "before Replace with Defaults";
@@ -453,6 +455,13 @@
 "prefs.voice.speech.hint" = "Configure the local macOS voice and speaking cadence for on-device speech output. Nothing is sent over the network.";
 "prefs.voice.speech.voice" = "Voice";
 "prefs.voice.speech.voice.systemDefault" = "System Default";
+"prefs.voice.speech.voice.unavailableItem" = "%@ (Not Installed)";
+"prefs.voice.speech.unavailable.notice" = "Synced voice “%@” is not installed on this Mac. Playback will use System Default until you choose a local voice or switch all Macs.";
+"prefs.voice.speech.unavailable.useLocalDefault" = "Use System Default on This Mac";
+"prefs.voice.speech.unavailable.switchAllMacs" = "Switch All Macs to System Default";
+"prefs.voice.speech.localOverride.notice" = "Using a local voice override on this Mac.";
+"prefs.voice.speech.localOverride.noticeWithSynced" = "This Mac is using a local voice override instead of synced voice “%@”.";
+"prefs.voice.speech.localOverride.clear" = "Follow Synced Voice";
 "prefs.voice.speech.section.novelty" = "Novelty Voices";
 "prefs.voice.speech.quality.enhanced" = "Enhanced";
 "prefs.voice.speech.quality.premium" = "Premium";

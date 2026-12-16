@@ -8,6 +8,7 @@
 "menu.stopSpeaking" = "말하기 중지";
 "menu.requireTouchID" = "%@ 요구";
 "menu.requireTouchID.generic" = "인증 요구";
+"menu.lockSecretsNow" = "비밀 지금 잠그기";
 "menu.searchSecrets" = "비밀 검색…";
 "menu.searchSecrets.placeholder" = "복사할 비밀 검색…";
 "menu.copySecret.empty" = "비밀이 없습니다";

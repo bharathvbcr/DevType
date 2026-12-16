@@ -8,6 +8,7 @@
 "menu.stopSpeaking" = "読み上げを停止";
 "menu.requireTouchID" = "%@ を要求";
 "menu.requireTouchID.generic" = "認証を要求";
+"menu.lockSecretsNow" = "シークレットを今すぐロック";
 "menu.searchSecrets" = "シークレットを検索…";
 "menu.searchSecrets.placeholder" = "コピーするシークレットを検索…";
 "menu.copySecret.empty" = "シークレットはありません";
