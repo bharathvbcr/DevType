@@ -149,6 +149,15 @@ final class AIPreviewWordDiffTests: XCTestCase {
         let standardInsertBG = try XCTUnwrap(
             standard.attribute(.backgroundColor, at: standardNS.range(of: "gamma").location, effectiveRange: nil) as? NSColor
         )
+        // The diff tints are dynamic catalog colors that read the contrast preference when they
+        // resolve, so resolve the standard ones now, before the overrides change.
+        var standardResolved: [NSAppearance.Name: (delete: CGFloat, insert: CGFloat)] = [:]
+        for appearance: NSAppearance.Name in [.aqua, .darkAqua] {
+            standardResolved[appearance] = (
+                try resolvedSRGB(standardDeleteBG, appearance: appearance).a,
+                try resolvedSRGB(standardInsertBG, appearance: appearance).a
+            )
+        }
 
         DevTypeAccessibility.differentiateWithoutColorOverride = true
         DevTypeAccessibility.increaseContrastOverride = true
@@ -163,13 +172,12 @@ final class AIPreviewWordDiffTests: XCTestCase {
         let highContrastDeleteBG = try XCTUnwrap(betaAttrs[.backgroundColor] as? NSColor)
         let highContrastInsertBG = try XCTUnwrap(gammaAttrs[.backgroundColor] as? NSColor)
         for appearance: NSAppearance.Name in [.aqua, .darkAqua] {
-            let stdDelete = try resolvedSRGB(standardDeleteBG, appearance: appearance)
+            let std = try XCTUnwrap(standardResolved[appearance])
             let hcDelete = try resolvedSRGB(highContrastDeleteBG, appearance: appearance)
-            XCTAssertGreaterThan(hcDelete.a, stdDelete.a, "High-contrast delete tint must be stronger in \(appearance.rawValue)")
+            XCTAssertGreaterThan(hcDelete.a, std.delete, "High-contrast delete tint must be stronger in \(appearance.rawValue)")
 
-            let stdInsert = try resolvedSRGB(standardInsertBG, appearance: appearance)
             let hcInsert = try resolvedSRGB(highContrastInsertBG, appearance: appearance)
-            XCTAssertGreaterThan(hcInsert.a, stdInsert.a, "High-contrast insert tint must be stronger in \(appearance.rawValue)")
+            XCTAssertGreaterThan(hcInsert.a, std.insert, "High-contrast insert tint must be stronger in \(appearance.rawValue)")
         }
     }
 
