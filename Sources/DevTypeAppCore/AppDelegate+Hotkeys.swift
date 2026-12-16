@@ -299,19 +299,27 @@ extension AppDelegate {
     }
 
     func speakAdmittedSelection(_ resolved: SelectionReader.Result) {
-        switch speechAdmissionGate.validate(selection: resolved) {
-        case .success(let validatedText):
-            guard !SelectionReader.isBlankSelection(validatedText) else { return }
-            // This check only decides the toast. The coordinator's speak(selection:) re-validates
-            // the same result and is what actually refuses a concealed or secure-input selection.
-            speechController.speak(selection: resolved)
-        case .failure(.emptyText):
-            return
-        case .failure(let failure):
-            speakSelectionToastPresenter(
-                loc.s(failure.localizationKey),
-                "exclamationmark.triangle.fill"
-            )
+        let generation = speechSelectionGeneration
+        let gate = speechAdmissionGate
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let validation = gate.validate(selection: resolved)
+            DispatchQueue.main.async {
+                guard let self, self.speechSelectionGeneration == generation else { return }
+                switch validation {
+                case .success(let validatedText):
+                    guard !SelectionReader.isBlankSelection(validatedText) else { return }
+                    // This check only decides the toast. The coordinator's speak(selection:) re-validates
+                    // the same result and is what actually refuses a concealed or secure-input selection.
+                    self.speechController.speak(selection: resolved)
+                case .failure(.emptyText):
+                    return
+                case .failure(let failure):
+                    self.speakSelectionToastPresenter(
+                        self.loc.s(failure.localizationKey),
+                        "exclamationmark.triangle.fill"
+                    )
+                }
+            }
         }
     }
 

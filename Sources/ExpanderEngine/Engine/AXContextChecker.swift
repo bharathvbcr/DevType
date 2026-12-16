@@ -975,6 +975,79 @@ public final class AXContextChecker {
         return false
     }
 
+    /// Accessibility roles and subroles that identify a focused password or secure text field.
+    public static let secureFieldRoles: Set<String> = [
+        "AXSecureTextField",
+        "AXSecureTextArea"
+    ]
+
+    /// Pure policy for speech admission: returns `true` only when Accessibility is trusted,
+    /// a focused element is available, and its role or subrole identifies a secure text field.
+    /// Untrusted Accessibility and missing focus return `false` so speech previews and clipboard
+    /// fallback captures are not falsely blocked (OS Secure Event Input is checked separately).
+    public static func isFocusedElementKnownSecurePolicy(
+        axTrusted: Bool,
+        focusedElementAvailable: Bool,
+        role: String?,
+        subrole: String?
+    ) -> Bool {
+        guard axTrusted, focusedElementAvailable else { return false }
+        if let role, secureFieldRoles.contains(role) {
+            return true
+        }
+        if let subrole, secureFieldRoles.contains(subrole) {
+            return true
+        }
+        return false
+    }
+
+    /// True only when a focused element is positively identified as `AXSecureTextField` or
+    /// `AXSecureTextArea` by role or subrole.
+    ///
+    /// Unlike `isFocusedElementSecure(element:)`, untrusted Accessibility and missing focus
+    /// return `false` so speech synthesis previews and clipboard-fallback captures remain
+    /// usable while focused password fields are still blocked.
+    public func isFocusedElementKnownSecure(element: AXUIElement? = nil) -> Bool {
+        let axElement: AXUIElement
+        if let element {
+            axElement = element
+        } else {
+            guard isProcessTrusted(),
+                  let fetched = queryFocusedElement(allowTimeoutRetry: false).element else {
+                return false
+            }
+            axElement = fetched
+        }
+
+        var roleRef: CFTypeRef?
+        var role: String?
+        if AXUIElementCopyAttributeValue(axElement, kAXRoleAttribute as CFString, &roleRef) == .success {
+            role = roleRef as? String
+        }
+
+        if Self.isFocusedElementKnownSecurePolicy(
+            axTrusted: true,
+            focusedElementAvailable: true,
+            role: role,
+            subrole: nil
+        ) {
+            return true
+        }
+
+        var subroleRef: CFTypeRef?
+        var subrole: String?
+        if AXUIElementCopyAttributeValue(axElement, kAXSubroleAttribute as CFString, &subroleRef) == .success {
+            subrole = subroleRef as? String
+        }
+
+        return Self.isFocusedElementKnownSecurePolicy(
+            axTrusted: true,
+            focusedElementAvailable: true,
+            role: role,
+            subrole: subrole
+        )
+    }
+
     /// Active CJK / IME marked text — fail-closed when AX/focus unavailable.
     public func hasActiveIMEMarkedText(element: AXUIElement? = nil) -> Bool {
         let axElement: AXUIElement
