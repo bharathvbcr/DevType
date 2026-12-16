@@ -11,15 +11,24 @@ extension SnippetEditorController {
         let effective = effectiveTriggerForDraft(rawTrigger: raw)
         let displayTrigger = effective.isEmpty ? raw : effective
         let isRegex = regexChip?.isOn ?? false
-        let isParameterized = !isRegex && ParameterizedTriggerParser.containsPlaceholderSyntax(effective)
-        refreshAliasSectionVisibility(isAllowed: !isRegex && !isParameterized)
+        let evaluation = evaluateTriggerAuthoring()
+        refreshAliasSectionVisibility(isAllowed: Self.allowsTriggerAliases(
+            isRegexTrigger: isRegex,
+            isParameterizedTrigger: evaluation.isParameterizedTrigger
+        ))
         refreshDelimiterModePopup()
         let effectiveMode = effectiveDelimiterModeForDraft()
         let effectiveSet = effectiveDelimiterSetForDraft()
         stage.updateTrigger(displayTrigger, delimiterMode: effectiveMode, delimiterSet: effectiveSet)
         guideView?.update(trigger: displayTrigger, requireWordBoundary: effectiveMode.requiresDelimiter)
-        dispatch(.triggerEvaluated(evaluateTriggerValidation()))
+        dispatch(.triggerEvaluated(evaluateTriggerAuthoring().validation))
         rebuildKeyViewLoop()
+    }
+
+    /// The one rule for whether a draft keeps aliases. The alias strip is hidden and the save
+    /// drops aliases under exactly the same evaluation, so what the user sees is what is saved.
+    static func allowsTriggerAliases(isRegexTrigger: Bool, isParameterizedTrigger: Bool) -> Bool {
+        !isRegexTrigger && !isParameterizedTrigger
     }
 
     // MARK: - Trigger aliases

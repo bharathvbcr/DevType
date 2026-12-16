@@ -54,9 +54,10 @@ extension SnippetEditorController {
         // regex quantifiers, so brace syntax never makes a regex trigger parameterized.
         snippet.isRegexTrigger = regexChip.isOn
         snippet.isParameterizedTrigger = triggerEvaluation.isParameterizedTrigger
-        snippet.triggerAliases = (snippet.isRegexTrigger || snippet.isParameterizedTrigger)
-            ? []
-            : currentTriggerAliases
+        snippet.triggerAliases = Self.allowsTriggerAliases(
+            isRegexTrigger: snippet.isRegexTrigger,
+            isParameterizedTrigger: snippet.isParameterizedTrigger
+        ) ? currentTriggerAliases : []
 
         // Tags are rebuilt from the chips rather than appended to, so switching one off
         // actually removes it. Suggestions are then normalized against what survived, so an
