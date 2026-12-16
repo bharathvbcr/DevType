@@ -392,11 +392,17 @@
 "permission.dragCompanion.relocated.instruction" = "DevType は /Applications または ~/Applications の外から実行されています。macOS の権限を有効に保つため、ドラッグする前に DevType.app を /Applications または ~/Applications に移動して再起動してください。";
 "permission.dragCompanion.status.waiting.accessibility" = "アクセシビリティを待機中…";
 "permission.dragCompanion.status.waiting.inputMonitoring" = "入力監視を待機中…";
+"permission.dragCompanion.status.dragging" = "DevType.app をドラッグ中…";
+"permission.dragCompanion.status.dropped" = "ドロップしました — 権限を確認中…";
+"permission.dragCompanion.status.dragCancelled" = "ドラッグをキャンセルしました — 一覧へドラッグしてみてください";
 "permission.dragCompanion.status.granted.accessibility" = "アクセシビリティが許可されました";
 "permission.dragCompanion.status.granted.inputMonitoring" = "入力監視が許可されました";
 "permission.dragCompanion.status.unpackaged" = "/Applications にインストール";
 "permission.dragCompanion.status.relocated" = "/Applications にインストール";
+"permission.dragCompanion.status.relocateFailed" = "アプリを移動できませんでした";
 "permission.dragCompanion.granted.instruction" = "権限が有効になりました。補助パネルを閉じています…";
+"permission.dragCompanion.moveToApplications" = "アプリケーションに移動して再起動";
+"permission.dragCompanion.movingToApplications" = "アプリケーションに移動中…";
 "permission.dragCompanion.revealInFinder" = "Finder で表示";
 "permission.dragCompanion.copyAppPath" = "アプリのパスをコピー";
 "permission.dragCompanion.copiedAppPath" = "アプリのパスをコピーしました";
