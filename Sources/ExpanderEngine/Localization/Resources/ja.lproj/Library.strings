@@ -31,6 +31,7 @@
 "secrets.ax.vaultUnlocked" = "シークレットボールトのロックを %@ 秒間解除しました。";
 "secrets.ax.vaultLocked" = "シークレットボールトがロックされました。";
 "secrets.protection.title" = "ボールト保護";
+"secrets.protection.lockNow" = "今すぐロック";
 "secrets.protection.openPreferences" = "環境設定を開く…";
 "secrets.setup.title" = "ボールトのセットアップを完了";
 "secrets.setup.step.biometry" = "1. %@ 保護をオンにする";

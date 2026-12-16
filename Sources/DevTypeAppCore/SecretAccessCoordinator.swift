@@ -32,6 +32,7 @@ final class SecretAccessCoordinator {
     typealias ExpiryScheduler = (TimeInterval, @escaping () -> Void) -> () -> Void
 
     private let gate: BiometricGate
+    private let accessibilityCoordinator: SecretVaultAccessibilityCoordinator
     private let clock: () -> Date
     private let scheduleExpiry: ExpiryScheduler
     private let resolver: Resolver
@@ -41,9 +42,12 @@ final class SecretAccessCoordinator {
     private var gateObserverToken: UUID?
     private var cancelPendingExpiry: (() -> Void)?
     private var lockObservers: [UUID: () -> Void] = [:]
+    private var isResolvingSecret = false
+    private var resolvingObservers: [UUID: (Bool) -> Void] = [:]
 
     init(
         gate: BiometricGate = .shared,
+        accessibilityCoordinator: SecretVaultAccessibilityCoordinator = .shared,
         clock: @escaping () -> Date = Date.init,
         scheduleExpiry: @escaping ExpiryScheduler = SecretAccessCoordinator.defaultScheduleExpiry,
         resolver: @escaping Resolver = SecretAccessCoordinator.defaultResolve,
@@ -51,6 +55,7 @@ final class SecretAccessCoordinator {
         offerSecretMigration: SecretMigrationHandler? = nil
     ) {
         self.gate = gate
+        self.accessibilityCoordinator = accessibilityCoordinator
         self.clock = clock
         self.scheduleExpiry = scheduleExpiry
         self.resolver = resolver
@@ -105,9 +110,37 @@ final class SecretAccessCoordinator {
         lock.unlock()
     }
 
+    /// True while a secret resolution (including biometric authentication or recovery) is in flight.
+    var isResolving: Bool {
+        lock.lock()
+        let resolving = isResolvingSecret
+        lock.unlock()
+        return resolving
+    }
+
+    /// Registers a main-thread observer notified whenever secret resolution begins or finishes.
+    @discardableResult
+    func addResolvingObserver(_ observer: @escaping (Bool) -> Void) -> UUID {
+        let token = UUID()
+        lock.lock()
+        resolvingObservers[token] = observer
+        lock.unlock()
+        return token
+    }
+
+    func removeResolvingObserver(_ token: UUID) {
+        lock.lock()
+        resolvingObservers.removeValue(forKey: token)
+        lock.unlock()
+    }
+
     /// Resolves a snippet through `SecretMenuFlow.resolve` (or the injected test resolver) and,
     /// when `allowInteractiveRecovery` is `true`, routes `.keychainLocked` and
     /// `.migrationRequired` through the configured recovery closures and retries automatically.
+    ///
+    /// Overlapping secret requests are deduplicated so at most one biometric authentication runs
+    /// at a time. Returns `false` when dropped as a duplicate of an in-flight secret resolution.
+    @discardableResult
     func resolve(
         _ snippet: SnippetModel,
         clipboardText: String? = nil,
@@ -116,7 +149,53 @@ final class SecretAccessCoordinator {
         loc: LocalizationManager = .shared,
         allowInteractiveRecovery: Bool = true,
         completion: @escaping (Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>) -> Void
-    ) {
+    ) -> Bool {
+        if snippet.isSecret {
+            lock.lock()
+            if isResolvingSecret {
+                lock.unlock()
+                return false
+            }
+            isResolvingSecret = true
+            lock.unlock()
+            notifyResolvingObservers(true)
+
+            if case .locked = gate.lockState() {
+                accessibilityCoordinator.announceAuthStarted()
+            }
+
+            let finishLock = NSLock()
+            var finished = false
+            let finish: (Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>) -> Void = { [weak self] result in
+                finishLock.lock()
+                let shouldFinish = !finished
+                finished = true
+                finishLock.unlock()
+                guard shouldFinish else { return }
+
+                if let self {
+                    self.lock.lock()
+                    self.isResolvingSecret = false
+                    self.lock.unlock()
+                    self.notifyResolvingObservers(false)
+                }
+                completion(result)
+            }
+
+            resolveWithRecoveryTracking(
+                snippet,
+                clipboardText: clipboardText,
+                lookup: lookup,
+                renderContext: renderContext,
+                loc: loc,
+                allowInteractiveRecovery: allowInteractiveRecovery,
+                attemptedUnlock: false,
+                attemptedMigration: false,
+                completion: finish
+            )
+            return true
+        }
+
         resolveWithRecoveryTracking(
             snippet,
             clipboardText: clipboardText,
@@ -128,6 +207,7 @@ final class SecretAccessCoordinator {
             attemptedMigration: false,
             completion: completion
         )
+        return true
     }
 
     /// Invokes the configured unlock or migration doorway for a recoverable failure and reports
@@ -320,6 +400,23 @@ final class SecretAccessCoordinator {
         let deliver = {
             for observer in observers {
                 observer()
+            }
+        }
+        if Thread.isMainThread {
+            deliver()
+        } else {
+            DispatchQueue.main.async(execute: deliver)
+        }
+    }
+
+    private func notifyResolvingObservers(_ resolving: Bool) {
+        lock.lock()
+        let observers = Array(resolvingObservers.values)
+        lock.unlock()
+        guard !observers.isEmpty else { return }
+        let deliver = {
+            for observer in observers {
+                observer(resolving)
             }
         }
         if Thread.isMainThread {

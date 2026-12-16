@@ -16,6 +16,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var secretClipboard: SecretClipboard = .shared
     var clipboardCopyRouter: ClipboardCopyRouter = .shared
     var secretClipboardObserverToken: UUID?
+    var cancelBiometricLockMenuObservers: (() -> Void)?
     var secretAccessCoordinator: SecretAccessCoordinator = .shared
     var secretVaultAccessibilityCoordinator: SecretVaultAccessibilityCoordinator = .shared
     var secretVaultOperationCoordinator: SecretVaultOperationCoordinator = .shared
@@ -234,6 +235,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         preferencesCoordinator.start()
         syncedPreferencesRuntimeCoordinator = preferencesCoordinator
         bindSecretAccessCoordinator()
+        bindBiometricLockMenuObserver()
         _ = secretVaultAccessibilityCoordinator
         wireExpansionUsage()
         wireRepetitionSuggestions()
@@ -434,6 +436,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             secretClipboard.removeObserver(secretClipboardObserverToken)
             self.secretClipboardObserverToken = nil
         }
+        cancelBiometricLockMenuObservers?()
+        cancelBiometricLockMenuObservers = nil
         secretVaultAccessibilityCoordinator.reset()
         secretClipboard.clearIfStillOurs()
         // Likewise an expansion's payload still on the board: AppKit would materialise it at exit

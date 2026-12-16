@@ -31,6 +31,7 @@
 "secrets.ax.vaultUnlocked" = "비밀 보관함이 %@초 동안 잠금 해제되었습니다.";
 "secrets.ax.vaultLocked" = "비밀 보관함이 잠겼습니다.";
 "secrets.protection.title" = "보관함 보호";
+"secrets.protection.lockNow" = "지금 잠그기";
 "secrets.protection.openPreferences" = "환경설정 열기…";
 "secrets.setup.title" = "보관함 설정 완료";
 "secrets.setup.step.biometry" = "1. %@ 보호 켜기";

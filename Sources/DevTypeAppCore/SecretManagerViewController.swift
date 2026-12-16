@@ -352,8 +352,11 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     private var windowCloseObserver: NSObjectProtocol?
     private var vaultHealthObserver: UUID?
     private var vaultCoordinatorObserver: UUID?
+    private var secretAccessResolvingObserver: UUID?
     private var countdownTimer: Timer?
     private var isViewVisible = false
+    private var isCopyingSecret = false
+    private var copyButtonHadFocusBeforeCopy = false
     private var hasCompletedInitialLoad = false
     /// Secrets this window deleted whose removal has not yet been seen by a reload. A reload
     /// clamps the selection only when it is the one that drops one of these rows, so a reload
@@ -362,9 +365,10 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     private var selectionButtons: [NSButton] = []
     private var actionButtons: [NSButton] = []
     private var vaultButtons: [NSButton] = []
-    private var copyButton: NSButton?
+    private var copyButton: CapsuleButton?
     private var exportVaultButton: CapsuleButton?
     private var restoreVaultButton: CapsuleButton?
+    private var actionBarRowView: WrappingActionRowView?
     private let vaultOperationSpinner = NSProgressIndicator()
     private var repairButton: NSButton?
     private let protectionPopoverPresenter = PopoverFocusPresenter()
@@ -399,6 +403,8 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     var vaultOperationSpinnerForTesting: NSProgressIndicator { vaultOperationSpinner }
     var exportVaultButtonForTesting: NSButton? { exportVaultButton }
     var restoreVaultButtonForTesting: NSButton? { restoreVaultButton }
+    var copyButtonForTesting: NSButton? { copyButton }
+    var actionBarRowForTesting: WrappingActionRowView? { actionBarRowView }
     var keyGuardTextForTesting: String { keyGuardBadge.accessibilityValue() as? String ?? "" }
     var clearClipboardButtonForTesting: NSButton { clearClipboardButton }
     var tableViewForTesting: NSTableView { table }
@@ -625,10 +631,6 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         let keyboardHint = DevTypeTheme.makeLabel(loc.s("secrets.keyboard.hint"),
                                                   style: .tiny, color: DevTypeTheme.textTertiary)
 
-        let buttons = NSStackView()
-        buttons.orientation = .horizontal
-        buttons.alignment = .centerY
-        buttons.spacing = 6
         // Symbols match the snippet manager's action bar: the two windows are siblings and should
         // not read as two different apps.
         actionButtons = []
@@ -639,7 +641,6 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
             ("secrets.delete", "trash", #selector(deleteSecret), .destructive)
         ] {
             let button = CapsuleButton(title: loc.s(key), symbol: symbol, style: style, target: self, action: action)
-            buttons.addArrangedSubview(button)
             actionButtons.append(button)
             if key != "secrets.add" { selectionButtons.append(button) }
             if key == "menu.copySecret" { copyButton = button }
@@ -647,10 +648,6 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
             if key == "secrets.add" { button.keyEquivalent = "n"; button.keyEquivalentModifierMask = .command }
             if key == "secrets.edit" { button.keyEquivalent = "e"; button.keyEquivalentModifierMask = .command }
         }
-        let buttonSpacer = NSView()
-        buttonSpacer.translatesAutoresizingMaskIntoConstraints = false
-        buttonSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        buttons.addArrangedSubview(buttonSpacer)
 
         let exportBtn = CapsuleButton(
             title: loc.s("secrets.vault.export"),
@@ -680,16 +677,21 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         vaultOperationSpinner.setAccessibilityLabel(
             SecretVaultOperationCoordinator.State.idle.accessibilityStatus.spinnerLabel(loc: loc)
         )
-        buttons.addArrangedSubview(vaultOperationSpinner)
 
         vaultButtons = [exportBtn, restoreBtn]
-        buttons.addArrangedSubview(exportBtn)
-        buttons.addArrangedSubview(restoreBtn)
 
         keyGuardBadge.identifier = .init("secrets.keyGuard")
         keyGuardBadge.setAccessibilityRole(.staticText)
         keyGuardBadge.setAccessibilityLabel(loc.s("secrets.keyGuard.axLabel"))
-        buttons.addArrangedSubview(keyGuardBadge)
+
+        let buttons = WrappingActionRowView(
+            arrangedSubviews: actionButtons + [vaultOperationSpinner, exportBtn, restoreBtn, keyGuardBadge],
+            horizontalSpacing: 6,
+            verticalSpacing: 8,
+            fallbackWidth: 692
+        )
+        buttons.identifier = .init("secrets.actionBar")
+        actionBarRowView = buttons
 
         clearClipboardButton.title = loc.s("secrets.clearClipboard")
         clearClipboardButton.identifier = .init("secrets.clearClipboard")
@@ -838,12 +840,18 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         vaultCoordinatorObserver = vaultCoordinator.addStateObserver { [weak self] state in
             self?.applyVaultOperationState(state)
         }
+        secretAccessResolvingObserver = secretAccessCoordinator.addResolvingObserver { [weak self] resolving in
+            self?.applyCopyResolvingState(resolving)
+        }
         reload()
         hasCompletedInitialLoad = true
         refreshLockStatus()
         refreshClipboardAction()
         refreshVaultHealthBanner()
         refreshVaultSyncStatus()
+        if secretAccessCoordinator.isResolving {
+            applyCopyResolvingState(true)
+        }
     }
 
     override func viewDidAppear() {
@@ -880,6 +888,9 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         if let windowCloseObserver { notificationCenter.removeObserver(windowCloseObserver) }
         if let vaultHealthObserver { vaultMonitor.removeObserver(vaultHealthObserver) }
         if let vaultCoordinatorObserver { vaultCoordinator.removeStateObserver(vaultCoordinatorObserver) }
+        if let secretAccessResolvingObserver {
+            secretAccessCoordinator.removeResolvingObserver(secretAccessResolvingObserver)
+        }
     }
 
     func setHighlightSetup(_ highlight: Bool) {
@@ -1085,17 +1096,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
 
     private func applyVaultOperationState(_ state: SecretVaultOperationCoordinator.State) {
         let busy = state != .idle
-        let running: Bool
-        if case .running = state {
-            running = true
-        } else {
-            running = false
-        }
-        vaultOperationSpinner.setAccessibilityLabel(
-            state.accessibilityStatus.spinnerLabel(loc: loc)
-        )
-        vaultOperationSpinner.isHidden = !running
-        vaultOperationSpinner.dtBindIndeterminateProgress(isRunning: running)
+        refreshBusySpinner(vaultState: state)
         if busy {
             let disablingButtons: [NSView] = [
                 exportVaultButton,
@@ -1120,6 +1121,64 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         bannerResetButton?.isEnabled = !busy
         enableProtectionButton.isEnabled = !busy
         rebuildKeyViewLoop()
+    }
+
+    private func applyCopyResolvingState(_ resolving: Bool) {
+        guard resolving != isCopyingSecret else { return }
+        if resolving {
+            if let copyButton, let window = copyButton.window, window.firstResponder === copyButton {
+                copyButtonHadFocusBeforeCopy = true
+                vaultAccessibilityCoordinator.restoreFocus(
+                    to: [table, actionButtons.first, search].compactMap { $0 },
+                    whenHiding: copyButton
+                )
+            } else {
+                copyButtonHadFocusBeforeCopy = false
+            }
+            isCopyingSecret = true
+            copyButton?.title = loc.s("secrets.value.authenticating")
+            copyButton?.setSymbol(nil)
+            refreshActions()
+            refreshBusySpinner()
+            rebuildKeyViewLoop()
+        } else {
+            isCopyingSecret = false
+            copyButton?.title = loc.s("menu.copySecret")
+            copyButton?.setSymbol("doc.on.doc")
+            refreshActions()
+            refreshBusySpinner()
+            rebuildKeyViewLoop()
+            if copyButtonHadFocusBeforeCopy {
+                copyButtonHadFocusBeforeCopy = false
+                let candidates: [NSView] = [copyButton, table].compactMap { $0 }
+                vaultAccessibilityCoordinator.restoreFocus(to: candidates)
+            }
+        }
+    }
+
+    private func refreshBusySpinner(vaultState: SecretVaultOperationCoordinator.State? = nil) {
+        let state = vaultState ?? vaultCoordinator.state
+        let vaultRunning: Bool
+        if case .running = state {
+            vaultRunning = true
+        } else {
+            vaultRunning = false
+        }
+        let showSpinner = vaultRunning || isCopyingSecret
+        if vaultRunning {
+            vaultOperationSpinner.setAccessibilityLabel(
+                state.accessibilityStatus.spinnerLabel(loc: loc)
+            )
+        } else if isCopyingSecret {
+            vaultOperationSpinner.setAccessibilityLabel(loc.s("secrets.value.authenticating"))
+        } else {
+            vaultOperationSpinner.setAccessibilityLabel(
+                SecretVaultOperationCoordinator.State.idle.accessibilityStatus.spinnerLabel(loc: loc)
+            )
+        }
+        vaultOperationSpinner.isHidden = !showSpinner
+        vaultOperationSpinner.dtBindIndeterminateProgress(isRunning: showSpinner)
+        actionBarRowView?.invalidateWrappedLayout()
     }
 
     @objc private func enableProtectionFromBanner() {
@@ -1217,6 +1276,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         } else {
             keyGuardBadge.update(text: loc.s("secrets.keyGuard.active"), tint: DevTypeTheme.statusGreen)
         }
+        actionBarRowView?.invalidateWrappedLayout()
         rebuildKeyViewLoop()
     }
 
@@ -1308,6 +1368,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
             lockStatusButton.update(text: loc.s("secrets.lockStatus.unavailable"), tint: DevTypeTheme.statusGray)
             stopCountdownTimer()
         }
+        protectionPopoverController?.refreshState()
     }
 
     private func startCountdownTimerIfNeeded() {
@@ -1499,7 +1560,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
 
     private func refreshActions() {
         for button in selectionButtons { button.isEnabled = selection != nil }
-        copyButton?.isEnabled = selection?.enabled == true
+        copyButton?.isEnabled = !isCopyingSecret && !secretAccessCoordinator.isResolving && selection?.enabled == true
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) { refreshActions() }
@@ -1559,13 +1620,19 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if menuItem.action == #selector(NSText.copy(_:)) {
-            return view.window?.firstResponder === table && selection?.enabled == true
+            return !isCopyingSecret
+                && !secretAccessCoordinator.isResolving
+                && view.window?.firstResponder === table
+                && selection?.enabled == true
         }
         return true
     }
 
     @objc private func copySecret() {
-        guard let secret = selection, secret.enabled,
+        guard !isCopyingSecret,
+              !secretAccessCoordinator.isResolving,
+              let secret = selection,
+              secret.enabled,
               store.loadSecrets().contains(secret) else { return }
         onCopy(secret)
     }
