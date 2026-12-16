@@ -82,18 +82,21 @@ public struct SpeechMarkdownRenderer: Sendable {
                 }
 
                 if isTableRow {
-                    body = Self.renderTableRow(body, budget: &budget)
                     break
                 }
 
                 body = Self.strippingBlockPrefixes(body)
-                body = Self.strippingInline(body, depth: 0, budget: &budget)
-
                 if body == before { break }
             }
 
             if dropped {
                 continue
+            }
+
+            if isTableRow {
+                body = Self.renderTableRow(body, budget: &budget)
+            } else {
+                body = Self.strippingInline(body, depth: 0, budget: &budget)
             }
 
             let cleaned = body.trimmingCharacters(in: .whitespaces)
@@ -312,7 +315,7 @@ public struct SpeechMarkdownRenderer: Sendable {
         budget: inout Int
     ) -> String {
         guard depth <= maximumInlineDepth else { return line }
-        guard line.contains(where: { "`*_~[]<!".contains($0) }) else { return line }
+        guard line.contains(where: { "`*_~[]<!\\".contains($0) }) else { return line }
 
         let chars = Array(line)
         var out: [Character] = []
@@ -564,18 +567,47 @@ public struct SpeechMarkdownRenderer: Sendable {
     }
 
     private static func isWordCharacter(_ character: Character) -> Bool {
-        character.isLetter || character.isNumber || character == "_"
+        character.isASCII && (character.isLetter || character.isNumber || character == "_")
     }
 
     private static func canOpen(after character: Character?) -> Bool {
         guard let character else { return true }
         if character.isWhitespace { return true }
-        return "([{<\"'\u{2018}\u{201C}\u{00AB}\u{2014}\u{2013}".contains(character)
+        if character == "_" { return false }
+        if character.isPunctuation || character == "<" { return true }
+        return isCJKCharacter(character)
     }
 
     private static func canClose(before character: Character?) -> Bool {
         guard let character else { return true }
         if character.isWhitespace { return true }
-        return ")]}>,.;:!?\"'\u{2019}\u{201D}\u{00BB}\u{2014}\u{2013}".contains(character)
+        if character == "_" { return false }
+        if character.isPunctuation || character == ">" { return true }
+        return isCJKCharacter(character)
+    }
+
+    private static func isCJKCharacter(_ character: Character) -> Bool {
+        character.unicodeScalars.contains { scalar in
+            switch scalar.value {
+            case 0x1100...0x11FF, // Hangul Jamo
+                 0x2E80...0x2FDF, // CJK Radicals Supplement & Kangxi Radicals
+                 0x3005...0x3007, // Ideographic iteration and zero marks
+                 0x3040...0x30FF, // Hiragana & Katakana
+                 0x3100...0x31BF, // Bopomofo, Hangul Compatibility Jamo, Kanbun
+                 0x31F0...0x31FF, // Katakana Phonetic Extensions
+                 0x3400...0x4DBF, // CJK Unified Ideographs Extension A
+                 0x4E00...0x9FFF, // CJK Unified Ideographs
+                 0xA960...0xA97F, // Hangul Jamo Extended-A
+                 0xAC00...0xD7AF, // Hangul Syllables
+                 0xD7B0...0xD7FF, // Hangul Jamo Extended-B
+                 0xF900...0xFAFF, // CJK Compatibility Ideographs
+                 0xFF65...0xFFDC, // Halfwidth Katakana & Hangul
+                 0x20000...0x2FA1F, // CJK Unified Ideographs Extensions B–F & Compatibility Supplement
+                 0x30000...0x323AF: // CJK Unified Ideographs Extensions G–I
+                return true
+            default:
+                return false
+            }
+        }
     }
 }

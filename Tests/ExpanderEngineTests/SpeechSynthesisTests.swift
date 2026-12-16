@@ -2475,6 +2475,50 @@ final class SpeechSynthesisTests: XCTestCase {
         XCTAssertEqual(renderer.render("***\n___\n#   \n-   "), "")
     }
 
+    func testSpeechMarkdownRendererPreservesInlineCodeAndEscapesInSinglePass() {
+        let renderer = SpeechMarkdownRenderer()
+
+        XCTAssertEqual(
+            renderer.render("Use `*flag*` and `[a](b)`"),
+            "Use *flag* and [a](b)"
+        )
+        XCTAssertEqual(renderer.render("`# heading`"), "# heading")
+        XCTAssertEqual(renderer.render("`- item`"), "- item")
+        XCTAssertEqual(renderer.render("`---`"), "---")
+        XCTAssertEqual(
+            renderer.render("`` ``` ``\n**after**"),
+            "```\nafter"
+        )
+
+        XCTAssertEqual(renderer.render(#"\# literal heading"#), "# literal heading")
+        XCTAssertEqual(renderer.render(#"\- literal bullet"#), "- literal bullet")
+        XCTAssertEqual(renderer.render(#"Version 1\.0"#), "Version 1.0")
+        XCTAssertEqual(
+            renderer.render(#"\*not italic\* and \[link\](url)"#),
+            "*not italic* and [link](url)"
+        )
+
+        XCTAssertEqual(renderer.render("> ---"), "")
+        XCTAssertEqual(
+            renderer.render("> ```swift\nlet value = 1\n```"),
+            "let value = 1"
+        )
+    }
+
+    func testSpeechMarkdownRendererStripsCJKEmphasisAndProtectsIdentifiers() {
+        let renderer = SpeechMarkdownRenderer()
+
+        XCTAssertEqual(renderer.render("日本語の**重要**なメモ"), "日本語の重要なメモ")
+        XCTAssertEqual(renderer.render("「*斜体*」と（**太字**）"), "「斜体」と（太字）")
+        XCTAssertEqual(renderer.render("한국어**강조**테스트"), "한국어강조테스트")
+        XCTAssertEqual(renderer.render("한국어_기울임_테스트"), "한국어기울임테스트")
+        XCTAssertEqual(renderer.render("한국어__굵게__테스트"), "한국어굵게테스트")
+
+        XCTAssertEqual(renderer.render("foo_bar_baz"), "foo_bar_baz")
+        XCTAssertEqual(renderer.render("foo__bar__baz"), "foo__bar__baz")
+        XCTAssertEqual(renderer.render("__init__"), "__init__")
+    }
+
     func testSnippetSpeechRendererResolvesNestedSnippetsAndGuardsCycles() {
         let renderer = SnippetSpeechRenderer(
             macroRenderer: SpeechMacroRenderer(
