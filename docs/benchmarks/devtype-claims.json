@@ -254,11 +254,46 @@
       "flags": "i",
       "domain": "capabilities",
       "reason": "Contradicted by README.md: optional Gemini dictation uploads audio after consent and update checks contact GitHub"
+    },
+    {
+      "id": "contradicted-1-lookup",
+      "pattern": "\\b1 lookup\\b",
+      "flags": "i",
+      "domain": "microbenchmarks",
+      "reason": "Contradicted by AbbreviationMatcher.swift: parameterized (up to 128) and regex (up to 32) triggers scan after literal misses"
+    },
+    {
+      "id": "contradicted-costs-one-failed-lookup",
+      "pattern": "\\bcosts one failed lookup\\b",
+      "flags": "i",
+      "domain": "microbenchmarks",
+      "reason": "Contradicted by AbbreviationMatcher.swift: non-matching keystrokes also evaluate compiled parameterized and regex triggers"
+    },
+    {
+      "id": "unmeasured-never-stalls-keyboard",
+      "pattern": "\\bnever stalls the system keyboard\\b",
+      "flags": "i",
+      "domain": "endToEndExpansionLatency",
+      "reason": "Unmeasured absolute guarantee; describe dedicated TapRunLoopThread isolation instead"
+    },
+    {
+      "id": "retired-ad-hoc-not-notarized",
+      "pattern": "\\bad-hoc signed and not notarized\\b",
+      "flags": "i",
+      "domain": "packaging",
+      "reason": "Contradicted by .github/workflows/release.yml: official releases are Developer ID signed and Apple notarized"
+    },
+    {
+      "id": "unmeasured-realtime-dictation",
+      "pattern": "\\b(?:thought revisions?|dictation|speech-to-text)\\b[^.\\n]*\\bin real time\\b|\\bin real time\\b[^.\\n]*\\b(?:dictation|speech-to-text|thought revisions?)\\b",
+      "flags": "i",
+      "domain": "dictationLatency",
+      "reason": "Unmeasured dictation latency claim; dictationLatency is not yet measured in this contract"
     }
   ],
   "benchmarks": {
     "configuration": "release",
-    "recordedDate": "2026-12-15",
+    "recordedDate": "2026-12-16",
     "source": "Scripts/run-benchmarks.sh",
     "metrics": {
       "ai_markdown.precomputed_constructs_30x": {
@@ -482,6 +517,55 @@
         "unit": "ms",
         "ceilingMs": 30.0
       },
+      "local_ai.healthy_probe_roundtrip": {
+        "label": "Local AI healthy loopback readiness probe",
+        "suite": "LocalAITransformBenchmarkTests",
+        "measuredMs": 5.0,
+        "unit": "ms",
+        "ceilingMs": 100.0
+      },
+      "local_ai.interactive_probe_fallback": {
+        "label": "Local AI interactive probe fallback under 400 ms budget",
+        "suite": "LocalAITransformBenchmarkTests",
+        "measuredMs": 410.0,
+        "unit": "ms",
+        "ceilingMs": 600.0
+      },
+      "local_ai.loopback_streaming_total": {
+        "label": "Local AI loopback streaming total duration",
+        "suite": "LocalAITransformBenchmarkTests",
+        "measuredMs": 20.0,
+        "unit": "ms",
+        "ceilingMs": 300.0
+      },
+      "local_ai.loopback_streaming_ttft": {
+        "label": "Local AI loopback streaming TTFT",
+        "suite": "LocalAITransformBenchmarkTests",
+        "measuredMs": 10.0,
+        "unit": "ms",
+        "ceilingMs": 150.0
+      },
+      "markdown.docs_corpus_preview_41": {
+        "label": "Markdown full docs corpus preview (42 files)",
+        "suite": "MarkdownCompilerBenchmarkTests",
+        "measuredMs": 59.0,
+        "unit": "ms",
+        "ceilingMs": 2000.0
+      },
+      "markdown.large_doc_preview": {
+        "label": "Markdown large-doc preview (~1000 lines)",
+        "suite": "MarkdownCompilerBenchmarkTests",
+        "measuredMs": 12.2,
+        "unit": "ms",
+        "ceilingMs": 250.0
+      },
+      "markdown.single_doc_compile": {
+        "label": "Markdown single-doc full compile (HTML+RTF+map)",
+        "suite": "MarkdownCompilerBenchmarkTests",
+        "measuredMs": 0.52,
+        "unit": "ms",
+        "ceilingMs": 25.0
+      },
       "palette.q1_narrowing_2000": {
         "label": "palette.q1_narrowing_2000",
         "suite": "PaletteSearchBenchmarkTests",
@@ -552,6 +636,25 @@
         "unit": "ms",
         "ceilingMs": 3000.0
       }
+    },
+    "provenance": {
+      "gitSha": "a24ac6e1628e3da2427a56f9b1947bc09b7a6fdb",
+      "executedTests": 48,
+      "suites": [
+        "AIMarkdownStripperTests",
+        "AuditBenchmarkTests",
+        "ExpansionHotPathBenchmarkTests",
+        "FollowThroughBenchmarkTests",
+        "LocalAITransformBenchmarkTests",
+        "MarkdownCompilerBenchmarkTests",
+        "PaletteSearchBenchmarkTests",
+        "SelectionMonitorBenchmarkTests",
+        "SnippetStoreAsyncMutationTests",
+        "TriggerConflictTests",
+        "VoiceStreamingBenchmarkTests"
+      ],
+      "reportSha256": "d85a50630d5b50fd196a5857f46e7d29473e5d54034d158b9761950170137eea",
+      "recordedAt": "2026-12-16T01:37:07Z"
     },
     "liveGuiBaseline": {
       "baselineFile": "docs/benchmarks/live-expansion-baseline.json",

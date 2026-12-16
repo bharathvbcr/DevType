@@ -67,6 +67,13 @@ write_claims() {
     "configuration": "release",
     "recordedDate": "2026-10-14",
     "source": "Tests/ExpanderEngineTests/AuditBenchmarkTests.swift",
+    "provenance": {
+      "gitSha": "0123456789abcdef0123456789abcdef01234567",
+      "executedTests": 1,
+      "suites": ["AuditBenchmarkTests"],
+      "reportSha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "recordedAt": "2026-10-14T00:00:00Z"
+    },
     "metrics": {
       "p3_matcher_20k_keystrokes": {
         "label": "P3 matcher x20k keystrokes (longest 61)",

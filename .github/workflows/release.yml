@@ -228,6 +228,17 @@ jobs:
           AI_EVAL_RESULT: ${{ needs.ai-eval.result }}
         run: |
           ./Scripts/release.sh
+          cp docs/benchmarks/devtype-claims.json dist/devtype-claims.json
+          cp docs/capabilities.json dist/devtype-capabilities.json
+          (
+            cd dist
+            shasum -a 256 devtype-claims.json > devtype-claims.json.sha256
+            shasum -a 256 devtype-capabilities.json > devtype-capabilities.json.sha256
+          )
+          if [[ -f .build/benchmark-report.json ]]; then
+            cp .build/benchmark-report.json dist/benchmark-report.json
+            (cd dist && shasum -a 256 benchmark-report.json > benchmark-report.json.sha256)
+          fi
           if [[ "${BASELINE_BENCH_RESULT}" == "success" ]]; then
             cp benchmark-artifacts/macos-text-replacement-baseline.json dist/macos-text-replacement-baseline.json
           fi
@@ -240,14 +251,22 @@ jobs:
 
       - name: Collect provenance subjects
         id: provenance-subjects
-        # Every published asset is attested. The baseline JSON, soak report and AI eval
-        # scorecard exist only when their self-hosted jobs ran, so the list is built from what is on disk.
+        # Every published asset is attested. The baseline JSON, soak report, benchmark
+        # report and AI eval scorecard exist only when their jobs produced them, so the
+        # list is built from what is on disk.
         run: |
           {
             echo "paths<<DEVTYPE_SUBJECTS"
             echo "dist/DevType-*.dmg"
             echo "dist/DevType-*.dmg.sha256"
             echo "docs/benchmarks/devtype-claims.json"
+            echo "dist/devtype-claims.json.sha256"
+            echo "dist/devtype-capabilities.json"
+            echo "dist/devtype-capabilities.json.sha256"
+            if [[ -f dist/benchmark-report.json ]]; then
+              echo "dist/benchmark-report.json"
+              echo "dist/benchmark-report.json.sha256"
+            fi
             if [[ -f dist/macos-text-replacement-baseline.json ]]; then
               echo "dist/macos-text-replacement-baseline.json"
             fi
@@ -363,7 +382,7 @@ jobs:
           fi
 
   sync-portfolio-contracts:
-    name: Sync Contracts to Portfolio-VBCR
+    name: Notify Portfolio-VBCR Contract Sync
     needs: [release]
     permissions:
       contents: read
@@ -378,26 +397,22 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Dry-run contract sync payload
+      - name: Dry-run contract dispatch payload
         if: github.event_name == 'workflow_dispatch'
         run: |
           python3 ./Scripts/verify-doc-claims.py
           python3 ./Scripts/sync-portfolio-contracts.py --dry-run
 
-      - name: Open or update Portfolio-VBCR contract-sync PR
-        # Advisory post-release automation. PORTFOLIO_SYNC_TOKEN is a fine-grained token
-        # limited to Portfolio-VBCR with Contents: write and Pull requests: write. The script
-        # only pushes a chore/sync-devtype-contracts-<tag> branch and opens a PR (never
-        # auto-merged), but Contents: write would also let the token push to Portfolio-VBCR's
-        # main, so that branch must stay protected (PRs required). A claims tag that differs
-        # from the release tag cannot reach this job: release-preflight.sh runs
-        # verify-doc-claims.py --release-tag and fails the release job first. Missing token
-        # or upstream refusal must not turn an already-published release red.
+      - name: Dispatch Portfolio-VBCR pull-based contract sync
+        # Portfolio-VBCR pulls the checksummed release assets and opens its own PR
+        # using its built-in GITHUB_TOKEN, so DevType never stores a Portfolio-VBCR
+        # Contents: write PAT. When PORTFOLIO_DISPATCH_TOKEN is configured (scoped to
+        # repository_dispatch), send an immediate fail-loud dispatch; otherwise
+        # Portfolio-VBCR's weekly schedule / manual workflow_dispatch pulls the release.
         if: github.ref_type == 'tag'
-        continue-on-error: true
         env:
-          PORTFOLIO_SYNC_TOKEN: ${{ secrets.PORTFOLIO_SYNC_TOKEN }}
+          PORTFOLIO_DISPATCH_TOKEN: ${{ secrets.PORTFOLIO_DISPATCH_TOKEN }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          python3 ./Scripts/sync-portfolio-contracts.py --release-tag "${RELEASE_TAG}"
+          python3 ./Scripts/sync-portfolio-contracts.py --release-tag "${RELEASE_TAG}" --dispatch
 
