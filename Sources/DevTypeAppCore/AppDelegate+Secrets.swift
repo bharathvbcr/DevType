@@ -217,6 +217,7 @@ extension AppDelegate {
             let controller = SecretManagerViewController(
                 secretClipboard: secretClipboard,
                 secretAccessCoordinator: secretAccessCoordinator,
+                vaultAccessibilityCoordinator: secretVaultAccessibilityCoordinator,
                 highlightSetup: highlightSetup,
                 onCopy: { [weak self] secret in
                     self?.copyToClipboard(secret.snippetAdapter)
@@ -584,6 +585,13 @@ extension AppDelegate {
             SnippetStore.shared.incrementUsage(for: snippet.id)
             ToastPanel.show(loc.s("snippet.copied.toast", snippet.displayTitle), symbol: "photo")
 
+        case .failure(.aiTransformSnippet):
+            ToastPanel.show(
+                loc.s("snippet.copied.aiTransform"),
+                symbol: "sparkles",
+                preempt: true
+            )
+
         case .failure(.emptySnippet):
             // Copying "" would wipe whatever the user already had on the clipboard. A beep alone
             // left the user unsure whether anything had happened at all.
@@ -609,10 +617,14 @@ extension AppDelegate {
             break
 
         case .failure(.authenticationFailed(let reason)):
+            let title = loc.s("secret.auth.failed")
+            let detail = reason.isEmpty ? nil : reason
+            secretVaultAccessibilityCoordinator.announceBiometricFailure(reason: detail)
             ToastPanel.show(
-                loc.s("secret.auth.failed"),
-                detail: reason,
-                symbol: "exclamationmark.lock.fill"
+                title,
+                detail: detail,
+                symbol: "exclamationmark.lock.fill",
+                announce: false
             )
         }
     }

@@ -2,7 +2,7 @@
 @import DevTypeSafety;
 #import <XCTest/XCTest.h>
 
-/// Raises from both ordering methods. The raiser has to be ObjC: a Swift
+/// Raises from both ordering methods and from `makeKeyWindow`. The raiser has to be ObjC: a Swift
 /// subclass that raises an NSException aborts before an ObjC `@catch` above a
 /// Swift frame can run.
 @interface DTRaisingOrderWindow : NSWindow
@@ -16,6 +16,10 @@
 
 - (void)makeKeyAndOrderFront:(id)sender {
     [NSException raise:@"DTTestMakeKeyAndOrderFront" format:@"makeKeyAndOrderFront"];
+}
+
+- (void)makeKeyWindow {
+    [NSException raise:@"DTTestMakeKeyWindow" format:@"makeKeyWindow"];
 }
 
 @end
@@ -50,6 +54,10 @@
     NSException *keyed = DTMakeKeyAndOrderFrontCatchingException(window);
     XCTAssertNotNil(keyed);
     XCTAssertEqualObjects(keyed.name, @"DTTestMakeKeyAndOrderFront");
+
+    NSException *madeKey = DTMakeKeyCatchingException(window);
+    XCTAssertNotNil(madeKey);
+    XCTAssertEqualObjects(madeKey.name, @"DTTestMakeKeyWindow");
 
     // Reaching this line is the assertion that the process is still alive.
     XCTAssertTrue(YES);

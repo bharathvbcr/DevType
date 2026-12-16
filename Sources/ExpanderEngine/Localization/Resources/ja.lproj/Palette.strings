@@ -15,6 +15,7 @@
 "fillin.builder.type.area" = "複数行";
 "fillin.builder.type.popup" = "ポップアップ";
 "fillin.builder.type.part" = "セクション";
+"fillin.builder.type.conditional" = "条件分岐";
 "fillin.builder.name" = "フィールド名";
 "fillin.builder.name.placeholder" = "例: 宛先名";
 "fillin.builder.default" = "デフォルト値";
@@ -23,6 +24,8 @@
 "fillin.builder.includeByDefault" = "デフォルトでセクションを含める";
 "fillin.builder.partContent" = "セクションの内容";
 "fillin.builder.partWarning" = "セクションの内容に予約マーカー（%@）は含められません。";
+"fillin.builder.branches" = "分岐（ラベル: 内容、1行に1つ）";
+"fillin.builder.defaultBranch" = "デフォルトの分岐";
 "fillin.builder.preview" = "生成されたマクロ";
 "fillin.builder.update" = "更新";
 "editor.fillin" = "入力欄";
@@ -41,6 +44,11 @@
 "palette.section.commands" = "コマンド";
 "palette.section.ai" = "AI";
 "palette.section.snippets" = "スニペット";
+"palette.section.otherApps" = "他のアプリ";
+"palette.muted.badge" = "ミュート中 — コピーのみ";
+"palette.muted.tooltip" = "このアプリはミュートされています。インライン検索はコピーモードに切り替わり、テキストを挿入しません。";
+"palette.delivery.mutedRefused" = "このアプリはミュートされているため、テキストの挿入をブロックしました。";
+"palette.delivery.outOfScopeRefused" = "このスニペットは他のアプリに限定されているため、テキストの挿入をブロックしました。";
 "palette.ai.subtitle" = "選択中のテキストをオンデバイスで変換";
 "palette.ai.local.subtitle" = "選択範囲をローカルで整形 — モデル不要";
 "palette.date.today" = "今日の日付";
@@ -279,3 +287,11 @@
 "palette.speech.stop.detail" = "現在の音声読み上げをすぐに停止";
 "palette.voice.transcriptionStudio" = "文字起こしスタジオ";
 "palette.voice.transcriptionStudio.detail" = "音声や動画ファイルをまとめて文字起こし・字幕出力";
+
+/* Inline Search Preview Pane */
+"search.hint.preview" = "プレビュー";
+"search.preview.axLabel" = "スニペットプレビュー";
+"search.preview.empty" = "項目を選択すると展開結果のプレビューが表示されます。";
+"search.preview.secretNotice" = "シークレットの値はマスクされており、プレビューには表示されません。";
+"ax.announce.previewShown" = "プレビューペインを表示しました";
+"ax.announce.previewHidden" = "プレビューペインを非表示にしました";

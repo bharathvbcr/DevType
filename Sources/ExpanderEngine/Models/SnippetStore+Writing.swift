@@ -344,9 +344,25 @@ extension SnippetStore {
     /// Guardrails:
     /// 1. Never deletes or overwrites the existing `snippets.json`.
     /// 2. Always takes a required `pre-migration` backup before writing the directory.
-    /// 3. Reads back and verifies the written directory matches the exact document before switching.
+    /// 3. Stages image attachments with rollback protection before switching.
+    /// 4. Reads back and verifies the written directory matches the exact document before switching.
     @discardableResult
     public func migrateToDirectoryLibrary(at destinationDirectory: URL? = nil) -> DirectoryMigrationResult {
+        migrateToDirectoryLibrary(
+            at: destinationDirectory,
+            imageStore: .shared,
+            imageStager: nil,
+            verifyDirectory: LibraryDirectoryFormat.verifyDirectory
+        )
+    }
+
+    @discardableResult
+    internal func migrateToDirectoryLibrary(
+        at destinationDirectory: URL? = nil,
+        imageStore: ImageAttachmentStore,
+        imageStager: ((URL, URL) throws -> Void)? = nil,
+        verifyDirectory: (URL, SnippetDocument) -> Bool = LibraryDirectoryFormat.verifyDirectory
+    ) -> DirectoryMigrationResult {
         withRMWLock {
             if layoutMode == .directory {
                 return (
@@ -370,6 +386,17 @@ extension SnippetStore {
                     nil
                 )
             }
+            if blockedReason() == .blockedByNewerSchema {
+                return (
+                    DirectoryMigrationResult(
+                        success: false,
+                        directoryURL: nil,
+                        preMigrationBackupURL: nil,
+                        message: "The current library was created by a newer version of DevType and cannot be migrated."
+                    ),
+                    nil
+                )
+            }
             if !pendingConflicts().isEmpty {
                 return (
                     DirectoryMigrationResult(
@@ -382,9 +409,14 @@ extension SnippetStore {
                 )
             }
 
-            let sourceFile = fileURL
+            let sourceLocation = libraryLocation
+            let sourceFile = sourceLocation.storageURL
+            let defaultParent = sourceLocation.packageURL?.deletingLastPathComponent()
+                ?? sourceLocation.rootDirectory
             let targetDir = destinationDirectory
-                ?? sourceFile.deletingLastPathComponent().appendingPathComponent("DevTypeLibrary", isDirectory: true)
+                ?? defaultParent.appendingPathComponent("DevTypeLibrary", isDirectory: true)
+            let targetLocation = LibraryLocation.directory(targetDir)
+            let targetDirExistedBefore = FileManager.default.fileExists(atPath: targetDir.path)
 
             // 1. Read and back up the existing monolithic file as `pre-migration`.
             let backupURL: URL?
@@ -423,7 +455,45 @@ extension SnippetStore {
                 )
             }
 
-            // 2. Write the new directory layout.
+            let cleanupEmptyTargetDir: () -> Void = {
+                guard !targetDirExistedBefore else { return }
+                let fm = FileManager.default
+                if let remaining = try? fm.contentsOfDirectory(atPath: targetDir.path),
+                   remaining.isEmpty {
+                    try? fm.removeItem(at: targetDir)
+                }
+            }
+
+            // 2. Stage image attachment copies with rollback protection before switching.
+            let stagedImages = imageStore.stageImageMigrationWithRollback(
+                from: sourceLocation.imagesDirectory,
+                to: targetLocation.imagesDirectory,
+                copyItem: imageStager
+            )
+            let imageResult = stagedImages.result
+            let rollbackImages = stagedImages.rollback
+            guard imageResult.succeeded else {
+                cleanupEmptyTargetDir()
+                let detail: String
+                if let dirError = imageResult.directoryCreationError {
+                    detail = "Could not prepare target Images folder: \(dirError)"
+                } else if imageResult.evictedCount > 0 {
+                    detail = "Some image attachments are still in iCloud and could not be downloaded: \(imageResult.failedFiles.joined(separator: ", "))"
+                } else {
+                    detail = "Could not copy \(imageResult.failedCount) image attachment(s): \(imageResult.failedFiles.joined(separator: ", "))"
+                }
+                return (
+                    DirectoryMigrationResult(
+                        success: false,
+                        directoryURL: nil,
+                        preMigrationBackupURL: backupURL,
+                        message: detail
+                    ),
+                    nil
+                )
+            }
+
+            // 3. Write the new directory layout.
             lock.lock()
             let currentGroups = _cachedGroups ?? loadGroupsUnlocked()
             lock.unlock()
@@ -433,6 +503,8 @@ extension SnippetStore {
             do {
                 writeResult = try LibraryDirectoryFormat.writeDirectory(at: targetDir, document: document)
             } catch {
+                rollbackImages()
+                cleanupEmptyTargetDir()
                 return (
                     DirectoryMigrationResult(
                         success: false,
@@ -444,8 +516,9 @@ extension SnippetStore {
                 )
             }
 
-            // 3. Read back and verify before switching.
-            guard LibraryDirectoryFormat.verifyDirectory(at: targetDir, expected: document) else {
+            // 4. Read back and verify before switching.
+            guard verifyDirectory(targetDir, document) else {
+                rollbackImages()
                 return (
                     DirectoryMigrationResult(
                         success: false,
@@ -457,22 +530,19 @@ extension SnippetStore {
                 )
             }
 
-            // 4. Switch the store to the verified directory layout.
-            let previousURL = fileURL
-            fileURL = targetDir
-            setLastKnownDigest(writeResult.compositeDigest)
-            setLastKnownFileDigests(writeResult.fileDigests)
+            // 5. Persist the migrated location and switch atomically through the shared commit path.
             if case .sha(let compositeHex) = writeResult.compositeDigest {
                 noteOwnLibraryDigest(compositeHex, at: targetDir)
             }
-            moveCleanupHoldRecord(from: previousURL)
-            if expectsExistingLibrary {
-                deviceDefaults.set(targetDir.path, forKey: DeviceStateKey.storeLocationPath)
-            }
-            watcher?.stop()
-            watcher = watcherFactory(targetDir)
-            startWatching()
-            Self.setActiveLibraryDirectory(targetDir)
+            deviceDefaults.set(targetLocation.persistedPath, forKey: DeviceStateKey.storeLocationPath)
+            let (_, notify) = commitRelocationUnlocked(
+                to: Location(libraryLocation: targetLocation, expectsExistingLibrary: true),
+                backupURL: backupURL,
+                message: nil,
+                imageStore: imageStore,
+                imageMigration: imageResult,
+                migratePackageSidecars: false
+            )
 
             DevTypeLog.store.notice(
                 "[Store] Migrated library to per-group directory at \(DevTypeLog.publicPathMetadata(targetDir.path), privacy: .public)"
@@ -484,7 +554,7 @@ extension SnippetStore {
                     preMigrationBackupURL: backupURL,
                     message: nil
                 ),
-                nil
+                notify
             )
         }
     }
@@ -551,9 +621,15 @@ extension SnippetStore {
         return String(decoding: out, as: UTF8.self)
     }
 
+    /// Read through the same ceiling as a library load: a file over
+    /// `LibraryConflictRecovery.maximumCandidateBytes` cannot be a library this store read or
+    /// wrote, so it is `.unreadable` (never equal to a committed `.sha`) without being read. The
+    /// post-prune image sweep (#246) takes this digest in the background after every save, and an
+    /// unbounded read made that sweep page in a whole oversized or sparse file.
     static func currentFileDigest(at url: URL) -> FileDigest {
         guard FileManager.default.fileExists(atPath: url.path) else { return .absent }
-        guard let raw = try? Data(contentsOf: url) else { return .unreadable }
+        guard let raw = try? uncoordinatedBoundedRead(at: url),
+              raw.count <= LibraryConflictRecovery.maximumCandidateBytes else { return .unreadable }
         return .sha(sha256(of: raw))
     }
 

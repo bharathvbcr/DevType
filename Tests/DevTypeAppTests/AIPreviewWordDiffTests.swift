@@ -212,6 +212,74 @@ final class AIPreviewWordDiffTests: XCTestCase {
         XCTAssertTrue(AIPreviewWordDiff.offersDiff(kind: .toTable, input: "a, b", result: "| a | b |"))
     }
 
+    func testHunksGroupAdjacentEditsDeterministicallyWithContextAndCounts() {
+        XCTAssertTrue(AIPreviewWordDiff.hunks(from: "unchanged text", to: "unchanged text").isEmpty)
+
+        let original = "The quick brown fox jumps over the lazy dog"
+        let updated = "The fast red fox leaps over the sleepy dog"
+        let hunks = AIPreviewWordDiff.hunks(from: original, to: updated)
+
+        XCTAssertEqual(hunks.count, 3)
+        XCTAssertEqual(hunks, AIPreviewWordDiff.hunks(from: original, to: updated))
+
+        XCTAssertEqual(hunks[0].index, 1)
+        XCTAssertEqual(hunks[0].totalCount, 3)
+        XCTAssertEqual(hunks[0].kind, .replacement)
+        XCTAssertEqual(hunks[0].removedText, "quick brown")
+        XCTAssertEqual(hunks[0].addedText, "fast red")
+        XCTAssertEqual(hunks[0].changeCount, 2)
+        XCTAssertEqual(hunks[0].leadingContext, "The")
+        XCTAssertEqual(hunks[0].trailingContext, "fox")
+
+        XCTAssertEqual(hunks[1].index, 2)
+        XCTAssertEqual(hunks[1].totalCount, 3)
+        XCTAssertEqual(hunks[1].kind, .replacement)
+        XCTAssertEqual(hunks[1].removedText, "jumps")
+        XCTAssertEqual(hunks[1].addedText, "leaps")
+        XCTAssertEqual(hunks[1].changeCount, 1)
+
+        XCTAssertEqual(hunks[2].index, 3)
+        XCTAssertEqual(hunks[2].totalCount, 3)
+        XCTAssertEqual(hunks[2].kind, .replacement)
+        XCTAssertEqual(hunks[2].removedText, "lazy")
+        XCTAssertEqual(hunks[2].addedText, "sleepy")
+        XCTAssertEqual(hunks[2].trailingContext, "dog")
+    }
+
+    func testHunkAccessibilityDescriptionsCoverInsertionsDeletionsAndReplacementsAcrossLanguages() {
+        let previousLanguage = LocalizationManager.shared.language
+        defer { LocalizationManager.shared.language = previousLanguage }
+
+        let insertion = AIPreviewWordDiff.hunks(from: "red fox", to: "red quick fox")
+        let deletion = AIPreviewWordDiff.hunks(from: "red quick fox", to: "red fox")
+        let replacement = AIPreviewWordDiff.hunks(from: "red fox", to: "blue fox")
+
+        XCTAssertEqual(insertion.count, 1)
+        XCTAssertEqual(insertion[0].kind, .insertion)
+        XCTAssertEqual(deletion.count, 1)
+        XCTAssertEqual(deletion[0].kind, .deletion)
+        XCTAssertEqual(replacement.count, 1)
+        XCTAssertEqual(replacement[0].kind, .replacement)
+
+        for language in AppLanguage.allCases where language != .system {
+            LocalizationManager.shared.language = language
+            let loc = LocalizationManager.shared
+
+            let insertDesc = insertion[0].accessibilityDescription(loc: loc)
+            XCTAssertTrue(insertDesc.contains("1"))
+            XCTAssertTrue(insertDesc.contains("quick"), "\(language.rawValue): \(insertDesc)")
+
+            let deleteDesc = deletion[0].accessibilityDescription(loc: loc)
+            XCTAssertTrue(deleteDesc.contains("1"))
+            XCTAssertTrue(deleteDesc.contains("quick"), "\(language.rawValue): \(deleteDesc)")
+
+            let replaceDesc = replacement[0].accessibilityDescription(loc: loc)
+            XCTAssertTrue(replaceDesc.contains("1"))
+            XCTAssertTrue(replaceDesc.contains("red"), "\(language.rawValue): \(replaceDesc)")
+            XCTAssertTrue(replaceDesc.contains("blue"), "\(language.rawValue): \(replaceDesc)")
+        }
+    }
+
     private func assertRoundTrip(
         _ original: String,
         _ updated: String,

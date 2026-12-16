@@ -29,9 +29,12 @@
 "ax.groupeditor.color" = "グループのカラータグ";
 "ax.groupeditor.name" = "グループ名";
 "ax.groupeditor.enabled" = "グループを有効にする";
+"ax.groupeditor.includeInQuickSearch" = "グループをインライン検索に含める";
 "ax.groupeditor.expansionMode" = "デフォルトの展開モード";
 "ax.groupeditor.delimiterSet" = "区切り文字";
 "ax.groupeditor.customDelimiters" = "カスタム区切り文字";
+"ax.groupeditor.triggerPrefix" = "グループのトリガー接頭辞";
+"ax.groupeditor.triggerSuffix" = "グループのトリガー接尾辞";
 "ax.editor.delimiterMode" = "区切りモード";
 "ax.fillin.form" = "入力フィールド";
 "ax.fillin.preview" = "ライブ入力プレビュー";
@@ -82,6 +85,7 @@
 "ax.disabled" = "無効";
 "ax.status.item" = "DevType の状態";
 "ax.status.item.help" = "DevType テキストエキスパンダ。%@。クリックすると DevType メニューが開きます。";
+"ax.status.item.openMenu" = "DevType メニューを開く";
 "ax.menu.header" = "DevType バージョン %@、状態 %@";
 "ax.searchResults" = "検索結果";
 "ax.searchRow" = "%@、%@、グループ %@";
@@ -104,6 +108,7 @@
 "ax.announce.bulkModeExited" = "一括操作バーを非表示にしました";
 "ax.announce.actionsOpened" = "アクションメニューを開きました、%d件の項目。%@";
 "ax.announce.actionsClosed" = "アクションメニューを閉じました";
+"ax.announce.activity.removed" = "アクティビティ項目を削除しました";
 "ax.announce.expansion.succeeded" = "スニペットを展開しました";
 "ax.announce.expansion.succeededWithTitle" = "%@ を展開しました";
 "ax.announce.expansion.secretSucceeded" = "シークレットスニペットを展開しました";
@@ -116,12 +121,17 @@
 "ax.announce.expansion.refused.inlineKey" = "展開がブロックされました：テキスト途中のキーマクロは挿入できません";
 "ax.announce.expansion.refused.userInput" = "展開をキャンセルしました：入力が続いています";
 "ax.announce.expansion.refused.fillInAborted" = "展開をキャンセルしました";
+"ax.announce.expansion.refused.pipelineRefused" = "展開が拒否されました：対象フィールドにテキストを挿入できませんでした";
+"ax.announce.expansion.refused.pipelineFailedSilent" = "展開に失敗しました：テキストを挿入できませんでした";
 "ax.announce.expansion.undoSucceeded" = "展開を取り消しました";
 "ax.announce.expansion.undoFailed" = "展開を取り消せませんでした";
 "ax.announce.expansion.secureInputPaused" = "セキュア入力のため展開を一時停止しました";
 "ax.announce.expansion.secureInputResumed" = "展開を再開しました";
 "ax.announce.expansion.mutedAppPaused" = "このアプリでは展開がミュートされています";
 "ax.announce.expansion.mutedAppResumed" = "このアプリで展開が有効になりました";
+"ax.manager.density" = "行の間隔";
+"ax.announce.fillin.draftCleared" = "下書きをクリアしました。デフォルト値を復元しました。";
+"ax.announce.editor.tagRejected" = "タグを追加できませんでした。カンマを含まない一意のタグを入力してください。";
 "onboarding.title" = "DevType セットアップ";
 "onboarding.subtitle" = "アクセスを許可して即時展開を有効にします";
 "onboarding.step" = "ステップ %d / %d";
@@ -355,7 +365,7 @@
 "permission.dragCompanion.instruction.accessibility" = "このアイコンをアクセシビリティの一覧へドラッグし、DevType をオンにしてください。";
 "permission.dragCompanion.instruction.inputMonitoring" = "このアイコンを入力監視の一覧へドラッグし、DevType をオンにしてください。";
 "permission.dragCompanion.unpackaged.instruction" = "未パッケージのビルドではドラッグできません。DevType.app を /Applications に移動するか、「Finder で表示」をクリックしてこのバイナリを確認してください。";
-"permission.dragCompanion.relocated.instruction" = "DevType は /Applications の外から実行されています。macOS の権限を有効に保つため、ドラッグする前に DevType.app を /Applications に移動して再起動してください。";
+"permission.dragCompanion.relocated.instruction" = "DevType は /Applications または ~/Applications の外から実行されています。macOS の権限を有効に保つため、ドラッグする前に DevType.app を /Applications または ~/Applications に移動して再起動してください。";
 "permission.dragCompanion.status.waiting.accessibility" = "アクセシビリティを待機中…";
 "permission.dragCompanion.status.waiting.inputMonitoring" = "入力監視を待機中…";
 "permission.dragCompanion.status.granted.accessibility" = "アクセシビリティが許可されました";
@@ -365,9 +375,10 @@
 "permission.dragCompanion.granted.instruction" = "権限が有効になりました。補助パネルを閉じています…";
 "permission.dragCompanion.revealInFinder" = "Finder で表示";
 "permission.dragCompanion.copyAppPath" = "アプリのパスをコピー";
+"permission.dragCompanion.copiedAppPath" = "アプリのパスをコピーしました";
 "permission.dragCompanion.close" = "閉じる";
 "permission.dragCompanion.dragHelp" = "DevType.app をシステム設定の一覧にドラッグするか、Space キーまたは Return キーで Finder に表示します。";
-"permission.dragCompanion.relocated.dragHelp" = "ドラッグを有効にするには、DevType.app を /Applications に移動して再起動してください";
+"permission.dragCompanion.relocated.dragHelp" = "ドラッグを有効にするには、DevType.app を /Applications または ~/Applications に移動して再起動してください";
 "permission.dragCompanion.ax.panel" = "DevType 権限ヘルパー";
 
 /* Script Macro Editor Accessibility */

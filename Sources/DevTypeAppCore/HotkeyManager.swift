@@ -27,6 +27,8 @@ final class HotkeyManager {
     var onVoiceDictation: (() -> Void)?
     var onSpeakSelection: (() -> Void)?
     var onPauseResumeSpeech: (() -> Void)?
+    var onToggleExpansion: (() -> Void)?
+    var onToggleMuteFrontmostApp: (() -> Void)?
     var onVoiceDictationReleased: (() -> Void)?
     var onInsertText: ((String) -> Void)?
     var onOpenURL: ((String) -> Void)?
@@ -59,6 +61,12 @@ final class HotkeyManager {
     /// Persisted in `devtype.hotkey.pauseResumeSpeech`. Unbound (`nil`) by default.
     var pauseResumeSpeechShortcut: DevTypeShortcut? = HotkeyPreferences.pauseResumeSpeechShortcut
 
+    /// Persisted in `devtype.hotkey.toggleExpansion`. Unbound (`nil`) by default.
+    var toggleExpansionShortcut: DevTypeShortcut? = HotkeyPreferences.toggleExpansionShortcut
+
+    /// Persisted in `devtype.hotkey.toggleMuteFrontmostApp`. Unbound (`nil`) by default.
+    var toggleMuteFrontmostAppShortcut: DevTypeShortcut? = HotkeyPreferences.toggleMuteFrontmostAppShortcut
+
     func registerAll() {
         installHandlerIfNeeded()
         unregisterAll()
@@ -90,6 +98,8 @@ final class HotkeyManager {
         case .voiceDictation: voiceShortcut = shortcut
         case .speakSelection: speakSelectionShortcut = shortcut
         case .pauseResumeSpeech: pauseResumeSpeechShortcut = shortcut
+        case .toggleExpansion: toggleExpansionShortcut = shortcut
+        case .toggleMuteFrontmostApp: toggleMuteFrontmostAppShortcut = shortcut
         }
         builtInRegistrationStatus[kind] = noErr
         registerAll()
@@ -197,6 +207,8 @@ final class HotkeyManager {
         case .voiceDictation: return voiceShortcut
         case .speakSelection: return speakSelectionShortcut
         case .pauseResumeSpeech: return pauseResumeSpeechShortcut
+        case .toggleExpansion: return toggleExpansionShortcut
+        case .toggleMuteFrontmostApp: return toggleMuteFrontmostAppShortcut
         }
     }
 
@@ -315,6 +327,8 @@ final class HotkeyManager {
                 case .voiceDictation: self?.onVoiceDictation?()
                 case .speakSelection: self?.onSpeakSelection?()
                 case .pauseResumeSpeech: self?.onPauseResumeSpeech?()
+                case .toggleExpansion: self?.onToggleExpansion?()
+                case .toggleMuteFrontmostApp: self?.onToggleMuteFrontmostApp?()
                 }
             }
             return

@@ -20,6 +20,7 @@ final class PreferencesViewController: NSViewController {
 
     private(set) var navRows: [SidebarNavRow] = []
     private(set) var selectedTab: PreferencesTab = .home
+    let focusManager = WindowFocusManager()
     private var panes: [PreferencesTab: NSView] = [:]
     /// Host every pane is pinned into. Retained so panes can be built on first selection
     /// rather than all at once: General, Snippets, Hotkeys, Voice (a 639-line builder), AI,
@@ -291,8 +292,23 @@ final class PreferencesViewController: NSViewController {
             paneHost.bottomAnchor.constraint(equalTo: content.bottomAnchor)
         ])
 
+        root.onDidMoveToWindow = { [weak self] window in
+            guard let self else { return }
+            if let window {
+                self.attachFocusManager(to: window)
+            } else {
+                self.focusManager.detach()
+            }
+        }
         view = root
         rebuildKeyViewLoop()
+    }
+
+    override func viewWillAppear() {
+        super.viewWillAppear()
+        if let window = view.window {
+            attachFocusManager(to: window)
+        }
     }
 
     override func viewDidLoad() {
@@ -331,7 +347,21 @@ final class PreferencesViewController: NSViewController {
         view.window?.makeFirstResponder(targetRow)
     }
 
-    func rebuildKeyViewLoop() {
+    private func attachFocusManager(to window: NSWindow) {
+        focusManager.attach(
+            to: window,
+            rootView: view,
+            preferredInitialFirstResponder: { [weak self] in
+                guard let self else { return nil }
+                return self.navRows.first(where: { $0.tab == self.selectedTab }) ?? self.navRows.first
+            },
+            sectionsProvider: { [weak self] in
+                self?.focusSections() ?? []
+            }
+        )
+    }
+
+    private func focusSections() -> [[NSView]] {
         let paneViews: [NSView]
         if let controller = paneController(for: selectedTab) {
             paneViews = controller.keyViewChain()
@@ -340,7 +370,15 @@ final class PreferencesViewController: NSViewController {
         } else {
             paneViews = []
         }
-        KeyViewLoop.connect(navRows + paneViews)
+        return [navRows, paneViews]
+    }
+
+    func rebuildKeyViewLoop() {
+        if let window = view.window {
+            attachFocusManager(to: window)
+        } else {
+            KeyViewLoop.connect(focusSections().flatMap { $0 })
+        }
     }
 
     /// Returns the pane for `tab`, building and installing it on first use.
@@ -581,6 +619,10 @@ final class PreferencesViewController: NSViewController {
     private func makeScrollingPane(for tab: PreferencesTab) -> NSView {
         guard let controller = paneController(for: tab) else {
             let homeVC = HomeViewController(store: store, hotkeyManager: hotkeyManager)
+            homeVC.onViewHierarchyDidChange = { [weak self] in
+                guard let self, self.selectedTab == .home else { return }
+                self.focusManager.scheduleRebuild()
+            }
             homeViewController = homeVC
             addChild(homeVC)
             let homeView = homeVC.view
@@ -588,6 +630,12 @@ final class PreferencesViewController: NSViewController {
             // constraint-managed host just like every other Preferences pane.
             homeView.translatesAutoresizingMaskIntoConstraints = false
             return homeView
+        }
+        if let statsController = controller as? StatsPreferencesViewController {
+            statsController.onViewHierarchyDidChange = { [weak self] in
+                guard let self, self.selectedTab == .stats else { return }
+                self.focusManager.scheduleRebuild()
+            }
         }
         // Each tab controller's view is its own scrolling document.
         addChild(controller)

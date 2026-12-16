@@ -469,6 +469,163 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
         XCTAssertEqual(panel.frame.height, SnippetEditorSheet.panelHeight, accuracy: 0.5)
     }
 
+    func testSnippetEditorReplacementViewTabPlaceholdersKeyLoopOptionTabAndIMEDeferral() throws {
+        let group = SnippetGroup(name: "General")
+        let (panel, controller) = makeController(existing: nil, groups: [group])
+        defer { panel.close() }
+
+        let replacementTextView: NSTextView = controller.replacementView
+        XCTAssertTrue(replacementTextView is FormMultilineTextView)
+        XCTAssertTrue(controller.replacementView.plainTabInsertsLiteralTab)
+        XCTAssertTrue(panel.makeFirstResponder(controller.replacementView))
+
+        let initialBody = "A __FIRST__ B __SECOND__"
+        controller.replacementView.string = initialBody
+        controller.lastTextLength = (initialBody as NSString).length
+        let firstRange = (initialBody as NSString).range(of: "__FIRST__")
+        let secondRange = (initialBody as NSString).range(of: "__SECOND__")
+        controller.placeholderRanges = [firstRange, secondRange]
+        controller.placeholderCursor = 0
+
+        // Plain Tab selects the first pending macro placeholder without leaving the editor or inserting a tab.
+        XCTAssertTrue(
+            ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(
+                #selector(NSResponder.insertTab(_:)),
+                in: controller.replacementView,
+                modifierFlags: []
+            )
+        )
+        XCTAssertEqual(controller.replacementView.selectedRange(), firstRange)
+        XCTAssertEqual(controller.placeholderCursor, 1)
+        XCTAssertTrue(panel.firstResponder === controller.replacementView)
+        XCTAssertEqual(controller.replacementView.string, initialBody)
+
+        // Active IME marked text takes precedence over placeholder stepping, key-view loop movement, and Option-Tab.
+        let endLocation = (controller.replacementView.string as NSString).length
+        controller.replacementView.setSelectedRange(NSRange(location: endLocation, length: 0))
+        controller.replacementView.setMarkedText(
+            "ni",
+            selectedRange: NSRange(location: 2, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: 0)
+        )
+        XCTAssertTrue(controller.replacementView.hasMarkedText())
+        let markedBody = controller.replacementView.string
+
+        XCTAssertFalse(
+            controller.textView(
+                controller.replacementView,
+                doCommandBy: #selector(NSResponder.insertTab(_:))
+            )
+        )
+        XCTAssertFalse(
+            controller.textView(
+                controller.replacementView,
+                doCommandBy: #selector(NSResponder.insertBacktab(_:))
+            )
+        )
+        XCTAssertFalse(
+            controller.textView(
+                controller.replacementView,
+                doCommandBy: #selector(NSResponder.insertTabIgnoringFieldEditor(_:))
+            )
+        )
+        XCTAssertEqual(controller.placeholderCursor, 1)
+        XCTAssertTrue(panel.firstResponder === controller.replacementView)
+        XCTAssertEqual(controller.replacementView.string, markedBody)
+
+        controller.replacementView.unmarkText()
+        XCTAssertFalse(controller.replacementView.hasMarkedText())
+
+        // Option-Tab inserts a literal tab even while macro placeholders remain pending.
+        let beforeOptionTab = controller.replacementView.string
+        controller.replacementView.setSelectedRange(
+            NSRange(location: (beforeOptionTab as NSString).length, length: 0)
+        )
+        XCTAssertTrue(
+            ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(
+                #selector(NSResponder.insertTabIgnoringFieldEditor(_:)),
+                in: controller.replacementView,
+                modifierFlags: .option
+            )
+        )
+        XCTAssertEqual(controller.replacementView.string, beforeOptionTab + "\t")
+        XCTAssertEqual(controller.placeholderCursor, 1)
+        XCTAssertTrue(panel.firstResponder === controller.replacementView)
+
+        XCTAssertTrue(
+            ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(
+                #selector(NSResponder.insertTab(_:)),
+                in: controller.replacementView,
+                modifierFlags: .option
+            )
+        )
+        XCTAssertEqual(controller.replacementView.string, beforeOptionTab + "\t\t")
+        XCTAssertEqual(controller.placeholderCursor, 1)
+        XCTAssertTrue(panel.firstResponder === controller.replacementView)
+
+        // Plain Tab resumes stepping to the remaining placeholder span.
+        let bodyBeforeSecondTab = controller.replacementView.string
+        XCTAssertTrue(
+            ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(
+                #selector(NSResponder.insertTab(_:)),
+                in: controller.replacementView,
+                modifierFlags: []
+            )
+        )
+        XCTAssertEqual(controller.replacementView.selectedRange(), secondRange)
+        XCTAssertEqual(controller.placeholderCursor, 2)
+        XCTAssertTrue(panel.firstResponder === controller.replacementView)
+        XCTAssertEqual(controller.replacementView.string, bodyBeforeSecondTab)
+
+        // Once placeholders are exhausted, plain Tab inserts a literal tab and keeps focus in the editor.
+        controller.replacementView.setSelectedRange(
+            NSRange(location: (bodyBeforeSecondTab as NSString).length, length: 0)
+        )
+        XCTAssertTrue(
+            ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(
+                #selector(NSResponder.insertTab(_:)),
+                in: controller.replacementView,
+                modifierFlags: []
+            )
+        )
+        XCTAssertTrue(panel.firstResponder === controller.replacementView)
+        XCTAssertEqual(controller.replacementView.string, bodyBeforeSecondTab + "\t")
+
+        // Control-Tab moves focus forward along the key-view loop without inserting a tab.
+        let bodyBeforeControlTab = controller.replacementView.string
+        let expectedNext = try XCTUnwrap(controller.replacementView.nextValidKeyView)
+        XCTAssertFalse(expectedNext === controller.replacementView)
+        XCTAssertTrue(
+            ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(
+                #selector(NSResponder.insertTab(_:)),
+                in: controller.replacementView,
+                modifierFlags: .control
+            )
+        )
+        XCTAssertTrue(
+            ModalSheetKeyboardPolicy.focusedControl(in: panel) === expectedNext ||
+                panel.firstResponder === expectedNext
+        )
+        XCTAssertEqual(controller.replacementView.string, bodyBeforeControlTab)
+
+        // Shift-Tab moves focus backward along the key-view loop without inserting a tab.
+        XCTAssertTrue(panel.makeFirstResponder(controller.replacementView))
+        let expectedPrevious = try XCTUnwrap(controller.replacementView.previousValidKeyView)
+        XCTAssertFalse(expectedPrevious === controller.replacementView)
+        XCTAssertTrue(
+            ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(
+                #selector(NSResponder.insertBacktab(_:)),
+                in: controller.replacementView,
+                modifierFlags: .shift
+            )
+        )
+        XCTAssertTrue(
+            ModalSheetKeyboardPolicy.focusedControl(in: panel) === expectedPrevious ||
+                panel.firstResponder === expectedPrevious
+        )
+        XCTAssertEqual(controller.replacementView.string, bodyBeforeControlTab)
+    }
+
     // MARK: - DevTypeFocusRing
 
     func testFocusRingGeometryNeverOverflowsBoundsAndAdaptsToIncreaseContrastAndAppearance() throws {
@@ -628,5 +785,200 @@ final class SnippetEditorFocusAndKeyLoopTests: XCTestCase {
         XCTAssertNil(chip.accessibilityValue())
         XCTAssertTrue(chip.isActive)
         XCTAssertGreaterThan(chip.intrinsicContentSize.width, initialWidth)
+    }
+
+    func testConflictResolverKeyLoopIncludesRowActionsInlineRenameAndBusyGuard() throws {
+        let previousDetection = SnippetStore.isConflictDetectionEnabled
+        SnippetStore.isConflictDetectionEnabled = true
+        defer { SnippetStore.isConflictDetectionEnabled = previousDetection }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-conflict-populated-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = SnippetStore(fileURL: tempDir.appendingPathComponent("snippets.json"))
+        let winnerSnippet = SnippetModel(title: "Winner Snippet", triggerKeyword: ":dup", replacementText: "One")
+        let shadowedSnippet = SnippetModel(title: "Shadowed Snippet", triggerKeyword: ":dup", replacementText: "Two")
+        let emptySnippet = SnippetModel(title: "Empty Trigger Snippet", triggerKeyword: "", replacementText: "Three")
+        XCTAssertTrue(store.saveGroups([
+            SnippetGroup(name: "General", snippets: [winnerSnippet, shadowedSnippet, emptySnippet])
+        ]).didSave)
+
+        SnippetConflictResolverSheet.present(from: nil, store: store)
+        defer { SnippetConflictResolverSheet.dismiss() }
+
+        let conflictWindow = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? ModalSheetWindow }.first {
+                $0.contentViewController is SnippetConflictResolverSheet
+            }
+        )
+        let controller = try XCTUnwrap(conflictWindow.contentViewController as? SnippetConflictResolverSheet)
+        let contentView = try XCTUnwrap(conflictWindow.contentView)
+        contentView.layoutSubtreeIfNeeded()
+        conflictWindow.layoutIfNeeded()
+        controller.rebuildKeyViewLoop(in: conflictWindow)
+
+        let conflictStart = try XCTUnwrap(conflictWindow.initialFirstResponder)
+        let initialViews = descendants(of: contentView)
+        let renameButton = try XCTUnwrap(
+            initialViews.compactMap { $0 as? NSButton }.first {
+                $0.accessibilityLabel() == loc.s("conflict.resolver.ax.rename", "Winner Snippet")
+            }
+        )
+        let editButton = try XCTUnwrap(
+            initialViews.compactMap { $0 as? NSButton }.first {
+                $0.accessibilityLabel() == loc.s("conflict.resolver.ax.edit", "Winner Snippet")
+            }
+        )
+        let disableButton = try XCTUnwrap(
+            initialViews.compactMap { $0 as? NSButton }.first {
+                $0.accessibilityLabel() == loc.s("conflict.resolver.ax.disable", "Winner Snippet")
+            }
+        )
+        let deleteButton = try XCTUnwrap(
+            initialViews.compactMap { $0 as? NSButton }.first {
+                $0.accessibilityLabel() == loc.s("conflict.resolver.ax.delete", "Winner Snippet")
+            }
+        )
+
+        let populatedLoop = walkLoop(from: conflictStart)
+        assertClosedLoop(populatedLoop)
+        XCTAssertFalse(conflictWindow.autorecalculatesKeyViewLoop)
+        XCTAssertTrue(populatedLoop.contains(where: { $0 === renameButton }))
+        XCTAssertTrue(populatedLoop.contains(where: { $0 === editButton }))
+        XCTAssertTrue(populatedLoop.contains(where: { $0 === disableButton }))
+        XCTAssertTrue(populatedLoop.contains(where: { $0 === deleteButton }))
+
+        // Winner, shadowed, and unusable status badges and container accessibility labels are surfaced.
+        let badgeTexts = Set(initialViews.compactMap { ($0 as? NSTextField)?.stringValue })
+        XCTAssertTrue(badgeTexts.contains(loc.s("conflict.resolver.badge.winner")))
+        XCTAssertTrue(badgeTexts.contains(loc.s("conflict.resolver.badge.shadowed")))
+        XCTAssertTrue(badgeTexts.contains(loc.s("conflict.resolver.badge.unusable")))
+
+        let groupLabels = initialViews
+            .filter { $0.accessibilityRole() == .group }
+            .compactMap { $0.accessibilityLabel() }
+        XCTAssertTrue(groupLabels.contains { $0.contains(loc.s("conflict.resolver.badge.winner")) })
+        XCTAssertTrue(groupLabels.contains { $0.contains(loc.s("conflict.resolver.badge.shadowed")) })
+        XCTAssertTrue(groupLabels.contains { $0.contains(loc.s("conflict.resolver.badge.unusable")) })
+
+        // Expanding inline rename adds triggerField and cancelButton; saveButton joins once valid.
+        _ = renameButton.sendAction(renameButton.action, to: renameButton.target)
+        contentView.layoutSubtreeIfNeeded()
+        conflictWindow.layoutIfNeeded()
+
+        let expandedViews = descendants(of: contentView)
+        let triggerField = try XCTUnwrap(
+            expandedViews.compactMap { $0 as? NSTextField }.first {
+                $0.accessibilityLabel() == loc.s("conflict.resolver.ax.renameField", "Winner Snippet")
+            }
+        )
+        let saveButton = try XCTUnwrap(
+            expandedViews.compactMap { $0 as? NSButton }.first {
+                $0.accessibilityLabel() == loc.s("conflict.resolver.ax.saveRename", "Winner Snippet")
+            }
+        )
+        let cancelButton = try XCTUnwrap(
+            expandedViews.compactMap { $0 as? NSButton }.first {
+                $0.accessibilityLabel() == loc.s("conflict.resolver.ax.cancelRename", "Winner Snippet")
+            }
+        )
+        let activeEditButton = try XCTUnwrap(
+            expandedViews.compactMap { $0 as? NSButton }.first {
+                $0.accessibilityLabel() == loc.s("conflict.resolver.ax.edit", "Winner Snippet")
+            }
+        )
+
+        let expandedLoop = walkLoop(from: conflictStart)
+        assertClosedLoop(expandedLoop)
+        XCTAssertTrue(expandedLoop.contains(where: { $0 === triggerField }))
+        XCTAssertTrue(expandedLoop.contains(where: { $0 === cancelButton }))
+        XCTAssertFalse(saveButton.isEnabled)
+        XCTAssertFalse(expandedLoop.contains(where: { $0 === saveButton }))
+
+        triggerField.stringValue = ":unique"
+        triggerField.delegate?.controlTextDidChange?(
+            Notification(name: NSControl.textDidChangeNotification, object: triggerField)
+        )
+        let validRenameLoop = walkLoop(from: conflictStart)
+        assertClosedLoop(validRenameLoop)
+        XCTAssertTrue(saveButton.isEnabled)
+        XCTAssertTrue(validRenameLoop.contains(where: { $0 === saveButton }))
+
+        // Busy state disables row and inline rename controls and removes them from the key-view loop.
+        controller.setResolving(true)
+        XCTAssertTrue(controller.isResolving)
+        XCTAssertFalse(activeEditButton.isEnabled)
+        XCTAssertFalse(triggerField.isEnabled)
+        XCTAssertFalse(saveButton.isEnabled)
+        XCTAssertFalse(cancelButton.isEnabled)
+
+        let busyLoop = walkLoop(from: conflictStart)
+        assertClosedLoop(busyLoop)
+        XCTAssertEqual(busyLoop.count, 2)
+        XCTAssertFalse(busyLoop.contains(where: { $0 === activeEditButton }))
+        XCTAssertFalse(busyLoop.contains(where: { $0 === triggerField }))
+        XCTAssertNil(triggerField.nextKeyView)
+
+        controller.setResolving(false)
+        XCTAssertFalse(controller.isResolving)
+        XCTAssertTrue(activeEditButton.isEnabled)
+        XCTAssertTrue(triggerField.isEnabled)
+        XCTAssertTrue(saveButton.isEnabled)
+        XCTAssertTrue(cancelButton.isEnabled)
+
+        let resumedLoop = walkLoop(from: conflictStart)
+        assertClosedLoop(resumedLoop)
+        XCTAssertTrue(resumedLoop.contains(where: { $0 === activeEditButton }))
+        XCTAssertTrue(resumedLoop.contains(where: { $0 === triggerField }))
+        XCTAssertTrue(resumedLoop.contains(where: { $0 === saveButton }))
+    }
+
+    func testConflictResolverRowCallbacksCoalesceIntoOneKeyViewLoopRebuild() throws {
+        let previousDetection = SnippetStore.isConflictDetectionEnabled
+        SnippetStore.isConflictDetectionEnabled = true
+        defer { SnippetStore.isConflictDetectionEnabled = previousDetection }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-conflict-coalesce-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = SnippetStore(fileURL: tempDir.appendingPathComponent("snippets.json"))
+        var snippets: [SnippetModel] = []
+        for index in 0..<40 {
+            snippets.append(SnippetModel(title: "A\(index)", triggerKeyword: ":dup\(index)", replacementText: "one"))
+            snippets.append(SnippetModel(title: "B\(index)", triggerKeyword: ":dup\(index)", replacementText: "two"))
+        }
+        XCTAssertTrue(store.saveGroups([SnippetGroup(name: "General", snippets: snippets)]).didSave)
+
+        let controller = SnippetConflictResolverSheet(store: store)
+        _ = controller.view
+        let rowCount = controller.numberOfRows(in: controller.tableView)
+        XCTAssertGreaterThanOrEqual(rowCount, 40)
+
+        // A reloadData pass delivers one didAdd/didRemove per visible row; each used to rebuild
+        // the whole loop (O(n^2)). They must coalesce into a single rebuild per runloop pass.
+        let before = controller.keyViewLoopRebuildCount
+        for row in 0..<rowCount {
+            controller.tableView(controller.tableView, didRemove: NSTableRowView(), forRow: row)
+            controller.tableView(controller.tableView, didAdd: NSTableRowView(), forRow: row)
+        }
+        XCTAssertEqual(controller.keyViewLoopRebuildCount, before, "row callbacks must not rebuild synchronously")
+
+        let deadline = Date().addingTimeInterval(5)
+        while controller.keyViewLoopRebuildCount == before, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertEqual(controller.keyViewLoopRebuildCount, before + 1)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(controller.keyViewLoopRebuildCount, before + 1, "exactly one coalesced rebuild")
+
+        // An explicit rebuild before the deferred one runs satisfies it.
+        controller.tableView(controller.tableView, didAdd: NSTableRowView(), forRow: 0)
+        _ = controller.rebuildKeyViewLoop()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(controller.keyViewLoopRebuildCount, before + 2)
     }
 }

@@ -10,6 +10,7 @@ public final class ProcessIdentity {
 
     public static let onboardingCompletedDefaultsKey = "devtype.permissions.onboardingCompleted"
     public static let onboardingDeferredDefaultsKey = "devtype.permissions.onboardingDeferred"
+    public static let onboardingPostureDefaultsKey = "devtype.permissions.onboardingPosture"
     public static let onboardingCDHashDefaultsKey = "devtype.permissions.onboardingCDHash"
     public static let onboardingPathDefaultsKey = "devtype.permissions.onboardingPath"
     /// Designated requirement string from `codesign -d -r-`. TCC pins grants to this, not CDHash,
@@ -58,6 +59,8 @@ public final class ProcessIdentity {
         Self.isPackagedAppBundle(bundlePath: bundlePath)
     }
 
+    /// True when the running bundle is installed under `/Applications` or `~/Applications`
+    /// (subfolders included). See `isInstalledAtPreferredPath(bundlePath:homeDirectory:)`.
     public var isInstalledAtPreferredPath: Bool {
         Self.isInstalledAtPreferredPath(bundlePath: bundlePath)
     }
@@ -254,9 +257,37 @@ public final class ProcessIdentity {
             || bundlePath.hasSuffix(".app/")
     }
 
-    public static func isInstalledAtPreferredPath(bundlePath: String) -> Bool {
+    /// True when `bundlePath` is a packaged `.app` under `/Applications` or
+    /// `<homeDirectory>/Applications`, including subfolders. Symlinks are resolved first, and
+    /// `.build` development bundles and bundles nested inside another `.app` are refused.
+    /// This only picks the drag-to-Settings companion's copy; it is not an authorization gate.
+    public static func isInstalledAtPreferredPath(
+        bundlePath: String,
+        homeDirectory: String = FileManager.default.homeDirectoryForCurrentUser.path
+    ) -> Bool {
         guard !bundlePath.isEmpty else { return false }
-        return normalizedBundlePath(bundlePath) == normalizedBundlePath(preferredInstalledAppPath)
+        let normalizedBundle = normalizedBundlePath(bundlePath)
+        guard isPackagedAppBundle(bundlePath: normalizedBundle),
+              !isDevelopmentAppBundlePath(normalizedBundle) else { return false }
+
+        var allowedRoots = [normalizedBundlePath("/Applications")]
+        if !homeDirectory.isEmpty {
+            let userApplications = (homeDirectory as NSString).appendingPathComponent("Applications")
+            allowedRoots.append(normalizedBundlePath(userApplications))
+        }
+
+        return allowedRoots.contains { root in
+            guard !root.isEmpty else { return false }
+            let prefix = root.hasSuffix("/") ? root : root + "/"
+            guard normalizedBundle.hasPrefix(prefix) else { return false }
+            // A bundle nested inside another bundle (`/Applications/Foo.app/Contents/DevType.app`)
+            // is a helper of that bundle, not an install: refuse when any folder between the root
+            // and the final component is itself a `.app`.
+            let intermediate = normalizedBundle.dropFirst(prefix.count)
+                .split(separator: "/")
+                .dropLast()
+            return !intermediate.contains { ($0 as Substring).lowercased().hasSuffix(".app") }
+        }
     }
 
     public static func normalizedBundlePath(_ path: String) -> String {
@@ -716,10 +747,15 @@ public final class ProcessIdentity {
         cdHash: String?,
         path: String,
         designatedRequirement: String? = nil,
+        posture: OnboardingPosture = .completedFull,
         defaults: UserDefaults = .standard
     ) {
+        let completedPosture: OnboardingPosture = posture == .completedAccessibilityOnly
+            ? .completedAccessibilityOnly
+            : .completedFull
         defaults.set(true, forKey: onboardingCompletedDefaultsKey)
         defaults.set(false, forKey: onboardingDeferredDefaultsKey)
+        defaults.set(completedPosture.rawValue, forKey: onboardingPostureDefaultsKey)
         defaults.set(normalizedBundlePath(path), forKey: onboardingPathDefaultsKey)
         if let cdHash, !cdHash.isEmpty {
             defaults.set(cdHash, forKey: onboardingCDHashDefaultsKey)
@@ -730,7 +766,7 @@ public final class ProcessIdentity {
             defaults.set(requirement, forKey: onboardingDesignatedRequirementDefaultsKey)
         }
         DevTypeLog.identity.info(
-            "[Identity] onboardingCompleted=true \(DevTypeLog.publicPathMetadata(normalizedBundlePath(path)), privacy: .public) cdHash=\(cdHash ?? "nil", privacy: .public)"
+            "[Identity] onboardingCompleted=true posture=\(completedPosture.rawValue, privacy: .public) \(DevTypeLog.publicPathMetadata(normalizedBundlePath(path)), privacy: .public) cdHash=\(cdHash ?? "nil", privacy: .public)"
         )
     }
 
@@ -738,6 +774,9 @@ public final class ProcessIdentity {
     /// open Home in limited mode without repeating the full five-step wizard on the next launch.
     public static func markOnboardingDeferred(defaults: UserDefaults = .standard) {
         defaults.set(true, forKey: onboardingDeferredDefaultsKey)
+        if !defaults.bool(forKey: onboardingCompletedDefaultsKey) {
+            defaults.set(OnboardingPosture.deferred.rawValue, forKey: onboardingPostureDefaultsKey)
+        }
         DevTypeLog.identity.info("[Identity] onboardingDeferred=true")
     }
 
@@ -745,11 +784,48 @@ public final class ProcessIdentity {
         defaults.bool(forKey: onboardingDeferredDefaultsKey)
     }
 
+    /// Returns the persisted onboarding posture, falling back gracefully for legacy defaults that
+    /// recorded only `onboardingCompleted` or `onboardingDeferred`.
+    public static func onboardingPosture(defaults: UserDefaults = .standard) -> OnboardingPosture {
+        if defaults.bool(forKey: onboardingCompletedDefaultsKey) {
+            if let raw = defaults.string(forKey: onboardingPostureDefaultsKey),
+               let stored = OnboardingPosture(rawValue: raw),
+               stored.isCompleted {
+                return stored
+            }
+            return .completedFull
+        }
+        if defaults.bool(forKey: onboardingDeferredDefaultsKey) {
+            return .deferred
+        }
+        return .notStarted
+    }
+
+    /// Upgrades a persisted `.completedAccessibilityOnly` posture to `.completedFull` once Input
+    /// Monitoring is granted, so a later Input Monitoring revocation routes to Recovery again
+    /// instead of only the Home banner. Returns `true` when the stored posture changed.
+    @discardableResult
+    public static func upgradeOnboardingPostureIfNeeded(
+        canListenTap: Bool,
+        defaults: UserDefaults = .standard
+    ) -> Bool {
+        guard canListenTap,
+              onboardingPosture(defaults: defaults) == .completedAccessibilityOnly else {
+            return false
+        }
+        defaults.set(OnboardingPosture.completedFull.rawValue, forKey: onboardingPostureDefaultsKey)
+        DevTypeLog.identity.info(
+            "[Identity] onboarding posture upgraded completedAccessibilityOnly → completedFull (Input Monitoring granted)"
+        )
+        return true
+    }
+
     /// Promotes a deferred onboarding state to completed once Accessibility is granted and
     /// binary identity loading has finished. Returns `true` when promotion occurred.
     @discardableResult
     public static func promoteDeferredOnboardingIfReady(
         canUseAX: Bool,
+        canListenTap: Bool = true,
         cdHash: String?,
         path: String,
         designatedRequirement: String? = nil,
@@ -766,6 +842,7 @@ public final class ProcessIdentity {
             cdHash: cdHash,
             path: path,
             designatedRequirement: designatedRequirement,
+            posture: canListenTap ? .completedFull : .completedAccessibilityOnly,
             defaults: defaults
         )
         return true

@@ -330,4 +330,102 @@ final class ParameterizedTriggerTests: XCTestCase {
         XCTAssertFalse(mutated.isRegexTrigger)
         XCTAssertTrue(SnippetModel(title: "L", triggerKeyword: ":lit", replacementText: "x").isLiteralTrigger)
     }
+
+    // MARK: - Snapshot compile budget & diagnostics
+
+    func testParameterizedTriggersAreBoundedPerSnapshotAndTheRestAreReported() {
+        let bound = ParameterizedTriggerMatcher.maxCompiledParameterizedTriggers
+        var snippets: [SnippetModel] = [
+            // Invalid syntax, disabled, and immediate-mode triggers must not consume compile budget.
+            SnippetModel(
+                title: "Broken",
+                triggerKeyword: ":bad",
+                replacementText: "never",
+                isParameterizedTrigger: true
+            ),
+            SnippetModel(
+                title: "Disabled",
+                triggerKeyword: ":dis{num:digits}",
+                replacementText: "{{num}}",
+                enabled: false,
+                isParameterizedTrigger: true
+            ),
+            SnippetModel(
+                title: "Immediate",
+                triggerKeyword: ":im{num:digits}",
+                replacementText: "{{num}}",
+                delimiterModeOverride: .immediate,
+                isParameterizedTrigger: true
+            )
+        ]
+        for index in 0..<(bound + 2) {
+            snippets.append(SnippetModel(
+                title: "Param \(index)",
+                triggerKeyword: ":p\(index)-{num:digits}",
+                replacementText: "#{{num}}",
+                isParameterizedTrigger: true
+            ))
+        }
+
+        let matcher = AbbreviationMatcher(snippets: snippets)
+        XCTAssertEqual(matcher.parameterizedMatcher.count, bound)
+        XCTAssertEqual(
+            matcher.parameterizedMatcher.parameterizedTriggersOverBudget,
+            [":p\(bound)-{num:digits}", ":p\(bound + 1)-{num:digits}"]
+        )
+
+        // Library order decides which ones compile: entries within the cap fire, overflow never fires.
+        XCTAssertNotNil(matcher.match(characters: Array(" :p0-5 "), bundleID: nil))
+        XCTAssertNotNil(matcher.match(characters: Array(" :p\(bound - 1)-5 "), bundleID: nil))
+        XCTAssertNil(matcher.match(characters: Array(" :p\(bound)-5 "), bundleID: nil))
+        XCTAssertNil(matcher.match(characters: Array(" :p\(bound + 1)-5 "), bundleID: nil))
+
+        let engine = EventTapEngine()
+        engine.snippets = snippets
+        let lines = engine.silentNoExpandDiagnostics(library: snippets)
+        XCTAssertTrue(lines.contains {
+            $0.contains("2 parameterized trigger(s) exceed the \(bound)-per-library parameterized budget")
+        })
+        XCTAssertEqual(lines.filter { $0.contains("reason=parameterized-trigger-budget") }.count, 2)
+        XCTAssertFalse(
+            lines.contains { $0.contains(":p\(bound)") },
+            "diagnostics carry hashes, never trigger text"
+        )
+    }
+
+    func testInvalidTriggersPastTheBudgetAreSkippedAsInvalidNotReportedAsOverBudget() {
+        let bound = ParameterizedTriggerMatcher.maxCompiledParameterizedTriggers
+        var snippets: [SnippetModel] = (0..<bound).map { index in
+            SnippetModel(
+                title: "Param \(index)",
+                triggerKeyword: ":p\(index)-{num:digits}",
+                replacementText: "#{{num}}",
+                isParameterizedTrigger: true
+            )
+        }
+        // After the cap: an unparsable trigger and a one-character prefix trigger are invalid,
+        // not over budget, so diagnostics must not blame the budget for them.
+        snippets.append(SnippetModel(
+            title: "Broken",
+            triggerKeyword: ":bad",
+            replacementText: "never",
+            isParameterizedTrigger: true
+        ))
+        snippets.append(SnippetModel(
+            title: "Short prefix",
+            triggerKeyword: "x{num:digits}",
+            replacementText: "never",
+            isParameterizedTrigger: true
+        ))
+        snippets.append(SnippetModel(
+            title: "Valid overflow",
+            triggerKeyword: ":over-{num:digits}",
+            replacementText: "never",
+            isParameterizedTrigger: true
+        ))
+
+        let matcher = AbbreviationMatcher(snippets: snippets)
+        XCTAssertEqual(matcher.parameterizedMatcher.count, bound)
+        XCTAssertEqual(matcher.parameterizedMatcher.parameterizedTriggersOverBudget, [":over-{num:digits}"])
+    }
 }

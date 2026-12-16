@@ -115,7 +115,7 @@ final class ActivityHistoryEmptyStateView: NSTableCellView {
             stack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 16),
             stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -16)
         ])
-        setAccessibilityElement(true)
+        dtSetAccessibilityElement(true)
         setAccessibilityRole(.group)
         applyPresentation(presentation)
     }
@@ -154,14 +154,13 @@ final class ActivityTableView: NSTableView {
     var onEscape: () -> Void = {}
 
     override func keyDown(with event: NSEvent) {
-        switch event.keyCode {
-        case 36, 76: // Return, numpad Enter
+        if KeyboardNavigation.isConfirmKey(event) {
             onReturn()
-        case 51, 117: // Delete, forward delete
+        } else if KeyboardNavigation.isDeleteKey(event) {
             onDelete()
-        case 53: // Escape
+        } else if KeyboardNavigation.isEscapeKey(event) {
             onEscape()
-        default:
+        } else {
             super.keyDown(with: event)
         }
     }
@@ -171,7 +170,10 @@ final class ActivityTableView: NSTableView {
 ///
 /// Surfaces non-transient event history (failed expansions, secure input changes,
 /// sync issues, AI/dictation errors, hotkey conflicts) with actionable resolution paths.
-final class ActivityCenterViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSWindowDelegate {
+final class ActivityCenterViewController: AccessiblePanelController,
+    NSTableViewDataSource,
+    NSTableViewDelegate,
+    NSWindowDelegate {
     private static var windowController: NSWindowController?
     private var diagnosticCopyGate = ActivityDiagnosticCopyGate()
 
@@ -180,14 +182,16 @@ final class ActivityCenterViewController: NSViewController, NSTableViewDataSourc
         windowController?.window
     }
 
-    public static func show() {
+    static func show() {
         if let existing = windowController?.window,
            let vc = existing.contentViewController as? ActivityCenterViewController {
             vc.attachObserversIfNeeded()
+            vc.rebuildKeyViewLoop(in: existing)
             vc.refreshLocalization()
             vc.reload()
             AppActivationPolicyCoordinator.shared.trackWindow(existing)
             WindowOrdering.makeKeyAndOrderFront(existing, context: "Activity")
+            vc.focusInitialControl(in: existing)
             NSApp.activate(ignoringOtherApps: true)
             return
         }
@@ -202,14 +206,19 @@ final class ActivityCenterViewController: NSViewController, NSTableViewDataSourc
         window.dtRestoreFrame(named: "DevTypeActivityCenterWindow")
         window.isReleasedWhenClosed = false
         window.delegate = vc
+        vc.rebuildKeyViewLoop(in: window)
 
         let wc = NSWindowController(window: window)
         windowController = wc
         AppActivationPolicyCoordinator.shared.trackWindow(window)
         WindowOrdering.makeKeyAndOrderFront(window, context: "Activity")
+        vc.focusInitialControl(in: window)
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    private let store: ActivityHistoryStore
+    private let listErgonomics: ManagerListErgonomics
+    private let warnPresenter: (String, String, NSWindow?) -> Void
     private let loc = LocalizationManager.shared
     private let tableView = ActivityTableView()
     private let headerLabel = DevTypeTheme.makeLabel(
@@ -227,10 +236,34 @@ final class ActivityCenterViewController: NSViewController, NSTableViewDataSourc
     var openURL: (URL) -> Void = { _ = NSWorkspace.shared.open($0) }
     private lazy var emptyStateView = ActivityHistoryEmptyStateView(
         presentation: ActivityHistoryEmptyPresentation(
-            persistenceHealth: ActivityHistoryStore.shared.persistenceHealth,
+            persistenceHealth: store.persistenceHealth,
             localization: loc
         )
     )
+
+    override var keyViewLoopSections: [[NSView]] {
+        [[tableView, helpButton, reportIssueButton, clearButton].compactMap { $0 as NSView? }]
+    }
+
+    override var preferredInitialFocusView: NSView? {
+        tableView
+    }
+
+    init(
+        store: ActivityHistoryStore = .shared,
+        announcementCoordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator(),
+        warnPresenter: @escaping (String, String, NSWindow?) -> Void = { title, message, window in
+            DevTypeAlert.warn(title: title, message: message, window: window)
+        }
+    ) {
+        self.store = store
+        self.listErgonomics = ManagerListErgonomics(announcementCoordinator: announcementCoordinator)
+        self.warnPresenter = warnPresenter
+        super.init(announcementCoordinator: announcementCoordinator)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override func loadView() {
         let root = ThemedSurfaceView(background: { DevTypeTheme.windowBackground })
@@ -343,11 +376,22 @@ final class ActivityCenterViewController: NSViewController, NSTableViewDataSourc
             emptyStateView.trailingAnchor.constraint(lessThanOrEqualTo: scroll.trailingAnchor, constant: -20)
         ])
 
+        root.onDidMoveToWindow = { [weak self] window in
+            guard let self else { return }
+            if let window {
+                self.rebuildKeyViewLoop(in: window)
+            } else {
+                self.focusManager.detach()
+            }
+        }
         view = root
     }
 
     override func viewWillAppear() {
         super.viewWillAppear()
+        if let window = view.window {
+            rebuildKeyViewLoop(in: window)
+        }
         applyLocalizedChrome()
         attachObserversIfNeeded()
         reload()
@@ -394,6 +438,7 @@ final class ActivityCenterViewController: NSViewController, NSTableViewDataSourc
 
     func windowWillClose(_ notification: Notification) {
         detachObservers()
+        focusManager.detach()
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
@@ -419,8 +464,15 @@ final class ActivityCenterViewController: NSViewController, NSTableViewDataSourc
     }
 
     func reload() {
-        events = ActivityHistoryStore.shared.recentEvents()
-        let health = ActivityHistoryStore.shared.persistenceHealth
+        reload(clampWhenRemoved: false)
+    }
+
+    func reload(clampWhenRemoved: Bool) {
+        let selectionSnapshot = listErgonomics.captureSelection(in: tableView) { row in
+            events.indices.contains(row) ? events[row].id : nil
+        }
+        events = store.recentEvents()
+        let health = store.persistenceHealth
         emptyStateView.update(
             presentation: ActivityHistoryEmptyPresentation(
                 persistenceHealth: health,
@@ -430,6 +482,13 @@ final class ActivityCenterViewController: NSViewController, NSTableViewDataSourc
         emptyStateView.isHidden = !events.isEmpty
         clearButton?.isEnabled = !events.isEmpty || !health.isHealthy
         tableView.reloadData()
+        listErgonomics.restoreSelection(
+            in: tableView,
+            snapshot: selectionSnapshot,
+            newIDs: events.map(\.id),
+            clampWhenRemoved: clampWhenRemoved
+        )
+        rebuildKeyViewLoop()
     }
 
     @objc private func helpTapped() {
@@ -445,22 +504,21 @@ final class ActivityCenterViewController: NSViewController, NSTableViewDataSourc
     }
 
     @objc private func clearTapped() {
-        guard !events.isEmpty || !ActivityHistoryStore.shared.persistenceHealth.isHealthy else {
+        guard !events.isEmpty || !store.persistenceHealth.isHealthy else {
             return
         }
 
         let doClear = { [weak self] in
             guard let self else { return }
-            switch ActivityHistoryStore.shared.clear() {
+            switch self.store.clear() {
             case .persisted:
-                self.reload()
+                self.reload(clampWhenRemoved: true)
             case .persistenceFailed:
                 let hostWindow = self.view.window?.isVisible == true ? self.view.window : nil
-                DevTypeAlert.warn(
-                    title: self.loc.s("activity.clear.failed.title"),
-                    message: self.loc.s("activity.clear.failed.message"),
-                    window: hostWindow
-                )
+                let title = self.loc.s("activity.clear.failed.title")
+                let message = self.loc.s("activity.clear.failed.message")
+                self.warnPresenter(title, message, hostWindow)
+                self.announceImmediate(message, priority: .high, deduplicate: false)
             }
         }
 
@@ -497,11 +555,16 @@ final class ActivityCenterViewController: NSViewController, NSTableViewDataSourc
         let row = tableView.selectedRow
         guard row >= 0 && row < events.count else { return }
         let event = events[row]
-        _ = ActivityHistoryStore.shared.remove(id: event.id)
-        reload()
-        if !events.isEmpty {
-            let nextRow = min(row, events.count - 1)
-            tableView.selectRowIndexes(IndexSet(integer: nextRow), byExtendingSelection: false)
+        switch store.remove(id: event.id) {
+        case .persisted:
+            reload(clampWhenRemoved: true)
+            announceImmediate(loc.s("ax.announce.activity.removed"), deduplicate: false)
+        case .persistenceFailed:
+            let hostWindow = view.window?.isVisible == true ? view.window : nil
+            let title = loc.s("activity.remove.failed.title")
+            let message = loc.s("activity.remove.failed.message")
+            warnPresenter(title, message, hostWindow)
+            announceImmediate(message, priority: .high, deduplicate: false)
         }
     }
 
@@ -582,8 +645,16 @@ final class ActivityCenterViewController: NSViewController, NSTableViewDataSourc
             }
         case .reviewRecoveredVoice:
             guard let referenceID = event.referenceID else {
-                _ = ActivityHistoryStore.shared.remove(id: event.id)
-                reload()
+                switch store.remove(id: event.id) {
+                case .persisted:
+                    reload(clampWhenRemoved: true)
+                case .persistenceFailed:
+                    let hostWindow = view.window?.isVisible == true ? view.window : nil
+                    let title = loc.s("activity.remove.failed.title")
+                    let message = loc.s("activity.remove.failed.message")
+                    warnPresenter(title, message, hostWindow)
+                    announceImmediate(message, priority: .high, deduplicate: false)
+                }
                 return
             }
             RecoveredDictationWindowController.show(
@@ -600,6 +671,12 @@ final class ActivityCenterViewController: NSViewController, NSTableViewDataSourc
             )
         }
     }
+
+    // MARK: - Testing hooks
+
+    var tableViewForTesting: ActivityTableView { tableView }
+    var clearButtonForTesting: CapsuleButton? { clearButton }
+    var focusManagerForTesting: WindowFocusManager { focusManager }
 }
 
 /// Internal so accessibility regressions can exercise the rendered AppKit row rather than only
@@ -608,7 +685,7 @@ final class ActivityCenterViewController: NSViewController, NSTableViewDataSourc
 /// The row is built once and refilled by `configure`, so the table can dequeue it. The card's
 /// tint is fixed at construction, which is why the table reuses rows per category (see
 /// `reuseIdentifier(for:)`) rather than across categories.
-final class ActivityEventRowView: NSTableCellView {
+final class ActivityEventRowView: AccessibleActionRowView {
     static func reuseIdentifier(for category: ActivityHistoryStore.EventCategory) -> NSUserInterfaceItemIdentifier {
         NSUserInterfaceItemIdentifier("ActivityEventRow.\(category.rawValue)")
     }
@@ -697,8 +774,6 @@ final class ActivityEventRowView: NSTableCellView {
             timeLabel.centerYAnchor.constraint(equalTo: content.centerYAnchor)
         ])
 
-        setAccessibilityElement(true)
-        setAccessibilityRole(.row)
         identifier = Self.reuseIdentifier(for: event.category)
         configure(event: event, localization: localization, onAction: onAction)
     }
@@ -730,13 +805,23 @@ final class ActivityEventRowView: NSTableCellView {
 
         let hasAction = event.action != .none
         actionButton.isHidden = !hasAction
+        var customActions: [RowAction] = []
         if hasAction {
-            actionButton.title = actionTitle(for: event.action, localization: localization)
+            let title = actionTitle(for: event.action, localization: localization)
+            actionButton.title = title
+            customActions.append(
+                RowAction(title: title) { [weak self] in
+                    self?.actionTapped()
+                }
+            )
         }
         textTrailingToTime.isActive = !hasAction
         textTrailingToButton.isActive = hasAction
 
-        setAccessibilityLabel("\(presentation.title), \(presentation.details), \(presentation.timestampText)")
+        configureAccessibility(
+            label: "\(presentation.title), \(presentation.details), \(presentation.timestampText)",
+            actions: customActions
+        )
     }
 
     @objc private func actionTapped() {

@@ -3,7 +3,7 @@ import Carbon.HIToolbox
 import ExpanderEngine
 
 /// One snippet row: enable switch, pin button, title + preview + tags, trigger pill, usage count.
-private final class SnippetRowView: NSView {
+final class SnippetRowView: NSView {
     /// Longest trigger the pill may show before it truncates. Past this the row's
     /// title and preview would be starved of space.
     private static let maxPillWidth: CGFloat = 150
@@ -99,7 +99,7 @@ private final class SnippetRowView: NSView {
         thumbnail.wantsLayer = true
         thumbnail.layer?.cornerRadius = 4
         thumbnail.layer?.masksToBounds = true
-        thumbnail.setAccessibilityElement(false)
+        thumbnail.dtSetAccessibilityElement(false)
         addSubview(thumbnail)
         addSubview(enableSwitch)
         addSubview(pinButton)
@@ -249,7 +249,7 @@ private final class SnippetRowView: NSView {
                 truncates: true
             )
             pill.maximumWidth = 68
-            pill.setAccessibilityElement(false)
+            pill.dtSetAccessibilityElement(false)
             tagsStack.addArrangedSubview(pill)
         }
         if overflowCount > 0 {
@@ -260,7 +260,7 @@ private final class SnippetRowView: NSView {
                 weight: .semibold,
                 truncates: false
             )
-            overflowPill.setAccessibilityElement(false)
+            overflowPill.dtSetAccessibilityElement(false)
             tagsStack.addArrangedSubview(overflowPill)
         }
     }
@@ -271,7 +271,12 @@ private final class SnippetRowView: NSView {
     /// No row here is ever a secret: the manager's `groups` come from
     /// `SnippetStore.loadSnippetGroups()`, which lifts every secret out into the independent
     /// `secrets` collection the Secrets manager owns. There is nothing to mask.
-    func configure(with snippet: SnippetModel, usageCount: Int, isCompact: Bool = false) {
+    func configure(
+        with snippet: SnippetModel,
+        effectiveTrigger: String? = nil,
+        usageCount: Int,
+        isCompact: Bool = false
+    ) {
         let loc = LocalizationManager.shared
         enableSwitch.state = snippet.enabled ? .on : .off
         pinButton.image = DevTypeTheme.tintedSymbol(
@@ -281,7 +286,7 @@ private final class SnippetRowView: NSView {
             color: snippet.isPinned ? DevTypeTheme.accent : DevTypeTheme.textTertiary
         )
         pinButton.toolTip = loc.s(snippet.isPinned ? "manager.snippet.unpin" : "manager.snippet.pin")
-        pinButton.setAccessibilityElement(true)
+        pinButton.dtSetAccessibilityElement(true)
         pinButton.setAccessibilityRole(.button)
         pinButton.setAccessibilityLabel(
             loc.s(snippet.isPinned ? "ax.snippetRow.unpin" : "ax.snippetRow.pin", snippet.displayTitle)
@@ -290,7 +295,11 @@ private final class SnippetRowView: NSView {
 
         titleLabel.stringValue = snippet.displayTitle
         titleLabel.textColor = snippet.enabled ? DevTypeTheme.textPrimary : DevTypeTheme.textTertiary
-        titleLabel.font = isCompact ? DevTypeTheme.font(.footnote, .semibold) : DevTypeTheme.font(.body, .semibold)
+        if let themedTitle = titleLabel as? ThemedLabel {
+            themedTitle.setTextStyle(isCompact ? .footnote : .body, weight: .semibold)
+        } else {
+            titleLabel.dtBindFont(style: isCompact ? .footnote : .body, weight: .semibold)
+        }
         configureThumbnail(for: snippet, isCompact: isCompact)
         configureTags(for: snippet, isCompact: isCompact)
 
@@ -314,12 +323,13 @@ private final class SnippetRowView: NSView {
         // An empty trigger used to render as "·", which the pill drew as a lone
         // dot in a circle and read as a rendering glitch. An em dash in the muted
         // tint reads as "nothing set here", which is what it means.
-        let hasTrigger = !snippet.triggerKeyword.isEmpty
+        let displayTrigger = effectiveTrigger ?? snippet.triggerKeyword
+        let hasTrigger = !displayTrigger.isEmpty
         triggerPill.update(
-            text: hasTrigger ? snippet.triggerKeyword : "—",
+            text: hasTrigger ? displayTrigger : "—",
             tint: hasTrigger && snippet.enabled ? DevTypeTheme.accent : DevTypeTheme.statusGray
         )
-        triggerPill.toolTip = hasTrigger ? snippet.triggerKeyword : loc.s("ax.noTrigger")
+        triggerPill.toolTip = hasTrigger ? displayTrigger : loc.s("ax.noTrigger")
 
         usageLabel.stringValue = usageCount > 0 ? "×\(usageCount)" : ""
         usageLabel.isHidden = usageCount == 0
@@ -328,24 +338,22 @@ private final class SnippetRowView: NSView {
         // §5.1: the NSSwitch had no label at all, so VoiceOver said "switch, on"
         // with no indication of *which* snippet it toggles. The row itself was
         // four unlabeled text fields in a plain NSView.
-        let spokenTrigger = snippet.triggerKeyword.isEmpty
+        let spokenTrigger = displayTrigger.isEmpty
             ? loc.s("ax.noTrigger")
-            : snippet.triggerKeyword
+            : displayTrigger
         enableSwitch.setAccessibilityLabel(loc.s("ax.snippetRow.toggle", snippet.displayTitle))
         enableSwitch.setAccessibilityValue(loc.s(snippet.enabled ? "ax.enabled" : "ax.disabled"))
-        for label in [titleLabel, usageLabel] {
-            label.setAccessibilityElement(false)
-        }
-        previewLabel.setAccessibilityElement(false)
-        triggerPill.setAccessibilityElement(false)
-        setAccessibilityElement(true)
-        setAccessibilityRole(NSAccessibility.Role.row)
-        setAccessibilityLabel(loc.s("ax.snippetRow", snippet.displayTitle, spokenTrigger))
-        // §5.2: enabled/disabled is spoken, not conveyed by dimming alone.
-        setAccessibilityValue(loc.s(snippet.enabled ? "ax.enabled" : "ax.disabled"))
-        setAccessibilityHelp(loc.s("ax.snippetRow.help", usageCount))
-        // The switch and pin toggle stay elements in their own right so VO can activate them.
-        setAccessibilityChildren([enableSwitch, pinButton])
+        dtApplyRowAccessibility(
+            RowAccessibilityDescriptor(
+                role: .row,
+                label: loc.s("ax.snippetRow", snippet.displayTitle, spokenTrigger),
+                // §5.2: enabled/disabled is spoken, not conveyed by dimming alone.
+                value: loc.s(snippet.enabled ? "ax.enabled" : "ax.disabled"),
+                help: loc.s("ax.snippetRow.help", usageCount),
+                // The switch and pin toggle stay elements in their own right so VO can activate them.
+                interactiveChildren: [enableSwitch, pinButton]
+            )
+        )
     }
 }
 
@@ -444,17 +452,15 @@ private final class GroupRowView: NSView {
         }
 
         // §5.1: one labelled element instead of two anonymous text fields.
-        iconChip.setAccessibilityElement(false)
-        iconView.setAccessibilityElement(false)
-        nameLabel.setAccessibilityElement(false)
-        countLabel.setAccessibilityElement(false)
         var value = loc.s(enabled ? "ax.enabled" : "ax.disabled")
         if let count { value += ", " + loc.s("ax.groupRow.count", count) }
-        dtApplyAccessibility(
-            role: NSAccessibility.Role.row,
-            label: loc.s("ax.groupRow", name),
-            value: value,
-            help: loc.s("ax.groupRow.help")
+        dtApplyRowAccessibility(
+            RowAccessibilityDescriptor(
+                role: .row,
+                label: loc.s("ax.groupRow", name),
+                value: value,
+                help: loc.s("ax.groupRow.help")
+            )
         )
     }
 }
@@ -478,7 +484,7 @@ private final class SidebarSectionHeaderView: NSView {
 
     func configure(title: String) {
         titleLabel.stringValue = title.uppercased()
-        titleLabel.setAccessibilityElement(false)
+        titleLabel.dtSetAccessibilityElement(false)
         dtApplyAccessibility(
             role: NSAccessibility.Role.group,
             label: title
@@ -672,7 +678,27 @@ extension SnippetManagerViewController {
               let nextSelection = node.key.selection else {
             return
         }
+        guard nextSelection != sidebarSelection else { return }
+        if inspectorController.hasUnsavedChanges, !flushPendingInspectorEditIfValid() {
+            let previousSelection = lastCommittedSidebarSelection
+            confirmDiscardInvalidInspectorDraft(
+                onProceed: { [weak self] in
+                    guard let self else { return }
+                    self.sidebarSelection = nextSelection
+                    self.lastCommittedSidebarSelection = nextSelection
+                    self.applyFilterAndReloadTable()
+                },
+                onCancel: { [weak self] in
+                    guard let self else { return }
+                    self.isSyncingGroupOutline = true
+                    self.selectSidebarRow(for: previousSelection)
+                    self.isSyncingGroupOutline = false
+                }
+            )
+            return
+        }
         sidebarSelection = nextSelection
+        lastCommittedSidebarSelection = nextSelection
         applyFilterAndReloadTable()
     }
 
@@ -793,6 +819,26 @@ extension SnippetManagerViewController {
 
         guard groupTree.canReparent(groupID: draggedID, toParent: targetParentID) else { return false }
 
+        // Validate that reparenting does not push any descendant snippet's composed effective
+        // trigger past `AbbreviationMatcher.matchableTriggerLimit` (64 characters).
+        var simulatedGroups = groups
+        if SnippetGroupTree.reparenting(draggedID, toParent: targetParentID, in: &simulatedGroups) {
+            let simulatedTree = SnippetGroupTree(groups: simulatedGroups)
+            let oversized = simulatedTree.triggersExceedingMatchableLimit(inSubtreeOf: draggedID)
+            if let first = oversized.first {
+                DevTypeAlert.warn(
+                    title: loc.s("manager.group.reparent.tooLong.title"),
+                    message: loc.s(
+                        "manager.group.reparent.tooLong.message",
+                        first.effectiveTrigger,
+                        AbbreviationMatcher.matchableTriggerLimit
+                    ),
+                    window: view.window
+                )
+                return false
+            }
+        }
+
         mutateValidated(
             loc.s("manager.undo.reorderGroups"),
             onCommit: {
@@ -823,6 +869,10 @@ extension SnippetManagerViewController {
                 }
             } else {
                 groups.append(movedGroup)
+            }
+            let updatedTree = SnippetGroupTree(groups: groups)
+            guard updatedTree.triggersExceedingMatchableLimit(inSubtreeOf: draggedID).isEmpty else {
+                return false
             }
             return true
         }
@@ -913,9 +963,14 @@ extension SnippetManagerViewController {
         cell.enableSwitch.tag = row
         cell.pinButton.tag = row
         // §4.5: usage read from the store, not the legacy model field.
+        let snippet = snippets[row]
+        let effectiveTrigger = groupTree.groupID(forSnippetID: snippet.id).map {
+            groupTree.effectiveTrigger(for: snippet, in: $0)
+        } ?? snippet.triggerKeyword
         cell.configure(
-            with: snippets[row],
-            usageCount: library.usageCount(for: snippets[row]),
+            with: snippet,
+            effectiveTrigger: effectiveTrigger,
+            usageCount: library.usageCount(for: snippet),
             isCompact: isCompactDensity
         )
         return cell
@@ -926,7 +981,42 @@ extension SnippetManagerViewController {
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
+        guard !isRestoringSelectionForInspectorGuard else { return }
+        let nextSelection = tableView.selectedRowIndexes
+        let selectedSingleID: UUID? = {
+            guard nextSelection.count == 1,
+                  let row = nextSelection.first,
+                  snippets.indices.contains(row) else { return nil }
+            return snippets[row].id
+        }()
+
+        if inspectorController.hasUnsavedChanges,
+           selectedSingleID != inspectorController.inspectedSnippetID,
+           !flushPendingInspectorEditIfValid() {
+            let previousSelection = lastCommittedTableSelection
+            confirmDiscardInvalidInspectorDraft(
+                onProceed: { [weak self] in
+                    guard let self else { return }
+                    self.lastCommittedTableSelection = nextSelection
+                    self.updateBulkBar()
+                    self.syncInspectorToSelection(reconcilingExternalReload: false)
+                    self.rebuildKeyViewLoop()
+                },
+                onCancel: { [weak self] in
+                    guard let self else { return }
+                    self.isRestoringSelectionForInspectorGuard = true
+                    self.tableView.selectRowIndexes(previousSelection, byExtendingSelection: false)
+                    self.isRestoringSelectionForInspectorGuard = false
+                    self.updateBulkBar()
+                }
+            )
+            return
+        }
+
+        lastCommittedTableSelection = nextSelection
         updateBulkBar()
+        syncInspectorToSelection(reconcilingExternalReload: false)
+        rebuildKeyViewLoop()
     }
 
     @objc private func toggleSnippetEnabled(_ sender: NSSwitch) {

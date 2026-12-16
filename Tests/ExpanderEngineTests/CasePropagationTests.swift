@@ -150,8 +150,17 @@ final class CasePropagationTests: XCTestCase {
         // PR #49's fill-in panel renders a live preview between the two passes; it must show the
         // same shape the final text will have, so it carries the shape too.
         let previews = body.components(separatedBy: "MacroRenderer.preview(").count - 1
-        XCTAssertEqual(body.components(separatedBy: "caseShape: caseShape").count - 1, expands + previews,
-                       "Every render pass, and the fill-in live preview, is shaped")
+        // PR #226's script macros hand both passes to `executeScriptMacrosAndInject`, which renders
+        // later (after the scripts ran); each hand-off carries the shape, and that render uses it.
+        let scriptHandOffs = body.components(separatedBy: "executeScriptMacrosAndInject(").count - 1
+        XCTAssertEqual(body.components(separatedBy: "caseShape: caseShape").count - 1,
+                       expands + previews + scriptHandOffs,
+                       "Every render pass, the fill-in live preview, and every script hand-off is shaped")
+        let scriptRender = try SourceTree.functionBody("func completeScriptMacroInject(", in: tap)
+        let scriptExpands = scriptRender.components(separatedBy: "MacroRenderer.expand(").count - 1
+        XCTAssertGreaterThan(scriptExpands, 0, "The script path renders its text")
+        XCTAssertEqual(scriptRender.components(separatedBy: "caseShape: caseShape").count - 1, scriptExpands,
+                       "The script path's render is shaped like the plain one")
         XCTAssertTrue(tap.contains("caseShape: match.caseShape"), "The immediate expansion")
         XCTAssertTrue(tap.contains("caseShape: TriggerCaseShape.forExpansion(of: snippet, typedTrigger: trigger)"),
                       "The prefix-debounce fire")

@@ -50,11 +50,14 @@ enum SecretVaultFlow {
         store: SnippetStore = .shared,
         secretStore: SecretStore? = nil,
         gate: BiometricGate = .shared,
-        loc: LocalizationManager = .shared
+        loc: LocalizationManager = .shared,
+        onStateChange: ((SecretVaultOperationCoordinator.State) -> Void)? = nil,
+        onFinished: (() -> Void)? = nil
     ) {
         let resolvedSecretStore = secretStore ?? store.secretStore
         let secrets = store.loadSecrets()
         guard !secrets.isEmpty else {
+            onFinished?()
             DevTypeAlert.info(
                 title: loc.s("secrets.vault.export.title"),
                 message: loc.s("secrets.vault.export.empty"),
@@ -66,24 +69,35 @@ enum SecretVaultFlow {
         authorizeExport(gate: gate, loc: loc) { authResult in
             switch authResult {
             case .cancelled:
-                return
+                onFinished?()
             case .failed(let reason):
+                onFinished?()
                 DevTypeAlert.warn(
                     title: loc.s("secrets.vault.export.title"),
                     message: reason,
                     window: window
                 )
             case .authorized:
-                promptNewPassphrase(window: window, loc: loc) { passphrase in
-                    guard let passphrase else { return }
-                    presentExportSavePanel(
-                        from: window,
-                        store: store,
-                        secretStore: resolvedSecretStore,
-                        passphrase: passphrase,
-                        loc: loc
-                    )
-                }
+                promptNewPassphrase(
+                    window: window,
+                    loc: loc,
+                    onSubmit: { passphrase, _ in
+                        VaultPassphraseSheet.dismiss {
+                            presentExportSavePanel(
+                                from: window,
+                                store: store,
+                                secretStore: resolvedSecretStore,
+                                passphrase: passphrase,
+                                loc: loc,
+                                onStateChange: onStateChange,
+                                onFinished: onFinished
+                            )
+                        }
+                    },
+                    onCancel: {
+                        onFinished?()
+                    }
+                )
             }
         }
     }
@@ -93,7 +107,9 @@ enum SecretVaultFlow {
         store: SnippetStore,
         secretStore: SecretStore,
         passphrase: String,
-        loc: LocalizationManager
+        loc: LocalizationManager,
+        onStateChange: ((SecretVaultOperationCoordinator.State) -> Void)?,
+        onFinished: (() -> Void)?
     ) {
         let panel = NSSavePanel()
         panel.title = loc.s("secrets.vault.export.title")
@@ -107,7 +123,11 @@ enum SecretVaultFlow {
         }
 
         let finish: (NSApplication.ModalResponse) -> Void = { response in
-            guard response == .OK, let url = panel.url else { return }
+            guard response == .OK, let url = panel.url else {
+                onFinished?()
+                return
+            }
+            onStateChange?(.running(.exportVault))
             DispatchQueue.global(qos: .userInitiated).async {
                 let outcome = Result<Int, Error> {
                     let data = try SecretVaultBackup.exportVault(
@@ -119,6 +139,7 @@ enum SecretVaultFlow {
                     return store.loadSecrets().count
                 }
                 DispatchQueue.main.async {
+                    onFinished?()
                     switch outcome {
                     case .success(let count):
                         ToastPanel.show(
@@ -151,7 +172,8 @@ enum SecretVaultFlow {
         store: SnippetStore = .shared,
         secretStore: SecretStore? = nil,
         loc: LocalizationManager = .shared,
-        onRestored: @escaping () -> Void
+        onRestored: @escaping () -> Void,
+        onFinished: (() -> Void)? = nil
     ) {
         let resolvedSecretStore = secretStore ?? store.secretStore
         let panel = NSOpenPanel()
@@ -166,19 +188,30 @@ enum SecretVaultFlow {
         }
 
         let finish: (NSApplication.ModalResponse) -> Void = { response in
-            guard response == .OK, let url = panel.url else { return }
-            promptExistingPassphrase(window: window, loc: loc) { passphrase in
-                guard let passphrase else { return }
-                decryptAndConfirmRestore(
-                    from: url,
-                    passphrase: passphrase,
-                    window: window,
-                    store: store,
-                    secretStore: resolvedSecretStore,
-                    loc: loc,
-                    onRestored: onRestored
-                )
+            guard response == .OK, let url = panel.url else {
+                onFinished?()
+                return
             }
+            promptExistingPassphrase(
+                window: window,
+                loc: loc,
+                onSubmit: { passphrase, sheet in
+                    decryptAndConfirmRestore(
+                        from: url,
+                        passphrase: passphrase,
+                        sheet: sheet,
+                        window: window,
+                        store: store,
+                        secretStore: resolvedSecretStore,
+                        loc: loc,
+                        onRestored: onRestored,
+                        onFinished: onFinished
+                    )
+                },
+                onCancel: {
+                    onFinished?()
+                }
+            )
         }
 
         if let window {
@@ -189,42 +222,66 @@ enum SecretVaultFlow {
         }
     }
 
-    private static func decryptAndConfirmRestore(
+    /// `decrypt` runs off the main thread (the KDF is slow); tests substitute it to hold the
+    /// completion back while the sheet is closed and another one opens.
+    static func decryptAndConfirmRestore(
         from url: URL,
         passphrase: String,
+        sheet: VaultPassphraseSheetController,
         window: NSWindow?,
         store: SnippetStore,
         secretStore: SecretStore,
         loc: LocalizationManager,
-        onRestored: @escaping () -> Void
+        onRestored: @escaping () -> Void,
+        onFinished: (() -> Void)?,
+        decrypt: @escaping (URL, String) throws -> SecretVaultBackup.VaultPayload = { url, passphrase in
+            let data = try SecretVaultBackup.readEncryptedVault(from: url)
+            return try SecretVaultBackup.decrypt(data, passphrase: passphrase)
+        }
     ) {
+        sheet.setBusy(true, statusMessage: loc.s("secrets.vault.passphrase.unlock"))
         DispatchQueue.global(qos: .userInitiated).async {
             let decoded = Result<SecretVaultBackup.VaultPayload, Error> {
-                let data = try SecretVaultBackup.readEncryptedVault(from: url)
-                return try SecretVaultBackup.decrypt(data, passphrase: passphrase)
+                try decrypt(url, passphrase)
             }
             DispatchQueue.main.async {
+                // The user closed this sheet while the KDF ran: its close already reported
+                // `onFinished`. Dismissing now would close whatever sheet the shared presenter
+                // holds since (a newer restore) and carry on with this stale payload.
+                guard VaultPassphraseSheet.isPresenting(sheet) else { return }
                 switch decoded {
+                case .failure(SecretVaultBackup.VaultError.authenticationFailed):
+                    sheet.showInlineError(
+                        errorMessage(for: SecretVaultBackup.VaultError.authenticationFailed, loc: loc)
+                    )
                 case .failure(let error):
-                    DevTypeAlert.warn(
-                        title: loc.s("secrets.vault.restore.title"),
-                        message: errorMessage(for: error, loc: loc),
-                        window: window
-                    )
+                    sheet.setBusy(false)
+                    VaultPassphraseSheet.dismiss {
+                        onFinished?()
+                        DevTypeAlert.warn(
+                            title: loc.s("secrets.vault.restore.title"),
+                            message: errorMessage(for: error, loc: loc),
+                            window: window
+                        )
+                    }
                 case .success(let payload):
-                    let plan = SecretVaultBackup.planRestore(
-                        payload: payload,
-                        existingSecrets: store.loadSecrets()
-                    )
-                    presentRestoreConfirmation(
-                        payload: payload,
-                        plan: plan,
-                        window: window,
-                        store: store,
-                        secretStore: secretStore,
-                        loc: loc,
-                        onRestored: onRestored
-                    )
+                    sheet.setBusy(false)
+                    VaultPassphraseSheet.dismiss {
+                        let plan = SecretVaultBackup.planRestore(
+                            payload: payload,
+                            existingSecrets: store.loadSecrets()
+                        )
+                        presentRestoreConfirmation(
+                            payload: payload,
+                            plan: plan,
+                            window: window,
+                            store: store,
+                            secretStore: secretStore,
+                            loc: loc,
+                            onRestored: onRestored,
+                            onFinished: onFinished
+                        )
+                    }
                 }
             }
         }
@@ -237,7 +294,8 @@ enum SecretVaultFlow {
         store: SnippetStore,
         secretStore: SecretStore,
         loc: LocalizationManager,
-        onRestored: @escaping () -> Void
+        onRestored: @escaping () -> Void,
+        onFinished: (() -> Void)?
     ) {
         let performRestore: (SecretVaultBackup.ConflictPolicy) -> Void = { policy in
             DispatchQueue.global(qos: .userInitiated).async {
@@ -253,6 +311,7 @@ enum SecretVaultFlow {
                     switch outcome {
                     case .success(let result):
                         onRestored()
+                        onFinished?()
                         ToastPanel.show(
                             loc.s("secrets.vault.restore.success", "\(result.totalRestored)"),
                             symbol: "checkmark.shield.fill"
@@ -262,9 +321,11 @@ enum SecretVaultFlow {
                             window: window,
                             secretStore: secretStore,
                             loc: loc,
-                            onRestored: onRestored
+                            onRestored: onRestored,
+                            onFinished: onFinished
                         )
                     case .failure(let error):
+                        onFinished?()
                         DevTypeAlert.warn(
                             title: loc.s("secrets.vault.restore.title"),
                             message: errorMessage(for: error, loc: loc),
@@ -282,6 +343,7 @@ enum SecretVaultFlow {
                 confirmTitle: loc.s("secrets.vault.restore.confirm"),
                 style: .informational,
                 window: window,
+                onCancel: { onFinished?() },
                 onConfirm: { performRestore(.skipExisting) }
             )
             return
@@ -308,7 +370,7 @@ enum SecretVaultFlow {
             case 0: performRestore(.skipExisting)
             case 1: performRestore(.overwriteExisting)
             case 2: performRestore(.keepBoth)
-            default: break
+            default: onFinished?()
             }
         }
     }
@@ -319,7 +381,8 @@ enum SecretVaultFlow {
         window: NSWindow?,
         secretStore: SecretStore,
         loc: LocalizationManager,
-        onRestored: @escaping () -> Void
+        onRestored: @escaping () -> Void,
+        onFinished: (() -> Void)?
     ) {
         DevTypeAlert.present(
             title: loc.s("secrets.vault.restore.title"),
@@ -328,8 +391,17 @@ enum SecretVaultFlow {
             buttons: [loc.s("secrets.vault.reset"), loc.s("common.cancel")],
             window: window
         ) { index in
-            guard index == 0 else { return }
-            beginReset(from: window, secretStore: secretStore, loc: loc, onReset: onRestored)
+            guard index == 0 else {
+                onFinished?()
+                return
+            }
+            beginReset(
+                from: window,
+                secretStore: secretStore,
+                loc: loc,
+                onReset: onRestored,
+                onFinished: onFinished
+            )
         }
     }
 
@@ -339,7 +411,8 @@ enum SecretVaultFlow {
         from window: NSWindow?,
         secretStore: SecretStore,
         loc: LocalizationManager = .shared,
-        onReset: @escaping () -> Void
+        onReset: @escaping () -> Void,
+        onFinished: (() -> Void)? = nil
     ) {
         DevTypeAlert.confirm(
             title: loc.s("secrets.vault.reset.title"),
@@ -347,18 +420,21 @@ enum SecretVaultFlow {
             confirmTitle: loc.s("secrets.vault.reset.confirm"),
             destructive: true,
             style: .warning,
-            window: window
+            window: window,
+            onCancel: { onFinished?() }
         ) {
             DispatchQueue.global(qos: .userInitiated).async {
                 let succeeded = secretStore.resetVault()
                 DispatchQueue.main.async {
                     if succeeded {
                         onReset()
+                        onFinished?()
                         ToastPanel.show(
                             loc.s("secrets.vault.reset.success"),
                             symbol: "checkmark.shield.fill"
                         )
                     } else {
+                        onFinished?()
                         DevTypeAlert.warn(
                             title: loc.s("secrets.vault.reset.title"),
                             message: loc.s("secrets.vault.reset.failed"),
@@ -370,105 +446,41 @@ enum SecretVaultFlow {
         }
     }
 
-    // MARK: - Passphrase Prompts
+    // MARK: - Passphrase Sheets
 
     private static func promptNewPassphrase(
         window: NSWindow?,
         loc: LocalizationManager,
-        completion: @escaping (String?) -> Void
+        onSubmit: @escaping (String, VaultPassphraseSheetController) -> Void,
+        onCancel: @escaping () -> Void
     ) {
-        let alert = NSAlert()
-        alert.alertStyle = .informational
-        alert.messageText = loc.s("secrets.vault.passphrase.new.title")
-        alert.informativeText = loc.s("secrets.vault.passphrase.new.message", "\(minimumPassphraseLength)")
-        alert.addButton(withTitle: loc.s("secrets.vault.passphrase.continue"))
-        alert.addButton(withTitle: loc.s("common.cancel"))
-
-        let firstField = NSSecureTextField(frame: NSRect(x: 0, y: 34, width: 280, height: 24))
-        firstField.placeholderString = loc.s("secrets.vault.passphrase.placeholder")
-        firstField.setAccessibilityLabel(loc.s("secrets.vault.passphrase.placeholder"))
-
-        let confirmField = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
-        confirmField.placeholderString = loc.s("secrets.vault.passphrase.confirmPlaceholder")
-        confirmField.setAccessibilityLabel(loc.s("secrets.vault.passphrase.confirmPlaceholder"))
-
-        let accessory = NSView(frame: NSRect(x: 0, y: 0, width: 280, height: 64))
-        accessory.addSubview(firstField)
-        accessory.addSubview(confirmField)
-        alert.accessoryView = accessory
-        alert.window.initialFirstResponder = firstField
-
-        let handleResponse: (NSApplication.ModalResponse) -> Void = { response in
-            let first = firstField.stringValue
-            let second = confirmField.stringValue
-            firstField.stringValue = ""
-            confirmField.stringValue = ""
-            guard response == .alertFirstButtonReturn else {
-                completion(nil)
-                return
-            }
-            guard first.count >= minimumPassphraseLength else {
-                DevTypeAlert.warn(
-                    title: loc.s("secrets.vault.passphrase.new.title"),
-                    message: loc.s("secrets.vault.passphrase.tooShort", "\(minimumPassphraseLength)"),
-                    window: window
-                )
-                completion(nil)
-                return
-            }
-            guard first == second else {
-                DevTypeAlert.warn(
-                    title: loc.s("secrets.vault.passphrase.new.title"),
-                    message: loc.s("secrets.vault.passphrase.mismatch"),
-                    window: window
-                )
-                completion(nil)
-                return
-            }
-            completion(first)
-        }
-
-        if let window {
-            alert.beginSheetModal(for: window, completionHandler: handleResponse)
-        } else {
-            NSApp.activate(ignoringOtherApps: true)
-            handleResponse(alert.runModal())
+        let controller = VaultPassphraseSheet.present(
+            from: window,
+            mode: .createNew(minimumLength: minimumPassphraseLength),
+            loc: loc,
+            onSubmit: onSubmit,
+            onCancel: onCancel
+        )
+        if controller == nil {
+            onCancel()
         }
     }
 
     private static func promptExistingPassphrase(
         window: NSWindow?,
         loc: LocalizationManager,
-        completion: @escaping (String?) -> Void
+        onSubmit: @escaping (String, VaultPassphraseSheetController) -> Void,
+        onCancel: @escaping () -> Void
     ) {
-        let alert = NSAlert()
-        alert.alertStyle = .informational
-        alert.messageText = loc.s("secrets.vault.passphrase.enter.title")
-        alert.informativeText = loc.s("secrets.vault.passphrase.enter.message")
-        alert.addButton(withTitle: loc.s("secrets.vault.passphrase.unlock"))
-        alert.addButton(withTitle: loc.s("common.cancel"))
-
-        let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
-        field.placeholderString = loc.s("secrets.vault.passphrase.placeholder")
-        field.setAccessibilityLabel(loc.s("secrets.vault.passphrase.placeholder"))
-        alert.accessoryView = field
-        alert.window.initialFirstResponder = field
-
-        let handleResponse: (NSApplication.ModalResponse) -> Void = { response in
-            let passphrase = field.stringValue
-            field.stringValue = ""
-            guard response == .alertFirstButtonReturn, !passphrase.isEmpty else {
-                completion(nil)
-                return
-            }
-            completion(passphrase)
-        }
-
-        if let window {
-            alert.beginSheetModal(for: window, completionHandler: handleResponse)
-        } else {
-            NSApp.activate(ignoringOtherApps: true)
-            handleResponse(alert.runModal())
+        let controller = VaultPassphraseSheet.present(
+            from: window,
+            mode: .unlockExisting,
+            loc: loc,
+            onSubmit: onSubmit,
+            onCancel: onCancel
+        )
+        if controller == nil {
+            onCancel()
         }
     }
 

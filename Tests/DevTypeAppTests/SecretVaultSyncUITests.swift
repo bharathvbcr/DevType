@@ -44,9 +44,11 @@ final class SecretVaultSyncUITests: XCTestCase {
         defaultsSuiteName = "com.devtype.tests.vaultsync.ui.\(suffix)"
         defaults = UserDefaults(suiteName: defaultsSuiteName)!
         defaults.removePersistentDomain(forName: defaultsSuiteName)
+        SecretSyncVault.resetSessionForTesting()
     }
 
     override func tearDown() {
+        SecretSyncVault.resetSessionForTesting()
         defaults.removePersistentDomain(forName: defaultsSuiteName)
         try? FileManager.default.removeItem(at: directory)
         super.tearDown()
@@ -157,5 +159,194 @@ final class SecretVaultSyncUITests: XCTestCase {
         provisionedVC.reload()
         XCTAssertTrue(provisionedVC.isVaultSyncToggleEnabledForTesting)
         XCTAssertFalse(provisionedVC.isVaultSyncToggleOnForTesting)
+    }
+
+    func testSecretManagerPerformDeleteRecordsTombstoneWhenLockedAndPushesWhenUnlocked() throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let pkg = LibraryPackage.packageURL(in: directory)
+        try LibraryPackage.ensurePackageStructure(at: pkg)
+
+        let secretStore = SecretStore(backing: InMemorySecretBackingStore())
+        let snippetStore = SnippetStore(
+            location: .init(fileURL: LibraryPackage.snippetsFileURL(in: pkg), expectsExistingLibrary: false),
+            deviceDefaults: defaults,
+            localSupportDirectory: directory,
+            watcherFactory: { _ in nil },
+            secretStore: secretStore
+        )
+
+        let t1 = Date(timeIntervalSince1970: 1_700_000_000)
+        let lockedSecret = SecretModel(id: UUID(), title: "Locked Delete", label: "a", createdAt: t1, updatedAt: t1)
+        let unlockedSecret = SecretModel(id: UUID(), title: "Unlocked Delete", label: "b", createdAt: t1, updatedAt: t1)
+        let survivor = SecretModel(id: UUID(), title: "Survivor", label: "c", createdAt: t1, updatedAt: t1)
+        _ = secretStore.store("val-1", for: lockedSecret.id)
+        _ = secretStore.store("val-2", for: unlockedSecret.id)
+        _ = secretStore.store("val-3", for: survivor.id)
+        _ = snippetStore.mutateGroups { groups in
+            var doc = SnippetDocument(groups: groups)
+            doc.secrets = [lockedSecret, unlockedSecret, survivor]
+            groups = doc.transactionGroups
+            return true
+        }
+
+        let controller = SecretManagerViewController(
+            store: snippetStore,
+            secretStore: secretStore,
+            onCopy: { _ in },
+            onRepair: {}
+        )
+        controller.loadView()
+        controller.viewDidLoad()
+
+        // 1. Delete while vault is locked: tombstone is preserved in process memory.
+        let lockedDeleteExpectation = expectation(description: "locked secret deleted")
+        controller.performDelete(of: lockedSecret) { result in
+            if case .saved = result {
+                lockedDeleteExpectation.fulfill()
+            }
+        }
+        wait(for: [lockedDeleteExpectation], timeout: 5.0)
+        XCTAssertNotNil(SecretSyncVault.localTombstones()[lockedSecret.id])
+
+        // 2. Enable/unlock sync vault, then delete unlockedSecret: tombstone must be pushed to disk.
+        let passphrase = "secret-manager-delete-passphrase"
+        _ = try SecretSyncVault.enableSync(
+            in: pkg,
+            passphrase: passphrase,
+            snippetStore: snippetStore,
+            secretStore: secretStore,
+            iterations: SecretSyncVault.minimumIterations,
+            now: t1
+        )
+        XCTAssertTrue(SecretSyncVault.isUnlocked(for: pkg))
+
+        let unlockedDeleteExpectation = expectation(description: "unlocked secret deleted")
+        controller.performDelete(of: unlockedSecret) { result in
+            if case .saved = result {
+                unlockedDeleteExpectation.fulfill()
+            }
+        }
+        wait(for: [unlockedDeleteExpectation], timeout: 5.0)
+        XCTAssertNotNil(SecretSyncVault.localTombstones()[unlockedSecret.id])
+
+        // Drain mutationQueue so the async pushLocalChangesIfUnlocked finishes.
+        let queueDrained = expectation(description: "mutationQueue drained")
+        snippetStore.mutationQueue.async {
+            queueDrained.fulfill()
+        }
+        wait(for: [queueDrained], timeout: 10.0)
+
+        let vaultData = try SecretSyncVault.readEncryptedVault(in: pkg)
+        let payload = try SecretSyncVault.decrypt(vaultData, passphrase: passphrase)
+        let recordsByID = Dictionary(uniqueKeysWithValues: payload.records.map { ($0.id, $0) })
+        XCTAssertEqual(recordsByID[unlockedSecret.id]?.isDeleted, true)
+        XCTAssertEqual(recordsByID[survivor.id]?.isDeleted, false)
+        XCTAssertEqual(recordsByID[survivor.id]?.value, "val-3")
+    }
+
+    func testPreferencesSyncButtonShowsSyncNowWhenUnlockedAndManualSyncPushesChanges() throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let pkg = LibraryPackage.packageURL(in: directory)
+        try LibraryPackage.ensurePackageStructure(at: pkg)
+
+        let secretStore = SecretStore(backing: InMemorySecretBackingStore())
+        let snippetStore = SnippetStore(
+            location: .init(fileURL: LibraryPackage.snippetsFileURL(in: pkg), expectsExistingLibrary: false),
+            deviceDefaults: defaults,
+            localSupportDirectory: directory,
+            watcherFactory: { _ in nil },
+            secretStore: secretStore
+        )
+
+        let passphrase = "preferences-manual-sync-passphrase"
+        let fastIterations = SecretSyncVault.minimumIterations
+        let t1 = Date(timeIntervalSince1970: 1_700_000_000)
+        let initialSecret = SecretModel(id: UUID(), title: "Initial", label: "a", createdAt: t1, updatedAt: t1)
+        _ = secretStore.store("init-val", for: initialSecret.id)
+        _ = snippetStore.mutateGroups { groups in
+            var doc = SnippetDocument(groups: groups)
+            doc.secrets = [initialSecret]
+            groups = doc.transactionGroups
+            return true
+        }
+
+        _ = try SecretSyncVault.enableSync(
+            in: pkg,
+            passphrase: passphrase,
+            snippetStore: snippetStore,
+            secretStore: secretStore,
+            iterations: fastIterations,
+            now: t1
+        )
+
+        let loc = LocalizationManager.shared
+        let prefsVC = SnippetsPreferencesViewController(store: snippetStore)
+        prefsVC.loadView()
+
+        // While unlocked, the action button stays visible as "Sync Now".
+        XCTAssertEqual(prefsVC.secretSyncVaultUnlockButton?.isHidden, false)
+        XCTAssertEqual(prefsVC.secretSyncVaultUnlockButton?.title, loc.s("secrets.syncVault.syncNowButton"))
+        XCTAssertEqual(prefsVC.secretSyncVaultUnlockButton?.symbol, "arrow.triangle.2.circlepath")
+
+        // When locked, the same button switches back to "Unlock & Sync Secrets…".
+        SecretSyncVault.lock(packageURL: pkg)
+        prefsVC.refreshSecretsCard()
+        XCTAssertEqual(prefsVC.secretSyncVaultUnlockButton?.isHidden, false)
+        XCTAssertEqual(prefsVC.secretSyncVaultUnlockButton?.title, loc.s("secrets.syncVault.unlockButton"))
+        XCTAssertEqual(prefsVC.secretSyncVaultUnlockButton?.symbol, "lock.open")
+
+        // Re-unlock, add a new local secret, and trigger manual Sync Now via SecretSyncVaultFlow.
+        _ = try SecretSyncVault.reconcileFromPackage(
+            at: pkg,
+            passphrase: passphrase,
+            snippetStore: snippetStore,
+            secretStore: secretStore,
+            iterations: fastIterations,
+            now: t1
+        )
+        prefsVC.refreshSecretsCard()
+        XCTAssertEqual(prefsVC.secretSyncVaultUnlockButton?.title, loc.s("secrets.syncVault.syncNowButton"))
+
+        let t2 = Date(timeIntervalSince1970: 1_700_000_100)
+        let addedSecret = SecretModel(id: UUID(), title: "Added", label: "b", createdAt: t2, updatedAt: t2)
+        _ = secretStore.store("added-val", for: addedSecret.id)
+        _ = snippetStore.mutateGroups { groups in
+            var doc = SnippetDocument(groups: groups)
+            doc.secrets = [initialSecret, addedSecret]
+            groups = doc.transactionGroups
+            return true
+        }
+
+        let syncCompleted = expectation(description: "manual sync completed")
+        var toastMessage: String?
+        var warningMessage: String?
+        SecretSyncVaultFlow.beginSyncNow(
+            in: pkg,
+            from: nil,
+            store: snippetStore,
+            secretStore: secretStore,
+            iterations: fastIterations,
+            loc: loc,
+            presentToast: { message, _ in
+                XCTAssertTrue(Thread.isMainThread)
+                toastMessage = message
+            },
+            presentWarning: { _, message, _ in
+                warningMessage = message
+            },
+            onCompleted: {
+                XCTAssertTrue(Thread.isMainThread)
+                syncCompleted.fulfill()
+            }
+        )
+        wait(for: [syncCompleted], timeout: 5.0)
+
+        XCTAssertNil(warningMessage)
+        XCTAssertEqual(toastMessage, loc.s("secrets.syncVault.syncNow.toast"))
+
+        let vaultData = try SecretSyncVault.readEncryptedVault(in: pkg)
+        let payload = try SecretSyncVault.decrypt(vaultData, passphrase: passphrase)
+        let recordsByID = Dictionary(uniqueKeysWithValues: payload.records.map { ($0.id, $0) })
+        XCTAssertEqual(recordsByID[addedSecret.id]?.value, "added-val")
     }
 }

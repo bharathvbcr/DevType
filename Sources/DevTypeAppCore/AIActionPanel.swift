@@ -222,6 +222,10 @@ enum AIActionPanel {
         )
         panel.keyboardPolicy = .aiActionPalette
         DevTypeTheme.styleFloatingPanel(panel)
+        let panelTitle = loc.s("ai.palette.title")
+        panel.title = panelTitle
+        panel.setAccessibilityTitle(panelTitle)
+        panel.setAccessibilityLabel(panelTitle)
         panel.becomesKeyOnlyIfNeeded = false
         if let aboveWindow {
             panel.level = FloatingPanelChrome.elevatedLevel(above: aboveWindow, defaultLevel: panel.level)
@@ -313,20 +317,22 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
     private let allItems: [AIActionPaletteItem]
     private var filteredItems: [AIActionPaletteItem] = []
     private var selection = 0
-    private let keyViewLoopCoordinator = KeyViewLoopCoordinator()
     private var hasLoadedInitialProjection = false
-    private lazy var announcementCoordinator = VoiceOverAnnouncementCoordinator(
-        post: { [weak self] message, priority, allowDuringVoiceCapture in
-            self?.onAnnouncement?(message, priority)
-            DevTypeAccessibility.announce(
-                message,
-                priority: priority,
-                allowDuringVoiceCapture: allowDuringVoiceCapture
-            )
-        }
+    private lazy var accessibilityCoordinator = FloatingPanelAccessibilityCoordinator(
+        keyViewLoopCoordinator: KeyViewLoopCoordinator(),
+        announcementCoordinator: VoiceOverAnnouncementCoordinator(
+            post: { [weak self] message, priority, allowDuringVoiceCapture in
+                self?.onAnnouncement?(message, priority)
+                DevTypeAccessibility.announce(
+                    message,
+                    priority: priority,
+                    allowDuringVoiceCapture: allowDuringVoiceCapture
+                )
+            }
+        )
     )
 
-    private let searchField = NSSearchField()
+    private let searchField = DevTypeTheme.makeSearchField()
     private let customField = ThemedTextField(style: .footnote, minimumHeight: 24)
     private var saveCommandButton: NSButton?
     private let tableView = NSTableView()
@@ -478,6 +484,10 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
 
         // Search Field
         searchField.placeholderString = loc.s("ai.panel.searchPlaceholder")
+        searchField.setAccessibilityLabel(loc.s("ai.panel.searchLabel"))
+        if let reason = modelUnavailable {
+            searchField.setAccessibilityHelp(AITransformFlow.localizedAvailability(reason, loc: loc))
+        }
         searchField.dtBindFont(style: .footnote)
         searchField.focusRingType = .default
         searchField.delegate = self
@@ -513,19 +523,28 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
         customField.placeholderString = modelUnavailable == nil
             ? loc.s("ai.palette.hint.pick") + " / " + loc.s("ai.panel.customPrompt")
             : loc.s("ai.palette.customUnavailable")
+        customField.setAccessibilityLabel(loc.s("ai.panel.customPromptLabel"))
+        if let reason = modelUnavailable {
+            customField.setAccessibilityHelp(
+                "\(loc.s("ai.palette.customUnavailable")). \(AITransformFlow.localizedAvailability(reason, loc: loc))"
+            )
+        } else {
+            customField.setAccessibilityHelp(loc.s("ai.palette.hint.pick"))
+        }
         customField.isEnabled = modelUnavailable == nil
         customField.focusRingType = .default
         customField.delegate = self
         customField.translatesAutoresizingMaskIntoConstraints = false
 
-        let saveCmdButton = NSButton(
+        let saveCmdButton = DevTypeTheme.makeButton(
             title: loc.s("ai.palette.saveCommand"),
             target: self,
-            action: #selector(saveCustomPromptAsSnippet)
+            action: #selector(saveCustomPromptAsSnippet),
+            style: .footnote,
+            weight: .medium
         )
         saveCmdButton.bezelStyle = .rounded
         saveCmdButton.controlSize = .small
-        saveCmdButton.dtBindFont(style: .footnote, weight: .medium)
         saveCmdButton.keyEquivalent = ""
         saveCmdButton.isEnabled = false
         saveCmdButton.isHidden = modelUnavailable != nil
@@ -547,14 +566,15 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
         // A clipboard fallback is not the user's selection. Blank text has nothing to save.
         // Closing the panel must not activate the source app: that would hide the editor.
         let showSaveSelection = source != .clipboard && !SelectionReader.isBlankSelection(rawInput)
-        let saveSelectionButton = NSButton(
+        let saveSelectionButton = DevTypeTheme.makeButton(
             title: loc.s("ai.palette.saveSelection"),
             target: self,
-            action: #selector(saveSelectionAsSnippet)
+            action: #selector(saveSelectionAsSnippet),
+            style: .footnote,
+            weight: .medium
         )
         saveSelectionButton.bezelStyle = .rounded
         saveSelectionButton.controlSize = .small
-        saveSelectionButton.dtBindFont(style: .footnote, weight: .medium)
         saveSelectionButton.keyEquivalent = ""
         saveSelectionButton.translatesAutoresizingMaskIntoConstraints = false
         saveSelectionButton.isHidden = !showSaveSelection
@@ -661,7 +681,7 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
             color: DevTypeTheme.accent.withAlphaComponent(0.7)
         )
         icon.imageScaling = .scaleProportionallyUpOrDown
-        icon.setAccessibilityElement(false)
+        icon.dtSetAccessibilityElement(false)
 
         let title = DevTypeTheme.makeLabel(
             loc.s("ai.palette.empty"),
@@ -682,9 +702,14 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
         stack.spacing = 8
         stack.translatesAutoresizingMaskIntoConstraints = false
         emptyState.addSubview(stack)
-        emptyState.setAccessibilityElement(true)
-        emptyState.setAccessibilityRole(.group)
-        emptyState.setAccessibilityLabel(loc.s("ai.palette.empty"))
+        let emptyTitle = loc.s("ai.palette.empty")
+        let emptyHint = loc.s("ai.palette.emptyHint")
+        emptyState.dtHideSubviewsFromAccessibility()
+        emptyState.dtApplyAccessibility(
+            role: .group,
+            label: emptyHint.isEmpty ? emptyTitle : "\(emptyTitle). \(emptyHint)",
+            help: emptyHint
+        )
         root.addSubview(emptyState)
 
         NSLayoutConstraint.activate([
@@ -710,7 +735,7 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
 
     override func viewWillDisappear() {
         super.viewWillDisappear()
-        announcementCoordinator.reset(clearHistory: true)
+        accessibilityCoordinator.resetAnnouncements(clearHistory: true)
     }
 
     func focusSearch() {
@@ -724,10 +749,11 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
     @discardableResult
     func rebuildKeyViewLoop(in panel: FormKeyablePanel? = nil) -> [NSView] {
         let targetPanel = panel ?? (isViewLoaded ? view.window as? FormKeyablePanel : nil)
+        accessibilityCoordinator.updateTitle(loc.s("ai.palette.title"), on: targetPanel)
         let tableSection: [NSView] = filteredItems.isEmpty ? [] : [tableView]
         let customSection: [NSView] = [customField, saveCommandButton].compactMap { $0 }
         let footerSection: [NSView] = [saveSelectionButton].compactMap { $0 }
-        return keyViewLoopCoordinator.update(
+        return accessibilityCoordinator.updateKeyViewLoop(
             sections: [
                 [searchField],
                 tableSection,
@@ -735,7 +761,8 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
                 footerSection
             ],
             in: targetPanel,
-            preferredInitialFirstResponder: searchField
+            preferredInitialFirstResponder: searchField,
+            allowAsyncFocusHandoff: false
         )
     }
 
@@ -832,9 +859,9 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
                 let title = loc.s("ai.palette.empty")
                 let subtitle = loc.s("ai.palette.emptyHint")
                 let emptyAnnouncement = subtitle.isEmpty ? title : "\(title). \(subtitle)"
-                announcementCoordinator.announceCoalesced(emptyAnnouncement)
+                accessibilityCoordinator.announceCoalesced(emptyAnnouncement)
             } else {
-                announcementCoordinator.announceCoalesced(
+                accessibilityCoordinator.announceCoalesced(
                     VoiceOverAnnouncementCoordinator.resultsCountMessage(projection.items.count, localization: loc)
                 )
             }

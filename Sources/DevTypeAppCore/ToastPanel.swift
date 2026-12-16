@@ -127,6 +127,75 @@ enum ToastPanel {
     ///
     /// `show` used to dismiss any live toast and replace it immediately, so an operation
     /// reporting several outcomes displayed only the last one.
+    // MARK: - Announcement hook
+
+    /// Weak registry of coordinators that speak their own VoiceOver announcements and must stay
+    /// in step with toast speech. The toast layer knows only this protocol, never a feature.
+    private final class WeakAnnouncementObserver {
+        weak var value: ToastAnnouncementObserver?
+        init(_ value: ToastAnnouncementObserver) { self.value = value }
+    }
+
+    private static let announcementObserverLock = NSLock()
+    private static var announcementObservers: [WeakAnnouncementObserver] = []
+
+    /// Registers `observer` (held weakly; idempotent) for every announced toast.
+    static func addAnnouncementObserver(_ observer: ToastAnnouncementObserver) {
+        announcementObserverLock.lock()
+        defer { announcementObserverLock.unlock() }
+        announcementObservers.removeAll { $0.value == nil }
+        guard !announcementObservers.contains(where: { $0.value === observer }) else { return }
+        announcementObservers.append(WeakAnnouncementObserver(observer))
+    }
+
+    static func removeAnnouncementObserver(_ observer: ToastAnnouncementObserver) {
+        announcementObserverLock.lock()
+        defer { announcementObserverLock.unlock() }
+        announcementObservers.removeAll { $0.value == nil || $0.value === observer }
+    }
+
+    static func isAnnouncementObserverRegistered(_ observer: ToastAnnouncementObserver) -> Bool {
+        announcementObserverLock.lock()
+        defer { announcementObserverLock.unlock() }
+        return announcementObservers.contains { $0.value === observer }
+    }
+
+    /// The spoken form of a toast: the message and optional detail, trimmed and joined.
+    static func spokenText(_ message: String, detail: String? = nil) -> String {
+        [message, detail]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: ". ")
+    }
+
+    /// Returns `.high` priority for error or preemptive toasts so VoiceOver delivers them
+    /// immediately during voice capture or speech playback, and `.medium` otherwise.
+    static func announcementPriority(tone: Tone, preempt: Bool) -> NSAccessibilityPriorityLevel {
+        (tone == .error || preempt) ? .high : .medium
+    }
+
+    /// Speaks a toast unless a registered observer has just said the same thing, then tells every
+    /// observer it was shown so they can suppress or defer their own speech.
+    private static func announceToast(
+        _ message: String,
+        detail: String?,
+        tone: Tone,
+        preempt: Bool
+    ) {
+        let spoken = spokenText(message, detail: detail)
+        guard !spoken.isEmpty else { return }
+        announcementObserverLock.lock()
+        let observers = announcementObservers.compactMap(\.value)
+        announcementObserverLock.unlock()
+        if !observers.contains(where: { $0.shouldSuppressToastAnnouncement(spoken) }) {
+            let priority = announcementPriority(tone: tone, preempt: preempt)
+            DevTypeAccessibility.announce(spoken, priority: priority)
+        }
+        for observer in observers {
+            observer.noteToastAnnouncement(spoken)
+        }
+    }
+
     private static var queue: [Pending] = []
     private static var shownAt: Date?
     private static var drainWorkItem: DispatchWorkItem?
@@ -150,7 +219,8 @@ enum ToastPanel {
         symbol: String = "checkmark.circle.fill",
         tone: Tone = .info,
         duration: TimeInterval? = nil,
-        preempt: Bool = false
+        preempt: Bool = false,
+        announce: Bool = true
     ) {
         let resolved = duration ?? self.duration(for: message, detail: detail)
         guard Thread.isMainThread else {
@@ -161,7 +231,8 @@ enum ToastPanel {
                     symbol: symbol,
                     tone: tone,
                     duration: resolved,
-                    preempt: preempt
+                    preempt: preempt,
+                    announce: announce
                 )
             }
             return
@@ -171,7 +242,9 @@ enum ToastPanel {
         // non-activating and `ignoresMouseEvents`, so VoiceOver never moves focus to it — an
         // announcement is the only way a screen-reader user learns the action succeeded, and
         // toasts are the app's primary transient feedback across every surface.
-        DevTypeAccessibility.announce([message, detail].compactMap { $0 }.joined(separator: ". "))
+        if announce {
+            announceToast(message, detail: detail, tone: tone, preempt: preempt)
+        }
 
         let pending = Pending(
             message: message,
@@ -356,6 +429,7 @@ enum ToastPanel {
         icon.image = DevTypeTheme.symbol(symbol, size: 18, weight: .semibold, color: toneColor)
         icon.imageScaling = .scaleProportionallyUpOrDown
         icon.contentTintColor = toneColor
+        icon.dtSetAccessibilityElement(false)
 
         let title = DevTypeTheme.makeLabel(
             clamped(message),
@@ -496,4 +570,13 @@ enum ToastPanel {
         for monitor in monitors { NSEvent.removeMonitor(monitor) }
         monitors.removeAll()
     }
+}
+
+/// A coordinator that speaks its own VoiceOver announcements and must stay coordinated with toast
+/// speech: it can veto a toast announcement it has just spoken itself, and it hears about every
+/// announced toast so it can suppress or defer its own duplicate. Register it with
+/// `ToastPanel.addAnnouncementObserver(_:)`.
+protocol ToastAnnouncementObserver: AnyObject {
+    func shouldSuppressToastAnnouncement(_ spoken: String) -> Bool
+    func noteToastAnnouncement(_ spoken: String)
 }

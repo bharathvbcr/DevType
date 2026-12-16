@@ -361,6 +361,94 @@ final class SourceContractTests: XCTestCase {
         }
     }
 
+    /// Modal form sheets (`FormKeyablePanel` and `ModalSheetWindow`) must construct editable
+    /// multiline text views through `FormMultilineTextView` rather than a plain `NSTextView`,
+    /// or Tab and Shift-Tab trap keyboard focus and violate Full Keyboard Access.
+    ///
+    /// Read-only log viewers, crash reporters, and field editors outside modal form sheets are
+    /// excluded. The only permitted plain `NSTextView` instances inside modal panels are
+    /// explicitly non-editable (`isEditable = false`) preview surfaces.
+    static func modalFormSheetPlainEditableTextViewOffenders(in files: [String: String]) -> [String] {
+        let frameworkDefinitions: Set<String> = [
+            "Sources/DevTypeAppCore/FloatingPanelChrome.swift",
+            "Sources/DevTypeAppCore/ModalSheetCoordinator.swift"
+        ]
+        let readOnlyPreviewAllowlist: [String: Int] = [
+            "Sources/DevTypeAppCore/AIPreviewPanel.swift": 3,
+            "Sources/DevTypeAppCore/FillInPanel.swift": 1
+        ]
+
+        var offenders: [String] = []
+        for path in files.keys.sorted() {
+            guard !frameworkDefinitions.contains(path), let code = files[path] else { continue }
+            guard code.contains("FormKeyablePanel") || code.contains("ModalSheetWindow") else { continue }
+            let plainTextViewCount = code.components(separatedBy: "NSTextView(").count - 1
+            guard plainTextViewCount > 0 else { continue }
+
+            if let allowedCount = readOnlyPreviewAllowlist[path],
+               plainTextViewCount <= allowedCount,
+               code.contains(".isEditable = false"),
+               !code.contains(".isEditable = true") {
+                continue
+            }
+            offenders.append(path)
+        }
+        return offenders
+    }
+
+    func testModalFormSheetsUseFormMultilineTextViewForEditableEditors() throws {
+        let modalFamilies = try sourceFilesContaining("FormKeyablePanel")
+            .union(try sourceFilesContaining("ModalSheetWindow"))
+        XCTAssertFalse(modalFamilies.isEmpty, "expected to find modal form sheet families")
+
+        var sources: [String: String] = [:]
+        for path in modalFamilies.sorted() {
+            sources[path] = try source(path)
+        }
+
+        let offenders = Self.modalFormSheetPlainEditableTextViewOffenders(in: sources)
+        XCTAssertTrue(
+            offenders.isEmpty,
+            "Modal form sheets must use FormMultilineTextView (via FormMultilineTextView.makeScrollableEditor) "
+                + "for editable multiline editors instead of plain NSTextView: \(offenders)"
+        )
+
+        let migratedSheets = [
+            "Sources/DevTypeAppCore/AISandboxSheet.swift",
+            "Sources/DevTypeAppCore/SnippetEditorSheet.swift",
+            "Sources/DevTypeAppCore/FillInBuilderSheet.swift",
+            "Sources/DevTypeAppCore/TestExpansionLab.swift"
+        ]
+        for path in migratedSheets {
+            let text = try source(path)
+            XCTAssertTrue(
+                text.contains("FormMultilineTextView.makeScrollableEditor("),
+                "\(path) must construct its multiline editor via FormMultilineTextView.makeScrollableEditor"
+            )
+        }
+
+        // Verify the contract fails when a plain editable NSTextView is added to a modal form sheet,
+        // while excluding non-modal read-only viewers.
+        let syntheticSamples: [String: String] = [
+            "Sources/DevTypeAppCore/NewModalFormSheet.swift": """
+            final class NewModalFormPanel: FormKeyablePanel {}
+            final class NewModalFormSheet: NSViewController {
+                let editor = NSTextView()
+            }
+            """,
+            "Sources/DevTypeAppCore/ReadOnlyLogViewer.swift": """
+            final class ReadOnlyLogViewer: NSWindowController {
+                let logView = NSTextView()
+            }
+            """
+        ]
+        XCTAssertEqual(
+            Self.modalFormSheetPlainEditableTextViewOffenders(in: syntheticSamples),
+            ["Sources/DevTypeAppCore/NewModalFormSheet.swift"],
+            "Contract must flag a plain editable NSTextView in a modal form sheet and ignore non-modal viewers"
+        )
+    }
+
     /// HIToolbox's Text Input Source APIs trap off the main queue on macOS 27 (1.2.1 crash). One
     /// main-asserting owner calls them; everything else reads its snapshot.
     func testTextInputSourceAPIsLiveOnlyInTheKeyboardLayoutOwner() throws {
@@ -425,6 +513,25 @@ final class SourceContractTests: XCTestCase {
         let body = String(text[callback.upperBound...])
         XCTAssertTrue(body.contains("monitor.handleAXNotification()"))
         XCTAssertFalse(body.contains("refreshCacheFromFocus"))
+    }
+
+    /// The snippet editor's script approval handler replaces `ScriptTrustLedger.approveWithGate` in
+    /// tests. If it were mutable after construction, any module code could swap in a closure that
+    /// trusts a script hash without the biometric gate, so it is a `let` set only through init.
+    func testScriptApprovalHandlerIsFixedAtConstruction() throws {
+        let editor = try source("Sources/DevTypeAppCore/SnippetEditorSheet.swift")
+        XCTAssertTrue(
+            editor.contains("let scriptApprovalHandler: ScriptApprovalHandler"),
+            "scriptApprovalHandler must be an immutable stored property"
+        )
+        XCTAssertFalse(
+            editor.contains("var scriptApprovalHandler"),
+            "a mutable scriptApprovalHandler lets module code bypass the biometric gate"
+        )
+        XCTAssertTrue(
+            editor.contains("scriptApprovalHandler: @escaping ScriptApprovalHandler = SnippetEditorController.gatedScriptApproval"),
+            "production construction must default to the gated ledger approval"
+        )
     }
 
     private func source(_ relativePath: String) throws -> String {
@@ -1308,9 +1415,11 @@ final class SourceContractTests: XCTestCase {
         ] {
             let text = try source(path)
             XCTAssertTrue(text.contains("dtLockContentSize("), "\(path) is a fixed-size panel without the size lock.")
-            // The lock reads `contentView`, so it has to follow the assignment.
-            let assignment = text.range(of: "panel.contentView = ")
-            let lock = text.range(of: "dtLockContentSize(")
+            // The lock reads `contentView`, so it has to follow the assignment on the same window
+            // (whatever the local is called: #287 moved TestExpansionLab to `window`).
+            let lock = text.range(of: #"\b\w+\.dtLockContentSize\("#, options: .regularExpression)
+            let receiver = lock.map { String(text[$0].prefix { $0 != "." }) }
+            let assignment = receiver.flatMap { text.range(of: "\($0).contentView = ") }
             if let assignment, let lock {
                 XCTAssertLessThan(assignment.lowerBound, lock.lowerBound, "\(path): lock before the content view is installed")
             } else {
@@ -1509,13 +1618,14 @@ final class SourceContractTests: XCTestCase {
         )
     }
 
-    /// The voice HUD sits over the field receiving dictation. Becoming key or
-    /// activating DevType would steal that field, same as the toast.
+    /// The voice HUD sits over the field receiving dictation. Automatic presentation
+    /// must remain non-activating and non-key during live dictation, only allowing
+    /// key focus when explicitly focused or in focus-eligible terminal states.
     func testVoiceHUDNeverTakesFocus() throws {
         let hud = try source("Sources/DevTypeAppCore/VoiceHUDPanel.swift")
         XCTAssertTrue(
-            hud.contains("override var canBecomeKey: Bool { false }"),
-            "The HUD override must refuse key, or dictation loses the target field."
+            hud.contains("override var canBecomeKey: Bool { isExplicitFocusActive || isTerminalState }"),
+            "The HUD override must gate key focus so live dictation never loses the target field."
         )
         XCTAssertTrue(
             hud.contains("override var canBecomeMain: Bool { false }"),

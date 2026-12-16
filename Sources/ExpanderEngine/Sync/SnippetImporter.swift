@@ -101,6 +101,12 @@ public enum SnippetImporter {
         case externalImageCleared(Int)
         case dynamicPlaceholderNotAdapted(Int)
         case executableSnippetsRequireApproval(Int)
+        case mutedAppsRestored(Int)
+        case preferencesRestored
+        case sidecarsSkipped
+        case encryptedSyncVaultNotRestored
+        case injectionPoliciesRestored
+        case injectionPoliciesUnreadable
 
         public func localizedDescription(using loc: LocalizationManager = .shared) -> String {
             switch self {
@@ -136,6 +142,18 @@ public enum SnippetImporter {
                 return loc.p("alert.import.note.dynamicPlaceholder", count: count, count)
             case .executableSnippetsRequireApproval(let count):
                 return loc.p("alert.import.note.executableReview", count: count, count)
+            case .mutedAppsRestored(let count):
+                return loc.p("alert.import.note.mutedAppsRestored", count: count, count)
+            case .preferencesRestored:
+                return loc.s("alert.import.note.preferencesRestored")
+            case .sidecarsSkipped:
+                return loc.s("alert.import.note.sidecarsSkipped")
+            case .injectionPoliciesRestored:
+                return loc.s("alert.import.note.injectionPoliciesRestored")
+            case .injectionPoliciesUnreadable:
+                return loc.s("alert.import.note.injectionPoliciesUnreadable")
+            case .encryptedSyncVaultNotRestored:
+                return loc.s("alert.import.note.encryptedSyncVaultNotRestored")
             }
         }
     }
@@ -168,6 +186,8 @@ public enum SnippetImporter {
         case malformedImportFile
         case unsupportedMatch
         case secretSnippetSkipped
+        case unreferencedUnderscoreMatchFile
+        case unsupportedScopeRegex
         // Downgraded
         case richTextDowngraded
         case scriptImportedLiterally
@@ -205,6 +225,8 @@ public enum SnippetImporter {
             case .malformedImportFile: return "import.diagnostic.reason.malformedImportFile"
             case .unsupportedMatch: return "import.diagnostic.reason.unsupportedMatch"
             case .secretSnippetSkipped: return "import.diagnostic.reason.secretSnippetSkipped"
+            case .unreferencedUnderscoreMatchFile: return "import.diagnostic.reason.unreferencedUnderscoreMatchFile"
+            case .unsupportedScopeRegex: return "import.diagnostic.reason.unsupportedScopeRegex"
             case .richTextDowngraded: return "import.diagnostic.reason.richTextDowngraded"
             case .scriptImportedLiterally: return "import.diagnostic.reason.scriptImportedLiterally"
             case .markdownImportedLiterally: return "import.diagnostic.reason.markdownImportedLiterally"
@@ -306,8 +328,87 @@ public enum SnippetImporter {
         public let diagnostics: [ImportDiagnostic]
         /// Items refused at the size boundary (`SnippetImportLimits`).
         public let skippedOversized: Int
+        /// Decoded `muted-apps.json` sidecar from a `.devtype` or `.devtype.zip` package.
+        public let mutedApps: [String]?
+        /// Decoded `preferences.json` sidecar from a `.devtype` or `.devtype.zip` package.
+        public let preferences: SyncedPreferencesSnapshot?
+        /// Decoded `injection-policies.json` (per-app delivery rules) sidecar from a `.devtype`
+        /// or `.devtype.zip` package. Never applied unless the user opts in at preview.
+        public let injectionPolicies: AppInjectionPolicySnapshot?
+        /// True when the imported package also contained `secrets.syncvault` (never auto-restored).
+        public let hasEncryptedSyncVault: Bool
+        /// Structured app-specific configuration rules parsed from Espanso `config/*.yml`.
+        public let appRuleProposals: [AppRuleProposal]
 
         public var groupCount: Int { groups.count }
+
+        /// Deduplicated macOS bundle IDs approved for global `AppMuteStore` muting on commit.
+        public var approvedGlobalMuteBundleIDs: [String] {
+            var seen: Set<String> = []
+            var ordered: [String] = []
+            for proposal in appRuleProposals
+            where proposal.disablesExpansion && proposal.applyGlobalMute && proposal.status == .resolved {
+                for bundleID in proposal.resolvedBundleIDs {
+                    let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else { continue }
+                    let key = trimmed.lowercased()
+                    if seen.insert(key).inserted {
+                        ordered.append(trimmed)
+                    }
+                }
+            }
+            return ordered
+        }
+
+        public init(
+            kind: SourceKind,
+            groups: [SnippetGroup],
+            snippetCount: Int,
+            imageCount: Int,
+            sourcePath: String,
+            notes: [ImportNote],
+            diagnostics: [ImportDiagnostic],
+            skippedOversized: Int,
+            mutedApps: [String]? = nil,
+            preferences: SyncedPreferencesSnapshot? = nil,
+            injectionPolicies: AppInjectionPolicySnapshot? = nil,
+            hasEncryptedSyncVault: Bool = false,
+            appRuleProposals: [AppRuleProposal] = []
+        ) {
+            self.kind = kind
+            self.groups = groups
+            self.snippetCount = snippetCount
+            self.imageCount = imageCount
+            self.sourcePath = sourcePath
+            self.notes = notes
+            self.diagnostics = diagnostics
+            self.skippedOversized = skippedOversized
+            self.mutedApps = mutedApps
+            self.preferences = preferences
+            self.injectionPolicies = injectionPolicies
+            self.hasEncryptedSyncVault = hasEncryptedSyncVault
+            self.appRuleProposals = appRuleProposals
+        }
+
+        /// Returns a copy with additional commit-time notes appended (for example sidecar restore results).
+        public func appendingNotes(_ extraNotes: [ImportNote]) -> ImportResult {
+            guard !extraNotes.isEmpty else { return self }
+            return ImportResult(
+                kind: kind,
+                groups: groups,
+                snippetCount: snippetCount,
+                imageCount: imageCount,
+                sourcePath: sourcePath,
+                notes: notes + extraNotes,
+                diagnostics: diagnostics,
+                skippedOversized: skippedOversized,
+                mutedApps: mutedApps,
+                preferences: preferences,
+                injectionPolicies: injectionPolicies,
+                hasEncryptedSyncVault: hasEncryptedSyncVault,
+                appRuleProposals: appRuleProposals
+            )
+        }
     }
 
     /// Immutable, value-semantic result of reading and parsing one import source.
@@ -316,6 +417,15 @@ public enum SnippetImporter {
     /// a plan therefore cannot observe a changed, moved, or deleted source file.
     public struct ImportPlan: Equatable {
         public let result: ImportResult
+        /// Explicit opt-in flag indicating whether bundled `mutedApps` should be merged on commit.
+        public let restoreMutedApps: Bool
+        /// Explicit opt-in flag indicating whether bundled `preferences` should be applied on commit.
+        public let restorePreferences: Bool
+        /// Explicit opt-in flag indicating whether bundled per-app delivery rules
+        /// (`injection-policies.json`) replace the local ones on commit. Never on by default.
+        public let restoreInjectionPolicies: Bool
+        /// True when this plan was assembled from multiple selected import sources.
+        public let isBatchImport: Bool
         private let stagedAttachments: [StagedAttachment]
         private let imageStore: ImageAttachmentStore
 
@@ -328,11 +438,36 @@ public enum SnippetImporter {
         public var notes: [ImportNote] { result.notes }
         public var diagnostics: [ImportDiagnostic] { result.diagnostics }
         public var skippedOversized: Int { result.skippedOversized }
+        public var mutedApps: [String]? { result.mutedApps }
+        public var preferences: SyncedPreferencesSnapshot? { result.preferences }
+        public var injectionPolicies: AppInjectionPolicySnapshot? { result.injectionPolicies }
+        public var hasEncryptedSyncVault: Bool { result.hasEncryptedSyncVault }
+
+        /// Number of non-empty muted app bundle IDs bundled in the package sidecar.
+        public var restorableMutedAppCount: Int {
+            (result.mutedApps ?? [])
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+                .count
+        }
+
+        public var hasMutedAppsSidecar: Bool { restorableMutedAppCount > 0 }
+        public var hasPreferencesSidecar: Bool { result.preferences != nil }
+        public var hasInjectionPoliciesSidecar: Bool { result.injectionPolicies != nil }
+        public var hasRestorableSidecars: Bool {
+            hasMutedAppsSidecar || hasPreferencesSidecar || hasInjectionPoliciesSidecar
+        }
+        public var appRuleProposals: [AppRuleProposal] { result.appRuleProposals }
+        public var approvedGlobalMuteBundleIDs: [String] { result.approvedGlobalMuteBundleIDs }
 
         fileprivate init(
             result: ImportResult,
             stagedAttachments: [StagedAttachment] = [],
-            imageStore: ImageAttachmentStore = .shared
+            imageStore: ImageAttachmentStore = .shared,
+            restoreMutedApps: Bool = false,
+            restorePreferences: Bool = false,
+            restoreInjectionPolicies: Bool = false,
+            isBatchImport: Bool = false
         ) {
             // Groups are the payload commit actually consumes, so their count is
             // authoritative even if a future format adapter miscounts while
@@ -345,14 +480,45 @@ public enum SnippetImporter {
                 sourcePath: result.sourcePath,
                 notes: result.notes,
                 diagnostics: result.diagnostics,
-                skippedOversized: result.skippedOversized
+                skippedOversized: result.skippedOversized,
+                mutedApps: result.mutedApps,
+                preferences: result.preferences,
+                injectionPolicies: result.injectionPolicies,
+                hasEncryptedSyncVault: result.hasEncryptedSyncVault,
+                appRuleProposals: result.appRuleProposals
             )
+            self.restoreMutedApps = restoreMutedApps
+            self.restorePreferences = restorePreferences
+            self.restoreInjectionPolicies = restoreInjectionPolicies
+            self.isBatchImport = isBatchImport
             self.stagedAttachments = stagedAttachments
             self.imageStore = imageStore
         }
 
         public static func == (lhs: ImportPlan, rhs: ImportPlan) -> Bool {
-            lhs.result == rhs.result && lhs.stagedAttachments == rhs.stagedAttachments
+            lhs.result == rhs.result
+                && lhs.restoreMutedApps == rhs.restoreMutedApps
+                && lhs.restorePreferences == rhs.restorePreferences
+                && lhs.restoreInjectionPolicies == rhs.restoreInjectionPolicies
+                && lhs.isBatchImport == rhs.isBatchImport
+                && lhs.stagedAttachments == rhs.stagedAttachments
+        }
+
+        /// Returns a copy of this plan with explicit sidecar restoration selections.
+        public func withSidecarRestoration(
+            mutedApps: Bool,
+            preferences: Bool,
+            injectionPolicies: Bool = false
+        ) -> ImportPlan {
+            ImportPlan(
+                result: result,
+                stagedAttachments: stagedAttachments,
+                imageStore: imageStore,
+                restoreMutedApps: mutedApps && hasMutedAppsSidecar,
+                restorePreferences: preferences && hasPreferencesSidecar,
+                restoreInjectionPolicies: injectionPolicies && hasInjectionPoliciesSidecar,
+                isBatchImport: isBatchImport
+            )
         }
 
         /// Rewrites each flagged token in one left-to-right pass over the original body.
@@ -393,14 +559,37 @@ public enum SnippetImporter {
             return output
         }
 
-        /// Derives a new immutable `ImportPlan` snapshot after applying user exclusions and
-        /// per-token quick-fix remediations from the import preview workbench.
+        /// Derives a new immutable `ImportPlan` snapshot after applying user exclusions,
+        /// per-token quick-fix remediations, app-rule remediations, and optional sidecar selection
+        /// flags from the import preview workbench.
         public func applyingRemediations(
             excludedSnippetIDs: Set<UUID> = [],
-            tokenRemediations: [UUID: [String: ImportRemediationAction]] = [:]
+            tokenRemediations: [UUID: [String: ImportRemediationAction]] = [:],
+            appRuleRemediations: [UUID: AppRuleRemediation] = [:],
+            restoreMutedApps: Bool? = nil,
+            restorePreferences: Bool? = nil,
+            restoreInjectionPolicies: Bool? = nil
         ) -> ImportPlan {
-            guard !excludedSnippetIDs.isEmpty || !tokenRemediations.isEmpty else {
-                return self
+            let nextRestoreMutedApps = (restoreMutedApps ?? self.restoreMutedApps) && hasMutedAppsSidecar
+            let nextRestorePreferences = (restorePreferences ?? self.restorePreferences) && hasPreferencesSidecar
+            let nextRestoreInjectionPolicies = (restoreInjectionPolicies ?? self.restoreInjectionPolicies)
+                && hasInjectionPoliciesSidecar
+
+            guard !excludedSnippetIDs.isEmpty || !tokenRemediations.isEmpty || !appRuleRemediations.isEmpty else {
+                if nextRestoreMutedApps == self.restoreMutedApps
+                    && nextRestorePreferences == self.restorePreferences
+                    && nextRestoreInjectionPolicies == self.restoreInjectionPolicies {
+                    return self
+                }
+                return ImportPlan(
+                    result: result,
+                    stagedAttachments: stagedAttachments,
+                    imageStore: imageStore,
+                    restoreMutedApps: nextRestoreMutedApps,
+                    restorePreferences: nextRestorePreferences,
+                    restoreInjectionPolicies: nextRestoreInjectionPolicies,
+                    isBatchImport: isBatchImport
+                )
             }
 
             var updatedBodyByID: [UUID: String] = [:]
@@ -422,6 +611,104 @@ public enum SnippetImporter {
                     var copy = group
                     copy.snippets = keptSnippets
                     updatedGroups.append(copy)
+                }
+            }
+
+            var updatedProposals: [AppRuleProposal] = []
+            updatedProposals.reserveCapacity(result.appRuleProposals.count)
+            for proposal in result.appRuleProposals {
+                guard let remediation = appRuleRemediations[proposal.id] else {
+                    updatedProposals.append(proposal)
+                    continue
+                }
+
+                let normalizedBound = (remediation.boundBundleIDs ?? [])
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty }
+                let effectiveBundles = !normalizedBound.isEmpty ? normalizedBound : proposal.resolvedBundleIDs
+                let effectiveStatus: AppRuleProposal.ResolutionStatus
+                if remediation.isSkipped {
+                    effectiveStatus = .skipped
+                } else if proposal.status == .unsupportedRegex {
+                    effectiveStatus = .unsupportedRegex
+                } else if !effectiveBundles.isEmpty || !proposal.hasAppFilter {
+                    effectiveStatus = .resolved
+                } else {
+                    effectiveStatus = .unresolved
+                }
+
+                let canMuteGlobally = proposal.disablesExpansion
+                    && effectiveStatus == .resolved
+                    && !effectiveBundles.isEmpty
+                    && proposal.filterTitleRegex == nil
+                let effectiveGlobalMute: Bool
+                if remediation.isSkipped || !canMuteGlobally {
+                    effectiveGlobalMute = false
+                } else if let overrideMute = remediation.applyGlobalMute {
+                    effectiveGlobalMute = overrideMute
+                } else {
+                    effectiveGlobalMute = proposal.applyGlobalMute
+                }
+
+                let updatedProposal = AppRuleProposal(
+                    id: proposal.id,
+                    configName: proposal.configName,
+                    filterExec: proposal.filterExec,
+                    filterClass: proposal.filterClass,
+                    filterTitleRegex: proposal.filterTitleRegex,
+                    disablesExpansion: proposal.disablesExpansion,
+                    resolvedBundleIDs: effectiveBundles,
+                    activatedMatchFiles: proposal.activatedMatchFiles,
+                    affectedGroupNames: proposal.affectedGroupNames,
+                    status: effectiveStatus,
+                    applyGlobalMute: effectiveGlobalMute
+                )
+                updatedProposals.append(updatedProposal)
+
+                let targetGroupNames = Set(proposal.affectedGroupNames)
+                let appliesToAllGroups = targetGroupNames.isEmpty && proposal.disablesExpansion
+                for index in updatedGroups.indices {
+                    let groupName = updatedGroups[index].name
+                    guard appliesToAllGroups || targetGroupNames.contains(groupName) else { continue }
+
+                    if remediation.isSkipped {
+                        for bundleID in proposal.resolvedBundleIDs {
+                            updatedGroups[index].includeApps.removeAll { $0.caseInsensitiveCompare(bundleID) == .orderedSame }
+                            updatedGroups[index].excludeApps.removeAll { $0.caseInsensitiveCompare(bundleID) == .orderedSame }
+                        }
+                        if let exec = proposal.filterExec {
+                            updatedGroups[index].includeExecPatterns.removeAll { $0 == exec }
+                            updatedGroups[index].excludeExecPatterns.removeAll { $0 == exec }
+                        }
+                        if let titleRegex = proposal.filterTitleRegex {
+                            updatedGroups[index].includeWindowTitleRegexes.removeAll { $0 == titleRegex }
+                            updatedGroups[index].excludeWindowTitleRegexes.removeAll { $0 == titleRegex }
+                        }
+                        continue
+                    }
+
+                    if !normalizedBound.isEmpty, let exec = proposal.filterExec {
+                        updatedGroups[index].includeExecPatterns.removeAll { $0 == exec }
+                        updatedGroups[index].excludeExecPatterns.removeAll { $0 == exec }
+                    }
+
+                    if proposal.disablesExpansion {
+                        if effectiveGlobalMute {
+                            for bundleID in effectiveBundles {
+                                updatedGroups[index].excludeApps.removeAll { $0.caseInsensitiveCompare(bundleID) == .orderedSame }
+                            }
+                        } else {
+                            for bundleID in effectiveBundles
+                            where !updatedGroups[index].excludeApps.contains(where: { $0.caseInsensitiveCompare(bundleID) == .orderedSame }) {
+                                updatedGroups[index].excludeApps.append(bundleID)
+                            }
+                        }
+                    } else if !normalizedBound.isEmpty {
+                        for bundleID in normalizedBound
+                        where !updatedGroups[index].includeApps.contains(where: { $0.caseInsensitiveCompare(bundleID) == .orderedSame }) {
+                            updatedGroups[index].includeApps.append(bundleID)
+                        }
+                    }
                 }
             }
 
@@ -470,12 +757,21 @@ public enum SnippetImporter {
                 sourcePath: result.sourcePath,
                 notes: result.notes,
                 diagnostics: updatedDiagnostics,
-                skippedOversized: result.skippedOversized
+                skippedOversized: result.skippedOversized,
+                mutedApps: result.mutedApps,
+                preferences: result.preferences,
+                injectionPolicies: result.injectionPolicies,
+                hasEncryptedSyncVault: result.hasEncryptedSyncVault,
+                appRuleProposals: updatedProposals
             )
             return ImportPlan(
                 result: updatedResult,
                 stagedAttachments: keptAttachments,
-                imageStore: imageStore
+                imageStore: imageStore,
+                restoreMutedApps: nextRestoreMutedApps,
+                restorePreferences: nextRestorePreferences,
+                restoreInjectionPolicies: nextRestoreInjectionPolicies,
+                isBatchImport: isBatchImport
             )
         }
 
@@ -499,7 +795,12 @@ public enum SnippetImporter {
                 sourcePath: result.sourcePath,
                 notes: result.notes,
                 diagnostics: result.diagnostics,
-                skippedOversized: result.skippedOversized
+                skippedOversized: result.skippedOversized,
+                mutedApps: result.mutedApps,
+                preferences: result.preferences,
+                injectionPolicies: result.injectionPolicies,
+                hasEncryptedSyncVault: result.hasEncryptedSyncVault,
+                appRuleProposals: result.appRuleProposals
             )
             return MaterializedImport(
                 result: materializedResult,
@@ -714,12 +1015,20 @@ public enum SnippetImporter {
     // MARK: - Detection
 
     /// Candidate library locations from all supported sources, TextExpander first.
-    public static func detectedSources() -> [DetectedSource] {
+    ///
+    /// Only sources a user can pick in the import panel are listed, and detection must stay
+    /// cheap: the import panel calls this on the main thread. The KeyboardServices
+    /// `TextReplacements.db` is therefore not listed — opening it is a SQLite read, and the panel
+    /// cannot import a `.db` file anyway; live Text Replacements import reads it directly
+    /// (`prepareLiveMacOSTextReplacementImport`).
+    public static func detectedSources(
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> [DetectedSource] {
         var sources: [DetectedSource] = TEImporter.detectDataFolders()
             .map { DetectedSource(kind: .textExpander, url: $0) }
         sources.append(contentsOf: EspansoImporter.detectConfigRoots()
             .map { DetectedSource(kind: .espanso, url: $0) })
-        if let macOSPrefsURL = MacOSTextReplacementImporter.detectGlobalPreferencesURL() {
+        if let macOSPrefsURL = MacOSTextReplacementImporter.detectGlobalPreferencesURL(homeDirectory: homeDirectory) {
             sources.append(DetectedSource(kind: .macOSTextReplacement, url: macOSPrefsURL))
         }
         return sources
@@ -860,8 +1169,10 @@ public enum SnippetImporter {
     // MARK: - Import
 
     /// Prepares an immutable import plan directly from live macOS Text Replacements
-    /// in the local global preferences domain (falling back to `.GlobalPreferences.plist`).
+    /// in `~/Library/KeyboardServices/TextReplacements.db` (falling back to the local
+    /// global preferences domain and `.GlobalPreferences.plist`).
     public static func prepareLiveMacOSTextReplacementImport(
+        keyboardServicesDatabaseURL: URL? = nil,
         domainProvider: () -> [String: Any]? = {
             UserDefaults.standard.persistentDomain(forName: UserDefaults.globalDomain)
         },
@@ -872,6 +1183,7 @@ public enum SnippetImporter {
     ) throws -> ImportPlan {
         let budget = ResourceBudget(limits: limits)
         let rawResult = try MacOSTextReplacementImporter.importLive(
+            keyboardServicesDatabaseURL: keyboardServicesDatabaseURL,
             domainProvider: domainProvider,
             globalPreferencesURL: globalPreferencesURL,
             budget: budget
@@ -953,8 +1265,14 @@ public enum SnippetImporter {
         var combinedNotes: [ImportNote] = []
         var combinedDiagnostics: [ImportDiagnostic] = []
         var combinedAttachments: [StagedAttachment] = []
+        var combinedAppRuleProposals: [AppRuleProposal] = []
         var combinedImageCount = 0
         var combinedSkippedOversized = 0
+        var combinedMutedApps: [String] = []
+        var sawMutedApps = false
+        var combinedPreferences: SyncedPreferencesSnapshot?
+        var combinedInjectionPolicies: AppInjectionPolicySnapshot?
+        var combinedHasEncryptedSyncVault = false
         var detectedKinds: [SourceKind] = []
         var firstValidSourcePath = ""
 
@@ -974,8 +1292,28 @@ public enum SnippetImporter {
                 combinedNotes.append(contentsOf: parsed.result.notes)
                 combinedDiagnostics.append(contentsOf: parsed.result.diagnostics)
                 combinedAttachments.append(contentsOf: parsed.stagedAttachments)
+                combinedAppRuleProposals.append(contentsOf: parsed.result.appRuleProposals)
                 combinedImageCount += parsed.result.imageCount
                 combinedSkippedOversized += parsed.result.skippedOversized
+                if let mutedApps = parsed.result.mutedApps {
+                    sawMutedApps = true
+                    for bundleID in mutedApps {
+                        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !trimmed.isEmpty,
+                           !combinedMutedApps.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+                            combinedMutedApps.append(trimmed)
+                        }
+                    }
+                }
+                if let preferences = parsed.result.preferences {
+                    combinedPreferences = preferences
+                }
+                if let injectionPolicies = parsed.result.injectionPolicies {
+                    combinedInjectionPolicies = injectionPolicies
+                }
+                if parsed.result.hasEncryptedSyncVault {
+                    combinedHasEncryptedSyncVault = true
+                }
             } catch let importError as ImportError {
                 if case .resourceLimitExceeded = importError {
                     throw importError
@@ -1001,7 +1339,12 @@ public enum SnippetImporter {
             sourcePath: firstValidSourcePath,
             notes: aggregateNotes(combinedNotes),
             diagnostics: combinedDiagnostics,
-            skippedOversized: combinedSkippedOversized
+            skippedOversized: combinedSkippedOversized,
+            mutedApps: sawMutedApps ? combinedMutedApps : nil,
+            preferences: combinedPreferences,
+            injectionPolicies: combinedInjectionPolicies,
+            hasEncryptedSyncVault: combinedHasEncryptedSyncVault,
+            appRuleProposals: combinedAppRuleProposals
         )
         let validated = validateNestedSnippetReferences(
             in: rawCombined,
@@ -1010,7 +1353,8 @@ public enum SnippetImporter {
         let plan = ImportPlan(
             result: validated,
             stagedAttachments: combinedAttachments,
-            imageStore: imageStore
+            imageStore: imageStore,
+            isBatchImport: true
         )
         guard plan.snippetCount > 0 else {
             throw ImportError.noImportableSnippets("")
@@ -1070,7 +1414,12 @@ public enum SnippetImporter {
             sourcePath: result.sourcePath,
             notes: result.notes,
             diagnostics: diagnostics,
-            skippedOversized: result.skippedOversized
+            skippedOversized: result.skippedOversized,
+            mutedApps: result.mutedApps,
+            preferences: result.preferences,
+            injectionPolicies: result.injectionPolicies,
+            hasEncryptedSyncVault: result.hasEncryptedSyncVault,
+            appRuleProposals: result.appRuleProposals
         )
     }
 
@@ -1162,6 +1511,12 @@ public enum SnippetImporter {
         var externalImageCleared = 0
         var dynamicPlaceholder = 0
         var executableReview = 0
+        var mutedAppsRestored = 0
+        var preferencesRestored = false
+        var sidecarsSkipped = false
+        var encryptedSyncVaultNotRestored = false
+        var injectionPoliciesRestored = false
+        var injectionPoliciesUnreadable = false
 
         for note in notes {
             switch note {
@@ -1181,6 +1536,12 @@ public enum SnippetImporter {
             case .externalImageCleared(let n): externalImageCleared += n
             case .dynamicPlaceholderNotAdapted(let n): dynamicPlaceholder += n
             case .executableSnippetsRequireApproval(let n): executableReview += n
+            case .mutedAppsRestored(let n): mutedAppsRestored += n
+            case .preferencesRestored: preferencesRestored = true
+            case .sidecarsSkipped: sidecarsSkipped = true
+            case .encryptedSyncVaultNotRestored: encryptedSyncVaultNotRestored = true
+            case .injectionPoliciesRestored: injectionPoliciesRestored = true
+            case .injectionPoliciesUnreadable: injectionPoliciesUnreadable = true
             }
         }
 
@@ -1201,6 +1562,12 @@ public enum SnippetImporter {
         if externalImageCleared > 0 { aggregated.append(.externalImageCleared(externalImageCleared)) }
         if dynamicPlaceholder > 0 { aggregated.append(.dynamicPlaceholderNotAdapted(dynamicPlaceholder)) }
         if executableReview > 0 { aggregated.append(.executableSnippetsRequireApproval(executableReview)) }
+        if mutedAppsRestored > 0 { aggregated.append(.mutedAppsRestored(mutedAppsRestored)) }
+        if preferencesRestored { aggregated.append(.preferencesRestored) }
+        if sidecarsSkipped { aggregated.append(.sidecarsSkipped) }
+        if encryptedSyncVaultNotRestored { aggregated.append(.encryptedSyncVaultNotRestored) }
+        if injectionPoliciesRestored { aggregated.append(.injectionPoliciesRestored) }
+        if injectionPoliciesUnreadable { aggregated.append(.injectionPoliciesUnreadable) }
         return aggregated
     }
 
@@ -1277,7 +1644,12 @@ public enum SnippetImporter {
             sourcePath: result.sourcePath,
             notes: result.notes,
             diagnostics: diagnostics,
-            skippedOversized: result.skippedOversized
+            skippedOversized: result.skippedOversized,
+            mutedApps: result.mutedApps,
+            preferences: result.preferences,
+            injectionPolicies: result.injectionPolicies,
+            hasEncryptedSyncVault: result.hasEncryptedSyncVault,
+            appRuleProposals: result.appRuleProposals
         )
     }
 
@@ -1328,7 +1700,8 @@ public enum SnippetImporter {
                 uppercaseStyle += 1
             case .shellVariable, .scriptVariable, .unsupportedVariable,
                  .circularVariableReference, .regexTrigger, .htmlMatch,
-                 .unsafeImportPath, .malformedImportFile, .unsupportedMatch:
+                 .unsafeImportPath, .malformedImportFile, .unsupportedMatch,
+                 .unreferencedUnderscoreMatchFile, .unsupportedScopeRegex:
                 unsupportedSkipped += 1
             case .secretSnippetSkipped:
                 secretSkipped += 1
@@ -1388,7 +1761,13 @@ public enum SnippetImporter {
             case .disabledGroupPreserved,
                  .wordBoundaryPreserved,
                  .imageMatchImported,
-                 .appScopePreserved:
+                 .appScopePreserved,
+                 .mutedAppsRestored,
+                 .preferencesRestored,
+                 .sidecarsSkipped,
+                 .encryptedSyncVaultNotRestored,
+                 .injectionPoliciesRestored,
+                 .injectionPoliciesUnreadable:
                 return total
             }
         }
@@ -1420,6 +1799,8 @@ public enum SnippetImporter {
                  .unsafeImportPath,
                  .malformedImportFile,
                  .unsupportedMatch,
+                 .unreferencedUnderscoreMatchFile,
+                 .unsupportedScopeRegex,
                  .secretSnippetSkipped,
                  .externalImageCleared,
                  .dynamicPlaceholderNotAdapted,
@@ -1506,7 +1887,8 @@ public enum SnippetImporter {
                 sourcePath: result.sourcePath,
                 notes: notes,
                 diagnostics: result.diagnostics,
-                skippedOversized: result.skippedOversized
+                skippedOversized: result.skippedOversized,
+                appRuleProposals: result.appRuleProposals
             ), result.stagedAttachments)
 
         case .devTypePackage:
@@ -1545,6 +1927,13 @@ public enum SnippetImporter {
             if result.skippedOversized > 0 {
                 notes.append(.oversizedItemSkipped(result.skippedOversized))
             }
+            let hasEncryptedSyncVault = result.encryptedSyncVault != nil
+            if hasEncryptedSyncVault {
+                notes.append(.encryptedSyncVaultNotRestored)
+            }
+            if result.injectionPoliciesUnreadable {
+                notes.append(.injectionPoliciesUnreadable)
+            }
             return (ImportResult(
                 kind: .devTypePackage,
                 groups: result.groups,
@@ -1553,7 +1942,11 @@ public enum SnippetImporter {
                 sourcePath: result.sourcePath,
                 notes: notes,
                 diagnostics: result.diagnostics,
-                skippedOversized: result.skippedOversized
+                skippedOversized: result.skippedOversized,
+                mutedApps: result.mutedApps,
+                preferences: result.preferences,
+                injectionPolicies: result.injectionPolicies,
+                hasEncryptedSyncVault: hasEncryptedSyncVault
             ), result.stagedAttachments)
 
         case .devTypeArchive:

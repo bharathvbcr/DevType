@@ -30,7 +30,8 @@ extension VoicePreferencesViewController {
         let activeModelRow = makeLabeledControlRow(
             title: loc.s("prefs.voice.activeModel"),
             control: voiceModelPopup,
-            font: DevTypeTheme.font(.footnote, .semibold)
+            style: .footnote,
+            weight: .semibold
         )
 
         let speechModelsLabel = DevTypeTheme.makeLabel(
@@ -91,42 +92,19 @@ extension VoicePreferencesViewController {
         rows.translatesAutoresizingMaskIntoConstraints = false
         inventory.addSubview(rows)
 
+        voiceEngineInventoryRows.removeAll()
+        voiceEngineStatusLabels.removeAll()
         for (index, engine) in voiceEngines.enumerated() {
             let presentation = voiceEngineStatus(for: engine)
-            let name = DevTypeTheme.makeLabel(
-                loc.s(engine.localizationKey),
-                style: .caption2, weight: .medium,
-                color: DevTypeTheme.textPrimary
+            let row = AccessibleInventoryRow(
+                name: loc.s(engine.localizationKey),
+                source: loc.s(Self.sourceKey(for: engine)),
+                statusText: presentation.text,
+                statusColor: presentation.color,
+                detail: presentation.detail
             )
-            name.lineBreakMode = .byTruncatingTail
-
-            let source = DevTypeTheme.makeLabel(
-                loc.s(Self.sourceKey(for: engine)),
-                style: .micro,
-                color: DevTypeTheme.textSecondary
-            )
-            source.widthAnchor.constraint(equalToConstant: 76).isActive = true
-
-            let status = DevTypeTheme.makeLabel(
-                presentation.text,
-                style: .micro, weight: .medium,
-                color: presentation.color
-            )
-            status.lineBreakMode = .byTruncatingTail
-            status.toolTip = presentation.detail
-            status.widthAnchor.constraint(greaterThanOrEqualToConstant: 176).isActive = true
-            voiceEngineStatusLabels[engine] = status
-
-            let row = NSStackView(views: [name, source, status])
-            row.orientation = .horizontal
-            row.alignment = .centerY
-            row.spacing = 10
-            row.edgeInsets = NSEdgeInsets(top: 0, left: 10, bottom: 0, right: 10)
-            row.translatesAutoresizingMaskIntoConstraints = false
-            row.heightAnchor.constraint(equalToConstant: 32).isActive = true
-            row.setAccessibilityLabel("\(name.stringValue), \(source.stringValue), \(status.stringValue)")
-            name.setContentHuggingPriority(.defaultLow, for: .horizontal)
-            status.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+            voiceEngineInventoryRows[engine] = row
+            voiceEngineStatusLabels[engine] = row.statusLabel
 
             rows.addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: rows.widthAnchor).isActive = true

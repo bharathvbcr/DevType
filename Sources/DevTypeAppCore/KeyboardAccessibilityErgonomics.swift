@@ -93,6 +93,11 @@ enum KeyboardNavigation {
     static func isSpaceKey(_ event: NSEvent) -> Bool {
         matchesUnmodifiedKey(event, keyCodes: [kVK_Space])
     }
+
+    /// Returns `true` when `event` is unmodified Escape.
+    static func isEscapeKey(_ event: NSEvent) -> Bool {
+        matchesUnmodifiedKey(event, keyCodes: [kVK_Escape])
+    }
 }
 
 /// Shared `NSSearchFieldDelegate` that hands off keyboard focus between an `NSSearchField`
@@ -170,14 +175,28 @@ final class SearchFieldTableHandoffDelegate: NSObject, NSSearchFieldDelegate {
     }
 }
 
-/// Connects an ordered list of views into a closed circular `nextKeyView` loop.
+/// Connects an ordered list of views into a closed circular `nextKeyView` loop,
+/// filtering with `KeyViewLoopCoordinator.isEligible` and clearing stale `nextKeyView`
+/// links on excluded views.
 enum KeyViewLoop {
-    static func connect(_ views: [NSView]) {
-        let active = views.filter { !$0.isHidden }
-        guard !active.isEmpty else { return }
+    @discardableResult
+    static func connect(_ views: [NSView]) -> [NSView] {
+        var seen = Set<ObjectIdentifier>()
+        var active: [NSView] = []
+        for view in views {
+            let id = ObjectIdentifier(view)
+            guard seen.insert(id).inserted else { continue }
+            if KeyViewLoopCoordinator.isEligible(view) {
+                active.append(view)
+            } else {
+                view.nextKeyView = nil
+            }
+        }
+        guard !active.isEmpty else { return [] }
         for index in active.indices {
             active[index].nextKeyView = active[(index + 1) % active.count]
         }
+        return active
     }
 }
 
@@ -306,6 +325,89 @@ final class VoiceOverAnnouncementCoordinator {
     }
 }
 
+/// Couples an inline validation `NSTextField` with `VoiceOverAnnouncementCoordinator` so visual
+/// validation messages and VoiceOver announcements stay in lockstep while preserving
+/// `DevTypeAccessibility.isVoiceCaptureActive` suppression and `NSWorkspace.shared.isVoiceOverEnabled`.
+final class InlineValidationFeedback {
+    let label: NSTextField
+    let coordinator: VoiceOverAnnouncementCoordinator
+    private let hidesWhenCleared: Bool
+
+    init(
+        label: NSTextField,
+        coordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator(),
+        hidesWhenCleared: Bool = true
+    ) {
+        self.label = label
+        self.coordinator = coordinator
+        self.hidesWhenCleared = hidesWhenCleared
+        label.setAccessibilityRole(.staticText)
+    }
+
+    /// Displays an inline error message and optionally posts a VoiceOver announcement through the
+    /// shared coordinator.
+    func showError(
+        _ message: String,
+        textColor: NSColor? = nil,
+        priority: NSAccessibilityPriorityLevel = .high,
+        allowDuringVoiceCapture: Bool = false,
+        deduplicate: Bool = false,
+        announce: Bool = true
+    ) {
+        label.stringValue = message
+        if let textColor {
+            label.textColor = textColor
+        }
+        label.toolTip = message
+        label.isHidden = false
+        label.setAccessibilityRole(.staticText)
+        label.setAccessibilityValue(message)
+        if announce {
+            coordinator.announceImmediate(
+                message,
+                priority: priority,
+                allowDuringVoiceCapture: allowDuringVoiceCapture,
+                deduplicate: deduplicate
+            )
+        }
+    }
+
+    /// Displays a non-error inline status (such as "Available") and clears error deduplication
+    /// history so a subsequent error is always announced.
+    func showStatus(
+        _ displayText: String,
+        spokenText: String? = nil,
+        textColor: NSColor? = nil,
+        announce: Bool = false,
+        priority: NSAccessibilityPriorityLevel = .medium
+    ) {
+        let spoken = spokenText ?? displayText
+        label.stringValue = displayText
+        if let textColor {
+            label.textColor = textColor
+        }
+        label.toolTip = spoken
+        label.isHidden = false
+        label.setAccessibilityRole(.staticText)
+        label.setAccessibilityValue(spoken)
+        coordinator.reset(clearHistory: true)
+        if announce {
+            coordinator.announceImmediate(spoken, priority: priority, deduplicate: true)
+        }
+    }
+
+    /// Clears the inline validation message and resets announcement deduplication history.
+    func clear() {
+        label.stringValue = ""
+        label.toolTip = nil
+        label.setAccessibilityValue("")
+        if hidesWhenCleared {
+            label.isHidden = true
+        }
+        coordinator.reset(clearHistory: true)
+    }
+}
+
 /// Shared keyboard, selection, and VoiceOver ergonomics helper for manager list windows
 /// (`SnippetManagerViewController` and `SecretManagerViewController`).
 final class ManagerListErgonomics {
@@ -353,13 +455,29 @@ final class ManagerListErgonomics {
         return rows
     }
 
+    /// Updates `isEnabled` on selection-bound controls and returns `true` when any control's
+    /// enabled state changed so callers can rebuild their key-view loop.
+    @discardableResult
+    func updateSelectionActionControls(
+        _ controls: [NSControl],
+        isEnabled: Bool
+    ) -> Bool {
+        var didChange = false
+        for control in controls where control.isEnabled != isEnabled {
+            control.isEnabled = isEnabled
+            didChange = true
+        }
+        return didChange
+    }
+
     /// Connects a closed key-view loop and inserts `emptyState.focusableCTAButton` (when visible)
     /// right after `anchor` (or at the end when `anchor` is omitted or absent).
+    @discardableResult
     func connectKeyViewLoop(
         _ views: [NSView],
         emptyState: EmptyStateView?,
         after anchor: NSView? = nil
-    ) {
+    ) -> [NSView] {
         var chain = views
         if let cta = emptyState?.focusableCTAButton {
             if let anchor, let index = chain.firstIndex(where: { $0 === anchor }) {
@@ -368,7 +486,7 @@ final class ManagerListErgonomics {
                 chain.append(cta)
             }
         }
-        KeyViewLoop.connect(chain)
+        return KeyViewLoop.connect(chain)
     }
 
     /// Announces either an empty-state explanation or the plural-aware results count using the

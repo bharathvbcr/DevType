@@ -130,6 +130,10 @@ enum BulkTriggerEditSheet {
         )
         panel.keyboardPolicy = .form
         DevTypeTheme.styleFloatingPanel(panel)
+        let panelTitle = loc.s("manager.bulk.prefixSuffix.title")
+        panel.title = panelTitle
+        panel.setAccessibilityTitle(panelTitle)
+        panel.setAccessibilityLabel(panelTitle)
 
         let controller = BulkTriggerEditController(
             snippets: snippets,
@@ -144,6 +148,7 @@ enum BulkTriggerEditSheet {
         // Fixed-size sheet: long snippet titles or triggers truncate inside the preview list,
         // never resize the panel. See `dtLockContentSize`.
         panel.dtLockContentSize(panelSize)
+        controller.rebuildKeyViewLoop(in: panel)
         panel.submitHandler = { [weak controller] in
             controller?.submitFromKeyboard()
         }
@@ -151,9 +156,17 @@ enum BulkTriggerEditSheet {
             controller?.cancelFromKeyboard()
         }
 
-        presenter.present(window: panel, controller: controller, from: hostWindow) {
-            controller.focusPrefixField()
-        }
+        presenter.present(
+            window: panel,
+            controller: controller,
+            from: hostWindow,
+            teardown: { [weak controller] in
+                controller?.announcementCoordinator.reset()
+            },
+            initialFocus: {
+                controller.focusPrefixField()
+            }
+        )
     }
 
     static func dismiss() {
@@ -286,6 +299,7 @@ private final class BulkTriggerPreviewCellView: NSTableCellView {
         titleLabel.stringValue = row.title
         separator.isHidden = !showSeparator
 
+        let accessibilitySummary: String
         switch row.state {
         case .changed(let before, let after):
             titleLabel.textColor = DevTypeTheme.textPrimary
@@ -299,7 +313,7 @@ private final class BulkTriggerPreviewCellView: NSTableCellView {
             afterBadge.update(text: after, tint: DevTypeTheme.accentBright)
             afterBadge.isHidden = false
             statusLabel.isHidden = true
-            setAccessibilityLabel("\(row.title): \(beforeLabel.stringValue) → \(after)")
+            accessibilitySummary = "\(row.title): \(beforeLabel.stringValue) → \(after)"
 
         case .unchanged(let trigger):
             titleLabel.textColor = DevTypeTheme.textPrimary
@@ -310,7 +324,7 @@ private final class BulkTriggerPreviewCellView: NSTableCellView {
                 ? loc.s("manager.bulk.prefixSuffix.noTrigger")
                 : trigger
             statusLabel.isHidden = false
-            setAccessibilityLabel("\(row.title): \(statusLabel.stringValue)")
+            accessibilitySummary = "\(row.title): \(statusLabel.stringValue)"
 
         case .skippedTriggerless:
             titleLabel.textColor = DevTypeTheme.textSecondary
@@ -319,8 +333,9 @@ private final class BulkTriggerPreviewCellView: NSTableCellView {
             afterBadge.isHidden = true
             statusLabel.stringValue = loc.s("manager.bulk.prefixSuffix.skipped")
             statusLabel.isHidden = false
-            setAccessibilityLabel("\(row.title): \(statusLabel.stringValue)")
+            accessibilitySummary = "\(row.title): \(statusLabel.stringValue)"
         }
+        dtApplyRowAccessibility(RowAccessibilityDescriptor(role: .row, label: accessibilitySummary))
     }
 }
 
@@ -343,17 +358,21 @@ final class BulkTriggerEditController: NSViewController, NSTextFieldDelegate, NS
     let previewTableView = NSTableView()
     let cancelButton: CapsuleButton
     let applyButton: CapsuleButton
+    let keyViewLoopCoordinator = KeyViewLoopCoordinator()
+    let announcementCoordinator: VoiceOverAnnouncementCoordinator
     private(set) var currentPlan: BulkTriggerEditPlan
 
     init(
         snippets: [SnippetModel],
         loc: LocalizationManager,
+        announcementCoordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator(),
         onFinish: @escaping (BulkTriggerEditOptions?) -> Void
     ) {
         self.snippets = snippets
         self.loc = loc
+        self.announcementCoordinator = announcementCoordinator
         self.onFinish = onFinish
-        self.skipEmptyCheckbox = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+        self.skipEmptyCheckbox = DevTypeTheme.makeButton(checkboxWithTitle: "", target: nil, action: nil)
         self.cancelButton = CapsuleButton(title: loc.s("common.cancel"), style: .secondary)
         self.applyButton = CapsuleButton(title: loc.s("manager.bulk.prefixSuffix.applyDisabled"), style: .primary)
         self.currentPlan = BulkTriggerEditPlan.make(
@@ -376,6 +395,10 @@ final class BulkTriggerEditController: NSViewController, NSTextFieldDelegate, NS
         )
         glass.frame = NSRect(origin: .zero, size: BulkTriggerEditSheet.panelSize)
         let root = glass.contentView
+        let sheetScroll = ThemedSheetScrollContainer()
+        root.addSubview(sheetScroll)
+        let body = sheetScroll.bodyView
+        let footer = sheetScroll.footerView
 
         // Header
         let headerLabel = DevTypeTheme.makeLabel(
@@ -394,10 +417,9 @@ final class BulkTriggerEditController: NSViewController, NSTextFieldDelegate, NS
         )
         subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
         subtitleLabel.maximumNumberOfLines = 2
-        subtitleLabel.preferredMaxLayoutWidth = BulkTriggerEditSheet.panelSize.width - 40
 
-        root.addSubview(headerLabel)
-        root.addSubview(subtitleLabel)
+        body.addSubview(headerLabel)
+        body.addSubview(subtitleLabel)
 
         // Prefix & Suffix side-by-side inputs
         let prefixCaption = DevTypeTheme.makeFieldCaption(loc.s("manager.bulk.prefixSuffix.prefixLabel"))
@@ -429,10 +451,11 @@ final class BulkTriggerEditController: NSViewController, NSTextFieldDelegate, NS
         fieldsRow.distribution = .fillEqually
         fieldsRow.spacing = 12
         fieldsRow.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(fieldsRow)
+        body.addSubview(fieldsRow)
 
         // Skip triggerless checkbox (checked by default)
         skipEmptyCheckbox.translatesAutoresizingMaskIntoConstraints = false
+        skipEmptyCheckbox.dtBindFont(style: .body)
         skipEmptyCheckbox.state = .on
         skipEmptyCheckbox.target = self
         skipEmptyCheckbox.action = #selector(skipEmptyToggled)
@@ -442,11 +465,11 @@ final class BulkTriggerEditController: NSViewController, NSTextFieldDelegate, NS
         } else {
             skipEmptyCheckbox.title = loc.s("manager.bulk.prefixSuffix.skipEmpty")
         }
-        root.addSubview(skipEmptyCheckbox)
+        body.addSubview(skipEmptyCheckbox)
 
         // Live preview header + recessed scrollable list
         previewSummaryLabel.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(previewSummaryLabel)
+        body.addSubview(previewSummaryLabel)
 
         let previewWell = BulkTriggerPreviewWellView()
         let scrollView = NSScrollView()
@@ -471,11 +494,11 @@ final class BulkTriggerEditController: NSViewController, NSTextFieldDelegate, NS
         scrollView.documentView = previewTableView
 
         previewWell.addSubview(scrollView)
-        root.addSubview(previewWell)
+        body.addSubview(previewWell)
 
         // Footer
         let hairline = DevTypeTheme.makeHairline()
-        root.addSubview(hairline)
+        footer.addSubview(hairline)
 
         cancelButton.target = self
         cancelButton.action = #selector(cancelTapped)
@@ -485,61 +508,94 @@ final class BulkTriggerEditController: NSViewController, NSTextFieldDelegate, NS
         applyButton.action = #selector(applyTapped)
         applyButton.keyEquivalent = "\r"
 
-        root.addSubview(cancelButton)
-        root.addSubview(applyButton)
+        footer.addSubview(cancelButton)
+        footer.addSubview(applyButton)
+
+        let bodyFillViewportHeight = body.heightAnchor.constraint(
+            greaterThanOrEqualTo: sheetScroll.scrollView.contentView.heightAnchor
+        )
+        bodyFillViewportHeight.priority = .defaultLow
 
         NSLayoutConstraint.activate([
-            headerLabel.topAnchor.constraint(equalTo: root.topAnchor, constant: 20),
-            headerLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
-            headerLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+            sheetScroll.topAnchor.constraint(equalTo: root.topAnchor),
+            sheetScroll.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            sheetScroll.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            sheetScroll.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            bodyFillViewportHeight,
+
+            headerLabel.topAnchor.constraint(equalTo: body.topAnchor, constant: 20),
+            headerLabel.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 20),
+            headerLabel.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -20),
 
             subtitleLabel.topAnchor.constraint(equalTo: headerLabel.bottomAnchor, constant: 4),
             subtitleLabel.leadingAnchor.constraint(equalTo: headerLabel.leadingAnchor),
             subtitleLabel.trailingAnchor.constraint(equalTo: headerLabel.trailingAnchor),
 
             fieldsRow.topAnchor.constraint(equalTo: subtitleLabel.bottomAnchor, constant: 16),
-            fieldsRow.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
-            fieldsRow.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+            fieldsRow.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 20),
+            fieldsRow.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -20),
             prefixField.widthAnchor.constraint(equalTo: prefixColumn.widthAnchor),
             suffixField.widthAnchor.constraint(equalTo: suffixColumn.widthAnchor),
 
             skipEmptyCheckbox.topAnchor.constraint(equalTo: fieldsRow.bottomAnchor, constant: 14),
-            skipEmptyCheckbox.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
-            skipEmptyCheckbox.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -20),
+            skipEmptyCheckbox.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 20),
+            skipEmptyCheckbox.trailingAnchor.constraint(lessThanOrEqualTo: body.trailingAnchor, constant: -20),
 
             previewSummaryLabel.topAnchor.constraint(equalTo: skipEmptyCheckbox.bottomAnchor, constant: 14),
-            previewSummaryLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
-            previewSummaryLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+            previewSummaryLabel.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 20),
+            previewSummaryLabel.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -20),
 
             previewWell.topAnchor.constraint(equalTo: previewSummaryLabel.bottomAnchor, constant: 6),
-            previewWell.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
-            previewWell.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
-            previewWell.bottomAnchor.constraint(equalTo: hairline.topAnchor, constant: -14),
+            previewWell.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 20),
+            previewWell.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -20),
+            previewWell.heightAnchor.constraint(greaterThanOrEqualToConstant: 150),
+            previewWell.bottomAnchor.constraint(equalTo: body.bottomAnchor, constant: -14),
 
             scrollView.topAnchor.constraint(equalTo: previewWell.topAnchor, constant: 2),
             scrollView.leadingAnchor.constraint(equalTo: previewWell.leadingAnchor, constant: 2),
             scrollView.trailingAnchor.constraint(equalTo: previewWell.trailingAnchor, constant: -2),
             scrollView.bottomAnchor.constraint(equalTo: previewWell.bottomAnchor, constant: -2),
 
-            hairline.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
-            hairline.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
-            hairline.bottomAnchor.constraint(equalTo: cancelButton.topAnchor, constant: -12),
+            hairline.topAnchor.constraint(equalTo: footer.topAnchor),
+            hairline.leadingAnchor.constraint(equalTo: footer.leadingAnchor, constant: 16),
+            hairline.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -16),
 
+            cancelButton.topAnchor.constraint(equalTo: hairline.bottomAnchor, constant: 12),
             cancelButton.trailingAnchor.constraint(equalTo: applyButton.leadingAnchor, constant: -10),
-            cancelButton.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16),
-            applyButton.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
-            applyButton.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16)
+            cancelButton.bottomAnchor.constraint(equalTo: footer.bottomAnchor, constant: -16),
+            applyButton.topAnchor.constraint(equalTo: hairline.bottomAnchor, constant: 12),
+            applyButton.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -20),
+            applyButton.bottomAnchor.constraint(equalTo: footer.bottomAnchor, constant: -16)
         ])
 
-        refreshPreview()
         view = glass
+        refreshPreview(announce: false)
     }
 
     func focusPrefixField() {
+        if let window = view.window {
+            window.makeFirstResponder(prefixField)
+            return
+        }
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.view.window?.makeFirstResponder(self.prefixField)
         }
+    }
+
+    @discardableResult
+    func rebuildKeyViewLoop(in window: NSWindow? = nil) -> [NSView] {
+        let targetWindow = window ?? (isViewLoaded ? view.window : nil)
+        return keyViewLoopCoordinator.update(
+            sections: [
+                [prefixField, suffixField],
+                [skipEmptyCheckbox],
+                [previewTableView],
+                [cancelButton, applyButton]
+            ],
+            in: targetWindow,
+            preferredInitialFirstResponder: prefixField
+        )
     }
 
     func controlTextDidChange(_ obj: Notification) {
@@ -550,7 +606,7 @@ final class BulkTriggerEditController: NSViewController, NSTextFieldDelegate, NS
         refreshPreview()
     }
 
-    func refreshPreview() {
+    func refreshPreview(announce: Bool = true) {
         let plan = BulkTriggerEditPlan.make(
             snippets: snippets,
             prefix: prefixField.stringValue,
@@ -579,6 +635,10 @@ final class BulkTriggerEditController: NSViewController, NSTextFieldDelegate, NS
         }
         applyButton.isEnabled = plan.canApply
         previewTableView.reloadData()
+        rebuildKeyViewLoop()
+        if announce {
+            announcementCoordinator.announceCoalesced(previewSummaryLabel.stringValue)
+        }
     }
 
     func cancelFromKeyboard() {

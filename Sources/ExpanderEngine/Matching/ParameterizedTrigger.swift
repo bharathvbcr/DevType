@@ -255,21 +255,40 @@ public struct ParameterizedTriggerMatcher {
         var minimumMatchedLength: Int { template.minimumMatchedLength }
     }
 
+    /// Upper bound on parameterized triggers compiled into one snapshot. Every delimiter-terminated
+    /// keystroke (or every keystroke when custom delimiters are present) that misses the literal
+    /// table scans the (≤ 64-character) buffer against compiled buckets on the `CGEventTap` thread,
+    /// so the per-keystroke worst-case cost grows with this count;
+    /// `AuditBenchmarkTests.testParameterizedTriggerKeystrokeCostAtTheSnapshotBound` pins it at the bound.
+    public static let maxCompiledParameterizedTriggers = 128
+
+    /// Enabled parameterized triggers past `maxCompiledParameterizedTriggers` (in library order).
+    /// They never fire, and `EventTapEngine.silentNoExpandDiagnostics` names them rather than
+    /// dropping them quietly.
+    public let parameterizedTriggersOverBudget: [String]
+
     private let bucketsByTwoCharPrefix: [TwoCharKey: [CompiledTrigger]]
+    private let compiledScopeRules: [UUID: CompiledScopeRules]
     private let hasCustomDelimiterSets: Bool
     public let count: Int
     public var isEmpty: Bool { count == 0 }
 
     public static let empty = ParameterizedTriggerMatcher(snippets: [])
 
-    public init(snippets: [SnippetModel]) {
+    public init(
+        snippets: [SnippetModel],
+        compiledScopeRules: [UUID: CompiledScopeRules]? = nil
+    ) {
+        self.compiledScopeRules = compiledScopeRules ?? CompiledScopeRules.buildTable(for: snippets)
         var buckets: [TwoCharKey: [CompiledTrigger]] = [:]
         var hasCustomDelimiters = false
         var total = 0
+        var overBudget: [String] = []
 
         for (index, snippet) in snippets.enumerated()
         where snippet.enabled
             && !snippet.isSecret
+            && !snippet.triggerKeyword.isEmpty
             && snippet.isParameterizedTrigger
             && snippet.resolvedDelimiterMode.requiresDelimiter {
             guard case .success(let template) = ParameterizedTriggerParser.parse(snippet.triggerKeyword) else {
@@ -277,6 +296,12 @@ public struct ParameterizedTriggerMatcher {
             }
             let prefixChars = Array(template.prefix)
             guard prefixChars.count >= ParameterizedTriggerTemplate.minimumPrefixLength else {
+                continue
+            }
+            // Only triggers that would compile count against the budget: an invalid or
+            // short-prefix trigger past the cap is skipped as invalid, never reported as over budget.
+            guard total < Self.maxCompiledParameterizedTriggers else {
+                overBudget.append(snippet.triggerKeyword)
                 continue
             }
             let prefixLower = prefixChars.map(Self.foldedCharacter)
@@ -330,6 +355,7 @@ public struct ParameterizedTriggerMatcher {
         self.bucketsByTwoCharPrefix = buckets
         self.hasCustomDelimiterSets = hasCustomDelimiters
         self.count = total
+        self.parameterizedTriggersOverBudget = overBudget
     }
 
     /// Evaluates parameterized triggers on delimiter completion against `chars` (bounded by the
@@ -366,7 +392,10 @@ public struct ParameterizedTriggerMatcher {
 
                 if leftBoundaryOK {
                     for compiled in candidates {
-                        guard compiled.snippet.appliesTo(context: scopeContext) else { continue }
+                        guard compiled.snippet.appliesTo(
+                            context: scopeContext,
+                            compiledScope: compiledScopeRules[compiled.snippet.id]
+                        ) else { continue }
                         guard Self.isDelimiter(trailingChar, for: compiled) else { continue }
                         if let captured = Self.evaluate(compiled, in: chars, start: start, end: abbrevEnd) {
                             let matchedText = String(chars[start..<abbrevEnd])

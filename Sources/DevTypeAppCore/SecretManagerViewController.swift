@@ -84,7 +84,7 @@ private final class SecretRowView: NSView {
         titleLabel.textColor = secret.enabled ? DevTypeTheme.textPrimary : DevTypeTheme.textTertiary
         toolTip = secret.displayTitle
         // One spoken string per row: VoiceOver should not make the reader assemble four labels.
-        setAccessibilityElement(true)
+        dtSetAccessibilityElement(true)
         setAccessibilityRole(.staticText)
         setAccessibilityLabel(
             [secret.displayTitle,
@@ -92,6 +92,7 @@ private final class SecretRowView: NSView {
              secret.enabled ? nil : loc.s("manager.filter.disabled")]
                 .compactMap { $0 }.joined(separator: ", ")
         )
+        dtHideSubviewsFromAccessibility()
     }
 }
 
@@ -138,6 +139,11 @@ private final class SecretLockStatusButton: NSButton, ThemeReactive {
         needsDisplay = true
     }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        dtAttachFocusRing()
+    }
+
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         needsDisplay = true
@@ -152,13 +158,19 @@ private final class SecretLockStatusButton: NSButton, ThemeReactive {
     override func mouseExited(with event: NSEvent) { hovering = false }
 
     override func becomeFirstResponder() -> Bool {
-        needsDisplay = true
-        return super.becomeFirstResponder()
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            dtFocusRingDidBecomeFirstResponder()
+        }
+        return accepted
     }
 
     override func resignFirstResponder() -> Bool {
-        needsDisplay = true
-        return super.resignFirstResponder()
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            dtFocusRingDidResignFirstResponder()
+        }
+        return resigned
     }
 
     private func resolvedStatusSymbolName() -> String {
@@ -285,8 +297,10 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     private let notificationCenter: NotificationCenter
     private let secretClipboard: SecretClipboard
     private let secretAccessCoordinator: SecretAccessCoordinator
+    let vaultAccessibilityCoordinator: SecretVaultAccessibilityCoordinator
     let listErgonomics: ManagerListErgonomics
     private let vaultMonitor: VaultHealthMonitor
+    private let vaultCoordinator: SecretVaultOperationCoordinator
     private let clock: () -> Date
     private let onCopy: (SecretModel) -> Void
     private let onRepair: () -> Void
@@ -297,7 +311,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     private let loc: LocalizationManager
     private var highlightSetup: Bool
     private let vaultBanner = VaultHealthBannerView()
-    private let search = NSSearchField()
+    private let search = DevTypeTheme.makeSearchField()
     private var searchFieldHandoff: SearchFieldTableHandoffDelegate?
     private let keyEpochBanner = GlassCardView(
         cornerRadius: DevTypeTheme.Radius.card,
@@ -337,6 +351,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     private var checklistObserver: NSObjectProtocol?
     private var windowCloseObserver: NSObjectProtocol?
     private var vaultHealthObserver: UUID?
+    private var vaultCoordinatorObserver: UUID?
     private var countdownTimer: Timer?
     private var isViewVisible = false
     private var hasCompletedInitialLoad = false
@@ -350,6 +365,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     private var copyButton: NSButton?
     private var exportVaultButton: CapsuleButton?
     private var restoreVaultButton: CapsuleButton?
+    private let vaultOperationSpinner = NSProgressIndicator()
     private var repairButton: NSButton?
     private var protectionPopover: NSPopover?
     private var protectionPopoverController: SecretProtectionPopoverController?
@@ -371,7 +387,19 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     var vaultSyncStatusTextForTesting: String { vaultSyncSubtitleLabel.stringValue }
     var isVaultSyncToggleOnForTesting: Bool { vaultSyncSwitch.state == .on }
     var isVaultSyncToggleEnabledForTesting: Bool { vaultSyncSwitch.isEnabled }
+    var vaultSyncDetailsButtonForTesting: NSButton { vaultSyncDetailsButton }
+    var vaultSyncSwitchForTesting: NSSwitch { vaultSyncSwitch }
+    var vaultBannerActionButtonForTesting: NSButton? { vaultBanner.focusableActionButton }
+    var vaultCoordinatorForTesting: SecretVaultOperationCoordinator { vaultCoordinator }
+    var isVaultOperationSpinnerActiveForTesting: Bool { !vaultOperationSpinner.isHidden }
+    var vaultOperationSpinnerForTesting: NSProgressIndicator { vaultOperationSpinner }
+    var exportVaultButtonForTesting: NSButton? { exportVaultButton }
+    var restoreVaultButtonForTesting: NSButton? { restoreVaultButton }
     var keyGuardTextForTesting: String { keyGuardBadge.accessibilityValue() as? String ?? "" }
+    var clearClipboardButtonForTesting: NSButton { clearClipboardButton }
+    var tableViewForTesting: NSTableView { table }
+    var emptyStateViewForTesting: EmptyStateView { emptyState }
+    var firstActionButtonForTesting: NSButton? { actionButtons.first }
 
     init(store: SnippetStore = .shared, secretStore: SecretStore? = nil,
          loc: LocalizationManager = .shared,
@@ -381,8 +409,10 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
          notificationCenter: NotificationCenter = .default,
          secretClipboard: SecretClipboard = .shared,
          secretAccessCoordinator: SecretAccessCoordinator = .shared,
-         listErgonomics: ManagerListErgonomics = ManagerListErgonomics(),
-         vaultMonitor: VaultHealthMonitor = .shared,
+         vaultAccessibilityCoordinator: SecretVaultAccessibilityCoordinator? = nil,
+         listErgonomics: ManagerListErgonomics? = nil,
+         vaultMonitor: VaultHealthMonitor? = nil,
+         vaultCoordinator: SecretVaultOperationCoordinator? = nil,
          clock: @escaping () -> Date = Date.init,
          highlightSetup: Bool = false,
          onCopy: @escaping (SecretModel) -> Void, onRepair: @escaping () -> Void,
@@ -390,8 +420,9 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
          onBiometryPreferenceChanged: (() -> Void)? = nil,
          onClearClipboard: (() -> Void)? = nil,
          onOpenVaultRecovery: (() -> Void)? = nil) {
+        let resolvedSecretStore = secretStore ?? store.secretStore
         self.store = store
-        self.secretStore = secretStore ?? store.secretStore
+        self.secretStore = resolvedSecretStore
         self.loc = loc
         self.checklistStore = checklistStore
         self.biometricGate = biometricGate
@@ -399,8 +430,42 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         self.notificationCenter = notificationCenter
         self.secretClipboard = secretClipboard
         self.secretAccessCoordinator = secretAccessCoordinator
-        self.listErgonomics = listErgonomics
-        self.vaultMonitor = vaultMonitor
+        if let vaultAccessibilityCoordinator {
+            self.vaultAccessibilityCoordinator = vaultAccessibilityCoordinator
+            self.listErgonomics = listErgonomics ?? ManagerListErgonomics(
+                announcementCoordinator: vaultAccessibilityCoordinator.announcementCoordinator
+            )
+        } else if let listErgonomics {
+            self.listErgonomics = listErgonomics
+            self.vaultAccessibilityCoordinator = SecretVaultAccessibilityCoordinator(
+                gate: biometricGate,
+                loc: loc,
+                clock: clock,
+                announcementCoordinator: listErgonomics.announcementCoordinator
+            )
+        } else {
+            self.vaultAccessibilityCoordinator = .shared
+            self.listErgonomics = ManagerListErgonomics(
+                announcementCoordinator: SecretVaultAccessibilityCoordinator.shared.announcementCoordinator
+            )
+        }
+        // The banner must describe the vault this manager edits. A manager over another secret
+        // store (a scratch library, a test) gets its own monitor instead of inheriting the
+        // process-wide one, whose condition reflects the shared vault and would otherwise take
+        // the single banner slot from this store's setup and key-epoch banners.
+        let resolvedVaultMonitor = vaultMonitor ?? (resolvedSecretStore === SecretStore.shared
+            ? .shared
+            : VaultHealthMonitor(store: resolvedSecretStore))
+        self.vaultMonitor = resolvedVaultMonitor
+        self.vaultCoordinator = vaultCoordinator ?? SecretVaultOperationCoordinator(
+            store: store,
+            secretStore: resolvedSecretStore,
+            biometricGate: biometricGate,
+            defaults: defaults,
+            vaultMonitor: resolvedVaultMonitor,
+            loc: loc,
+            accessibilityCoordinator: self.vaultAccessibilityCoordinator
+        )
         self.clock = clock
         self.highlightSetup = highlightSetup
         self.onCopy = onCopy
@@ -466,6 +531,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         }
         keyEpochBannerIcon.contentTintColor = DevTypeTheme.statusOrange
         keyEpochBannerIcon.translatesAutoresizingMaskIntoConstraints = false
+        keyEpochBannerIcon.dtSetAccessibilityElement(false)
         keyEpochBannerIcon.setContentHuggingPriority(.required, for: .horizontal)
         keyEpochBannerIcon.setContentCompressionResistancePriority(.required, for: .horizontal)
 
@@ -601,6 +667,16 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         )
         restoreBtn.identifier = .init("secrets.restoreVault")
         restoreVaultButton = restoreBtn
+
+        vaultOperationSpinner.style = .spinning
+        vaultOperationSpinner.controlSize = .small
+        vaultOperationSpinner.isDisplayedWhenStopped = false
+        vaultOperationSpinner.translatesAutoresizingMaskIntoConstraints = false
+        vaultOperationSpinner.isHidden = true
+        vaultOperationSpinner.setAccessibilityLabel(
+            SecretVaultOperationCoordinator.State.idle.accessibilityStatus.spinnerLabel(loc: loc)
+        )
+        buttons.addArrangedSubview(vaultOperationSpinner)
 
         vaultButtons = [exportBtn, restoreBtn]
         buttons.addArrangedSubview(exportBtn)
@@ -743,6 +819,21 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         vaultHealthObserver = vaultMonitor.addObserver { [weak self] condition in
             self?.applyVaultHealthBanner(condition)
         }
+        vaultCoordinator.onBiometryUpdated = { [weak self] _ in
+            self?.handleBiometryPreferenceUpdated()
+        }
+        vaultCoordinator.onReload = { [weak self] in
+            self?.reload()
+        }
+        vaultCoordinator.onRefreshVaultHealthBanner = { [weak self] in
+            self?.refreshVaultHealthBanner()
+        }
+        vaultCoordinator.onRefreshSyncStatus = { [weak self] in
+            self?.refreshVaultSyncStatus()
+        }
+        vaultCoordinatorObserver = vaultCoordinator.addStateObserver { [weak self] state in
+            self?.applyVaultOperationState(state)
+        }
         reload()
         hasCompletedInitialLoad = true
         refreshLockStatus()
@@ -784,6 +875,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         if let checklistObserver { notificationCenter.removeObserver(checklistObserver) }
         if let windowCloseObserver { notificationCenter.removeObserver(windowCloseObserver) }
         if let vaultHealthObserver { vaultMonitor.removeObserver(vaultHealthObserver) }
+        if let vaultCoordinatorObserver { vaultCoordinator.removeStateObserver(vaultCoordinatorObserver) }
     }
 
     func setHighlightSetup(_ highlight: Bool) {
@@ -802,7 +894,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
 
         protectionStepIcon.translatesAutoresizingMaskIntoConstraints = false
         protectionStepIcon.imageScaling = .scaleProportionallyDown
-        protectionStepIcon.setAccessibilityElement(false)
+        protectionStepIcon.dtSetAccessibilityElement(false)
         protectionStepLabel.lineBreakMode = .byTruncatingTail
         protectionStepLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
@@ -827,7 +919,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
 
         secretStepIcon.translatesAutoresizingMaskIntoConstraints = false
         secretStepIcon.imageScaling = .scaleProportionallyDown
-        secretStepIcon.setAccessibilityElement(false)
+        secretStepIcon.dtSetAccessibilityElement(false)
         secretStepLabel.stringValue = loc.s("secrets.setup.step.addSecret")
         secretStepLabel.lineBreakMode = .byTruncatingTail
         secretStepLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -987,14 +1079,47 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         notificationCenter.post(name: .devTypePreferencesChanged, object: nil)
     }
 
-    @objc private func enableProtectionFromBanner() {
-        SecretPreferences.requestRequireBiometry(
-            true,
-            defaults: defaults,
-            gate: biometricGate
-        ) { [weak self] _ in
-            self?.handleBiometryPreferenceUpdated()
+    private func applyVaultOperationState(_ state: SecretVaultOperationCoordinator.State) {
+        let busy = state != .idle
+        let running: Bool
+        if case .running = state {
+            running = true
+        } else {
+            running = false
         }
+        vaultOperationSpinner.setAccessibilityLabel(
+            state.accessibilityStatus.spinnerLabel(loc: loc)
+        )
+        vaultOperationSpinner.isHidden = !running
+        vaultOperationSpinner.dtBindIndeterminateProgress(isRunning: running)
+        if busy {
+            let disablingButtons: [NSView] = [
+                exportVaultButton,
+                restoreVaultButton,
+                bannerRestoreButton,
+                bannerResetButton,
+                enableProtectionButton
+            ].compactMap { $0 }
+            let fallbackCandidates: [NSView] = secrets.isEmpty
+                ? [actionButtons.first, table, search, lockStatusButton].compactMap { $0 }
+                : [table, actionButtons.first, search, lockStatusButton].compactMap { $0 }
+            for button in disablingButtons {
+                vaultAccessibilityCoordinator.restoreFocus(
+                    to: fallbackCandidates,
+                    whenHiding: button
+                )
+            }
+        }
+        exportVaultButton?.isEnabled = !busy
+        restoreVaultButton?.isEnabled = !busy
+        bannerRestoreButton?.isEnabled = !busy
+        bannerResetButton?.isEnabled = !busy
+        enableProtectionButton.isEnabled = !busy
+        rebuildKeyViewLoop()
+    }
+
+    @objc private func enableProtectionFromBanner() {
+        vaultCoordinator.requestRequireBiometry(true)
     }
 
     @objc private func lockStatusTapped() {
@@ -1012,12 +1137,10 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         popover.animates = !DevTypeAccessibility.reduceMotion
 
         let controller = SecretProtectionPopoverController(
+            coordinator: vaultCoordinator,
             biometricGate: biometricGate,
             defaults: defaults,
             loc: loc,
-            onBiometryChanged: { [weak self] _ in
-                self?.handleBiometryPreferenceUpdated()
-            },
             onOpenPreferences: { [weak self] in
                 self?.openPreferencesSnippets()
             },
@@ -1122,13 +1245,15 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
                     title: loc.s("secrets.vaultSync.enableFailed.title"),
                     message: loc.s("secrets.vaultSync.enableFailed.message", "\(osStatus)"),
                     style: .warning,
-                    buttons: [loc.s("common.ok")]
+                    buttons: [loc.s("common.ok")],
+                    window: view.window
                 ) { _ in }
             }
         } else {
             if !secretStore.disableVaultSync() {
                 status.stringValue = loc.s("secrets.vaultSync.disableFailed.message")
                 status.isHidden = false
+                vaultAccessibilityCoordinator.announceError(key: "secrets.vaultSync.disableFailed.message")
             }
         }
         refreshVaultSyncStatus()
@@ -1145,7 +1270,8 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
                 syncStatus.keyEpochStatus.diagnosticLabel
             ),
             style: syncStatus.keyEpochStatus.isWarning ? .warning : .informational,
-            buttons: [loc.s("common.ok"), loc.s("secrets.vaultSync.resetVault")]
+            buttons: [loc.s("common.ok"), loc.s("secrets.vaultSync.resetVault")],
+            window: view.window
         ) { [weak self] index in
             guard index == 1 else { return }
             self?.confirmResetVault()
@@ -1209,7 +1335,17 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     }
 
     func refreshClipboardAction() {
-        clearClipboardButton.isHidden = !secretClipboard.hasOutstandingSecret
+        let shouldHide = !secretClipboard.hasOutstandingSecret
+        if shouldHide && !clearClipboardButton.isHidden {
+            let fallbackCandidates: [NSView] = secrets.isEmpty
+                ? [actionButtons.first, table].compactMap { $0 }
+                : [table, actionButtons.first].compactMap { $0 }
+            vaultAccessibilityCoordinator.restoreFocus(
+                to: fallbackCandidates,
+                whenHiding: clearClipboardButton
+            )
+        }
+        clearClipboardButton.isHidden = shouldHide
         if clearClipboardButton.isHidden {
             clearClipboardButton.nextKeyView = nil
         }
@@ -1217,18 +1353,24 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     }
 
     private func rebuildKeyViewLoop() {
+        // Matches visual top-to-bottom stack order: header lock pill -> always-present sync bar ->
+        // whichever single banner occupies the banner slot -> search -> list -> actions -> footer.
         var chain: [NSView] = [
             lockStatusButton,
-            enableProtectionButton,
-            bannerAddSecretButton
+            vaultSyncDetailsButton,
+            vaultSyncSwitch
         ]
+        if let recoverButton = vaultBanner.focusableActionButton {
+            chain.append(recoverButton)
+        }
         if !keyEpochBanner.isHidden {
             if let bannerRestoreButton { chain.append(bannerRestoreButton) }
             if let bannerResetButton { chain.append(bannerResetButton) }
         }
-        // The banner slot's actions stay right after the lock pill; the always-present sync bar
-        // follows, then the list.
-        chain.append(contentsOf: [vaultSyncDetailsButton, vaultSyncSwitch, search, table, clearClipboardButton])
+        if !setupBanner.isHidden {
+            chain.append(contentsOf: [enableProtectionButton, bannerAddSecretButton])
+        }
+        chain.append(contentsOf: [search, table, clearClipboardButton])
         chain.append(contentsOf: actionButtons)
         chain.append(contentsOf: vaultButtons)
         if let repairButton {
@@ -1263,6 +1405,10 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
             keyEpochBannerLabel.stringValue = loc.s("secrets.vault.banner.archiveUnavailable")
         }
         keyEpochBanner.isHidden = !health.needsRecovery || !vaultBanner.isHidden
+        if keyEpochBanner.isHidden {
+            bannerRestoreButton?.nextKeyView = nil
+            bannerResetButton?.nextKeyView = nil
+        }
         refreshSetupBanner()
     }
 
@@ -1311,19 +1457,29 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
             clampWhenRemoved: !removedPendingIDs.isDisjoint(with: selectionSnapshot.ids)
         )
         refreshActions()
-        let emptyAnnouncement = applyEmptyState(hasAnySecret: !all.isEmpty, isSearching: !query.isEmpty)
+        let emptyKeys = applyEmptyState(hasAnySecret: !all.isEmpty, isSearching: !query.isEmpty)
         rebuildKeyViewLoop()
         if hasCompletedInitialLoad {
-            listErgonomics.announceListUpdate(
+            vaultAccessibilityCoordinator.announceSearchResults(
                 count: secrets.count,
-                emptyAnnouncement: emptyAnnouncement,
-                localization: loc
+                emptyTitleKey: emptyKeys?.titleKey,
+                emptySubtitleKey: emptyKeys?.subtitleKey
             )
         }
+        let previousStatus = status.stringValue
         if store.isLibraryReadFailed {
             status.stringValue = loc.s("secrets.save.failed")
+            if status.stringValue != previousStatus {
+                vaultAccessibilityCoordinator.announceError(key: "secrets.save.failed")
+            }
         } else if store.pendingSecretCleanupCount > 0 {
             status.stringValue = loc.s("secrets.cleanup.pending")
+            if status.stringValue != previousStatus {
+                vaultAccessibilityCoordinator.announceError(
+                    key: "secrets.cleanup.pending",
+                    priority: .medium
+                )
+            }
         } else {
             status.stringValue = ""
         }
@@ -1335,12 +1491,14 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     /// Two different empty lists. "You have none yet" invites adding one; "none match" invites
     /// changing the query — offering "Add Secret" to someone whose search simply missed would be
     /// answering a question they did not ask.
-    private func applyEmptyState(hasAnySecret: Bool, isSearching: Bool) -> String? {
+    private func applyEmptyState(hasAnySecret: Bool, isSearching: Bool) -> (titleKey: String, subtitleKey: String)? {
         emptyState.isHidden = !secrets.isEmpty
         guard secrets.isEmpty else { return nil }
         let searching = isSearching && hasAnySecret
-        let title = loc.s(searching ? "secrets.empty.noMatch.title" : "secrets.empty.title")
-        let subtitle = loc.s(searching ? "secrets.empty.noMatch.subtitle" : "secrets.empty.subtitle")
+        let titleKey = searching ? "secrets.empty.noMatch.title" : "secrets.empty.title"
+        let subtitleKey = searching ? "secrets.empty.noMatch.subtitle" : "secrets.empty.subtitle"
+        let title = loc.s(titleKey)
+        let subtitle = loc.s(subtitleKey)
         emptyState.configure(
             title: title,
             subtitle: subtitle,
@@ -1348,7 +1506,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
             target: self,
             action: #selector(addSecret)
         )
-        return subtitle.isEmpty ? title : "\(title). \(subtitle)"
+        return (titleKey, subtitleKey)
     }
 
     private func refreshActions() {
@@ -1387,7 +1545,8 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
             checklistStore: checklistStore,
             biometricGate: biometricGate,
             defaults: defaults,
-            secretAccessCoordinator: secretAccessCoordinator
+            secretAccessCoordinator: secretAccessCoordinator,
+            vaultAccessibilityCoordinator: vaultAccessibilityCoordinator
         )
     }
 
@@ -1400,7 +1559,8 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
             checklistStore: checklistStore,
             biometricGate: biometricGate,
             defaults: defaults,
-            secretAccessCoordinator: secretAccessCoordinator
+            secretAccessCoordinator: secretAccessCoordinator,
+            vaultAccessibilityCoordinator: vaultAccessibilityCoordinator
         )
     }
 
@@ -1425,37 +1585,15 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     @objc private func repairStorage() { onRepair() }
 
     @objc private func exportVaultTapped() {
-        SecretVaultFlow.beginExport(
-            from: view.window,
-            store: store,
-            secretStore: secretStore,
-            gate: biometricGate,
-            loc: loc
-        )
+        vaultCoordinator.beginExport(from: view.window)
     }
 
     @objc private func restoreVaultTapped() {
-        SecretVaultFlow.beginRestore(
-            from: view.window,
-            store: store,
-            secretStore: secretStore,
-            loc: loc
-        ) { [weak self] in
-            self?.reload()
-            self?.refreshVaultHealthBanner()
-        }
+        vaultCoordinator.beginRestore(from: view.window)
     }
 
     @objc private func resetVaultTapped() {
-        SecretVaultFlow.beginReset(
-            from: view.window,
-            secretStore: secretStore,
-            loc: loc
-        ) { [weak self] in
-            self?.reload()
-            self?.refreshVaultHealthBanner()
-            self?.refreshVaultSyncStatus()
-        }
+        vaultCoordinator.beginReset(from: view.window)
     }
 
     @objc private func deleteSecret() {
@@ -1483,6 +1621,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
             self.pendingDeletionClampIDs.remove(secret.id)
             switch result {
             case .saved:
+                SecretSyncVault.recordLocalDeletion(id: secret.id)
                 self.listErgonomics.announceImmediate(
                     "\(self.loc.s("secrets.delete")): \(secret.displayTitle)",
                     priority: .medium,
@@ -1490,6 +1629,25 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
                 )
                 self.store.requestOrphanSecretCleanupRetry { [weak self] _ in
                     DispatchQueue.main.async { self?.reload() }
+                }
+                if let packageURL = self.store.activePackageURL,
+                   SecretSyncVault.isUnlocked(for: packageURL),
+                   SecretSyncVault.hasSyncVault(in: packageURL) {
+                    let snippetStore = self.store
+                    let secretStore = self.secretStore
+                    snippetStore.mutationQueue.async {
+                        do {
+                            _ = try SecretSyncVault.pushLocalChangesIfUnlocked(
+                                in: packageURL,
+                                snippetStore: snippetStore,
+                                secretStore: secretStore
+                            )
+                        } catch {
+                            DevTypeLog.store.error(
+                                "[SecretSyncVault] Auto-push after delete failed \(DevTypeLog.errorMetadata(error), privacy: .public)"
+                            )
+                        }
+                    }
                 }
             case .unchanged:
                 self.store.requestOrphanSecretCleanupRetry { [weak self] _ in
@@ -1499,7 +1657,11 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
                 let message = self.loc.s("secrets.save.failed")
                 self.status.stringValue = message
                 self.status.isHidden = false
-                self.listErgonomics.announceImmediate(message, priority: .high, deduplicate: false)
+                self.vaultAccessibilityCoordinator.announceError(
+                    key: "secrets.save.failed",
+                    priority: .high,
+                    deduplicate: false
+                )
             }
             completion?(result)
         }

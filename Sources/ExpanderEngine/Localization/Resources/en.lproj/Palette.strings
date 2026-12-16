@@ -15,6 +15,7 @@
 "fillin.builder.type.area" = "Multi-Line";
 "fillin.builder.type.popup" = "Popup";
 "fillin.builder.type.part" = "Section";
+"fillin.builder.type.conditional" = "Conditional";
 "fillin.builder.name" = "Field Name";
 "fillin.builder.name.placeholder" = "e.g. Recipient Name";
 "fillin.builder.default" = "Default Value";
@@ -23,6 +24,8 @@
 "fillin.builder.includeByDefault" = "Include section by default";
 "fillin.builder.partContent" = "Section Content";
 "fillin.builder.partWarning" = "Section content cannot contain reserved markers (%@).";
+"fillin.builder.branches" = "Branches (Label: Content, one per line)";
+"fillin.builder.defaultBranch" = "Default Branch";
 "fillin.builder.preview" = "Generated macro";
 "fillin.builder.update" = "Update";
 "editor.fillin" = "Fill-In";
@@ -41,6 +44,11 @@
 "palette.section.commands" = "Commands";
 "palette.section.ai" = "AI";
 "palette.section.snippets" = "Snippets";
+"palette.section.otherApps" = "Other Apps";
+"palette.muted.badge" = "Muted — Copy Only";
+"palette.muted.tooltip" = "This app is muted. Inline Search switches to Copy mode and will not inject text.";
+"palette.delivery.mutedRefused" = "Text injection blocked because this app is muted.";
+"palette.delivery.outOfScopeRefused" = "Text injection blocked because this snippet is scoped to other apps.";
 "palette.ai.subtitle" = "Transform the current selection on-device";
 "palette.ai.local.subtitle" = "Reformat the current selection locally — no model needed";
 "palette.date.today" = "Today’s Date";
@@ -281,3 +289,11 @@
 "palette.speech.stop.detail" = "Stop reading aloud immediately";
 "palette.voice.transcriptionStudio" = "Transcription Studio";
 "palette.voice.transcriptionStudio.detail" = "Batch transcribe audio and video files with subtitles";
+
+/* Inline Search Preview Pane */
+"search.hint.preview" = "Preview";
+"search.preview.axLabel" = "Snippet preview";
+"search.preview.empty" = "Select an item to preview its expanded output.";
+"search.preview.secretNotice" = "Secret value is masked and never revealed in previews.";
+"ax.announce.previewShown" = "Preview pane shown";
+"ax.announce.previewHidden" = "Preview pane hidden";

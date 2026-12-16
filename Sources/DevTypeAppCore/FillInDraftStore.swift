@@ -13,6 +13,7 @@ final class FillInDraftStore {
             case area
             case popup([String])
             case part
+            case conditional([String])
 
             init(_ kind: FillField.Kind) {
                 switch kind {
@@ -24,6 +25,8 @@ final class FillInDraftStore {
                     self = .popup(options)
                 case .part:
                     self = .part
+                case .conditional(let options):
+                    self = .conditional(options)
                 }
             }
         }

@@ -173,6 +173,8 @@ enum BuiltInHotkey: CaseIterable {
     case voiceDictation
     case speakSelection
     case pauseResumeSpeech
+    case toggleExpansion
+    case toggleMuteFrontmostApp
 
     var logName: String {
         switch self {
@@ -181,6 +183,8 @@ enum BuiltInHotkey: CaseIterable {
         case .voiceDictation: return "Voice dictation"
         case .speakSelection: return "Speak selection"
         case .pauseResumeSpeech: return "Pause or resume speech"
+        case .toggleExpansion: return "Toggle expansion"
+        case .toggleMuteFrontmostApp: return "Mute or unmute frontmost app"
         }
     }
 
@@ -191,6 +195,8 @@ enum BuiltInHotkey: CaseIterable {
         case .voiceDictation: return HotkeyPreferences.voiceKey
         case .speakSelection: return HotkeyPreferences.speakSelectionKey
         case .pauseResumeSpeech: return HotkeyPreferences.pauseResumeSpeechKey
+        case .toggleExpansion: return HotkeyPreferences.toggleExpansionKey
+        case .toggleMuteFrontmostApp: return HotkeyPreferences.toggleMuteFrontmostAppKey
         }
     }
 
@@ -201,6 +207,8 @@ enum BuiltInHotkey: CaseIterable {
         case .voiceDictation: return .voiceDefault
         case .speakSelection: return .speakSelectionDefault
         case .pauseResumeSpeech: return nil
+        case .toggleExpansion: return nil
+        case .toggleMuteFrontmostApp: return nil
         }
     }
 }
@@ -215,6 +223,8 @@ enum HotkeyPreferences {
     static let voiceKey = "devtype.voice.hotkey"
     static let speakSelectionKey = "devtype.hotkey.speakSelection"
     static let pauseResumeSpeechKey = "devtype.hotkey.pauseResumeSpeech"
+    static let toggleExpansionKey = "devtype.hotkey.toggleExpansion"
+    static let toggleMuteFrontmostAppKey = "devtype.hotkey.toggleMuteFrontmostApp"
     static let macrosKey = "devtype.hotkeyMacros"
     static let shortcutsDisabledKey = "devtype.hotkeys.disabled"
 
@@ -332,6 +342,24 @@ enum HotkeyPreferences {
     }
 
     static func resetPauseResumeSpeechShortcut() { reset(.pauseResumeSpeech) }
+
+    /// Optional global shortcut to pause or resume text expansion. Ships unbound (`nil`)
+    /// so upgrades never introduce Carbon hotkey collisions.
+    static var toggleExpansionShortcut: DevTypeShortcut? {
+        get { shortcut(for: .toggleExpansion) }
+        set { setShortcut(newValue, for: .toggleExpansion) }
+    }
+
+    static func resetToggleExpansionShortcut() { reset(.toggleExpansion) }
+
+    /// Optional global shortcut to mute or unmute the active external app. Ships unbound (`nil`)
+    /// so upgrades never introduce Carbon hotkey collisions.
+    static var toggleMuteFrontmostAppShortcut: DevTypeShortcut? {
+        get { shortcut(for: .toggleMuteFrontmostApp) }
+        set { setShortcut(newValue, for: .toggleMuteFrontmostApp) }
+    }
+
+    static func resetToggleMuteFrontmostAppShortcut() { reset(.toggleMuteFrontmostApp) }
 
     /// §4.3: the macro list was readable only by hand-crafting JSON into
     /// `devtype.hotkeyMacros`. Writing goes through here so the Preferences UI
@@ -458,7 +486,7 @@ final class ShortcutRecorderView: NSView, ThemeReactive {
         )
         label.translatesAutoresizingMaskIntoConstraints = false
         label.isHidden = true
-        label.setAccessibilityElement(true)
+        label.dtSetAccessibilityElement(true)
         label.setAccessibilityRole(.staticText)
         return label
     }()
@@ -537,16 +565,29 @@ final class ShortcutRecorderView: NSView, ThemeReactive {
     override var acceptsFirstResponder: Bool { true }
     override var canBecomeKeyView: Bool { true }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        // A click-to-record field: like FocusRingTextField, its ring shows for click and
+        // VoiceOver focus too, not only when Full Keyboard Access is on.
+        dtAttachFocusRing(requiresFullKeyboardAccess: false)
+    }
+
     override func becomeFirstResponder() -> Bool {
-        needsDisplay = true
-        return super.becomeFirstResponder()
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            dtFocusRingDidBecomeFirstResponder()
+        }
+        return accepted
     }
 
     override func resignFirstResponder() -> Bool {
-        isRecording = false
-        validationMessage = nil
-        needsDisplay = true
-        return super.resignFirstResponder()
+        let resigned = super.resignFirstResponder()
+        if resigned {
+            isRecording = false
+            validationMessage = nil
+            dtFocusRingDidResignFirstResponder()
+        }
+        return resigned
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -566,8 +607,8 @@ final class ShortcutRecorderView: NSView, ThemeReactive {
 
     override func keyDown(with event: NSEvent) {
         guard isRecording else {
-            // Space / Return arms the recorder for keyboard-only users.
-            if Int(event.keyCode) == kVK_Space || Int(event.keyCode) == kVK_Return {
+            // Space, Return, or keypad Enter arms the recorder for keyboard-only users.
+            if KeyboardNavigation.isSpaceKey(event) || KeyboardNavigation.isConfirmKey(event) {
                 isRecording = true
                 return
             }
@@ -743,7 +784,7 @@ final class ShortcutRecorderView: NSView, ThemeReactive {
     }
 
     private func refreshAccessibility() {
-        setAccessibilityElement(true)
+        dtSetAccessibilityElement(true)
         setAccessibilityRole(NSAccessibility.Role.button)
         setAccessibilityLabel(recorderAccessibilityLabel)
         if isRecording {

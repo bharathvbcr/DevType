@@ -278,11 +278,11 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
     // MARK: - KeyViewLoop & SecretEditorController
 
     func testKeyViewLoopConnectsVisibleViewsCircularly() {
-        let first = NSView()
-        let hidden = NSView()
+        let first = NSButton()
+        let hidden = NSButton()
         hidden.isHidden = true
-        let second = NSView()
-        let third = NSView()
+        let second = NSButton()
+        let third = NSButton()
 
         KeyViewLoop.connect([first, hidden, second, third])
 
@@ -290,6 +290,53 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
         XCTAssertTrue(second.nextKeyView === third)
         XCTAssertTrue(third.nextKeyView === first)
         XCTAssertNil(hidden.nextKeyView)
+    }
+
+    func testKeyViewLoopSkipsHiddenAncestorsDisabledControlsAndClearsStaleLinks() {
+        let first = NSButton()
+        let disabled = NSButton()
+        disabled.isEnabled = false
+        disabled.nextKeyView = first
+
+        let hiddenContainer = NSView()
+        hiddenContainer.isHidden = true
+        let childInHiddenAncestor = NSButton()
+        hiddenContainer.addSubview(childInHiddenAncestor)
+        childInHiddenAncestor.nextKeyView = first
+
+        let nonFocusable = NSView()
+        nonFocusable.nextKeyView = first
+
+        let second = NSButton()
+
+        let active = KeyViewLoop.connect([first, disabled, childInHiddenAncestor, nonFocusable, second])
+
+        XCTAssertEqual(active.count, 2)
+        XCTAssertTrue(active[0] === first)
+        XCTAssertTrue(active[1] === second)
+        XCTAssertTrue(first.nextKeyView === second)
+        XCTAssertTrue(second.nextKeyView === first)
+        XCTAssertNil(disabled.nextKeyView)
+        XCTAssertNil(childInHiddenAncestor.nextKeyView)
+        XCTAssertNil(nonFocusable.nextKeyView)
+    }
+
+    func testManagerListErgonomicsUpdateSelectionActionControlsReportsStateChanges() {
+        let ergonomics = ManagerListErgonomics()
+        let edit = NSButton()
+        let delete = NSButton()
+
+        XCTAssertTrue(ergonomics.updateSelectionActionControls([edit, delete], isEnabled: false))
+        XCTAssertFalse(edit.isEnabled)
+        XCTAssertFalse(delete.isEnabled)
+
+        // Calling again with the same state reports no change.
+        XCTAssertFalse(ergonomics.updateSelectionActionControls([edit, delete], isEnabled: false))
+
+        XCTAssertTrue(ergonomics.updateSelectionActionControls([edit, delete], isEnabled: true))
+        XCTAssertTrue(edit.isEnabled)
+        XCTAssertTrue(delete.isEnabled)
+        XCTAssertFalse(ergonomics.updateSelectionActionControls([edit, delete], isEnabled: true))
     }
 
     func testSecretEditorKeyViewLoopSurvivesSwapValueTwins() throws {
@@ -452,6 +499,65 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
         XCTAssertEqual(controller.snippets.count, 2)
         XCTAssertEqual(controller.tableView.selectedRow, 1)
         XCTAssertEqual(controller.snippets[1].id, second.id)
+    }
+
+    func testSnippetManagerDisablesEditAndDeleteWhenSelectionCountIsNotOne() throws {
+        let first = SnippetModel(title: "Alpha", triggerKeyword: ";a", replacementText: "alpha")
+        let second = SnippetModel(title: "Beta", triggerKeyword: ";b", replacementText: "beta")
+        let store = try makeStore(snippets: [first, second])
+        SnippetManagerViewController.libraryOverride = store
+        defer { SnippetManagerViewController.libraryOverride = nil }
+
+        let controller = SnippetManagerViewController()
+        _ = controller.view
+
+        let editButton = try XCTUnwrap(controller.keyLoopEditSnippetButton)
+        let deleteButton = try XCTUnwrap(controller.keyLoopDeleteSnippetButton)
+
+        // Initial load with zero rows selected: Edit and Delete are disabled and excluded from Tab traversal.
+        XCTAssertEqual(controller.tableView.selectedRowIndexes.count, 0)
+        XCTAssertFalse(editButton.isEnabled)
+        XCTAssertFalse(deleteButton.isEnabled)
+        let initialLoop = walkKeyViewLoop(startingAt: controller.tableView)
+        XCTAssertFalse(initialLoop.contains(where: { $0 === editButton }))
+        XCTAssertFalse(initialLoop.contains(where: { $0 === deleteButton }))
+        XCTAssertNil(editButton.nextKeyView)
+        XCTAssertNil(deleteButton.nextKeyView)
+
+        // Selecting a single row enables Edit and Delete and includes them in the key-view loop.
+        controller.tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        controller.tableViewSelectionDidChange(Notification(name: NSTableView.selectionDidChangeNotification, object: controller.tableView))
+        XCTAssertTrue(editButton.isEnabled)
+        XCTAssertTrue(deleteButton.isEnabled)
+        let singleSelectionLoop = walkKeyViewLoop(startingAt: controller.tableView)
+        XCTAssertTrue(singleSelectionLoop.contains(where: { $0 === editButton }))
+        XCTAssertTrue(singleSelectionLoop.contains(where: { $0 === deleteButton }))
+
+        // Selecting multiple rows (bulk mode) disables Edit and Delete and excludes them from Tab traversal.
+        controller.tableView.selectRowIndexes(IndexSet([0, 1]), byExtendingSelection: false)
+        controller.tableViewSelectionDidChange(Notification(name: NSTableView.selectionDidChangeNotification, object: controller.tableView))
+        XCTAssertFalse(editButton.isEnabled)
+        XCTAssertFalse(deleteButton.isEnabled)
+        let multiSelectionLoop = walkKeyViewLoop(startingAt: controller.tableView)
+        XCTAssertFalse(multiSelectionLoop.contains(where: { $0 === editButton }))
+        XCTAssertFalse(multiSelectionLoop.contains(where: { $0 === deleteButton }))
+        XCTAssertNil(editButton.nextKeyView)
+        XCTAssertNil(deleteButton.nextKeyView)
+
+        // Filtering out the selected row on reload clears selection and disables Edit and Delete again.
+        controller.tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        controller.tableViewSelectionDidChange(Notification(name: NSTableView.selectionDidChangeNotification, object: controller.tableView))
+        XCTAssertTrue(editButton.isEnabled)
+        controller.filterField.stringValue = "Beta"
+        controller.applyFilterAndReloadTable()
+        XCTAssertEqual(controller.tableView.selectedRowIndexes.count, 0)
+        XCTAssertFalse(editButton.isEnabled)
+        XCTAssertFalse(deleteButton.isEnabled)
+        let filteredLoop = walkKeyViewLoop(startingAt: controller.tableView)
+        XCTAssertFalse(filteredLoop.contains(where: { $0 === editButton }))
+        XCTAssertFalse(filteredLoop.contains(where: { $0 === deleteButton }))
+        XCTAssertNil(editButton.nextKeyView)
+        XCTAssertNil(deleteButton.nextKeyView)
     }
 
     // MARK: - SecretManagerViewController
@@ -866,5 +972,701 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
         let loop = walkKeyViewLoop(startingAt: controller.filterField, limit: 64)
         XCTAssertTrue(loop.contains(where: { $0 === cta }), "Visible empty-state CTA must be reachable by Tab")
         XCTAssertTrue(loop.last?.nextKeyView === controller.filterField)
+    }
+
+    // MARK: - Declarative Accessibility Contract & Automated Tree Audit Harness
+
+    /// Walks `root` and any materialized table/outline row views to enforce DevType's declarative
+    /// VoiceOver accessibility contract:
+    /// 1. Interactive controls expose a non-empty accessibility label (or button title).
+    /// 2. Controls with `.radioButton` role report native numeric `0` / `1` values.
+    /// 3. Row elements (`.row` role) expose a non-empty label and hide decorative subviews,
+    ///    leaving only explicitly permitted interactive children exposed.
+    private func assertAccessibilityTreeAudit(
+        in root: NSView,
+        extraRows: [NSView] = [],
+        allowedInteractiveChildrenInRows: Set<ObjectIdentifier> = [],
+        context: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        let allViews = descendants(of: root) + extraRows.flatMap { descendants(of: $0) }
+        var seen = Set<ObjectIdentifier>()
+
+        for view in allViews {
+            let id = ObjectIdentifier(view)
+            guard seen.insert(id).inserted else { continue }
+
+            // 1. Radio buttons must report numeric 0/1 values, never localized strings.
+            if view.accessibilityRole() == .radioButton {
+                let numericValue = view.accessibilityValue() as? Int
+                XCTAssertTrue(
+                    numericValue == 0 || numericValue == 1,
+                    "[\(context)] Radio control \(type(of: view)) must report numeric 0/1 accessibilityValue, got \(String(describing: view.accessibilityValue()))",
+                    file: file,
+                    line: line
+                )
+            }
+
+            // 2. Interactive controls that participate in accessibility must carry a spoken name.
+            if view.isAccessibilityElement() {
+                let isInteractive: Bool
+                let fallbackTitle: String
+                switch view {
+                case let button as NSButton:
+                    isInteractive = true
+                    fallbackTitle = button.title
+                case is NSSegmentedControl, is NSSwitch, is NSPopUpButton, is NSColorWell:
+                    isInteractive = true
+                    fallbackTitle = ""
+                case let textField as NSTextField:
+                    isInteractive = textField.isEditable
+                    fallbackTitle = ""
+                case let textView as NSTextView:
+                    isInteractive = textView.isEditable
+                    fallbackTitle = ""
+                default:
+                    isInteractive = false
+                    fallbackTitle = ""
+                }
+
+                if isInteractive {
+                    let label = (view.accessibilityLabel() ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let title = fallbackTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                    XCTAssertFalse(
+                        label.isEmpty && title.isEmpty,
+                        "[\(context)] Interactive control \(type(of: view)) is missing an accessibilityLabel",
+                        file: file,
+                        line: line
+                    )
+                }
+            }
+
+            // 3. Row elements must carry a non-empty label and hide decorative subviews.
+            if view.accessibilityRole() == .row {
+                XCTAssertTrue(
+                    view.isAccessibilityElement(),
+                    "[\(context)] Row \(type(of: view)) must be an accessibility element",
+                    file: file,
+                    line: line
+                )
+                let label = (view.accessibilityLabel() ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                XCTAssertFalse(
+                    label.isEmpty,
+                    "[\(context)] Row \(type(of: view)) must have a non-empty accessibilityLabel",
+                    file: file,
+                    line: line
+                )
+                for subview in descendants(of: view).dropFirst() {
+                    if isInsideAllowedInteractiveChild(subview, allowed: allowedInteractiveChildrenInRows, stopAt: view) {
+                        continue
+                    }
+                    XCTAssertFalse(
+                        subview.isAccessibilityElement(),
+                        "[\(context)] Decorative subview \(type(of: subview)) inside row \(type(of: view)) must be hidden from accessibility",
+                        file: file,
+                        line: line
+                    )
+                }
+            }
+        }
+    }
+
+    private func isInsideAllowedInteractiveChild(
+        _ view: NSView,
+        allowed: Set<ObjectIdentifier>,
+        stopAt ancestor: NSView
+    ) -> Bool {
+        var current: NSView? = view
+        while let candidate = current, candidate !== ancestor {
+            if allowed.contains(ObjectIdentifier(candidate)) {
+                return true
+            }
+            current = candidate.superview
+        }
+        return false
+    }
+
+    private func makeAnnouncementRecorder() -> (
+        coordinator: VoiceOverAnnouncementCoordinator,
+        announced: () -> [(String, NSAccessibilityPriorityLevel)],
+        flushCoalesced: () -> Void
+    ) {
+        var recorded: [(String, NSAccessibilityPriorityLevel)] = []
+        var scheduled: [() -> Void] = []
+        let coordinator = VoiceOverAnnouncementCoordinator(
+            coalesceInterval: 0.25,
+            post: { message, priority, _ in
+                recorded.append((message, priority))
+            },
+            schedule: { _, block in
+                scheduled.append(block)
+                return {}
+            }
+        )
+        return (
+            coordinator,
+            { recorded },
+            { scheduled.last?() }
+        )
+    }
+
+    func testSharedAccessibilityContractPrimitives() {
+        // RowAccessibilityDescriptor collapses decorative subviews and optionally preserves interactive children.
+        let container = NSView()
+        let titleLabel = NSTextField(labelWithString: "Alpha")
+        let toggle = NSSwitch()
+        toggle.setAccessibilityLabel("Enable Alpha")
+        container.addSubview(titleLabel)
+        container.addSubview(toggle)
+
+        container.dtApplyRowAccessibility(
+            RowAccessibilityDescriptor(
+                role: .row,
+                label: "Alpha, ;a",
+                value: "alpha",
+                help: "Double-click to edit",
+                isEnabled: false,
+                interactiveChildren: [toggle]
+            )
+        )
+
+        XCTAssertTrue(container.isAccessibilityElement())
+        XCTAssertEqual(container.accessibilityRole(), .row)
+        XCTAssertEqual(container.accessibilityLabel(), "Alpha, ;a")
+        XCTAssertEqual(container.accessibilityValue() as? String, "alpha")
+        XCTAssertEqual(container.accessibilityHelp(), "Double-click to edit")
+        XCTAssertFalse(container.isAccessibilityEnabled())
+        XCTAssertFalse(titleLabel.isAccessibilityElement())
+        XCTAssertTrue(toggle.isAccessibilityElement())
+        XCTAssertEqual(container.accessibilityChildren() as? [NSView], [toggle])
+
+        // InlineValidationFeedback updates visible label and posts VoiceOver announcements.
+        let recorder = makeAnnouncementRecorder()
+        let feedbackLabel = NSTextField(labelWithString: "")
+        let feedback = InlineValidationFeedback(label: feedbackLabel, coordinator: recorder.coordinator)
+
+        feedback.showError("Trigger is required")
+        XCTAssertEqual(feedbackLabel.stringValue, "Trigger is required")
+        XCTAssertFalse(feedbackLabel.isHidden)
+        XCTAssertEqual(recorder.announced().count, 1)
+        XCTAssertEqual(recorder.announced().last?.0, "Trigger is required")
+        XCTAssertEqual(recorder.announced().last?.1, .high)
+
+        // Deduplicated repeat does not spam VoiceOver; an explicit submit (deduplicate: false)
+        // re-announces.
+        feedback.showError("Trigger is required", deduplicate: true)
+        XCTAssertEqual(recorder.announced().count, 1)
+        feedback.showError("Trigger is required", deduplicate: false)
+        XCTAssertEqual(recorder.announced().count, 2)
+
+        feedback.clear()
+        XCTAssertTrue(feedbackLabel.stringValue.isEmpty)
+        XCTAssertTrue(feedbackLabel.isHidden)
+
+        feedback.showStatus("✓ Available", spokenText: "Available", textColor: .systemGreen, announce: true)
+        XCTAssertEqual(feedbackLabel.stringValue, "✓ Available")
+        XCTAssertEqual(recorder.announced().last?.0, "Available")
+    }
+
+    func testAccessibilityTreeAuditAcrossSnippetManagerInlineSearchAndAuthoringSheets() throws {
+        let loc = LocalizationManager.shared
+        let alpha = SnippetModel(title: "Alpha", triggerKeyword: ";a", replacementText: "alpha")
+        let beta = SnippetModel(title: "Beta", triggerKeyword: ";a", replacementText: "beta")
+        let triggerless = SnippetModel(title: "Notes", triggerKeyword: "", replacementText: "notes")
+        let store = try makeStore(snippets: [alpha, beta, triggerless])
+
+        // 1. SnippetManagerViewController (density control, snippet rows preserving enableSwitch, group rows)
+        SnippetManagerViewController.libraryOverride = store
+        defer { SnippetManagerViewController.libraryOverride = nil }
+        let manager = SnippetManagerViewController()
+        _ = manager.view
+        XCTAssertEqual(manager.densityControl.accessibilityLabel(), loc.s("ax.manager.density"))
+
+        var snippetRows: [NSView] = []
+        var allowedSwitches = Set<ObjectIdentifier>()
+        for row in 0..<manager.numberOfRows(in: manager.tableView) {
+            if let cell = manager.tableView(manager.tableView, viewFor: nil, row: row) {
+                snippetRows.append(cell)
+                let switches = descendants(of: cell).compactMap { $0 as? NSSwitch }
+                XCTAssertEqual(switches.count, 1)
+                let toggle = try XCTUnwrap(switches.first)
+                allowedSwitches.insert(ObjectIdentifier(toggle))
+                // The row re-exposes its enable switch and, since #279, its pin toggle.
+                let children = try XCTUnwrap(cell.accessibilityChildren() as? [NSView])
+                XCTAssertEqual(children.count, 2)
+                XCTAssertTrue(children.first === toggle)
+                let pins = children.dropFirst().compactMap { $0 as? NSButton }
+                XCTAssertEqual(pins.count, 1)
+                for pin in pins {
+                    XCTAssertTrue(pin.isDescendant(of: cell))
+                    allowedSwitches.insert(ObjectIdentifier(pin))
+                }
+            }
+        }
+        var groupRows: [NSView] = []
+        let groupCount = manager.outlineView(manager.groupOutline, numberOfChildrenOfItem: nil)
+        for idx in 0..<groupCount {
+            let item = manager.outlineView(manager.groupOutline, child: idx, ofItem: nil)
+            if let cell = manager.outlineView(manager.groupOutline, viewFor: nil, item: item) {
+                groupRows.append(cell)
+            }
+        }
+        assertAccessibilityTreeAudit(
+            in: manager.view,
+            extraRows: snippetRows + groupRows,
+            allowedInteractiveChildrenInRows: allowedSwitches,
+            context: "SnippetManagerViewController"
+        )
+
+        // 2. InlineSearchController (search field label, snippet rows, disabled command row state)
+        let searchController = InlineSearchController(
+            store: store,
+            loc: loc,
+            mode: .insert,
+            context: .none,
+            onPick: { _ in },
+            onCancel: {}
+        )
+        _ = searchController.view
+        XCTAssertEqual(searchController.searchField.accessibilityLabel(), loc.s(InlineSearchPanel.Mode.insert.placeholderKey))
+        var searchRows: [NSView] = []
+        for row in 0..<searchController.numberOfRows(in: searchController.tableView) {
+            if let cell = searchController.tableView(searchController.tableView, viewFor: nil, row: row) {
+                searchRows.append(cell)
+            }
+        }
+        let disabledCommand = PaletteCommand(
+            id: "test.disabled",
+            section: .commands,
+            trigger: "cmd",
+            titleKey: "palette.cmd.date.title",
+            subtitleKey: "palette.cmd.date.detail",
+            aliases: [],
+            action: .insert
+        )
+        let disabledHit = PaletteCommandHit(
+            command: disabledCommand,
+            score: 100,
+            insertText: "",
+            preview: "",
+            disabledReason: "Requires selection"
+        )
+        let disabledCell = SearchHitCellView()
+        disabledCell.configureCommand(disabledHit, jumpNumber: nil, loc: loc)
+        XCTAssertFalse(disabledCell.isAccessibilityEnabled())
+        XCTAssertEqual(disabledCell.accessibilityValue() as? String, "Requires selection")
+        searchRows.append(disabledCell)
+        assertAccessibilityTreeAudit(
+            in: searchController.view,
+            extraRows: searchRows,
+            context: "InlineSearchController"
+        )
+
+        // 3. GroupEditorController (radio icon & color swatches, scope button value & help)
+        let groupEditor = GroupEditorController(
+            existing: nil,
+            loc: loc,
+            validate: { _ in nil },
+            onFinish: { _ in }
+        )
+        _ = groupEditor.view
+        let iconButtons = descendants(of: groupEditor.view).compactMap { $0 as? IconChoiceButton }
+        let swatchButtons = descendants(of: groupEditor.view).compactMap { $0 as? ColorSwatchButton }
+        XCTAssertFalse(iconButtons.isEmpty)
+        XCTAssertFalse(swatchButtons.isEmpty)
+        XCTAssertEqual(iconButtons.filter { ($0.accessibilityValue() as? Int) == 1 }.count, 1)
+        XCTAssertEqual(swatchButtons.filter { ($0.accessibilityValue() as? Int) == 1 }.count, 1)
+        assertAccessibilityTreeAudit(in: groupEditor.view, context: "GroupEditorController")
+
+        // 4. MacroPaletteController (header & macro rows)
+        let macroController = MacroPaletteController(loc: loc, onPick: { _ in }, onCancel: {})
+        _ = macroController.view
+        // Rows are built when the palette appears; build them as viewDidAppear would.
+        macroController.rebuild()
+        var macroRows: [NSView] = []
+        for row in 0..<macroController.numberOfRows(in: macroController.tableView) {
+            if let cell = macroController.tableView(macroController.tableView, viewFor: nil, row: row) {
+                macroRows.append(cell)
+            }
+        }
+        XCTAssertFalse(macroRows.isEmpty)
+        assertAccessibilityTreeAudit(in: macroController.view, extraRows: macroRows, context: "MacroPaletteController")
+
+        // 5. FillInBuilderController
+        let fillInBuilder = FillInBuilderController(loc: loc, onSave: { _ in }, onCancel: {})
+        _ = fillInBuilder.view
+        assertAccessibilityTreeAudit(in: fillInBuilder.view, context: "FillInBuilderController")
+
+        // 6. FillInFormController
+        let fillFields = [
+            FillField(id: 0, name: "Customer", kind: .text, defaultValue: "Alice"),
+            FillField(id: 1, name: "Notes", kind: .area, defaultValue: ""),
+            FillField(id: 2, name: "Tone", kind: .popup(options: ["Casual", "Formal"]), defaultValue: "Casual"),
+            FillField(id: 3, name: "Include footer", kind: .part, defaultValue: "1")
+        ]
+        let fillInForm = FillInFormController(
+            title: "Reply",
+            fields: fillFields,
+            restoredDraft: [0: "Bob"],
+            loc: loc,
+            preview: { _ in FillInPreview(text: "Hello Bob") },
+            onSubmit: { _ in },
+            onCancel: {},
+            onClearDraft: {}
+        )
+        _ = fillInForm.view
+        assertAccessibilityTreeAudit(in: fillInForm.view, context: "FillInFormController")
+
+        // 7. SnippetConflictResolverSheet (conflict rows with winner value + empty state row)
+        let conflictSheet = SnippetConflictResolverSheet(store: store)
+        _ = conflictSheet.view
+        var conflictRows: [NSView] = []
+        for row in 0..<conflictSheet.numberOfRows(in: conflictSheet.tableView) {
+            if let cell = conflictSheet.tableView(conflictSheet.tableView, viewFor: nil, row: row) {
+                conflictRows.append(cell)
+            }
+        }
+        XCTAssertFalse(conflictRows.isEmpty)
+        let winnerSummaries = conflictRows.flatMap { descendants(of: $0) }
+            .filter { ($0.accessibilityValue() as? String) == loc.s("conflict.resolver.ax.winner") }
+        XCTAssertFalse(winnerSummaries.isEmpty, "Winning snippet summary must report winner accessibilityValue")
+        assertAccessibilityTreeAudit(
+            in: conflictSheet.view,
+            extraRows: conflictRows,
+            context: "SnippetConflictResolverSheet"
+        )
+
+        // 8. BulkTriggerEditController
+        let bulkController = BulkTriggerEditController(
+            snippets: [alpha, triggerless],
+            loc: loc,
+            onFinish: { _ in }
+        )
+        _ = bulkController.view
+        var bulkRows: [NSView] = []
+        for row in 0..<bulkController.numberOfRows(in: bulkController.previewTableView) {
+            if let cell = bulkController.tableView(bulkController.previewTableView, viewFor: nil, row: row) {
+                bulkRows.append(cell)
+            }
+        }
+        assertAccessibilityTreeAudit(in: bulkController.view, extraRows: bulkRows, context: "BulkTriggerEditController")
+
+        // 9. SnippetImportPreviewSheet (mode cards, importable rows, diagnostic rows)
+        let importDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("AccessibilityAuditImport-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: importDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: importDir) }
+        let yaml = """
+        matches:
+          - trigger: ":hello"
+            replace: "Hello world"
+        """
+        let yamlURL = importDir.appendingPathComponent("General.yml")
+        try yaml.write(to: yamlURL, atomically: true, encoding: .utf8)
+        let plan = try SnippetImporter.prepareImport(from: yamlURL)
+        let previewSet = SnippetStore.previewImportAllModes(plan, against: store.loadGroups())
+        let importSheet = SnippetImportPreviewSheet(previewSet: previewSet, onConfirm: { _ in }, onCancel: nil)
+        _ = importSheet.view
+        var importRows: [NSView] = []
+        var allowedImportInteractiveChildren = Set<ObjectIdentifier>()
+        for row in 0..<importSheet.numberOfRows(in: importSheet.tableView) {
+            if let cell = importSheet.tableView(importSheet.tableView, viewFor: nil, row: row) {
+                importRows.append(cell)
+                if let children = cell.accessibilityChildren() as? [NSView] {
+                    for child in children {
+                        allowedImportInteractiveChildren.insert(ObjectIdentifier(child))
+                    }
+                }
+            }
+        }
+        assertAccessibilityTreeAudit(
+            in: importSheet.view,
+            extraRows: importRows,
+            allowedInteractiveChildrenInRows: allowedImportInteractiveChildren,
+            context: "SnippetImportPreviewSheet"
+        )
+
+        // 10. SnippetTemplateController (section headers & template rows)
+        let templateController = SnippetTemplateController(loc: loc, onFinish: { _ in })
+        _ = templateController.view
+        var templateRows: [NSView] = []
+        for row in 0..<templateController.numberOfRows(in: templateController.tableView) {
+            if let cell = templateController.tableView(templateController.tableView, viewFor: nil, row: row) {
+                templateRows.append(cell)
+            }
+        }
+        XCTAssertFalse(templateRows.isEmpty)
+        assertAccessibilityTreeAudit(
+            in: templateController.view,
+            extraRows: templateRows,
+            context: "SnippetTemplateController"
+        )
+    }
+
+    func testVoiceOverAnnouncementsForValidationSearchSelectionAndConflictOutcomes() throws {
+        let loc = LocalizationManager.shared
+
+        // 1. GroupEditorController announces validation error at .high priority.
+        let groupRecorder = makeAnnouncementRecorder()
+        let groupEditor = GroupEditorController(
+            existing: nil,
+            loc: loc,
+            announcementCoordinator: groupRecorder.coordinator,
+            validate: { _ in nil },
+            onFinish: { _ in }
+        )
+        _ = groupEditor.view
+        groupEditor.submitFromKeyboard()
+        XCTAssertEqual(groupRecorder.announced().last?.0, loc.s("groupeditor.error.emptyName"))
+        XCTAssertEqual(groupRecorder.announced().last?.1, .high)
+
+        // 2. MacroPaletteController announces coalesced search count and immediate arrow selection.
+        let macroRecorder = makeAnnouncementRecorder()
+        let macroController = MacroPaletteController(
+            loc: loc,
+            announcementCoordinator: macroRecorder.coordinator,
+            onPick: { _ in },
+            onCancel: {}
+        )
+        _ = macroController.view
+        // Rows are built when the palette appears; build them as viewDidAppear would.
+        macroController.rebuild()
+        macroController.moveSelection(by: 1)
+        XCTAssertFalse(macroRecorder.announced().isEmpty, "Arrow navigation in MacroPalette must announce selected macro")
+
+        macroController.searchField.stringValue = "zzzz-no-macro-match"
+        macroController.rebuild(announce: true)
+        macroRecorder.flushCoalesced()
+        XCTAssertEqual(
+            macroRecorder.announced().last?.0,
+            "\(loc.s("macro.palette.empty")). \(loc.s("macro.palette.emptyHint"))"
+        )
+
+        // 3. FillInBuilderController announces invalid part marker warning.
+        let builderRecorder = makeAnnouncementRecorder()
+        let builder = FillInBuilderController(
+            initial: FillInSpec(kind: .part, name: "Optional", content: "nested %fillpartend%"),
+            loc: loc,
+            announcementCoordinator: builderRecorder.coordinator,
+            onSave: { _ in },
+            onCancel: {}
+        )
+        _ = builder.view
+        XCTAssertTrue(
+            builderRecorder.announced().contains { $0.1 == .high && !$0.0.isEmpty },
+            "Invalid fillpart content must announce a high-priority warning"
+        )
+
+        // 4. FillInFormController announces preview failure and draft clear.
+        let fillInRecorder = makeAnnouncementRecorder()
+        let fillInForm = FillInFormController(
+            title: "Reply",
+            fields: [FillField(id: 0, name: "Name", kind: .text, defaultValue: "Alice")],
+            restoredDraft: [0: "Bob"],
+            loc: loc,
+            announcementCoordinator: fillInRecorder.coordinator,
+            preview: { _ in FillInPreview(text: "", failure: .invalidStructure) },
+            onSubmit: { _ in },
+            onCancel: {},
+            onClearDraft: {}
+        )
+        _ = fillInForm.view
+        XCTAssertTrue(
+            fillInRecorder.announced().contains { $0.0 == MacroRenderFailure.invalidStructure.message && $0.1 == .high },
+            "FillInPanel preview failure must announce the failure message at high priority"
+        )
+        fillInForm.clearDraftTapped()
+        XCTAssertEqual(fillInRecorder.announced().last?.0, loc.s("ax.announce.fillin.draftCleared"))
+
+        // 5. SnippetEditorController announces tag rejection.
+        var editorAnnouncements: [String] = []
+        let editor = SnippetEditorController(
+            existing: nil,
+            groups: [SnippetGroup(name: "General")],
+            currentGroupID: nil,
+            loc: loc,
+            announcement: { editorAnnouncements.append($0) },
+            persist: { _, _ in
+                SnippetEditorPersistenceReceipt(outcome: .saved, rollback: { .saved }, finalize: {})
+            },
+            onDismiss: {}
+        )
+        _ = editor.view
+        editor.newTagField.stringValue = "   "
+        editor.newTagEntered()
+        XCTAssertEqual(editorAnnouncements.last, loc.s("ax.announce.editor.tagRejected"))
+
+        // 6. InlineSearchController announces arrow selection.
+        let store = try makeStore(snippets: [
+            SnippetModel(title: "Alpha", triggerKeyword: ";a", replacementText: "alpha"),
+            SnippetModel(title: "Beta", triggerKeyword: ";b", replacementText: "beta")
+        ])
+        let searchRecorder = makeAnnouncementRecorder()
+        let searchController = InlineSearchController(
+            store: store,
+            loc: loc,
+            mode: .insert,
+            context: .none,
+            announcementCoordinator: searchRecorder.coordinator,
+            onPick: { _ in },
+            onCancel: {}
+        )
+        _ = searchController.view
+        // Hits are loaded when the palette appears.
+        searchController.viewDidAppear()
+        searchController.moveSelection(by: 1)
+        XCTAssertFalse(searchRecorder.announced().isEmpty, "Arrow navigation in InlineSearch must announce newly selected row")
+
+        // 7. SnippetConflictResolverSheet announces resolution outcome when disabling a conflicting snippet.
+        let conflictStore = try makeStore(snippets: [
+            SnippetModel(title: "First", triggerKeyword: ";dup", replacementText: "one"),
+            SnippetModel(title: "Second", triggerKeyword: ";dup", replacementText: "two")
+        ])
+        let conflictResolved = expectation(description: "conflict resolution outcome announced")
+        var conflictAnnouncements: [(String, NSAccessibilityPriorityLevel)] = []
+        let conflictCoordinator = VoiceOverAnnouncementCoordinator(
+            coalesceInterval: 0.25,
+            post: { message, priority, _ in
+                conflictAnnouncements.append((message, priority))
+                if message == loc.s("library.health.conflictsNone") {
+                    conflictResolved.fulfill()
+                }
+            },
+            schedule: { _, block in
+                block()
+                return {}
+            }
+        )
+        let conflictSheet = SnippetConflictResolverSheet(
+            store: conflictStore,
+            announcementCoordinator: conflictCoordinator
+        )
+        _ = conflictSheet.view
+        let firstRow = try XCTUnwrap(conflictSheet.tableView(conflictSheet.tableView, viewFor: nil, row: 0))
+        let disableButton = try XCTUnwrap(
+            descendants(of: firstRow)
+                .compactMap { $0 as? NSButton }
+                .first { $0.accessibilityLabel() == loc.s("conflict.resolver.ax.disable", "First") }
+        )
+        disableButton.sendAction(disableButton.action, to: disableButton.target)
+        wait(for: [conflictResolved], timeout: 5)
+        XCTAssertEqual(conflictAnnouncements.last?.0, loc.s("library.health.conflictsNone"))
+    }
+
+    @MainActor
+    func testSecretEditorKeyViewLoopExcludesDisabledControlsDuringAuthAndSaveAndMovesFocus() throws {
+        let secret = SecretModel(title: "Prod API")
+        let store = try makeStore(secrets: [secret])
+        var pendingReveal: ((Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>) -> Void)?
+        let saveGate = DispatchSemaphore(value: 0)
+        defer { saveGate.signal() }
+
+        let resources = SnippetEditResourceAccess(
+            importImage: { _ in .failure(.unavailable) },
+            deleteImage: { _ in .failure(.unavailable) },
+            readSecret: { _ in .missing },
+            storeSecret: { _, _ in
+                _ = saveGate.wait(timeout: .now() + 5)
+                return .failure(.unavailable)
+            },
+            removeSecret: { _ in .success(()) },
+            protectSecretFromOrphanPurge: { _ in nil }
+        )
+        let editor = SecretEditorController(
+            existing: secret,
+            store: store,
+            resources: resources,
+            revealStoredValue: { _, completion in
+                pendingReveal = completion
+            },
+            announce: { _, _ in },
+            onDismiss: {}
+        )
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: SecretEditorSheet.panelSize),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentViewController = editor
+        _ = editor.view
+        editor.viewDidAppear()
+
+        XCTAssertEqual(editor.keyViewLoopCoordinator.activeViews.count, 7)
+
+        // Focus revealButton, then start auth -> revealButton disables, leaves the loop, and
+        // focus moves to the next eligible control (tagsField).
+        _ = window.makeFirstResponder(editor.revealButtonForTesting)
+        editor.revealButtonForTesting.performClick(nil)
+
+        XCTAssertFalse(editor.revealButtonForTesting.isEnabled)
+        let authLoop = walkKeyViewLoop(startingAt: editor.nameField)
+        XCTAssertEqual(authLoop.count, 6)
+        XCTAssertFalse(authLoop.contains(where: { $0 === editor.revealButtonForTesting }))
+        XCTAssertNil(editor.revealButtonForTesting.nextKeyView)
+        XCTAssertTrue(
+            window.firstResponder === editor.tagsField ||
+                window.firstResponder === editor.tagsField.currentEditor(),
+            "Disabling focused revealButton must move focus to the next eligible view"
+        )
+
+        // Cancelling auth restores revealButton to the 7-control closed loop.
+        pendingReveal?(.failure(.authenticationCancelled))
+        let restoredAfterAuth = walkKeyViewLoop(startingAt: editor.nameField)
+        XCTAssertEqual(restoredAfterAuth.count, 7)
+        XCTAssertTrue(restoredAfterAuth.contains(where: { $0 === editor.revealButtonForTesting }))
+
+        // Starting an async save disables all controls and clears the active key-view loop.
+        editor.valueField.stringValue = "synthetic-replacement"
+        editor.saveTapped()
+        XCTAssertTrue(editor.isSaving)
+        XCTAssertTrue(editor.keyViewLoopCoordinator.activeViews.isEmpty)
+
+        // Releasing the save failure restores all 7 controls into the closed loop.
+        saveGate.signal()
+        let deadline = Date().addingTimeInterval(5)
+        while editor.isSaving && Date() < deadline {
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005))
+        }
+        XCTAssertFalse(editor.isSaving)
+        let restoredAfterSave = walkKeyViewLoop(startingAt: editor.nameField)
+        XCTAssertEqual(restoredAfterSave.count, 7)
+        XCTAssertTrue(restoredAfterSave.last?.nextKeyView === editor.nameField)
+    }
+
+    @MainActor
+    func testSecretEditorScrollContainerClampsAndKeepsFooterVisibleAtEnlargedTextScale() throws {
+        let store = try makeStore()
+        WindowContentSizeLock.visibleFrameOverride = NSRect(x: 0, y: 0, width: 1_280, height: 420)
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.5))
+        defer {
+            SecretEditorSheet.dismiss()
+            WindowContentSizeLock.visibleFrameOverride = nil
+            ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.0))
+        }
+
+        SecretEditorSheet.present(from: nil, existing: nil, store: store)
+        let panel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? SecretEditorKeyablePanel }.first
+        )
+        let root = try XCTUnwrap(panel.contentView)
+        root.layoutSubtreeIfNeeded()
+        panel.layoutIfNeeded()
+
+        XCTAssertLessThanOrEqual(
+            panel.contentRect(forFrameRect: panel.frame).height,
+            420 - 32 + 0.5
+        )
+        let scrollContainer = try XCTUnwrap(
+            descendants(of: root).compactMap { $0 as? ThemedSheetScrollContainer }.first
+        )
+        XCTAssertTrue(scrollContainer.isClamped)
+        XCTAssertTrue(scrollContainer.scrollView.hasVerticalScroller)
+        let footerFrame = scrollContainer.footerView.convert(scrollContainer.footerView.bounds, to: root)
+        XCTAssertTrue(
+            root.bounds.contains(footerFrame),
+            "SecretEditorSheet footer must stay pinned inside the panel bounds when clamped"
+        )
     }
 }

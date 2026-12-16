@@ -151,6 +151,22 @@ final class SnippetStoreReadBoundHostileTests: XCTestCase {
     /// a few KiB so the capped read cannot allocate 64 MiB. `reloadFromDisk` has no
     /// stated-size parameter; the lie goes through `loadFrom`, and the live store
     /// must keep its groups across that call and a real reload.
+    /// The library digest is taken in the background after every save (the post-prune image
+    /// sweep) and before every guarded write. It must not page in a file over the read ceiling.
+    func testDigestOfAnOversizedSparseFileIsUnreadableWithoutReadingIt() throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let production = LibraryConflictRecovery.maximumCandidateBytes
+        try plantSparse(at: fixture.library, prefix: Data("{".utf8), bytes: production + 1)
+
+        let faultsBefore = minorFaultBytes()
+        let digest = SnippetStore.currentFileDigest(at: fixture.library)
+        let faulted = minorFaultBytes() &- faultsBefore
+
+        XCTAssertEqual(digest, .unreadable)
+        XCTAssertLessThan(faulted, UInt64(production) / 2, "digest faulted \(faulted) bytes")
+    }
+
     func testDownwardStatedSizeOnHugeSparseFileDoesNotAdoptOrBackUp() throws {
         let fixture = try Fixture()
         defer { fixture.cleanup() }

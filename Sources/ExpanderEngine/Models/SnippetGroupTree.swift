@@ -11,6 +11,7 @@ public struct SnippetGroupTree: Equatable {
 
     public let groups: [SnippetGroup]
     private let groupByID: [UUID: SnippetGroup]
+    private let groupIDBySnippetID: [UUID: UUID]
     private let resolvedParentByID: [UUID: UUID]
     private let rootIDs: [UUID]
     private let childIDsByParent: [UUID: [UUID]]
@@ -19,14 +20,19 @@ public struct SnippetGroupTree: Equatable {
         self.groups = groups
 
         var byID: [UUID: SnippetGroup] = [:]
+        var snippetOwner: [UUID: UUID] = [:]
         var uniqueOrder: [UUID] = []
         byID.reserveCapacity(groups.count)
         uniqueOrder.reserveCapacity(groups.count)
         for group in groups where byID[group.id] == nil {
             byID[group.id] = group
             uniqueOrder.append(group.id)
+            for snippet in group.snippets where snippetOwner[snippet.id] == nil {
+                snippetOwner[snippet.id] = group.id
+            }
         }
         self.groupByID = byID
+        self.groupIDBySnippetID = snippetOwner
 
         // Resolve valid parent links, rejecting missing parents, self-links, and ancestor cycles.
         // We break cycles deterministically by checking whether linking `id -> parentID` would
@@ -76,6 +82,10 @@ public struct SnippetGroupTree: Equatable {
 
     public func group(for id: UUID) -> SnippetGroup? {
         groupByID[id]
+    }
+
+    public func groupID(forSnippetID snippetID: UUID) -> UUID? {
+        groupIDBySnippetID[snippetID]
     }
 
     public func effectiveParentID(for groupID: UUID) -> UUID? {
@@ -131,6 +141,70 @@ public struct SnippetGroupTree: Equatable {
             guardCount += 1
         }
         return result
+    }
+
+    /// Resolves composed trigger affixes along the cycle-free ancestor chain from root to `groupID`.
+    /// Prefixes concatenate outer-to-inner (root -> leaf); suffixes concatenate inner-to-outer (leaf -> root).
+    public func resolvedAffixes(for groupID: UUID) -> (prefix: String, suffix: String) {
+        guard groupByID[groupID] != nil else { return ("", "") }
+        let rootToLeaf = ancestorIDs(of: groupID).reversed() + [groupID]
+        var prefix = ""
+        for id in rootToLeaf {
+            if let group = groupByID[id], !group.triggerPrefix.isEmpty {
+                prefix += group.triggerPrefix
+            }
+        }
+        var suffix = ""
+        for id in rootToLeaf.reversed() {
+            if let group = groupByID[id], !group.triggerSuffix.isEmpty {
+                suffix += group.triggerSuffix
+            }
+        }
+        return (prefix: prefix, suffix: suffix)
+    }
+
+    /// Resolves affixes inherited strictly from `groupID`'s ancestors (excluding `groupID` itself).
+    public func inheritedAffixes(for groupID: UUID) -> (prefix: String, suffix: String) {
+        guard let parentID = resolvedParentByID[groupID] else { return ("", "") }
+        return resolvedAffixes(for: parentID)
+    }
+
+    /// Returns the effective trigger for `snippet` inside `groupID` after applying composed group affixes.
+    /// Never applies affixes to secrets, empty triggers, regex triggers, or snippets with `ignoreGroupAffixes == true`.
+    public func effectiveTrigger(for snippet: SnippetModel, in groupID: UUID) -> String {
+        guard !snippet.triggerKeyword.isEmpty,
+              snippet.isTypedTriggerExpandable,
+              !snippet.isRegexTrigger,
+              !snippet.ignoreGroupAffixes else {
+            return snippet.triggerKeyword
+        }
+        let affixes = resolvedAffixes(for: groupID)
+        guard !affixes.prefix.isEmpty || !affixes.suffix.isEmpty else {
+            return snippet.triggerKeyword
+        }
+        return affixes.prefix + snippet.triggerKeyword + affixes.suffix
+    }
+
+    /// Returns all snippets in `groupID`'s subtree whose composed effective trigger exceeds `limit`.
+    public func triggersExceedingMatchableLimit(
+        inSubtreeOf groupID: UUID,
+        limit: Int = AbbreviationMatcher.matchableTriggerLimit
+    ) -> [(snippet: SnippetModel, effectiveTrigger: String)] {
+        var violations: [(snippet: SnippetModel, effectiveTrigger: String)] = []
+        for id in subtreeIDs(of: groupID) {
+            guard let group = groupByID[id] else { continue }
+            for snippet in group.snippets {
+                guard !snippet.triggerKeyword.isEmpty,
+                      snippet.isTypedTriggerExpandable,
+                      !snippet.isRegexTrigger,
+                      !snippet.ignoreGroupAffixes else { continue }
+                let resolved = effectiveTrigger(for: snippet, in: id)
+                if resolved.count > limit {
+                    violations.append((snippet: snippet, effectiveTrigger: resolved))
+                }
+            }
+        }
+        return violations
     }
 
     /// Strict descendant group IDs (excluding `groupID` itself).

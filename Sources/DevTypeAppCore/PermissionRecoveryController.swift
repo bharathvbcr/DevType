@@ -132,6 +132,7 @@ final class PermissionRecoveryController: NSViewController {
         PermissionCopy.localized(using: loc)
     }
     private let dragCompanion: PermissionDragCompanionController
+    let focusManager = WindowFocusManager()
     private var systemSettingsActivationObserver: NSObjectProtocol?
     private var activeDragCompanionKind: PermissionKind?
     private var liveRefresh: PermissionLiveRefreshController?
@@ -209,7 +210,7 @@ final class PermissionRecoveryController: NSViewController {
             logoSize: 40
         )
 
-        let tabs = NSSegmentedControl(
+        let tabs = DevTypeTheme.makeSegmentedControl(
             labels: [loc.s("recovery.tab.status"), loc.s("recovery.tab.diagnostics")],
             trackingMode: .selectOne,
             target: self,
@@ -286,7 +287,23 @@ final class PermissionRecoveryController: NSViewController {
             tabs.selectedSegment = pendingTab.rawValue
             applyTab(pendingTab)
         }
+        mainView.onDidMoveToWindow = { [weak self] window in
+            guard let self else { return }
+            if let window {
+                self.attachFocusManager(to: window)
+            } else {
+                self.focusManager.detach()
+            }
+        }
         self.view = mainView
+    }
+
+    private func attachFocusManager(to window: NSWindow) {
+        focusManager.attach(
+            to: window,
+            rootView: view,
+            preferredInitialFirstResponder: { [weak self] in self?.tabControl }
+        )
     }
 
     /// Status tab: what is wrong, followed by every control that can fix it.
@@ -459,6 +476,9 @@ final class PermissionRecoveryController: NSViewController {
 
     override func viewDidAppear() {
         super.viewDidAppear()
+        if let window = view.window {
+            attachFocusManager(to: window)
+        }
         WindowOrdering.makeKeyAndOrderFront(view.window, context: "PermissionRecovery")
         refreshPermissions(presentTapFailureAlert: false)
         liveRefresh?.start()
@@ -1394,6 +1414,9 @@ final class PermissionRecoveryController: NSViewController {
 
     // MARK: - Testing Hooks
 
+    var tabControlForTesting: NSSegmentedControl? { tabControl }
+    var diagnosticsForTesting: PermissionDiagnosticsController { diagnostics }
+    var focusManagerForTesting: WindowFocusManager { focusManager }
     var accessibilityStatusTextForTesting: String { accessibilityStatusLabel.stringValue }
     var inputMonitoringStatusTextForTesting: String { inputMonitoringStatusLabel.stringValue }
     var postEventStatusTextForTesting: String { postEventStatusLabel.stringValue }

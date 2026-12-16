@@ -70,4 +70,155 @@ final class MacroCounterPersistenceTests: XCTestCase {
         XCTAssertEqual(MacroCounterStore(defaults: defaults, defaultsKey: "testCounters").value(for: "x"), 0)
     }
 
+    func testReloadFromDefaultsRefreshesInMemoryWithoutPostingNotification() throws {
+        let suite = "devtype.counter.reload.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = MacroCounterStore(defaults: defaults)
+        var notificationCount = 0
+        let token = NotificationCenter.default.addObserver(
+            forName: .devTypePreferencesChanged,
+            object: nil,
+            queue: nil
+        ) { _ in
+            notificationCount += 1
+        }
+        defer { NotificationCenter.default.removeObserver(token) }
+
+        defaults.set(["Invoice": 9, "ticket": 3], forKey: MacroCounterStore.defaultDefaultsKey)
+        store.reloadFromDefaults()
+
+        XCTAssertEqual(store.value(for: "invoice"), 9)
+        XCTAssertEqual(store.value(for: "ticket"), 3)
+        XCTAssertEqual(notificationCount, 0)
+    }
+
+    /// Counter mutations run on the expansion path. They must not post the app-wide
+    /// `.devTypePreferencesChanged` (menu rebuilds, Home refresh, secret reload, a synchronous
+    /// package write per expansion); a burst coalesces into one `.devTypeMacroCountersChanged`
+    /// posted off the calling thread, observed after the last value was persisted.
+    func testLocalMutationsPostOneCoalescedCountersNotificationAndNoPreferencesChanged() throws {
+        let suite = "devtype.counter.notify.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let store = MacroCounterStore(defaults: defaults, changeNotificationDelay: 0.2)
+        let observationLock = NSLock()
+        var preferencesChangedCount = 0
+        var countersChangedValues: [Int] = []
+        var postedOnCallingThread = false
+        let callingThread = Thread.current
+        let prefsToken = NotificationCenter.default.addObserver(
+            forName: .devTypePreferencesChanged,
+            object: nil,
+            queue: nil
+        ) { _ in
+            observationLock.lock()
+            preferencesChangedCount += 1
+            observationLock.unlock()
+        }
+        let countersPosted = expectation(description: "coalesced counters notification")
+        let countersToken = NotificationCenter.default.addObserver(
+            forName: .devTypeMacroCountersChanged,
+            object: store,
+            queue: nil
+        ) { _ in
+            observationLock.lock()
+            countersChangedValues.append(store.value(for: "x"))
+            if Thread.current == callingThread { postedOnCallingThread = true }
+            observationLock.unlock()
+            countersPosted.fulfill()
+        }
+        defer {
+            NotificationCenter.default.removeObserver(prefsToken)
+            NotificationCenter.default.removeObserver(countersToken)
+        }
+
+        for _ in 0..<50 { store.advance("x") }
+        store.set("x", to: 10)
+        store.reset("x")
+        store.advance("x", by: 7)
+
+        wait(for: [countersPosted], timeout: 3)
+        // Leave time for a second (wrong) post before asserting there was only one.
+        Thread.sleep(forTimeInterval: 0.4)
+        observationLock.lock()
+        defer { observationLock.unlock() }
+        XCTAssertEqual(preferencesChangedCount, 0)
+        XCTAssertEqual(countersChangedValues, [7])
+        XCTAssertFalse(postedOnCallingThread)
+    }
+
+    func testSyncedPreferencesStoreSyncsMacroCountersWithoutNotificationLoop() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DevTypeCounterSync-\(UUID().uuidString)", isDirectory: true)
+        let localA = root.appendingPathComponent("local-a", isDirectory: true)
+        let localB = root.appendingPathComponent("local-b", isDirectory: true)
+        let pkg = root.appendingPathComponent("Synced.devtype", isDirectory: true)
+        try FileManager.default.createDirectory(at: localA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: localB, withIntermediateDirectories: true)
+        try LibraryPackage.ensurePackageStructure(at: pkg)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let suiteA = "devtype.counter.syncA.\(UUID().uuidString)"
+        let suiteB = "devtype.counter.syncB.\(UUID().uuidString)"
+        let defaultsA = try XCTUnwrap(UserDefaults(suiteName: suiteA))
+        let defaultsB = try XCTUnwrap(UserDefaults(suiteName: suiteB))
+        defer {
+            defaultsA.removePersistentDomain(forName: suiteA)
+            defaultsB.removePersistentDomain(forName: suiteB)
+        }
+
+        let countersA = MacroCounterStore(defaults: defaultsA, changeNotificationDelay: 0.05)
+        let prefsA = SyncedPreferencesStore(defaults: defaultsA, localDirectory: localA, counterStore: countersA)
+        prefsA.adoptLibraryDirectory(pkg, migrateExisting: true)
+
+        // A local counter mutation posts the coalesced counters notification, and only that
+        // notification carries the counters into preferences.json.
+        let countersSynced = expectation(
+            forNotification: .devTypeMacroCountersChanged,
+            object: countersA,
+            handler: nil
+        )
+        countersA.advance("invoice", by: 5)
+        wait(for: [countersSynced], timeout: 3)
+        var writtenSnapshot: SyncedPreferencesSnapshot?
+        let deadline = Date().addingTimeInterval(3)
+        repeat {
+            if let prefsData = try? LibraryPackage.coordinatedReadMember(
+                at: LibraryPackage.preferencesFileURL(in: pkg),
+                maxBytes: LibraryPackage.maxSidecarBytes
+            ), let decoded = try? SyncedPreferencesStore.decodeSnapshot(from: prefsData),
+               decoded.macroCounters != nil {
+                writtenSnapshot = decoded
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.02)
+        } while Date() < deadline
+        XCTAssertEqual(writtenSnapshot?.macroCounters, ["invoice": 5])
+
+        // Applying remote snapshot on Mac B updates defaults and in-memory MacroCounterStore
+        // without posting .devTypePreferencesChanged (avoiding notification loops).
+        let countersB = MacroCounterStore(defaults: defaultsB)
+        let prefsB = SyncedPreferencesStore(defaults: defaultsB, localDirectory: localB, counterStore: countersB)
+        var applyNotifications = 0
+        let token = NotificationCenter.default.addObserver(
+            forName: .devTypePreferencesChanged,
+            object: nil,
+            queue: nil
+        ) { _ in
+            applyNotifications += 1
+        }
+        defer { NotificationCenter.default.removeObserver(token) }
+
+        prefsB.adoptLibraryDirectory(pkg, migrateExisting: false)
+        XCTAssertEqual(countersB.value(for: "invoice"), 5)
+        XCTAssertEqual(
+            defaultsB.dictionary(forKey: MacroCounterStore.defaultDefaultsKey) as? [String: Int],
+            ["invoice": 5]
+        )
+        XCTAssertEqual(applyNotifications, 0)
+    }
+
 }

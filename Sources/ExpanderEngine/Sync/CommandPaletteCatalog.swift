@@ -9,6 +9,7 @@ public enum PaletteSection: String, Sendable, CaseIterable, Equatable {
     case commands
     case ai
     case snippets
+    case otherApps
 
     public var titleKey: String {
         switch self {
@@ -16,6 +17,7 @@ public enum PaletteSection: String, Sendable, CaseIterable, Equatable {
         case .commands: return "palette.section.commands"
         case .ai: return "palette.section.ai"
         case .snippets: return "palette.section.snippets"
+        case .otherApps: return "palette.section.otherApps"
         }
     }
 }
@@ -76,6 +78,20 @@ public enum PaletteCommandAction: Equatable, Sendable {
     case togglePauseSpeaking
     /// Stop active speech synthesis playback.
     case stopSpeaking
+
+    /// Whether this command can execute when the palette is operating in copy mode.
+    ///
+    /// Shared by `CommandPaletteCatalog` (row filtering) and `InlineSearchPanel.copyCommandDispatch`
+    /// (dispatch) so visible copy-mode rows and execution behavior cannot drift apart.
+    public var isAvailableInCopyMode: Bool {
+        switch self {
+        case .date, .clipboard, .generate, .insert, .navigate, .openTranscriptionStudio,
+             .togglePauseSpeaking, .stopSpeaking:
+            return true
+        case .ai, .aiCustom, .textOp, .count, .undoAI, .voiceDictation, .speakSelection:
+            return false
+        }
+    }
 }
 
 /// One built-in command/tool row (not a user snippet).

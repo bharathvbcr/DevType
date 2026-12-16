@@ -27,16 +27,32 @@ final class DevTypeSafetyTests: XCTestCase {
         XCTAssertNil(exception)
     }
 
+    func testMakeKeyCatchingExceptionOnValidWindow() {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 200, height: 100),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        XCTAssertNil(DTOrderFrontRegardlessCatchingException(window))
+        XCTAssertNil(DTMakeKeyCatchingException(window))
+        window.orderOut(nil)
+    }
+
     /// Toast and the voice HUD must order front without becoming key. A Swift
     /// subclass that raises would abort, so the raising window itself is ObjC
     /// (`DevTypeSafetyTestsRaisingWindow`). This locks the call sites.
+    ///
+    /// PR #272 made the voice HUD keyboard-focusable on purpose: it may become key while the
+    /// user explicitly focuses it (or in a terminal state), and only
+    /// `focusForKeyboardInteraction` makes it key — through the make-key-only catch.
     func testNonActivatingPanelsUseOrderFrontCatchOnly() throws {
         let toast = try source("Sources/DevTypeAppCore/ToastPanel.swift")
         let voice = try source("Sources/DevTypeAppCore/VoiceHUDPanel.swift")
         for (name, text) in [("ToastPanel.swift", toast), ("VoiceHUDPanel.swift", voice)] {
             XCTAssertFalse(
                 text.contains("makeKeyAndOrderFront"),
-                "\(name) must not become key"
+                "\(name) must not become key by ordering"
             )
             XCTAssertFalse(
                 text.contains("NSApp.activate"),
@@ -44,14 +60,22 @@ final class DevTypeSafetyTests: XCTestCase {
             )
             XCTAssertFalse(text.contains("showWindow"), "\(name) must not order via showWindow")
             XCTAssertTrue(
-                text.contains("canBecomeKey: Bool { false }"),
-                "\(name) must refuse key"
-            )
-            XCTAssertTrue(
                 text.contains("DTOrderFrontRegardlessCatchingException"),
                 "\(name) must order front through the non-activating catch"
             )
         }
+        XCTAssertTrue(toast.contains("canBecomeKey: Bool { false }"), "ToastPanel.swift must refuse key")
+        XCTAssertFalse(toast.contains("DTMakeKeyCatchingException"), "ToastPanel.swift must never take key")
+
+        XCTAssertTrue(
+            voice.contains("canBecomeKey: Bool { isExplicitFocusActive || isTerminalState }"),
+            "VoiceHUDPanel.swift may become key only on explicit focus or in a terminal state"
+        )
+        let focus = try SourceTree.functionBody("func focusForKeyboardInteraction(", in: voice)
+        XCTAssertEqual(focus.components(separatedBy: "DTMakeKeyCatchingException(self)").count - 1, 1,
+                       "Explicit keyboard focus makes the HUD key through the catch")
+        XCTAssertEqual(voice.components(separatedBy: "DTMakeKeyCatchingException").count - 1, 1,
+                       "VoiceHUDPanel.swift takes key only from focusForKeyboardInteraction")
     }
 
     /// Every production Swift `makeKeyAndOrderFront` / `orderFrontRegardless` send

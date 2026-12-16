@@ -128,7 +128,13 @@ Alex
 ```
 Typing the trigger opens a dialog for the field values before expansion. Multi-line (`%fillarea%`), drop-down (`%fillpopup%`), and optional sections (`%fillpart%…%fillpartend%`) are supported too.
 
-For the full list of tags and modifiers, see the [Macro Reference Guide](MACRO_REFERENCE.md).
+### Parameterized Triggers
+You can embed typed wildcard slots directly in a trigger — such as `:pr{num:digits}` with a body of `https://github.com/org/repo/pull/{{num}}` — so typing `:pr42` followed by a delimiter expands to `https://github.com/org/repo/pull/42`. Parameterized triggers require at least a 2-character literal prefix, support up to 2 slots (`digits`, `word`, `alnum`, `any`) separated by a literal, and are capped at **128** compiled parameterized triggers per library (triggers past 128 do not fire and are reported in diagnostics).
+
+### Trailing Keystroke Macros (`%key:`)
+Keystroke macros such as `%key:enter%` and `%key:tab%` work **only as trailing keys** at the very end of a snippet after all text and other macros. Inline `%key:` tokens placed before text, a caret, or another macro are refused rather than typed out of order.
+
+For the full list of tags, modifiers, and parameterized trigger rules, see the [Macro Reference Guide](MACRO_REFERENCE.md).
 
 ---
 
@@ -298,10 +304,10 @@ failed relocation is reported without changing the active library.
 Open **DevType Preferences** from the menu bar or press **`⌘,`**. The window features 8 dedicated tabs:
 
 1. 🏠 **Home**: First-class getting started dashboard displaying engine status, quick actions (New Snippet, Templates, Import), live scratchpad test field, active shortcuts summary, and top/recent snippets.
-2. ⚙️ **General**: Startup settings (Launch at login), the Backspace expansion-undo switch, application language (System, English, 한국어, 日本語), opt-in update check (at most once a day, zero telemetry), and the **Muted Apps** list (apps where DevType pauses expansion).
+2. ⚙️ **General**: Startup settings (Launch at login), the Backspace expansion-undo switch, application language (System, English, 한국어, 日本語), automatic update checks (on by default, opt-out in Preferences → General, at most once a day with zero telemetry; DevType never installs updates without your confirmation), and the **Muted Apps** list (apps where DevType pauses expansion).
 3. 📚 **Snippets**: Secrets security configuration (Touch ID requirement), library location controls, import/export buttons, and trigger-conflict detection.
 4. 📊 **Stats**: Track expansion counts, keystrokes saved, and snippet usage across your library.
-5. ⌨️ **Hotkeys**: Customizable shortcut recorders for all 5 global hotkeys — Command Palette (`⌘/`), AI Action Palette (`⌘⌥A`), Smart Dictation (`⌘⌥V`), Speak Selection (`⌘⌥S`), and Pause or Resume Speech (unbound by default) — plus hotkey macro actions.
+5. ⌨️ **Hotkeys**: Customizable shortcut recorders for all 7 global hotkeys — Command Palette (`⌘/`), AI Action Palette (`⌘⌥A`), Smart Dictation (`⌘⌥V`), Speak Selection (`⌘⌥S`), and, unbound by default, Pause or Resume Speech, Pause or Resume Expansion, and Mute or Unmute Frontmost App — plus hotkey macro actions.
 6. 🎙️ **Voice**: Speech engine selector (Apple Speech, Local AI, Local Whisper, Gemini) with live readiness indicators, on-device speech output for Speak Selection, prompt tone styles, a "While you speak" mode (type as you speak, show words in the bubble and insert at the end, or show nothing and insert at the end), custom phonetic vocabulary dictionary, voice action triggers, and microphone permissions.
 7. ✨ **AI** (macOS 26+): Enable on-device transforms, configure per-action output delivery (direct replace vs diff preview), manage application allowlists, and toggle optional semantic search routing.
 8. 🔧 **Advanced**: Engine options including dedicated event-tap thread toggle, memory logging, live diagnostic readout, and maintenance actions.

@@ -315,18 +315,22 @@ extension EventTapEngine {
             }
         }
 
-        // 2b. Regex triggers the matcher holds but never runs: past the per-snapshot compile bound,
-        //     or refused by the linear engine. Same experience as overlong — silent — so named here.
+        // 2b. Parameterized and regex triggers the matcher holds but never runs: past the
+        //     per-snapshot compile bound, or refused by the linear engine. Same experience as
+        //     overlong — silent — so named here.
         let matcher = matchSnapshot.matcher
-        let regexGroups: [(triggers: [String], header: String, reason: String)] = [
+        let droppedTriggerGroups: [(triggers: [String], header: String, reason: String)] = [
+            (matcher.parameterizedMatcher.parameterizedTriggersOverBudget,
+             "parameterized trigger(s) exceed the \(ParameterizedTriggerMatcher.maxCompiledParameterizedTriggers)-per-library parameterized budget and can never fire:",
+             "parameterized-trigger-budget"),
             (matcher.regexTriggersOverBudget,
              "regex trigger(s) exceed the \(AbbreviationMatcher.maxCompiledRegexTriggers)-per-library regex budget and can never fire:",
              "regex-trigger-budget"),
             (matcher.uncompilableRegexTriggers,
              "regex trigger(s) do not compile on the linear-time engine and can never fire:",
-             "regex-does-not-compile"),
+             "regex-does-not-compile")
         ]
-        for group in regexGroups where !group.triggers.isEmpty {
+        for group in droppedTriggerGroups where !group.triggers.isEmpty {
             builder.observe("\(group.triggers.count) \(group.header)")
             for trigger in group.triggers {
                 builder.observe(

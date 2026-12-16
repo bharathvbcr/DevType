@@ -3,10 +3,12 @@ import Foundation
 /// Evaluation context passed into `AppScoped` and matchers.
 ///
 /// Built from `EventTapEngine.FrontmostContext` on the keystroke path with zero AppKit/AX/AE calls.
-public struct ScopeMatchContext: Equatable, Sendable {
+public struct ScopeMatchContext: Equatable, Hashable, Sendable {
     public var bundleID: String?
     public var windowTitle: String?
     public var browserURL: String?
+    /// Cached executable path of the frontmost app (read on main thread during app activation).
+    public var executablePath: String?
     /// True only when `browserURL` is currently `nil` on a supported browser whose Automation
     /// permission has not been denied, allowing a URL-scoped candidate to defer verification
     /// to `processingQueue`.
@@ -16,11 +18,13 @@ public struct ScopeMatchContext: Equatable, Sendable {
         bundleID: String? = nil,
         windowTitle: String? = nil,
         browserURL: String? = nil,
+        executablePath: String? = nil,
         allowPendingURLVerification: Bool = false
     ) {
         self.bundleID = bundleID
         self.windowTitle = windowTitle
         self.browserURL = browserURL
+        self.executablePath = executablePath
         self.allowPendingURLVerification = allowPendingURLVerification
     }
 }
@@ -89,7 +93,13 @@ public enum ScopePatternMatcher {
     /// - A rule naming a host browser (e.g. `com.google.Chrome`) matches both Chrome and Chrome PWAs
     ///   (`com.google.Chrome.app.<32>`), and `com.apple.Safari` matches Safari Web Apps.
     /// - A rule naming a specific PWA bundle ID matches only that exact PWA (case-insensitively).
+    /// - A rule equal to the bundle ID (case-insensitively) always matches, before any trimming:
+    ///   a frontmost bundle of only spaces is a real bundle, and a rule naming it literally still
+    ///   matches it (as `AppScoped.appliesTo` did before rules were trimmed).
     public static func matchesBundleID(_ bundleID: String, rule: String) -> Bool {
+        if !rule.isEmpty, bundleID.caseInsensitiveCompare(rule) == .orderedSame {
+            return true
+        }
         let trimmedRule = rule.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedRule.isEmpty else { return false }
         if bundleID.caseInsensitiveCompare(trimmedRule) == .orderedSame {
@@ -99,17 +109,63 @@ public enum ScopePatternMatcher {
         return canonical.caseInsensitiveCompare(trimmedRule) == .orderedSame
     }
 
+    /// Explicit prefix marking a window-title pattern as a `LinearRegex` pattern inside
+    /// `includeWindowTitles` / `excludeWindowTitles`.
+    public static let regexPrefix = "regex:"
+
+    /// Extracts the underlying regex source when `pattern` uses the explicit `regex:` prefix.
+    public static func extractRegexPattern(from pattern: String) -> String? {
+        let trimmed = pattern.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.lowercased().hasPrefix(regexPrefix) else { return nil }
+        let body = String(trimmed.dropFirst(regexPrefix.count))
+        return body.isEmpty ? nil : body
+    }
+
     /// Matches a window title against a rule (case-insensitive).
+    /// Patterns prefixed with `regex:` are evaluated using `LinearRegex` (zero backtracking).
     /// Patterns containing `*` or `?` match as glob wildcards; plain strings match as substrings.
     public static func matchesWindowTitle(_ title: String, pattern: String) -> Bool {
         let trimmedPattern = pattern.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedPattern.isEmpty else { return false }
+        if let regexSource = extractRegexPattern(from: trimmedPattern) {
+            return matchesWindowTitleRegex(title, pattern: regexSource)
+        }
         let loweredTitle = title.lowercased()
         let loweredPattern = trimmedPattern.lowercased()
         if loweredPattern.contains("*") || loweredPattern.contains("?") {
             return matchesGlob(text: loweredTitle, pattern: loweredPattern)
         }
         return loweredTitle.contains(loweredPattern)
+    }
+
+    /// Evaluates a precompiled `LinearRegex` against a window title in guaranteed linear time.
+    public static func matchesWindowTitle(_ title: String, compiledRegex: LinearRegex) -> Bool {
+        compiledRegex.firstMatch(in: title) != nil
+    }
+
+    /// Compiles and evaluates a `LinearRegex` pattern against a window title (case-insensitive).
+    /// On the `CGEventTap` keystroke path, callers must use precompiled `CompiledScopeRules`
+    /// built once in `SnippetMatchSnapshot` rather than compiling per keystroke.
+    public static func matchesWindowTitleRegex(_ title: String, pattern: String) -> Bool {
+        guard !pattern.isEmpty,
+              case .success(let regex) = LinearRegex.compile(pattern: pattern, caseInsensitive: true) else {
+            return false
+        }
+        return matchesWindowTitle(title, compiledRegex: regex)
+    }
+
+    /// Evaluates a precompiled `LinearRegex` against a frontmost app executable path.
+    public static func matchesExecutablePath(_ executablePath: String, compiledRegex: LinearRegex) -> Bool {
+        compiledRegex.firstMatch(in: executablePath) != nil
+    }
+
+    /// Compiles and evaluates a `LinearRegex` pattern against an executable path (case-insensitive).
+    public static func matchesExecutablePath(_ executablePath: String, pattern: String) -> Bool {
+        guard !pattern.isEmpty,
+              case .success(let regex) = LinearRegex.compile(pattern: pattern, caseInsensitive: true) else {
+            return false
+        }
+        return matchesExecutablePath(executablePath, compiledRegex: regex)
     }
 
     /// Matches a browser URL against a URL scope pattern (case-insensitive).
@@ -213,5 +269,125 @@ public enum ScopePatternMatcher {
     private static func extractHost(fromSchemeStripped value: String) -> String {
         let end = value.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" || $0 == ":" }) ?? value.endIndex
         return String(value[..<end])
+    }
+}
+
+/// Precompiled `LinearRegex` scope rules for one `SnippetModel`, built once when
+/// `SnippetMatchSnapshot` is constructed so the `CGEventTap` keystroke path never compiles regexes.
+public struct CompiledScopeRules: Equatable, Sendable {
+    public let includeWindowTitleRegexes: [LinearRegex]
+    public let excludeWindowTitleRegexes: [LinearRegex]
+    public let foldedGroupIncludeWindowTitleRegexes: [LinearRegex]?
+    public let includeWindowTitleLiterals: [String]
+    public let excludeWindowTitleLiterals: [String]
+    public let foldedGroupIncludeWindowTitleLiterals: [String]?
+    public let includeExecRegexes: [LinearRegex]
+    public let excludeExecRegexes: [LinearRegex]
+    public let foldedGroupIncludeExecRegexes: [LinearRegex]?
+    /// True when a non-empty required include-regex list had zero valid compiled patterns,
+    /// forcing evaluation to fail closed rather than treating the rule as unrestricted.
+    public let failsClosed: Bool
+
+    public init(snippet: SnippetModel) {
+        var incTitleLiterals: [String] = []
+        var incTitleRegexSources: [String] = snippet.includeWindowTitleRegexes
+        for raw in snippet.includeWindowTitles {
+            if let regexSource = ScopePatternMatcher.extractRegexPattern(from: raw) {
+                incTitleRegexSources.append(regexSource)
+            } else {
+                incTitleLiterals.append(raw)
+            }
+        }
+
+        var excTitleLiterals: [String] = []
+        var excTitleRegexSources: [String] = snippet.excludeWindowTitleRegexes
+        for raw in snippet.excludeWindowTitles {
+            if let regexSource = ScopePatternMatcher.extractRegexPattern(from: raw) {
+                excTitleRegexSources.append(regexSource)
+            } else {
+                excTitleLiterals.append(raw)
+            }
+        }
+
+        var foldedIncTitleLiterals: [String]?
+        var foldedIncTitleRegexSources: [String]?
+        if let foldedTitles = snippet.foldedGroupIncludeWindowTitles {
+            var literals: [String] = []
+            var regexes: [String] = []
+            for raw in foldedTitles {
+                if let regexSource = ScopePatternMatcher.extractRegexPattern(from: raw) {
+                    regexes.append(regexSource)
+                } else {
+                    literals.append(raw)
+                }
+            }
+            if !literals.isEmpty { foldedIncTitleLiterals = literals }
+            if !regexes.isEmpty { foldedIncTitleRegexSources = regexes }
+        }
+        if let foldedRegexes = snippet.foldedGroupIncludeWindowTitleRegexes, !foldedRegexes.isEmpty {
+            foldedIncTitleRegexSources = (foldedIncTitleRegexSources ?? []) + foldedRegexes
+        }
+
+        let compiledIncTitles = Self.compileAll(incTitleRegexSources)
+        let compiledExcTitles = Self.compileAll(excTitleRegexSources)
+        let compiledFoldedIncTitles = foldedIncTitleRegexSources.map(Self.compileAll)
+        let compiledIncExec = Self.compileAll(snippet.includeExecPatterns)
+        let compiledExcExec = Self.compileAll(snippet.excludeExecPatterns)
+        let compiledFoldedIncExec = snippet.foldedGroupIncludeExecPatterns.map(Self.compileAll)
+
+        let titleIncludeFailedClosed = !incTitleRegexSources.isEmpty && compiledIncTitles.isEmpty && incTitleLiterals.isEmpty
+        let foldedTitleFailedClosed = (foldedIncTitleRegexSources?.isEmpty == false)
+            && (compiledFoldedIncTitles?.isEmpty ?? true)
+            && (foldedIncTitleLiterals?.isEmpty ?? true)
+        let execIncludeFailedClosed = !snippet.includeExecPatterns.isEmpty && compiledIncExec.isEmpty
+        let foldedExecFailedClosed = (snippet.foldedGroupIncludeExecPatterns?.isEmpty == false)
+            && (compiledFoldedIncExec?.isEmpty ?? true)
+
+        self.includeWindowTitleRegexes = compiledIncTitles
+        self.excludeWindowTitleRegexes = compiledExcTitles
+        self.foldedGroupIncludeWindowTitleRegexes = compiledFoldedIncTitles
+        self.includeWindowTitleLiterals = incTitleLiterals
+        self.excludeWindowTitleLiterals = excTitleLiterals
+        self.foldedGroupIncludeWindowTitleLiterals = foldedIncTitleLiterals
+        self.includeExecRegexes = compiledIncExec
+        self.excludeExecRegexes = compiledExcExec
+        self.foldedGroupIncludeExecRegexes = compiledFoldedIncExec
+        self.failsClosed = titleIncludeFailedClosed
+            || foldedTitleFailedClosed
+            || execIncludeFailedClosed
+            || foldedExecFailedClosed
+    }
+
+    public static func needsCompilation(for snippet: SnippetModel) -> Bool {
+        if !snippet.includeWindowTitleRegexes.isEmpty
+            || !snippet.excludeWindowTitleRegexes.isEmpty
+            || !(snippet.foldedGroupIncludeWindowTitleRegexes?.isEmpty ?? true)
+            || !snippet.includeExecPatterns.isEmpty
+            || !snippet.excludeExecPatterns.isEmpty
+            || !(snippet.foldedGroupIncludeExecPatterns?.isEmpty ?? true) {
+            return true
+        }
+        return snippet.includeWindowTitles.contains(where: { ScopePatternMatcher.extractRegexPattern(from: $0) != nil })
+            || snippet.excludeWindowTitles.contains(where: { ScopePatternMatcher.extractRegexPattern(from: $0) != nil })
+            || (snippet.foldedGroupIncludeWindowTitles?.contains(where: { ScopePatternMatcher.extractRegexPattern(from: $0) != nil }) ?? false)
+    }
+
+    public static func buildTable(for snippets: [SnippetModel]) -> [UUID: CompiledScopeRules] {
+        var table: [UUID: CompiledScopeRules] = [:]
+        for snippet in snippets where snippet.enabled && !snippet.isSecret && needsCompilation(for: snippet) {
+            table[snippet.id] = CompiledScopeRules(snippet: snippet)
+        }
+        return table
+    }
+
+    private static func compileAll(_ patterns: [String]) -> [LinearRegex] {
+        patterns.compactMap { raw in
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty,
+                  case .success(let regex) = LinearRegex.compile(pattern: trimmed, caseInsensitive: true) else {
+                return nil
+            }
+            return regex
+        }
     }
 }

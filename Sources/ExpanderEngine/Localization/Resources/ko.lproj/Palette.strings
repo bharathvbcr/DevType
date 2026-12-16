@@ -15,6 +15,7 @@
 "fillin.builder.type.area" = "여러 줄";
 "fillin.builder.type.popup" = "팝업";
 "fillin.builder.type.part" = "섹션";
+"fillin.builder.type.conditional" = "조건부";
 "fillin.builder.name" = "필드 이름";
 "fillin.builder.name.placeholder" = "예: 수신자 이름";
 "fillin.builder.default" = "기본값";
@@ -23,6 +24,8 @@
 "fillin.builder.includeByDefault" = "기본적으로 섹션 포함";
 "fillin.builder.partContent" = "섹션 내용";
 "fillin.builder.partWarning" = "섹션 내용에는 예약 마커(%@)를 포함할 수 없습니다.";
+"fillin.builder.branches" = "분기 (레이블: 내용, 한 줄에 하나씩)";
+"fillin.builder.defaultBranch" = "기본 분기";
 "fillin.builder.preview" = "생성된 매크로";
 "fillin.builder.update" = "업데이트";
 "editor.fillin" = "입력 필드";
@@ -41,6 +44,11 @@
 "palette.section.commands" = "명령";
 "palette.section.ai" = "AI";
 "palette.section.snippets" = "스니펫";
+"palette.section.otherApps" = "다른 앱";
+"palette.muted.badge" = "음소거됨 — 복사 전용";
+"palette.muted.tooltip" = "이 앱은 음소거되어 있습니다. 인라인 검색이 복사 모드로 전환되며 텍스트를 삽입하지 않습니다.";
+"palette.delivery.mutedRefused" = "이 앱이 음소거되어 있어 텍스트 삽입이 차단되었습니다.";
+"palette.delivery.outOfScopeRefused" = "이 스니펫은 다른 앱으로 제한되어 있어 텍스트 삽입이 차단되었습니다.";
 "palette.ai.subtitle" = "현재 선택 영역을 온디바이스로 변환";
 "palette.ai.local.subtitle" = "현재 선택 영역을 로컬에서 정리 — 모델 불필요";
 "palette.date.today" = "오늘 날짜";
@@ -279,3 +287,11 @@
 "palette.speech.stop.detail" = "음성 읽기를 즉시 중지";
 "palette.voice.transcriptionStudio" = "전사 스튜디오";
 "palette.voice.transcriptionStudio.detail" = "오디오 및 비디오 파일을 일괄 전사하고 자막으로 내보내기";
+
+/* Inline Search Preview Pane */
+"search.hint.preview" = "미리보기";
+"search.preview.axLabel" = "스니펫 미리보기";
+"search.preview.empty" = "항목을 선택하면 확장된 출력 미리보기가 표시됩니다.";
+"search.preview.secretNotice" = "비밀 값은 마스킹되어 미리보기에 표시되지 않습니다.";
+"ax.announce.previewShown" = "미리보기 패널 표시됨";
+"ax.announce.previewHidden" = "미리보기 패널 숨겨짐";

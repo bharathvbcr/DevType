@@ -101,6 +101,12 @@
 "voice.error.synthesisInputTooLarge" = "テキストが長すぎるため読み上げできません";
 "voice.error.synthesisVoiceNotPermitted" = "許可されたオンデバイス Apple 音声が見つかりません";
 "voice.error.synthesisFailed" = "読み上げを開始できませんでした";
+"voice.error.synthesisOutputInterrupted" = "オーディオ出力が変更されたため読み上げを停止しました";
+"voice.hud.announced.lockedHandsFree" = "ハンズフリーモードにロックしました";
+"voice.hud.announced.dictationCancelled" = "音声入力をキャンセルしました";
+"voice.hud.announced.speechStopped" = "読み上げを停止しました";
+"voice.hud.announced.actionAvailable" = "%@が利用可能";
+"voice.recovery.announced.discarded" = "文字起こしを破棄しました";
 "voice.speech.macro.clipboard" = "クリップボード";
 "voice.speech.macro.uuid" = "UUID";
 "voice.speech.macro.random" = "ランダム値";
@@ -126,6 +132,8 @@
 "voice.history.retranscribe.done" = "%@ で更新しました";
 "voice.history.retranscribe.failed" = "再文字起こしに失敗しました。エンジンの利用状況を確認して再試行してください。";
 "voice.history.retranscribe.consentRequired" = "このエンジンで再文字起こしするにはクラウド音声送信への同意が必要です。";
+"voice.history.retranscribe.spinner.ax" = "再文字起こしの進行状況";
+"voice.history.row.hasAudio.ax" = "音声保存済み";
 "voice.history.deleteAudio" = "音声を削除";
 "voice.history.deleteAudio.title" = "音声録音を削除しますか？";
 "voice.history.deleteAudio.message" = "保存された音声録音は完全に削除されますが、文字起こしは残ります。";
@@ -160,3 +168,11 @@
 "voice.studio.exportFailed.title" = "書き出しに失敗しました";
 "voice.studio.exportFailed.message" = "文字起こしファイルを保存できませんでした: %@";
 "voice.studio.unsupportedFiles" = "対応していない形式のファイルが含まれています";
+"voice.studio.transcriptLabel" = "文字起こしセグメント";
+"voice.studio.cancelItem.ax" = "%@ の文字起こしをキャンセル";
+"voice.studio.retryItem.ax" = "%@ の文字起こしを再試行";
+"voice.studio.progress.ax" = "%@ の文字起こし進行状況";
+"voice.studio.segment.ax" = "セグメント %1$d（%2$@）";
+"voice.studio.announced.completed" = "%@ の文字起こしが完了しました";
+"voice.studio.announced.failed" = "%@ の文字起こしに失敗しました";
+"voice.studio.announced.cancelled" = "%@ の文字起こしをキャンセルしました";

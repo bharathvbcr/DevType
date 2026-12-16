@@ -1,6 +1,7 @@
 import AppKit
 import BaselineBenchCore
 import CoreGraphics
+import DevTypeSafety
 import Foundation
 import SafariHarnessCore
 
@@ -79,7 +80,7 @@ final class AppKitSurfaceDriver: SurfaceDriver {
             tv.isAutomaticSpellingCorrectionEnabled = false
             tv.isAutomaticQuoteSubstitutionEnabled = false
             win.contentView = tv
-            win.makeKeyAndOrderFront(nil)
+            orderFrontCatchingException(win)
             win.makeFirstResponder(tv)
             app.activate(ignoringOtherApps: true)
             self.window = win
@@ -91,7 +92,7 @@ final class AppKitSurfaceDriver: SurfaceDriver {
     func clearField() throws {
         DispatchQueue.main.sync {
             self.textView?.string = ""
-            self.window?.makeKeyAndOrderFront(nil)
+            orderFrontCatchingException(self.window)
             if let tv = self.textView {
                 self.window?.makeFirstResponder(tv)
             }
@@ -154,4 +155,14 @@ final class BrowserSurfaceDriver: SurfaceDriver {
     }
 
     func cleanup() {}
+}
+
+/// Makes `window` key and orders it front through DevTypeSafety's ObjC `@catch`: an
+/// `NSException` raised by a window-ordering observer must not unwind through Swift and abort
+/// the benchmark (see DevTypeSafety.h). A caught exception is reported on stderr.
+private func orderFrontCatchingException(_ window: NSWindow?) {
+    guard let window, let raised = DTMakeKeyAndOrderFrontCatchingException(window) else { return }
+    FileHandle.standardError.write(
+        Data("[BaselineBench] window ordering raised \(raised.name.rawValue): \(raised.reason ?? "")\n".utf8)
+    )
 }

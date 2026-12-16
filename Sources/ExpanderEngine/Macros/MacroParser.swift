@@ -7,7 +7,8 @@ import Foundation
 /// Supported syntax (verified against real TextExpander 5 data):
 ///   %filltext:name=X%  %filltext:name=X:default=Y%     single-line fill-in
 ///   %fillarea:name=X:default=Y%                        multi-line fill-in
-///   %fillpopup:name=X:option one:option two:default=Y% popup fill-in
+///   %fillpopup:name=X:default=option one:option two%   popup fill-in (inline default=)
+///   %fillpopup:name=X:option one:option two:default=Y% popup fill-in (trailing default=)
 ///   %fillpart:name=X:default=yes% ... %fillpartend%    optional section
 ///   %snippet:ABBREV%                                   nested snippet
 ///   %clipboard                                         current clipboard text
@@ -33,6 +34,9 @@ public enum MacroToken: Equatable {
     case fillPopup(name: String, options: [String], defaultValue: String)
     case fillPartStart(name: String, defaultOn: Bool)
     case fillPartEnd
+    case fillCondStart(name: String, options: [String], defaultValue: String)
+    case fillBranch(name: String)
+    case fillCondEnd
     case snippet(abbreviation: String)
     case clipboard
     case key(String)
@@ -48,6 +52,25 @@ public enum MacroToken: Equatable {
     case script(command: String)
 }
 
+/// A single predicate that must hold for a dependent fill-in field to be active/visible.
+public enum FillFieldCondition: Equatable, Hashable, Sendable {
+    /// Active when the `%fillpart:` field with `fieldID` is enabled (`value.lowercased() != "no"`).
+    case partEnabled(fieldID: Int)
+    /// Active when the `%fillcond:` field with `fieldID` has `branch` selected.
+    case branchSelected(fieldID: Int, branch: String)
+
+    public func isSatisfied(by values: [Int: String], defaults: [Int: String] = [:]) -> Bool {
+        switch self {
+        case .partEnabled(let fieldID):
+            let raw = values[fieldID] ?? defaults[fieldID] ?? "yes"
+            return raw.lowercased() != "no"
+        case .branchSelected(let fieldID, let branch):
+            let raw = values[fieldID] ?? defaults[fieldID] ?? ""
+            return raw == branch
+        }
+    }
+}
+
 /// A fill-in field presented to the user before expansion.
 public struct FillField: Identifiable, Equatable {
     public enum Kind: Equatable {
@@ -55,17 +78,35 @@ public struct FillField: Identifiable, Equatable {
         case area
         case popup(options: [String])
         case part // optional section toggle
+        case conditional(options: [String]) // multi-branch conditional section selector
     }
     public let id: Int
     public let name: String
     public let kind: Kind
     public let defaultValue: String
+    /// Disjunction of condition conjunctions under which this field is active/visible.
+    /// Empty means the field is unconditionally visible (appears at top level at least once).
+    public let visibilityPaths: [[FillFieldCondition]]
 
-    public init(id: Int, name: String, kind: Kind, defaultValue: String) {
+    public init(
+        id: Int,
+        name: String,
+        kind: Kind,
+        defaultValue: String,
+        visibilityPaths: [[FillFieldCondition]] = []
+    ) {
         self.id = id
         self.name = name
         self.kind = kind
         self.defaultValue = defaultValue
+        self.visibilityPaths = visibilityPaths
+    }
+
+    public func isVisible(for values: [Int: String], defaults: [Int: String] = [:]) -> Bool {
+        guard !visibilityPaths.isEmpty else { return true }
+        return visibilityPaths.contains { path in
+            path.allSatisfy { $0.isSatisfied(by: values, defaults: defaults) }
+        }
     }
 }
 
@@ -86,19 +127,21 @@ public enum MacroParser {
 
     /// Keywords using the `%keyword:body%` shape.
     private static let delimitedKeywords = [
-        "filltext", "fillarea", "fillpopup", "fillpart", "snippet", "key", "date",
+        "filltext", "fillarea", "fillpopup", "fillpart", "fillcond", "fillbranch",
+        "snippet", "key", "date",
         // §3.5
         "random", "counter", "case", "uuid",
         // Opt-in approved shell & script macros
-        "shell", "script",
+        "shell", "script"
     ]
 
     /// Keywords using the bare `%keyword%` shape (no body).
     private static let bareKeywords: [(literal: String, token: MacroToken)] = [
         (literal: "%fillpartend%", token: .fillPartEnd),
+        (literal: "%fillcondend%", token: .fillCondEnd),
         // §3.5
         (literal: "%caseend%", token: .caseEnd),
-        (literal: "%uuid%", token: .uuid(spec: "")),
+        (literal: "%uuid%", token: .uuid(spec: ""))
     ]
 
     public static func parse(_ content: String) -> [MacroToken] {
@@ -190,6 +233,20 @@ public enum MacroParser {
         max(200_000, content.count * 4)
     }
 
+    /// Fill-in macros and section markers that legitimately follow a fill-in body back to back,
+    /// as the Fill-In Builder composes them: `%fillpart:name=P:default=yes%%fillcond:…%`,
+    /// `%filltext:name=X%%fillbranch:B%`, `…%%fillcondend%`, `…%%fillpartend%`. A `%%` followed
+    /// by one is a terminator and the next macro, not an escaped percent; `50%%off` still escapes.
+    private static let sectionMarkersAfterBody = [
+        "fillbranch:", "fillcond:", "fillcondend%", "fillpart:", "fillpartend%",
+        "filltext:", "fillarea:", "fillpopup:"
+    ]
+
+    /// True when `text` (the characters after a `%%` pair) starts one of `sectionMarkersAfterBody`.
+    static func sectionMarkerFollows(_ text: Substring) -> Bool {
+        sectionMarkersAfterBody.contains { text.hasPrefix($0) }
+    }
+
     private static func scanBody(
         _ rest: Substring,
         from bodyStart: Substring.Index,
@@ -204,7 +261,8 @@ public enum MacroParser {
             let character = rest[index]
             if character == "%" {
                 let next = rest.index(after: index)
-                if honorsEscapes, next < rest.endIndex, rest[next] == "%" {
+                if honorsEscapes, next < rest.endIndex, rest[next] == "%",
+                   !sectionMarkerFollows(rest[rest.index(after: next)...]) {
                     body.append("%")
                     index = rest.index(after: next)
                     continue
@@ -249,14 +307,16 @@ public enum MacroParser {
             let prefix = "%\(keyword):"
             guard rest.hasPrefix(prefix) else { continue }
             let bodyStart = rest.index(rest.startIndex, offsetBy: prefix.count)
-            // A key name never contains `%`, and TextExpander writes consecutive macros back to
-            // back (`%key:tab%%key:enter%`, `%key:tab%%clipboard%`). Reading `%%` as an
-            // escaped percent there swallowed the next macro into the key name.
+            // A key name, conditional header, or branch label never contains `%`, and consecutive
+            // macros are written back to back (`%key:tab%%key:enter%`,
+            // `%fillcond:name=T:A:B%%fillbranch:A%%filltext:name=X%`). Reading `%%` as an escaped
+            // percent there would swallow the next macro.
+            let honorsEscapes = keyword != "key" && keyword != "fillcond" && keyword != "fillbranch"
             guard let scanned = scanBody(
                 rest,
                 from: bodyStart,
                 allowance: &allowance,
-                honorsEscapes: keyword != "key"
+                honorsEscapes: honorsEscapes
             ) else { return nil }
             guard let token = makeToken(keyword: keyword, body: scanned.text) else { return nil }
             return (token, scanned.consumed)
@@ -289,10 +349,19 @@ public enum MacroParser {
             return .shell(command: body)
         case "script":
             return .script(command: body)
-        case "filltext", "fillarea", "fillpopup", "fillpart":
+        case "fillpopup":
+            let parsed = parseFillPopupBody(body)
+            return .fillPopup(name: parsed.name, options: parsed.options, defaultValue: parsed.defaultValue)
+        case "fillcond":
+            // Same header grammar as a popup; a header that lists only a default
+            // (`name=T:default=A`) still takes its options from the `%fillbranch:` labels.
+            let parsed = parseFillPopupBody(body, isConditionalHeader: true)
+            return .fillCondStart(name: parsed.name, options: parsed.options, defaultValue: parsed.defaultValue)
+        case "fillbranch":
+            return .fillBranch(name: body)
+        case "filltext", "fillarea", "fillpart":
             var name = ""
             var defaultValue = ""
-            var options: [String] = []
             let beforeDefault: String
             if let clause = rangeOfDefaultClause(in: body) {
                 defaultValue = String(body[clause.upperBound...])
@@ -307,14 +376,11 @@ public enum MacroParser {
                     // Sizing hints are not modeled; `resolveNested` no longer re-serializes
                     // from the token model, so they survive nesting untouched (§3.6).
                     continue
-                } else if !part.isEmpty {
-                    options.append(part)
                 }
             }
             switch keyword {
             case "filltext": return .fillText(name: name, defaultValue: defaultValue)
             case "fillarea": return .fillArea(name: name, defaultValue: defaultValue)
-            case "fillpopup": return .fillPopup(name: name, options: options, defaultValue: defaultValue)
             case "fillpart":
                 let on = defaultValue.lowercased() != "no"
                 return .fillPartStart(name: name, defaultOn: on)
@@ -323,6 +389,54 @@ public enum MacroParser {
         default:
             return nil
         }
+    }
+
+    /// Parses a `%fillpopup:` (or `%fillcond:` header) body. `default=` may appear inline
+    /// (`name=X:default=A:B`) or trailing (`name=X:A:B:default=A`); the first non-empty one
+    /// wins, and it is also an option at the position it was written (TextExpander's popup
+    /// semantics). Because `:` separates options, a default never contains one.
+    ///
+    /// A conditional header may list no options at all (`name=T:default=A`) and take them from
+    /// the `%fillbranch:` labels that follow. With `isConditionalHeader`, a header whose only
+    /// option-like part is its default therefore lists no options, so branch inference still runs.
+    static func parseFillPopupBody(
+        _ body: String,
+        isConditionalHeader: Bool = false
+    ) -> (name: String, options: [String], defaultValue: String) {
+        var name = ""
+        var defaultValue = ""
+        var options: [String] = []
+        var seenOptions: Set<String> = []
+        var listsExplicitOptions = false
+
+        for part in body.components(separatedBy: ":") {
+            if part.hasPrefix("name=") {
+                name = String(part.dropFirst("name=".count))
+            } else if part.hasPrefix("width=") || part.hasPrefix("height=") {
+                // Sizing hints are not modeled; `resolveNested` no longer re-serializes
+                // from the token model, so they survive nesting untouched (§3.6).
+                continue
+            } else if part.hasPrefix("default=") {
+                let value = String(part.dropFirst("default=".count))
+                guard !value.isEmpty else { continue }
+                if defaultValue.isEmpty {
+                    defaultValue = value
+                }
+                if seenOptions.insert(value).inserted {
+                    options.append(value)
+                }
+            } else if !part.isEmpty {
+                listsExplicitOptions = true
+                if seenOptions.insert(part).inserted {
+                    options.append(part)
+                }
+            }
+        }
+
+        if isConditionalHeader, !listsExplicitOptions {
+            options = []
+        }
+        return (name, options, defaultValue)
     }
 
     private static func rangeOfDefaultClause(in body: String) -> Range<String.Index>? {
@@ -447,6 +561,13 @@ public enum MacroParser {
             return "%fillpopup:\(body)%"
         case .fillPartStart(let n, let on): return "%fillpart:name=\(n):default=\(on ? "yes" : "no")%"
         case .fillPartEnd: return "%fillpartend%"
+        case .fillCondStart(let n, let opts, let d):
+            var body = "name=\(n)"
+            for o in opts { body += ":\(o)" }
+            if !d.isEmpty { body += ":default=\(d)" }
+            return "%fillcond:\(body)%"
+        case .fillBranch(let name): return "%fillbranch:\(name)%"
+        case .fillCondEnd: return "%fillcondend%"
         case .snippet(let a): return "%snippet:\(a)%"
         case .clipboard: return "%clipboard"
         case .key(let k): return "%key:\(k)%"
@@ -470,7 +591,7 @@ public enum MacroParser {
     /// reused with another kind is a different question for the user: collapsing it let the first
     /// occurrence win, so a popup reusing a text field's name lost its options.
     private enum FillFieldKindClass: Hashable {
-        case text, area, popup, part
+        case text, area, popup, part, conditional
 
         init(_ kind: FillField.Kind) {
             switch kind {
@@ -478,6 +599,7 @@ public enum MacroParser {
             case .area: self = .area
             case .popup: self = .popup
             case .part: self = .part
+            case .conditional: self = .conditional
             }
         }
     }
@@ -491,14 +613,125 @@ public enum MacroParser {
         let fields: [FillField]
         /// Maps each fill-in token index in `tokens` to its canonical `FillField.id`.
         let tokenFieldIDs: [Int: Int]
+        /// Dependency condition paths per canonical `FillField.id` (empty = unconditional).
+        let fieldVisibilityPaths: [Int: [[FillFieldCondition]]]
+    }
+
+    private enum PlanScopeFrame {
+        case part(fieldID: Int)
+        case cond(fieldID: Int, currentBranch: String?)
+
+        var condition: FillFieldCondition? {
+            switch self {
+            case .part(let fieldID):
+                return .partEnabled(fieldID: fieldID)
+            case .cond(let fieldID, let branch):
+                guard let branch else { return nil }
+                return .branchSelected(fieldID: fieldID, branch: branch)
+            }
+        }
+
+        var isPart: Bool {
+            if case .part = self { return true }
+            return false
+        }
+
+        var isCond: Bool {
+            if case .cond = self { return true }
+            return false
+        }
+    }
+
+    /// Collects direct `%fillbranch:` names for each `.fillCondStart` token index so headers that
+    /// omit explicit options still expose every declared branch in declaration order.
+    private static func inferredBranchOptionsByCondIndex(in tokens: [MacroToken]) -> [Int: [String]] {
+        var result: [Int: [String]] = [:]
+        var openCondIndices: [Int] = []
+        for (index, token) in tokens.enumerated() {
+            switch token {
+            case .fillCondStart:
+                openCondIndices.append(index)
+            case .fillBranch(let name):
+                if let condIndex = openCondIndices.last, !name.isEmpty {
+                    var list = result[condIndex] ?? []
+                    if !list.contains(name) {
+                        list.append(name)
+                        result[condIndex] = list
+                    }
+                }
+            case .fillCondEnd:
+                _ = openCondIndices.popLast()
+            default:
+                break
+            }
+        }
+        return result
     }
 
     static func fillFieldPlan(in tokens: [MacroToken]) -> FillFieldPlan {
-        var fields: [FillField] = []
+        struct DraftField {
+            let id: Int
+            let name: String
+            let kind: FillField.Kind
+            let defaultValue: String
+            var unconditional = false
+            var paths: [[FillFieldCondition]] = []
+        }
+
+        var drafts: [DraftField] = []
         var tokenFieldIDs: [Int: Int] = [:]
         var canonicalIDByKey: [FillFieldKey: Int] = [:]
+        var scopeStack: [PlanScopeFrame] = []
+        let inferredBranches = inferredBranchOptionsByCondIndex(in: tokens)
+
+        func currentVisibilityPath() -> [FillFieldCondition]? {
+            var path: [FillFieldCondition] = []
+            for frame in scopeStack {
+                switch frame {
+                case .part(let fieldID):
+                    path.append(.partEnabled(fieldID: fieldID))
+                case .cond(let fieldID, let branch):
+                    // Tokens between `%fillcond:...%` and its first `%fillbranch:` never render.
+                    guard let branch else { return nil }
+                    path.append(.branchSelected(fieldID: fieldID, branch: branch))
+                }
+            }
+            return path
+        }
+
+        func recordOccurrence(fieldID: Int, path: [FillFieldCondition]?) {
+            guard let path else { return }
+            if path.isEmpty {
+                drafts[fieldID].unconditional = true
+                drafts[fieldID].paths = []
+            } else if !drafts[fieldID].unconditional {
+                if !drafts[fieldID].paths.contains(path) {
+                    drafts[fieldID].paths.append(path)
+                }
+            }
+        }
 
         for (index, token) in tokens.enumerated() {
+            switch token {
+            case .fillPartEnd:
+                if let idx = scopeStack.lastIndex(where: \.isPart) {
+                    scopeStack.removeSubrange(idx...)
+                }
+                continue
+            case .fillBranch(let name):
+                if let last = scopeStack.last, case .cond(let fieldID, _) = last {
+                    scopeStack[scopeStack.count - 1] = .cond(fieldID: fieldID, currentBranch: name)
+                }
+                continue
+            case .fillCondEnd:
+                if let idx = scopeStack.lastIndex(where: \.isCond) {
+                    scopeStack.removeSubrange(idx...)
+                }
+                continue
+            default:
+                break
+            }
+
             let descriptor: (name: String, kind: FillField.Kind, defaultValue: String)
             switch token {
             case .fillText(let name, let def):
@@ -509,46 +742,85 @@ public enum MacroParser {
                 descriptor = (name, .popup(options: options), def)
             case .fillPartStart(let name, let on):
                 descriptor = (name, .part, on ? "yes" : "no")
+            case .fillCondStart(let name, let options, let def):
+                let resolvedOptions = options.isEmpty ? (inferredBranches[index] ?? []) : options
+                descriptor = (name, .conditional(options: resolvedOptions), def)
             default:
                 continue
             }
 
+            let path = currentVisibilityPath()
             let trimmedName = descriptor.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let fieldID: Int
             if !trimmedName.isEmpty {
                 let key = FillFieldKey(kind: FillFieldKindClass(descriptor.kind), name: trimmedName)
                 if let existingID = canonicalIDByKey[key] {
+                    fieldID = existingID
                     tokenFieldIDs[index] = existingID
-                    continue
+                } else {
+                    fieldID = drafts.count
+                    drafts.append(DraftField(
+                        id: fieldID,
+                        name: descriptor.name,
+                        kind: descriptor.kind,
+                        defaultValue: descriptor.defaultValue
+                    ))
+                    canonicalIDByKey[key] = fieldID
+                    tokenFieldIDs[index] = fieldID
                 }
-                let id = fields.count
-                fields.append(FillField(
-                    id: id,
-                    name: descriptor.name,
-                    kind: descriptor.kind,
-                    defaultValue: descriptor.defaultValue
-                ))
-                canonicalIDByKey[key] = id
-                tokenFieldIDs[index] = id
             } else {
-                let id = fields.count
-                fields.append(FillField(
-                    id: id,
+                fieldID = drafts.count
+                drafts.append(DraftField(
+                    id: fieldID,
                     name: descriptor.name,
                     kind: descriptor.kind,
                     defaultValue: descriptor.defaultValue
                 ))
-                tokenFieldIDs[index] = id
+                tokenFieldIDs[index] = fieldID
+            }
+
+            recordOccurrence(fieldID: fieldID, path: path)
+
+            switch token {
+            case .fillPartStart:
+                scopeStack.append(.part(fieldID: fieldID))
+            case .fillCondStart:
+                scopeStack.append(.cond(fieldID: fieldID, currentBranch: nil))
+            default:
+                break
             }
         }
 
-        return FillFieldPlan(fields: fields, tokenFieldIDs: tokenFieldIDs)
+        var fields: [FillField] = []
+        var visibilityMap: [Int: [[FillFieldCondition]]] = [:]
+        fields.reserveCapacity(drafts.count)
+        for draft in drafts {
+            let paths = draft.unconditional ? [] : draft.paths
+            fields.append(FillField(
+                id: draft.id,
+                name: draft.name,
+                kind: draft.kind,
+                defaultValue: draft.defaultValue,
+                visibilityPaths: paths
+            ))
+            visibilityMap[draft.id] = paths
+        }
+
+        return FillFieldPlan(
+            fields: fields,
+            tokenFieldIDs: tokenFieldIDs,
+            fieldVisibilityPaths: visibilityMap
+        )
     }
 
     private static func canonicalDefaultValue(for field: FillField) -> String {
         switch field.kind {
         case .text, .area, .part:
             return field.defaultValue
-        case .popup(let options):
+        case .popup(let options), .conditional(let options):
+            if !field.defaultValue.isEmpty, options.isEmpty || options.contains(field.defaultValue) {
+                return field.defaultValue
+            }
             return field.defaultValue.isEmpty ? (options.first ?? "") : field.defaultValue
         }
     }
@@ -560,7 +832,7 @@ public enum MacroParser {
     public static func hasFillIns(_ tokens: [MacroToken]) -> Bool {
         tokens.contains { token in
             switch token {
-            case .fillText, .fillArea, .fillPopup, .fillPartStart: return true
+            case .fillText, .fillArea, .fillPopup, .fillPartStart, .fillCondStart: return true
             default: return false
             }
         }
@@ -577,7 +849,8 @@ public enum MacroParser {
         case .fillText, .fillArea, .fillPopup, .snippet, .clipboard,
              .cursor, .date, .uuid, .random, .counter, .shell, .script:
             return true
-        case .key, .fillPartStart, .fillPartEnd, .caseStart, .caseEnd:
+        case .key, .fillPartStart, .fillPartEnd, .fillCondStart, .fillBranch, .fillCondEnd,
+             .caseStart, .caseEnd:
             return false
         }
     }
@@ -600,6 +873,187 @@ public enum MacroParser {
             }
         }
         return false
+    }
+
+    // MARK: - Active-branch script & fill-in extraction
+
+    private enum BlockFrame {
+        case part(fieldID: Int, start: Int, active: Bool)
+        case cond(fieldID: Int, selectedBranch: String, start: Int, parentActive: Bool, branchActive: Bool)
+
+        var isEmitting: Bool {
+            switch self {
+            case .part(_, _, let active):
+                return active
+            case .cond(_, _, _, _, let branchActive):
+                return branchActive
+            }
+        }
+
+        var isPart: Bool {
+            if case .part = self { return true }
+            return false
+        }
+
+        var isCond: Bool {
+            if case .cond = self { return true }
+            return false
+        }
+    }
+
+    /// Extracts only the `%shell:`, `%script:`, and mustache `{{shell:}}` / `{{script:}}`
+    /// commands that lie inside active `%fillcond:` branches and enabled `%fillpart:` sections
+    /// for `fillValues`. Commands in unselected branches or disabled parts are skipped.
+    public static func activeScriptCommands(
+        in content: String,
+        fillValues: [Int: String] = [:]
+    ) -> [ScriptCommandDescriptor] {
+        activeScriptCommands(in: parse(content), fillValues: fillValues)
+    }
+
+    public static func activeScriptCommands(
+        in tokens: [MacroToken],
+        fillValues: [Int: String] = [:]
+    ) -> [ScriptCommandDescriptor] {
+        guard tokens.count <= MacroDocument.maximumOperations else { return [] }
+        let fieldPlan = fillFieldPlan(in: tokens)
+        var blockStack: [BlockFrame] = []
+        var commands: [ScriptCommandDescriptor] = []
+        var textBuffer = ""
+
+        func flushMustacheScripts() {
+            guard !textBuffer.isEmpty else { return }
+            let segment = textBuffer
+            textBuffer = ""
+            guard segment.contains("{{shell:") || segment.contains("{{script:") else { return }
+            var document = MacroDocument(segment)
+            document.compileMustacheTags()
+            guard document.failure == nil else { return }
+            let sortedOps = document.operations.sorted { lhs, rhs in
+                if lhs.range.location != rhs.range.location {
+                    return lhs.range.location < rhs.range.location
+                }
+                return lhs.range.length < rhs.range.length
+            }
+            let ns = document.text as NSString
+            for op in sortedOps {
+                guard case .tag = op.kind, op.range.length >= 4 else { continue }
+                let bodyRange = NSRange(location: op.range.location + 2, length: op.range.length - 4)
+                let body = ns.substring(with: bodyRange)
+                guard let colon = body.firstIndex(of: ":") else { continue }
+                let name = String(body[..<colon])
+                let spec = String(body[body.index(after: colon)...])
+                switch name {
+                case "shell":
+                    commands.append(ScriptCommandDescriptor(kind: .shell, command: spec, syntax: .mustache))
+                case "script":
+                    commands.append(ScriptCommandDescriptor(kind: .script, command: spec, syntax: .mustache))
+                default:
+                    break
+                }
+            }
+        }
+
+        for (tokenIndex, token) in tokens.enumerated() {
+            switch token {
+            case .fillPartEnd:
+                flushMustacheScripts()
+                if let idx = blockStack.lastIndex(where: \.isPart) {
+                    blockStack.removeSubrange(idx...)
+                }
+                continue
+            case .fillPartStart:
+                flushMustacheScripts()
+                guard let canonicalID = fieldPlan.tokenFieldIDs[tokenIndex] else { continue }
+                let parentActive = blockStack.last?.isEmitting ?? true
+                if !parentActive {
+                    blockStack.append(.part(fieldID: canonicalID, start: 0, active: false))
+                } else {
+                    let value = fillValues[canonicalID] ?? canonicalDefaultValue(for: fieldPlan.fields[canonicalID])
+                    blockStack.append(.part(fieldID: canonicalID, start: 0, active: value.lowercased() != "no"))
+                }
+                continue
+            case .fillCondStart:
+                flushMustacheScripts()
+                guard let canonicalID = fieldPlan.tokenFieldIDs[tokenIndex] else { continue }
+                let parentActive = blockStack.last?.isEmitting ?? true
+                if !parentActive {
+                    blockStack.append(.cond(fieldID: canonicalID, selectedBranch: "", start: 0, parentActive: false, branchActive: false))
+                } else {
+                    let value = fillValues[canonicalID] ?? canonicalDefaultValue(for: fieldPlan.fields[canonicalID])
+                    blockStack.append(.cond(fieldID: canonicalID, selectedBranch: value, start: 0, parentActive: true, branchActive: false))
+                }
+                continue
+            case .fillBranch(let branchName):
+                flushMustacheScripts()
+                if let last = blockStack.last,
+                   case .cond(let fieldID, let selectedBranch, _, let parentActive, _) = last {
+                    let nowActive = parentActive && branchName == selectedBranch
+                    blockStack[blockStack.count - 1] = .cond(
+                        fieldID: fieldID,
+                        selectedBranch: selectedBranch,
+                        start: 0,
+                        parentActive: parentActive,
+                        branchActive: nowActive
+                    )
+                }
+                continue
+            case .fillCondEnd:
+                flushMustacheScripts()
+                if let idx = blockStack.lastIndex(where: \.isCond) {
+                    blockStack.removeSubrange(idx...)
+                }
+                continue
+            default:
+                break
+            }
+
+            guard blockStack.last?.isEmitting ?? true else { continue }
+
+            switch token {
+            case .text(let s):
+                textBuffer += s
+            case .shell(let command):
+                flushMustacheScripts()
+                commands.append(ScriptCommandDescriptor(kind: .shell, command: command, syntax: .textExpander))
+            case .script(let command):
+                flushMustacheScripts()
+                commands.append(ScriptCommandDescriptor(kind: .script, command: command, syntax: .textExpander))
+            default:
+                flushMustacheScripts()
+            }
+        }
+        flushMustacheScripts()
+        return commands
+    }
+
+    /// Returns the currently visible (active-branch) fill-in values keyed by trimmed field name.
+    /// Hidden fields from unselected conditional branches or disabled `%fillpart:` sections are excluded.
+    public static func activeFillInputs(
+        in content: String,
+        fillValues: [Int: String] = [:]
+    ) -> [String: String] {
+        activeFillInputs(in: parse(content), fillValues: fillValues)
+    }
+
+    public static func activeFillInputs(
+        in tokens: [MacroToken],
+        fillValues: [Int: String] = [:]
+    ) -> [String: String] {
+        let plan = fillFieldPlan(in: tokens)
+        var defaults: [Int: String] = [:]
+        defaults.reserveCapacity(plan.fields.count)
+        for field in plan.fields {
+            defaults[field.id] = canonicalDefaultValue(for: field)
+        }
+        var inputs: [String: String] = [:]
+        for field in plan.fields {
+            guard field.isVisible(for: fillValues, defaults: defaults) else { continue }
+            let trimmedName = field.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedName.isEmpty else { continue }
+            inputs[trimmedName] = fillValues[field.id] ?? defaults[field.id] ?? ""
+        }
+        return inputs
     }
 
     // MARK: - Rendering
@@ -647,39 +1101,95 @@ public enum MacroParser {
         let fieldPlan = fillFieldPlan(in: tokens)
         var sawKey = false
         var hasInlineKey = false
-        var skipDepth = 0
-        var activePartStack: [(fieldID: Int, start: Int)] = []
+        var blockStack: [BlockFrame] = []
         var volatileOccurrence = 0
         // Keep case spans, cursor anchors, and key anchors in the same UTF-16 document through both syntaxes.
         var caseStack: [(transform: TextCaseTransform, start: Int)] = []
 
+        func closeFrame(_ frame: BlockFrame) {
+            switch frame {
+            case .part(let fieldID, let start, let active):
+                if active {
+                    out.addFieldRange(fieldID: fieldID, from: start)
+                }
+            case .cond(let fieldID, _, let start, _, let branchActive):
+                if branchActive {
+                    out.addFieldRange(fieldID: fieldID, from: start)
+                }
+            }
+        }
+
         for (tokenIndex, token) in tokens.enumerated() {
             guard out.failure == nil else { break }
-            if case .fillPartEnd = token {
-                if skipDepth > 0 {
-                    skipDepth -= 1
-                } else if let openPart = activePartStack.popLast() {
-                    out.addFieldRange(fieldID: openPart.fieldID, from: openPart.start)
-                }
-                continue
-            }
-            if case .fillPartStart = token {
-                guard let canonicalID = fieldPlan.tokenFieldIDs[tokenIndex] else { continue }
-                if skipDepth > 0 {
-                    // Inside an already-skipped block: track nesting depth but
-                    // don't re-evaluate fill values.
-                    skipDepth += 1
-                } else {
-                    let value = fillValues[canonicalID] ?? canonicalDefaultValue(for: fieldPlan.fields[canonicalID])
-                    if value.lowercased() == "no" {
-                        skipDepth = 1
-                    } else {
-                        activePartStack.append((fieldID: canonicalID, start: out.length))
+            switch token {
+            case .fillPartEnd:
+                if let idx = blockStack.lastIndex(where: \.isPart) {
+                    while blockStack.count > idx {
+                        closeFrame(blockStack.removeLast())
                     }
                 }
                 continue
+            case .fillPartStart:
+                guard let canonicalID = fieldPlan.tokenFieldIDs[tokenIndex] else { continue }
+                let parentActive = blockStack.last?.isEmitting ?? true
+                if !parentActive {
+                    // Inside an already-skipped block: track nesting without re-evaluating fill values.
+                    blockStack.append(.part(fieldID: canonicalID, start: out.length, active: false))
+                } else {
+                    let value = fillValues[canonicalID] ?? canonicalDefaultValue(for: fieldPlan.fields[canonicalID])
+                    let active = value.lowercased() != "no"
+                    blockStack.append(.part(fieldID: canonicalID, start: out.length, active: active))
+                }
+                continue
+            case .fillCondStart:
+                guard let canonicalID = fieldPlan.tokenFieldIDs[tokenIndex] else { continue }
+                let parentActive = blockStack.last?.isEmitting ?? true
+                if !parentActive {
+                    blockStack.append(.cond(
+                        fieldID: canonicalID,
+                        selectedBranch: "",
+                        start: out.length,
+                        parentActive: false,
+                        branchActive: false
+                    ))
+                } else {
+                    let value = fillValues[canonicalID] ?? canonicalDefaultValue(for: fieldPlan.fields[canonicalID])
+                    blockStack.append(.cond(
+                        fieldID: canonicalID,
+                        selectedBranch: value,
+                        start: out.length,
+                        parentActive: true,
+                        branchActive: false
+                    ))
+                }
+                continue
+            case .fillBranch(let branchName):
+                if let last = blockStack.last,
+                   case .cond(let fieldID, let selectedBranch, let start, let parentActive, let wasBranchActive) = last {
+                    if wasBranchActive {
+                        out.addFieldRange(fieldID: fieldID, from: start)
+                    }
+                    let nowActive = parentActive && branchName == selectedBranch
+                    blockStack[blockStack.count - 1] = .cond(
+                        fieldID: fieldID,
+                        selectedBranch: selectedBranch,
+                        start: out.length,
+                        parentActive: parentActive,
+                        branchActive: nowActive
+                    )
+                }
+                continue
+            case .fillCondEnd:
+                if let idx = blockStack.lastIndex(where: \.isCond) {
+                    while blockStack.count > idx {
+                        closeFrame(blockStack.removeLast())
+                    }
+                }
+                continue
+            default:
+                break
             }
-            if skipDepth > 0 {
+            guard blockStack.last?.isEmitting ?? true else {
                 continue
             }
             if sawKey, placesContentAfterKey(token) {
@@ -753,14 +1263,14 @@ public enum MacroParser {
                 case .failure:
                     out.failure = .scriptExecutionFailed
                 }
-            case .fillPartStart, .fillPartEnd:
+            case .fillPartStart, .fillPartEnd, .fillCondStart, .fillBranch, .fillCondEnd:
                 break
             }
         }
 
         // Preserve the existing unbalanced-block convention: transform the remaining body.
         while let open = caseStack.popLast() { out.addCase(open.transform, from: open.start) }
-        while let openPart = activePartStack.popLast() { out.addFieldRange(fieldID: openPart.fieldID, from: openPart.start) }
+        while let openFrame = blockStack.popLast() { closeFrame(openFrame) }
         return (out, out.orderedKeyNames(), hasInlineKey)
     }
 }

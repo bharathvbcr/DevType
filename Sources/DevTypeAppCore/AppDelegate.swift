@@ -17,6 +17,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var clipboardCopyRouter: ClipboardCopyRouter = .shared
     var secretClipboardObserverToken: UUID?
     var secretAccessCoordinator: SecretAccessCoordinator = .shared
+    var secretVaultAccessibilityCoordinator: SecretVaultAccessibilityCoordinator = .shared
     var nestedResolverCache: (revision: UInt64, resolver: NestedSnippetResolver)?
     var snippetWindowController: NSWindowController?
     var snippetManagerRenderedLanguage: AppLanguage?
@@ -31,10 +32,14 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var pauseResumeSpeakingMenuItem: NSMenuItem?
     /// Shown only while speech playback is active. See `refreshStatusItemUI`.
     var stopSpeakingMenuItem: NSMenuItem?
-    /// True while DevType is actively speaking playback audio. Main-thread only.
-    var isSpeaking = false
-    /// True while active speech playback is paused. Main-thread only.
-    var isSpeechPaused = false
+    /// Status-menu entry that gives the Voice HUD explicit keyboard focus; shown only while the HUD is visible.
+    var focusVoiceHUDMenuItem: NSMenuItem?
+    /// Current speech playback state mirrored from `speechController`. Main-thread only.
+    var speechPlaybackState: SpeechPlaybackState = .idle
+    /// True while DevType has active speech playback (speaking or paused). Main-thread only.
+    var isSpeaking: Bool { speechPlaybackState.isActive }
+    /// True while expansion is muted for the active frontmost app. Main-thread only.
+    var isFrontmostAppMuted = false
     /// Invoked once when the user stops active speech from the menu bar button or menu item.
     var stopSpeakingHandler: (() -> Void)?
     /// Invoked when the user pauses or resumes active speech from the menu bar or global hotkey.
@@ -57,6 +62,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var speakSelectionMenuItem: NSMenuItem?
     var shortcutsToggleMenuItem: NSMenuItem?
     var conflictsToggleMenuItem: NSMenuItem?
+    var muteFrontmostMenuItem: NSMenuItem?
     var checkForUpdatesMenuItem: NSMenuItem?
     var menuOperationRowViews: [UUID: MenuBarOperationRowView] = [:]
     var renderedMenuOperationIDs: [UUID] = []
@@ -81,14 +87,36 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var speechController: SpeechPlaybackControlling = VoiceSpeechController.shared
     /// Registration that mirrors `speechController` playback into the menu-bar speaking status.
     var speechObserverToken: UUID?
+    /// Notification observer syncing `speakSelectionMenuItem` when Read Aloud is toggled.
+    var speechEnabledObserver: NSObjectProtocol?
     /// Privacy-aware admission gate enforced before Speak Selection playback.
     var speechAdmissionGate: SpeechSynthesisAdmissionGate = .live()
     /// Selection reader closure used by Speak Selection triggers (injectable for tests).
     var speakSelectionReader: (@escaping (SelectionReader.Outcome) -> Void) -> Void = { completion in
         SelectionReader.readSelectionForExplicitUserAction(completion: completion)
     }
+    /// Whether the Voice HUD is on screen (injectable for tests); gates the Focus Voice HUD menu item.
+    var voiceHUDIsVisible: () -> Bool = { VoiceHUDPanel.shared.isVisible }
+    /// Gives the Voice HUD explicit keyboard focus (injectable for tests).
+    var voiceHUDKeyboardFocuser: () -> Bool = {
+        MainActor.assumeIsolated { VoiceHUDPanel.shared.focusForKeyboardInteraction() }
+    }
     /// Error toast presenter used by Speak Selection triggers (injectable for tests).
     var speakSelectionToastPresenter: (_ message: String, _ symbol: String) -> Void = { message, symbol in
+        ToastPanel.show(message, symbol: symbol)
+    }
+    /// Per-app mute store used by menu bar and global mute toggle actions (injectable for tests).
+    var appMuteStore: AppMuteStore = .shared
+    /// Last external app tracker consulted when DevType itself is frontmost (injectable for tests).
+    var lastExternalAppTracker: LastExternalAppTracker = .shared
+    /// Frontmost bundle ID provider used by mute target resolution (injectable for tests).
+    var frontmostAppBundleIDProvider: () -> String? = {
+        AXContextChecker.shared.frontmostApplicationBundleIdentifier()
+    }
+    /// Own bundle ID provider used to prevent self-muting (injectable for tests).
+    var ownBundleIDProvider: () -> String? = { Bundle.main.bundleIdentifier }
+    /// Non-blocking toast presenter used by mute/unmute toggles (injectable for tests).
+    var muteToastPresenter: (_ message: String, _ symbol: String) -> Void = { message, symbol in
         ToastPanel.show(message, symbol: symbol)
     }
     /// Live frontmost PID lookup used when waiting for focus return after palette dismissal.
@@ -200,6 +228,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         bindSecretClipboard()
         bindSpeechController()
         bindSecretAccessCoordinator()
+        _ = secretVaultAccessibilityCoordinator
         wireExpansionUsage()
         wireRepetitionSuggestions()
         registerHotkeys()
@@ -209,6 +238,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         startSecureInputMonitoring()
         LastExternalAppTracker.shared.start()
         syncSelectionMonitorWithAIPreferences()
+        AITransformRouter.shared.warmUpLocalAvailabilityInBackground()
         wireTapHealth()
         // §9.1: start mirroring the unified log into process memory immediately, so the
         // diagnostic report can answer for incidents older than what logd retains.
@@ -377,6 +407,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             speechController.removeStateObserver(speechObserverToken)
             self.speechObserverToken = nil
         }
+        if let speechEnabledObserver {
+            NotificationCenter.default.removeObserver(speechEnabledObserver)
+            self.speechEnabledObserver = nil
+        }
 
         // Before anything else can fail: quitting must not be the way a copied secret outlives
         // its clear timer, which dies with the process. Still guarded by change-count ownership,
@@ -385,6 +419,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             secretClipboard.removeObserver(secretClipboardObserverToken)
             self.secretClipboardObserverToken = nil
         }
+        secretVaultAccessibilityCoordinator.reset()
         secretClipboard.clearIfStillOurs()
         // Likewise an expansion's payload still on the board: AppKit would materialise it at exit
         // and leave the snippet there in place of the user's clipboard.
@@ -457,7 +492,10 @@ extension AppDelegate {
     var setupWizardMenuItemForTesting: NSMenuItem? { setupWizardMenuItem }
     var diagnosticsMenuItemForTesting: NSMenuItem? { diagnosticsMenuItem }
     var pauseResumeSpeakingMenuItemForTesting: NSMenuItem? { pauseResumeSpeakingMenuItem }
+    var statusToggleMenuItemForTesting: NSMenuItem? { statusToggleMenuItem }
+    var muteFrontmostMenuItemForTesting: NSMenuItem? { muteFrontmostMenuItem }
     var stopSpeakingMenuItemForTesting: NSMenuItem? { stopSpeakingMenuItem }
+    var focusVoiceHUDMenuItemForTesting: NSMenuItem? { focusVoiceHUDMenuItem }
     var menuHeaderStatusPillForTesting: PillBadgeView? { menuHeaderStatusPill }
     var checkForUpdatesMenuItemForTesting: NSMenuItem? { checkForUpdatesMenuItem }
     var undoAIMenuItemForTesting: NSMenuItem? { undoAIMenuItem }
