@@ -997,7 +997,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
                 secondaryButton.title = isRelocatingBundle
                     ? loc.s("onboarding.welcome.movingToApplications")
                     : loc.s("onboarding.welcome.moveToApplications")
-                secondaryButton.isHidden = false
+                secondaryButton.isHidden = !isMoveToApplicationsOffered(bundleInstallState)
                 secondaryButton.isEnabled = !isRelocatingBundle
                 if showRevealInFinderOnWelcome {
                     utilityButton.title = loc.s("permission.dragCompanion.revealInFinder")
@@ -1442,7 +1442,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
             runTestExpansion()
             return
         case .welcome:
-            if currentBundleInstallState() == .relocatedAppBundle {
+            if isMoveToApplicationsOffered(currentBundleInstallState()) {
                 moveToApplicationsAndRelaunch()
                 return
             }
@@ -2071,6 +2071,10 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         }
     }
 
+    private func isMoveToApplicationsOffered(_ installState: BundleInstallState) -> Bool {
+        AppBundleRelocator.offersMove(installState: installState, bundlePath: bundleURLProvider().path)
+    }
+
     private func moveToApplicationsAndRelaunch() {
         guard !isRelocatingBundle else { return }
         let sourceURL = bundleURLProvider()
@@ -2171,6 +2175,8 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         case let .fileOperationFailed(_, reason):
             return loc.s("onboarding.welcome.relocateFailed.generic", reason)
         case let .destinationVerificationFailed(path):
+            return loc.s("onboarding.welcome.relocateFailed.generic", path)
+        case let .developmentBundle(path):
             return loc.s("onboarding.welcome.relocateFailed.generic", path)
         }
     }

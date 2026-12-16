@@ -6,7 +6,9 @@ import Foundation
 /// `~/Applications/DevType.app` when `/Applications` is not writable).
 ///
 /// File operations are designed to run off the main thread via `relocateAsync(...)` and never
-/// request elevated privileges silently or overwrite a running copy at the destination.
+/// request elevated privileges silently or overwrite a running copy at the destination. A
+/// confirmed replacement moves the displaced copy to the Trash instead of deleting it, and a
+/// development package (`.build/DevType.app`) is never relocated.
 public struct AppBundleRelocator {
     public enum OperationKind: Equatable, Sendable {
         case copy
@@ -43,6 +45,9 @@ public struct AppBundleRelocator {
         case destinationExistsRequiresConfirmation(destinationURL: URL)
         case fileOperationFailed(operation: OperationKind, reason: String)
         case destinationVerificationFailed(path: String)
+        /// The source is a development package (`.build/DevType.app`). Moving it would replace the
+        /// installed copy with a dev build, so relocation is never offered for it.
+        case developmentBundle(path: String)
     }
 
     public static let defaultBundleName = "DevType.app"
@@ -56,6 +61,7 @@ public struct AppBundleRelocator {
     private let isVolumeReadOnlyProvider: (URL) -> Bool
     private let volumeIdentifierProvider: (URL) -> String?
     private let isWritablePathProvider: (String) -> Bool
+    private let trashItemProvider: (URL) throws -> URL?
 
     public init(
         fileManager: FileManager = .default,
@@ -66,7 +72,8 @@ public struct AppBundleRelocator {
         runningBundlePathsProvider: (() -> [String])? = nil,
         isVolumeReadOnlyProvider: ((URL) -> Bool)? = nil,
         volumeIdentifierProvider: ((URL) -> String?)? = nil,
-        isWritablePathProvider: ((String) -> Bool)? = nil
+        isWritablePathProvider: ((String) -> Bool)? = nil,
+        trashItemProvider: ((URL) throws -> URL?)? = nil
     ) {
         self.fileManager = fileManager
         self.homeDirectory = homeDirectory
@@ -83,6 +90,25 @@ public struct AppBundleRelocator {
         self.isWritablePathProvider = isWritablePathProvider ?? { path in
             fileManager.isWritableFile(atPath: path)
         }
+        self.trashItemProvider = trashItemProvider ?? { url in
+            var resultingURL: NSURL?
+            try fileManager.trashItem(at: url, resultingItemURL: &resultingURL)
+            return resultingURL as URL?
+        }
+    }
+
+    /// Whether Welcome should offer "Move to Applications & Relaunch" for a bundle. Only a
+    /// packaged copy running from a transient location qualifies; a development package
+    /// (`.build/DevType.app`) is reported as relocated for TCC purposes but is never moved, so a
+    /// dev build cannot replace the installed app.
+    public static func offersMove(installState: BundleInstallState, bundlePath: String) -> Bool {
+        guard installState == .relocatedAppBundle else { return false }
+        return !isDevelopmentBundle(path: bundlePath)
+    }
+
+    static func isDevelopmentBundle(path: String) -> Bool {
+        ProcessIdentity.isDevelopmentAppBundlePath(path)
+            || ProcessIdentity.isDevelopmentAppBundlePath(ProcessIdentity.normalizedBundlePath(path))
     }
 
     /// Validates `sourceURL`, selects `/Applications/DevType.app` or falls back to
@@ -94,6 +120,10 @@ public struct AppBundleRelocator {
 
         guard isValidAppBundle(at: normalizedSourceURL) else {
             return .failure(.invalidSourceBundle(path: normalizedSourcePath))
+        }
+
+        if Self.isDevelopmentBundle(path: sourceURL.path) {
+            return .failure(.developmentBundle(path: normalizedSourcePath))
         }
 
         if ProcessIdentity.isInstalledAtPreferredPath(
@@ -165,6 +195,10 @@ public struct AppBundleRelocator {
             return .failure(.invalidSourceBundle(path: plan.sourceURL.path))
         }
 
+        if Self.isDevelopmentBundle(path: plan.sourceURL.path) {
+            return .failure(.developmentBundle(path: plan.sourceURL.path))
+        }
+
         let destinationExistsNow = fileManager.fileExists(atPath: plan.destinationURL.path)
         if destinationExistsNow && !replaceExisting {
             return .failure(.destinationExistsRequiresConfirmation(destinationURL: plan.destinationURL))
@@ -212,7 +246,21 @@ public struct AppBundleRelocator {
                     )
                     return .failure(.destinationVerificationFailed(path: plan.destinationURL.path))
                 }
-                _ = try fileManager.replaceItemAt(plan.destinationURL, withItemAt: stagingURL)
+                // Move the displaced copy to the Trash rather than deleting it, so a mistaken
+                // replacement stays recoverable. If installing the staged bundle then fails,
+                // put the displaced copy back before the staging rollback below runs.
+                let trashedURL = try trashItemProvider(plan.destinationURL)
+                do {
+                    try fileManager.moveItem(at: stagingURL, to: plan.destinationURL)
+                } catch {
+                    if let trashedURL, !fileManager.fileExists(atPath: plan.destinationURL.path) {
+                        try? fileManager.moveItem(at: trashedURL, to: plan.destinationURL)
+                    }
+                    throw error
+                }
+                DevTypeLog.app.info(
+                    "[App] displaced bundle moved to Trash \(DevTypeLog.publicPathMetadata(plan.destinationURL.path), privacy: .public)"
+                )
             } else {
                 switch plan.operation {
                 case .copy:

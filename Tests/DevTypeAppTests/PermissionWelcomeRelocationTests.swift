@@ -70,6 +70,57 @@ final class PermissionWelcomeRelocationTests: XCTestCase {
         XCTAssertEqual(controller.utilityButtonForTesting?.isHidden, true)
     }
 
+    func testWelcomeHidesMoveButtonForDevelopmentBundleAndNeverRelocatesIt() throws {
+        let fakeHome = tempRoot.appendingPathComponent("Home", isDirectory: true)
+        let systemApps = tempRoot.appendingPathComponent("Applications", isDirectory: true)
+        try FileManager.default.createDirectory(at: systemApps, withIntermediateDirectories: true)
+        let devBundle = try makeFakeBundle(at: tempRoot.appendingPathComponent("Repo/.build/DevType.app", isDirectory: true))
+        let installed = try makeFakeBundle(at: systemApps.appendingPathComponent("DevType.app", isDirectory: true))
+
+        var executorCalls = 0
+        var relaunchedURLs: [URL] = []
+        let controller = PermissionOnboardingController(
+            permissionSnapshotProvider: {
+                PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+            },
+            relaunchURLHandler: { url in
+                relaunchedURLs.append(url)
+                return true
+            },
+            bundleURLProvider: { devBundle },
+            bundleInstallStateProvider: { .relocatedAppBundle },
+            siblingPathsProvider: { [] },
+            bundleRelocator: AppBundleRelocator(
+                homeDirectory: fakeHome.path,
+                systemApplicationsDirectory: systemApps,
+                runningBundlePathsProvider: { [] },
+                isVolumeReadOnlyProvider: { _ in false },
+                volumeIdentifierProvider: { _ in "VOL-MAIN" },
+                trashItemProvider: { _ in nil }
+            ),
+            relocateExecutor: { _, _, completion in
+                executorCalls += 1
+                completion(.failure(.developmentBundle(path: devBundle.path)))
+            },
+            onFinished: { _ in }
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.setContentSize(NSSize(width: 620, height: 640))
+        controller.renderForTesting()
+
+        let loc = LocalizationManager.shared
+        // The relocated warning still shows (TCC grants do not stick to a dev package)...
+        XCTAssertEqual(controller.statusLabelTextForTesting, loc.s("onboarding.welcome.relocated"))
+        // ...but the one-click move that would replace the installed app is not offered.
+        XCTAssertEqual(controller.secondaryButtonForTesting?.isHidden, true)
+
+        controller.secondaryButtonForTesting?.performClick(nil)
+        XCTAssertEqual(executorCalls, 0)
+        XCTAssertTrue(relaunchedURLs.isEmpty)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: installed.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: devBundle.path))
+    }
+
     func testWelcomeShowsGreenReadyAndHidesMoveButtonWhenInstalledAtPreferredPath() {
         let installedBundle = URL(fileURLWithPath: "/Applications/DevType.app", isDirectory: true)
         let controller = PermissionOnboardingController(

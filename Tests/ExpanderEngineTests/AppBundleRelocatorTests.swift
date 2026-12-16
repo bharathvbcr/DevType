@@ -343,12 +343,21 @@ final class AppBundleRelocatorTests: XCTestCase {
         let source = try makeFakeBundle(at: downloads.appendingPathComponent("DevType.app", isDirectory: true), marker: "new-version")
         let existingDest = try makeFakeBundle(at: systemApps.appendingPathComponent("DevType.app", isDirectory: true), marker: "old-version")
 
+        let fakeTrash = tempRoot.appendingPathComponent("Trash", isDirectory: true)
+        try FileManager.default.createDirectory(at: fakeTrash, withIntermediateDirectories: true)
+        var trashedPaths: [String] = []
         let relocator = AppBundleRelocator(
             homeDirectory: fakeHome.path,
             systemApplicationsDirectory: systemApps,
             runningBundlePathsProvider: { [] },
             isVolumeReadOnlyProvider: { _ in false },
-            volumeIdentifierProvider: { _ in "VOL-MAIN" }
+            volumeIdentifierProvider: { _ in "VOL-MAIN" },
+            trashItemProvider: { url in
+                trashedPaths.append(url.path)
+                let destination = fakeTrash.appendingPathComponent(url.lastPathComponent, isDirectory: true)
+                try FileManager.default.moveItem(at: url, to: destination)
+                return destination
+            }
         )
 
         let plan = try relocator.plan(forSourceURL: source).get()
@@ -357,10 +366,78 @@ final class AppBundleRelocatorTests: XCTestCase {
         let unconfirmed = relocator.relocate(plan: plan, replaceExisting: false)
         XCTAssertEqual(unconfirmed, .failure(.destinationExistsRequiresConfirmation(destinationURL: existingDest)))
         XCTAssertTrue(try marker(at: existingDest).contains("old-version"))
+        XCTAssertTrue(trashedPaths.isEmpty)
 
         let installedURL = try relocator.relocate(plan: plan, replaceExisting: true).get()
         XCTAssertEqual(installedURL.path, existingDest.path)
         XCTAssertTrue(try marker(at: installedURL).contains("new-version"))
+
+        // The displaced copy goes to the Trash, recoverable, instead of being deleted.
+        XCTAssertEqual(trashedPaths, [existingDest.path])
+        let trashedCopy = fakeTrash.appendingPathComponent("DevType.app", isDirectory: true)
+        XCTAssertTrue(try marker(at: trashedCopy).contains("old-version"))
+    }
+
+    func testDevelopmentBundleIsNeverOfferedOrRelocatedOverTheInstalledApp() throws {
+        let fakeHome = tempRoot.appendingPathComponent("Home", isDirectory: true)
+        let systemApps = tempRoot.appendingPathComponent("Applications", isDirectory: true)
+        try FileManager.default.createDirectory(at: systemApps, withIntermediateDirectories: true)
+        let devBundle = try makeFakeBundle(
+            at: tempRoot.appendingPathComponent("Repo/.build/DevType.app", isDirectory: true),
+            marker: "dev-build"
+        )
+        let installed = try makeFakeBundle(
+            at: systemApps.appendingPathComponent("DevType.app", isDirectory: true),
+            marker: "installed-release"
+        )
+
+        // The classifier still reports a dev package as relocated (TCC warning stays), but the
+        // move offer excludes it while still offering it for a transient packaged copy.
+        XCTAssertEqual(
+            ProcessIdentity.classifyBundleInstallState(isPackaged: true, bundlePath: devBundle.path, homeDirectory: fakeHome.path),
+            .relocatedAppBundle
+        )
+        XCTAssertFalse(AppBundleRelocator.offersMove(installState: .relocatedAppBundle, bundlePath: devBundle.path))
+        XCTAssertTrue(AppBundleRelocator.offersMove(
+            installState: .relocatedAppBundle,
+            bundlePath: fakeHome.appendingPathComponent("Downloads/DevType.app").path
+        ))
+        XCTAssertFalse(AppBundleRelocator.offersMove(
+            installState: .installedAtPreferredPath,
+            bundlePath: installed.path
+        ))
+
+        var trashCalls = 0
+        let relocator = AppBundleRelocator(
+            homeDirectory: fakeHome.path,
+            systemApplicationsDirectory: systemApps,
+            runningBundlePathsProvider: { [] },
+            isVolumeReadOnlyProvider: { _ in false },
+            volumeIdentifierProvider: { _ in "VOL-MAIN" },
+            trashItemProvider: { _ in
+                trashCalls += 1
+                return nil
+            }
+        )
+
+        guard case .failure(.developmentBundle) = relocator.plan(forSourceURL: devBundle) else {
+            return XCTFail("planning a move for a .build/DevType.app must be refused")
+        }
+
+        // A hand-built plan is refused at execution too, leaving both bundles untouched.
+        let forgedPlan = AppBundleRelocator.Plan(
+            sourceURL: devBundle,
+            destinationURL: installed,
+            operation: .move,
+            destinationExists: true,
+            usesUserApplicationsFallback: false
+        )
+        guard case .failure(.developmentBundle) = relocator.relocate(plan: forgedPlan, replaceExisting: true) else {
+            return XCTFail("relocating a .build/DevType.app must be refused")
+        }
+        XCTAssertEqual(trashCalls, 0)
+        XCTAssertTrue(try marker(at: installed).contains("installed-release"))
+        XCTAssertTrue(try marker(at: devBundle).contains("dev-build"))
     }
 
     func testRefusesToOverwriteRunningSiblingAtDestination() throws {
