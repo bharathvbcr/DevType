@@ -1994,6 +1994,9 @@ final class ModalSheetCoordinatorTests: XCTestCase {
         host.isReleasedWhenClosed = false
         host.contentViewController = manager
         defer { host.close() }
+        // NSPopover shows only from a window on screen, as makeHostWindow does for the
+        // presenter tests above.
+        host.makeKeyAndOrderFront(nil)
 
         XCTAssertTrue(host.makeFirstResponder(manager.lockStatusButtonForTesting))
         manager.lockStatusButtonForTesting.performClick(nil)
