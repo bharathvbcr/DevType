@@ -1,10 +1,19 @@
 {
-  "schemaVersion": 1,
-  "corpusVersion": "1.0.0",
+  "schemaVersion": 2,
+  "corpusVersion": "2.0.0",
   "judgePromptVersion": "1.0.0",
   "defaultTrials": 1,
   "maxDeferralRetries": 1,
   "defaultMaxRegression": 0.1,
+  "provenance": {
+    "provisional": true,
+    "note": "Not a recorded measurement: no self-hosted local Ollama run backs these latency numbers yet. While provisional, latency gates enforce only ceilingMs; replace with a measured run's gitSHA, timestamp and baselines, then drop provisional.",
+    "gitSHA": "unmeasured",
+    "measuredAtISO8601": "2026-12-15T00:00:00Z",
+    "osVersion": "macOS 26.0",
+    "hardwareModel": "Mac16,1",
+    "trialsPerCase": 1
+  },
   "kinds": {
     "proofread": {
       "minPassRate": 1.0,
@@ -141,6 +150,58 @@
       "minPassRate": 0.8,
       "baselinePassRate": 0.9,
       "maxRegression": 0.1
+    },
+    "custom": {
+      "minPassRate": 0.8,
+      "baselinePassRate": 0.9,
+      "maxRegression": 0.1,
+      "minJudgeTone": 3.5,
+      "minJudgeFaithfulness": 4.0,
+      "minJudgeConciseness": 3.5
+    }
+  },
+  "pipelines": {
+    "paletteRouting": {
+      "minPassRate": 0.75,
+      "baselinePassRate": 0.85,
+      "maxRegression": 0.1
+    },
+    "voiceCorrection": {
+      "minPassRate": 0.8,
+      "baselinePassRate": 0.9,
+      "maxRegression": 0.1
+    },
+    "snippetTagging": {
+      "minPassRate": 0.7,
+      "baselinePassRate": 0.8,
+      "maxRegression": 0.1
+    }
+  },
+  "latencyBenchmarks": {
+    "ai_transform.single_shot_cold_ttft": {
+      "baselineMs": 1500.0,
+      "maxRegressionPercent": 35.0,
+      "ceilingMs": 15000.0
+    },
+    "ai_transform.single_shot_cold_total": {
+      "baselineMs": 3000.0,
+      "maxRegressionPercent": 35.0,
+      "ceilingMs": 30000.0
+    },
+    "ai_transform.single_shot_prewarmed_ttft": {
+      "baselineMs": 1000.0,
+      "maxRegressionPercent": 35.0,
+      "ceilingMs": 15000.0
+    },
+    "ai_transform.single_shot_prewarmed_total": {
+      "baselineMs": 2200.0,
+      "maxRegressionPercent": 35.0,
+      "ceilingMs": 30000.0
+    },
+    "ai_transform.multiline_proofread_total": {
+      "baselineMs": 5000.0,
+      "maxRegressionPercent": 40.0,
+      "ceilingMs": 60000.0
     }
   }
 }

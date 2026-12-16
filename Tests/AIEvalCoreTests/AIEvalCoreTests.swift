@@ -13,8 +13,8 @@ final class AIEvalCoreTests: XCTestCase {
 
         XCTAssertEqual(EvalCorpus.allModelBackedKinds.count, 23)
         let coveredKinds = Set(corpus.cases.compactMap(\.transformKind))
-        XCTAssertEqual(coveredKinds, Set(EvalCorpus.allModelBackedKinds))
-        XCTAssertFalse(coveredKinds.contains(.custom))
+        XCTAssertEqual(coveredKinds, Set(EvalCorpus.allModelBackedKinds).union([.custom]))
+        XCTAssertTrue(coveredKinds.contains(.custom))
         XCTAssertFalse(coveredKinds.contains(.removeMarkdown))
 
         let landingPageCase = try XCTUnwrap(corpus.cases.first { $0.id == "proofread.landing-page-typo" })
@@ -382,9 +382,74 @@ final class AIEvalCoreTests: XCTestCase {
         let routerParsed = try EvalCLIOptions.parse(["--backend", "router"])
         XCTAssertEqual(routerParsed.backend, .router)
 
+        let customKindParsed = try EvalCLIOptions.parse(["--kind", "custom"])
+        XCTAssertEqual(customKindParsed.kindFilter, .custom)
+
         XCTAssertThrowsError(try EvalCLIOptions.parse(["--backend", "cloud"]))
         XCTAssertThrowsError(try EvalCLIOptions.parse(["--kind", "removemarkdown"]))
         XCTAssertThrowsError(try EvalCLIOptions.parse(["--trials", "0"]))
+    }
+
+    func testCustomCaseValidationAcceptsNonEmptyInstructionsAndRejectsMissingOrBlank() throws {
+        let validCase = EvalCase(
+            id: "custom.valid",
+            kind: "custom",
+            stratum: "prose",
+            title: "Valid custom case",
+            input: "We shipped the release today.",
+            customInstructions: "Rewrite as a one-line changelog entry.",
+            expected: DeterministicExpectations(mustDifferFromInput: true)
+        )
+        let validCorpus = EvalCorpus(
+            schemaVersion: 2,
+            corpusVersion: "2.0.0",
+            description: "Valid custom corpus",
+            cases: [validCase]
+        )
+        XCTAssertNoThrow(try validCorpus.validate(requireAllKinds: false))
+
+        let missingCase = EvalCase(
+            id: "custom.missing",
+            kind: "custom",
+            title: "Missing custom instructions",
+            input: "We shipped the release today.",
+            expected: DeterministicExpectations(mustDifferFromInput: true)
+        )
+        let missingCorpus = EvalCorpus(
+            schemaVersion: 2,
+            corpusVersion: "2.0.0",
+            description: "Missing custom instructions",
+            cases: [missingCase]
+        )
+        XCTAssertThrowsError(try missingCorpus.validate(requireAllKinds: false)) { error in
+            guard case EvalCorpusError.invalidCase(let id, _) = error else {
+                XCTFail("Expected EvalCorpusError.invalidCase, got \(error)")
+                return
+            }
+            XCTAssertEqual(id, "custom.missing")
+        }
+
+        let blankCase = EvalCase(
+            id: "custom.blank",
+            kind: "custom",
+            title: "Blank custom instructions",
+            input: "We shipped the release today.",
+            customInstructions: "   \n\t ",
+            expected: DeterministicExpectations(mustDifferFromInput: true)
+        )
+        let blankCorpus = EvalCorpus(
+            schemaVersion: 2,
+            corpusVersion: "2.0.0",
+            description: "Blank custom instructions",
+            cases: [blankCase]
+        )
+        XCTAssertThrowsError(try blankCorpus.validate(requireAllKinds: false)) { error in
+            guard case EvalCorpusError.invalidCase(let id, _) = error else {
+                XCTFail("Expected EvalCorpusError.invalidCase, got \(error)")
+                return
+            }
+            XCTAssertEqual(id, "custom.blank")
+        }
     }
 
     func testBundledCorpusV2IsStratifiedWithAtLeastFiveCasesPerKind() throws {
@@ -393,7 +458,7 @@ final class AIEvalCoreTests: XCTestCase {
 
         XCTAssertEqual(corpus.schemaVersion, 2)
         XCTAssertEqual(corpus.corpusVersion, "2.0.0")
-        XCTAssertGreaterThanOrEqual(corpus.cases.count, 115)
+        XCTAssertGreaterThanOrEqual(corpus.cases.count, 120)
 
         var countsByKind: [AITransformKind: Int] = [:]
         var strataSeen = Set<String>()
@@ -405,7 +470,7 @@ final class AIEvalCoreTests: XCTestCase {
                 strataSeen.insert(stratum)
             }
         }
-        for kind in EvalCorpus.allModelBackedKinds {
+        for kind in EvalCorpus.allModelBackedKinds + [.custom] {
             XCTAssertGreaterThanOrEqual(
                 countsByKind[kind, default: 0],
                 5,
@@ -426,7 +491,8 @@ final class AIEvalCoreTests: XCTestCase {
 
         XCTAssertEqual(baseline.schemaVersion, 2)
         XCTAssertEqual(baseline.corpusVersion, "2.0.0")
-        XCTAssertEqual(baseline.kinds.count, 23)
+        XCTAssertEqual(baseline.kinds.count, 24)
+        XCTAssertNotNil(baseline.kinds[AITransformKind.custom.rawValue])
         XCTAssertEqual(baseline.pipelines?.count, 3)
         XCTAssertEqual(baseline.latencyBenchmarks?.count, 5)
 
@@ -716,6 +782,150 @@ final class AIEvalCoreTests: XCTestCase {
         XCTAssertEqual(try result.get(), "Thanks for your help.")
     }
 
+    func testRunnerForwardsCustomInstructionsThroughBackendExecutorAndJudgePrompt() async throws {
+        let instructions = "Extract action items as a bullet list naming each owner."
+        let evalCase = EvalCase(
+            id: "custom.forwarding",
+            kind: "custom",
+            stratum: "prose",
+            title: "Forwards custom instructions",
+            input: "Priya will rotate TLS certs. Alex will update onboarding docs.",
+            customInstructions: instructions,
+            expected: DeterministicExpectations(
+                requiredSubstrings: ["Priya", "Alex"],
+                mustDifferFromInput: true,
+                requireBulletList: true,
+                minBulletCount: 2
+            ),
+            judgeCriteria: JudgeExpectations(
+                objective: "Extract action items with owners as bullets.",
+                minTone: 3.5,
+                minFaithfulness: 4.0,
+                minConciseness: 3.5
+            )
+        )
+        let corpus = EvalCorpus(
+            schemaVersion: 2,
+            corpusVersion: "2.0.0",
+            description: "Custom forwarding fixture",
+            cases: [evalCase]
+        )
+        let backend = StubEvalBackend(
+            response: .success("- Priya: Rotate TLS certs.\n- Alex: Update onboarding docs.")
+        )
+        let judge = CapturingSubjectiveJudge(verdict: JudgeVerdict(
+            tone: 5,
+            faithfulness: 5,
+            conciseness: 5,
+            rationale: "Follows custom instructions.",
+            passed: true
+        ))
+        let runner = EvalRunner(
+            executor: BackendAITransformExecutor(backend: backend),
+            judge: judge,
+            sleep: { _ in }
+        )
+
+        let scorecard = try await runner.run(
+            corpus: corpus,
+            baseline: EvalBaseline.strictDefault,
+            configuration: EvalRunnerConfiguration(
+                trials: 1,
+                maxDeferralRetries: 0,
+                deferralBackoffNanoseconds: 0,
+                judgeEnabled: true,
+                kindFilter: .custom
+            )
+        )
+
+        XCTAssertTrue(scorecard.gate.passed, "Expected custom case to pass: \(scorecard.gate.failures)")
+        XCTAssertEqual(backend.recordedCustomInstructions, [instructions])
+        let judgeCaptured = await judge.capturedCustomInstructions
+        XCTAssertEqual(judgeCaptured, [instructions])
+
+        let promptWithInstructions = JudgePrompt.userPrompt(
+            kind: .custom,
+            input: evalCase.input,
+            output: "- Priya: Rotate TLS certs.",
+            criteria: try XCTUnwrap(evalCase.judgeCriteria),
+            customInstructions: instructions
+        )
+        XCTAssertTrue(promptWithInstructions.contains("Custom instructions: \(instructions)"))
+
+        let promptWithoutInstructions = JudgePrompt.userPrompt(
+            kind: .rewrite,
+            input: evalCase.input,
+            output: "Rewritten text.",
+            criteria: try XCTUnwrap(evalCase.judgeCriteria)
+        )
+        XCTAssertFalse(promptWithoutInstructions.contains("Custom instructions:"))
+
+        XCTAssertTrue(JudgeGrader.shouldJudge(kind: .custom, criteria: evalCase.judgeCriteria))
+        XCTAssertFalse(JudgeGrader.shouldJudge(kind: .custom, criteria: nil))
+    }
+
+    func testCommittedLocalBaselineV2ValidatesProvenanceCustomAndLatency() throws {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let baselineURL = repoRoot.appendingPathComponent("Eval/local-baseline.json")
+        let baseline = try EvalBaseline.load(from: baselineURL)
+        try baseline.validate()
+
+        XCTAssertEqual(baseline.schemaVersion, 2)
+        XCTAssertEqual(baseline.corpusVersion, "2.0.0")
+        XCTAssertEqual(baseline.kinds.count, 24)
+        XCTAssertNotNil(baseline.kinds[AITransformKind.custom.rawValue])
+        XCTAssertEqual(baseline.latencyBenchmarks?.count, StreamingLatencyMetricID.all.count)
+        for metricID in StreamingLatencyMetricID.all {
+            XCTAssertNotNil(baseline.latencyBenchmarks?[metricID], "Missing \(metricID)")
+        }
+        let provenance = try XCTUnwrap(baseline.provenance)
+        XCTAssertTrue(provenance.provisional)
+        XCTAssertFalse(baseline.enforcesLatencyRegression)
+    }
+
+    func testBackendAIStreamingBenchmarkExecutorUsesDiagnosticsAndEmitsBenchLines() async throws {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let localBaseline = try EvalBaseline.load(
+            from: repoRoot.appendingPathComponent("Eval/local-baseline.json")
+        )
+        let backend = DiagnosticsStubEvalBackend(
+            ttftMilliseconds: 185,
+            elapsedMilliseconds: 640
+        )
+        let executor = BackendAIStreamingBenchmarkExecutor(backend: backend)
+        let runner = StreamingLatencyBenchmarkRunner(executor: executor, sleep: { _ in })
+
+        let results = await runner.run(
+            baseline: localBaseline,
+            singleShotRounds: 1,
+            multiLineRounds: 1,
+            maxDeferralRetries: 0,
+            deferralBackoffNanoseconds: 0
+        )
+
+        XCTAssertEqual(results.count, StreamingLatencyMetricID.all.count)
+        XCTAssertTrue(results.allSatisfy(\.passed), "Expected local latency benchmarks to pass: \(results)")
+        let coldTTFT = try XCTUnwrap(
+            results.first { $0.id == StreamingLatencyMetricID.singleShotColdTTFT }
+        )
+        let coldTotal = try XCTUnwrap(
+            results.first { $0.id == StreamingLatencyMetricID.singleShotColdTotal }
+        )
+        XCTAssertEqual(coldTTFT.measuredMs, 185.0, accuracy: 1e-6)
+        XCTAssertEqual(coldTotal.measuredMs, 640.0, accuracy: 1e-6)
+
+        for metric in results {
+            let line = metric.formatBenchResultLine()
+            XCTAssertTrue(line.hasPrefix("DEVTYPE_BENCH_RESULT "))
+        }
+    }
+
     func testErrorLabelNamesLocalProviderFailures() {
         XCTAssertEqual(EvalRunner.errorLabel(.localServerUnreachable), "localServerUnreachable")
         XCTAssertEqual(EvalRunner.errorLabel(.localEndpointInvalid), "localEndpointInvalid")
@@ -728,6 +938,14 @@ final class AIEvalCoreTests: XCTestCase {
 private final class StubEvalBackend: AITransformBackend, @unchecked Sendable {
     let backendID = "stub.eval.backend"
     let response: Result<String, AITransformError>
+    private let lock = NSLock()
+    private var capturedInstructions: [String?] = []
+
+    var recordedCustomInstructions: [String?] {
+        lock.lock()
+        defer { lock.unlock() }
+        return capturedInstructions
+    }
 
     init(response: Result<String, AITransformError>) {
         self.response = response
@@ -742,20 +960,26 @@ private final class StubEvalBackend: AITransformBackend, @unchecked Sendable {
     func transform(
         kind _: AITransformKind,
         input _: String,
-        customInstructions _: String?
+        customInstructions: String?
     ) async -> Result<String, AITransformError> {
-        response
+        lock.lock()
+        capturedInstructions.append(customInstructions)
+        lock.unlock()
+        return response
     }
 
     func transformStreaming(
         kind _: AITransformKind,
         input _: String,
-        customInstructions _: String?,
+        customInstructions: String?,
         after previous: AITransformDiscardHandle?,
         onPartial _: (@Sendable (String?) -> Void)?,
         completionQueue: DispatchQueue,
         completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
     ) -> AITransformDiscardHandle {
+        lock.lock()
+        capturedInstructions.append(customInstructions)
+        lock.unlock()
         // AITransformOnceCompletion and AITransformDiscardHandle.init are internal to
         // ExpanderEngine; this target imports it without @testable, so use the public stand-in.
         let output = response
@@ -767,6 +991,74 @@ private final class StubEvalBackend: AITransformBackend, @unchecked Sendable {
     }
 }
 
+private final class DiagnosticsStubEvalBackend: AITransformBackend, @unchecked Sendable {
+    let backendID = "stub.diagnostics.backend"
+    let ttftMilliseconds: Int
+    let elapsedMilliseconds: Int
+
+    init(ttftMilliseconds: Int, elapsedMilliseconds: Int) {
+        self.ttftMilliseconds = ttftMilliseconds
+        self.elapsedMilliseconds = elapsedMilliseconds
+    }
+
+    func availability() async -> AIModelAvailability {
+        .available
+    }
+
+    func prewarm(kind _: AITransformKind, customInstructions _: String?) async {}
+
+    func transform(
+        kind _: AITransformKind,
+        input: String,
+        customInstructions _: String?
+    ) async -> Result<String, AITransformError> {
+        .success(Self.output(for: input))
+    }
+
+    func transformStreaming(
+        kind: AITransformKind,
+        input: String,
+        customInstructions _: String?,
+        after previous: AITransformDiscardHandle?,
+        onPartial: (@Sendable (String?) -> Void)?,
+        completionQueue: DispatchQueue,
+        completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
+    ) -> AITransformDiscardHandle {
+        let output = Self.output(for: input)
+        let ttft = ttftMilliseconds
+        let elapsed = elapsedMilliseconds
+        Task {
+            await previous?.settled()
+            if let onPartial {
+                completionQueue.async { onPartial(output) }
+            }
+            let run = AIDiagnosticsStore.TransformRun(
+                kind: kind.rawValue,
+                outcome: "success",
+                elapsedMilliseconds: elapsed,
+                timeToFirstTokenMilliseconds: ttft,
+                generationCalls: 1,
+                policyRetries: 0,
+                chunkCount: 1,
+                usedLineRepair: false,
+                wasPrewarmed: false,
+                inputCharacters: input.count,
+                outputCharacters: output.count
+            )
+            AIDiagnosticsStore.shared.recordTransformRun(run)
+            completionQueue.async { completion(.success(output)) }
+        }
+        return AITransformDiscardHandle.unattached()
+    }
+
+    private static func output(for input: String) -> String {
+        if input.contains("\n") {
+            return "first paragraph has a typo.\n\n\nsecond one too.\nand a third line here"
+        }
+        return "Can you send me the report by tomorrow morning? It's urgent."
+    }
+}
+
 private actor MockTransformExecutor: AITransformExecutor {
     private var queue: [Result<String, AITransformError>]
 
@@ -774,7 +1066,11 @@ private actor MockTransformExecutor: AITransformExecutor {
         self.queue = responses
     }
 
-    func transform(kind: AITransformKind, input: String) async -> Result<String, AITransformError> {
+    func transform(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String?
+    ) async -> Result<String, AITransformError> {
         if !queue.isEmpty {
             return queue.removeFirst()
         }
@@ -789,9 +1085,30 @@ private struct MockSubjectiveJudge: AISubjectiveJudge {
         kind: AITransformKind,
         input: String,
         output: String,
-        criteria: JudgeExpectations
+        criteria: JudgeExpectations,
+        customInstructions: String?
     ) async -> Result<JudgeVerdict, AITransformError> {
         .success(verdict)
+    }
+}
+
+private actor CapturingSubjectiveJudge: AISubjectiveJudge {
+    let verdict: JudgeVerdict
+    private(set) var capturedCustomInstructions: [String?] = []
+
+    init(verdict: JudgeVerdict) {
+        self.verdict = verdict
+    }
+
+    func grade(
+        kind: AITransformKind,
+        input: String,
+        output: String,
+        criteria: JudgeExpectations,
+        customInstructions: String?
+    ) async -> Result<JudgeVerdict, AITransformError> {
+        capturedCustomInstructions.append(customInstructions)
+        return .success(verdict)
     }
 }
 

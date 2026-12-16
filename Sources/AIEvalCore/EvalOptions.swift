@@ -77,7 +77,7 @@ public struct EvalCLIOptions: Equatable, Sendable {
       --deferral-backoff-ms MS   Delay in milliseconds between deferral retries (default: 1500)
       --skip-judge               Disable subjective judge scoring (deterministic rubrics only)
       --skip-pipelines           Skip non-transform AI pipelines (palette routing, voice correction, snippet tagging; --backend apple only)
-      --skip-latency-benchmarks  Skip streaming latency and multi-line amplification benchmarks (--backend apple only)
+      --skip-latency-benchmarks  Skip streaming latency and multi-line amplification benchmarks
       -h, --help                 Show this help message
     """
 
@@ -124,7 +124,7 @@ public struct EvalCLIOptions: Equatable, Sendable {
                 options.markdownOutPath = try nextValue(for: arg)
             case "--kind":
                 let raw = try nextValue(for: arg)
-                guard let kind = AITransformKind.named(raw), kind.requiresModel, kind != .custom else {
+                guard let kind = AITransformKind.named(raw), kind.requiresModel else {
                     throw EvalCLIOptionsError.invalidKind(raw)
                 }
                 options.kindFilter = kind

@@ -137,6 +137,109 @@ public protocol AIStreamingBenchmarkExecutor: Sendable {
     ) async -> Result<StreamingTransformSample, AITransformError>
 }
 
+/// Executes streaming latency benchmarks through any `AITransformBackend` (including
+/// `LocalHTTPTransformBackend` and `AITransformRouter`) using `AIDiagnosticsStore.TransformRun`
+/// timing records with wall-clock fallback when a test double does not record diagnostics.
+public struct BackendAIStreamingBenchmarkExecutor: AIStreamingBenchmarkExecutor {
+    private let backend: any AITransformBackend
+
+    public init(backend: any AITransformBackend) {
+        self.backend = backend
+    }
+
+    public func runStreaming(
+        kind: AITransformKind,
+        input: String,
+        prewarm: Bool
+    ) async -> Result<StreamingTransformSample, AITransformError> {
+        if prewarm {
+            await backend.prewarm(kind: kind, customInstructions: nil)
+        }
+
+        let startedAt = Date()
+        let startedNs = DispatchTime.now().uptimeNanoseconds
+        let firstPartialTracker = FirstPartialTimestampTracker()
+        let result: Result<String, AITransformError> = await withCheckedContinuation { continuation in
+            _ = backend.transformStreaming(
+                kind: kind,
+                input: input,
+                customInstructions: nil,
+                after: nil,
+                onPartial: { partial in
+                    if let partial, !partial.isEmpty {
+                        firstPartialTracker.recordIfNeeded()
+                    }
+                },
+                completionQueue: .global(qos: .userInitiated)
+            ) { result in
+                continuation.resume(returning: result)
+            }
+        }
+        let finishedNs = DispatchTime.now().uptimeNanoseconds
+
+        switch result {
+        case .success(let output):
+            if let run = AIDiagnosticsStore.shared.recentTransformRuns().last(where: { run in
+                run.kind == kind.rawValue
+                    && run.outcome == "success"
+                    && run.inputCharacters == input.count
+                    && run.at >= startedAt
+            }) {
+                let ttftMs = run.timeToFirstTokenMilliseconds.map(Double.init)
+                    ?? firstPartialTracker.elapsedMilliseconds(since: startedNs)
+                return .success(StreamingTransformSample(
+                    output: output,
+                    timeToFirstTokenMs: ttftMs,
+                    totalMs: Double(run.elapsedMilliseconds),
+                    wasPrewarmed: run.wasPrewarmed,
+                    generationCalls: run.generationCalls,
+                    policyRetries: run.policyRetries,
+                    chunkCount: run.chunkCount,
+                    usedLineRepair: run.usedLineRepair
+                ))
+            }
+
+            let elapsedMs = finishedNs >= startedNs
+                ? Double(finishedNs - startedNs) / 1_000_000.0
+                : 0.0
+            let ttftMs = firstPartialTracker.elapsedMilliseconds(since: startedNs) ?? elapsedMs
+            return .success(StreamingTransformSample(
+                output: output,
+                timeToFirstTokenMs: ttftMs,
+                totalMs: elapsedMs,
+                wasPrewarmed: prewarm,
+                generationCalls: 1,
+                policyRetries: 0,
+                chunkCount: 1,
+                usedLineRepair: false
+            ))
+        case .failure(let error):
+            return .failure(error)
+        }
+    }
+}
+
+private final class FirstPartialTimestampTracker: @unchecked Sendable {
+    private let lock = NSLock()
+    private var timestampNanoseconds: UInt64?
+
+    func recordIfNeeded(now: UInt64 = DispatchTime.now().uptimeNanoseconds) {
+        lock.lock()
+        defer { lock.unlock() }
+        if timestampNanoseconds == nil {
+            timestampNanoseconds = now
+        }
+    }
+
+    func elapsedMilliseconds(since startedAtNanoseconds: UInt64) -> Double? {
+        lock.lock()
+        let recorded = timestampNanoseconds
+        lock.unlock()
+        guard let recorded, recorded >= startedAtNanoseconds else { return nil }
+        return Double(recorded - startedAtNanoseconds) / 1_000_000.0
+    }
+}
+
 #if canImport(FoundationModels)
 @available(macOS 26.0, *)
 public struct LiveAIStreamingBenchmarkExecutor: AIStreamingBenchmarkExecutor {
