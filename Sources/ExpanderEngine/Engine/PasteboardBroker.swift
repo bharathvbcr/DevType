@@ -422,6 +422,42 @@ public final class PasteboardBroker {
         InjectTimingStore.imageRestoreDelay(payloadBytes: payloadBytes)
     }
 
+    internal static func hasBinaryAttachmentRepresentation(
+        _ representations: [(NSPasteboard.PasteboardType, Data)]
+    ) -> Bool {
+        representations.contains { type, _ in
+            type == .rtfd || type == .png || type == .tiff
+        }
+    }
+
+    internal static func effectiveRestoreDelay(
+        for representations: [(NSPasteboard.PasteboardType, Data)],
+        baseDelay: TimeInterval
+    ) -> TimeInterval {
+        guard hasBinaryAttachmentRepresentation(representations) else { return baseDelay }
+        let payloadBytes = representations.reduce(0) { $0 + $1.1.count }
+        return max(baseDelay, InjectTimingStore.imageRestoreDelay(payloadBytes: payloadBytes))
+    }
+
+    internal static func effectiveHoldTimeout(
+        for representations: [(NSPasteboard.PasteboardType, Data)],
+        baseHoldTimeout: TimeInterval,
+        restoreDelay: TimeInterval
+    ) -> TimeInterval {
+        let floor = hasBinaryAttachmentRepresentation(representations)
+            ? max(restoreDelay, InjectTiming.imageDeliveryHoldTimeout)
+            : restoreDelay
+        return max(baseHoldTimeout, floor)
+    }
+
+    internal static func effectiveUnverifiedResidencyFloor(
+        for representations: [(NSPasteboard.PasteboardType, Data)],
+        restoreDelay: TimeInterval
+    ) -> TimeInterval {
+        guard hasBinaryAttachmentRepresentation(representations) else { return restoreDelay }
+        return max(restoreDelay, InjectTiming.unverifiedPayloadResidencyFloor)
+    }
+
     // MARK: - Hold policy
 
     /// Historical counts and host trust are not proof that this asynchronous paste
@@ -1329,17 +1365,28 @@ public final class PasteboardBroker {
         }
 
         let payloadBytes = representations.reduce(0) { $0 + $1.1.count }
-        let restoreDelayValue = holdTimeoutOverride
-            ?? restoreDelay(bundleID: bundleID, payloadBytes: payloadBytes)
+        let baseRestoreDelay = Self.effectiveRestoreDelay(
+            for: representations,
+            baseDelay: restoreDelay(bundleID: bundleID, payloadBytes: payloadBytes)
+        )
+        let restoreDelayValue = holdTimeoutOverride ?? baseRestoreDelay
         let holdTimeoutValue = holdTimeoutOverride
-            ?? max(timing.holdTimeout(bundleID: bundleID), restoreDelayValue)
+            ?? Self.effectiveHoldTimeout(
+                for: representations,
+                baseHoldTimeout: timing.holdTimeout(bundleID: bundleID),
+                restoreDelay: restoreDelayValue
+            )
         // §8.12: the board must stay readable for the *host*, which is a different and longer
         // question than how long we keep interrogating AX. `atLeast` keeps an explicit caller
         // override (the 8 s secure-clipboard window) from being clamped down to the ceiling.
+        let unverifiedHoldFloor = Self.effectiveUnverifiedResidencyFloor(
+            for: representations,
+            restoreDelay: restoreDelayValue
+        )
         let unverifiedHold = timing.unverifiedPayloadResidency(
             bundleID: bundleID,
             payloadBytes: payloadBytes,
-            atLeast: restoreDelayValue
+            atLeast: unverifiedHoldFloor
         )
         // The ⌘V goes to whoever is frontmost when it is posted; resolving the pid here rather
         // than at release time means a later app switch cannot re-point the stall probe at an

@@ -10,6 +10,10 @@ extension SnippetEditorController {
         let aiTransformKind = selectedAITransformKind
         let isBuiltInAI = aiTransformKind != nil && aiTransformKind != .custom
         let isCustomAI = aiTransformKind == .custom
+        let isRTFD = isRichTextMode && !isBuiltInAI && !isCustomAI && !hasImage
+        let plainReplacement = isRTFD
+            ? RTFDRichTextCompiler.plainTextFallback(from: replacementView.attributedString())
+            : replacement
         let triggerEvaluation = evaluateTriggerAuthoring()
         dispatch(
             .submitAttempted(
@@ -28,11 +32,11 @@ extension SnippetEditorController {
         var snippet = existing ?? SnippetModel(
             title: "",
             triggerKeyword: trigger,
-            replacementText: replacement
+            replacementText: plainReplacement
         )
         snippet.title = title.isEmpty
             ? Self.derivedTitle(
-                from: replacement,
+                from: plainReplacement,
                 aiTransformKind: aiTransformKind,
                 localization: loc
             )
@@ -65,17 +69,25 @@ extension SnippetEditorController {
 
         if isBuiltInAI {
             snippet.imagePath = ""
+            snippet.rtfdPath = ""
             snippet.replacementText = ""
         } else if isCustomAI {
             snippet.imagePath = ""
+            snippet.rtfdPath = ""
             snippet.replacementText = replacement
         } else if hasImage {
             // A picked file is copied by `SnippetEditTransaction`; until the host library save
             // lands, the old stored attachment remains intact and this model carries no path.
             snippet.imagePath = pickedImageURL == nil ? attachedImagePath : ""
+            snippet.rtfdPath = ""
             snippet.replacementText = ""
+        } else if isRTFD {
+            // The `.rtfd` package is staged transactionally by `SnippetEditTransaction`.
+            snippet.imagePath = ""
+            snippet.replacementText = plainReplacement
         } else {
             snippet.imagePath = ""
+            snippet.rtfdPath = ""
             snippet.replacementText = replacement
         }
 
@@ -84,8 +96,8 @@ extension SnippetEditorController {
         snippet.ignoreGroupAffixes = ignoreGroupAffixesChip.isOn
         snippet.delimiterModeOverride = selectedDelimiterModeOverride
         snippet.requireWordBoundary = effectiveMode.requiresDelimiter
-        snippet.isPlainText = plainChip.isOn
-        snippet.contentFormat = plainChip.isOn ? nil : .markdown
+        snippet.isPlainText = plainChip.isOn && !isRTFD
+        snippet.contentFormat = isRTFD ? .rtfd : (plainChip.isOn ? nil : .markdown)
         snippet.enabled = enabledChip.isOn
         snippet.aiTransform = selectedAITransform
 
@@ -93,7 +105,8 @@ extension SnippetEditorController {
         resourceTransaction.saveAsync(
             snippet: snippet,
             existing: existing,
-            pickedImageURL: (isBuiltInAI || isCustomAI) ? nil : pickedImageURL,
+            pickedImageURL: (isBuiltInAI || isCustomAI || isRTFD) ? nil : pickedImageURL,
+            pendingRTFDDocument: isRTFD ? currentRTFDDocumentSnapshot() : nil,
             secretIntent: .remove,
             groupID: selectedGroupID,
             persist: persist
@@ -125,6 +138,8 @@ extension SnippetEditorController {
         switch failure {
         case .imageStaging:
             return loc.s("editor.transaction.imageStageFailed")
+        case .rtfdStaging:
+            return loc.s("editor.transaction.rtfdStageFailed")
         case .secretRead:
             return loc.s("editor.transaction.secretReadFailed")
         case .secretWrite:

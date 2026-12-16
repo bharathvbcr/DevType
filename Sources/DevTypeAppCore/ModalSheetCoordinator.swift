@@ -732,6 +732,28 @@ class FormMultilineTextView: NSTextView {
     /// (snippet bodies); Shift-Tab, Control-Tab and Option-Tab keep their form behaviour.
     var plainTabInsertsLiteralTab = false
 
+    /// Optional hook invoked when `isRichText` is enabled and the user pastes or drops content
+    /// onto the text view. Return `true` when the hook handled or rejected the pasteboard payload.
+    var onValidatedRichTextPaste: ((NSPasteboard, NSRange) -> Bool)?
+
+    override func paste(_ sender: Any?) {
+        if isRichText,
+           let onValidatedRichTextPaste,
+           onValidatedRichTextPaste(NSPasteboard.general, selectedRange()) {
+            return
+        }
+        super.paste(sender)
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        if isRichText,
+           let onValidatedRichTextPaste,
+           onValidatedRichTextPaste(sender.draggingPasteboard, selectedRange()) {
+            return true
+        }
+        return super.performDragOperation(sender)
+    }
+
     /// Configures a borderless, transparent `NSScrollView` paired with an existing
     /// `FormMultilineTextView` (or subclass such as `FocusObservableTextView`), enforcing
     /// viewport width tracking and a caller-supplied accessibility label.

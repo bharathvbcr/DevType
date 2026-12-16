@@ -339,7 +339,7 @@ extension SnippetEditorController {
         if let editorContainer { setViewVisibility(editorContainer, isHidden: !showEditor) }
         if let macroButton { setViewVisibility(macroButton, isHidden: !showEditor) }
         if let fillInButton { setViewVisibility(fillInButton, isHidden: !showEditor) }
-        if let imageButton { setViewVisibility(imageButton, isHidden: !showEditor || isCustomAITransform) }
+        if let imageButton { setViewVisibility(imageButton, isHidden: !showEditor || isCustomAITransform || isRichTextMode) }
     }
 
     var selectedGroupID: UUID? {
@@ -518,10 +518,20 @@ extension SnippetEditorController {
         let mdHeight = mdBar.heightAnchor.constraint(equalToConstant: 0)
         markdownBarHeightConstraint = mdHeight
 
+        let rtBar = makeRichTextToolbar()
+        let rtRule = DevTypeTheme.makeHairline()
+        rtRule.isHidden = true
+        richTextBar = rtBar
+        richTextBarRule = rtRule
+        let rtHeight = rtBar.heightAnchor.constraint(equalToConstant: 0)
+        richTextBarHeightConstraint = rtHeight
+
         configureMarkdownPreview()
 
         container.addSubview(mdBar)
         container.addSubview(mdRule)
+        container.addSubview(rtBar)
+        container.addSubview(rtRule)
         container.addSubview(scroll)
         container.addSubview(markdownPreviewView)
         container.addSubview(toolbarRule)
@@ -541,7 +551,16 @@ extension SnippetEditorController {
             mdRule.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 8),
             mdRule.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -8),
 
-            scroll.topAnchor.constraint(equalTo: mdRule.bottomAnchor, constant: 3),
+            rtBar.topAnchor.constraint(equalTo: mdRule.bottomAnchor),
+            rtBar.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            rtBar.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            rtHeight,
+
+            rtRule.topAnchor.constraint(equalTo: rtBar.bottomAnchor),
+            rtRule.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 8),
+            rtRule.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -8),
+
+            scroll.topAnchor.constraint(equalTo: rtRule.bottomAnchor, constant: 3),
             scroll.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 4),
             scroll.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -4),
             scroll.bottomAnchor.constraint(equalTo: toolbarRule.topAnchor, constant: -2),

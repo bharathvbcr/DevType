@@ -165,6 +165,8 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         let isRegexTrigger: Bool
         let ignoreGroupAffixes: Bool
         let isPlainText: Bool
+        let isRichText: Bool
+        let rtfdData: Data?
         let aiTransform: String
         let delimiterModeOverride: ExpansionDelimiterMode?
         let tags: [String]
@@ -207,6 +209,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     var regexChip: ToggleChip!
     var ignoreGroupAffixesChip: ToggleChip!
     var plainChip: ToggleChip!
+    var richTextChip: ToggleChip!
     /// The replacement text view's scroller, hidden while the secure field or Markdown preview has the slot.
     weak var replacementScroll: NSScrollView?
     /// Slim Markdown helper bar + hairline shown inside `editorContainer` while `plainChip` is off.
@@ -214,6 +217,11 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     var markdownBarRule: NSView?
     var markdownBarHeightConstraint: NSLayoutConstraint?
     var markdownFormatButtons: [MarkdownIconButton] = []
+    /// Slim WYSIWYG Rich Text formatting bar + hairline shown inside `editorContainer` while `richTextChip` is on.
+    var richTextBar: NSView?
+    var richTextBarRule: NSView?
+    var richTextBarHeightConstraint: NSLayoutConstraint?
+    var richTextFormatButtons: [MarkdownIconButton] = []
     weak var markdownPreviewToggle: MarkdownPreviewToggleButton?
     let markdownPreviewController = MarkdownPreviewWebController()
     var markdownPreviewView: NSView { markdownPreviewController.containerView }
@@ -277,6 +285,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     var isAuditioningSpeech: Bool { auditionHandle?.isActive ?? false }
     private var speechEnabledObserver: NSObjectProtocol?
     private var imageMaterializationObserver: NSObjectProtocol?
+    private var rtfdMaterializationObserver: NSObjectProtocol?
     var imagePreviewBar: NSView!
     let imagePreviewView = ThemedImageView(
         border: { DevTypeTheme.hairline },
@@ -433,6 +442,9 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         }
         if let imageMaterializationObserver {
             NotificationCenter.default.removeObserver(imageMaterializationObserver)
+        }
+        if let rtfdMaterializationObserver {
+            NotificationCenter.default.removeObserver(rtfdMaterializationObserver)
         }
         // The task captures `self` weakly, so this is not a leak fix — it stops a model
         // request whose answer nothing will read from holding the adapter warm.
@@ -686,8 +698,14 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             help: loc.s("editor.plainText.help"),
             target: self, action: #selector(chipTapped(_:))
         )
+        richTextChip = ToggleChip(
+            title: loc.s("editor.richText"), symbol: "textformat",
+            isOn: seed.map { $0.effectiveContentFormat == .rtfd } ?? false,
+            help: loc.s("editor.richText.help"),
+            target: self, action: #selector(chipTapped(_:))
+        )
         let chipsRow = NSStackView(views: [
-            enabledChip, caseChip, propagateCaseChip, regexChip, ignoreGroupAffixesChip, plainChip
+            enabledChip, caseChip, propagateCaseChip, regexChip, ignoreGroupAffixesChip, plainChip, richTextChip
         ])
         // Suggestion chips are appended to this same row rather than given a row of their own:
         // the panel is a fixed 690pt and this one already scrolls horizontally when it overflows.
@@ -1063,6 +1081,8 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         applyGuideVisibility()
         updateImageUI()
         updateAITransformUI()
+        updateRichTextModeUI()
+        loadInitialRTFDIfNeeded()
         updateMarkdownBarVisibility()
         refreshScriptTrustState()
         rebuildKeyViewLoop()
@@ -1081,7 +1101,9 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         if aliasScrollView?.isHidden == false {
             aliasScrollHeightConstraint?.constant = rowHeight
         }
-        if !(plainChip?.isOn ?? true) {
+        if isRichTextMode {
+            richTextBarHeightConstraint?.constant = max(28, snapshot.scaled(28))
+        } else if !(plainChip?.isOn ?? true) {
             markdownBarHeightConstraint?.constant = max(28, snapshot.scaled(28))
             if isMarkdownPreviewActive {
                 markdownPreviewController.updateAppearance(
@@ -1121,6 +1143,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         if let markdownPreviewToggle {
             composerSection.append(markdownPreviewToggle)
         }
+        composerSection.append(contentsOf: richTextFormatButtons)
         composerSection.append(replacementView)
         composerSection.append(markdownPreviewView)
         if let macroButton { composerSection.append(macroButton) }
@@ -1132,7 +1155,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
 
         let delimiterSection: [NSView] = [delimiterModePopup]
         let chipsSection: [NSView] = chipsRow?.arrangedSubviews ?? [
-            enabledChip, caseChip, propagateCaseChip, regexChip, ignoreGroupAffixesChip, plainChip
+            enabledChip, caseChip, propagateCaseChip, regexChip, ignoreGroupAffixesChip, plainChip, richTextChip
         ].compactMap { $0 }
         let footerSection: [NSView] = [cancelButton, saveButton].compactMap { $0 }
 
@@ -1161,6 +1184,24 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
                       let path = notification.userInfo?["path"] as? String,
                       path == self.attachedImagePath else { return }
                 self.updateImageUI()
+            }
+        }
+        if rtfdMaterializationObserver == nil {
+            rtfdMaterializationObserver = NotificationCenter.default.addObserver(
+                forName: RichTextDocumentStore.didMaterializePackageNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] notification in
+                guard let self,
+                      self.isRichTextMode,
+                      !self.hasUnsavedChanges,
+                      let expectedPath = self.seed?.rtfdPath,
+                      !expectedPath.isEmpty,
+                      let path = notification.userInfo?["path"] as? String,
+                      path == expectedPath,
+                      let loaded = RichTextDocumentStore.shared.loadAttributedString(path: path) else { return }
+                self.applyLoadedRTFDDocument(loaded)
+                self.initialSnapshot = self.currentSnapshot()
             }
         }
         triggerDidChange()
@@ -1215,11 +1256,13 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
 
     func renderedAuditionSpeechText() -> String {
         guard !hasImage, !isBuiltInAITransform else { return "" }
-        let source = replacementView.string
+        let source = isRichTextMode
+            ? RTFDRichTextCompiler.plainTextFallback(from: replacementView.attributedString())
+            : replacementView.string
         guard !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return ""
         }
-        let isMarkdownFormatted = !(plainChip?.isOn ?? true)
+        let isMarkdownFormatted = !(plainChip?.isOn ?? true) && !isRichTextMode
         let renderer = SnippetSpeechRenderer(
             macroRenderer: SpeechMacroRenderer(labels: .localized(using: loc))
         )
@@ -1300,6 +1343,22 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         sender.isOn.toggle()
         if sender === caseChip { setViewVisibility(propagateCaseChip, isHidden: caseChip.isOn) }
         if sender === plainChip {
+            if plainChip.isOn, richTextChip?.isOn == true {
+                richTextChip.isOn = false
+                updateRichTextModeUI()
+            }
+            updateComposerModeUI()
+            updateMarkdownBarVisibility()
+            refreshPreview()
+        }
+        if sender === richTextChip {
+            if richTextChip.isOn {
+                plainChip.isOn = false
+            } else {
+                plainChip.isOn = true
+            }
+            updateRichTextModeUI()
+            updateComposerModeUI()
             updateMarkdownBarVisibility()
             refreshPreview()
         }
@@ -1332,6 +1391,8 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             isRegexTrigger: regexChip.isOn,
             ignoreGroupAffixes: ignoreGroupAffixesChip.isOn,
             isPlainText: plainChip.isOn,
+            isRichText: isRichTextMode,
+            rtfdData: currentRTFDDataForDirtyCheck(),
             aiTransform: selectedAITransform,
             delimiterModeOverride: selectedDelimiterModeOverride,
             tags: SnippetTagAssembly.finalTags(

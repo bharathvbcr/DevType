@@ -86,6 +86,7 @@ extension SnippetStore {
         materializationTimeout: TimeInterval = SnippetStore.relocationMaterializationTimeout,
         materializationPollInterval: TimeInterval = 0.05,
         imageStore: ImageAttachmentStore = .shared,
+        richTextStore: RichTextDocumentStore = .shared,
         startUbiquitousDownload: @escaping (URL) throws -> Void = SnippetStore.defaultStartUbiquitousDownload,
         imageStager: ((URL, URL) throws -> Void)? = nil,
         afterMaterializationHook: (() -> Void)? = nil,
@@ -104,6 +105,7 @@ extension SnippetStore {
                 materializationTimeout: materializationTimeout,
                 materializationPollInterval: materializationPollInterval,
                 imageStore: imageStore,
+                richTextStore: richTextStore,
                 startUbiquitousDownload: startUbiquitousDownload,
                 imageStager: imageStager,
                 afterMaterializationHook: afterMaterializationHook,
@@ -449,6 +451,7 @@ extension SnippetStore {
         materializationTimeout: TimeInterval = SnippetStore.relocationMaterializationTimeout,
         materializationPollInterval: TimeInterval = 0.05,
         imageStore: ImageAttachmentStore = .shared,
+        richTextStore: RichTextDocumentStore = .shared,
         startUbiquitousDownload: @escaping (URL) throws -> Void = SnippetStore.defaultStartUbiquitousDownload,
         progress: ((RelocationStage) -> Void)? = nil,
         completion: @escaping (RelocationResult) -> Void
@@ -461,6 +464,7 @@ extension SnippetStore {
                 materializationTimeout: materializationTimeout,
                 materializationPollInterval: materializationPollInterval,
                 imageStore: imageStore,
+                richTextStore: richTextStore,
                 startUbiquitousDownload: startUbiquitousDownload,
                 progress: progress
             )
@@ -520,6 +524,7 @@ extension SnippetStore {
         materializationTimeout: TimeInterval = SnippetStore.relocationMaterializationTimeout,
         materializationPollInterval: TimeInterval = 0.05,
         imageStore: ImageAttachmentStore = .shared,
+        richTextStore: RichTextDocumentStore = .shared,
         startUbiquitousDownload: @escaping (URL) throws -> Void = SnippetStore.defaultStartUbiquitousDownload,
         imageStager: ((URL, URL) throws -> Void)? = nil,
         afterMaterializationHook: (() -> Void)? = nil,
@@ -537,6 +542,7 @@ extension SnippetStore {
                 materializationTimeout: materializationTimeout,
                 materializationPollInterval: materializationPollInterval,
                 imageStore: imageStore,
+                richTextStore: richTextStore,
                 startUbiquitousDownload: startUbiquitousDownload,
                 imageStager: imageStager,
                 afterMaterializationHook: afterMaterializationHook,
@@ -703,6 +709,7 @@ extension SnippetStore {
         materializationTimeout: TimeInterval,
         materializationPollInterval: TimeInterval,
         imageStore: ImageAttachmentStore,
+        richTextStore: RichTextDocumentStore = .shared,
         startUbiquitousDownload: (URL) throws -> Void,
         imageStager: ((URL, URL) throws -> Void)?,
         afterMaterializationHook: (() -> Void)?,
@@ -730,12 +737,15 @@ extension SnippetStore {
         let sourceFileURL = snapshot.sourceLocation.storageURL
         let sourceImagesDir = snapshot.sourceLocation.imagesDirectory
         let targetImagesDir = targetLocation.imagesDirectory
+        let sourceRichTextDir = snapshot.sourceLocation.richTextDirectory
+        let targetRichTextDir = targetLocation.richTextDirectory
 
         var evictedItems: [URL] = []
         if snapshot.sourceWasEvicted {
             evictedItems.append(sourceFileURL)
         }
         evictedItems.append(contentsOf: imageStore.evictedImageURLs(in: sourceImagesDir))
+        evictedItems.append(contentsOf: richTextStore.evictedPackageURLs(in: sourceRichTextDir))
 
         switch materializeURLs(
             evictedItems,
@@ -881,10 +891,40 @@ extension SnippetStore {
             )
         }
 
+        let stagedRTFD = richTextStore.stagePackageMigrationWithRollback(
+            from: sourceRichTextDir,
+            to: targetRichTextDir
+        )
+        let rtfdResult = stagedRTFD.result
+        let rollbackRTFD = stagedRTFD.rollback
+        guard rtfdResult.succeeded else {
+            rollbackImages()
+            let detail: String
+            if let dirError = rtfdResult.directoryCreationError {
+                detail = "Could not prepare target RichText folder: \(dirError)"
+            } else if rtfdResult.evictedCount > 0 {
+                detail = "Some rich-text attachments are still in iCloud and could not be downloaded: \(rtfdResult.failedPackages.joined(separator: ", "))"
+            } else {
+                detail = "Could not copy \(rtfdResult.failedCount) rich-text package(s): \(rtfdResult.failedPackages.joined(separator: ", "))"
+            }
+            return RelocationResult(
+                success: false,
+                backupURL: nil,
+                message: detail,
+                activeLocation: sourceFileURL,
+                failureKind: .writeFailed,
+                imageMigration: imageResult
+            )
+        }
+        let rollbackStagedAssets: () -> Void = {
+            rollbackRTFD()
+            rollbackImages()
+        }
+
         reportProgress(.committing, to: progress)
         return withRMWLock {
             if cancellation?.isCancelled == true {
-                rollbackImages()
+                rollbackStagedAssets()
                 return (
                     RelocationResult(
                         success: false,
@@ -898,13 +938,13 @@ extension SnippetStore {
             }
 
             if let blocked = preflightHealthLocked() {
-                rollbackImages()
+                rollbackStagedAssets()
                 return (blocked, nil)
             }
 
             // Re-verify location and source digest under rmwLock to catch concurrent edits.
             guard libraryLocation == snapshot.sourceLocation else {
-                rollbackImages()
+                rollbackStagedAssets()
                 return (
                     RelocationResult(
                         success: false,
@@ -919,7 +959,7 @@ extension SnippetStore {
             let liveDigest = Self.currentDigest(at: sourceFileURL)
             if snapshot.sourceWasEvicted {
                 guard liveDigest == expectedDigest else {
-                    rollbackImages()
+                    rollbackStagedAssets()
                     return (
                         RelocationResult(
                             success: false,
@@ -933,7 +973,7 @@ extension SnippetStore {
                 }
             } else {
                 guard lastKnownDigest() == expectedDigest, liveDigest == expectedDigest else {
-                    rollbackImages()
+                    rollbackStagedAssets()
                     return (
                         RelocationResult(
                             success: false,
@@ -958,7 +998,7 @@ extension SnippetStore {
 
             switch replaceForRelocation(groups: groupsToWrite, at: targetLocation, kind: backupKind) {
             case .failure(let message):
-                rollbackImages()
+                rollbackStagedAssets()
                 return (
                     RelocationResult(
                         success: false,
@@ -976,7 +1016,7 @@ extension SnippetStore {
                         let sourceBytes = try Self.encodeLibrary(groupsToWrite)
                         effectiveBackup = try backups.backUp(sourceBytes, kind: .preSaveAs).url
                     } catch {
-                        rollbackImages()
+                        rollbackStagedAssets()
                         return (
                             RelocationResult(
                                 success: false,
@@ -999,6 +1039,7 @@ extension SnippetStore {
                     backupURL: effectiveBackup,
                     message: nil,
                     imageStore: imageStore,
+                    richTextStore: richTextStore,
                     imageMigration: imageResult,
                     migratePackageSidecars: true
                 )
@@ -1012,6 +1053,7 @@ extension SnippetStore {
         materializationTimeout: TimeInterval,
         materializationPollInterval: TimeInterval,
         imageStore: ImageAttachmentStore,
+        richTextStore: RichTextDocumentStore = .shared,
         startUbiquitousDownload: (URL) throws -> Void,
         progress: ((RelocationStage) -> Void)?
     ) -> RelocationResult {
@@ -1138,6 +1180,7 @@ extension SnippetStore {
                 backupURL: localBackup,
                 message: message,
                 imageStore: imageStore,
+                richTextStore: richTextStore,
                 imageMigration: nil,
                 migratePackageSidecars: false
             )
@@ -1329,6 +1372,7 @@ extension SnippetStore {
         backupURL: URL?,
         message: String?,
         imageStore: ImageAttachmentStore,
+        richTextStore: RichTextDocumentStore = .shared,
         imageMigration: ImageAttachmentStore.ImageMigrationResult?,
         migratePackageSidecars: Bool
     ) -> (RelocationResult, (() -> Void)?) {
@@ -1362,9 +1406,10 @@ extension SnippetStore {
         let groupListenersCopy = groupListeners
         lock.unlock()
 
-        // §3.7: images were already staged before commit (or live beside the linked library).
-        // Switch the active image directory without duplicating the migration pass.
+        // §3.7: images and RTFD packages were already staged before commit (or live beside the linked library).
+        // Switch the active directories without duplicating the migration pass.
         imageStore.adoptLibraryLocation(libraryLocation, migratingFrom: nil, migrate: false)
+        richTextStore.adoptLibraryLocation(libraryLocation, migratingFrom: nil, migrate: false)
         if let previousPackageURL,
            previousPackageURL.standardizedFileURL != libraryLocation.packageURL?.standardizedFileURL {
             SecretSyncVault.lock(packageURL: previousPackageURL)
@@ -1391,6 +1436,7 @@ extension SnippetStore {
         }
         if libraryLocation.packageURL != nil, trustworthy, hardFailure() == nil {
             imageStore.prefetchReferencedImages(in: groups)
+            richTextStore.prefetchReferencedPackages(in: groups)
         }
 
         watcher = watcherFactory(fileURL)

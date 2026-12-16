@@ -2,6 +2,7 @@ import AppKit
 import ExpanderEngine
 
 extension SnippetEditorController {
+
     // MARK: Markdown helper bar & live preview
 
     /// Slim Markdown formatting bar revealed inside `editorContainer` whenever `Plain Text` is off.
@@ -69,8 +70,7 @@ extension SnippetEditorController {
     }
 
     private func makeMarkdownIconButton(symbol: String, title: String, action: Selector) -> MarkdownIconButton {
-        let button = MarkdownIconButton(symbol: symbol, title: title, target: self, action: action)
-        return button
+        return MarkdownIconButton(symbol: symbol, title: title, target: self, action: action)
     }
 
     /// Configures accessibility metadata for the sandboxed `WKWebView` Markdown preview container.
@@ -89,7 +89,7 @@ extension SnippetEditorController {
     }
 
     func updateMarkdownBarVisibility() {
-        let showMarkdown = !(plainChip?.isOn ?? true)
+        let showMarkdown = !(plainChip?.isOn ?? true) && !isRichTextMode
         markdownBar?.isHidden = !showMarkdown
         markdownBarRule?.isHidden = !showMarkdown
         markdownBarHeightConstraint?.constant = showMarkdown ? max(28, ThemeEngine.shared.snapshot.scaled(28)) : 0
@@ -106,13 +106,13 @@ extension SnippetEditorController {
     }
 
     func applyMarkdownPreviewVisibility() {
-        let showPreview = isMarkdownPreviewActive && !(plainChip?.isOn ?? true)
+        let showPreview = isMarkdownPreviewActive && !(plainChip?.isOn ?? true) && !isRichTextMode
         markdownPreviewToggle?.isOn = showPreview
         markdownPreviewView.isHidden = !showPreview
         replacementScroll?.isHidden = showPreview
         if showPreview {
             refreshPreview()
-        } else if plainChip?.isOn ?? true {
+        } else if (plainChip?.isOn ?? true) || isRichTextMode {
             markdownPreviewController.tearDown()
         }
         rebuildKeyViewLoop()
@@ -142,7 +142,7 @@ extension SnippetEditorController {
     }
 
     @objc func toggleMarkdownPreview(_ sender: Any?) {
-        guard !(plainChip?.isOn ?? true) else { return }
+        guard !(plainChip?.isOn ?? true), !isRichTextMode else { return }
         isMarkdownPreviewActive.toggle()
         applyMarkdownPreviewVisibility()
         if !isMarkdownPreviewActive {
@@ -157,7 +157,7 @@ extension SnippetEditorController {
     @objc func applyMarkdownList(_ sender: Any?) { applyMarkdownFormat(.list) }
 
     private func applyMarkdownFormat(_ action: MarkdownFormatAction) {
-        guard !hasImage, !isBuiltInAITransform, !(plainChip?.isOn ?? true) else { return }
+        guard !hasImage, !isBuiltInAITransform, !(plainChip?.isOn ?? true), !isRichTextMode else { return }
         let result = MarkdownSyntaxHelper.apply(
             action,
             to: replacementView.string,

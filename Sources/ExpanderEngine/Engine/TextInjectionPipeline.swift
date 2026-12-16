@@ -106,6 +106,7 @@ public final class TextInjectionPipeline {
     private let telemetry: InjectTelemetryLog
     private let policyStore: AppInjectionPolicyStore
     private let imageStore: ImageAttachmentStore
+    private let richTextStore: RichTextDocumentStore
 
     /// §2.4 + §3.1: the undo record, the input revision and the current operation. One owner,
     /// one lock — the pipeline holds none of that state itself.
@@ -185,7 +186,8 @@ public final class TextInjectionPipeline {
         eraser: EraseExecutor = .shared,
         telemetry: InjectTelemetryLog = .shared,
         policyStore: AppInjectionPolicyStore = .shared,
-        imageStore: ImageAttachmentStore = .shared
+        imageStore: ImageAttachmentStore = .shared,
+        richTextStore: RichTextDocumentStore = .shared
     ) {
         self.focusQuery = focusQuery
         self.deliveryTrust = deliveryTrust
@@ -201,6 +203,7 @@ public final class TextInjectionPipeline {
         self.telemetry = telemetry
         self.policyStore = policyStore
         self.imageStore = imageStore
+        self.richTextStore = richTextStore
         self.selectionConfirmer = selectionConfirmer
         self.keepRefusedReplacement = keepRefusedReplacement
     }
@@ -303,6 +306,10 @@ public final class TextInjectionPipeline {
         preResolvedSegments: [ExpansionSegment]? = nil,
         trailingKeys: [String] = [],
         snippetLookup: ((String) -> String?)? = nil,
+        fillValues: [Int: String] = [:],
+        renderContext: MacroRenderContext? = nil,
+        caseShape: TriggerCaseShape = .asWritten,
+        captures: [String: String] = [:],
         secureClipboardPaste: Bool = false,
         eraseCaretVouched: Bool = true,
         shouldContinue: @escaping @Sendable () -> Bool = { true },
@@ -329,7 +336,8 @@ public final class TextInjectionPipeline {
             preResolvedCursorOffset: preResolvedCursorOffset,
             preResolvedLiteralRanges: preResolvedLiteralRanges,
             preResolvedSegments: preResolvedSegments, trailingKeys: trailingKeys,
-            snippetLookup: snippetLookup, secureClipboardPaste: secureClipboardPaste,
+            snippetLookup: snippetLookup, fillValues: fillValues, renderContext: renderContext,
+            caseShape: caseShape, captures: captures, secureClipboardPaste: secureClipboardPaste,
             eraseCaretVouched: eraseCaretVouched, shouldContinue: shouldContinue, targetFocus: targetFocus,
             replacingSelection: replacingSelection,
             replayKeptDelimiter: replayKeptDelimiter,
@@ -354,6 +362,10 @@ public final class TextInjectionPipeline {
         preResolvedSegments: [ExpansionSegment]? = nil,
         trailingKeys: [String] = [],
         snippetLookup: ((String) -> String?)? = nil,
+        fillValues: [Int: String] = [:],
+        renderContext: MacroRenderContext? = nil,
+        caseShape: TriggerCaseShape = .asWritten,
+        captures: [String: String] = [:],
         secureClipboardPaste: Bool = false,
         eraseCaretVouched: Bool = true,
         shouldContinue: @escaping @Sendable () -> Bool = { true },
@@ -412,6 +424,10 @@ public final class TextInjectionPipeline {
                 preResolvedSegments: preResolvedSegments,
                 trailingKeys: trailingKeys,
                 snippetLookup: snippetLookup,
+                fillValues: fillValues,
+                renderContext: renderContext,
+                caseShape: caseShape,
+                captures: captures,
                 secureClipboardPaste: secureClipboardPaste,
                 eraseCaretVouched: eraseCaretVouched,
                 operation: operation, inputRevision: revision, target: target, purpose: purpose,
@@ -1255,6 +1271,10 @@ public final class TextInjectionPipeline {
         let preResolvedSegments: [ExpansionSegment]?
         let trailingKeys: [String]
         let snippetLookup: ((String) -> String?)?
+        let fillValues: [Int: String]
+        let renderContext: MacroRenderContext?
+        let caseShape: TriggerCaseShape
+        let captures: [String: String]
         let secureClipboardPaste: Bool
         /// False when the caller cannot promise the caret still sits immediately after
         /// `erasePlan.expectedText`. The expand path can (the tap just watched the trigger keys
@@ -1301,7 +1321,8 @@ public final class TextInjectionPipeline {
                 preResolvedCursorOffset: preResolvedCursorOffset,
                 preResolvedLiteralRanges: preResolvedLiteralRanges,
                 preResolvedSegments: preResolvedSegments, trailingKeys: trailingKeys,
-                snippetLookup: snippetLookup, secureClipboardPaste: secureClipboardPaste,
+                snippetLookup: snippetLookup, fillValues: fillValues, renderContext: renderContext,
+                caseShape: caseShape, captures: captures, secureClipboardPaste: secureClipboardPaste,
                 eraseCaretVouched: eraseCaretVouched, operation: operation,
                 inputRevision: inputRevision, target: newTarget, purpose: purpose,
                 replacing: newReplacing, replacesSelection: replacesSelection,
@@ -1376,6 +1397,10 @@ public final class TextInjectionPipeline {
         var preResolvedSegments: [ExpansionSegment]? { request.preResolvedSegments }
         var trailingKeys: [String] { request.trailingKeys }
         var snippetLookup: ((String) -> String?)? { request.snippetLookup }
+        var fillValues: [Int: String] { request.fillValues }
+        var renderContext: MacroRenderContext? { request.renderContext }
+        var caseShape: TriggerCaseShape { request.caseShape }
+        var captures: [String: String] { request.captures }
         var eraseCaretVouched: Bool { request.eraseCaretVouched }
         var operation: InjectCompletionGuard { request.operation }
         var inputRevision: UInt64 { request.inputRevision }
@@ -1546,6 +1571,10 @@ public final class TextInjectionPipeline {
                 preResolvedSegments: request.preResolvedSegments,
                 trailingKeys: request.trailingKeys,
                 snippetLookup: request.snippetLookup,
+                fillValues: request.fillValues,
+                renderContext: request.renderContext,
+                caseShape: request.caseShape,
+                captures: request.captures,
                 focus: .resolved(element),
                 replacesSelection: request.replacesSelection,
                 shouldContinue: { self.operationIsCurrent(operation, revision: revision, target: target, allowSecureInput: true) },
@@ -2659,6 +2688,73 @@ public final class TextInjectionPipeline {
         let swallowed = context.swallowed
         // Snapshot clipboard before any paste mutate when macros need it.
         let clipboardArg = context.clipboardOverride
+
+        if context.snippet.isRTFDFormatted {
+            guard let attributed = richTextStore.loadAttributedString(path: context.snippet.rtfdPath) else {
+                refuseInject(
+                    "Rich-text attachment missing or unreadable",
+                    path: "rtfdLoad",
+                    swallowed: swallowed,
+                    completion: completion
+                )
+                return nil
+            }
+            context.trace?.beginRTFCompile()
+            let compiled = RTFDRichTextCompiler.compile(
+                attributedString: attributed,
+                fillValues: context.fillValues,
+                lookup: context.snippetLookup ?? { _ in nil },
+                clipboardText: clipboardArg,
+                context: context.renderContext,
+                caseShape: context.caseShape,
+                captures: context.captures
+            )
+            context.trace?.endRTFCompile()
+            if let failure = compiled.failure {
+                refuseInject(failure.message, path: "macroPreparation", swallowed: swallowed, completion: completion)
+                return nil
+            }
+            if compiled.needsFillIn {
+                refuseInject(
+                    "Fill-in required — present FillInPanel before inject",
+                    path: "fillInRequired",
+                    swallowed: swallowed,
+                    completion: completion
+                )
+                return nil
+            }
+            if compiled.hasInlineKey {
+                refuseInject(
+                    Self.inlineKeyRefusalMessage,
+                    path: InjectRefusalKind.inlineKeyRefusalPath,
+                    swallowed: swallowed,
+                    completion: completion
+                )
+                return nil
+            }
+            let forcePlainText = policyStore.resolvedPolicy(for: context.frontBundleID).forcePlainText
+            let isEmptyRTFD = (forcePlainText || compiled.attributedString.length == 0)
+                && InjectionPlanner.emptyExpansionDecision(
+                    text: compiled.plainText,
+                    cursorOffset: compiled.cursorOffset
+                ) == .refuse
+            if isEmptyRTFD {
+                refuseInject(
+                    "Expansion resolved to empty text — leaving the trigger in place",
+                    path: "emptyExpansion",
+                    swallowed: swallowed,
+                    completion: completion
+                )
+                return nil
+            }
+            return ResolvedText(
+                text: compiled.plainText,
+                cursorOffset: compiled.cursorOffset,
+                trailingKeys: compiled.trailingKeys,
+                richRepresentations: forcePlainText ? [] : compiled.richRepresentations
+            )
+        }
+
         let cursorOffset: Int?
         let textToInject: String
         let keysToPress: [String]
@@ -3247,6 +3343,10 @@ public final class TextInjectionPipeline {
         preResolvedSegments: [ExpansionSegment]? = nil,
         trailingKeys: [String],
         snippetLookup: ((String) -> String?)?,
+        fillValues: [Int: String] = [:],
+        renderContext: MacroRenderContext? = nil,
+        caseShape: TriggerCaseShape = .asWritten,
+        captures: [String: String] = [:],
         focus: FocusedElementSource,
         replacesSelection: Bool,
         shouldContinue: @escaping () -> Bool,
@@ -3340,7 +3440,52 @@ public final class TextInjectionPipeline {
 
         let textToInject: String
         let richRepresentations: [(NSPasteboard.PasteboardType, Data)]
-        if snippet.isMarkdownFormatted {
+        if snippet.isRTFDFormatted {
+            guard let attributed = richTextStore.loadAttributedString(path: snippet.rtfdPath) else {
+                refuseInject(
+                    "Rich-text attachment missing or unreadable",
+                    path: "rtfdLoad",
+                    swallowed: swallowed,
+                    completion: completion
+                )
+                return
+            }
+            let compiled = RTFDRichTextCompiler.compile(
+                attributedString: attributed,
+                fillValues: fillValues,
+                lookup: snippetLookup ?? { _ in nil },
+                clipboardText: clipboardArg,
+                context: renderContext,
+                caseShape: caseShape,
+                captures: captures
+            )
+            if let failure = compiled.failure {
+                refuseInject(failure.message, path: "macroPreparation", swallowed: swallowed, completion: completion)
+                return
+            }
+            if compiled.needsFillIn {
+                refuseInject(
+                    "Fill-in required — present FillInPanel before inject",
+                    path: "secureClipboardPaste",
+                    swallowed: swallowed,
+                    completion: completion
+                )
+                return
+            }
+            if compiled.hasInlineKey {
+                refuseInject(
+                    Self.inlineKeyRefusalMessage,
+                    path: InjectRefusalKind.inlineKeyRefusalPath,
+                    swallowed: swallowed,
+                    completion: completion
+                )
+                return
+            }
+            textToInject = compiled.plainText
+            richRepresentations = policyStore.resolvedPolicy(for: frontBundleID).forcePlainText
+                ? []
+                : compiled.richRepresentations
+        } else if snippet.isMarkdownFormatted {
             if policyStore.resolvedPolicy(for: frontBundleID).forcePlainText {
                 textToInject = MarkdownRichTextCompiler.compilePlainText(
                     rawTextToInject,

@@ -428,7 +428,9 @@ public enum SnippetImporter {
         /// True when this plan was assembled from multiple selected import sources.
         public let isBatchImport: Bool
         private let stagedAttachments: [StagedAttachment]
+        private let stagedRichTextDocuments: [StagedRichTextDocument]
         private let imageStore: ImageAttachmentStore
+        private let richTextStore: RichTextDocumentStore
 
         public var kind: SourceKind { result.kind }
         public var groups: [SnippetGroup] { result.groups }
@@ -464,7 +466,9 @@ public enum SnippetImporter {
         fileprivate init(
             result: ImportResult,
             stagedAttachments: [StagedAttachment] = [],
+            stagedRichTextDocuments: [StagedRichTextDocument] = [],
             imageStore: ImageAttachmentStore = .shared,
+            richTextStore: RichTextDocumentStore = .shared,
             restoreMutedApps: Bool = false,
             restorePreferences: Bool = false,
             restoreInjectionPolicies: Bool = false,
@@ -493,7 +497,9 @@ public enum SnippetImporter {
             self.restoreInjectionPolicies = restoreInjectionPolicies
             self.isBatchImport = isBatchImport
             self.stagedAttachments = stagedAttachments
+            self.stagedRichTextDocuments = stagedRichTextDocuments
             self.imageStore = imageStore
+            self.richTextStore = richTextStore
         }
 
         public static func == (lhs: ImportPlan, rhs: ImportPlan) -> Bool {
@@ -503,6 +509,7 @@ public enum SnippetImporter {
                 && lhs.restoreInjectionPolicies == rhs.restoreInjectionPolicies
                 && lhs.isBatchImport == rhs.isBatchImport
                 && lhs.stagedAttachments == rhs.stagedAttachments
+                && lhs.stagedRichTextDocuments == rhs.stagedRichTextDocuments
         }
 
         /// Returns a copy of this plan with explicit sidecar restoration selections.
@@ -514,7 +521,9 @@ public enum SnippetImporter {
             ImportPlan(
                 result: result,
                 stagedAttachments: stagedAttachments,
+                stagedRichTextDocuments: stagedRichTextDocuments,
                 imageStore: imageStore,
+                richTextStore: richTextStore,
                 restoreMutedApps: mutedApps && hasMutedAppsSidecar,
                 restorePreferences: preferences && hasPreferencesSidecar,
                 restoreInjectionPolicies: injectionPolicies && hasInjectionPoliciesSidecar,
@@ -585,7 +594,9 @@ public enum SnippetImporter {
                 return ImportPlan(
                     result: result,
                     stagedAttachments: stagedAttachments,
+                    stagedRichTextDocuments: stagedRichTextDocuments,
                     imageStore: imageStore,
+                    richTextStore: richTextStore,
                     restoreMutedApps: nextRestoreMutedApps,
                     restorePreferences: nextRestorePreferences,
                     restoreInjectionPolicies: nextRestoreInjectionPolicies,
@@ -717,6 +728,12 @@ public enum SnippetImporter {
                 updatedGroups.flatMap(\.snippets).map(\.imagePath).filter { !$0.isEmpty }
             )
             let keptAttachments = stagedAttachments.filter { remainingTokens.contains($0.token) }
+            let remainingRTFDTokens = Set(
+                updatedGroups.flatMap(\.snippets).map(\.rtfdPath).filter { !$0.isEmpty }
+            )
+            let keptRichTextDocuments = stagedRichTextDocuments.filter {
+                remainingRTFDTokens.contains($0.token)
+            }
 
             var updatedDiagnostics: [ImportDiagnostic] = []
             for diagnostic in result.diagnostics {
@@ -768,7 +785,9 @@ public enum SnippetImporter {
             return ImportPlan(
                 result: updatedResult,
                 stagedAttachments: keptAttachments,
+                stagedRichTextDocuments: keptRichTextDocuments,
                 imageStore: imageStore,
+                richTextStore: richTextStore,
                 restoreMutedApps: nextRestoreMutedApps,
                 restorePreferences: nextRestorePreferences,
                 restoreInjectionPolicies: nextRestoreInjectionPolicies,
@@ -780,18 +799,39 @@ public enum SnippetImporter {
         /// attempt is returned to the caller so a refused library save can undo
         /// the promotion without touching pre-existing attachments.
         internal func materializeAttachments() throws -> MaterializedImport {
-            guard !stagedAttachments.isEmpty else {
-                return MaterializedImport(result: result, writtenPaths: [], imageStore: imageStore)
+            guard !stagedAttachments.isEmpty || !stagedRichTextDocuments.isEmpty else {
+                return MaterializedImport(
+                    result: result,
+                    writtenPaths: [],
+                    writtenRTFDPaths: [],
+                    imageStore: imageStore,
+                    richTextStore: richTextStore
+                )
             }
-            let promoted = try SnippetImporter.materializeAttachments(
+            let promotedImages = try SnippetImporter.materializeAttachments(
                 in: result.groups,
                 attachments: stagedAttachments,
                 imageStore: imageStore
             )
+            let promotedRTFD: (groups: [SnippetGroup], writtenPaths: [String])
+            do {
+                promotedRTFD = try SnippetImporter.materializeRichTextDocuments(
+                    in: promotedImages.groups,
+                    documents: stagedRichTextDocuments,
+                    richTextStore: richTextStore
+                )
+            } catch {
+                let cleanup = SnippetImporter.cleanupAttachments(
+                    promotedImages.writtenPaths,
+                    imageStore: imageStore
+                )
+                SnippetImporter.logIncompleteAttachmentCleanup(cleanup)
+                throw error
+            }
             let materializedResult = ImportResult(
                 kind: result.kind,
-                groups: promoted.groups,
-                snippetCount: promoted.groups.reduce(0) { $0 + $1.snippets.count },
+                groups: promotedRTFD.groups,
+                snippetCount: promotedRTFD.groups.reduce(0) { $0 + $1.snippets.count },
                 imageCount: result.imageCount,
                 sourcePath: result.sourcePath,
                 notes: result.notes,
@@ -805,8 +845,10 @@ public enum SnippetImporter {
             )
             return MaterializedImport(
                 result: materializedResult,
-                writtenPaths: promoted.writtenPaths,
-                imageStore: imageStore
+                writtenPaths: promotedImages.writtenPaths,
+                writtenRTFDPaths: promotedRTFD.writtenPaths,
+                imageStore: imageStore,
+                richTextStore: richTextStore
             )
         }
     }
@@ -854,25 +896,46 @@ public enum SnippetImporter {
         let image: ImageAttachmentStore.PreparedImage
     }
 
+    internal struct StagedRichTextDocument: Equatable {
+        let token: String
+        let document: RichTextDocumentStore.PreparedDocument
+    }
+
     internal struct MaterializedImport {
         let result: ImportResult
         let writtenPaths: [String]
+        let writtenRTFDPaths: [String]
         let imageStore: ImageAttachmentStore
+        let richTextStore: RichTextDocumentStore
 
         @discardableResult
         func rollbackAll() -> AttachmentCleanupSummary {
-            let summary = SnippetImporter.cleanupAttachments(writtenPaths, imageStore: imageStore)
-            SnippetImporter.logIncompleteAttachmentCleanup(summary)
-            return summary
+            let imageSummary = SnippetImporter.cleanupAttachments(writtenPaths, imageStore: imageStore)
+            let rtfdSummary = SnippetImporter.cleanupRichTextDocuments(writtenRTFDPaths, richTextStore: richTextStore)
+            let combined = AttachmentCleanupSummary(
+                attempted: imageSummary.attempted + rtfdSummary.attempted,
+                removed: imageSummary.removed + rtfdSummary.removed,
+                failed: imageSummary.failed + rtfdSummary.failed
+            )
+            SnippetImporter.logIncompleteAttachmentCleanup(combined)
+            return combined
         }
 
         @discardableResult
         func removeUnreferenced(from groups: [SnippetGroup]) -> AttachmentCleanupSummary {
-            let referenced = Set(groups.flatMap(\.snippets).map(\.imagePath))
-            let unreferenced = writtenPaths.filter { !referenced.contains($0) }
-            let summary = SnippetImporter.cleanupAttachments(unreferenced, imageStore: imageStore)
-            SnippetImporter.logIncompleteAttachmentCleanup(summary)
-            return summary
+            let referencedImages = Set(groups.flatMap(\.snippets).map(\.imagePath))
+            let unreferencedImages = writtenPaths.filter { !referencedImages.contains($0) }
+            let referencedRTFD = Set(groups.flatMap(\.snippets).map(\.rtfdPath))
+            let unreferencedRTFD = writtenRTFDPaths.filter { !referencedRTFD.contains($0) }
+            let imageSummary = SnippetImporter.cleanupAttachments(unreferencedImages, imageStore: imageStore)
+            let rtfdSummary = SnippetImporter.cleanupRichTextDocuments(unreferencedRTFD, richTextStore: richTextStore)
+            let combined = AttachmentCleanupSummary(
+                attempted: imageSummary.attempted + rtfdSummary.attempted,
+                removed: imageSummary.removed + rtfdSummary.removed,
+                failed: imageSummary.failed + rtfdSummary.failed
+            )
+            SnippetImporter.logIncompleteAttachmentCleanup(combined)
+            return combined
         }
     }
 
@@ -894,6 +957,25 @@ public enum SnippetImporter {
         var failed = 0
         for path in paths {
             switch imageStore.deleteImageReportingResult(path: path) {
+            case .removed: removed += 1
+            case .failed: failed += 1
+            }
+        }
+        return AttachmentCleanupSummary(
+            attempted: paths.count,
+            removed: removed,
+            failed: failed
+        )
+    }
+
+    private static func cleanupRichTextDocuments(
+        _ paths: [String],
+        richTextStore: RichTextDocumentStore
+    ) -> AttachmentCleanupSummary {
+        var removed = 0
+        var failed = 0
+        for path in paths {
+            switch richTextStore.deletePackageReportingResult(path: path) {
             case .removed: removed += 1
             case .failed: failed += 1
             }
@@ -939,6 +1021,38 @@ public enum SnippetImporter {
                 let token = groups[groupIndex].snippets[snippetIndex].imagePath
                 if let storedName = namesByToken[token] {
                     groups[groupIndex].snippets[snippetIndex].imagePath = storedName
+                }
+            }
+        }
+        return (groups, writtenPaths)
+    }
+
+    internal static func materializeRichTextDocuments(
+        in sourceGroups: [SnippetGroup],
+        documents: [StagedRichTextDocument],
+        richTextStore: RichTextDocumentStore
+    ) throws -> (groups: [SnippetGroup], writtenPaths: [String]) {
+        guard !documents.isEmpty else { return (sourceGroups, []) }
+        var namesByToken: [String: String] = [:]
+        var writtenPaths: [String] = []
+        do {
+            for staged in documents {
+                let storedName = try richTextStore.save(prepared: staged.document)
+                namesByToken[staged.token] = storedName
+                writtenPaths.append(storedName)
+            }
+        } catch {
+            let cleanup = cleanupRichTextDocuments(writtenPaths, richTextStore: richTextStore)
+            logIncompleteAttachmentCleanup(cleanup)
+            throw ImportError.attachmentCommitFailed
+        }
+
+        var groups = sourceGroups
+        for groupIndex in groups.indices {
+            for snippetIndex in groups[groupIndex].snippets.indices {
+                let token = groups[groupIndex].snippets[snippetIndex].rtfdPath
+                if let storedName = namesByToken[token] {
+                    groups[groupIndex].snippets[snippetIndex].rtfdPath = storedName
                 }
             }
         }
@@ -1228,12 +1342,14 @@ public enum SnippetImporter {
         from url: URL,
         existingGroups: [SnippetGroup] = [],
         imageStore: ImageAttachmentStore = .shared,
+        richTextStore: RichTextDocumentStore = .shared,
         limits: ResourceLimits = .production
     ) throws -> ImportPlan {
         let budget = ResourceBudget(limits: limits)
         let parsed = try parseImport(
             from: url,
             imageStore: imageStore,
+            richTextStore: richTextStore,
             budget: budget,
             stageAttachments: true
         )
@@ -1244,7 +1360,9 @@ public enum SnippetImporter {
         let plan = ImportPlan(
             result: validated,
             stagedAttachments: parsed.stagedAttachments,
-            imageStore: imageStore
+            stagedRichTextDocuments: parsed.stagedRichTextDocuments,
+            imageStore: imageStore,
+            richTextStore: richTextStore
         )
         guard plan.snippetCount > 0 else {
             throw ImportError.noImportableSnippets(validated.sourcePath)
@@ -1260,6 +1378,7 @@ public enum SnippetImporter {
         from urls: [URL],
         existingGroups: [SnippetGroup] = [],
         imageStore: ImageAttachmentStore = .shared,
+        richTextStore: RichTextDocumentStore = .shared,
         limits: ResourceLimits = .production
     ) throws -> ImportPlan {
         guard !urls.isEmpty else {
@@ -1270,6 +1389,7 @@ public enum SnippetImporter {
                 from: single,
                 existingGroups: existingGroups,
                 imageStore: imageStore,
+                richTextStore: richTextStore,
                 limits: limits
             )
         }
@@ -1279,6 +1399,7 @@ public enum SnippetImporter {
         var combinedNotes: [ImportNote] = []
         var combinedDiagnostics: [ImportDiagnostic] = []
         var combinedAttachments: [StagedAttachment] = []
+        var combinedRichTextDocuments: [StagedRichTextDocument] = []
         var combinedAppRuleProposals: [AppRuleProposal] = []
         var combinedImageCount = 0
         var combinedSkippedOversized = 0
@@ -1295,6 +1416,7 @@ public enum SnippetImporter {
                 let parsed = try parseImport(
                     from: url,
                     imageStore: imageStore,
+                    richTextStore: richTextStore,
                     budget: budget,
                     stageAttachments: true
                 )
@@ -1306,6 +1428,7 @@ public enum SnippetImporter {
                 combinedNotes.append(contentsOf: parsed.result.notes)
                 combinedDiagnostics.append(contentsOf: parsed.result.diagnostics)
                 combinedAttachments.append(contentsOf: parsed.stagedAttachments)
+                combinedRichTextDocuments.append(contentsOf: parsed.stagedRichTextDocuments)
                 combinedAppRuleProposals.append(contentsOf: parsed.result.appRuleProposals)
                 combinedImageCount += parsed.result.imageCount
                 combinedSkippedOversized += parsed.result.skippedOversized
@@ -1367,7 +1490,9 @@ public enum SnippetImporter {
         let plan = ImportPlan(
             result: validated,
             stagedAttachments: combinedAttachments,
+            stagedRichTextDocuments: combinedRichTextDocuments,
             imageStore: imageStore,
+            richTextStore: richTextStore,
             isBatchImport: true
         )
         guard plan.snippetCount > 0 else {
@@ -1589,12 +1714,14 @@ public enum SnippetImporter {
     public static func importFrom(
         _ url: URL,
         imageStore: ImageAttachmentStore = .shared,
+        richTextStore: RichTextDocumentStore = .shared,
         limits: ResourceLimits = .production
     ) throws -> ImportResult {
         let budget = ResourceBudget(limits: limits)
         return try parseImport(
             from: url,
             imageStore: imageStore,
+            richTextStore: richTextStore,
             budget: budget,
             stageAttachments: false
         ).result
@@ -1605,16 +1732,26 @@ public enum SnippetImporter {
     private static func parseImport(
         from url: URL,
         imageStore: ImageAttachmentStore,
+        richTextStore: RichTextDocumentStore,
         budget: ResourceBudget,
         stageAttachments: Bool
-    ) throws -> (result: ImportResult, stagedAttachments: [StagedAttachment]) {
+    ) throws -> (
+        result: ImportResult,
+        stagedAttachments: [StagedAttachment],
+        stagedRichTextDocuments: [StagedRichTextDocument]
+    ) {
         let parsed = try parseImportSource(
             from: url,
             imageStore: imageStore,
+            richTextStore: richTextStore,
             budget: budget,
             stageAttachments: stageAttachments
         )
-        return (addingKeyMacroDiagnostics(to: parsed.result), parsed.stagedAttachments)
+        return (
+            addingKeyMacroDiagnostics(to: parsed.result),
+            parsed.stagedAttachments,
+            parsed.stagedRichTextDocuments
+        )
     }
 
     /// The import-time warning for snippets whose `%key:` macros will not all run. An inline key
@@ -1857,9 +1994,14 @@ public enum SnippetImporter {
     private static func parseImportSource(
         from url: URL,
         imageStore: ImageAttachmentStore,
+        richTextStore: RichTextDocumentStore,
         budget: ResourceBudget,
         stageAttachments: Bool
-    ) throws -> (result: ImportResult, stagedAttachments: [StagedAttachment]) {
+    ) throws -> (
+        result: ImportResult,
+        stagedAttachments: [StagedAttachment],
+        stagedRichTextDocuments: [StagedRichTextDocument]
+    ) {
         let fm = FileManager.default
         guard fm.fileExists(atPath: url.path) else {
             throw ImportError.pathNotFound(url.path)
@@ -1873,8 +2015,10 @@ public enum SnippetImporter {
             let result = try TEImporter.importFolder(
                 url,
                 imageStore: imageStore,
+                richTextStore: richTextStore,
                 budget: budget,
-                stageAttachments: stageAttachments
+                stageAttachments: stageAttachments,
+                stageRichTextDocuments: stageAttachments
             )
             var notes: [ImportNote] = []
             if result.imageCount > 0 {
@@ -1899,7 +2043,7 @@ public enum SnippetImporter {
                 notes: notes,
                 diagnostics: result.diagnostics,
                 skippedOversized: result.skippedOversized
-            ), result.stagedAttachments)
+            ), result.stagedAttachments, result.stagedRichTextDocuments)
 
         case .espanso:
             let result = try EspansoImporter.importFrom(
@@ -1929,7 +2073,7 @@ public enum SnippetImporter {
                 diagnostics: result.diagnostics,
                 skippedOversized: result.skippedOversized,
                 appRuleProposals: result.appRuleProposals
-            ), result.stagedAttachments)
+            ), result.stagedAttachments, [])
 
         case .typinator:
             let result = try TypinatorImporter.importSource(url, budget: budget)
@@ -2011,7 +2155,7 @@ public enum SnippetImporter {
                 preferences: result.preferences,
                 injectionPolicies: result.injectionPolicies,
                 hasEncryptedSyncVault: hasEncryptedSyncVault
-            ), result.stagedAttachments)
+            ), result.stagedAttachments, [])
 
         case .devTypeArchive:
             let result = try DevTypeArchiveImporter.importArchive(
@@ -2034,7 +2178,7 @@ public enum SnippetImporter {
                 notes: notes,
                 diagnostics: result.diagnostics,
                 skippedOversized: result.skippedOversized
-            ), result.stagedAttachments)
+            ), result.stagedAttachments, [])
 
         case .devTypeJSON:
             let result = try DevTypeJSONImporter.importFile(url, budget: budget)
@@ -2048,7 +2192,7 @@ public enum SnippetImporter {
                 notes: notes,
                 diagnostics: result.diagnostics,
                 skippedOversized: result.skippedOversized
-            ), [])
+            ), [], [])
 
         case .raycastJSON:
             let result = try RaycastJSONImporter.importFile(url, budget: budget)
@@ -2062,7 +2206,7 @@ public enum SnippetImporter {
                 notes: notes,
                 diagnostics: result.diagnostics,
                 skippedOversized: result.skippedOversized
-            ), [])
+            ), [], [])
 
         case .csv:
             let result = try CSVImporter.importFile(url, budget: budget)
@@ -2076,7 +2220,7 @@ public enum SnippetImporter {
                 notes: notes,
                 diagnostics: result.diagnostics,
                 skippedOversized: result.skippedOversized
-            ), [])
+            ), [], [])
 
         case .alfred:
             let result = try AlfredImporter.importArchive(url, budget: budget)
@@ -2090,11 +2234,11 @@ public enum SnippetImporter {
                 notes: notes,
                 diagnostics: result.diagnostics,
                 skippedOversized: result.skippedOversized
-            ), [])
+            ), [], [])
 
         case .macOSTextReplacement:
             let result = try MacOSTextReplacementImporter.importFile(url, budget: budget)
-            return (makeMacOSTextReplacementImportResult(from: result), [])
+            return (makeMacOSTextReplacementImportResult(from: result), [], [])
         case .batch:
             throw ImportError.unrecognizedSource(url.path)
         }
