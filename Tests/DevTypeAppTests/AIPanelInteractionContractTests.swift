@@ -1148,6 +1148,9 @@ final class AIPanelInteractionContractTests: XCTestCase {
             XCTAssertTrue(AIUndoStore.hasUndo)
             AISandboxSheet.dismiss()
             XCTAssertFalse(AIUndoStore.hasUndo)
+            // Let the dismissal's queued main-run-loop work (window close, focus hand-off,
+            // announcements) finish; a leak is a retain that survives it, not one pending in it.
+            spin(0.1)
         }
         XCTAssertNil(weakSheet, "Closing AISandboxSheet must not retain the controller via AIUndoStore")
     }
