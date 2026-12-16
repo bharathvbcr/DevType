@@ -641,9 +641,11 @@ final class AIPreviewPanelPresentationTests: XCTestCase {
         let loc = LocalizationManager.shared
         var announcements: [String] = []
 
+        // A model-backed kind: .removeMarkdown runs AILocalTransform and never calls the runner,
+        // which would leave the result identical to the input and the diff unavailable.
         AIPreviewPanel.present(
             input: "The quick brown fox jumps over the lazy dog",
-            kind: .removeMarkdown,
+            kind: .rewrite,
             sourceApp: nil,
             clipboardWriter: { _ in true },
             onReplace: { _, _ in XCTFail("Presenting a preview must never replace on its own") },
