@@ -1742,6 +1742,9 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
             backing: .buffered,
             defer: false
         )
+        // The callers close this window in a defer; a Swift-owned NSWindow must not also be
+        // released by AppKit on close, or the test's autorelease pool over-releases it.
+        window.isReleasedWhenClosed = false
         window.contentViewController = controller
         window.layoutIfNeeded()
         controller.attachFocusManager(to: window)
@@ -1816,6 +1819,7 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
         )
         window.contentViewController = inspector
         window.layoutIfNeeded()
+        window.isReleasedWhenClosed = false
         defer { window.close() }
 
         let snippet = SnippetModel(title: "Alpha", triggerKeyword: ";a", replacementText: "Original")
@@ -1951,6 +1955,7 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
         window.contentViewController = inspector
         window.makeKeyAndOrderFront(nil)
         window.layoutIfNeeded()
+        window.isReleasedWhenClosed = false
         defer { window.close() }
 
         let snippetA = SnippetModel(title: "Alpha", triggerKeyword: ";a", replacementText: "Body A")
