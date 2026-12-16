@@ -78,13 +78,27 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     private let openSettingsHandler: ((PermissionKind) -> Void)?
     private let settingsDeepLinker: SettingsDeepLinker
     private let relaunchHandler: (() -> Bool)?
+    private let relaunchURLHandler: ((URL) -> Bool)?
     private let requestPermissionHandler: ((PermissionKind) -> Void)?
+    private let bundleURLProvider: () -> URL
+    private let bundleInstallStateProvider: (() -> BundleInstallState)?
+    private let siblingPathsProvider: () -> [String]
+    private let bundleRelocator: AppBundleRelocator
+    private let relocateExecutor: (
+        AppBundleRelocator.Plan,
+        Bool,
+        @escaping (Result<URL, AppBundleRelocator.RelocationError>) -> Void
+    ) -> Void
+    private let revealInFinderHandler: (URL) -> Void
+    private let replaceConfirmationPresenter: ((NSWindow?, NSAlert, @escaping (NSApplication.ModalResponse) -> Void) -> Void)?
     private let requestSettleInterval: TimeInterval
     private let isTerminatingProvider: () -> Bool
     private let closeSheetPresenter: ((NSWindow, NSAlert, @escaping (NSApplication.ModalResponse) -> Void) -> Void)?
     private let defaults: UserDefaults
     private var allowProgrammaticWindowClose = false
     private var isPresentingCloseSheet = false
+    private var isRelocatingBundle = false
+    private var showRevealInFinderOnWelcome = false
     private var step: Step = .welcome
     private var lastObservedSnapshot: PermissionSnapshot
     /// Set when the user navigates backwards with `backAction()` so live refresh / app activation
@@ -221,7 +235,19 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         openSettingsHandler: ((PermissionKind) -> Void)? = nil,
         settingsDeepLinker: SettingsDeepLinker = .shared,
         relaunchHandler: (() -> Bool)? = nil,
+        relaunchURLHandler: ((URL) -> Bool)? = nil,
         requestPermissionHandler: ((PermissionKind) -> Void)? = nil,
+        bundleURLProvider: @escaping () -> URL = { Bundle.main.bundleURL },
+        bundleInstallStateProvider: (() -> BundleInstallState)? = nil,
+        siblingPathsProvider: @escaping () -> [String] = { ProcessIdentity.shared.siblingPaths() },
+        bundleRelocator: AppBundleRelocator = AppBundleRelocator(),
+        relocateExecutor: ((
+            AppBundleRelocator.Plan,
+            Bool,
+            @escaping (Result<URL, AppBundleRelocator.RelocationError>) -> Void
+        ) -> Void)? = nil,
+        revealInFinderHandler: @escaping (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) },
+        replaceConfirmationPresenter: ((NSWindow?, NSAlert, @escaping (NSApplication.ModalResponse) -> Void) -> Void)? = nil,
         dragCompanion: PermissionDragCompanionController? = nil,
         workspaceNotificationCenter: NotificationCenter = NSWorkspace.shared.notificationCenter,
         requestSettleInterval: TimeInterval = PermissionOnboardingController.requestSettleInterval,
@@ -239,7 +265,21 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         self.openSettingsHandler = openSettingsHandler
         self.settingsDeepLinker = settingsDeepLinker
         self.relaunchHandler = relaunchHandler
+        self.relaunchURLHandler = relaunchURLHandler
         self.requestPermissionHandler = requestPermissionHandler
+        self.bundleURLProvider = bundleURLProvider
+        self.bundleInstallStateProvider = bundleInstallStateProvider
+        self.siblingPathsProvider = siblingPathsProvider
+        self.bundleRelocator = bundleRelocator
+        self.relocateExecutor = relocateExecutor ?? { plan, replaceExisting, completion in
+            bundleRelocator.relocateAsync(
+                plan: plan,
+                replaceExisting: replaceExisting,
+                completion: completion
+            )
+        }
+        self.revealInFinderHandler = revealInFinderHandler
+        self.replaceConfirmationPresenter = replaceConfirmationPresenter
         self.requestSettleInterval = requestSettleInterval
         self.isTerminatingProvider = isTerminatingProvider
         self.closeSheetPresenter = closeSheetPresenter
@@ -632,6 +672,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         transientHint = nil
         didAttemptInputMonitoringRequest = false
         didAttemptAccessibilityRequest = false
+        showRevealInFinderOnWelcome = false
         let snapshot = permissionSnapshotProvider()
         lastObservedSnapshot = snapshot
         step = Self.nextActionableStep(after: nil, snapshot: snapshot)
@@ -745,6 +786,11 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         return true
     }
 
+    private func currentBundleInstallState() -> BundleInstallState {
+        bundleInstallStateProvider?()
+            ?? ProcessIdentity.classifyBundleInstallState(bundlePath: bundleURLProvider().path)
+    }
+
     /// Fingerprint of everything `render()` branches on.
     private func currentRenderSignature(snapshot: PermissionSnapshot? = nil) -> String {
         let resolved = snapshot ?? permissionSnapshotProvider()
@@ -758,7 +804,9 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
             String(ProcessIdentity.shared.cachedDevelopmentBundlePresent),
             String(requestInFlight),
             String(didAttemptInputMonitoringRequest),
-            String(didAttemptAccessibilityRequest)
+            String(didAttemptAccessibilityRequest),
+            String(isRelocatingBundle),
+            String(showRevealInFinderOnWelcome)
         ].joined(separator: "|")
     }
 
@@ -829,7 +877,9 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         updateTroubleshootingDisclosure()
 
         let identity = ProcessIdentity.shared
-        let siblings = identity.siblingPaths()
+        let appPath = bundleURLProvider().path
+        let bundleInstallState = currentBundleInstallState()
+        let siblings = siblingPathsProvider()
         let appsExists = FileManager.default.fileExists(atPath: ProcessIdentity.preferredInstalledAppPath)
         // Include on-disk `.build/DevType.app` even when that copy is not running. Read from the
         // async cache — resolving it here would spawn `mdfind` on the main thread on every render.
@@ -839,9 +889,14 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
             ? (cdHash ?? loc.s("onboarding.identity.unavailable"))
             : loc.s("onboarding.identity.loading")
 
-        let unpackagedWarning = permissionCopy.unpackagedBinaryWarning(bundlePath: identity.bundlePath)
+        let unpackagedWarning: String? = bundleInstallState == .unpackaged
+            ? permissionCopy.unpackagedBinaryWarning(bundlePath: appPath)
+            : nil
+        let relocatedWarning: String? = bundleInstallState == .relocatedAppBundle
+            ? permissionCopy.relocatedAppBundleWarning(bundlePath: appPath)
+            : nil
         let dualInstallWarning = permissionCopy.dualInstallWarning(
-            runningPath: identity.bundlePath,
+            runningPath: appPath,
             applicationsExists: appsExists,
             buildBundleExists: buildPresent
         )
@@ -853,12 +908,15 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         // Bundle IDs, paths, CDHashes, or live preflight output by default.
         var identityLines = [
             loc.s("onboarding.identity.bundleID", identity.bundleIdentifier),
-            loc.s("onboarding.identity.path", identity.bundlePath),
+            loc.s("onboarding.identity.path", appPath),
             loc.s("onboarding.identity.cdHash", hashText),
             permissionCopy.livePreflightSummary(snapshot: snapshot)
         ]
         if let unpackagedWarning {
             identityLines.append(unpackagedWarning)
+        }
+        if let relocatedWarning {
+            identityLines.append(relocatedWarning)
         }
         if let dualInstallWarning {
             identityLines.append(dualInstallWarning)
@@ -882,6 +940,8 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
 
         // Surface a concise inline notice only when an actual installation anomaly exists.
         let hasInstallAnomaly = unpackagedWarning != nil
+            || relocatedWarning != nil
+            || bundleInstallState == .relocatedAppBundle
             || dualInstallWarning != nil
             || duplicateWarning != nil
             || staleLegacyWarning != nil
@@ -921,20 +981,37 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
             DevTypeLog.permission.debug("[Permission] onboarding step=welcome")
             titleLabel.stringValue = loc.s("onboarding.welcome.title")
             bodyLabel.stringValue = loc.s("onboarding.welcome.body")
-            if identity.isPackaged && siblings.isEmpty {
-                statusLabel.stringValue = loc.s("onboarding.welcome.ok")
-                statusLabel.textColor = DevTypeTheme.greenStatus
-            } else if !identity.isPackaged {
+            switch bundleInstallState {
+            case .installedAtPreferredPath:
+                if siblings.isEmpty {
+                    statusLabel.stringValue = loc.s("onboarding.welcome.ok")
+                    statusLabel.textColor = DevTypeTheme.greenStatus
+                } else {
+                    statusLabel.stringValue = loc.s("onboarding.welcome.siblings")
+                    statusLabel.textColor = DevTypeTheme.statusOrange
+                }
+                secondaryButton.isHidden = true
+            case .relocatedAppBundle:
+                statusLabel.stringValue = loc.s("onboarding.welcome.relocated")
+                statusLabel.textColor = DevTypeTheme.statusOrange
+                secondaryButton.title = isRelocatingBundle
+                    ? loc.s("onboarding.welcome.movingToApplications")
+                    : loc.s("onboarding.welcome.moveToApplications")
+                secondaryButton.isHidden = false
+                secondaryButton.isEnabled = !isRelocatingBundle
+                if showRevealInFinderOnWelcome {
+                    utilityButton.title = loc.s("permission.dragCompanion.revealInFinder")
+                    utilityButton.isHidden = false
+                    utilityButton.isEnabled = !isRelocatingBundle
+                }
+            case .unpackaged:
                 statusLabel.stringValue = loc.s("onboarding.welcome.unpackaged")
                 statusLabel.textColor = DevTypeTheme.redBright
-            } else {
-                statusLabel.stringValue = loc.s("onboarding.welcome.siblings")
-                statusLabel.textColor = DevTypeTheme.statusOrange
+                secondaryButton.isHidden = true
             }
             lastStatusSummaryForVoiceOver = statusLabel.stringValue
             primaryButton.title = loc.s("onboarding.continue")
-            secondaryButton.isHidden = true
-            primaryButton.isEnabled = true
+            primaryButton.isEnabled = !isRelocatingBundle
 
         case .inputMonitoring:
             DevTypeLog.permission.debug("[Permission] onboarding step=inputMonitoring")
@@ -1365,7 +1442,10 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
             runTestExpansion()
             return
         case .welcome:
-            break
+            if currentBundleInstallState() == .relocatedAppBundle {
+                moveToApplicationsAndRelaunch()
+                return
+            }
         }
         render()
     }
@@ -1547,7 +1627,9 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
                 relaunchApp()
             }
         case .welcome:
-            break
+            if currentBundleInstallState() == .relocatedAppBundle && showRevealInFinderOnWelcome {
+                revealInFinderHandler(bundleURLProvider())
+            }
         }
     }
 
@@ -1989,6 +2071,110 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         }
     }
 
+    private func moveToApplicationsAndRelaunch() {
+        guard !isRelocatingBundle else { return }
+        let sourceURL = bundleURLProvider()
+        switch bundleRelocator.plan(forSourceURL: sourceURL) {
+        case let .failure(error):
+            showRevealInFinderOnWelcome = true
+            setTransientHint(relocationErrorMessage(for: error), color: DevTypeTheme.redBright)
+        case let .success(plan):
+            if plan.destinationExists {
+                presentReplaceDestinationAlert(for: plan)
+            } else {
+                executeBundleRelocation(plan: plan, replaceExisting: false)
+            }
+        }
+    }
+
+    private func presentReplaceDestinationAlert(for plan: AppBundleRelocator.Plan) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = loc.s("onboarding.welcome.replaceAlert.title")
+        alert.informativeText = loc.s(
+            "onboarding.welcome.replaceAlert.message",
+            plan.destinationURL.path
+        )
+        alert.addButton(withTitle: loc.s("onboarding.welcome.replaceAlert.confirm"))
+        let cancelButton = alert.addButton(withTitle: loc.s("onboarding.welcome.replaceAlert.cancel"))
+        cancelButton.keyEquivalent = "\u{1b}"
+
+        let handleResponse: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard let self else { return }
+            if response == .alertFirstButtonReturn {
+                self.executeBundleRelocation(plan: plan, replaceExisting: true)
+            } else {
+                self.showRevealInFinderOnWelcome = true
+                self.setTransientHint(
+                    self.loc.s("onboarding.welcome.relocateCancelled"),
+                    color: DevTypeTheme.statusOrange
+                )
+            }
+        }
+
+        if let replaceConfirmationPresenter {
+            replaceConfirmationPresenter(view.window, alert, handleResponse)
+        } else if let window = view.window {
+            alert.beginSheetModal(for: window, completionHandler: handleResponse)
+        } else {
+            handleResponse(alert.runModal())
+        }
+    }
+
+    private func executeBundleRelocation(
+        plan: AppBundleRelocator.Plan,
+        replaceExisting: Bool
+    ) {
+        isRelocatingBundle = true
+        transientHint = nil
+        render()
+
+        relocateExecutor(plan, replaceExisting) { [weak self] result in
+            guard let self else { return }
+            self.isRelocatingBundle = false
+            switch result {
+            case let .success(destinationURL):
+                DevTypeLog.app.info(
+                    "[App] onboarding relocated bundle — launching \(DevTypeLog.publicPathMetadata(destinationURL.path), privacy: .public)"
+                )
+                let didRelaunch = self.relaunchURLHandler?(destinationURL)
+                    ?? AppRelauncher.relaunch(bundleURL: destinationURL)
+                if !didRelaunch {
+                    self.showRevealInFinderOnWelcome = true
+                    self.setTransientHint(
+                        self.loc.s("onboarding.welcome.relocateRelaunchFailed", destinationURL.path),
+                        color: DevTypeTheme.redBright
+                    )
+                }
+            case let .failure(error):
+                self.showRevealInFinderOnWelcome = true
+                self.setTransientHint(
+                    self.relocationErrorMessage(for: error),
+                    color: DevTypeTheme.redBright
+                )
+            }
+        }
+    }
+
+    private func relocationErrorMessage(for error: AppBundleRelocator.RelocationError) -> String {
+        switch error {
+        case let .destinationRunning(path):
+            return loc.s("onboarding.welcome.relocateFailed.runningDestination", path)
+        case .noWritableApplicationsDirectory:
+            return loc.s("onboarding.welcome.relocateFailed.noWritableDestination")
+        case let .invalidSourceBundle(path):
+            return loc.s("onboarding.welcome.relocateFailed.generic", path)
+        case let .alreadyInstalledAtPreferredPath(path):
+            return loc.s("onboarding.welcome.relocateFailed.generic", path)
+        case let .destinationExistsRequiresConfirmation(destinationURL):
+            return loc.s("onboarding.welcome.relocateFailed.generic", destinationURL.path)
+        case let .fileOperationFailed(_, reason):
+            return loc.s("onboarding.welcome.relocateFailed.generic", reason)
+        case let .destinationVerificationFailed(path):
+            return loc.s("onboarding.welcome.relocateFailed.generic", path)
+        }
+    }
+
     // MARK: - Testing hooks
 
     var currentStepForTesting: Step { step }
@@ -2018,6 +2204,9 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     var sandboxVerifiedBadgeForTesting: NSView { sandboxVerifiedBadge }
     var sandboxInactiveBadgeForTesting: NSView { sandboxInactiveBadge }
     var statusLabelTextForTesting: String { statusLabel.stringValue }
+    var statusLabelColorForTesting: NSColor? { statusLabel.textColor }
+    var anomalyBannerForTesting: NSView { anomalyBanner }
+    var isRelocatingBundleForTesting: Bool { isRelocatingBundle }
     var requestInFlightForTesting: Bool { requestInFlight }
     var limitedModeBannerForTesting: NSView { limitedModeBanner }
     var limitedModeActionButtonForTesting: NSButton { limitedModeActionButton }

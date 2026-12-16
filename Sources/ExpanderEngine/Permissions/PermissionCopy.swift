@@ -164,6 +164,23 @@ public enum PermissionCopy {
             )
         }
 
+        public func relocatedAppBundleWarning(
+            bundlePath: String,
+            homeDirectory: String = FileManager.default.homeDirectoryForCurrentUser.path
+        ) -> String? {
+            guard ProcessIdentity.classifyBundleInstallState(
+                bundlePath: bundlePath,
+                homeDirectory: homeDirectory
+            ) == .relocatedAppBundle else {
+                return nil
+            }
+            return loc.s(
+                "permission.identity.relocated",
+                bundlePath,
+                ProcessIdentity.preferredInstalledAppPath
+            )
+        }
+
         public func duplicateProcessWarning(siblingPaths: [String]) -> String? {
             guard !siblingPaths.isEmpty else { return nil }
             return loc.s(
