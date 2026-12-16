@@ -1296,7 +1296,7 @@ public enum EspansoImporter {
     private static let maxVariableResolutionDepth = 16
 
     private enum EspansoVarKind {
-        case date(format: String?, offsetSeconds: Int?)
+        case date(format: String?, offsetSeconds: Int?, locale: String?)
         case clipboard
         case random(choices: [String])
         case choice(values: [String])
@@ -1342,7 +1342,10 @@ public enum EspansoImporter {
         case "date":
             let format = params["format"] as? String
             let offsetSeconds = intValue(params["offset"])
-            return EspansoVar(name: name, kind: .date(format: format, offsetSeconds: offsetSeconds))
+            let rawLocale = (params["locale"] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let locale = (rawLocale?.isEmpty == false) ? rawLocale : nil
+            return EspansoVar(name: name, kind: .date(format: format, offsetSeconds: offsetSeconds, locale: locale))
         case "clipboard":
             return EspansoVar(name: name, kind: .clipboard)
         case "random":
@@ -1554,8 +1557,8 @@ public enum EspansoImporter {
             case .clipboard:
                 replacementPiece = "{{clipboard}}"
                 didTranslateVar = true
-            case .date(let format, let offsetSeconds):
-                replacementPiece = translateDateMacro(format: format, offsetSeconds: offsetSeconds)
+            case .date(let format, let offsetSeconds, let locale):
+                replacementPiece = translateDateMacro(format: format, offsetSeconds: offsetSeconds, locale: locale)
                 didTranslateVar = true
             case .random(let choices):
                 guard !choices.isEmpty else { return .skip(.unsupportedVariable) }
@@ -1695,19 +1698,26 @@ public enum EspansoImporter {
         return false
     }
 
-    private static func translateDateMacro(format: String?, offsetSeconds: Int?) -> String {
+    private static func translateDateMacro(format: String?, offsetSeconds: Int?, locale: String?) -> String {
         let pattern = format.map(convertStrftimeToDateFormat) ?? ""
         let offsetSpec = offsetSeconds.flatMap(formatDateOffsetSpec)
-        switch (pattern.isEmpty, offsetSpec) {
-        case (true, .none):
-            return "{{date}}"
-        case (true, .some(let offset)):
-            return "{{date:\(offset)}}"
-        case (false, .none):
-            return "{{date:\(pattern)}}"
-        case (false, .some(let offset)):
-            return "{{date:\(pattern):\(offset)}}"
+        let trimmedLocale = locale?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let localeSpec = (trimmedLocale?.isEmpty == false) ? trimmedLocale.map { "locale=\($0)" } : nil
+
+        var specParts: [String] = []
+        if !pattern.isEmpty {
+            specParts.append(pattern)
         }
+        if let offsetSpec {
+            specParts.append(offsetSpec)
+        }
+        if let localeSpec {
+            specParts.append(localeSpec)
+        }
+        if specParts.isEmpty {
+            return "{{date}}"
+        }
+        return "{{date:\(specParts.joined(separator: ":"))}}"
     }
 
     private static func formatDateOffsetSpec(_ seconds: Int) -> String? {

@@ -95,6 +95,51 @@ final class DynamicPlaceholderAdapterTests: XCTestCase {
         XCTAssertFalse(raycast.hasUnadaptedDynamicPlaceholder)
     }
 
+    func testRaycastTimezonePreservedWithExactConfidenceAndRoundTrips() {
+        let adapted = DynamicPlaceholderAdapter.adapt(
+            "{date format=\"yyyy-MM-dd\" timezone=\"America/New_York\"} | {date offset=\"+1d\" timezone=\"UTC\"} | {date timezone=\"UTC+05:30\"} | {time timezone=\"Asia/Tokyo\"} | {datetime timezone=\"Europe/London\"} | {isodate timezone=\"UTC\"}",
+            dialect: .raycast
+        )
+        XCTAssertEqual(
+            adapted.text,
+            "{{date:yyyy-MM-dd:tz=America/New_York}} | {{date:+1d:tz=UTC}} | {{date:tz=UTC+05:30}} | {{date:time:tz=Asia/Tokyo}} | {{date:datetime:tz=Europe/London}} | {{date:iso:tz=UTC}}"
+        )
+        XCTAssertFalse(adapted.hasUnadaptedDynamicPlaceholder)
+        XCTAssertFalse(adapted.hasApproximatePlaceholder)
+        XCTAssertTrue(adapted.nodes.allSatisfy { $0.confidence == .exact })
+
+        // Unrecognized timezone still emits :tz= but downgrades confidence to .approximate.
+        let invalidTZ = DynamicPlaceholderAdapter.adapt(
+            "{date format=\"yyyy-MM-dd\" timezone=\"Mars/Olympus\"}",
+            dialect: .raycast
+        )
+        XCTAssertEqual(invalidTZ.text, "{{date:yyyy-MM-dd:tz=Mars/Olympus}}")
+        XCTAssertEqual(invalidTZ.nodes.first?.confidence, .approximate)
+        XCTAssertTrue(invalidTZ.hasApproximatePlaceholder)
+
+        // Round-trip through DynamicTemplateEngine: 2026-08-02 15:04:05 GMT is 2026-08-03 00:04:05 in Asia/Tokyo.
+        let roundTrip = DynamicPlaceholderAdapter.adapt(
+            "{date format=\"yyyy-MM-dd HH:mm\" timezone=\"Asia/Tokyo\"}",
+            dialect: .raycast
+        )
+        XCTAssertEqual(roundTrip.text, "{{date:yyyy-MM-dd HH:mm:tz=Asia/Tokyo}}")
+        XCTAssertEqual(roundTrip.nodes.first?.confidence, .exact)
+
+        var components = DateComponents()
+        components.calendar = Calendar(identifier: .gregorian)
+        components.timeZone = TimeZone(identifier: "GMT")
+        components.year = 2_026
+        components.month = 8
+        components.day = 2
+        components.hour = 15
+        components.minute = 4
+        components.second = 5
+        let fixedNow = components.date!
+        let env = MacroEnvironment(locale: Locale(identifier: "en_US_POSIX"), timeZone: TimeZone(identifier: "GMT")!)
+        let expanded = DynamicTemplateEngine.shared.resolve(roundTrip.text, currentDate: fixedNow, environment: env)
+        XCTAssertEqual(expanded.text, "2026-08-03 00:04")
+    }
+
     func testDateComponentPlaceholders() {
         let adapted = DynamicPlaceholderAdapter.adapt(
             "{year}-{month}-{day} ({weekday}) {hour}:{minute}:{second}",
