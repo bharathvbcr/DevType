@@ -157,6 +157,7 @@ public enum EvalScorecardMarkdown {
         lines.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
 
         let failedKinds = Set(scorecard.gate.failures.map(\.kind))
+        let advisoryKinds = Set(scorecard.gate.advisories.map(\.kind))
         for summary in scorecard.kindSummaries {
             let passRateText = String(format: "%.1f%%", summary.passRate * 100.0)
             let baselineText = String(format: "%.1f%%", summary.baselinePassRate * 100.0)
@@ -171,7 +172,9 @@ public enum EvalScorecardMarkdown {
             } else {
                 judgeText = "-"
             }
-            let status = failedKinds.contains(summary.kind) ? "FAIL" : "PASS"
+            let status = failedKinds.contains(summary.kind)
+                ? "FAIL"
+                : (advisoryKinds.contains(summary.kind) ? "ADVISORY" : "PASS")
             lines.append(
                 "| `\(summary.kind)` | \(summary.passedTrials)/\(summary.totalTrials) | \(passRateText) | \(baselineText) | \(deltaText) | \(minText) | \(judgeText) | \(summary.unexpectedErrorCount) | \(summary.deferralRetryCount) | \(status) |"
             )
@@ -232,6 +235,15 @@ public enum EvalScorecardMarkdown {
             lines.append("")
             for failure in scorecard.gate.failures {
                 lines.append("- **\(failure.kind):** \(failure.reason)")
+            }
+        }
+
+        if !scorecard.gate.advisories.isEmpty {
+            lines.append("")
+            lines.append("## Gate Advisories (provisional thresholds, non-blocking)")
+            lines.append("")
+            for advisory in scorecard.gate.advisories {
+                lines.append("- **\(advisory.kind):** \(advisory.reason)")
             }
         }
 

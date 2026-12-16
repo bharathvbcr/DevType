@@ -886,6 +886,72 @@ final class AIEvalCoreTests: XCTestCase {
         XCTAssertFalse(baseline.enforcesLatencyRegression)
     }
 
+    func testProvisionalCustomKindThresholdMissesAreAdvisoryNotBlocking() throws {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let committed = try ["Eval/baseline.json", "Eval/local-baseline.json"].map {
+            try EvalBaseline.load(from: repoRoot.appendingPathComponent($0))
+        }
+        for baseline in committed + [EvalBaseline.strictDefault] {
+            XCTAssertTrue(
+                baseline.threshold(for: .custom).isProvisional,
+                "No measured run backs the custom-kind thresholds yet"
+            )
+            XCTAssertFalse(baseline.threshold(for: .proofread).isProvisional)
+        }
+
+        func summary(_ kind: AITransformKind, passRate: Double, errors: Int = 0) -> KindScoreSummary {
+            KindScoreSummary(
+                kind: kind.rawValue,
+                totalTrials: 10,
+                passedTrials: Int(passRate * 10),
+                passRate: passRate,
+                baselinePassRate: 0.9,
+                passRateDelta: passRate - 0.9,
+                minPassRate: 0.8,
+                unexpectedErrorCount: errors,
+                deferralRetryCount: 0,
+                averageJudgeTone: 1.0,
+                averageJudgeFaithfulness: 1.0,
+                averageJudgeConciseness: 1.0,
+                isSubjective: true
+            )
+        }
+
+        let advisory = EvalGateEvaluator.evaluate(
+            summaries: [summary(.custom, passRate: 0.3)],
+            baseline: .strictDefault,
+            judgeEnabled: true
+        )
+        XCTAssertTrue(advisory.passed, "Provisional thresholds must not block: \(advisory.failures)")
+        XCTAssertTrue(advisory.failures.isEmpty)
+        XCTAssertEqual(advisory.advisories.count, 5, "pass rate, regression floor and three judge floors")
+        XCTAssertTrue(advisory.advisories.allSatisfy { $0.kind == "custom" })
+
+        let unexpectedError = EvalGateEvaluator.evaluate(
+            summaries: [summary(.custom, passRate: 1.0, errors: 1)],
+            baseline: .strictDefault,
+            judgeEnabled: false
+        )
+        XCTAssertFalse(unexpectedError.passed, "Unexpected AITransformError failures stay blocking")
+
+        let measured = EvalGateEvaluator.evaluate(
+            summaries: [summary(.proofread, passRate: 0.3)],
+            baseline: .strictDefault,
+            judgeEnabled: false
+        )
+        XCTAssertFalse(measured.passed, "Measured kinds keep blocking on threshold misses")
+        XCTAssertTrue(measured.advisories.isEmpty)
+
+        let decoded = try JSONDecoder().decode(
+            GateVerdict.self,
+            from: Data(#"{"passed":true,"failures":[]}"#.utf8)
+        )
+        XCTAssertEqual(decoded.advisories, [], "Scorecards written before advisories existed still decode")
+    }
+
     func testBackendAIStreamingBenchmarkExecutorUsesDiagnosticsAndEmitsBenchLines() async throws {
         let repoRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
