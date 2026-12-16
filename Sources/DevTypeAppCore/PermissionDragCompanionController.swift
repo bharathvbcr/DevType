@@ -59,6 +59,7 @@ final class PermissionDragCompanionController {
     private let visibleFrameProvider: () -> NSRect?
     private let keyViewLoopCoordinator = KeyViewLoopCoordinator()
     var onPermissionGranted: ((PermissionKind, PermissionSnapshot) -> Void)?
+    var onDismissed: (() -> Void)?
 
     private var panel: NSPanel?
     private var glassContainer: GlassContainerView?
@@ -253,6 +254,7 @@ final class PermissionDragCompanionController {
         revealButton = nil
         copyPathButton = nil
         activePanel.close()
+        onDismissed?()
     }
 
     /// Re-renders visible copy when the app language changes.
@@ -262,11 +264,16 @@ final class PermissionDragCompanionController {
         resizeAndPosition(activePanel)
     }
 
-    /// Polls `PermissionProbe` once and transitions to granted + auto-dismiss when allowed.
-    func pollPermissionsOnce() {
-        guard panel != nil, let kind = targetKind, !isGranted else { return }
-        let snapshot = probe()
-        guard Self.isGranted(kind: kind, snapshot: snapshot) else { return }
+    /// Transitions an active companion panel to the granted confirmation state and schedules
+    /// auto-dismiss without cancelling the green confirmation or VoiceOver announcement.
+    @discardableResult
+    func completeGrant(
+        for kind: PermissionKind,
+        snapshot: PermissionSnapshot,
+        notifyGrantObserver: Bool = false
+    ) -> Bool {
+        guard panel != nil, targetKind == kind, !isGranted else { return false }
+        guard Self.isGranted(kind: kind, snapshot: snapshot) else { return false }
 
         isGranted = true
         stopPolling()
@@ -275,8 +282,18 @@ final class PermissionDragCompanionController {
             resizeAndPosition(activePanel)
         }
         announcementCoordinator.announceImmediate(grantedStatusText(for: kind))
-        onPermissionGranted?(kind, snapshot)
+        if notifyGrantObserver {
+            onPermissionGranted?(kind, snapshot)
+        }
         scheduleAutoDismiss()
+        return true
+    }
+
+    /// Polls `PermissionProbe` once and transitions to granted + auto-dismiss when allowed.
+    func pollPermissionsOnce() {
+        guard panel != nil, let kind = targetKind, !isGranted else { return }
+        let snapshot = probe()
+        _ = completeGrant(for: kind, snapshot: snapshot, notifyGrantObserver: true)
     }
 
     // MARK: - Panel Construction

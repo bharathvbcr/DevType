@@ -82,7 +82,6 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     private let requestSettleInterval: TimeInterval
     private let isTerminatingProvider: () -> Bool
     private let closeSheetPresenter: ((NSWindow, NSAlert, @escaping (NSApplication.ModalResponse) -> Void) -> Void)?
-    private let workspaceNotificationCenter: NotificationCenter
     private let defaults: UserDefaults
     private var allowProgrammaticWindowClose = false
     private var isPresentingCloseSheet = false
@@ -208,10 +207,8 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     private var transientHint: (text: String, color: NSColor)?
     private var lastStatusSummaryForVoiceOver = ""
     private var lastAnnouncedStatus: String?
-    private let dragCompanion: PermissionDragCompanionController
+    private let presentationCoordinator: PermissionRequestPresentationCoordinator
     let focusManager = WindowFocusManager()
-    private var systemSettingsActivationObserver: NSObjectProtocol?
-    private var activeDragCompanionKind: PermissionKind?
 
     init(
         store: SnippetStore = .shared,
@@ -247,8 +244,11 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         self.isTerminatingProvider = isTerminatingProvider
         self.closeSheetPresenter = closeSheetPresenter
         // The default helper reads the same snapshot seam as the wizard, not live TCC.
-        self.dragCompanion = dragCompanion ?? PermissionDragCompanionController(probe: permissionSnapshotProvider)
-        self.workspaceNotificationCenter = workspaceNotificationCenter
+        let resolvedCompanion = dragCompanion ?? PermissionDragCompanionController(probe: permissionSnapshotProvider)
+        self.presentationCoordinator = PermissionRequestPresentationCoordinator(
+            dragCompanion: resolvedCompanion,
+            workspaceNotificationCenter: workspaceNotificationCenter
+        )
         let initialSnapshot = permissionSnapshotProvider()
         self.lastObservedSnapshot = initialSnapshot
         self.step = Self.nextActionableStep(after: nil, snapshot: initialSnapshot)
@@ -256,6 +256,12 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         self.onDeferred = onDeferred
         self.onFinished = onFinished
         super.init(nibName: nil, bundle: nil)
+        presentationCoordinator.anchorScreenProvider = { [weak self] in
+            self?.view.window?.screen
+        }
+        presentationCoordinator.onPermissionGranted = { [weak self] kind, snapshot in
+            self?.handleDragCompanionPermissionGranted(kind: kind, snapshot: snapshot)
+        }
         liveRefresh = PermissionLiveRefreshController(
             interval: Self.liveRefreshInterval,
             isVisible: { [weak self] in
@@ -277,9 +283,6 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         }
         if let sandboxTextObserver {
             NotificationCenter.default.removeObserver(sandboxTextObserver)
-        }
-        if let systemSettingsActivationObserver {
-            workspaceNotificationCenter.removeObserver(systemSettingsActivationObserver)
         }
     }
 
@@ -648,7 +651,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
 
     override func viewDidDisappear() {
         super.viewDidDisappear()
-        clearDragCompanionTracking()
+        presentationCoordinator.dismissImmediately()
         settingsDeepLinker.cancelPendingOpen()
         stopLiveRefresh()
         pendingRequestSettle?.cancel()
@@ -692,6 +695,20 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         liveRefresh?.stop()
     }
 
+    private func handleDragCompanionPermissionGranted(
+        kind: PermissionKind,
+        snapshot: PermissionSnapshot
+    ) {
+        DevTypeLog.permission.info(
+            "[Permission] onboarding refreshing after drag companion detected grant kind=\(DevTypeLog.kindName(kind), privacy: .public)"
+        )
+        transientHint = nil
+        autoAdvanceIfGranted(using: snapshot)
+        if isViewLoaded {
+            render()
+        }
+    }
+
     /// Advances to the next unsatisfied step when the active step's permission transitions from
     /// denied to granted, unless auto-advance is paused because the user arrived via Back.
     @discardableResult
@@ -716,7 +733,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         pendingRequestSettle?.cancel()
         pendingRequestSettle = nil
         requestInFlight = false
-        clearDragCompanionTracking()
+        presentationCoordinator.handlePermissionSnapshot(snapshot)
         transientHint = nil
         if step == .inputMonitoring && next == .accessibilityAndPost {
             skippedInputMonitoringAutomatically = false
@@ -755,7 +772,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         if let window = view.window {
             DevTypeTheme.styleWindow(window, title: loc.s("window.setup"))
         }
-        dragCompanion.refreshLocalization()
+        presentationCoordinator.refreshLocalization()
         transientHint = nil
         render()
     }
@@ -802,10 +819,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     private func render() {
         assertMainThread()
         let snapshot = permissionSnapshotProvider()
-        if let activeKind = activeDragCompanionKind,
-           PermissionDragCompanionController.isGranted(kind: activeKind, snapshot: snapshot) {
-            clearDragCompanionTracking()
-        }
+        presentationCoordinator.handlePermissionSnapshot(snapshot)
         liveRefresh?.recordSignature(currentRenderSignature(snapshot: snapshot))
         updateStepIndicator()
         updateTroubleshootingDisclosure()
@@ -1130,7 +1144,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         pendingRequestSettle?.cancel()
         pendingRequestSettle = nil
         requestInFlight = false
-        clearDragCompanionTracking()
+        presentationCoordinator.dismissImmediately()
         transientHint = nil
         autoAdvancePausedStep = previous
         lastObservedSnapshot = permissionSnapshotProvider()
@@ -1138,55 +1152,8 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         render()
     }
 
-    private static func isDragCompanionEligibleKind(_ kind: PermissionKind) -> Bool {
-        switch kind {
-        case .accessibility, .inputMonitoring:
-            return true
-        case .postEvent, .microphone, .speechRecognition:
-            return false
-        }
-    }
-
-    private func startObservingSystemSettingsActivation(for kind: PermissionKind) {
-        stopObservingSystemSettingsActivation()
-        guard Self.isDragCompanionEligibleKind(kind) else { return }
-        activeDragCompanionKind = kind
-        systemSettingsActivationObserver = workspaceNotificationCenter.addObserver(
-            forName: NSWorkspace.didActivateApplicationNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] notification in
-            self?.handleWorkspaceApplicationActivation(notification)
-        }
-    }
-
-    private func stopObservingSystemSettingsActivation() {
-        if let systemSettingsActivationObserver {
-            workspaceNotificationCenter.removeObserver(systemSettingsActivationObserver)
-            self.systemSettingsActivationObserver = nil
-        }
-        activeDragCompanionKind = nil
-    }
-
-    private func clearDragCompanionTracking() {
-        stopObservingSystemSettingsActivation()
-        dragCompanion.dismiss()
-    }
-
-    private func handleWorkspaceApplicationActivation(_ notification: Notification) {
-        guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-              let bundleIdentifier = app.bundleIdentifier else {
-            return
-        }
-        handleActivatedApplication(bundleIdentifier: bundleIdentifier)
-    }
-
     func handleActivatedApplication(bundleIdentifier: String) {
-        guard SettingsDeepLinker.systemSettingsBundleIdentifiers.contains(bundleIdentifier),
-              let kind = activeDragCompanionKind else {
-            return
-        }
-        dragCompanion.show(for: kind, anchorScreen: view.window?.screen)
+        presentationCoordinator.handleActivatedApplication(bundleIdentifier: bundleIdentifier)
     }
 
     /// Runs a TCC request and schedules exactly one settle pass.
@@ -1211,7 +1178,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         requestInFlight = true
         pendingRequestSettle?.cancel()
         transientHint = nil
-        startObservingSystemSettingsActivation(for: kind)
+        presentationCoordinator.beginRequest(for: kind)
         request()
         render()
 
@@ -1224,12 +1191,10 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
                     "[Permission] onboarding \(logLabel, privacy: .public) still denied \(self.requestSettleInterval, privacy: .public)s after request"
                 )
                 self.setTransientHint(stillMissingHint(), color: DevTypeTheme.statusOrange)
-                if Self.isDragCompanionEligibleKind(kind) {
-                    self.dragCompanion.show(for: kind, anchorScreen: self.view.window?.screen)
-                }
             } else {
-                self.clearDragCompanionTracking()
-                self.autoAdvanceIfGranted(using: self.permissionSnapshotProvider())
+                let snapshot = self.permissionSnapshotProvider()
+                self.presentationCoordinator.handlePermissionSnapshot(snapshot)
+                self.autoAdvanceIfGranted(using: snapshot)
                 self.render()
             }
             PermissionCoordinator.shared.refresh(presentTapFailureAlert: true)
@@ -1389,7 +1354,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         }
         // Only reached on a successful step transition — the previous step's advice no longer
         // describes what is on screen.
-        clearDragCompanionTracking()
+        presentationCoordinator.dismissImmediately()
         transientHint = nil
         render()
         PermissionCoordinator.shared.refresh()
@@ -1977,7 +1942,10 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
                 // Only a pane the user could actually reach counts as an attempt: a failed open
                 // must not unlock the step-2 bypass or Limited Mode.
                 self.recordPermissionReviewAttempt(for: kind)
-                self.dragCompanion.show(for: kind, anchorScreen: self.view.window?.screen)
+                self.presentationCoordinator.openSettingsSucceeded(
+                    for: kind,
+                    anchorScreen: self.view.window?.screen
+                )
             }
             let hint = self.openSettingsHint(
                 for: kind,
@@ -2008,7 +1976,8 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     var isAutoAdvancePausedForTesting: Bool { autoAdvancePausedStep == step }
     var cancelButtonForTesting: NSButton { cancelButton }
     var utilityButtonForTesting: NSButton? { utilityButton }
-    var dragCompanionForTesting: PermissionDragCompanionController { dragCompanion }
+    var dragCompanionForTesting: PermissionDragCompanionController { presentationCoordinator.dragCompanion }
+    var presentationCoordinatorForTesting: PermissionRequestPresentationCoordinator { presentationCoordinator }
     var focusManagerForTesting: WindowFocusManager { focusManager }
     var secondaryButtonForTesting: NSButton? { secondaryButton }
     var primaryButtonForTesting: NSButton? { primaryButton }
@@ -2036,7 +2005,9 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     var limitedModeTextForTesting: String { limitedModeLabel.stringValue }
     var didAttemptInputMonitoringRequestForTesting: Bool { didAttemptInputMonitoringRequest }
     var didAttemptAccessibilityRequestForTesting: Bool { didAttemptAccessibilityRequest }
-    var isObservingSystemSettingsActivationForTesting: Bool { systemSettingsActivationObserver != nil }
+    var isObservingSystemSettingsActivationForTesting: Bool {
+        presentationCoordinator.isObservingSystemSettingsActivation
+    }
 
     func openSettingsHintForTesting(
         for kind: PermissionKind,
@@ -2049,7 +2020,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     var isLiveRefreshRunningForTesting: Bool { liveRefresh?.isRunning == true }
 
     func setStepForTesting(_ newStep: Step) {
-        clearDragCompanionTracking()
+        presentationCoordinator.dismissImmediately()
         step = newStep
         autoAdvancePausedStep = nil
         lastObservedSnapshot = permissionSnapshotProvider()
