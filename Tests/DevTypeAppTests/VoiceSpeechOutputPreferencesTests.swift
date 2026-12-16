@@ -42,7 +42,7 @@ private final class PreviewTestSpeechBackend: SpeechSynthesizingBackend, @unchec
     private var stopCountStorage = 0
     var speakCount: Int { lock.withLock { speakCountStorage } }
     var stopCount: Int { lock.withLock { stopCountStorage } }
-    func setEventHandler(_ handler: (@Sendable (SessionGeneration, SpeechSynthesisDelegateEvent) -> Void)?) {}
+    func setEventHandler(_ handler: (@Sendable (SessionGeneration, UInt64, SpeechSynthesisDelegateEvent) -> Void)?) {}
     func availableVoices() -> [SynthesisVoiceCandidate] {
         [
             SynthesisVoiceCandidate(identifier: "com.apple.voice.compact.en-US.Samantha", name: "Samantha", language: "en-US")

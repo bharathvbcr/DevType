@@ -7,12 +7,15 @@ import ExpanderEngine
 
 private final class AppTestSpeechBackend: SpeechSynthesizingBackend, @unchecked Sendable {
     private let lock = UnfairLock()
-    private var handler: (@Sendable (SessionGeneration, SpeechSynthesisDelegateEvent) -> Void)?
+    private var handler: (@Sendable (SessionGeneration, UInt64, SpeechSynthesisDelegateEvent) -> Void)?
+    private var lastGeneration: SessionGeneration?
+    private var generationSequences: [SessionGeneration: UInt64] = [:]
     private var speakCountStorage = 0
     private var pauseCountStorage = 0
     private var resumeCountStorage = 0
     private var stopCountStorage = 0
     private var speakShouldSucceedStorage = true
+    private var autoEmitPauseResumeCallbacksStorage = true
 
     var speakCount: Int { lock.withLock { speakCountStorage } }
     var pauseCount: Int { lock.withLock { pauseCountStorage } }
@@ -22,8 +25,12 @@ private final class AppTestSpeechBackend: SpeechSynthesizingBackend, @unchecked 
         get { lock.withLock { speakShouldSucceedStorage } }
         set { lock.withLock { speakShouldSucceedStorage = newValue } }
     }
+    var autoEmitPauseResumeCallbacks: Bool {
+        get { lock.withLock { autoEmitPauseResumeCallbacksStorage } }
+        set { lock.withLock { autoEmitPauseResumeCallbacksStorage = newValue } }
+    }
 
-    func setEventHandler(_ handler: (@Sendable (SessionGeneration, SpeechSynthesisDelegateEvent) -> Void)?) {
+    func setEventHandler(_ handler: (@Sendable (SessionGeneration, UInt64, SpeechSynthesisDelegateEvent) -> Void)?) {
         lock.withLock { self.handler = handler }
     }
 
@@ -47,17 +54,33 @@ private final class AppTestSpeechBackend: SpeechSynthesizingBackend, @unchecked 
     ) -> Bool {
         return lock.withLock {
             speakCountStorage += 1
+            lastGeneration = generation
+            if generationSequences[generation] == nil {
+                generationSequences[generation] = 0
+            }
             return speakShouldSucceedStorage
         }
     }
 
     func pause() -> Bool {
-        lock.withLock { pauseCountStorage += 1 }
+        let genToEmit: SessionGeneration? = lock.withLock {
+            pauseCountStorage += 1
+            return autoEmitPauseResumeCallbacksStorage ? lastGeneration : nil
+        }
+        if let genToEmit {
+            emit(.didPause, generation: genToEmit)
+        }
         return true
     }
 
     func resume() -> Bool {
-        lock.withLock { resumeCountStorage += 1 }
+        let genToEmit: SessionGeneration? = lock.withLock {
+            resumeCountStorage += 1
+            return autoEmitPauseResumeCallbacksStorage ? lastGeneration : nil
+        }
+        if let genToEmit {
+            emit(.didContinue, generation: genToEmit)
+        }
         return true
     }
 
@@ -67,9 +90,25 @@ private final class AppTestSpeechBackend: SpeechSynthesizingBackend, @unchecked 
         return true
     }
 
-    func emit(_ event: SpeechSynthesisDelegateEvent, generation: SessionGeneration) {
-        let cb = lock.withLock { handler }
-        cb?(generation, event)
+    func emit(
+        _ event: SpeechSynthesisDelegateEvent,
+        generation: SessionGeneration,
+        sequence: UInt64? = nil
+    ) {
+        let resolved: (UInt64, (@Sendable (SessionGeneration, UInt64, SpeechSynthesisDelegateEvent) -> Void)?) = lock.withLock {
+            let nextSeq: UInt64
+            if let sequence {
+                nextSeq = sequence
+                if sequence > (generationSequences[generation] ?? 0) {
+                    generationSequences[generation] = sequence
+                }
+            } else {
+                nextSeq = (generationSequences[generation] ?? 0) &+ 1
+                generationSequences[generation] = nextSeq
+            }
+            return (nextSeq, handler)
+        }
+        resolved.1?(generation, resolved.0, event)
     }
 }
 
@@ -1885,6 +1924,85 @@ final class VoiceSpeechControllerTests: XCTestCase {
         XCTAssertEqual(hud.scheduledResizeCountForTesting, resizeCountAfterStart)
     }
 
+    func testTogglePauseDuringPausingAndResumingQueuesIntentAndPreservesVoiceOverSuppression() async {
+        _ = NSApplication.shared
+        DevTypeAccessibility.setSpeechPlaybackActive(false, source: "voiceSpeechController")
+        defer { DevTypeAccessibility.setSpeechPlaybackActive(false, source: "voiceSpeechController") }
+
+        let backend = AppTestSpeechBackend()
+        backend.autoEmitPauseResumeCallbacks = false
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" },
+            transitionTimeoutNanoseconds: 5_000_000_000
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+
+        await speechController.speak("Rapid pause and resume voiceover suppression test").value
+        let gen = await coordinator.currentGeneration
+        await yieldMainActor(for: 0.08)
+
+        XCTAssertEqual(speechController.playbackState, .speaking)
+        XCTAssertTrue(DevTypeAccessibility.isSpeechPlaybackActive)
+
+        // First togglePause -> enters `.pausing`, VoiceOver suppression stays active.
+        speechController.togglePause()
+        await yieldMainActor(for: 0.08)
+
+        let stateWhilePausing = await coordinator.currentState
+        guard case .pausing = stateWhilePausing else {
+            return XCTFail("Expected .pausing, got \(stateWhilePausing)")
+        }
+        XCTAssertEqual(backend.pauseCount, 1)
+        XCTAssertEqual(backend.resumeCount, 0)
+        XCTAssertTrue(
+            DevTypeAccessibility.isSpeechPlaybackActive,
+            "VoiceOver suppression must stay active while pausing until didPause confirms"
+        )
+
+        // Second togglePause while `.pausing` -> queues resume without calling backend.resume() yet.
+        speechController.togglePause()
+        await yieldMainActor(for: 0.08)
+
+        XCTAssertEqual(
+            backend.resumeCount,
+            0,
+            "togglePause() during .pausing must not call backend.resume() before .didPause confirms"
+        )
+
+        // Backend confirms `.didPause` -> coordinator immediately transitions to `.resuming` and calls backend.resume().
+        backend.emit(.didPause, generation: gen)
+        await yieldMainActor(for: 0.08)
+
+        XCTAssertEqual(backend.resumeCount, 1)
+        let stateWhileResuming = await coordinator.currentState
+        guard case .resuming = stateWhileResuming else {
+            return XCTFail("Expected .resuming, got \(stateWhileResuming)")
+        }
+        XCTAssertTrue(
+            DevTypeAccessibility.isSpeechPlaybackActive,
+            "VoiceOver suppression must be active while resuming audio"
+        )
+
+        // Backend confirms `.didContinue` -> coordinator commits `.speaking`.
+        backend.emit(.didContinue, generation: gen)
+        await yieldMainActor(for: 0.08)
+
+        XCTAssertEqual(speechController.playbackState, .speaking)
+        XCTAssertTrue(DevTypeAccessibility.isSpeechPlaybackActive)
+
+        speechController.stop()
+        await yieldMainActor(for: 0.08)
+    }
+
     func testStopDetachesActiveHandleSynchronouslyAndNotifiesObserversOnce() async {
         _ = NSApplication.shared
         let backend = AppTestSpeechBackend()
@@ -2023,5 +2141,57 @@ final class VoiceSpeechControllerTests: XCTestCase {
         XCTAssertEqual(backend.speakCount, 2)
 
         await speechController.stopForDictationHandoff()
+    }
+
+    func testLateDidPauseAfterResumeDoesNotRevertHUDOrDropVoiceOverSuppression() async {
+        _ = NSApplication.shared
+        DevTypeAccessibility.setSpeechPlaybackActive(false, source: "voiceSpeechController")
+        defer { DevTypeAccessibility.setSpeechPlaybackActive(false, source: "voiceSpeechController") }
+
+        let backend = AppTestSpeechBackend()
+        backend.autoEmitPauseResumeCallbacks = false
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" },
+            transitionTimeoutNanoseconds: 5_000_000_000
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+
+        await speechController.speak("Verify late didPause cannot desync HUD").value
+        let gen = await coordinator.currentGeneration
+        await yieldMainActor(for: 0.08)
+
+        // Pause -> confirm -> resume -> confirm.
+        speechController.togglePause()
+        await yieldMainActor(for: 0.06)
+        backend.emit(.didPause, generation: gen)
+        await yieldMainActor(for: 0.06)
+        XCTAssertEqual(speechController.playbackState, .paused)
+        XCTAssertFalse(DevTypeAccessibility.isSpeechPlaybackActive)
+
+        speechController.togglePause()
+        await yieldMainActor(for: 0.06)
+        backend.emit(.didContinue, generation: gen)
+        await yieldMainActor(for: 0.06)
+        XCTAssertEqual(speechController.playbackState, .speaking)
+        XCTAssertTrue(DevTypeAccessibility.isSpeechPlaybackActive)
+
+        // A late `.didPause` arriving while speaking must be ignored.
+        backend.emit(.didPause, generation: gen)
+        await yieldMainActor(for: 0.08)
+
+        XCTAssertEqual(speechController.playbackState, .speaking)
+        XCTAssertTrue(DevTypeAccessibility.isSpeechPlaybackActive)
+
+        speechController.stop()
+        await yieldMainActor(for: 0.08)
     }
 }

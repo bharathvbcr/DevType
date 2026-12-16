@@ -41,7 +41,7 @@ private final class TriggerTestSpeechBackend: SpeechSynthesizingBackend, @unchec
     private let lock = UnfairLock()
     private var count = 0
     var speakCount: Int { lock.withLock { count } }
-    func setEventHandler(_ handler: (@Sendable (SessionGeneration, SpeechSynthesisDelegateEvent) -> Void)?) {}
+    func setEventHandler(_ handler: (@Sendable (SessionGeneration, UInt64, SpeechSynthesisDelegateEvent) -> Void)?) {}
     func availableVoices() -> [SynthesisVoiceCandidate] {
         [SynthesisVoiceCandidate(identifier: "com.apple.voice.compact.en-US.Samantha", name: "Samantha", language: "en-US")]
     }
@@ -433,7 +433,7 @@ final class SpeechTriggersAppTests: XCTestCase {
             private var spokenStorage: [String] = []
             var spokenTexts: [String] { lock.withLock { spokenStorage } }
 
-            func setEventHandler(_ handler: (@Sendable (SessionGeneration, SpeechSynthesisDelegateEvent) -> Void)?) {
+            func setEventHandler(_ handler: (@Sendable (SessionGeneration, UInt64, SpeechSynthesisDelegateEvent) -> Void)?) {
                 _ = handler
             }
 
