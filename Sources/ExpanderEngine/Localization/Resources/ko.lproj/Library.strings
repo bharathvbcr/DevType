@@ -485,6 +485,8 @@
 "export.title" = "스니펫 내보내기";
 "export.prompt" = "내보내기";
 "export.format" = "형식";
+"export.includeSyncVault" = "암호화된 비밀 보관함(secrets.syncvault) 포함";
+"export.includeSyncVault.help" = "안전한 공유를 위해 기본적으로 꺼져 있습니다. 잠금을 해제하려면 동기화 암호가 필요합니다.";
 "export.package" = "DevType 패키지 (.devtype)";
 "export.package.file" = "DevTypeLibrary.devtype";
 "export.packageZip" = "DevType 패키지 아카이브 (.devtype.zip)";
