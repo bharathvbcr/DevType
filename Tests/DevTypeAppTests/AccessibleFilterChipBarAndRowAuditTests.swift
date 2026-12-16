@@ -185,7 +185,7 @@ final class AccessibleFilterChipBarAndRowAuditTests: XCTestCase {
 
         let payload = """
         [
-          { "name": "Selection Snippet", "text": "Wrap {selection}", "keyword": ":sel" },
+          { "name": "Script Snippet", "text": "Run {applescript}", "keyword": ":sel" },
           { "name": "Plain Snippet", "text": "Hello", "keyword": ":plain" }
         ]
         """

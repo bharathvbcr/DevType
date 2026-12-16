@@ -114,6 +114,9 @@
 "ax.announce.expansion.succeeded" = "스니펫이 확장되었습니다";
 "ax.announce.expansion.succeededWithTitle" = "%@ 확장됨";
 "ax.announce.expansion.secretSucceeded" = "보안 스니펫이 확장되었습니다";
+"ax.announce.expansion.postedUnverified" = "스니펫 붙여넣기를 전송했습니다";
+"ax.announce.expansion.postedUnverifiedWithTitle" = "%@ 붙여넣기를 전송했습니다";
+"ax.announce.expansion.secretPostedUnverified" = "보안 스니펫 붙여넣기를 전송했습니다";
 "ax.announce.expansion.refused.secureInput" = "확장 일시 중지됨: 보안 입력이 활성화되어 있습니다";
 "ax.announce.expansion.refused.gate" = "이 입력 필드에서는 확장이 차단되었습니다";
 "ax.announce.expansion.refused.focusMoved" = "확장 취소됨: 포커스가 이동했습니다";

@@ -114,6 +114,9 @@
 "ax.announce.expansion.succeeded" = "スニペットを展開しました";
 "ax.announce.expansion.succeededWithTitle" = "%@ を展開しました";
 "ax.announce.expansion.secretSucceeded" = "シークレットスニペットを展開しました";
+"ax.announce.expansion.postedUnverified" = "スニペットのペーストを送信しました";
+"ax.announce.expansion.postedUnverifiedWithTitle" = "%@ のペーストを送信しました";
+"ax.announce.expansion.secretPostedUnverified" = "シークレットスニペットのペーストを送信しました";
 "ax.announce.expansion.refused.secureInput" = "展開を一時停止しました：セキュア入力が有効です";
 "ax.announce.expansion.refused.gate" = "このフィールドでは展開がブロックされました";
 "ax.announce.expansion.refused.focusMoved" = "展開をキャンセルしました：フォーカスが移動しました";

@@ -119,6 +119,9 @@
 "ax.announce.expansion.succeeded" = "Snippet expanded";
 "ax.announce.expansion.succeededWithTitle" = "Expanded %@";
 "ax.announce.expansion.secretSucceeded" = "Secret snippet expanded";
+"ax.announce.expansion.postedUnverified" = "Snippet paste sent";
+"ax.announce.expansion.postedUnverifiedWithTitle" = "Paste sent for %@";
+"ax.announce.expansion.secretPostedUnverified" = "Secret snippet paste sent";
 "ax.announce.expansion.refused.secureInput" = "Expansion paused: Secure Input is active";
 "ax.announce.expansion.refused.gate" = "Expansion blocked in this field";
 "ax.announce.expansion.refused.focusMoved" = "Expansion cancelled: focus moved";

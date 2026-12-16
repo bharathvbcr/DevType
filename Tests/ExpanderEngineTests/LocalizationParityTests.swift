@@ -251,6 +251,7 @@ final class LocalizationParityTests: XCTestCase {
             "home.hotkeys.pauseResumeSpeech",
             "prefs.hotkeys.pauseResumeSpeech",
             "prefs.hotkeys.pauseResumeSpeech.hint",
+            "palette.speech.disabled",
             "palette.speech.togglePause",
             "palette.speech.togglePause.detail"
         ]

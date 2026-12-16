@@ -373,6 +373,12 @@
 "home.hotkeys.pauseResumeSpeech" = "Pause or Resume Speech";
 "home.hotkeys.toggleExpansion" = "Pause or Resume Expansion";
 "home.hotkeys.toggleMuteFrontmostApp" = "Mute or Unmute Frontmost App";
+"home.hotkeys.newSnippetFromSelection" = "New Snippet from Selection";
+"home.hotkeys.newSnippetFromClipboard" = "New Snippet from Clipboard";
+"home.hotkeys.editLastExpandedSnippet" = "Edit Last Expanded Snippet";
+"toast.recentSnippet.none" = "No recently expanded snippet to edit yet.";
+"toast.clipboard.private" = "The clipboard holds a password or other private item, so DevType won't save it as a snippet.";
+"home.hotkeys.cancelActiveTask" = "Cancel Active Task";
 
 /* Async Activity Coordinator */
 "activity.ops.header" = "Active Tasks";
@@ -402,6 +408,7 @@
 "prefs.general.updates.checking" = "Checking…";
 "ax.activity.hud.title" = "Active Tasks";
 "ax.activity.cancel" = "Cancel %@";
+"ax.toast.panel.title" = "Notification";
 "menu.transcriptionStudio" = "Transcription Studio…";
 
 /* Crash Reporter & Local Crash History */

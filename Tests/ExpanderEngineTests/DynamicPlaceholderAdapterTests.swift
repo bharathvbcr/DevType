@@ -95,6 +95,59 @@ final class DynamicPlaceholderAdapterTests: XCTestCase {
         XCTAssertFalse(raycast.hasUnadaptedDynamicPlaceholder)
     }
 
+    func testRaycastTimezonePreservedWithExactConfidenceAndRoundTrips() {
+        let adapted = DynamicPlaceholderAdapter.adapt(
+            "{date format=\"yyyy-MM-dd\" timezone=\"America/New_York\"} | {date offset=\"+1d\" timezone=\"UTC\"} | {date timezone=\"UTC+05:30\"} | {time timezone=\"Asia/Tokyo\"} | {datetime timezone=\"Europe/London\"} | {isodate timezone=\"UTC\"}",
+            dialect: .raycast
+        )
+        XCTAssertEqual(
+            adapted.text,
+            "{{date:yyyy-MM-dd:tz=America/New_York}} | {{date:+1d:tz=UTC}} | {{date:tz=UTC+05:30}} | {{date:time:tz=Asia/Tokyo}} | {{date:datetime:tz=Europe/London}} | {{date:iso:tz=UTC}}"
+        )
+        XCTAssertFalse(adapted.hasUnadaptedDynamicPlaceholder)
+        XCTAssertFalse(adapted.hasApproximatePlaceholder)
+        XCTAssertTrue(adapted.nodes.allSatisfy { $0.confidence == .exact })
+
+        // An unrecognized timezone is dropped (never interpolated) and downgrades confidence.
+        let invalidTZ = DynamicPlaceholderAdapter.adapt(
+            "{date format=\"yyyy-MM-dd\" timezone=\"Mars/Olympus\"}",
+            dialect: .raycast
+        )
+        XCTAssertEqual(invalidTZ.text, "{{date:yyyy-MM-dd}}")
+        XCTAssertEqual(invalidTZ.nodes.first?.confidence, .approximate)
+        XCTAssertTrue(invalidTZ.hasApproximatePlaceholder)
+
+        // A value that would smuggle another modifier in through ':' is dropped the same way.
+        let smuggled = DynamicPlaceholderAdapter.adapt(
+            "{date format=\"yyyy-MM-dd\" timezone=\"UTC:locale=fr_FR\"}",
+            dialect: .raycast
+        )
+        XCTAssertEqual(smuggled.text, "{{date:yyyy-MM-dd}}")
+        XCTAssertEqual(smuggled.nodes.first?.confidence, .approximate)
+
+        // Round-trip through DynamicTemplateEngine: 2026-08-02 15:04:05 GMT is 2026-08-03 00:04:05 in Asia/Tokyo.
+        let roundTrip = DynamicPlaceholderAdapter.adapt(
+            "{date format=\"yyyy-MM-dd HH:mm\" timezone=\"Asia/Tokyo\"}",
+            dialect: .raycast
+        )
+        XCTAssertEqual(roundTrip.text, "{{date:yyyy-MM-dd HH:mm:tz=Asia/Tokyo}}")
+        XCTAssertEqual(roundTrip.nodes.first?.confidence, .exact)
+
+        var components = DateComponents()
+        components.calendar = Calendar(identifier: .gregorian)
+        components.timeZone = TimeZone(identifier: "GMT")
+        components.year = 2_026
+        components.month = 8
+        components.day = 2
+        components.hour = 15
+        components.minute = 4
+        components.second = 5
+        let fixedNow = components.date!
+        let env = MacroEnvironment(locale: Locale(identifier: "en_US_POSIX"), timeZone: TimeZone(identifier: "GMT")!)
+        let expanded = DynamicTemplateEngine.shared.resolve(roundTrip.text, currentDate: fixedNow, environment: env)
+        XCTAssertEqual(expanded.text, "2026-08-03 00:04")
+    }
+
     func testDateComponentPlaceholders() {
         let adapted = DynamicPlaceholderAdapter.adapt(
             "{year}-{month}-{day} ({weekday}) {hour}:{minute}:{second}",
@@ -172,16 +225,58 @@ final class DynamicPlaceholderAdapterTests: XCTestCase {
         XCTAssertEqual(popupArg.nodes.first?.confidence, .exact)
     }
 
+    // MARK: - Selection Placeholders
+
+    func testSelectionPlaceholderAndCaseModifiersTranslateWithExactConfidence() {
+        let plain = DynamicPlaceholderAdapter.adapt("``` {selection} ```", dialect: .raycast)
+        XCTAssertEqual(plain.text, "``` {{selection}} ```")
+        XCTAssertFalse(plain.hasUnadaptedDynamicPlaceholder)
+        XCTAssertEqual(plain.nodes.count, 1)
+        XCTAssertEqual(plain.nodes[0].kind, .selection(modifier: nil))
+        XCTAssertEqual(plain.nodes[0].confidence, .exact)
+
+        let upper = DynamicPlaceholderAdapter.adapt("{selection | uppercase}", dialect: .raycast)
+        XCTAssertEqual(upper.text, "{{upper:{{selection}}}}")
+        XCTAssertFalse(upper.hasUnadaptedDynamicPlaceholder)
+        XCTAssertEqual(upper.nodes[0].kind, .selection(modifier: .uppercase))
+        XCTAssertEqual(upper.nodes[0].confidence, .exact)
+
+        let colonLower = DynamicPlaceholderAdapter.adapt("{selection:lowercase}", dialect: .alfred)
+        XCTAssertEqual(colonLower.text, "{{lower:{{selection}}}}")
+        XCTAssertEqual(colonLower.nodes[0].kind, .selection(modifier: .lowercase))
+        XCTAssertEqual(colonLower.nodes[0].confidence, .exact)
+
+        let raw = DynamicPlaceholderAdapter.adapt("{selection | raw}", dialect: .raycast)
+        XCTAssertEqual(raw.text, "{{selection}}")
+        XCTAssertEqual(raw.nodes[0].kind, .selection(modifier: .raw))
+        XCTAssertEqual(raw.nodes[0].confidence, .exact)
+    }
+
+    func testSelectionRejectsUnknownAttributesNumericIndexAndChainedModifiers() {
+        let badAttr = DynamicPlaceholderAdapter.adapt("{selection format=\"md\"}", dialect: .raycast)
+        XCTAssertEqual(badAttr.text, "{selection format=\"md\"}")
+        XCTAssertTrue(badAttr.hasUnadaptedDynamicPlaceholder)
+        XCTAssertEqual(badAttr.unsupportedNodes.first?.kind, .unsupported(keyword: "selection"))
+
+        let chained = DynamicPlaceholderAdapter.adapt("{selection | uppercase | trim}", dialect: .raycast)
+        XCTAssertEqual(chained.text, "{selection | uppercase | trim}")
+        XCTAssertTrue(chained.hasUnadaptedDynamicPlaceholder)
+
+        let numericIndex = DynamicPlaceholderAdapter.adapt("{selection:0}", dialect: .alfred)
+        XCTAssertEqual(numericIndex.text, "{selection:0}")
+        XCTAssertTrue(numericIndex.hasUnadaptedDynamicPlaceholder)
+    }
+
     // MARK: - Unsupported Tokens & Code Braces Safety
 
     func testUnsupportedTokensPreserveLiteralAndRecordSpan() {
-        let input = "Selected: {selection} and {applescript:return 1}"
+        let input = "Selected: {shell:whoami} and {applescript:return 1}"
         let adapted = DynamicPlaceholderAdapter.adapt(input, dialect: .raycast)
         XCTAssertEqual(adapted.text, input)
         XCTAssertTrue(adapted.hasUnadaptedDynamicPlaceholder)
         XCTAssertEqual(adapted.unsupportedNodes.count, 2)
-        XCTAssertEqual(adapted.unsupportedNodes[0].rawToken, "{selection}")
-        XCTAssertEqual(adapted.unsupportedNodes[0].span, DynamicPlaceholderAdapter.SourceSpan(start: 10, end: 21))
+        XCTAssertEqual(adapted.unsupportedNodes[0].rawToken, "{shell:whoami}")
+        XCTAssertEqual(adapted.unsupportedNodes[0].span, DynamicPlaceholderAdapter.SourceSpan(start: 10, end: 24))
         XCTAssertEqual(adapted.unsupportedNodes[1].rawToken, "{applescript:return 1}")
     }
 

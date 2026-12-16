@@ -16,6 +16,14 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
     private(set) var clearToggleExpansionButton: CapsuleButton?
     private(set) var toggleMuteFrontmostRecorder: ShortcutRecorderView?
     private(set) var clearToggleMuteFrontmostButton: CapsuleButton?
+    private(set) var newSnippetFromSelectionRecorder: ShortcutRecorderView?
+    private(set) var clearNewSnippetFromSelectionButton: CapsuleButton?
+    private(set) var newSnippetFromClipboardRecorder: ShortcutRecorderView?
+    private(set) var clearNewSnippetFromClipboardButton: CapsuleButton?
+    private(set) var editLastExpandedSnippetRecorder: ShortcutRecorderView?
+    private(set) var clearEditLastExpandedSnippetButton: CapsuleButton?
+    private(set) var cancelActiveTaskRecorder: ShortcutRecorderView?
+    private(set) var clearCancelActiveTaskButton: CapsuleButton?
     private let hotkeyWarningLabel = DevTypeTheme.makeLabel(
         "",
         style: .micro, weight: .medium,
@@ -212,6 +220,158 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
 
         stackInCard(toggleMuteCard, views: [toggleMuteHint, muteRecorderRow])
 
+        let selectionCaptureCard = makeCard(
+            title: loc.s("prefs.hotkeys.newSnippetFromSelection"),
+            symbol: "text.badge.plus"
+        )
+        let selectionCaptureHint = DevTypeTheme.makeLabel(
+            loc.s("prefs.hotkeys.newSnippetFromSelection.hint"),
+            style: .micro,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        selectionCaptureHint.translatesAutoresizingMaskIntoConstraints = false
+
+        let selectionRecorder = ShortcutRecorderView(
+            shortcut: HotkeyPreferences.newSnippetFromSelectionShortcut,
+            accessibilityLabel: loc.s("prefs.hotkeys.newSnippetFromSelection")
+        )
+        selectionRecorder.onChange = { [weak self] shortcut in
+            self?.applyNewSnippetFromSelectionShortcut(shortcut)
+        }
+        newSnippetFromSelectionRecorder = selectionRecorder
+
+        let clearSelectionButton = CapsuleButton(
+            title: loc.s("shortcut.clear"),
+            symbol: "xmark",
+            style: .secondary,
+            target: self,
+            action: #selector(resetNewSnippetFromSelectionShortcut)
+        )
+        clearSelectionButton.isEnabled = HotkeyPreferences.newSnippetFromSelectionShortcut != nil
+        clearNewSnippetFromSelectionButton = clearSelectionButton
+
+        let selectionRecorderRow = NSStackView(views: [selectionRecorder, clearSelectionButton])
+        selectionRecorderRow.orientation = .horizontal
+        selectionRecorderRow.spacing = 10
+        selectionRecorderRow.translatesAutoresizingMaskIntoConstraints = false
+
+        stackInCard(selectionCaptureCard, views: [selectionCaptureHint, selectionRecorderRow])
+
+        let clipboardCaptureCard = makeCard(
+            title: loc.s("prefs.hotkeys.newSnippetFromClipboard"),
+            symbol: "doc.on.clipboard"
+        )
+        let clipboardCaptureHint = DevTypeTheme.makeLabel(
+            loc.s("prefs.hotkeys.newSnippetFromClipboard.hint"),
+            style: .micro,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        clipboardCaptureHint.translatesAutoresizingMaskIntoConstraints = false
+
+        let clipboardRecorder = ShortcutRecorderView(
+            shortcut: HotkeyPreferences.newSnippetFromClipboardShortcut,
+            accessibilityLabel: loc.s("prefs.hotkeys.newSnippetFromClipboard")
+        )
+        clipboardRecorder.onChange = { [weak self] shortcut in
+            self?.applyNewSnippetFromClipboardShortcut(shortcut)
+        }
+        newSnippetFromClipboardRecorder = clipboardRecorder
+
+        let clearClipboardButton = CapsuleButton(
+            title: loc.s("shortcut.clear"),
+            symbol: "xmark",
+            style: .secondary,
+            target: self,
+            action: #selector(resetNewSnippetFromClipboardShortcut)
+        )
+        clearClipboardButton.isEnabled = HotkeyPreferences.newSnippetFromClipboardShortcut != nil
+        clearNewSnippetFromClipboardButton = clearClipboardButton
+
+        let clipboardRecorderRow = NSStackView(views: [clipboardRecorder, clearClipboardButton])
+        clipboardRecorderRow.orientation = .horizontal
+        clipboardRecorderRow.spacing = 10
+        clipboardRecorderRow.translatesAutoresizingMaskIntoConstraints = false
+
+        stackInCard(clipboardCaptureCard, views: [clipboardCaptureHint, clipboardRecorderRow])
+
+        let editLastCard = makeCard(
+            title: loc.s("prefs.hotkeys.editLastExpandedSnippet"),
+            symbol: "pencil.line"
+        )
+        let editLastHint = DevTypeTheme.makeLabel(
+            loc.s("prefs.hotkeys.editLastExpandedSnippet.hint"),
+            style: .micro,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        editLastHint.translatesAutoresizingMaskIntoConstraints = false
+
+        let editLastRecorder = ShortcutRecorderView(
+            shortcut: HotkeyPreferences.editLastExpandedSnippetShortcut,
+            accessibilityLabel: loc.s("prefs.hotkeys.editLastExpandedSnippet")
+        )
+        editLastRecorder.onChange = { [weak self] shortcut in
+            self?.applyEditLastExpandedSnippetShortcut(shortcut)
+        }
+        editLastExpandedSnippetRecorder = editLastRecorder
+
+        let clearEditLastButton = CapsuleButton(
+            title: loc.s("shortcut.clear"),
+            symbol: "xmark",
+            style: .secondary,
+            target: self,
+            action: #selector(resetEditLastExpandedSnippetShortcut)
+        )
+        clearEditLastButton.isEnabled = HotkeyPreferences.editLastExpandedSnippetShortcut != nil
+        clearEditLastExpandedSnippetButton = clearEditLastButton
+
+        let editLastRecorderRow = NSStackView(views: [editLastRecorder, clearEditLastButton])
+        editLastRecorderRow.orientation = .horizontal
+        editLastRecorderRow.spacing = 10
+        editLastRecorderRow.translatesAutoresizingMaskIntoConstraints = false
+
+        stackInCard(editLastCard, views: [editLastHint, editLastRecorderRow])
+
+        let cancelTaskCard = makeCard(
+            title: loc.s("prefs.hotkeys.cancelActiveTask"),
+            symbol: "xmark.circle"
+        )
+        let cancelTaskHint = DevTypeTheme.makeLabel(
+            loc.s("prefs.hotkeys.cancelActiveTask.hint"),
+            style: .micro,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        cancelTaskHint.translatesAutoresizingMaskIntoConstraints = false
+
+        let cancelRecorder = ShortcutRecorderView(
+            shortcut: HotkeyPreferences.cancelActiveTaskShortcut,
+            accessibilityLabel: loc.s("prefs.hotkeys.cancelActiveTask")
+        )
+        cancelRecorder.onChange = { [weak self] shortcut in
+            self?.applyCancelActiveTaskShortcut(shortcut)
+        }
+        cancelActiveTaskRecorder = cancelRecorder
+
+        let clearCancelButton = CapsuleButton(
+            title: loc.s("shortcut.clear"),
+            symbol: "xmark",
+            style: .secondary,
+            target: self,
+            action: #selector(resetCancelActiveTaskShortcut)
+        )
+        clearCancelButton.isEnabled = HotkeyPreferences.cancelActiveTaskShortcut != nil
+        clearCancelActiveTaskButton = clearCancelButton
+
+        let cancelRecorderRow = NSStackView(views: [cancelRecorder, clearCancelButton])
+        cancelRecorderRow.orientation = .horizontal
+        cancelRecorderRow.spacing = 10
+        cancelRecorderRow.translatesAutoresizingMaskIntoConstraints = false
+
+        stackInCard(cancelTaskCard, views: [cancelTaskHint, cancelRecorderRow])
+
         // §4.3: the macro list that had no UI.
         let macroCard = makeCard(title: loc.s("prefs.hotkeys.macros"), symbol: "text.insert")
         let macroHint = DevTypeTheme.makeLabel(
@@ -291,9 +451,24 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
         stack.addArrangedSubview(pauseCard)
         stack.addArrangedSubview(toggleExpansionCard)
         stack.addArrangedSubview(toggleMuteCard)
+        stack.addArrangedSubview(selectionCaptureCard)
+        stack.addArrangedSubview(clipboardCaptureCard)
+        stack.addArrangedSubview(editLastCard)
+        stack.addArrangedSubview(cancelTaskCard)
         stack.addArrangedSubview(macroCard)
         pinWidth(
-            of: [searchCard, speakCard, pauseCard, toggleExpansionCard, toggleMuteCard, macroCard],
+            of: [
+                searchCard,
+                speakCard,
+                pauseCard,
+                toggleExpansionCard,
+                toggleMuteCard,
+                selectionCaptureCard,
+                clipboardCaptureCard,
+                editLastCard,
+                cancelTaskCard,
+                macroCard
+            ],
             to: stack
         )
     }
@@ -311,6 +486,18 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
         let muteShortcut = HotkeyPreferences.toggleMuteFrontmostAppShortcut
         toggleMuteFrontmostRecorder?.setShortcut(muteShortcut)
         clearToggleMuteFrontmostButton?.isEnabled = muteShortcut != nil
+        let selectionCaptureShortcut = HotkeyPreferences.newSnippetFromSelectionShortcut
+        newSnippetFromSelectionRecorder?.setShortcut(selectionCaptureShortcut)
+        clearNewSnippetFromSelectionButton?.isEnabled = selectionCaptureShortcut != nil
+        let clipboardCaptureShortcut = HotkeyPreferences.newSnippetFromClipboardShortcut
+        newSnippetFromClipboardRecorder?.setShortcut(clipboardCaptureShortcut)
+        clearNewSnippetFromClipboardButton?.isEnabled = clipboardCaptureShortcut != nil
+        let editLastShortcut = HotkeyPreferences.editLastExpandedSnippetShortcut
+        editLastExpandedSnippetRecorder?.setShortcut(editLastShortcut)
+        clearEditLastExpandedSnippetButton?.isEnabled = editLastShortcut != nil
+        let cancelTaskShortcut = HotkeyPreferences.cancelActiveTaskShortcut
+        cancelActiveTaskRecorder?.setShortcut(cancelTaskShortcut)
+        clearCancelActiveTaskButton?.isEnabled = cancelTaskShortcut != nil
         let isDefaultInline = shortcut?.isDefaultInlineSearch == true
         hotkeyWarningLabel.stringValue = isDefaultInline
             ? loc.s("prefs.hotkeys.conflictWarning")
@@ -417,6 +604,38 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
 
     @objc private func resetToggleMuteFrontmostAppShortcut() {
         applyToggleMuteFrontmostAppShortcut(nil)
+    }
+
+    private func applyNewSnippetFromSelectionShortcut(_ shortcut: DevTypeShortcut?) {
+        HotkeyBindingApply.apply(shortcut, .newSnippetFromSelection, hotkeyManager, loc, view.window, reload)
+    }
+
+    @objc private func resetNewSnippetFromSelectionShortcut() {
+        applyNewSnippetFromSelectionShortcut(nil)
+    }
+
+    private func applyNewSnippetFromClipboardShortcut(_ shortcut: DevTypeShortcut?) {
+        HotkeyBindingApply.apply(shortcut, .newSnippetFromClipboard, hotkeyManager, loc, view.window, reload)
+    }
+
+    @objc private func resetNewSnippetFromClipboardShortcut() {
+        applyNewSnippetFromClipboardShortcut(nil)
+    }
+
+    private func applyEditLastExpandedSnippetShortcut(_ shortcut: DevTypeShortcut?) {
+        HotkeyBindingApply.apply(shortcut, .editLastExpandedSnippet, hotkeyManager, loc, view.window, reload)
+    }
+
+    @objc private func resetEditLastExpandedSnippetShortcut() {
+        applyEditLastExpandedSnippetShortcut(nil)
+    }
+
+    private func applyCancelActiveTaskShortcut(_ shortcut: DevTypeShortcut?) {
+        HotkeyBindingApply.apply(shortcut, .cancelActiveTask, hotkeyManager, loc, view.window, reload)
+    }
+
+    @objc private func resetCancelActiveTaskShortcut() {
+        applyCancelActiveTaskShortcut(nil)
     }
 
     @objc private func addMacro() {
