@@ -139,7 +139,9 @@ final class SecretAccessCoordinator {
     /// `.migrationRequired` through the configured recovery closures and retries automatically.
     ///
     /// Overlapping secret requests are deduplicated so at most one biometric authentication runs
-    /// at a time. Returns `false` when dropped as a duplicate of an in-flight secret resolution.
+    /// at a time. A duplicate of an in-flight secret resolution is not run: its completion is
+    /// called at once with the silent `.authenticationCancelled` (so no caller is left waiting)
+    /// and the call returns `false`.
     @discardableResult
     func resolve(
         _ snippet: SnippetModel,
@@ -154,6 +156,7 @@ final class SecretAccessCoordinator {
             lock.lock()
             if isResolvingSecret {
                 lock.unlock()
+                completion(.failure(.authenticationCancelled))
                 return false
             }
             isResolvingSecret = true

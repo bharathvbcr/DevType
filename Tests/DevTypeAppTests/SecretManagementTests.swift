@@ -2145,8 +2145,15 @@ final class SecretManagementTests: XCTestCase {
             _ = manager.tableViewForTesting.performKeyEquivalent(with: cmdCEvent)
         }
         manager.copy(nil)
-        let acceptedDuplicate = coordinator.resolve(secret.snippetAdapter) { _ in }
+        var duplicateResults: [Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>] = []
+        let acceptedDuplicate = coordinator.resolve(secret.snippetAdapter) { duplicateResults.append($0) }
         XCTAssertFalse(acceptedDuplicate)
+        // The dropped duplicate still completes, silently, instead of vanishing.
+        XCTAssertEqual(duplicateResults.count, 1)
+        if case .failure(.authenticationCancelled)? = duplicateResults.first {} else {
+            XCTFail("a deduplicated secret request must complete with .authenticationCancelled")
+        }
+        XCTAssertTrue(coordinator.isResolving, "the duplicate's completion must not end the in-flight resolve")
         XCTAssertEqual(resolveCalls, 1)
         XCTAssertEqual(
             announced.filter { $0 == loc.s("secrets.value.authenticating") }.count,
