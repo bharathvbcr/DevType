@@ -696,27 +696,21 @@ extension SnippetManagerViewController {
             return
         }
         guard nextSelection != sidebarSelection else { return }
-        if inspectorController.hasUnsavedChanges, !flushPendingInspectorEditIfValid() {
-            let previousSelection = lastCommittedSidebarSelection
-            confirmDiscardInvalidInspectorDraft(
-                onProceed: { [weak self] in
-                    guard let self else { return }
-                    self.sidebarSelection = nextSelection
-                    self.lastCommittedSidebarSelection = nextSelection
-                    self.applyFilterAndReloadTable()
-                },
-                onCancel: { [weak self] in
-                    guard let self else { return }
-                    self.isSyncingGroupOutline = true
-                    self.selectSidebarRow(for: previousSelection)
-                    self.isSyncingGroupOutline = false
-                }
-            )
-            return
-        }
-        sidebarSelection = nextSelection
-        lastCommittedSidebarSelection = nextSelection
-        applyFilterAndReloadTable()
+        let previousSelection = lastCommittedSidebarSelection
+        guardInspectorDraftBeforeProceeding(
+            onProceed: { [weak self] in
+                guard let self else { return }
+                self.sidebarSelection = nextSelection
+                self.lastCommittedSidebarSelection = nextSelection
+                self.applyFilterAndReloadTable()
+            },
+            onCancel: { [weak self] in
+                guard let self else { return }
+                self.isSyncingGroupOutline = true
+                self.selectSidebarRow(for: previousSelection)
+                self.isSyncingGroupOutline = false
+            }
+        )
     }
 
     // MARK: Group drag-to-reparent / reorder & snippet drop onto sidebar
@@ -1007,33 +1001,24 @@ extension SnippetManagerViewController {
             return snippets[row].id
         }()
 
-        if inspectorController.hasUnsavedChanges,
-           selectedSingleID != inspectorController.inspectedSnippetID,
-           !flushPendingInspectorEditIfValid() {
-            let previousSelection = lastCommittedTableSelection
-            confirmDiscardInvalidInspectorDraft(
-                onProceed: { [weak self] in
-                    guard let self else { return }
-                    self.lastCommittedTableSelection = nextSelection
-                    self.updateBulkBar()
-                    self.syncInspectorToSelection(reconcilingExternalReload: false)
-                    self.rebuildKeyViewLoop()
-                },
-                onCancel: { [weak self] in
-                    guard let self else { return }
-                    self.isRestoringSelectionForInspectorGuard = true
-                    self.tableView.selectRowIndexes(previousSelection, byExtendingSelection: false)
-                    self.isRestoringSelectionForInspectorGuard = false
-                    self.updateBulkBar()
-                }
-            )
-            return
-        }
-
-        lastCommittedTableSelection = nextSelection
-        updateBulkBar()
-        syncInspectorToSelection(reconcilingExternalReload: false)
-        rebuildKeyViewLoop()
+        let previousSelection = lastCommittedTableSelection
+        guardInspectorDraftBeforeProceeding(
+            skipIfInspectingSnippetID: selectedSingleID,
+            onProceed: { [weak self] in
+                guard let self else { return }
+                self.lastCommittedTableSelection = nextSelection
+                self.updateBulkBar()
+                self.syncInspectorToSelection(reconcilingExternalReload: false)
+                self.rebuildKeyViewLoop()
+            },
+            onCancel: { [weak self] in
+                guard let self else { return }
+                self.isRestoringSelectionForInspectorGuard = true
+                self.tableView.selectRowIndexes(previousSelection, byExtendingSelection: false)
+                self.isRestoringSelectionForInspectorGuard = false
+                self.updateBulkBar()
+            }
+        )
     }
 
     @objc private func toggleSnippetEnabled(_ sender: NSSwitch) {

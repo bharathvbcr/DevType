@@ -27,7 +27,15 @@ extension SnippetManagerViewController {
     /// query must not silently narrow their result set.
     func showAllSnippets(filteredBy filterChip: SnippetFilterChip) {
         _ = view
-        _ = flushPendingInspectorEditIfValid()
+        guardInspectorDraftBeforeProceeding(
+            onProceed: { [weak self] in
+                self?.performShowAllSnippets(filteredBy: filterChip)
+            },
+            onCancel: {}
+        )
+    }
+
+    private func performShowAllSnippets(filteredBy filterChip: SnippetFilterChip) {
         let filter = filterChip.listFilter
         sidebarSelection = .allSnippets
         hasResolvedInitialGroupSelection = true
@@ -50,7 +58,16 @@ extension SnippetManagerViewController {
     /// and scrolls to it in the table.
     func selectSnippet(withID snippetID: UUID) {
         _ = view
-        _ = flushPendingInspectorEditIfValid()
+        guardInspectorDraftBeforeProceeding(
+            skipIfInspectingSnippetID: snippetID,
+            onProceed: { [weak self] in
+                self?.performSelectSnippet(withID: snippetID)
+            },
+            onCancel: {}
+        )
+    }
+
+    private func performSelectSnippet(withID snippetID: UUID) {
         sidebarSelection = .allSnippets
         hasResolvedInitialGroupSelection = true
         pendingRestoredSnippetIDs.removeAll()
@@ -158,7 +175,7 @@ extension SnippetManagerViewController {
         if let cta = emptyState.focusableCTAButton {
             chain.append(cta)
         }
-        if isInspectorCurrentlyVisible {
+        if isInspectorDocked {
             chain.append(contentsOf: inspectorController.keyLoopControls)
         }
 
@@ -541,8 +558,27 @@ extension SnippetManagerViewController {
     // MARK: - Inline Inspector State & Layout
 
     @objc func toggleInspector() {
+        setInspectorUserPreference(!isInspectorCurrentlyVisible)
+    }
+
+    func setInspectorUserPreference(_ visible: Bool) {
+        if !visible {
+            guardInspectorDraftBeforeProceeding(
+                onProceed: { [weak self] in
+                    self?.applyInspectorUserPreference(false)
+                },
+                onCancel: {}
+            )
+            return
+        }
+        applyInspectorUserPreference(true)
+    }
+
+    private func applyInspectorUserPreference(_ visible: Bool) {
         let wasVisible = isInspectorCurrentlyVisible
-        setInspectorUserPreference(!userWantsInspectorVisible)
+        userWantsInspectorVisible = visible
+        SnippetInspectorLayoutPolicy.savePersistedVisibility(visible)
+        updateInspectorLayoutForCurrentWidth()
         if isInspectorCurrentlyVisible != wasVisible {
             accessibilityCoordinator.announceInspectorVisibilityChanged(
                 isVisible: isInspectorCurrentlyVisible
@@ -550,56 +586,220 @@ extension SnippetManagerViewController {
         }
     }
 
-    func setInspectorUserPreference(_ visible: Bool) {
-        if !visible {
-            _ = flushPendingInspectorEditIfValid()
+    func currentLayoutWidth() -> CGFloat {
+        if view.bounds.width > 0 {
+            return view.bounds.width
         }
-        userWantsInspectorVisible = visible
-        SnippetInspectorLayoutPolicy.savePersistedVisibility(visible)
-        updateInspectorLayoutForCurrentWidth()
+        if let windowWidth = view.window?.contentLayoutRect.width, windowWidth > 0 {
+            return windowWidth
+        }
+        return SnippetInspectorLayoutPolicy.autoCollapseThreshold
     }
 
     func updateInspectorLayoutForCurrentWidth() {
-        let width: CGFloat
-        if view.bounds.width > 0 {
-            width = view.bounds.width
-        } else if let windowWidth = view.window?.contentLayoutRect.width, windowWidth > 0 {
-            width = windowWidth
-        } else {
-            width = SnippetInspectorLayoutPolicy.autoCollapseThreshold
-        }
-
-        let shouldShow = SnippetInspectorLayoutPolicy.shouldShowInspector(
+        guard !isTransitioningInspectorHost else { return }
+        let width = currentLayoutWidth()
+        let targetMode = SnippetInspectorLayoutPolicy.presentationMode(
             userWantsVisible: userWantsInspectorVisible,
             windowWidth: width
         )
-        let changed = shouldShow != isInspectorCurrentlyVisible
-        if isInspectorCurrentlyVisible && !shouldShow {
+        let previousDocked = isInspectorDocked
+        let previousPopover = isInspectorPopoverShown
+        let wasVisible = isInspectorCurrentlyVisible
+        if wasVisible && targetMode == .hidden {
             _ = flushPendingInspectorEditIfValid()
             inspectorController.stopSpeechPlayback()
         }
 
-        if shouldShow {
+        switch targetMode {
+        case .docked:
+            attachInspectorToCard()
             listCardTrailingToMainConstraint?.isActive = false
             inspectorCard.isHidden = false
             inspectorTrailingConstraint?.isActive = true
             inspectorWidthConstraint?.isActive = true
             listCardTrailingToInspectorConstraint?.isActive = true
-        } else {
+            setInspectorHostingState(docked: true, popoverShown: false)
+
+        case .popover:
             listCardTrailingToInspectorConstraint?.isActive = false
             inspectorWidthConstraint?.isActive = false
             inspectorTrailingConstraint?.isActive = false
             inspectorCard.isHidden = true
             listCardTrailingToMainConstraint?.isActive = true
+            let shown = presentInspectorInPopover()
+            setInspectorHostingState(docked: false, popoverShown: shown)
+            if wasVisible && !shown {
+                inspectorController.stopSpeechPlayback()
+            }
+
+        case .hidden:
+            closeInspectorPopoverForTransition()
+            attachInspectorToCard()
+            listCardTrailingToInspectorConstraint?.isActive = false
+            inspectorWidthConstraint?.isActive = false
+            inspectorTrailingConstraint?.isActive = false
+            inspectorCard.isHidden = true
+            listCardTrailingToMainConstraint?.isActive = true
+            setInspectorHostingState(docked: false, popoverShown: false)
         }
 
-        setInspectorVisibleState(shouldShow)
-        inspectorToggleButton?.setAccessibilityValue(
-            loc.s(shouldShow ? "ax.selected" : "ax.notSelected")
-        )
-        if changed {
+        updateInspectorToggleAppearance()
+        if previousDocked != isInspectorDocked || previousPopover != isInspectorPopoverShown {
             rebuildKeyViewLoop()
         }
+    }
+
+    private func closeInspectorPopoverForTransition() {
+        let wasTransitioning = isTransitioningInspectorHost
+        isTransitioningInspectorHost = true
+        defer { isTransitioningInspectorHost = wasTransitioning }
+        if inspectorPopover.isShown {
+            inspectorPopover.close()
+        }
+        if inspectorPopover.contentViewController === inspectorController {
+            inspectorPopover.contentViewController = nil
+        }
+    }
+
+    private func attachInspectorToCard() {
+        closeInspectorPopoverForTransition()
+        if inspectorController.parent !== self {
+            addChild(inspectorController)
+        }
+        let inspectorView = inspectorController.view
+        if inspectorView.superview !== inspectorCard.contentView {
+            inspectorView.removeFromSuperview()
+            inspectorView.translatesAutoresizingMaskIntoConstraints = false
+            inspectorCard.contentView.addSubview(inspectorView)
+            inspectorDockedConstraints = [
+                inspectorView.topAnchor.constraint(equalTo: inspectorCard.contentView.topAnchor),
+                inspectorView.leadingAnchor.constraint(equalTo: inspectorCard.contentView.leadingAnchor),
+                inspectorView.trailingAnchor.constraint(equalTo: inspectorCard.contentView.trailingAnchor),
+                inspectorView.bottomAnchor.constraint(equalTo: inspectorCard.contentView.bottomAnchor)
+            ]
+            NSLayoutConstraint.activate(inspectorDockedConstraints)
+        } else if inspectorDockedConstraints.contains(where: { !$0.isActive }) {
+            NSLayoutConstraint.activate(inspectorDockedConstraints)
+        }
+    }
+
+    private func presentInspectorInPopover() -> Bool {
+        guard let anchor = inspectorToggleButton,
+              anchor.window != nil,
+              anchor.bounds.width > 0,
+              anchor.bounds.height > 0 else {
+            return false
+        }
+
+        let popoverHeight = min(max(view.bounds.height - 96, 360), 540)
+        let contentSize = NSSize(
+            width: SnippetInspectorLayoutPolicy.inspectorWidth,
+            height: popoverHeight
+        )
+
+        if inspectorPopover.isShown, inspectorPopover.contentViewController === inspectorController {
+            inspectorPopover.contentSize = contentSize
+            inspectorController.preferredContentSize = contentSize
+            return true
+        }
+
+        let wasTransitioning = isTransitioningInspectorHost
+        isTransitioningInspectorHost = true
+        defer { isTransitioningInspectorHost = wasTransitioning }
+
+        NSLayoutConstraint.deactivate(inspectorDockedConstraints)
+        inspectorDockedConstraints.removeAll()
+        if inspectorController.view.superview === inspectorCard.contentView {
+            inspectorController.view.removeFromSuperview()
+        }
+        if inspectorController.parent === self {
+            inspectorController.removeFromParent()
+        }
+
+        let inspectorView = inspectorController.view
+        inspectorView.translatesAutoresizingMaskIntoConstraints = true
+        inspectorView.autoresizingMask = [.width, .height]
+        inspectorView.frame = NSRect(origin: .zero, size: contentSize)
+        inspectorController.preferredContentSize = contentSize
+
+        inspectorPopover.delegate = self
+        inspectorPopover.behavior = .semitransient
+        inspectorPopover.animates = !DevTypeAccessibility.reduceMotion
+        inspectorPopover.contentSize = contentSize
+        inspectorPopover.contentViewController = inspectorController
+        inspectorPopover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
+        inspectorController.configurePopoverKeyViewLoop()
+        return inspectorPopover.isShown
+    }
+
+    func updateInspectorToggleAppearance() {
+        guard let button = inspectorToggleButton else { return }
+        let isCompact = currentLayoutWidth() < SnippetInspectorLayoutPolicy.autoCollapseThreshold
+        let isVisible = isInspectorCurrentlyVisible
+        let hasDirtyHiddenDraft = inspectorController.hasUnsavedChanges && !isVisible
+        let tooltip = loc.s(
+            isCompact ? "inspector.toggle.popover.tooltip" : "inspector.toggle.docked.tooltip"
+        )
+        let tint: NSColor
+        if hasDirtyHiddenDraft {
+            tint = DevTypeTheme.statusOrange
+        } else if isVisible {
+            tint = DevTypeTheme.accent
+        } else {
+            tint = DevTypeTheme.textPrimary
+        }
+        button.update(
+            symbol: "sidebar.right",
+            tint: tint,
+            active: isVisible || hasDirtyHiddenDraft,
+            accessibilityLabel: loc.s("inspector.toggle")
+        )
+        button.toolTip = tooltip
+        button.setAccessibilityHelp(tooltip)
+        button.setAccessibilityValue(loc.s(isVisible ? "ax.selected" : "ax.notSelected"))
+    }
+
+    // MARK: - NSPopoverDelegate
+
+    func popoverShouldClose(_ popover: NSPopover) -> Bool {
+        guard popover === inspectorPopover else { return true }
+        if isTransitioningInspectorHost {
+            return true
+        }
+        if isConfirmingInspectorDiscard {
+            return false
+        }
+        guard inspectorController.hasUnsavedChanges else {
+            return true
+        }
+        if flushPendingInspectorEditIfValid() {
+            return true
+        }
+        confirmDiscardInvalidInspectorDraft(
+            onProceed: { [weak self] in
+                self?.applyInspectorUserPreference(false)
+            },
+            onCancel: {}
+        )
+        return false
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        guard (notification.object as? NSPopover) === inspectorPopover else { return }
+        if isTransitioningInspectorHost {
+            return
+        }
+        if inspectorPopover.contentViewController === inspectorController {
+            inspectorPopover.contentViewController = nil
+        }
+        attachInspectorToCard()
+        inspectorController.stopSpeechPlayback()
+        setInspectorHostingState(docked: false, popoverShown: false)
+        userWantsInspectorVisible = false
+        SnippetInspectorLayoutPolicy.savePersistedVisibility(false)
+        updateInspectorToggleAppearance()
+        rebuildKeyViewLoop()
     }
 
     func inspectorContext(for snippet: SnippetModel) -> SnippetInspectorPaneController.Context {
@@ -659,10 +859,48 @@ extension SnippetManagerViewController {
         return true
     }
 
+    func ensureInspectorVisibleForInvalidDraft() {
+        guard inspectorController.hasUnsavedChanges else { return }
+        if !isInspectorCurrentlyVisible {
+            userWantsInspectorVisible = true
+            updateInspectorLayoutForCurrentWidth()
+        }
+        updateInspectorToggleAppearance()
+    }
+
+    /// Ensures any pending inline inspector draft is clean, validly committed, or explicitly
+    /// discarded before `onProceed` runs. Brings a hidden invalid draft into view before prompting.
+    func guardInspectorDraftBeforeProceeding(
+        skipIfInspectingSnippetID: UUID? = nil,
+        onProceed: @escaping () -> Void,
+        onCancel: @escaping () -> Void = {}
+    ) {
+        if let skipID = skipIfInspectingSnippetID,
+           inspectorController.inspectedSnippetID == skipID {
+            onProceed()
+            return
+        }
+        guard inspectorController.hasUnsavedChanges else {
+            onProceed()
+            return
+        }
+        if flushPendingInspectorEditIfValid() {
+            onProceed()
+            return
+        }
+        ensureInspectorVisibleForInvalidDraft()
+        confirmDiscardInvalidInspectorDraft(
+            onProceed: onProceed,
+            onCancel: onCancel
+        )
+    }
+
     func confirmDiscardInvalidInspectorDraft(
         onProceed: @escaping () -> Void,
         onCancel: @escaping () -> Void
     ) {
+        guard !isConfirmingInspectorDiscard else { return }
+        isConfirmingInspectorDiscard = true
         DevTypeAlert.confirm(
             title: loc.s("inspector.discard.title"),
             message: loc.s("inspector.discard.message"),
@@ -670,9 +908,14 @@ extension SnippetManagerViewController {
             cancelTitle: loc.s("inspector.discard.keepEditing"),
             destructive: true,
             window: view.window,
-            onCancel: onCancel
+            onCancel: { [weak self] in
+                self?.isConfirmingInspectorDiscard = false
+                onCancel()
+            }
         ) { [weak self] in
+            self?.isConfirmingInspectorDiscard = false
             self?.inspectorController.discardChanges()
+            self?.updateInspectorToggleAppearance()
             onProceed()
         }
     }

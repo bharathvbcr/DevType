@@ -880,3 +880,7 @@
 "inspector.error.scriptRequiresAdvanced" = "シェルおよびスクリプトマクロは詳細エディタで作成・承認してください。";
 "inspector.error.fillInRequiresAdvanced" = "入力フィールドマクロは詳細エディタで作成してください。";
 "inspector.error.parameterizedRequiresAdvanced" = "パラメータ付きトリガーのプレースホルダは詳細エディタで設定してください。";
+"inspector.save.tooltip" = "インライン編集を保存 (⌘S)";
+"inspector.revert.tooltip" = "未保存の編集を元に戻す (Esc)";
+"inspector.toggle.docked.tooltip" = "インスペクタサイドバーを切り替え (⌥⌘I)";
+"inspector.toggle.popover.tooltip" = "インスペクタポップオーバーを切り替え (⌥⌘I)";
