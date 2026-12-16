@@ -306,6 +306,151 @@ final class SnippetEditorMarkdownTests: XCTestCase {
         XCTAssertTrue(bodyText?.contains("After diagram.") == true)
     }
 
+    func testSandboxedWebViewRendersAllSixMermaidDiagramTypesWithDOMPurifySafety() throws {
+        let controller = MarkdownPreviewWebController()
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        controller.containerView.isHidden = false
+        controller.containerView.frame = NSRect(x: 0, y: 0, width: 640, height: 480)
+        window.contentView = controller.containerView
+        defer {
+            controller.tearDown()
+            window.close()
+        }
+
+        let validDiagrams: [(name: String, markdown: String)] = [
+            (
+                "flowchart",
+                """
+                ```mermaid
+                flowchart TD
+                    A[Start] --> B[Parse AST]
+                    B --> C[Render WKWebView]
+                ```
+                """
+            ),
+            (
+                "sequenceDiagram",
+                """
+                ```mermaid
+                sequenceDiagram
+                    Editor->>Compiler: compilePreviewHTML(source)
+                    Compiler-->>Editor: PreviewHTMLOutput
+                ```
+                """
+            ),
+            (
+                "stateDiagram-v2",
+                """
+                ```mermaid
+                stateDiagram-v2
+                    [*] --> Idle
+                    Idle --> Parsing
+                    Parsing --> Patched
+                ```
+                """
+            ),
+            (
+                "gantt",
+                """
+                ```mermaid
+                gantt
+                    title Conformance Roadmap
+                    section Phase 1
+                    Harness :done, 2026-10-01, 5d
+                ```
+                """
+            ),
+            (
+                "classDiagram",
+                """
+                ```mermaid
+                classDiagram
+                    MarkdownRichTextCompiler --> PreviewHTMLOutput
+                ```
+                """
+            ),
+            (
+                "erDiagram",
+                """
+                ```mermaid
+                erDiagram
+                    SNIPPET ||--o{ TAG : has
+                ```
+                """
+            )
+        ]
+
+        for diagram in validDiagrams {
+            if let existing = controller.webView {
+                _ = try evaluateJS("document.documentElement.dataset.renderState = 'pending';", in: existing)
+            }
+            let preview = MarkdownRichTextCompiler.compilePreviewHTML(diagram.markdown)
+            controller.update(html: preview.html, plainText: preview.plainText, isDarkMode: true, fontSize: 13)
+            let webView = try XCTUnwrap(controller.webView)
+            try waitForPreviewRender(in: webView)
+
+            let svgCount = try evaluateJS("document.querySelectorAll('#preview-root .mermaid-diagram svg').length", in: webView) as? Int
+            let fallbackCount = try evaluateJS("document.querySelectorAll('#preview-root .mermaid-fallback').length", in: webView) as? Int
+            let renderedCount = try evaluateJS("document.documentElement.dataset.mermaidRenderedCount", in: webView) as? String
+            let errorCount = try evaluateJS("document.documentElement.dataset.mermaidErrorCount", in: webView) as? String
+            let forbiddenTags = try evaluateJS(
+                "document.querySelectorAll('#preview-root script, #preview-root foreignObject, #preview-root iframe, #preview-root object, #preview-root embed').length",
+                in: webView
+            ) as? Int
+
+            XCTAssertEqual(svgCount, 1, "Expected SVG for Mermaid \(diagram.name)")
+            XCTAssertEqual(fallbackCount, 0, "Expected no fallback for Mermaid \(diagram.name)")
+            XCTAssertEqual(renderedCount, "1", "Expected mermaidRenderedCount=1 for \(diagram.name)")
+            XCTAssertEqual(errorCount, "0", "Expected mermaidErrorCount=0 for \(diagram.name)")
+            XCTAssertEqual(forbiddenTags, 0, "Expected DOMPurify-clean SVG for \(diagram.name)")
+        }
+
+        let malformedDiagrams: [(name: String, markdown: String)] = [
+            (
+                "malformed_syntax",
+                """
+                ```mermaid
+                graph TD
+                    A --> --> -->
+                ```
+                """
+            ),
+            (
+                "malformed_empty",
+                """
+                ```mermaid
+                ```
+                """
+            )
+        ]
+
+        for diagram in malformedDiagrams {
+            if let existing = controller.webView {
+                _ = try evaluateJS("document.documentElement.dataset.renderState = 'pending';", in: existing)
+            }
+            let preview = MarkdownRichTextCompiler.compilePreviewHTML(diagram.markdown)
+            controller.update(html: preview.html, plainText: preview.plainText, isDarkMode: false, fontSize: 13)
+            let webView = try XCTUnwrap(controller.webView)
+            try waitForPreviewRender(in: webView)
+
+            let svgCount = try evaluateJS("document.querySelectorAll('#preview-root .mermaid-diagram svg').length", in: webView) as? Int
+            let fallbackCount = try evaluateJS("document.querySelectorAll('#preview-root .mermaid-fallback').length", in: webView) as? Int
+            let renderedCount = try evaluateJS("document.documentElement.dataset.mermaidRenderedCount", in: webView) as? String
+            let errorCount = try evaluateJS("document.documentElement.dataset.mermaidErrorCount", in: webView) as? String
+
+            XCTAssertEqual(svgCount, 0, "Expected 0 SVGs for \(diagram.name)")
+            XCTAssertEqual(fallbackCount, 1, "Expected 1 fallback for \(diagram.name)")
+            XCTAssertEqual(renderedCount, "0", "Expected mermaidRenderedCount=0 for \(diagram.name)")
+            XCTAssertEqual(errorCount, "1", "Expected mermaidErrorCount=1 for \(diagram.name)")
+        }
+    }
+
     func testClosingSnippetEditorReleasesWKWebView() throws {
         let group = SnippetGroup(name: "General")
         weak var weakWebView: WKWebView?

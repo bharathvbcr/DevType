@@ -41,8 +41,8 @@
       "suite" : "commonmark"
     },
     "Fenced code blocks" : {
-      "baselinePassRate" : 0.1724,
-      "minPassRate" : 0.1724,
+      "baselinePassRate" : 0.931,
+      "minPassRate" : 0.931,
       "suite" : "commonmark"
     },
     "GFM Autolinks" : {
@@ -66,8 +66,8 @@
       "suite" : "gfm"
     },
     "GFM Task list items" : {
-      "baselinePassRate" : 0,
-      "minPassRate" : 0,
+      "baselinePassRate" : 1,
+      "minPassRate" : 1,
       "suite" : "gfm"
     },
     "HTML blocks" : {
@@ -76,8 +76,8 @@
       "suite" : "commonmark"
     },
     "Hard line breaks" : {
-      "baselinePassRate" : 0.4,
-      "minPassRate" : 0.4,
+      "baselinePassRate" : 0.8666,
+      "minPassRate" : 0.8666,
       "suite" : "commonmark"
     },
     "Images" : {
@@ -86,8 +86,8 @@
       "suite" : "commonmark"
     },
     "Indented code blocks" : {
-      "baselinePassRate" : 0.0833,
-      "minPassRate" : 0.0833,
+      "baselinePassRate" : 0.9166,
+      "minPassRate" : 0.9166,
       "suite" : "commonmark"
     },
     "Inlines" : {
@@ -121,8 +121,8 @@
       "suite" : "mermaid"
     },
     "Paragraphs" : {
-      "baselinePassRate" : 0.25,
-      "minPassRate" : 0.25,
+      "baselinePassRate" : 1,
+      "minPassRate" : 1,
       "suite" : "commonmark"
     },
     "Precedence" : {
@@ -141,8 +141,8 @@
       "suite" : "commonmark"
     },
     "Soft line breaks" : {
-      "baselinePassRate" : 0,
-      "minPassRate" : 0,
+      "baselinePassRate" : 1,
+      "minPassRate" : 1,
       "suite" : "commonmark"
     },
     "Tabs" : {
@@ -156,8 +156,8 @@
       "suite" : "commonmark"
     },
     "Thematic breaks" : {
-      "baselinePassRate" : 0.2631,
-      "minPassRate" : 0.2631,
+      "baselinePassRate" : 0.9473,
+      "minPassRate" : 0.9473,
       "suite" : "commonmark"
     }
   },
@@ -165,5 +165,30 @@
   "corpusVersion" : "1.0.0",
   "defaultMaxRegression" : 0,
   "docsCorpusMinPassRate" : 1,
-  "schemaVersion" : 1
+  "policyExclusions" : [
+    {
+      "category" : "HTML blocks",
+      "id" : "security.html_blocks",
+      "kind" : "category",
+      "reason" : "DevType escapes raw HTML blocks instead of injecting raw HTML into pasteboard or preview."
+    },
+    {
+      "category" : "Raw HTML",
+      "id" : "security.raw_html",
+      "kind" : "category",
+      "reason" : "DevType escapes inline raw HTML to prevent XSS and attribute breakout."
+    },
+    {
+      "category" : "Images",
+      "id" : "security.images",
+      "kind" : "category",
+      "reason" : "DevType renders images as offline alt text (never <img> tags) to prevent remote fetches and tracking pixels."
+    },
+    {
+      "id" : "security.disallowed_link_schemes",
+      "kind" : "disallowedLinkSchemes",
+      "reason" : "MarkdownLinkPolicy allowlists only explicit https, http, and mailto URI schemes; relative and unlisted schemes are intentionally stripped."
+    }
+  ],
+  "schemaVersion" : 2
 }

@@ -8,6 +8,7 @@ public struct MarkdownEvalCLIOptions: Equatable, Sendable {
     public var markdownOutPath: String?
     public var categoryFilter: String?
     public var writeBaselinePath: String?
+    public var verifyMermaidWebView: Bool
     public var showHelp: Bool
 
     public init(
@@ -17,6 +18,7 @@ public struct MarkdownEvalCLIOptions: Equatable, Sendable {
         markdownOutPath: String? = nil,
         categoryFilter: String? = nil,
         writeBaselinePath: String? = nil,
+        verifyMermaidWebView: Bool = false,
         showHelp: Bool = false
     ) {
         self.baselinePath = baselinePath
@@ -25,6 +27,7 @@ public struct MarkdownEvalCLIOptions: Equatable, Sendable {
         self.markdownOutPath = markdownOutPath
         self.categoryFilter = categoryFilter
         self.writeBaselinePath = writeBaselinePath
+        self.verifyMermaidWebView = verifyMermaidWebView
         self.showHelp = showHelp
     }
 
@@ -32,13 +35,14 @@ public struct MarkdownEvalCLIOptions: Equatable, Sendable {
     Usage: MarkdownEvalHarness [options]
 
     Options:
-      --baseline PATH         Path to committed baseline JSON (default: permissive zero baseline)
-      --docs-dir PATH         Path to docs/ directory to evaluate all docs/**/*.md files
-      --json-out PATH         Write machine-readable JSON scorecard to PATH
-      --markdown-out PATH     Write human-readable Markdown scorecard to PATH
-      --category NAME         Filter evaluation to a single category name
-      --write-baseline PATH   Write an updated baseline JSON from the current run to PATH
-      -h, --help              Show this help message
+      --baseline PATH            Path to committed baseline JSON (default: permissive zero baseline)
+      --docs-dir PATH            Path to docs/ directory to evaluate all docs/**/*.md files
+      --json-out PATH            Write machine-readable JSON scorecard to PATH
+      --markdown-out PATH        Write human-readable Markdown scorecard to PATH
+      --category NAME            Filter evaluation to a single category name
+      --write-baseline PATH      Write an updated baseline JSON from the current run to PATH
+      --verify-mermaid-webview   Verify Mermaid SVG rendering and fallbacks in headless WKWebView
+      -h, --help                 Show this help message
     """
 
     public static func parse(_ arguments: [String]) throws -> MarkdownEvalCLIOptions {
@@ -70,6 +74,8 @@ public struct MarkdownEvalCLIOptions: Equatable, Sendable {
                 options.categoryFilter = try nextValue(for: arg)
             case "--write-baseline":
                 options.writeBaselinePath = try nextValue(for: arg)
+            case "--verify-mermaid-webview":
+                options.verifyMermaidWebView = true
             default:
                 throw MarkdownEvalCLIOptionsError.unknownFlag(arg)
             }

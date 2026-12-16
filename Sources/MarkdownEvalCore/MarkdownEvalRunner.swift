@@ -26,6 +26,7 @@ public struct MarkdownCategorySummary: Codable, Equatable, Sendable {
     public let baselinePassRate: Double
     public let minPassRate: Double
     public let passRateDelta: Double
+    public let policyExcluded: Bool
 
     public init(
         category: String,
@@ -33,7 +34,8 @@ public struct MarkdownCategorySummary: Codable, Equatable, Sendable {
         passedCases: Int,
         totalCases: Int,
         baselinePassRate: Double,
-        minPassRate: Double
+        minPassRate: Double,
+        policyExcluded: Bool = false
     ) {
         self.category = category
         self.suite = suite
@@ -44,6 +46,7 @@ public struct MarkdownCategorySummary: Codable, Equatable, Sendable {
         self.baselinePassRate = baselinePassRate
         self.minPassRate = minPassRate
         self.passRateDelta = rate - baselinePassRate
+        self.policyExcluded = policyExcluded
     }
 }
 
@@ -139,6 +142,28 @@ public enum MarkdownEvalRunner {
         return result
     }
 
+    private static let anchorHrefRegex = try? NSRegularExpression(
+        pattern: #"<a\b[^>]*\bhref="([^"]*)""#,
+        options: [.caseInsensitive]
+    )
+
+    /// Returns `true` when `expectedHTML` contains an anchor whose `href` would be rejected by
+    /// `MarkdownLinkPolicy` (relative, scheme-relative, or unlisted URI scheme).
+    public static func expectedHTMLContainsDisallowedLinkScheme(_ expectedHTML: String) -> Bool {
+        guard let regex = anchorHrefRegex else { return false }
+        let nsHTML = expectedHTML as NSString
+        let range = NSRange(location: 0, length: nsHTML.length)
+        let matches = regex.matches(in: expectedHTML, options: [], range: range)
+        for match in matches where match.numberOfRanges > 1 {
+            let rawHref = nsHTML.substring(with: match.range(at: 1))
+                .replacingOccurrences(of: "&amp;", with: "&")
+            if !MarkdownLinkPolicy.isAllowed(rawHref) {
+                return true
+            }
+        }
+        return false
+    }
+
     public static func run(
         commonMarkCases: [CommonMarkSpecCase],
         gfmCases: [MarkdownExtensionCase],
@@ -146,11 +171,17 @@ public enum MarkdownEvalRunner {
         docsFiles: [MarkdownDocsFile]? = nil,
         baseline: MarkdownEvalBaseline,
         categoryFilter: String? = nil,
-        metadata: MarkdownEvalRunMetadata = .current()
+        metadata: MarkdownEvalRunMetadata = .current(),
+        mermaidWebView: MarkdownMermaidWebViewSummary? = nil
     ) -> MarkdownEvalScorecard {
         let startNs = DispatchTime.now().uptimeNanoseconds
 
         var outcomesByCategory: [String: (suite: String, outcomes: [MarkdownCaseOutcome])] = [:]
+        var cmRawTotal = 0
+        var cmRawPassed = 0
+        var cmExcluded = 0
+        var cmPolicyAdjustedTotal = 0
+        var cmPolicyAdjustedPassed = 0
 
         func appendOutcome(_ outcome: MarkdownCaseOutcome) {
             if let filter = categoryFilter, outcome.category.caseInsensitiveCompare(filter) != .orderedSame {
@@ -162,6 +193,9 @@ public enum MarkdownEvalRunner {
         }
 
         for specCase in commonMarkCases {
+            if let filter = categoryFilter, specCase.section.caseInsensitiveCompare(filter) != .orderedSame {
+                continue
+            }
             let compiled = MarkdownRichTextCompiler.compile(specCase.markdown)
             let actualHTML = normalizeHTML(String(bytes: compiled.html, encoding: .utf8) ?? "")
             let expectedHTML = normalizeHTML(specCase.html)
@@ -174,6 +208,22 @@ public enum MarkdownEvalRunner {
                 passed: passed,
                 detail: detail
             ))
+
+            cmRawTotal += 1
+            if passed {
+                cmRawPassed += 1
+            }
+            let isExcluded = baseline.isCategoryExcludedByPolicy(specCase.section)
+                || (baseline.excludesDisallowedLinkSchemes
+                    && expectedHTMLContainsDisallowedLinkScheme(specCase.html))
+            if isExcluded {
+                cmExcluded += 1
+            } else {
+                cmPolicyAdjustedTotal += 1
+                if passed {
+                    cmPolicyAdjustedPassed += 1
+                }
+            }
         }
 
         for extCase in gfmCases {
@@ -195,15 +245,28 @@ public enum MarkdownEvalRunner {
             totalCases += total
             passedCases += passed
             let rule = baseline.threshold(for: category, suite: entry.suite)
+            let policyExcluded = entry.suite == "commonmark" && baseline.isCategoryExcludedByPolicy(category)
             categorySummaries.append(MarkdownCategorySummary(
                 category: category,
                 suite: entry.suite,
                 passedCases: passed,
                 totalCases: total,
                 baselinePassRate: rule.baselinePassRate,
-                minPassRate: rule.minPassRate
+                minPassRate: rule.minPassRate,
+                policyExcluded: policyExcluded
             ))
         }
+
+        let commonMarkSummary: MarkdownCommonMarkSummary? = cmRawTotal > 0
+            ? MarkdownCommonMarkSummary(
+                rawTotalCases: cmRawTotal,
+                rawPassedCases: cmRawPassed,
+                excludedCases: cmExcluded,
+                policyAdjustedTotalCases: cmPolicyAdjustedTotal,
+                policyAdjustedPassedCases: cmPolicyAdjustedPassed,
+                appliedExclusions: baseline.policyExclusions
+            )
+            : nil
 
         let docsSummary: MarkdownDocsCorpusSummary?
         if let docsFiles {
@@ -222,18 +285,21 @@ public enum MarkdownEvalRunner {
         let gate = MarkdownEvalGateEvaluator.evaluate(
             categories: categorySummaries,
             docsCorpus: docsSummary,
-            baseline: baseline
+            baseline: baseline,
+            mermaidWebView: mermaidWebView
         )
 
         return MarkdownEvalScorecard(
-            schemaVersion: 1,
+            schemaVersion: MarkdownEvalBaseline.currentSchemaVersion,
             corpusVersion: MarkdownEvalCorpus.corpusVersion,
             commonMarkSpecVersion: MarkdownEvalCorpus.commonMarkSpecVersion,
             metadata: metadata,
             gate: gate,
             overall: overall,
             categories: categorySummaries,
-            docsCorpus: docsSummary
+            docsCorpus: docsSummary,
+            commonMark: commonMarkSummary,
+            mermaidWebView: mermaidWebView
         )
     }
 
