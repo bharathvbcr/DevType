@@ -205,10 +205,22 @@ public enum SecretSyncVault {
         }
     }
 
-    public static func recordLocalDeletion(id: UUID, at date: Date = Date()) {
+    public static func recordLocalDeletion(
+        id: UUID,
+        at date: Date = Date(),
+        secretStore: SecretStore? = nil
+    ) {
         sessionLock.lock()
-        localTombstonesByID[id] = date
+        if let existing = localTombstonesByID[id], existing >= date {
+            // Keep the newer tombstone timestamp.
+        } else {
+            localTombstonesByID[id] = date
+        }
         sessionLock.unlock()
+
+        if let secretStore {
+            _ = secretStore.recordSyncTombstone(id: id, deletedAt: date)
+        }
     }
 
     public static func localTombstones() -> [UUID: Date] {
@@ -771,13 +783,21 @@ public enum SecretSyncVault {
         defer { probe?(false) }
         let localSecrets = snippetStore.loadSecrets()
         let localValues = secretStore.exportVaultValues(for: localSecrets.map(\.id))
-        let tombstones = localTombstones()
+        let persistedTombstones = secretStore.loadSyncTombstones()
+        let memoryTombstones = localTombstones()
+        var mergedTombstones = persistedTombstones
+        for (id, date) in memoryTombstones {
+            if let existing = mergedTombstones[id], existing >= date {
+                continue
+            }
+            mergedTombstones[id] = date
+        }
 
         let plan = planReconciliation(
             remote: remotePayload,
             localSecrets: localSecrets,
             localValues: localValues,
-            localTombstones: tombstones
+            localTombstones: mergedTombstones
         )
 
         if !plan.inserts.isEmpty || !plan.updates.isEmpty || !plan.deletes.isEmpty {
@@ -798,6 +818,10 @@ public enum SecretSyncVault {
             try writeEncryptedVault(sealed, in: packageURL)
         } else if let remoteVaultDigest {
             rememberVaultDigest(remoteVaultDigest, for: packageURL)
+        }
+
+        if !persistedTombstones.isEmpty {
+            _ = secretStore.pruneSyncTombstones(ids: Set(persistedTombstones.keys))
         }
 
         return ReconciliationResult(

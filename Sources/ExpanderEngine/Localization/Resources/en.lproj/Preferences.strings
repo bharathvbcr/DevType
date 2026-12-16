@@ -97,6 +97,7 @@
 "prefs.snippets.library.done.body" = "Now using:\n%@";
 "prefs.snippets.library.done.backup" = "A backup was saved to:\n%@";
 "prefs.snippets.library.done.images" = "Copied %d image attachment(s) to the new location.";
+"prefs.snippets.library.done.secretSyncVaultLocked" = "This package contains an encrypted secret sync vault. Unlock it with Touch ID and your sync passphrase to reconcile secrets onto this Mac.";
 "prefs.snippets.library.failed.title" = "Could Not Change Library Location";
 "prefs.snippets.library.progress.title" = "Updating Library Location";
 "prefs.snippets.library.progress.preflight" = "Checking library health…";

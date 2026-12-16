@@ -1261,4 +1261,70 @@ final class LibraryPackageTests: XCTestCase {
         )
         XCTAssertEqual(Set(payload.records.map(\.id)), Set(secrets.map(\.id)))
     }
+
+    func testRelocationLocksPreviousPackageAndReportsLockedSecretSyncVault() throws {
+        let fastIterations = SecretSyncVault.minimumIterations
+        let passphrase = "relocation-secret-sync-passphrase"
+
+        let dirA = try makeSubdir("pkg-a-host")
+        let dirB = try makeSubdir("pkg-b-host")
+        let dirC = try makeSubdir("pkg-c-host")
+
+        let pkgA = LibraryPackage.packageURL(in: dirA)
+        let pkgB = LibraryPackage.packageURL(in: dirB)
+        let pkgC = LibraryPackage.packageURL(in: dirC)
+        try LibraryPackage.ensurePackageStructure(at: pkgA)
+        try LibraryPackage.ensurePackageStructure(at: pkgB)
+        try LibraryPackage.ensurePackageStructure(at: pkgC)
+
+        // Seed pkgB and pkgC with valid snippets.json files, and put a secrets.syncvault only in pkgB.
+        let emptyLibrary = try SnippetStore.encodeLibrary([])
+        try emptyLibrary.write(to: LibraryPackage.snippetsFileURL(in: pkgB))
+        try emptyLibrary.write(to: LibraryPackage.snippetsFileURL(in: pkgC))
+        let remoteSecret = SecretModel(id: UUID(), title: "Remote", label: "r")
+        let vaultBBytes = try SecretSyncVault.encrypt(
+            records: [.live(secret: remoteSecret, value: "remote-val")],
+            passphrase: passphrase,
+            iterations: fastIterations
+        )
+        try SecretSyncVault.writeEncryptedVault(vaultBBytes, in: pkgB)
+
+        let secretStore = SecretStore(backing: InMemorySecretBackingStore())
+        let store = SnippetStore(
+            location: .init(fileURL: LibraryPackage.snippetsFileURL(in: pkgA), expectsExistingLibrary: false),
+            deviceDefaults: defaults,
+            localSupportDirectory: root,
+            watcherFactory: { _ in nil },
+            secretStore: secretStore
+        )
+        let localSecret = SecretModel(id: UUID(), title: "Local", label: "l")
+        _ = secretStore.store("local-val", for: localSecret.id)
+        _ = store.mutateGroups { groups in
+            var doc = SnippetDocument(groups: groups)
+            doc.secrets = [localSecret]
+            groups = doc.transactionGroups
+            return true
+        }
+
+        _ = try SecretSyncVault.enableSync(
+            in: pkgA,
+            passphrase: passphrase,
+            snippetStore: store,
+            secretStore: secretStore,
+            iterations: fastIterations
+        )
+        XCTAssertTrue(SecretSyncVault.isUnlocked(for: pkgA))
+
+        // Link to pkgB (contains a locked secrets.syncvault): pkgA must be locked and flag must be true.
+        let linkBResult = store.linkToSnippets(at: pkgB)
+        XCTAssertTrue(linkBResult.success)
+        XCTAssertFalse(SecretSyncVault.isUnlocked(for: pkgA), "Previous package must be locked on relocation")
+        XCTAssertFalse(SecretSyncVault.isUnlocked(for: pkgB), "Passphrase must never carry across packages")
+        XCTAssertTrue(linkBResult.hasLockedSecretSyncVault)
+
+        // Link to pkgC (no secrets.syncvault): flag must be false.
+        let linkCResult = store.linkToSnippets(at: pkgC)
+        XCTAssertTrue(linkCResult.success)
+        XCTAssertFalse(linkCResult.hasLockedSecretSyncVault)
+    }
 }

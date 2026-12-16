@@ -349,4 +349,75 @@ final class SecretVaultSyncUITests: XCTestCase {
         let recordsByID = Dictionary(uniqueKeysWithValues: payload.records.map { ($0.id, $0) })
         XCTAssertEqual(recordsByID[addedSecret.id]?.value, "added-val")
     }
+
+    func testPreferencesReportRelocationOffersGuidedUnlockAndDecliningPreservesLocalSecrets() throws {
+        defer { DevTypeAlert.presenterOverride = nil }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let pkg = LibraryPackage.packageURL(in: directory)
+        try LibraryPackage.ensurePackageStructure(at: pkg)
+
+        let secretStore = SecretStore(backing: InMemorySecretBackingStore())
+        let snippetStore = SnippetStore(
+            location: .init(fileURL: LibraryPackage.snippetsFileURL(in: pkg), expectsExistingLibrary: false),
+            deviceDefaults: defaults,
+            localSupportDirectory: directory,
+            watcherFactory: { _ in nil },
+            secretStore: secretStore
+        )
+
+        let localSecret = SecretModel(id: UUID(), title: "Local Secret", label: "l")
+        _ = secretStore.store("local-secret-value", for: localSecret.id)
+        _ = snippetStore.mutateGroups { groups in
+            var doc = SnippetDocument(groups: groups)
+            doc.secrets = [localSecret]
+            groups = doc.transactionGroups
+            return true
+        }
+
+        let vaultBytes = try SecretSyncVault.encrypt(
+            records: [],
+            passphrase: "relocation-ui-passphrase",
+            iterations: SecretSyncVault.minimumIterations
+        )
+        try SecretSyncVault.writeEncryptedVault(vaultBytes, in: pkg)
+
+        let loc = LocalizationManager.shared
+        let prefsVC = SnippetsPreferencesViewController(store: snippetStore)
+        prefsVC.loadView()
+
+        var launchedUnlockPackages: [URL] = []
+        prefsVC.relocationSecretSyncUnlockHandlerForTesting = { packageURL in
+            launchedUnlockPackages.append(packageURL)
+        }
+
+        var capturedButtons: [String] = []
+        var capturedMessage = ""
+        let lockedResult = SnippetStore.RelocationResult(
+            success: true,
+            backupURL: nil,
+            message: nil,
+            activeLocation: LibraryPackage.snippetsFileURL(in: pkg),
+            hasLockedSecretSyncVault: true
+        )
+
+        // 1. Declining ("Not Now", index 1) leaves package locked without error and preserves local secrets.
+        DevTypeAlert.presenterOverride = { _, message, _, buttons, _, handler in
+            capturedMessage = message
+            capturedButtons = buttons
+            handler?(1)
+        }
+        prefsVC.reportRelocation(lockedResult)
+        XCTAssertEqual(capturedButtons, [loc.s("secrets.syncVault.unlockButton"), loc.s("common.notNow")])
+        XCTAssertTrue(capturedMessage.contains(loc.s("prefs.snippets.library.done.secretSyncVaultLocked")))
+        XCTAssertTrue(launchedUnlockPackages.isEmpty)
+        XCTAssertFalse(SecretSyncVault.isUnlocked(for: pkg))
+        XCTAssertEqual(secretStore.secret(for: localSecret.id), "local-secret-value")
+
+        // 2. Accepting ("Unlock & Sync Secrets…", index 0) launches the guided unlock flow for the active package.
+        DevTypeAlert.presenterOverride = { _, _, _, _, _, handler in
+            handler?(0)
+        }
+        prefsVC.reportRelocation(lockedResult)
+        XCTAssertEqual(launchedUnlockPackages, [pkg])
+    }
 }

@@ -95,6 +95,7 @@
 "prefs.snippets.library.done.body" = "현재 위치:\n%@";
 "prefs.snippets.library.done.backup" = "백업 저장 위치:\n%@";
 "prefs.snippets.library.done.images" = "이미지 첨부 파일 %d개를 새 위치로 복사했습니다.";
+"prefs.snippets.library.done.secretSyncVaultLocked" = "이 패키지에는 암호화된 비밀 동기화 보관함이 포함되어 있습니다. Touch ID와 동기화 암호구문으로 잠금을 해제해 이 Mac에 비밀을 동기화할 수 있습니다.";
 "prefs.snippets.library.failed.title" = "라이브러리 위치를 변경할 수 없음";
 "prefs.snippets.library.progress.title" = "라이브러리 위치 업데이트 중";
 "prefs.snippets.library.progress.preflight" = "라이브러리 상태를 확인하는 중…";
