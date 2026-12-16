@@ -976,6 +976,91 @@ final class SpeechSynthesisTests: XCTestCase {
         XCTAssertTrue(backend.spokenCalls.isEmpty)
     }
 
+    func testAVSpeechOutputServiceForwardsFullLifecycleStatesOnMainThread() async throws {
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            diagnosticsRecorder: makeIsolatedRecorder(),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let service = AVSpeechOutputService(
+            coordinator: coordinator,
+            availableVoicesProvider: { backend.availableVoices() }
+        )
+
+        let lock = UnfairLock()
+        var observedStates: [SpeechUtteranceLifecycleState] = []
+        var allMainThread = true
+
+        let speakingExpectation = expectation(description: "reaches speaking")
+        let preemptedExpectation = expectation(description: "reaches preempted")
+        service.onLifecycleStateChanged = { state in
+            let onMain = Thread.isMainThread
+            lock.withLock {
+                if !onMain {
+                    allMainThread = false
+                }
+                observedStates.append(state)
+            }
+            if state == .speaking {
+                speakingExpectation.fulfill()
+            } else if state == .preempted {
+                preemptedExpectation.fulfill()
+            }
+        }
+
+        XCTAssertTrue(service.speak("Preview utterance", configuration: .defaults))
+        await fulfillment(of: [speakingExpectation], timeout: 2.0)
+
+        _ = try await coordinator.speak("Replacement utterance")
+        await fulfillment(of: [preemptedExpectation], timeout: 2.0)
+
+        let statesAfterPreempt = lock.withLock { observedStates }
+        XCTAssertEqual(statesAfterPreempt.first, .pending)
+        XCTAssertTrue(statesAfterPreempt.contains(.speaking))
+        XCTAssertEqual(statesAfterPreempt.last, .preempted)
+        XCTAssertFalse(service.isSpeaking)
+
+        // Verify .failed(failure) is forwarded without collapsing.
+        let failingCoordinator = SpeechSynthesisCoordinator(
+            backend: FakeSpeechSynthesizerBackend(),
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { true }),
+            diagnosticsRecorder: makeIsolatedRecorder(),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let failingService = AVSpeechOutputService(
+            coordinator: failingCoordinator,
+            availableVoicesProvider: { backend.availableVoices() }
+        )
+
+        var failureStates: [SpeechUtteranceLifecycleState] = []
+        let failedExpectation = expectation(description: "reaches failed")
+        failingService.onLifecycleStateChanged = { state in
+            let onMain = Thread.isMainThread
+            lock.withLock {
+                if !onMain {
+                    allMainThread = false
+                }
+                failureStates.append(state)
+            }
+            if case .failed = state {
+                failedExpectation.fulfill()
+            }
+        }
+
+        XCTAssertTrue(failingService.speak("Blocked preview", configuration: .defaults))
+        await fulfillment(of: [failedExpectation], timeout: 2.0)
+
+        let recordedFailures = lock.withLock { failureStates }
+        XCTAssertEqual(recordedFailures.first, .pending)
+        XCTAssertEqual(recordedFailures.last, .failed(.secureInputActive))
+        XCTAssertTrue(lock.withLock { allMainThread })
+        XCTAssertFalse(failingService.isSpeaking)
+    }
+
     // MARK: - Output Lease Arbitration & Mid-Utterance Route Recovery
 
     private func makeArbitrator(

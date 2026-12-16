@@ -270,6 +270,7 @@ final class VoicePreferencesTests: XCTestCase {
         final class StubSynthesizer: SpeechSynthesizing {
             var isSpeaking: Bool = false
             var onSpeakingStateChanged: ((Bool) -> Void)?
+            var onLifecycleStateChanged: ((SpeechUtteranceLifecycleState) -> Void)?
             let voices: [SpeechVoiceDescriptor]
             init(voices: [SpeechVoiceDescriptor]) { self.voices = voices }
             func availableVoices() -> [SpeechVoiceDescriptor] { voices }
@@ -348,6 +349,7 @@ final class VoicePreferencesTests: XCTestCase {
         final class UnfilteredStubSynthesizer: SpeechSynthesizing {
             var isSpeaking: Bool = false
             var onSpeakingStateChanged: ((Bool) -> Void)?
+            var onLifecycleStateChanged: ((SpeechUtteranceLifecycleState) -> Void)?
             let voices: [SpeechVoiceDescriptor]
             init(voices: [SpeechVoiceDescriptor]) { self.voices = voices }
             func availableVoices() -> [SpeechVoiceDescriptor] { voices }

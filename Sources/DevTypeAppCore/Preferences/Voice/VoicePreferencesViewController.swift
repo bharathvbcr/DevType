@@ -180,6 +180,13 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     var voiceSpeechVolumeSliderRow: AccessibleSliderRow?
     var voiceSpeechPreviewButton: CapsuleButton?
     var voiceSpeechResetButton: CapsuleButton?
+    let speechPreviewErrorLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .micro,
+        weight: .medium,
+        color: DevTypeTheme.statusOrange,
+        wrapping: true
+    )
     var speechPreviewRestartWorkItem: DispatchWorkItem?
     let speechPreviewDebounceDelay: TimeInterval
 
@@ -219,6 +226,7 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         }
         speechPreviewRestartWorkItem?.cancel()
         speechPreviewRestartWorkItem = nil
+        speechSynthesizer.onLifecycleStateChanged = nil
         speechSynthesizer.onSpeakingStateChanged = nil
         speechSynthesizer.stop()
         appleSpeechReadinessTask?.cancel()

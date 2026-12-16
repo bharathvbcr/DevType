@@ -96,6 +96,7 @@ public struct SpeechOutputConfiguration: Equatable, Sendable {
 public protocol SpeechSynthesizing: AnyObject {
     var isSpeaking: Bool { get }
     var onSpeakingStateChanged: ((Bool) -> Void)? { get set }
+    var onLifecycleStateChanged: ((SpeechUtteranceLifecycleState) -> Void)? { get set }
 
     func availableVoices() -> [SpeechVoiceDescriptor]
     @discardableResult
@@ -248,6 +249,7 @@ public final class AVSpeechOutputService: SpeechSynthesizing, @unchecked Sendabl
     private var activeHandle: SpeechUtteranceHandle?
     private var handleObserverToken: UUID?
     private var stateHandler: ((Bool) -> Void)?
+    private var lifecycleStateHandler: ((SpeechUtteranceLifecycleState) -> Void)?
 
     public init(
         coordinator: SpeechSynthesisCoordinator = .shared,
@@ -266,6 +268,7 @@ public final class AVSpeechOutputService: SpeechSynthesizing, @unchecked Sendabl
             activeHandle = nil
             handleObserverToken = nil
             stateHandler = nil
+            lifecycleStateHandler = nil
             return (existingHandle, existingToken)
         }
         if let handle {
@@ -285,6 +288,11 @@ public final class AVSpeechOutputService: SpeechSynthesizing, @unchecked Sendabl
         set { lock.withLock { stateHandler = newValue } }
     }
 
+    public var onLifecycleStateChanged: ((SpeechUtteranceLifecycleState) -> Void)? {
+        get { lock.withLock { lifecycleStateHandler } }
+        set { lock.withLock { lifecycleStateHandler = newValue } }
+    }
+
     public func availableVoices() -> [SpeechVoiceDescriptor] {
         VoiceResolutionPolicy.shared.rankedDescriptors(from: availableVoicesProvider())
     }
@@ -295,29 +303,42 @@ public final class AVSpeechOutputService: SpeechSynthesizing, @unchecked Sendabl
         guard !trimmed.isEmpty else { return false }
 
         let handle = SpeechUtteranceHandle(coordinator: coordinator)
-        let (previousHandle, previousToken, handler) = lock.withLock {
-            () -> (SpeechUtteranceHandle?, UUID?, ((Bool) -> Void)?) in
+        let (previousHandle, previousToken, handler, lifecycleHandler) = lock.withLock {
+            () -> (
+                SpeechUtteranceHandle?,
+                UUID?,
+                ((Bool) -> Void)?,
+                ((SpeechUtteranceLifecycleState) -> Void)?
+            ) in
             let oldHandle = activeHandle
             let oldToken = handleObserverToken
             activeHandle = handle
             handleObserverToken = nil
-            return (oldHandle, oldToken, stateHandler)
+            return (oldHandle, oldToken, stateHandler, lifecycleStateHandler)
         }
         if let previousHandle, let previousToken {
             previousHandle.removeStateObserver(previousToken)
         }
 
+        notifyStateChanged(true, handler: handler)
+        notifyLifecycleStateChanged(.pending, handler: lifecycleHandler)
+
         let observerToken = handle.addStateObserver { [weak self, weak handle] state in
-            guard let self, let handle, state.isTerminal else { return }
-            let (didEndActive, endHandler) = self.lock.withLock { () -> (Bool, ((Bool) -> Void)?) in
-                guard self.activeHandle === handle else { return (false, nil) }
-                self.activeHandle = nil
-                self.handleObserverToken = nil
-                return (true, self.stateHandler)
+            guard let self, let handle else { return }
+            let (isCurrentHandle, endHandler, transitionLifecycleHandler) = self.lock.withLock {
+                () -> (Bool, ((Bool) -> Void)?, ((SpeechUtteranceLifecycleState) -> Void)?) in
+                guard self.activeHandle === handle else { return (false, nil, nil) }
+                if state.isTerminal {
+                    self.activeHandle = nil
+                    self.handleObserverToken = nil
+                }
+                return (true, self.stateHandler, self.lifecycleStateHandler)
             }
-            if didEndActive {
+            guard isCurrentHandle else { return }
+            if state.isTerminal {
                 self.notifyStateChanged(false, handler: endHandler)
             }
+            self.notifyLifecycleStateChanged(state, handler: transitionLifecycleHandler)
         }
         let shouldRemoveObserver = lock.withLock { () -> Bool in
             if activeHandle === handle {
@@ -329,8 +350,6 @@ public final class AVSpeechOutputService: SpeechSynthesizing, @unchecked Sendabl
         if shouldRemoveObserver {
             handle.removeStateObserver(observerToken)
         }
-
-        notifyStateChanged(true, handler: handler)
 
         let coordinator = self.coordinator
         let rate = VoicePreferences.clampSpeechRate(configuration.rate)
@@ -373,13 +392,18 @@ public final class AVSpeechOutputService: SpeechSynthesizing, @unchecked Sendabl
 
     /// Stops only this service's active utterance handle. Never stops unrelated playback.
     public func stop() {
-        let (handle, token, handler) = lock.withLock {
-            () -> (SpeechUtteranceHandle?, UUID?, ((Bool) -> Void)?) in
+        let (handle, token, handler, lifecycleHandler) = lock.withLock {
+            () -> (
+                SpeechUtteranceHandle?,
+                UUID?,
+                ((Bool) -> Void)?,
+                ((SpeechUtteranceLifecycleState) -> Void)?
+            ) in
             let existingHandle = activeHandle
             let existingToken = handleObserverToken
             activeHandle = nil
             handleObserverToken = nil
-            return (existingHandle, existingToken, stateHandler)
+            return (existingHandle, existingToken, stateHandler, lifecycleStateHandler)
         }
         guard let handle else { return }
         if let token {
@@ -387,6 +411,7 @@ public final class AVSpeechOutputService: SpeechSynthesizing, @unchecked Sendabl
         }
         handle.stop()
         notifyStateChanged(false, handler: handler)
+        notifyLifecycleStateChanged(.finished, handler: lifecycleHandler)
     }
 
     private func notifyStateChanged(_ isSpeaking: Bool, handler: ((Bool) -> Void)?) {
@@ -396,6 +421,20 @@ public final class AVSpeechOutputService: SpeechSynthesizing, @unchecked Sendabl
         } else {
             DispatchQueue.main.async {
                 handler(isSpeaking)
+            }
+        }
+    }
+
+    private func notifyLifecycleStateChanged(
+        _ state: SpeechUtteranceLifecycleState,
+        handler: ((SpeechUtteranceLifecycleState) -> Void)?
+    ) {
+        guard let handler else { return }
+        if Thread.isMainThread {
+            handler(state)
+        } else {
+            DispatchQueue.main.async {
+                handler(state)
             }
         }
     }

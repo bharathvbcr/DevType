@@ -1033,6 +1033,7 @@ private final class VoiceSpeechPreviewSynthesizer: SpeechSynthesizing, SpeechPre
     private var activeHandle: SpeechPlaybackHandle?
     private var handleObserverToken: UUID?
     private var stateHandler: ((Bool) -> Void)?
+    private var lifecycleStateHandler: ((SpeechUtteranceLifecycleState) -> Void)?
 
     var owningSpeechController: VoiceSpeechController { controller }
 
@@ -1051,6 +1052,7 @@ private final class VoiceSpeechPreviewSynthesizer: SpeechSynthesizing, SpeechPre
             activeHandle = nil
             handleObserverToken = nil
             stateHandler = nil
+            lifecycleStateHandler = nil
             return (existingHandle, existingToken)
         }
         if let handle {
@@ -1068,6 +1070,11 @@ private final class VoiceSpeechPreviewSynthesizer: SpeechSynthesizing, SpeechPre
     var onSpeakingStateChanged: ((Bool) -> Void)? {
         get { lock.withLock { stateHandler } }
         set { lock.withLock { stateHandler = newValue } }
+    }
+
+    var onLifecycleStateChanged: ((SpeechUtteranceLifecycleState) -> Void)? {
+        get { lock.withLock { lifecycleStateHandler } }
+        set { lock.withLock { lifecycleStateHandler = newValue } }
     }
 
     func availableVoices() -> [SpeechVoiceDescriptor] {
@@ -1088,29 +1095,42 @@ private final class VoiceSpeechPreviewSynthesizer: SpeechSynthesizing, SpeechPre
             suppressHUD: true
         )
 
-        let (previousHandle, previousToken, handler) = lock.withLock {
-            () -> (SpeechPlaybackHandle?, UUID?, ((Bool) -> Void)?) in
+        let (previousHandle, previousToken, handler, lifecycleHandler) = lock.withLock {
+            () -> (
+                SpeechPlaybackHandle?,
+                UUID?,
+                ((Bool) -> Void)?,
+                ((SpeechUtteranceLifecycleState) -> Void)?
+            ) in
             let oldHandle = activeHandle
             let oldToken = handleObserverToken
             activeHandle = handle
             handleObserverToken = nil
-            return (oldHandle, oldToken, stateHandler)
+            return (oldHandle, oldToken, stateHandler, lifecycleStateHandler)
         }
         if let previousHandle, let previousToken {
             previousHandle.removeStateObserver(previousToken)
         }
 
+        notifyStateChanged(true, handler: handler)
+        notifyLifecycleStateChanged(.pending, handler: lifecycleHandler)
+
         let observerToken = handle.addStateObserver { [weak self, weak handle] state in
-            guard let self, let handle, state.isTerminal else { return }
-            let (didEndPreview, endHandler) = self.lock.withLock { () -> (Bool, ((Bool) -> Void)?) in
-                guard self.activeHandle === handle else { return (false, nil) }
-                self.activeHandle = nil
-                self.handleObserverToken = nil
-                return (true, self.stateHandler)
+            guard let self, let handle else { return }
+            let (isCurrentPreview, endHandler, transitionLifecycleHandler) = self.lock.withLock {
+                () -> (Bool, ((Bool) -> Void)?, ((SpeechUtteranceLifecycleState) -> Void)?) in
+                guard self.activeHandle === handle else { return (false, nil, nil) }
+                if state.isTerminal {
+                    self.activeHandle = nil
+                    self.handleObserverToken = nil
+                }
+                return (true, self.stateHandler, self.lifecycleStateHandler)
             }
-            if didEndPreview {
+            guard isCurrentPreview else { return }
+            if state.isTerminal {
                 self.notifyStateChanged(false, handler: endHandler)
             }
+            self.notifyLifecycleStateChanged(state, handler: transitionLifecycleHandler)
         }
         let shouldRemoveObserver = lock.withLock { () -> Bool in
             if activeHandle === handle {
@@ -1123,18 +1143,22 @@ private final class VoiceSpeechPreviewSynthesizer: SpeechSynthesizing, SpeechPre
             handle.removeStateObserver(observerToken)
         }
 
-        notifyStateChanged(true, handler: handler)
         return true
     }
 
     func stop() {
-        let (handle, token, handler) = lock.withLock {
-            () -> (SpeechPlaybackHandle?, UUID?, ((Bool) -> Void)?) in
+        let (handle, token, handler, lifecycleHandler) = lock.withLock {
+            () -> (
+                SpeechPlaybackHandle?,
+                UUID?,
+                ((Bool) -> Void)?,
+                ((SpeechUtteranceLifecycleState) -> Void)?
+            ) in
             let existingHandle = activeHandle
             let existingToken = handleObserverToken
             activeHandle = nil
             handleObserverToken = nil
-            return (existingHandle, existingToken, stateHandler)
+            return (existingHandle, existingToken, stateHandler, lifecycleStateHandler)
         }
         guard let handle else { return }
         if let token {
@@ -1142,6 +1166,7 @@ private final class VoiceSpeechPreviewSynthesizer: SpeechSynthesizing, SpeechPre
         }
         handle.stop()
         notifyStateChanged(false, handler: handler)
+        notifyLifecycleStateChanged(.finished, handler: lifecycleHandler)
     }
 
     private func notifyStateChanged(_ isSpeaking: Bool, handler: ((Bool) -> Void)?) {
@@ -1151,6 +1176,20 @@ private final class VoiceSpeechPreviewSynthesizer: SpeechSynthesizing, SpeechPre
         } else {
             DispatchQueue.main.async {
                 handler(isSpeaking)
+            }
+        }
+    }
+
+    private func notifyLifecycleStateChanged(
+        _ state: SpeechUtteranceLifecycleState,
+        handler: ((SpeechUtteranceLifecycleState) -> Void)?
+    ) {
+        guard let handler else { return }
+        if Thread.isMainThread {
+            handler(state)
+        } else {
+            DispatchQueue.main.async {
+                handler(state)
             }
         }
     }

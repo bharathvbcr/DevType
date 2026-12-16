@@ -1441,6 +1441,82 @@ final class VoiceSpeechControllerTests: XCTestCase {
         await speechController.stopForDictationHandoff()
     }
 
+    func testPreviewSynthesizerForwardsFullLifecycleStatesOnMainThreadWithSuppressedHUD() async {
+        _ = NSApplication.shared
+        let backend = AppTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+
+        var lifecycleStates: [SpeechUtteranceLifecycleState] = []
+        var allDeliveredOnMainThread = true
+        let preview = speechController.makePreviewSynthesizer(
+            availableVoicesProvider: { backend.availableVoices() }
+        )
+        preview.onLifecycleStateChanged = { state in
+            if !Thread.isMainThread {
+                allDeliveredOnMainThread = false
+            }
+            lifecycleStates.append(state)
+        }
+
+        XCTAssertTrue(preview.speak("Preferences voice preview", configuration: .defaults))
+        await yieldMainActor(for: 0.08)
+        XCTAssertFalse(hud.isVisible)
+        XCTAssertTrue(lifecycleStates.contains(.pending))
+        XCTAssertTrue(lifecycleStates.contains(.speaking))
+
+        // Live speech preempts the preview with .preempted rather than collapsing to false.
+        let liveHandle = speechController.startPlayback("Live speech preempts preview")
+        await liveHandle.startupTask.value
+        await yieldMainActor(for: 0.08)
+        XCTAssertEqual(lifecycleStates.last, .preempted)
+        XCTAssertFalse(preview.isSpeaking)
+        await speechController.stopForDictationHandoff()
+        hud.hide()
+
+        // A startup failure forwards .failed(failure) without showing the HUD.
+        let failingCoordinator = SpeechSynthesisCoordinator(
+            backend: AppTestSpeechBackend(),
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { true }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let failingController = VoiceSpeechController(
+            coordinator: failingCoordinator,
+            hudProvider: { hud }
+        )
+        var failureStates: [SpeechUtteranceLifecycleState] = []
+        let failingPreview = failingController.makePreviewSynthesizer(
+            availableVoicesProvider: { backend.availableVoices() }
+        )
+        failingPreview.onLifecycleStateChanged = { state in
+            if !Thread.isMainThread {
+                allDeliveredOnMainThread = false
+            }
+            failureStates.append(state)
+        }
+
+        XCTAssertTrue(failingPreview.speak("Blocked preview", configuration: .defaults))
+        await yieldMainActor(for: 0.08)
+
+        XCTAssertTrue(allDeliveredOnMainThread)
+        XCTAssertEqual(failureStates.first, .pending)
+        XCTAssertEqual(failureStates.last, .failed(.secureInputActive))
+        XCTAssertFalse(failingPreview.isSpeaking)
+        XCTAssertFalse(hud.isVisible, "HUD must remain suppressed when preview fails")
+    }
+
     func testValidationFailureWhileActiveIsolatesFailedHandleAndPreservesActivePlaybackAndHUD() async {
         _ = NSApplication.shared
         let backend = AppTestSpeechBackend()
