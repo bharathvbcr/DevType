@@ -469,6 +469,40 @@ public enum DateFormatLibrary {
 
     /// Resolves a `locale=` modifier value against known ICU locale identifiers.
     /// Returns `nil` for unrecognized identifiers so callers fall back to the environment locale.
+    /// A `tz=` value an importer may write into a `{{date:...}}` spec, or `nil`. The value must
+    /// resolve, and may only use characters a time-zone identifier or fixed offset needs: an
+    /// imported string is otherwise written verbatim into the macro, where `}}` would close it
+    /// early and a `:` would smuggle in another modifier.
+    public static func importableTimeZoneModifier(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isImportableModifierValue(trimmed, allowColon: true), resolveTimeZone(trimmed) != nil else {
+            return nil
+        }
+        return trimmed
+    }
+
+    /// A `locale=` value an importer may write into a `{{date:...}}` spec, or `nil`; see
+    /// `importableTimeZoneModifier`. Locale identifiers never need a colon.
+    public static func importableLocaleModifier(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isImportableModifierValue(trimmed, allowColon: false), resolveLocale(trimmed) != nil else {
+            return nil
+        }
+        return trimmed
+    }
+
+    private static func isImportableModifierValue(_ value: String, allowColon: Bool) -> Bool {
+        guard !value.isEmpty, value.utf16.count <= 64 else { return false }
+        return value.unicodeScalars.allSatisfy { scalar in
+            if scalar.isASCII, CharacterSet.alphanumerics.contains(scalar) { return true }
+            switch scalar {
+            case "_", "-", "+", "/", "@", "=", ".", ";": return true
+            case ":": return allowColon
+            default: return false
+            }
+        }
+    }
+
     public static func resolveLocale(_ identifier: String) -> Locale? {
         let trimmed = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }

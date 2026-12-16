@@ -108,14 +108,22 @@ final class DynamicPlaceholderAdapterTests: XCTestCase {
         XCTAssertFalse(adapted.hasApproximatePlaceholder)
         XCTAssertTrue(adapted.nodes.allSatisfy { $0.confidence == .exact })
 
-        // Unrecognized timezone still emits :tz= but downgrades confidence to .approximate.
+        // An unrecognized timezone is dropped (never interpolated) and downgrades confidence.
         let invalidTZ = DynamicPlaceholderAdapter.adapt(
             "{date format=\"yyyy-MM-dd\" timezone=\"Mars/Olympus\"}",
             dialect: .raycast
         )
-        XCTAssertEqual(invalidTZ.text, "{{date:yyyy-MM-dd:tz=Mars/Olympus}}")
+        XCTAssertEqual(invalidTZ.text, "{{date:yyyy-MM-dd}}")
         XCTAssertEqual(invalidTZ.nodes.first?.confidence, .approximate)
         XCTAssertTrue(invalidTZ.hasApproximatePlaceholder)
+
+        // A value that would smuggle another modifier in through ':' is dropped the same way.
+        let smuggled = DynamicPlaceholderAdapter.adapt(
+            "{date format=\"yyyy-MM-dd\" timezone=\"UTC:locale=fr_FR\"}",
+            dialect: .raycast
+        )
+        XCTAssertEqual(smuggled.text, "{{date:yyyy-MM-dd}}")
+        XCTAssertEqual(smuggled.nodes.first?.confidence, .approximate)
 
         // Round-trip through DynamicTemplateEngine: 2026-08-02 15:04:05 GMT is 2026-08-03 00:04:05 in Asia/Tokyo.
         let roundTrip = DynamicPlaceholderAdapter.adapt(

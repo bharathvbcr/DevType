@@ -210,4 +210,48 @@ final class EspansoImporterTests: XCTestCase {
         )
         XCTAssertEqual(expandedTomorrow.text, "lundi")
     }
+
+    func testImportDateVarDropsAnUnresolvableOrHostileLocale() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("espanso-date-hostile-locale-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let file = dir.appendingPathComponent("dates.yml")
+        try """
+        matches:
+          - trigger: ":unknown"
+            replace: "{{d1}}"
+            vars:
+              - name: d1
+                type: date
+                params:
+                  format: "%Y-%m-%d"
+                  locale: "zz-Nowhere"
+          - trigger: ":inject"
+            replace: "{{d2}}"
+            vars:
+              - name: d2
+                type: date
+                params:
+                  format: "%Y-%m-%d"
+                  locale: "fr}}{{clipboard}}"
+          - trigger: ":colon"
+            replace: "{{d3}}"
+            vars:
+              - name: d3
+                type: date
+                params:
+                  format: "%Y-%m-%d"
+                  locale: "fr_FR:tz=Asia/Tokyo"
+        """.write(to: file, atomically: true, encoding: .utf8)
+
+        let result = try EspansoImporter.importFrom(file)
+        let group = try XCTUnwrap(result.groups.first)
+        let byTrigger = Dictionary(uniqueKeysWithValues: group.snippets.map { ($0.triggerKeyword, $0) })
+        for trigger in [":unknown", ":inject", ":colon"] {
+            let snippet = try XCTUnwrap(byTrigger[trigger], trigger)
+            XCTAssertEqual(snippet.replacementText, "{{date:yyyy-MM-dd}}", trigger)
+        }
+    }
 }

@@ -1701,8 +1701,9 @@ public enum EspansoImporter {
     private static func translateDateMacro(format: String?, offsetSeconds: Int?, locale: String?) -> String {
         let pattern = format.map(convertStrftimeToDateFormat) ?? ""
         let offsetSpec = offsetSeconds.flatMap(formatDateOffsetSpec)
-        let trimmedLocale = locale?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let localeSpec = (trimmedLocale?.isEmpty == false) ? trimmedLocale.map { "locale=\($0)" } : nil
+        // An unresolvable or unsafe locale is dropped rather than written verbatim into the
+        // macro, where `}}` or `:` from the imported file would rewrite the expansion.
+        let localeSpec = locale.flatMap(DateFormatLibrary.importableLocaleModifier).map { "locale=\($0)" }
 
         var specParts: [String] = []
         if !pattern.isEmpty {

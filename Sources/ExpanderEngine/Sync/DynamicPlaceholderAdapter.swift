@@ -658,9 +658,10 @@ public enum DynamicPlaceholderAdapter {
                 }
                 normalizedOffset = parsed
             }
-            let rawTimezone = attrs["timezone"]?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let hasInvalidTimezone = attrs["timezone"] != nil && (rawTimezone?.isEmpty ?? true)
-            let timezone = (rawTimezone?.isEmpty == false) ? rawTimezone : nil
+            // An unresolvable or unsafe timezone is dropped, never interpolated into the macro,
+            // and the node is marked approximate (it will expand in the local zone).
+            let timezone = attrs["timezone"].flatMap(DateFormatLibrary.importableTimeZoneModifier)
+            let hasInvalidTimezone = attrs["timezone"] != nil && timezone == nil
             return buildTemporalNode(
                 kind: kind,
                 format: formatSpec?.isEmpty == true ? nil : formatSpec,
@@ -721,13 +722,15 @@ public enum DynamicPlaceholderAdapter {
         kind: TemporalKind,
         format: String?,
         offset: String?,
-        timezone: String?,
+        timezone rawTimezone: String?,
         hasInvalidTimezone: Bool = false,
         rawToken: String,
         span: SourceSpan
     ) -> PlaceholderNode {
-        let isValidTimezone = timezone.map { DateFormatLibrary.resolveTimeZone($0) != nil } ?? true
-        var confidence: TranslationConfidence = (hasInvalidTimezone || !isValidTimezone) ? .approximate : .exact
+        // Validated again here so no caller can interpolate an unchecked value into the macro.
+        let timezone = rawTimezone.flatMap(DateFormatLibrary.importableTimeZoneModifier)
+        let droppedTimezone = hasInvalidTimezone || (rawTimezone != nil && timezone == nil)
+        var confidence: TranslationConfidence = droppedTimezone ? .approximate : .exact
 
         let mappedFormat: String?
         switch kind {
