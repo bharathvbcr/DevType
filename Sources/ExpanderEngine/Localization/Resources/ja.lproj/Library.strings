@@ -494,6 +494,8 @@
 "export.title" = "スニペットを書き出す";
 "export.prompt" = "書き出す";
 "export.format" = "フォーマット";
+"export.includeSyncVault" = "暗号化されたシークレットボールト (secrets.syncvault) を含める";
+"export.includeSyncVault.help" = "安全な共有のためデフォルトではオフです。ロック解除には同期パスフレーズが必要です。";
 "export.package" = "DevType パッケージ (.devtype)";
 "export.package.file" = "DevTypeLibrary.devtype";
 "export.packageZip" = "DevType パッケージアーカイブ (.devtype.zip)";

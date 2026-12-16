@@ -23,13 +23,16 @@ is allowed to show a dialog, and the measured keychain behaviour the design is b
 - Schema 3 stores secret metadata in a top-level `secrets` collection alongside ordinary
   snippet `groups` in the same atomic library document. Values stay in `SecretStore`.
   The snippet manager and its exports contain only snippets; resetting snippets retains secrets.
-- **Sharing and backing up are different documents.** The user-facing export (`LibraryExporter`,
-  Preferences → Export Library) reads `loadSnippetGroups()`, so a shared file contains no secret
-  record at all — not even a title or a tag. The whole-library backup used for relocation and
+- **Sharing and backing up are different documents.** By default, the user-facing export
+  (`LibraryExporter`, Preferences → Snippets → Export…) reads `loadSnippetGroups()`, so a shared
+  export contains no secret record and no `secrets.syncvault` — not even a title or a tag. When
+  secret sync is active, full-library `.devtype` and `.devtype.zip` exports offer an unchecked
+  opt-in checkbox in the save panel to embed the encrypted `secrets.syncvault`; partial exports
+  and all other export formats never include it. The whole-library backup used for relocation and
   read-failure recovery (`SnippetStore.exportLibraryData()`) reads `loadGroups()`, so it *does*
   carry secret metadata: dropping it would mean a restore silently loses the user's secrets.
-  Neither carries a value, and no export path of either kind can, because encoding a secret goes
-  through `SecretModel`, which has no field to put one in.
+  Neither carries a plaintext value, and no JSON metadata export can, because encoding a secret
+  goes through `SecretModel`, which has no field to put one in.
 - The chip labelled **Secrets** in the snippet manager's filter row is a signpost, not a filter:
   it opens the Secrets manager. `SnippetListFilter`, the type holding the manager's active
   filter, has no `secrets` case, so "show me the secrets in this list" is not a state the snippet
@@ -301,7 +304,9 @@ reported explicitly.
   **Restore Vault…**. Export needs the Mac to be able to authenticate (`BiometricGate`; it
   refuses on a Mac with no login password or biometrics) and writes a PBKDF2-HMAC-SHA256 +
   AES-256-GCM `.devtypevault` container. Ordinary snippet library exports (`LibraryExporter`)
-  still exclude all secret metadata and values.
+  exclude all secret metadata and values by default; full-library `.devtype` and `.devtype.zip`
+  exports include the encrypted `secrets.syncvault` only when secret sync is active and the user
+  explicitly opts in via the save panel checkbox.
 
 ---
 
