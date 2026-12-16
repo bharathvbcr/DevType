@@ -341,8 +341,8 @@ final class UnifiedImportersTests: XCTestCase {
             "keyword": ":due"
           },
           {
-            "name": "Selection Helper",
-            "text": "Wrap {selection}",
+            "name": "Script Helper",
+            "text": "Run {applescript}",
             "keyword": ":sel"
           },
           {
@@ -369,7 +369,7 @@ final class UnifiedImportersTests: XCTestCase {
         XCTAssertTrue(plan.diagnostics.contains { $0.trigger == ":sel" && $0.reason == .unsupportedPlaceholder })
 
         // #282's AST adapter owns placeholder diagnostics: translated placeholders report
-        // .placeholderTranslated, and only tokens it cannot map ({selection}) are downgraded.
+        // .placeholderTranslated, and only tokens it cannot map ({applescript}) are downgraded.
         XCTAssertTrue(plan.diagnostics.contains {
             $0.trigger == ":standup"
                 && $0.title == "Daily Standup"
@@ -388,7 +388,7 @@ final class UnifiedImportersTests: XCTestCase {
             $0.trigger == ":sel"
                 && $0.groupName == "Raycast"
                 && $0.severity == .downgraded
-                && $0.sourceToken == "{selection}"
+                && $0.sourceToken == "{applescript}"
         })
         XCTAssertTrue(plan.diagnostics.contains {
             $0.trigger.isEmpty
@@ -532,7 +532,7 @@ final class UnifiedImportersTests: XCTestCase {
         let snippet2 = Data("""
         {
           "alfredsnippet": {
-            "snippet": "Today is {date:short} ({selection})",
+            "snippet": "Today is {date:short} ({applescript})",
             "dontautoexpand": true,
             "uid": "2",
             "name": "Date Note",
@@ -571,7 +571,7 @@ final class UnifiedImportersTests: XCTestCase {
                 && $0.groupName == "WorkSnippets"
                 && $0.severity == .downgraded
                 && $0.reason == .unsupportedPlaceholder
-                && $0.sourceToken == "{selection}"
+                && $0.sourceToken == "{applescript}"
         })
         XCTAssertEqual(
             SnippetImporter.warningNoteItemCount(in: plan.notes),
@@ -590,7 +590,7 @@ final class UnifiedImportersTests: XCTestCase {
 
         let dateNote = try XCTUnwrap(snippets.first { $0.title == "Date Note" })
         XCTAssertEqual(dateNote.triggerKeyword, "today")
-        XCTAssertEqual(dateNote.replacementText, "Today is {{date:short}} ({selection})")
+        XCTAssertEqual(dateNote.replacementText, "Today is {{date:short}} ({applescript})")
         XCTAssertFalse(dateNote.enabled)
 
         let expandable = SnippetStore.expandableSnippets(in: plan.groups)
@@ -853,8 +853,8 @@ final class UnifiedImportersTests: XCTestCase {
 
         let payload = """
         [
-          { "name": "Two Tokens", "text": "A {selection} B {selection:raw} C {applescript}", "keyword": ":two" },
-          { "name": "One Token", "text": "Wrap {selection}", "keyword": ":one" }
+          { "name": "Two Tokens", "text": "A {shell:whoami} B {script:run} C {applescript}", "keyword": ":two" },
+          { "name": "One Token", "text": "Wrap {applescript}", "keyword": ":one" }
         ]
         """
         let url = dir.appendingPathComponent("Raycast.json")

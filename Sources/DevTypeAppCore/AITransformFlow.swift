@@ -268,6 +268,7 @@ enum AITransformFlow {
         onSnippetUsed: ((UUID) -> Void)? = nil,
         runStep: PromptRunStep? = nil,
         aboveWindow: NSWindow? = nil,
+        deliveryContext: AIDeliveryContext? = nil,
         onCancel: (() -> Void)? = nil,
         onInject: @escaping Inject
     ) {
@@ -295,6 +296,7 @@ enum AITransformFlow {
                 loc: loc,
                 checklistStore: checklistStore,
                 aboveWindow: aboveWindow,
+                deliveryContext: deliveryContext,
                 onCancel: onCancel,
                 onInject: deliver
             )
@@ -302,6 +304,7 @@ enum AITransformFlow {
         let refuse: (String) -> Void = { message in
             softAlert(title: loc.s("ai.alert.failed.title"), message: message, loc: loc)
             sourceApp?.activate()
+            onCancel?()
         }
 
         guard let rawInstructions = picked.customInstructions else {
@@ -347,10 +350,12 @@ enum AITransformFlow {
                 title: fillTitle,
                 fields: fields,
                 loc: loc,
+                aboveWindow: aboveWindow,
                 preview: preview
             ) { values in
                 guard let values else {
                     sourceApp?.activate()
+                    onCancel?()
                     return
                 }
                 switch AIPromptTemplateRenderer.resolve(
@@ -687,7 +692,8 @@ enum AITransformFlow {
         checklistStore: OnboardingChecklistStore = .shared,
         aboveWindow: NSWindow? = nil,
         onComplete: @escaping (String) -> Void,
-        onCancel: (() -> Void)? = nil
+        onCancel: (() -> Void)? = nil,
+        onUndo: (() -> Void)? = nil
     ) {
         guard AIPreferences.isEnabled else {
             softAlert(
@@ -741,6 +747,7 @@ enum AITransformFlow {
                         loc: loc,
                         checklistStore: checklistStore,
                         aboveWindow: aboveWindow,
+                        deliveryContext: .inAppEditor(undoAction: onUndo ?? {}),
                         onCancel: onCancel,
                         onInject: { text, _, _ in
                             onComplete(text)
@@ -783,6 +790,7 @@ enum AITransformFlow {
         loc: LocalizationManager = .shared,
         checklistStore: OnboardingChecklistStore = .shared,
         aboveWindow: NSWindow? = nil,
+        deliveryContext: AIDeliveryContext? = nil,
         onCancel: (() -> Void)? = nil,
         onInject: @escaping Inject
     ) {
@@ -801,6 +809,7 @@ enum AITransformFlow {
                 modelAvailable: modelAvailable,
                 loc: loc,
                 aboveWindow: aboveWindow,
+                deliveryContext: deliveryContext ?? .externalApp(sourceApp),
                 onReplace: { text, app in
                     checklistStore.markAITransformCompleted()
                     onInject(text, app, replacing)

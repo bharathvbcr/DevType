@@ -154,6 +154,24 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         wrapping: true
     )
     let voiceSpeechVoicePopup = DevTypeTheme.makePopUpButton()
+    let voiceSpeechUnavailableContainer = NSStackView()
+    let voiceSpeechUnavailableLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .micro,
+        weight: .medium,
+        color: DevTypeTheme.statusOrange,
+        wrapping: true
+    )
+    var voiceSpeechUseLocalDefaultButton: CapsuleButton?
+    var voiceSpeechSwitchAllMacsDefaultButton: CapsuleButton?
+    let voiceSpeechLocalOverrideContainer = NSStackView()
+    let voiceSpeechLocalOverrideLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .micro,
+        color: DevTypeTheme.textSecondary,
+        wrapping: true
+    )
+    var voiceSpeechClearLocalOverrideButton: CapsuleButton?
     let voiceSpeechAutoDetectLanguageSwitch = NSSwitch()
     var voiceSpeechAvailableVoices: [SpeechVoiceDescriptor] = []
     let voiceSpeechRatePresetsControl = DevTypeTheme.makeSegmentedControl()
@@ -180,6 +198,13 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     var voiceSpeechVolumeSliderRow: AccessibleSliderRow?
     var voiceSpeechPreviewButton: CapsuleButton?
     var voiceSpeechResetButton: CapsuleButton?
+    let speechPreviewErrorLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .micro,
+        weight: .medium,
+        color: DevTypeTheme.statusOrange,
+        wrapping: true
+    )
     var speechPreviewRestartWorkItem: DispatchWorkItem?
     let speechPreviewDebounceDelay: TimeInterval
 
@@ -219,6 +244,7 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         }
         speechPreviewRestartWorkItem?.cancel()
         speechPreviewRestartWorkItem = nil
+        speechSynthesizer.onLifecycleStateChanged = nil
         speechSynthesizer.onSpeakingStateChanged = nil
         speechSynthesizer.stop()
         appleSpeechReadinessTask?.cancel()
@@ -479,6 +505,12 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         } else {
             return nil
         }
-        return makeRowLabel(in: tableView, column: tableColumn, text: text, font: DevTypeTheme.font(.caption2))
+        return makeRowLabel(
+            in: tableView,
+            column: tableColumn,
+            text: text,
+            style: .caption2,
+            family: .system
+        )
     }
 }

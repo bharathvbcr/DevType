@@ -15,8 +15,11 @@ final class VoiceHUDAccessibilityTests: XCTestCase {
 
     override func tearDown() {
         DevTypeAccessibility.isVoiceCaptureActive = false
+        DevTypeAccessibility.differentiateWithoutColorOverride = nil
+        DevTypeAccessibility.reduceMotionOverride = nil
         DevTypeFocusRing.fullKeyboardAccessOverride = nil
         DevTypeFocusRing.keyWindowOverride = nil
+        ThemeEngine.shared.resetSimulation()
         VoiceHUDPresentationTiming.resetToDefaults()
         ToastPanel.dismiss()
         if let previousLanguage {
@@ -367,14 +370,25 @@ final class VoiceHUDAccessibilityTests: XCTestCase {
         let hud = VoiceHUDPanel(clipboardWriter: { _ in true })
         defer { hud.hide() }
 
-        let headerButtons = [
+        let toggleButtons = [
             hud.pinButtonForTesting,
-            hud.compactButtonForTesting,
+            hud.compactButtonForTesting
+        ]
+        let actionButtons = [
             hud.copyButtonForTesting,
             hud.cancelButtonForTesting
         ]
 
-        for button in headerButtons {
+        for button in toggleButtons {
+            XCTAssertTrue(button is ThemedButton, "Header toggle buttons must use ThemedButton for shared focus rings")
+            XCTAssertEqual(button.imagePosition, .imageOnly)
+            XCTAssertEqual(button.accessibilityRole(), .checkBox)
+            let fitting = button.fittingSize
+            XCTAssertGreaterThanOrEqual(fitting.width, 22)
+            XCTAssertGreaterThanOrEqual(fitting.height, 22)
+        }
+
+        for button in actionButtons {
             XCTAssertTrue(button is ThemedButton, "Header buttons must use ThemedButton for shared focus rings")
             XCTAssertEqual(button.imagePosition, .imageOnly)
             XCTAssertEqual(button.accessibilityRole(), .button)
@@ -396,14 +410,21 @@ final class VoiceHUDAccessibilityTests: XCTestCase {
             }
         )
         defer { hud.hide() }
+        let loc = LocalizationManager.shared
 
         hud.updateState(.listening(modelName: "Apple Speech", mode: .handsFree))
         XCTAssertTrue(DevTypeAccessibility.isVoiceCaptureActive)
+        XCTAssertEqual(hud.pinButtonForTesting.accessibilityRole(), .checkBox)
+        XCTAssertEqual(hud.pinButtonForTesting.accessibilityLabel(), loc.s("voice.hud.pin"))
         XCTAssertEqual(hud.pinButtonForTesting.accessibilityValue() as? Int, 0)
+        XCTAssertEqual(hud.compactButtonForTesting.accessibilityRole(), .checkBox)
+        XCTAssertEqual(hud.compactButtonForTesting.accessibilityLabel(), loc.s("voice.hud.compact"))
         XCTAssertEqual(hud.compactButtonForTesting.accessibilityValue() as? Int, 0)
 
         announcements.removeAll()
         hud.pinButtonForTesting.performClick(nil)
+        XCTAssertEqual(hud.pinButtonForTesting.accessibilityRole(), .checkBox)
+        XCTAssertEqual(hud.pinButtonForTesting.accessibilityLabel(), loc.s("voice.hud.pin"))
         XCTAssertEqual(hud.pinButtonForTesting.accessibilityValue() as? Int, 1)
         XCTAssertEqual(announcements.count, 1)
         XCTAssertTrue(announcements[0].allowDuringCapture)
@@ -418,6 +439,8 @@ final class VoiceHUDAccessibilityTests: XCTestCase {
         )
 
         hud.compactButtonForTesting.performClick(nil)
+        XCTAssertEqual(hud.compactButtonForTesting.accessibilityRole(), .checkBox)
+        XCTAssertEqual(hud.compactButtonForTesting.accessibilityLabel(), loc.s("voice.hud.compact"))
         XCTAssertEqual(hud.compactButtonForTesting.accessibilityValue() as? Int, 1)
         XCTAssertEqual(announcements.count, 2)
         XCTAssertTrue(announcements[1].allowDuringCapture)
@@ -430,6 +453,102 @@ final class VoiceHUDAccessibilityTests: XCTestCase {
                 isVoiceCaptureActive: true
             )
         )
+    }
+
+    func testCompactModeTemporarilyExpandsForErrorMessagesAndRestoresCompactOnNextState() {
+        _ = NSApplication.shared
+        DevTypeAccessibility.reduceMotionOverride = true
+        defer { DevTypeAccessibility.reduceMotionOverride = nil }
+
+        let hud = VoiceHUDPanel(clipboardWriter: { _ in true })
+        defer { hud.hide() }
+
+        // Enable Compact mode while listening.
+        hud.updateState(.listening(modelName: "Apple Speech", mode: .handsFree))
+        hud.compactButtonForTesting.performClick(nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        XCTAssertEqual(hud.compactButtonForTesting.accessibilityValue() as? Int, 1)
+        XCTAssertTrue(hud.transcriptLabelForTesting.isHidden)
+        let compactHeight = hud.frame.height
+
+        // A non-empty multi-line error temporarily reveals transcriptLabel and expands above compact height
+        // while preserving the user's Compact mode preference.
+        let errorMessage = "Speech synthesis could not start because the selected voice is unavailable on this Mac. Open Settings to choose another voice, or download the voice pack in System Settings before trying again."
+        hud.updateState(.error(message: errorMessage))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        XCTAssertFalse(hud.transcriptLabelForTesting.isHidden, "Non-empty error must reveal transcriptLabel even in Compact mode")
+        XCTAssertEqual(hud.transcriptLabelForTesting.stringValue, errorMessage)
+        XCTAssertEqual(hud.compactButtonForTesting.accessibilityValue() as? Int, 1, "Temporary error expansion must preserve Compact mode preference")
+        XCTAssertGreaterThan(hud.frame.height, compactHeight, "Compact HUD must expand above baseHeight to fit a multi-line error message")
+
+        // Transitioning to .listening restores hidden compact presentation and compact height.
+        hud.updateState(.listening(modelName: "Apple Speech", mode: .handsFree))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        XCTAssertEqual(hud.compactButtonForTesting.accessibilityValue() as? Int, 1)
+        XCTAssertTrue(hud.transcriptLabelForTesting.isHidden)
+        XCTAssertEqual(hud.frame.height, compactHeight, accuracy: 0.5)
+
+        // Transitioning from an expanded compact error into .speaking also restores compact presentation.
+        hud.updateState(.error(message: errorMessage))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertFalse(hud.transcriptLabelForTesting.isHidden)
+
+        let spokenText = "Speaking passage that should stay hidden when Compact mode is restored."
+        hud.updateState(.speaking(
+            text: spokenText,
+            progress: SpeechSynthesisProgress(utf16Location: 0, utf16Length: 8, totalUTF16Length: spokenText.utf16.count),
+            isPaused: false,
+            voiceName: "Samantha"
+        ))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        XCTAssertEqual(hud.compactButtonForTesting.accessibilityValue() as? Int, 1)
+        XCTAssertTrue(hud.transcriptLabelForTesting.isHidden)
+        XCTAssertTrue(hud.speakingScrollViewForTesting.isHidden)
+        XCTAssertEqual(hud.frame.height, compactHeight, accuracy: 0.5)
+    }
+
+    func testCompactModeKeepsWhitespaceOnlyErrorCollapsedAndHonorsManualCompactToggleDuringError() {
+        _ = NSApplication.shared
+        DevTypeAccessibility.reduceMotionOverride = true
+        defer { DevTypeAccessibility.reduceMotionOverride = nil }
+
+        let hud = VoiceHUDPanel(clipboardWriter: { _ in true })
+        defer { hud.hide() }
+
+        hud.updateState(.listening(modelName: "Apple Speech", mode: .handsFree))
+        hud.compactButtonForTesting.performClick(nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        let compactHeight = hud.frame.height
+
+        // Whitespace-only error must not expand a blank body row in Compact mode.
+        hud.updateState(.error(message: "   \n\t  "))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertTrue(hud.transcriptLabelForTesting.isHidden)
+        XCTAssertEqual(hud.frame.height, compactHeight, accuracy: 0.5)
+
+        // Non-empty error temporarily expands in Compact mode.
+        let errorMessage = "Speech synthesis could not start because the selected voice is unavailable on this Mac. Open Settings to choose another voice, or download the voice pack in System Settings before trying again."
+        hud.updateState(.error(message: errorMessage))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertFalse(hud.transcriptLabelForTesting.isHidden)
+        XCTAssertGreaterThan(hud.frame.height, compactHeight)
+
+        // Clicking compactBtn toggles out of Compact mode (stays expanded), and clicking again collapses the error body.
+        hud.compactButtonForTesting.performClick(nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(hud.compactButtonForTesting.accessibilityValue() as? Int, 0)
+        XCTAssertFalse(hud.transcriptLabelForTesting.isHidden)
+        XCTAssertGreaterThan(hud.frame.height, compactHeight)
+
+        hud.compactButtonForTesting.performClick(nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(hud.compactButtonForTesting.accessibilityValue() as? Int, 1)
+        XCTAssertTrue(hud.transcriptLabelForTesting.isHidden, "Manual compact toggle during an active error must hide transcriptLabel")
+        XCTAssertEqual(hud.frame.height, compactHeight, accuracy: 0.5)
     }
 
     // MARK: - Requirement 5: Speaking, lock, cancel, and recoverable error announcements
@@ -542,6 +661,192 @@ final class VoiceHUDAccessibilityTests: XCTestCase {
             hud.transcriptLabelForTesting.accessibilityValue() as? String,
             canonical
         )
+        XCTAssertEqual(
+            hud.transcriptLabelForTesting.cell?.accessibilityValue() as? String,
+            canonical
+        )
+
+        // Transitioning to .listening clears both label and cell overrides so VoiceOver reads the placeholder.
+        hud.updateState(.listening(modelName: "Apple Speech", mode: .handsFree))
+        let placeholder = LocalizationManager.shared.s("voice.hud.placeholder")
+        XCTAssertEqual(hud.transcriptLabelForTesting.cell?.accessibilityValue() as? String, placeholder)
+        XCTAssertNotEqual(hud.transcriptLabelForTesting.cell?.accessibilityValue() as? String, canonical)
+
+        // Re-apply diff success, then transition to .error and verify cell override clears.
+        hud.updateState(.success(text: canonical, diffSegments: segments))
+        XCTAssertEqual(hud.transcriptLabelForTesting.cell?.accessibilityValue() as? String, canonical)
+        hud.updateState(.error(message: "Delivery failed"))
+        XCTAssertEqual(hud.transcriptLabelForTesting.cell?.accessibilityValue() as? String, "Delivery failed")
+        XCTAssertNotEqual(hud.transcriptLabelForTesting.cell?.accessibilityValue() as? String, canonical)
+
+        // Re-apply diff success, then hide() and verify cell value clears completely.
+        hud.updateState(.success(text: canonical, diffSegments: segments))
+        XCTAssertEqual(hud.transcriptLabelForTesting.cell?.accessibilityValue() as? String, canonical)
+        hud.hide()
+        let hiddenCellValue = hud.transcriptLabelForTesting.cell?.accessibilityValue() as? String ?? ""
+        XCTAssertTrue(hiddenCellValue.isEmpty, "hide() must clear transcriptLabel.cell accessibility value")
+    }
+
+    func testSpeakingTextViewExposesLocalizedAccessibilityLabelAcrossLanguages() {
+        _ = NSApplication.shared
+        let hud = VoiceHUDPanel(clipboardWriter: { _ in true })
+        defer { hud.hide() }
+
+        for language in AppLanguage.concreteCases {
+            LocalizationManager.shared.language = language
+            hud.updateState(.speaking(
+                text: "Testing localized speaking label",
+                progress: SpeechSynthesisProgress(utf16Location: 0, utf16Length: 7, totalUTF16Length: 32),
+                isPaused: false,
+                voiceName: "Samantha"
+            ))
+            let expected = LocalizationManager.shared.s("voice.hud.ax.speakingText")
+            XCTAssertFalse(expected.isEmpty)
+            XCTAssertEqual(
+                hud.speakingTextViewForTesting.accessibilityLabel(),
+                expected,
+                "speakingTextView must expose localized label in \(language.rawValue)"
+            )
+        }
+    }
+
+    func testSpeakingHighlightAttributesAddUnderlineUnderDifferentiateWithoutColorAndRefreshLive() throws {
+        _ = NSApplication.shared
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(differentiateWithoutColor: false))
+
+        let standardAttrs = VoiceHUDPanel.speakingHighlightAttributes()
+        XCTAssertNil(standardAttrs[.underlineStyle])
+        XCTAssertNil(standardAttrs[.underlineColor])
+
+        let hud = VoiceHUDPanel(clipboardWriter: { _ in true })
+        defer { hud.hide() }
+
+        let passage = "Hello accessible world"
+        hud.updateState(.speaking(
+            text: passage,
+            progress: SpeechSynthesisProgress(utf16Location: 6, utf16Length: 10, totalUTF16Length: passage.utf16.count),
+            isPaused: false,
+            voiceName: "Samantha"
+        ))
+        let storage = try XCTUnwrap(hud.speakingTextViewForTesting.textStorage)
+        XCTAssertNil(storage.attribute(.underlineStyle, at: 6, effectiveRange: nil))
+
+        // Enabling Differentiate Without Color adds underline attributes both on the helper and live textStorage.
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(differentiateWithoutColor: true))
+        let dwoAttrs = VoiceHUDPanel.speakingHighlightAttributes()
+        XCTAssertEqual(dwoAttrs[.underlineStyle] as? Int, NSUnderlineStyle.single.rawValue)
+        XCTAssertEqual(dwoAttrs[.underlineColor] as? NSColor, DevTypeTheme.accent)
+
+        XCTAssertEqual(
+            storage.attribute(.underlineStyle, at: 6, effectiveRange: nil) as? Int,
+            NSUnderlineStyle.single.rawValue
+        )
+        XCTAssertEqual(
+            storage.attribute(.underlineColor, at: 6, effectiveRange: nil) as? NSColor,
+            DevTypeTheme.accent
+        )
+        XCTAssertNil(storage.attribute(.underlineStyle, at: 0, effectiveRange: nil))
+
+        // Disabling Differentiate Without Color removes the underline from the active spoken word.
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(differentiateWithoutColor: false))
+        XCTAssertNil(storage.attribute(.underlineStyle, at: 6, effectiveRange: nil))
+    }
+
+    func testKeyboardRoundTripThroughRecoveryPopoverReturnsFocusToRecoverButton() {
+        _ = NSApplication.shared
+        DevTypeAccessibility.reduceMotionOverride = true
+        let hud = VoiceHUDPanel(clipboardWriter: { _ in true })
+        defer { hud.hide() }
+
+        hud.updateState(.error(
+            message: "Rate limited",
+            action: .aiErrorDetails(title: "AI Failed", message: "Rate limited", canRetry: true)
+        ))
+        XCTAssertTrue(hud.focusForKeyboardInteraction())
+        XCTAssertEqual(hud.accessibilityCoordinatorForTesting.focusState, .hudFocused)
+        XCTAssertFalse(hud.hasScheduledAutoDismissForTesting)
+
+        // Open the recovery popover from keyboard focus; resignKey during presentation must not drop return-focus intent.
+        hud.recoverButtonForTesting.performClick(nil)
+        XCTAssertEqual(
+            hud.accessibilityCoordinatorForTesting.focusState,
+            .popoverPresented(returnFocusToHUD: true)
+        )
+        hud.resignKey()
+        XCTAssertEqual(
+            hud.accessibilityCoordinatorForTesting.focusState,
+            .popoverPresented(returnFocusToHUD: true)
+        )
+        XCTAssertFalse(hud.hasScheduledAutoDismissForTesting)
+
+        // Escape dismisses the popover, transitions back to hudFocused, focuses recoverBtn, and keeps auto-dismiss paused.
+        hud.cancelOperation(nil)
+        XCTAssertEqual(hud.accessibilityCoordinatorForTesting.focusState, .hudFocused)
+        XCTAssertTrue(hud.initialFirstResponder === hud.recoverButtonForTesting)
+        XCTAssertFalse(hud.hasScheduledAutoDismissForTesting)
+    }
+
+    func testTextScaleChangeDuringCompactErrorKeepsTheHUDSizedForTheMessage() {
+        _ = NSApplication.shared
+        DevTypeAccessibility.reduceMotionOverride = true
+        defer { DevTypeAccessibility.reduceMotionOverride = nil }
+
+        let hud = VoiceHUDPanel(clipboardWriter: { _ in true })
+        defer { hud.hide() }
+
+        hud.updateState(.listening(modelName: "Apple Speech", mode: .handsFree))
+        hud.compactButtonForTesting.performClick(nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        let compactHeight = hud.frame.height
+
+        let errorMessage = "Speech synthesis could not start because the selected voice is unavailable on this Mac. Open Settings to choose another voice, or download the voice pack in System Settings before trying again."
+        hud.updateState(.error(message: errorMessage))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertGreaterThan(hud.frame.height, compactHeight)
+        XCTAssertTrue(hud.isVisible, "applyTheme only resizes a visible HUD")
+
+        // A text-scale change while the compact-mode error is showing must size for the message,
+        // exactly as the error state itself does at the new scale.
+        hud.applyTheme(ThemeSnapshot(textScale: 0.9))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertFalse(hud.transcriptLabelForTesting.isHidden)
+        let heightAfterThemeChange = hud.frame.height
+
+        hud.updateState(.error(message: errorMessage))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(
+            heightAfterThemeChange,
+            hud.frame.height,
+            accuracy: 0.5,
+            "A text-scale change during a compact-mode error must keep the HUD sized for the visible message"
+        )
+    }
+
+    func testProgrammaticPopoverCloseOnStateChangeLetsLaterTerminalStateAutoDismiss() {
+        _ = NSApplication.shared
+        DevTypeAccessibility.reduceMotionOverride = true
+        let hud = VoiceHUDPanel(clipboardWriter: { _ in true })
+        defer { hud.hide() }
+
+        hud.updateState(.error(
+            message: "Rate limited",
+            action: .aiErrorDetails(title: "AI Failed", message: "Rate limited", canRetry: true)
+        ))
+        hud.recoverButtonForTesting.performClick(nil)
+        guard case .popoverPresented = hud.accessibilityCoordinatorForTesting.focusState else {
+            return XCTFail("Expected the recovery popover to be presented")
+        }
+
+        // A new session closes the popover programmatically; focus ownership must reset right away,
+        // not only when (or if) the animated close reaches the popover delegate.
+        hud.updateState(.listening(modelName: "Apple Speech", mode: .hold))
+        XCTAssertEqual(hud.accessibilityCoordinatorForTesting.focusState, .inactive)
+
+        hud.updateState(.success(text: "Done"))
+        XCTAssertTrue(
+            hud.hasScheduledAutoDismissForTesting,
+            "A terminal state after a programmatically closed popover must schedule auto-dismiss"
+        )
     }
 
     // MARK: - Requirement 7: Recovery popover & recovered window key loops and announcements
@@ -642,6 +947,7 @@ final class VoiceHUDAccessibilityTests: XCTestCase {
 
     func testVoiceHUDAccessibilityLocalizationKeysExistInAllLanguages() {
         let keys = [
+            "voice.hud.ax.speakingText",
             "voice.hud.announced.lockedHandsFree",
             "voice.hud.announced.dictationCancelled",
             "voice.hud.announced.speechStopped",

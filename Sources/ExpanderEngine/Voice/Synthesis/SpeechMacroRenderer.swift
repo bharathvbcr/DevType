@@ -13,22 +13,26 @@ public struct SpeechMacroRenderer: Sendable {
         public let clipboard: String
         public let uuid: String
         public let random: String
+        public let selection: String
 
         public init(
             clipboard: String = "clipboard",
             uuid: String = "UUID",
-            random: String = "random value"
+            random: String = "random value",
+            selection: String = "selection"
         ) {
             self.clipboard = clipboard
             self.uuid = uuid
             self.random = random
+            self.selection = selection
         }
 
         public static func localized(using localization: LocalizationManager = .shared) -> Labels {
             Labels(
                 clipboard: localization.s("voice.speech.macro.clipboard"),
                 uuid: localization.s("voice.speech.macro.uuid"),
-                random: localization.s("voice.speech.macro.random")
+                random: localization.s("voice.speech.macro.random"),
+                selection: localization.s("voice.speech.macro.selection")
             )
         }
     }
@@ -111,7 +115,7 @@ public struct SpeechMacroRenderer: Sendable {
                 if let start = openCondStarts.popLast() {
                     condEndsByStart[start] = index
                 }
-            case .text, .fillText, .fillArea, .fillPopup, .snippet, .clipboard,
+            case .text, .fillText, .fillArea, .fillPopup, .snippet, .clipboard, .selection,
                  .key, .cursor, .date, .uuid, .random, .counter, .caseStart, .caseEnd,
                  .shell, .script:
                 break
@@ -208,6 +212,9 @@ public struct SpeechMacroRenderer: Sendable {
             case .clipboard:
                 document.append(labels.clipboard, literal: true)
 
+            case .selection:
+                document.append(labels.selection, literal: true)
+
             case .key:
                 break
 
@@ -286,6 +293,8 @@ public struct SpeechMacroRenderer: Sendable {
                 return .replace(MacroDocument())
             case .clipboard:
                 return .replace(MacroDocument(labels.clipboard, literal: true))
+            case .selection:
+                return .replace(MacroDocument(labels.selection, literal: true))
             case .uuid:
                 return .replace(MacroDocument(labels.uuid, literal: true))
             case .random:

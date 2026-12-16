@@ -23,7 +23,8 @@ public struct InjectionPlanner: Sendable {
         snapshot: PermissionSnapshot,
         isTerminal: Bool,
         needsCursorHID: Bool = false,
-        isMultiLine: Bool = false
+        isMultiLine: Bool = false,
+        hasKeySegments: Bool = false
     ) -> InjectionPlan {
         if !snapshot.canUseAX {
             return .refuse(reason: "Accessibility unavailable — refusing expand (fail-closed)")
@@ -33,6 +34,12 @@ public struct InjectionPlanner: Sendable {
             // Shell-like contexts take the clipboard path on the inject side (the ⌘V needs Post);
             // multi-line is allowed with Post.
             return .axPlusHID
+        }
+
+        // Key macros require synthetic HID key events; refusing before mutation avoids concatenating
+        // multi-field text into a single field under `.axOnly`.
+        if hasKeySegments {
+            return .refuse(reason: "Post Events permission is required for key macros")
         }
 
         // AX without Post: no HID, so no ⌘V — and a terminal has no other usable write path.
@@ -81,8 +88,13 @@ extension InjectionPlanner {
         case insert
     }
 
-    public static func emptyExpansionDecision(text: String, cursorOffset: Int?) -> EmptyExpansionDecision {
+    public static func emptyExpansionDecision(
+        text: String,
+        cursorOffset: Int?,
+        hasKeySegments: Bool = false
+    ) -> EmptyExpansionDecision {
         guard text.isEmpty else { return .insert }
+        if hasKeySegments { return .insert }
         if let cursorOffset, cursorOffset >= 0 { return .eraseOnly }
         return .refuse
     }

@@ -152,7 +152,7 @@ enum SnippetEditorSheet {
 
 // MARK: - Controller
 
-final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTextFieldDelegate, ModalSheetDirtyStateChecking, ThemeReactive {
+final class SnippetEditorController: AccessiblePanelController, NSTextViewDelegate, NSTextFieldDelegate, ModalSheetDirtyStateChecking, ThemeReactive {
     private struct DraftSnapshot: Equatable {
         let title: String
         let trigger: String
@@ -292,7 +292,6 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     var savingStatusStack: NSStackView?
     var savingSpinner: NSProgressIndicator?
     var savingStatusLabel: NSTextField?
-    let keyViewLoopCoordinator = KeyViewLoopCoordinator()
     /// Inline live-validation readout next to the Trigger caption (✓ / conflict).
     let triggerStatusLabel = DevTypeTheme.makeLabel("", style: .tiny, weight: .medium, color: DevTypeTheme.statusGreen)
     /// §1: full-width sentence under the trigger field describing exactly what
@@ -391,7 +390,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         // §1: never shown when editing an existing snippet, and the dismissal is
         // remembered across launches.
         self.guideVisible = (existing == nil) && !SnippetEditorGuideView.isDismissed
-        super.init(nibName: nil, bundle: nil)
+        super.init()
         self.speechEnabledObserver = NotificationCenter.default.addObserver(
             forName: VoicePreferences.speechSynthesisEnabledDidChangeNotification,
             object: nil,
@@ -1037,10 +1036,13 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         tearDownMarkdownPreview()
     }
 
-    /// Rebuilds the explicit closed key-view loop in reading order across all currently
-    /// visible and enabled controls, updating `FormKeyablePanel` when attached.
-    @discardableResult
-    func rebuildKeyViewLoop(in panel: FormKeyablePanel? = nil) -> [NSView] {
+    override var automaticallyFocusesOnAppear: Bool { false }
+
+    override var preferredInitialFocusView: NSView? {
+        existing == nil ? titleField : triggerField
+    }
+
+    override var keyViewLoopSections: [[NSView]] {
         guard enabledChip != nil else { return [] }
         let headerSection: [NSView] = [helpButton, stage.testRunButton].compactMap { $0 }
         var guideSection: [NSView] = []
@@ -1069,21 +1071,15 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         ].compactMap { $0 }
         let footerSection: [NSView] = [cancelButton, saveButton].compactMap { $0 }
 
-        let targetPanel = panel ?? (isViewLoaded ? view.window as? FormKeyablePanel : nil)
-        let preferredInitial: NSView = existing == nil ? titleField : triggerField
-        return keyViewLoopCoordinator.update(
-            sections: [
-                headerSection,
-                guideSection,
-                formTopSection,
-                composerSection,
-                delimiterSection,
-                chipsSection,
-                footerSection
-            ],
-            in: targetPanel,
-            preferredInitialFirstResponder: preferredInitial
-        )
+        return [
+            headerSection,
+            guideSection,
+            formTopSection,
+            composerSection,
+            delimiterSection,
+            chipsSection,
+            footerSection
+        ]
     }
 
     override func viewDidLoad() {
@@ -1225,7 +1221,9 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
             handle.stop()
         }
         let hasText = !renderedAuditionSpeechText().isEmpty
-        listenButton?.isEnabled = !isSaving && isSpeechEnabled && (isAuditioningSpeech || hasText)
+        if let listenButton {
+            setControlEnabled(listenButton, isEnabled: !isSaving && isSpeechEnabled && (isAuditioningSpeech || hasText))
+        }
         listenButton?.update(
             title: loc.s(isAuditioningSpeech ? "editor.listen.stop" : "editor.listen"),
             symbol: isAuditioningSpeech ? "stop.fill" : "speaker.wave.2"
@@ -1235,7 +1233,7 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
 
     @objc func chipTapped(_ sender: ToggleChip) {
         sender.isOn.toggle()
-        if sender === caseChip { propagateCaseChip.isHidden = caseChip.isOn }
+        if sender === caseChip { setViewVisibility(propagateCaseChip, isHidden: caseChip.isOn) }
         if sender === plainChip {
             updateMarkdownBarVisibility()
             refreshPreview()

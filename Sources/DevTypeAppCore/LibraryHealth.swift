@@ -233,7 +233,7 @@ final class LibraryHealthMonitor {
 /// Non-modal strip shown above the snippet list while the library is unhealthy.
 /// §5.1: the whole strip is one AX element with a spoken label; §5.2: it pairs a
 /// warning glyph with the tint so it does not rely on colour alone.
-final class LibraryHealthBannerView: NSView {
+final class LibraryHealthBannerView: NSView, AccessibleAlertBanner {
     private let iconView = NSImageView()
     private let messageLabel = DevTypeTheme.makeLabel(
         "",
@@ -248,6 +248,16 @@ final class LibraryHealthBannerView: NSView {
     /// Owned here so a hidden banner collapses to zero height instead of leaving
     /// a 40pt gap above the list (hidden views keep their constraints).
     private var heightConstraint: NSLayoutConstraint?
+
+    var focusableBannerControls: [NSView] {
+        isHidden ? [] : [actionButton, dismissButton]
+    }
+
+    var bannerAnnouncementText: String? {
+        guard !isHidden else { return nil }
+        let text = messageLabel.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? nil : text
+    }
 
     override init(frame frameRect: NSRect) {
         let loc = LocalizationManager.shared
@@ -339,6 +349,7 @@ final class LibraryHealthBannerView: NSView {
             currentTint = nil
             isHidden = true
             heightConstraint?.constant = 0
+            messageLabel.stringValue = ""
             dtSetAccessibilityElement(false)
             return
         }

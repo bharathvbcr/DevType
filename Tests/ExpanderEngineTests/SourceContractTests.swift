@@ -64,11 +64,14 @@ final class SourceContractTests: XCTestCase {
             inject.contains("insertionPointFollowsExpectedText: context.eraseCaretVouched"),
             "The last gate before backspaces must honour the caller's caret vouch, not assume it"
         )
-        XCTAssertEqual(inject.components(separatedBy: "canProceed: canProceed").count - 1, 2,
-                       "Both image and text erases must keep the live input/focus guard")
+        // Three erase sites: image, text, and the ordered multi-segment run (#177). Every guard
+        // below is counted once per site, so a new site that drops one fails here.
+        XCTAssertEqual(inject.components(separatedBy: "eraser.performGuardedErase(").count - 1, 3)
+        XCTAssertEqual(inject.components(separatedBy: "canProceed: canProceed").count - 1, 3,
+                       "Image, text and multi-segment erases must keep the live input/focus guard")
         XCTAssertEqual(
-            inject.components(separatedBy: "postingContinue: postingContinue").count - 1, 2,
-            "Both image and text HID posts must use the during-erase continue closure"
+            inject.components(separatedBy: "postingContinue: postingContinue").count - 1, 3,
+            "Image, text and multi-segment HID posts must use the during-erase continue closure"
         )
         let continueClosure = try XCTUnwrap(inject.range(of: "let postingContinue: () -> Bool = {"))
         let imageBranch = try XCTUnwrap(inject.range(of: "if context.snippet.isImageSnippet"))
@@ -94,10 +97,10 @@ final class SourceContractTests: XCTestCase {
         )
         XCTAssertTrue(closure.contains("continuation: .duringErase"))
         XCTAssertEqual(
-            inject.components(separatedBy: "path: \"eraseIncomplete\"").count - 1, 2,
+            inject.components(separatedBy: "path: \"eraseIncomplete\"").count - 1, 3,
             "A short HID post must be a distinct refuse from a field mismatch"
         )
-        XCTAssertEqual(inject.components(separatedBy: "allowKeyReplay: canProceedAfterMutation()").count - 1, 2)
+        XCTAssertEqual(inject.components(separatedBy: "allowKeyReplay: canProceedAfterMutation()").count - 1, 3)
         XCTAssertTrue(inject.contains("if allowKeyReplay, swallowed.mustReinjectOnRefuse"))
         let eraser = try source("Sources/ExpanderEngine/Engine/EraseExecutor.swift")
         let finish = try XCTUnwrap(eraser.range(of: "func finishGuardedErase("))
@@ -132,8 +135,8 @@ final class SourceContractTests: XCTestCase {
         )
         XCTAssertEqual(
             pipeline.components(separatedBy: "elementAfterContinue:").count - 1,
-            2,
-            "both erases must read the element again after a continue-check that may have adopted one"
+            3,
+            "every erase (image, text, multi-segment) must read the element again after a continue-check that may have adopted one"
         )
         XCTAssertTrue(
             pipeline.contains("replacesSelection: replacingSelection != nil"),
@@ -1236,7 +1239,9 @@ final class SourceContractTests: XCTestCase {
                 return XCTFail("SecretStore no longer has the shape this contract describes.")
             }
             let body = consolidated[start.upperBound...]
-            guard let save = body.range(of: "saveArchive(entries)"),
+            // `saveArchive(entries` also matches `saveArchive(entries, syncTombstones:)`, the
+            // form that carries the sealed sync-deletion tombstones through the save (PR #394).
+            guard let save = body.range(of: "saveArchive(entries"),
                   let verify = body.range(of: "verifiedOnDisk(account:"),
                   let drop = body.range(of: "tier.delete(account:") else {
                 return XCTFail("\(function) no longer has the shape this contract describes.")
@@ -1332,27 +1337,32 @@ final class SourceContractTests: XCTestCase {
         )
     }
 
-    /// The AI preview panel animates its frame in, so it cannot take the *equal*-size lock;
-    /// it takes a required upper bound instead, and its free-form labels yield to it. Bounding
-    /// the error label alone was not enough — the header pushed the panel to 652pt against a
-    /// declared 560, which left `positionNearTop` centring a width the panel never had.
+    /// The AI preview panel holds its content at the declared size through
+    /// `WindowContentSizeLock` (scaled with text size), and `animateIn` moves only the origin
+    /// and opacity, so the animation never fights the required size. The free-form labels
+    /// still yield to it: the header once pushed the panel to 652pt against a declared 560,
+    /// which left `positionNearTop` centring a width the panel never had.
     func testAnimatedPreviewPanelBoundsItsOwnContentSize() throws {
         let preview = try source("Sources/DevTypeAppCore/AIPreviewPanel.swift")
-        XCTAssertTrue(preview.contains("errorLabel.preferredMaxLayoutWidth = AIPreviewPanel.panelSize.width - 36"))
+        XCTAssertTrue(preview.contains("panel.dtLockContentSize(panelSize)"), "the preview must lock its content size")
+        XCTAssertTrue(preview.contains("errorLabel.preferredMaxLayoutWidth = max(200, targetWidth - 36)"))
         XCTAssertTrue(preview.contains("errorLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)"))
-        XCTAssertFalse(preview.contains("dtLockContentSize("), "an animated frame would fight a required size")
-
-        for bound in [
-            "glass.widthAnchor.constraint(lessThanOrEqualToConstant: AIPreviewPanel.panelSize.width)",
-            "glass.heightAnchor.constraint(lessThanOrEqualToConstant: AIPreviewPanel.panelSize.height)"
-        ] {
-            XCTAssertTrue(preview.contains(bound), "Missing size bound: \(bound)")
-        }
         for yielding in [
             "titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)",
             "subtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)"
         ] {
             XCTAssertTrue(preview.contains(yielding), "Missing compression yield: \(yielding)")
+        }
+
+        let chrome = try source("Sources/DevTypeAppCore/FloatingPanelChrome.swift")
+        let start = try XCTUnwrap(chrome.range(of: "static func animateIn(_ panel: NSPanel) {"))
+        let end = try XCTUnwrap(chrome.range(of: "\n    }\n", range: start.upperBound..<chrome.endIndex))
+        let animateIn = String(chrome[start.lowerBound..<end.upperBound])
+        XCTAssertTrue(animateIn.contains("let finalFrame = panel.frame"))
+        XCTAssertTrue(animateIn.contains("panel.setFrameOrigin(startOrigin)"))
+        XCTAssertTrue(animateIn.contains("panel.animator().setFrame(finalFrame, display: true)"))
+        for resizing in ["setContentSize", "finalFrame.insetBy", "size: NSSize", "width:"] {
+            XCTAssertFalse(animateIn.contains(resizing), "animateIn must not change the locked size (\(resizing))")
         }
     }
 
@@ -2154,6 +2164,72 @@ final class SourceContractTests: XCTestCase {
             if text.contains(".resetVault()") { callers.append(url.lastPathComponent) }
         }
         XCTAssertEqual(callers, ["SecretVaultFlow.swift"])
+    }
+
+    /// Snippet Manager accessibility contracts: alert banners conform to `AccessibleAlertBanner`,
+    /// context menus fall back to `selectedRow`, inline inspector errors use `InlineValidationFeedback`,
+    /// and mutations/Undo/Redo/inspector toggles route through `SnippetManagerAccessibilityCoordinator`.
+    func testSnippetManagerAccessibilityContracts() throws {
+        let support = try source("Sources/DevTypeAppCore/AccessibilitySupport.swift")
+        XCTAssertTrue(support.contains("protocol AccessibleAlertBanner: NSView"))
+        XCTAssertTrue(support.contains("var focusableBannerControls: [NSView] { get }"))
+        XCTAssertTrue(support.contains("var bannerAnnouncementText: String? { get }"))
+
+        let health = try source("Sources/DevTypeAppCore/LibraryHealth.swift")
+        XCTAssertTrue(
+            health.contains("final class LibraryHealthBannerView: NSView, AccessibleAlertBanner"),
+            "LibraryHealthBannerView must conform to AccessibleAlertBanner."
+        )
+
+        let inspector = try source("Sources/DevTypeAppCore/SnippetInspectorPaneController.swift")
+        XCTAssertTrue(
+            inspector.contains("final class InspectorConflictBannerView: ThemedSurfaceView, AccessibleAlertBanner"),
+            "Inspector external conflict banner must conform to AccessibleAlertBanner."
+        )
+        XCTAssertTrue(
+            inspector.contains("InlineValidationFeedback("),
+            "SnippetInspectorPaneController must use InlineValidationFeedback instead of raw error label updates."
+        )
+        XCTAssertTrue(
+            inspector.contains("externalConflictBanner.focusableBannerControls"),
+            "SnippetInspectorPaneController.keyLoopControls must read focusableBannerControls from externalConflictBanner."
+        )
+
+        let groupActions = try source("Sources/DevTypeAppCore/SnippetManagerViewController+GroupActions.swift")
+        XCTAssertTrue(
+            groupActions.contains("groupOutline.clickedRow >= 0 ? groupOutline.clickedRow : groupOutline.selectedRow"),
+            "buildGroupContextMenu must fall back to selectedRow when clickedRow is -1."
+        )
+        XCTAssertTrue(
+            groupActions.contains("tableView.clickedRow >= 0 ? tableView.clickedRow : tableView.selectedRow"),
+            "buildSnippetContextMenu must fall back to selectedRow when clickedRow is -1."
+        )
+
+        let state = try source("Sources/DevTypeAppCore/SnippetManagerViewController+State.swift")
+        XCTAssertTrue(
+            state.contains("healthBanner.focusableBannerControls"),
+            "focusSections() must include healthBanner.focusableBannerControls."
+        )
+        XCTAssertTrue(
+            state.contains("accessibilityCoordinator.syncAlertBanner(healthBanner)"),
+            "applyHealth must route healthBanner announcements through SnippetManagerAccessibilityCoordinator."
+        )
+        XCTAssertTrue(
+            state.contains("accessibilityCoordinator.announceInspectorVisibilityChanged("),
+            "toggleInspector must announce visibility transitions through SnippetManagerAccessibilityCoordinator."
+        )
+
+        let mutation = try source("Sources/DevTypeAppCore/SnippetManagerViewController+Mutation.swift")
+        XCTAssertTrue(
+            mutation.contains("accessibilityCoordinator.announceMutation("),
+            "Committed mutations and Undo/Redo must announce through SnippetManagerAccessibilityCoordinator."
+        )
+
+        let table = try source("Sources/DevTypeAppCore/SnippetManagerViewController+Table.swift")
+        XCTAssertTrue(
+            table.contains("SnippetManagerAccessibilityCoordinator.SidebarRowSemantics.descriptor("),
+            "Sidebar rows must derive accessibility descriptors from SidebarRowSemantics."
+        )
     }
 
 }

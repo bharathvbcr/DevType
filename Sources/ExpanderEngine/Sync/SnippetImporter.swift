@@ -1603,10 +1603,13 @@ public enum SnippetImporter {
         return (addingKeyMacroDiagnostics(to: parsed.result), parsed.stagedAttachments)
     }
 
-    /// The import-time warning for snippets that DevType will refuse to expand
-    /// (`MacroParser.hasInlineKey(in:)`, the same classifier as the runtime refusal) or whose
-    /// key it cannot press. One owner for every importer; a diagnostic an importer already
-    /// raised for the same snippet is not repeated.
+    /// The import-time warning for snippets whose `%key:` macros will not all run. An inline key
+    /// (`MacroParser.hasInlineKey(in:)`, the same classifier as the secure paste path's refusal)
+    /// runs when the snippet is typed, but Inline Search, the palette and hotkeys deliver through
+    /// the secure clipboard paste, which refuses it — `.inlineKeyMacro`. A key name
+    /// `HIDKeyPoster.isSupportedKeyName` rejects (a Command/Control/Option/Fn chord, a function
+    /// key, an unknown name) is never pressed — `.unsupportedKeyMacro`. One owner for every
+    /// importer; a diagnostic an importer already raised for the same snippet is not repeated.
     public static func keyMacroDiagnostics(for snippet: SnippetModel, groupName: String) -> [ImportDiagnostic] {
         guard !snippet.isSecret, snippet.replacementText.contains("%key:") else { return [] }
         let tokens = MacroParser.parse(snippet.replacementText)
@@ -1622,7 +1625,7 @@ public enum SnippetImporter {
         }
         let hasUnsupportedKey = tokens.contains { token in
             guard case .key(let keyName) = token else { return false }
-            return HIDKeyPoster.keyCode(forTrailingKeyName: keyName) == nil
+            return !HIDKeyPoster.isSupportedKeyName(keyName)
         }
         if hasUnsupportedKey {
             diagnostics.append(ImportDiagnostic(

@@ -19,69 +19,28 @@ extension SnippetEditorController {
         rebuildKeyViewLoop()
     }
 
+    /// Purely evaluates the current trigger field and behavior controls via the shared
+    /// `SnippetTriggerAuthoringEvaluator` without mutating any views.
+    func evaluateTriggerAuthoring() -> SnippetTriggerAuthoringEvaluator.Result {
+        let effectiveMode = effectiveDelimiterModeForDraft()
+        return SnippetTriggerAuthoringEvaluator.evaluate(
+            rawTrigger: triggerField.stringValue,
+            isCaseSensitive: caseChip?.isOn ?? false,
+            requireWordBoundary: effectiveMode.requiresDelimiter,
+            delimiterModeOverride: selectedDelimiterModeOverride,
+            isRegexTrigger: regexChip?.isOn ?? false,
+            enabled: enabledChip?.isOn ?? true,
+            excludingID: existing?.id,
+            groupID: selectedGroupID,
+            ignoreGroupAffixes: ignoreGroupAffixesChip?.isOn ?? false,
+            groups: groups
+        )
+    }
+
     /// Purely evaluates the current trigger field and behavior controls into a structured
     /// `SnippetEditorTriggerValidation` value without mutating any views.
     func evaluateTriggerValidation() -> SnippetEditorTriggerValidation {
-        let trigger = triggerField.stringValue.trimmingCharacters(in: .whitespaces)
-        guard !trigger.isEmpty else {
-            return .empty
-        }
-        let isRegex = regexChip?.isOn ?? false
-        let ignoreAffixes = ignoreGroupAffixesChip?.isOn ?? false
-        let effectiveTrigger = effectiveTriggerForDraft(rawTrigger: trigger)
-        if isRegex {
-            if trigger.count > LinearRegex.maxPatternLength {
-                return .tooLong(limit: LinearRegex.maxPatternLength)
-            }
-            switch LinearRegex.compile(
-                pattern: trigger,
-                caseInsensitive: !(caseChip?.isOn ?? false)
-            ) {
-            case .success:
-                break
-            case .failure(let error):
-                if error.isUnsupportedLinearFeature {
-                    return .unsupportedRegexFeature(detail: error.detailDescription)
-                }
-                return .invalidRegex(detail: error.detailDescription)
-            }
-        } else if effectiveTrigger.count > AbbreviationMatcher.matchableTriggerLimit {
-            return .tooLong(limit: AbbreviationMatcher.matchableTriggerLimit)
-        }
-        let effectiveMode = effectiveDelimiterModeForDraft()
-        // Literal, parameterized and regex triggers are mutually exclusive: with the Regex chip on,
-        // braces are regex quantifiers (`\d{2}`), never placeholders.
-        var isParameterized = false
-        if !isRegex, ParameterizedTriggerParser.containsPlaceholderSyntax(effectiveTrigger) {
-            switch ParameterizedTriggerParser.parse(effectiveTrigger) {
-            case .failure(let error):
-                return .invalidParameterizedTrigger(error)
-            case .success:
-                guard effectiveMode.requiresDelimiter else {
-                    return .parameterizedRequiresDelimiter
-                }
-                isParameterized = true
-            }
-        }
-        if let conflict = SnippetTriggerAuthoringValidator.conflict(
-            trigger: trigger,
-            caseSensitive: caseChip?.isOn ?? false,
-            requireWordBoundary: effectiveMode.requiresDelimiter,
-            isRegexTrigger: isRegex,
-            delimiterModeOverride: selectedDelimiterModeOverride,
-            groupID: selectedGroupID,
-            enabled: enabledChip?.isOn ?? true,
-            excludingID: existing?.id,
-            groups: groups,
-            isParameterizedTrigger: isParameterized,
-            ignoreGroupAffixes: ignoreAffixes
-        ) {
-            return SnippetEditorTriggerValidation.fromConflict(
-                conflict,
-                fallbackTrigger: effectiveTrigger
-            )
-        }
-        return .valid
+        evaluateTriggerAuthoring().validation
     }
 
     /// Single state reducer entry point: reduces `formState` and renders it in one pass.
@@ -124,11 +83,19 @@ extension SnippetEditorController {
         applyFooterError(state.footerErrorMessage)
 
         // 4. Footer buttons, progress indicator, and input editability lock
-        saveButton?.isEnabled = state.isSaveEnabled
+        if let saveButton {
+            setControlEnabled(saveButton, isEnabled: state.isSaveEnabled)
+        }
         saveButton?.title = loc.s(state.isSaving ? "editor.saving.button" : "editor.save")
-        cancelButton?.isEnabled = state.isCancelEnabled
-        hintStack?.isHidden = state.isSaving
-        savingStatusStack?.isHidden = !state.isSaving
+        if let cancelButton {
+            setControlEnabled(cancelButton, isEnabled: state.isCancelEnabled)
+        }
+        if let hintStack {
+            setViewVisibility(hintStack, isHidden: state.isSaving)
+        }
+        if let savingStatusStack {
+            setViewVisibility(savingStatusStack, isHidden: !state.isSaving)
+        }
         if state.isSaving && !DevTypeAccessibility.reduceMotion {
             savingSpinner?.startAnimation(nil)
         } else {
@@ -250,30 +217,32 @@ extension SnippetEditorController {
     }
 
     private func applyControlsEditable(_ editable: Bool) {
-        titleField.isEnabled = editable
-        triggerField.isEnabled = editable
-        groupPopup.isEnabled = editable
-        aiTransformPopup.isEnabled = editable
-        delimiterModePopup.isEnabled = editable
+        setControlEnabled(titleField, isEnabled: editable)
+        setControlEnabled(triggerField, isEnabled: editable)
+        setControlEnabled(groupPopup, isEnabled: editable)
+        setControlEnabled(aiTransformPopup, isEnabled: editable)
+        setControlEnabled(delimiterModePopup, isEnabled: editable)
         replacementView.isEditable = editable
-        macroButton?.isEnabled = editable
-        fillInButton?.isEnabled = editable
-        imageButton?.isEnabled = editable
-        newTagField.isEnabled = editable
-        enabledChip?.isEnabled = editable
-        caseChip?.isEnabled = editable
-        propagateCaseChip?.isEnabled = editable
-        regexChip?.isEnabled = editable
-        ignoreGroupAffixesChip?.isEnabled = editable
-        plainChip?.isEnabled = editable
-        appScopeChip?.isEnabled = editable
-        for chip in existingTagChips { chip.isEnabled = editable }
-        for chip in suggestionChips { chip.isEnabled = editable }
-        helpButton?.isEnabled = editable
-        markdownPreviewToggle?.isEnabled = editable
-        scriptTrustActionButton?.isEnabled = editable && !isApprovingScript
+        if let macroButton { setControlEnabled(macroButton, isEnabled: editable) }
+        if let fillInButton { setControlEnabled(fillInButton, isEnabled: editable) }
+        if let imageButton { setControlEnabled(imageButton, isEnabled: editable) }
+        setControlEnabled(newTagField, isEnabled: editable)
+        if let enabledChip { setControlEnabled(enabledChip, isEnabled: editable) }
+        if let caseChip { setControlEnabled(caseChip, isEnabled: editable) }
+        if let propagateCaseChip { setControlEnabled(propagateCaseChip, isEnabled: editable) }
+        if let regexChip { setControlEnabled(regexChip, isEnabled: editable) }
+        if let ignoreGroupAffixesChip { setControlEnabled(ignoreGroupAffixesChip, isEnabled: editable) }
+        if let plainChip { setControlEnabled(plainChip, isEnabled: editable) }
+        if let appScopeChip { setControlEnabled(appScopeChip, isEnabled: editable) }
+        for chip in existingTagChips { setControlEnabled(chip, isEnabled: editable) }
+        for chip in suggestionChips { setControlEnabled(chip, isEnabled: editable) }
+        if let helpButton { setControlEnabled(helpButton, isEnabled: editable) }
+        if let markdownPreviewToggle { setControlEnabled(markdownPreviewToggle, isEnabled: editable) }
+        if let scriptTrustActionButton {
+            setControlEnabled(scriptTrustActionButton, isEnabled: editable && !isApprovingScript)
+        }
         if !editable {
-            stage.testRunButton.isEnabled = false
+            setControlEnabled(stage.testRunButton, isEnabled: false)
         } else {
             refreshScriptTrustState()
         }

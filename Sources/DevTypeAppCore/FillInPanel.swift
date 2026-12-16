@@ -29,6 +29,7 @@ enum FillInPanel {
         fields: [FillField],
         loc: LocalizationManager = .shared,
         draftStore: FillInDraftStore = .shared,
+        aboveWindow: NSWindow? = nil,
         preview: (([Int: String]) -> FillInPreview)? = nil,
         completion: @escaping ([Int: String]?) -> Void
     ) -> NSPanel {
@@ -41,6 +42,9 @@ enum FillInPanel {
         let restoredDraft = draftStore.restore(for: draftKey)
 
         let initialWidth = preview == nil ? singlePaneWidth : splitPaneWidth
+        let resolvedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? loc.s("fillin.title")
+            : title
         let panel = FormKeyablePanel(
             contentRect: NSRect(x: 0, y: 0, width: initialWidth, height: 240),
             styleMask: [.borderless, .nonactivatingPanel],
@@ -49,8 +53,13 @@ enum FillInPanel {
         )
         panel.keyboardPolicy = .form
         DevTypeTheme.styleFloatingPanel(panel)
+        panel.configureTitle(resolvedTitle)
         panel.becomesKeyOnlyIfNeeded = false
         panel.autorecalculatesKeyViewLoop = false
+        if let aboveWindow {
+            panel.level = FloatingPanelChrome.elevatedLevel(above: aboveWindow, defaultLevel: panel.level)
+            panel.worksWhenModal = true
+        }
 
         var finished = false
         let finish: ([Int: String]?) -> Void = { values in
@@ -80,7 +89,7 @@ enum FillInPanel {
         panel.delegate = watcher
 
         let controller = FillInFormController(
-            title: title.isEmpty ? loc.s("fillin.title") : title,
+            title: resolvedTitle,
             fields: fields,
             restoredDraft: restoredDraft,
             loc: loc,
@@ -715,10 +724,9 @@ final class FillInFormController: AccessiblePanelController,
         }
         updateConditionalFieldVisibility(resize: true)
         if let banner = draftBanner, !banner.isHidden {
-            banner.isHidden = true
             formScrollTopToBanner?.isActive = false
             formScrollTopToHeader?.isActive = true
-            rebuildKeyViewLoop()
+            setViewVisibility(banner, isHidden: true)
             view.needsLayout = true
             sizeLock?.recalculateSize()
         }

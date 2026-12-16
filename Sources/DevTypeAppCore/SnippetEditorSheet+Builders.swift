@@ -131,18 +131,13 @@ extension SnippetEditorController {
     }
 
     func effectiveTriggerForDraft(rawTrigger: String) -> String {
-        let trimmed = rawTrigger.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty,
-              !(regexChip?.isOn ?? false),
-              !(ignoreGroupAffixesChip?.isOn ?? false),
-              let groupID = selectedGroup?.id else {
-            return trimmed
-        }
-        let affixes = SnippetGroupTree(groups: groups).resolvedAffixes(for: groupID)
-        guard !affixes.prefix.isEmpty || !affixes.suffix.isEmpty else {
-            return trimmed
-        }
-        return affixes.prefix + trimmed + affixes.suffix
+        SnippetTriggerAuthoringEvaluator.effectiveTrigger(
+            rawTrigger: rawTrigger,
+            isRegexTrigger: regexChip?.isOn ?? false,
+            ignoreGroupAffixes: ignoreGroupAffixesChip?.isOn ?? false,
+            groupID: selectedGroup?.id,
+            groups: groups
+        )
     }
 
     func inheritedGroupDelimiterMode() -> ExpansionDelimiterMode {
@@ -339,12 +334,12 @@ extension SnippetEditorController {
         let showImageBar = !showAIBanner && !isCustomAITransform && hasImage
         let showEditor = !showAIBanner && !showImageBar
 
-        aiTransformBanner?.isHidden = !showAIBanner
-        imagePreviewBar?.isHidden = !showImageBar
-        editorContainer?.isHidden = !showEditor
-        macroButton?.isHidden = !showEditor
-        fillInButton?.isHidden = !showEditor
-        imageButton?.isHidden = !showEditor || isCustomAITransform
+        if let aiTransformBanner { setViewVisibility(aiTransformBanner, isHidden: !showAIBanner) }
+        if let imagePreviewBar { setViewVisibility(imagePreviewBar, isHidden: !showImageBar) }
+        if let editorContainer { setViewVisibility(editorContainer, isHidden: !showEditor) }
+        if let macroButton { setViewVisibility(macroButton, isHidden: !showEditor) }
+        if let fillInButton { setViewVisibility(fillInButton, isHidden: !showEditor) }
+        if let imageButton { setViewVisibility(imageButton, isHidden: !showEditor || isCustomAITransform) }
     }
 
     var selectedGroupID: UUID? {

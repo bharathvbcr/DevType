@@ -107,16 +107,23 @@ Best regards,
 | Macro Tag | Description |
 |---|---|
 | `%\|` | Sets the final cursor caret position (first marker wins) |
-| `%key:enter%` / `%key:return%` | Posts a trailing Return keystroke after text insertion |
-| `%key:tab%` | Posts a trailing Tab keystroke after text insertion |
-| `%key:esc%` / `%key:escape%` | Posts a trailing Escape keystroke after text insertion |
-| `%key:space%` | Posts a trailing Space keystroke after text insertion |
+| `%key:enter%` / `%key:return%` | Presses Return at this position |
+| `%key:tab%` / `%key:shift-tab%` | Presses Tab / Shift-Tab at this position (moves to the next / previous field) |
+| `%key:esc%` / `%key:escape%` | Presses Escape at this position |
+| `%key:space%` | Presses Space at this position |
+| `%key:up%` / `%key:down%` / `%key:left%` / `%key:right%` | Presses an arrow key at this position |
+| `%key:backspace%` (`delete`) / `%key:forward-delete%` | Presses Delete / Forward Delete at this position |
+| `%key:home%` / `%key:end%` / `%key:pageup%` / `%key:pagedown%` | Presses Home / End / Page Up / Page Down at this position |
 | `%clipboard` | Injects literal clipboard text (like `{{clipboard}}`; matched non-greedily, so `%clipboardless` stays literal) |
 
 Key names keep their author casing — `%key:Enter%` round-trips through nesting unchanged.
 
 > [!IMPORTANT]
-> **Trailing keys only (`%key:`):** `%key:` macros work **only as trailing keys** placed at the very end of a snippet after all snippet content (followed at most by other `%key:` tokens or structural markers), and require the **Post Events** permission. `EventTapEngine` refuses any inline `%key:` token placed before text, a caret (`{{cursor}}` / `%|`), or another macro (such as form-fill snippets like `Jane%key:tab%Doe`) with `inject.refused.inlineKey` (*"Inline key macros are not supported — DevType presses a key only at the very end of a snippet, after it expands."*). When refused, nothing is typed or erased. Move `%key:` tokens to the end of the snippet or split the snippet into separate triggers.
+> **Keys run in order (`%key:`):** a typed expansion delivers its text and keys in the order they appear, so a form-fill snippet like `Jane%key:tab%Doe` fills two fields. Keys need the **Post Events** permission; without it the expansion is refused before anything is erased. Only the keys in the table above are pressed: Command, Control, Option and Fn chords (`cmd-q`, `cmd+a`) and function keys (`f13`) are never parsed, and every importer flags them `unsupportedKeyMacro`. At most 32 keys per expansion; more is refused before anything is erased.
+>
+> The run stops early, as an abandoned partial fill announced to VoiceOver and never undoable, when a text segment's delivery cannot be confirmed (Unicode typing, or a paste Accessibility cannot read back) and the app's post-paste action rule (`PostPasteActionMode`) is not `cursorAndTrailingKeys`; when a Tab, Shift-Tab, Return or Escape leaves focus on something that is not an editable, non-secure text element; or when you type, switch apps or press Escape.
+>
+> **Secrets and secure paste:** secret snippets and the secure clipboard paste used by Inline Search, the palette and hotkeys press keys only at the very end of a snippet. An inline `%key:` there is refused with `inject.refused.inlineKey` before anything is typed or erased, and imports warn with `inlineKeyMacro`.
 
 ### Nesting & Structure
 | Macro Tag | Description |

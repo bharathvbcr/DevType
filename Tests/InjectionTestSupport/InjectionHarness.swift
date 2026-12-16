@@ -304,7 +304,8 @@ final class InjectionHarness {
         selectionConfirmer: SelectionReplacementGuard.Confirmer = SelectionReplacementGuard.Confirmer(),
         trusted: Bool = true,
         secureInput: Bool = false,
-        telemetry: InjectTelemetryLog = InjectTelemetryLog()
+        telemetry: InjectTelemetryLog = InjectTelemetryLog(),
+        policyStore: AppInjectionPolicyStore = .shared
     ) throws {
         self.trusted = trusted
         self.secureInput = secureInput
@@ -362,7 +363,11 @@ final class InjectionHarness {
             ) == nil
         }
         broker = PasteboardBroker(
-            hid: poster, verifier: verifier, timing: InjectTimingStore(), environment: brokerEnvironment
+            hid: poster,
+            verifier: verifier,
+            timing: InjectTimingStore(),
+            policyStore: policyStore,
+            environment: brokerEnvironment
         )
         eraser = EraseExecutor(
             hid: poster, textAccess: page.eraseAccess(),
@@ -390,6 +395,13 @@ final class InjectionHarness {
             return harness.page.focused
         }
         environment.focusedRole = { element in box.harness?.page.roles[box.harness?.page.key(element) ?? ""] }
+        // A scripted element is a password field when its role says so; settability is "AX did not
+        // answer", so the role decides whether a multi-segment target is an editable text element.
+        environment.focusedElementSecure = { element in
+            guard let harness = box.harness else { return true }
+            return AXContextChecker.secureFieldRoles.contains(harness.page.roles[harness.page.key(element)] ?? "")
+        }
+        environment.acceptsTextMutation = { _ in nil }
         environment.imeMarkedText = { _ in false }
         environment.shellLikeContext = { _ in false }
         environment.expandGate = { canUseAX, _, focus in
@@ -420,6 +432,7 @@ final class InjectionHarness {
             hid: poster,
             eraser: eraser,
             telemetry: telemetry,
+            policyStore: policyStore,
             imageStore: imageStore
         )
         keeper = { [weak self] text in

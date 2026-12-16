@@ -782,21 +782,41 @@ final class StatsViewController: NSViewController {
 }
 
 /// Custom lightweight activity sparkline visualizer.
-final class StatsSparklineView: NSView {
+final class StatsSparklineView: NSView, ThemeReactive {
     private var points: [Int] = []
     private var unbucketedUsageCount = 0
     private let formatter: StatsLocalizedFormatter
+    private var lastSnapshot: ThemeSnapshot
 
     init(localization: LocalizationManager = .shared) {
         self.formatter = StatsLocalizedFormatter(localization: localization)
+        self.lastSnapshot = ThemeEngine.shared.snapshot
         super.init(frame: .zero)
         dtSetAccessibilityElement(true)
         setAccessibilityRole(.image)
         updateAccessibility()
+        ThemeEngine.shared.register(self, applyImmediately: false)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    var strokeAlpha: CGFloat {
+        lastSnapshot.increaseContrast ? 1.0 : 0.6
+    }
+
+    var strokeLineWidth: CGFloat {
+        lastSnapshot.increaseContrast ? 2.5 : 2.0
+    }
+
+    var showsPointMarkers: Bool {
+        lastSnapshot.differentiateWithoutColor
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        lastSnapshot = snapshot
+        needsDisplay = true
+    }
 
     func setPoints(_ points: [Int], unbucketedUsageCount: Int = 0) {
         self.points = points.map { max(0, $0) }
@@ -821,22 +841,42 @@ final class StatsSparklineView: NSView {
         guard maxVal > 0 else { return }
 
         let path = NSBezierPath()
-        let stepX = bounds.width / CGFloat(points.count - 1)
+        let horizontalPadding: CGFloat = showsPointMarkers ? 4 : 0
+        let drawableWidth = max(0, bounds.width - (horizontalPadding * 2))
+        let stepX = drawableWidth / CGFloat(points.count - 1)
         let padding: CGFloat = 8
+        var plottedPoints: [NSPoint] = []
+        plottedPoints.reserveCapacity(points.count)
 
         for (i, p) in points.enumerated() {
-            let x = CGFloat(i) * stepX
+            let x = horizontalPadding + CGFloat(i) * stepX
             let normalized = CGFloat(p) / maxVal
             let y = padding + normalized * (bounds.height - (padding * 2))
+            let point = NSPoint(x: x, y: y)
+            plottedPoints.append(point)
             if i == 0 {
-                path.move(to: NSPoint(x: x, y: y))
+                path.move(to: point)
             } else {
-                path.line(to: NSPoint(x: x, y: y))
+                path.line(to: point)
             }
         }
 
-        DevTypeTheme.accent.withAlphaComponent(0.6).setStroke()
-        path.lineWidth = 2.0
+        DevTypeTheme.accent.withAlphaComponent(strokeAlpha).setStroke()
+        path.lineWidth = strokeLineWidth
         path.stroke()
+
+        if showsPointMarkers {
+            let markerRadius: CGFloat = lastSnapshot.increaseContrast ? 3.0 : 2.5
+            DevTypeTheme.accentBright.setFill()
+            for point in plottedPoints {
+                let markerRect = NSRect(
+                    x: point.x - markerRadius,
+                    y: point.y - markerRadius,
+                    width: markerRadius * 2,
+                    height: markerRadius * 2
+                )
+                NSBezierPath(ovalIn: markerRect).fill()
+            }
+        }
     }
 }

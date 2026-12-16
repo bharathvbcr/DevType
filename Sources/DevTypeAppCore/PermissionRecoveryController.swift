@@ -132,6 +132,7 @@ final class PermissionRecoveryController: NSViewController {
         PermissionCopy.localized(using: loc)
     }
     private let presentationCoordinator: PermissionRequestPresentationCoordinator
+    private let announcementCoordinator: VoiceOverAnnouncementCoordinator
     let focusManager = WindowFocusManager()
     private var liveRefresh: PermissionLiveRefreshController?
 
@@ -151,7 +152,8 @@ final class PermissionRecoveryController: NSViewController {
         },
         engineStateProvider: @escaping () -> EngineState = {
             EngineState.live()
-        }
+        },
+        announcementCoordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator()
     ) {
         self.permissionSnapshotProvider = permissionSnapshotProvider
         self.bundlePathProvider = bundlePathProvider
@@ -162,6 +164,7 @@ final class PermissionRecoveryController: NSViewController {
             dragCompanion: resolvedCompanion,
             workspaceNotificationCenter: workspaceNotificationCenter
         )
+        self.announcementCoordinator = announcementCoordinator
         self.requestSettleInterval = requestSettleInterval
         self.onStatusChanged = onStatusChanged
         self.refreshCoordinatorStatus = refreshCoordinatorStatus
@@ -625,8 +628,8 @@ final class PermissionRecoveryController: NSViewController {
         // announces "Accessibility, granted" rather than three loose labels.
         container.setAccessibilityLabel(title)
         statusLabel.setAccessibilityLabel(title)
-        openButton.setAccessibilityLabel("\(openTitle) — \(title)")
-        requestButton.setAccessibilityLabel("\(loc.s("recovery.request")) — \(title)")
+        openButton.accessibilityLabelProvider = { "\($0) — \(title)" }
+        requestButton.accessibilityLabelProvider = { "\($0) — \(title)" }
 
         // Keep the explanatory copy on a full-width row. The earlier single horizontal row
         // squeezed it between two buttons and a status badge, producing 70–96 pt text columns
@@ -773,6 +776,7 @@ final class PermissionRecoveryController: NSViewController {
             language: loc.language
         )
         guard signature != lastRenderedSignature else { return }
+        let previousSnapshot = lastRenderedSignature?.snapshot
         lastRenderedSignature = signature
         renderCount += 1
 
@@ -798,6 +802,10 @@ final class PermissionRecoveryController: NSViewController {
         styleRequestButton(accessibilityRequestButton, isGranted: snapshot.canUseAX)
         styleRequestButton(inputMonitoringRequestButton, isGranted: snapshot.canListenTap)
         styleRequestButton(postEventRequestButton, isGranted: snapshot.canPostEvents)
+
+        if let previousSnapshot, previousSnapshot != snapshot {
+            announceCapabilityTransition(from: previousSnapshot, to: snapshot)
+        }
 
         if let relaunchButton {
             if needsRelaunch {
@@ -1128,6 +1136,28 @@ final class PermissionRecoveryController: NSViewController {
             : loc.s(kind.guidanceKey)
     }
 
+    private func announceCapabilityTransition(
+        from previous: PermissionSnapshot,
+        to current: PermissionSnapshot
+    ) {
+        var changes: [String] = []
+        if previous.canUseAX != current.canUseAX {
+            changes.append("\(loc.s("recovery.cap.accessibility")): \(accessibilityStatusLabel.stringValue)")
+        }
+        if previous.canListenTap != current.canListenTap {
+            changes.append("\(loc.s("recovery.cap.inputMonitoring")): \(inputMonitoringStatusLabel.stringValue)")
+        }
+        if previous.canPostEvents != current.canPostEvents {
+            changes.append("\(loc.s("recovery.cap.postEvents")): \(postEventStatusLabel.stringValue)")
+        }
+        guard !changes.isEmpty else { return }
+        let summary = livePreflightLabel.stringValue
+        let message = summary.isEmpty
+            ? changes.joined(separator: ", ")
+            : "\(changes.joined(separator: ", ")). \(summary)"
+        announcementCoordinator.announceImmediate(message, priority: .high)
+    }
+
     private func updateStatusLabel(_ label: NSTextField, isGranted: Bool) {
         // §5.2: the ✓ / ⚠️ glyph is the non-colour channel; the AX value below
         // makes the state audible.
@@ -1171,8 +1201,9 @@ final class PermissionRecoveryController: NSViewController {
             DevTypeLog.permission.error(
                 "[Permission] UI Recovery Settings open failed kind=\(DevTypeLog.kindName(kind), privacy: .public)"
             )
+            let failureMessage = permissionCopy.settingsOpenFailureMessage(for: kind)
             settingsFallbackTargetKind = kind
-            settingsFallbackLabel.stringValue = permissionCopy.settingsOpenFailureMessage(for: kind)
+            settingsFallbackLabel.stringValue = failureMessage
                 + "\n"
                 + permissionCopy.notListedInSettingsGuidance(
                     for: kind,
@@ -1181,8 +1212,8 @@ final class PermissionRecoveryController: NSViewController {
                     siblingPaths: siblings,
                     binaryPath: identity.executablePath
                 )
-            settingsFallbackTargetKind = kind
             settingsFallbackLabel.isHidden = false
+            announcementCoordinator.announceImmediate(failureMessage, priority: .high)
             return
         }
 

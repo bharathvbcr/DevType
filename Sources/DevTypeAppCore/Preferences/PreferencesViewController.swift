@@ -8,7 +8,10 @@ import ExpanderEngine
 /// Each tab's controls, actions and reloads belong to its own controller under `Preferences/`.
 /// This controller only routes selection, reloads, the hotkey manager and the language-rebuild
 /// snapshot between them.
-final class PreferencesViewController: NSViewController {
+final class PreferencesViewController: NSViewController, ThemeReactive {
+
+    private static let baseSidebarWidth: CGFloat = 196
+    private static let maxSidebarWidth: CGFloat = 256
 
     private let loc = LocalizationManager.shared
     private let store = SnippetStore.shared
@@ -34,6 +37,11 @@ final class PreferencesViewController: NSViewController {
     private var tabsShownAtLeastOnce: Set<PreferencesTab> = [.home]
     /// Glanceable engine state pinned to the bottom of the sidebar.
     private var engineStatusPill: PillBadgeView?
+    private var sidebarView: NSView?
+    private var sidebarWidthConstraint: NSLayoutConstraint?
+    private var navScrollView: NSScrollView?
+    private var sidebarHairlineView: NSView?
+    private var engineCaptionLabel: NSTextField?
     private var homeViewController: HomeViewController?
     /// Panes `ensurePane` populated since the last `reloadAll()`. The pass that follows skips
     /// them: they were read moments ago, and a second read per open repeated every probe.
@@ -178,22 +186,39 @@ final class PreferencesViewController: NSViewController {
             row.widthAnchor.constraint(equalTo: navStack.widthAnchor).isActive = true
         }
 
+        let navScroll = NSScrollView()
+        navScroll.translatesAutoresizingMaskIntoConstraints = false
+        navScroll.hasVerticalScroller = true
+        navScroll.hasHorizontalScroller = false
+        navScroll.autohidesScrollers = true
+        navScroll.borderType = .noBorder
+        navScroll.drawsBackground = false
+
+        let navDocument = FlippedView()
+        navDocument.translatesAutoresizingMaskIntoConstraints = false
+        navDocument.addSubview(navStack)
+        navScroll.documentView = navDocument
+        navScrollView = navScroll
+
         let sidebarHairline = DevTypeTheme.makeHairline()
+        sidebarHairlineView = sidebarHairline
         let engineCaption = DevTypeTheme.makeLabel(
             loc.s("prefs.advanced.engine"),
             style: .tiny, weight: .semibold,
             color: DevTypeTheme.textTertiary
         )
         engineCaption.translatesAutoresizingMaskIntoConstraints = false
+        engineCaptionLabel = engineCaption
         let statusPill = PillBadgeView(
             text: loc.s("status.active"),
             tint: DevTypeTheme.statusGreen,
             showsDot: true
         )
         engineStatusPill = statusPill
+        sidebarView = sidebar
 
         sidebar.addSubview(brand)
-        sidebar.addSubview(navStack)
+        sidebar.addSubview(navScroll)
         sidebar.addSubview(sidebarHairline)
         sidebar.addSubview(engineCaption)
         sidebar.addSubview(statusPill)
@@ -254,28 +279,44 @@ final class PreferencesViewController: NSViewController {
         root.addSubview(separator)
         root.addSubview(content)
 
+        let initialSidebarWidth = min(
+            Self.maxSidebarWidth,
+            ThemeEngine.shared.snapshot.scaled(Self.baseSidebarWidth)
+        )
+        let widthConstraint = sidebar.widthAnchor.constraint(equalToConstant: initialSidebarWidth)
+        sidebarWidthConstraint = widthConstraint
+
         NSLayoutConstraint.activate([
             sidebar.topAnchor.constraint(equalTo: root.topAnchor),
             sidebar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             sidebar.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-            sidebar.widthAnchor.constraint(equalToConstant: 196),
+            widthConstraint,
 
             brand.topAnchor.constraint(equalTo: sidebar.topAnchor, constant: 44),
             brand.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 16),
             brand.trailingAnchor.constraint(lessThanOrEqualTo: sidebar.trailingAnchor, constant: -12),
 
-            navStack.topAnchor.constraint(equalTo: brand.bottomAnchor, constant: 20),
-            navStack.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 10),
-            navStack.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -10),
+            navScroll.topAnchor.constraint(equalTo: brand.bottomAnchor, constant: 20),
+            navScroll.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 10),
+            navScroll.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -10),
+            navScroll.bottomAnchor.constraint(equalTo: sidebarHairline.topAnchor, constant: -10),
+
+            navDocument.widthAnchor.constraint(equalTo: navScroll.contentView.widthAnchor),
+            navStack.topAnchor.constraint(equalTo: navDocument.topAnchor),
+            navStack.leadingAnchor.constraint(equalTo: navDocument.leadingAnchor),
+            navStack.trailingAnchor.constraint(equalTo: navDocument.trailingAnchor),
+            navStack.bottomAnchor.constraint(equalTo: navDocument.bottomAnchor),
 
             sidebarHairline.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 14),
             sidebarHairline.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -14),
             sidebarHairline.bottomAnchor.constraint(equalTo: engineCaption.topAnchor, constant: -10),
 
             engineCaption.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 16),
+            engineCaption.trailingAnchor.constraint(lessThanOrEqualTo: sidebar.trailingAnchor, constant: -14),
             engineCaption.bottomAnchor.constraint(equalTo: statusPill.topAnchor, constant: -6),
 
             statusPill.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 14),
+            statusPill.trailingAnchor.constraint(lessThanOrEqualTo: sidebar.trailingAnchor, constant: -14),
             statusPill.bottomAnchor.constraint(equalTo: sidebar.bottomAnchor, constant: -16),
 
             separator.topAnchor.constraint(equalTo: root.topAnchor),
@@ -306,8 +347,23 @@ final class PreferencesViewController: NSViewController {
             }
         }
         view = root
+        ThemeEngine.shared.register(self, applyImmediately: true)
         rebuildKeyViewLoop()
     }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        sidebarWidthConstraint?.constant = min(
+            Self.maxSidebarWidth,
+            snapshot.scaled(Self.baseSidebarWidth)
+        )
+    }
+
+    var sidebarViewForTesting: NSView? { sidebarView }
+    var sidebarWidthConstraintForTesting: NSLayoutConstraint? { sidebarWidthConstraint }
+    var navScrollViewForTesting: NSScrollView? { navScrollView }
+    var sidebarHairlineForTesting: NSView? { sidebarHairlineView }
+    var engineCaptionForTesting: NSTextField? { engineCaptionLabel }
+    var engineStatusPillForTesting: PillBadgeView? { engineStatusPill }
 
     override func viewWillAppear() {
         super.viewWillAppear()
@@ -349,6 +405,7 @@ final class PreferencesViewController: NSViewController {
         }
         let targetRow = navRows[targetIndex]
         applyTabSelection(targetRow.tab, animated: true)
+        targetRow.scrollToVisible(targetRow.bounds)
         view.window?.makeFirstResponder(targetRow)
     }
 

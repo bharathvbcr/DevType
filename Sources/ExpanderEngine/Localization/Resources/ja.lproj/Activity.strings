@@ -8,6 +8,7 @@
 "menu.stopSpeaking" = "読み上げを停止";
 "menu.requireTouchID" = "%@ を要求";
 "menu.requireTouchID.generic" = "認証を要求";
+"menu.lockSecretsNow" = "シークレットを今すぐロック";
 "menu.searchSecrets" = "シークレットを検索…";
 "menu.searchSecrets.placeholder" = "コピーするシークレットを検索…";
 "menu.copySecret.empty" = "シークレットはありません";
@@ -200,6 +201,7 @@
 "home.aiSandbox.action.openPreferences" = "AI 設定を開く";
 "home.aiSandbox.status.transformed" = "サンドボックス内でローカル変換しました";
 "home.aiSandbox.status.copied" = "クリップボードにコピーしました";
+"home.aiSandbox.status.reset" = "サンプルテキストを復元しました";
 "home.aiSandbox.editor.axLabel" = "AI 変換サンドボックスのテキストエディタ";
 "home.checklist.title" = "はじめに";
 "home.checklist.progress" = "%d / %d 完了";
@@ -363,6 +365,12 @@
 "home.hotkeys.pauseResumeSpeech" = "読み上げを一時停止／再開";
 "home.hotkeys.toggleExpansion" = "展開を一時停止／再開";
 "home.hotkeys.toggleMuteFrontmostApp" = "最前面アプリのミュートを切り替え";
+"home.hotkeys.newSnippetFromSelection" = "選択テキストから新規スニペットを作成";
+"home.hotkeys.newSnippetFromClipboard" = "クリップボードから新規スニペットを作成";
+"home.hotkeys.editLastExpandedSnippet" = "最後に展開したスニペットを編集";
+"toast.recentSnippet.none" = "編集できる最近展開したスニペットはまだありません。";
+"toast.clipboard.private" = "クリップボードにパスワードなどの非公開項目が含まれているため、スニペットとして保存しません。";
+"home.hotkeys.cancelActiveTask" = "実行中のタスクをキャンセル";
 
 /* Async Activity Coordinator */
 "activity.ops.header" = "実行中のタスク";
@@ -392,6 +400,7 @@
 "prefs.general.updates.checking" = "確認中…";
 "ax.activity.hud.title" = "実行中のタスク";
 "ax.activity.cancel" = "%@をキャンセル";
+"ax.toast.panel.title" = "通知";
 "menu.transcriptionStudio" = "文字起こしスタジオ…";
 
 /* Crash Reporter & Local Crash History */

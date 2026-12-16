@@ -326,6 +326,17 @@ extension NSView {
 
 // MARK: - Declarative accessibility contracts
 
+/// Shared contract for non-modal alert banners that expose interactive controls to
+/// `WindowFocusManager` and surface a spoken summary for high-priority VoiceOver announcements.
+protocol AccessibleAlertBanner: NSView {
+    /// Interactive controls inside the banner that should participate in the window's key-view
+    /// loop while the banner is visible.
+    var focusableBannerControls: [NSView] { get }
+    /// Spoken summary announced at `.high` priority when the banner appears or updates, or `nil`
+    /// when hidden or empty.
+    var bannerAnnouncementText: String? { get }
+}
+
 /// Shared contract for custom one-of-many radio controls (such as icon choices and colour swatches).
 ///
 /// Enforces `NSAccessibility.Role.radioButton` and native numeric `0` / `1` `accessibilityValue`

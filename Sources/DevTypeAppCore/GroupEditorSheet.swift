@@ -56,6 +56,7 @@ enum GroupEditorSheet {
         )
         panel.keyboardPolicy = .form
         DevTypeTheme.styleFloatingPanel(panel)
+        panel.configureTitle(loc.s(existing == nil ? "groupeditor.add" : "groupeditor.edit"))
 
         let controller = GroupEditorController(
             existing: existing,

@@ -20,6 +20,11 @@ final class PalettePreviewPaneView: NSView {
     private let headerStack = NSStackView()
     private let metaRow = NSStackView()
     private let bodyDivider = DevTypeTheme.makeHairline()
+    let speechControlBar: InlineSpeechControlBar
+    let speechSession: InlineSpeechSessionController
+    private var bodyTopToDividerConstraint: NSLayoutConstraint?
+    private var bodyTopToSpeechBarConstraint: NSLayoutConstraint?
+    private var currentSnippet: SnippetModel?
 
     let bodyScrollView = NSScrollView()
     let bodyTextView = NSTextView()
@@ -44,10 +49,28 @@ final class PalettePreviewPaneView: NSView {
     /// True when the image preview container is currently active.
     var isShowingImagePreview: Bool { !imageContainer.isHidden }
 
-    override init(frame frameRect: NSRect) {
+    override convenience init(frame frameRect: NSRect) {
+        self.init(frame: frameRect, speechController: .shared)
+    }
+
+    init(frame frameRect: NSRect, speechController: VoiceSpeechController) {
+        self.speechControlBar = InlineSpeechControlBar(
+            compact: true,
+            loc: .shared,
+            speechController: speechController
+        )
+        self.speechSession = InlineSpeechSessionController(
+            controlBar: self.speechControlBar,
+            speechController: speechController
+        )
         super.init(frame: frameRect)
         translatesAutoresizingMaskIntoConstraints = false
         setupUI()
+        speechSession.attachTextView(bodyTextView)
+        speechSession.onPlayRequested = { [weak self] in
+            _ = self?.startSpeechPlaybackIfEligible()
+        }
+        updateSpeechBarVisibility(isVisible: false, isPlayable: false)
     }
 
     @available(*, unavailable)
@@ -164,11 +187,17 @@ final class PalettePreviewPaneView: NSView {
 
         addSubview(headerStack)
         addSubview(bodyDivider)
+        addSubview(speechControlBar)
         addSubview(bodyScrollView)
         addSubview(secretContainer)
         addSubview(imageContainer)
         addSubview(emptyContainer)
         addSubview(metadataLabel)
+
+        let bodyTopToDivider = bodyScrollView.topAnchor.constraint(equalTo: bodyDivider.bottomAnchor, constant: 6)
+        let bodyTopToSpeechBar = bodyScrollView.topAnchor.constraint(equalTo: speechControlBar.bottomAnchor, constant: 6)
+        bodyTopToDividerConstraint = bodyTopToDivider
+        bodyTopToSpeechBarConstraint = bodyTopToSpeechBar
 
         NSLayoutConstraint.activate([
             headerStack.topAnchor.constraint(equalTo: topAnchor, constant: 10),
@@ -182,7 +211,11 @@ final class PalettePreviewPaneView: NSView {
             bodyDivider.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
             bodyDivider.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
 
-            bodyScrollView.topAnchor.constraint(equalTo: bodyDivider.bottomAnchor, constant: 6),
+            speechControlBar.topAnchor.constraint(equalTo: bodyDivider.bottomAnchor, constant: 8),
+            speechControlBar.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            speechControlBar.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+
+            bodyTopToDivider,
             bodyScrollView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
             bodyScrollView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
             bodyScrollView.bottomAnchor.constraint(equalTo: metadataLabel.topAnchor, constant: -6),
@@ -227,11 +260,15 @@ final class PalettePreviewPaneView: NSView {
         ])
 
         setAccessibilityRole(.group)
-        setAccessibilityLabel(LocalizationManager.shared.s("search.preview.axLabel"))
+        let previewLabel = LocalizationManager.shared.s("search.preview.axLabel")
+        setAccessibilityLabel(previewLabel)
+        bodyTextView.setAccessibilityLabel(previewLabel)
     }
 
     func configure(for row: PaletteListRow?, loc: LocalizationManager) {
-        setAccessibilityLabel(loc.s("search.preview.axLabel"))
+        let previewLabel = loc.s("search.preview.axLabel")
+        setAccessibilityLabel(previewLabel)
+        bodyTextView.setAccessibilityLabel(previewLabel)
         guard let row else {
             showEmpty(loc: loc)
             return
@@ -246,7 +283,30 @@ final class PalettePreviewPaneView: NSView {
         }
     }
 
+    @discardableResult
+    func startSpeechPlaybackIfEligible() -> Bool {
+        guard let snippet = currentSnippet,
+              !speechControlBar.isHidden else {
+            return false
+        }
+        return speechSession.play(snippet: snippet) != nil
+    }
+
+    func stopSpeechPlayback() {
+        speechSession.stop()
+    }
+
+    private func updateSpeechBarVisibility(isVisible: Bool, isPlayable: Bool) {
+        speechSession.setContentEligibility(isVisible: isVisible, isPlayable: isPlayable)
+        let barVisible = !speechControlBar.isHidden
+        bodyTopToSpeechBarConstraint?.isActive = barVisible
+        bodyTopToDividerConstraint?.isActive = !barVisible
+    }
+
     private func showEmpty(loc: LocalizationManager) {
+        currentSnippet = nil
+        speechSession.stop()
+        updateSpeechBarVisibility(isVisible: false, isPlayable: false)
         currentImagePath = ""
         headerStack.isHidden = true
         bodyDivider.isHidden = true
@@ -261,6 +321,9 @@ final class PalettePreviewPaneView: NSView {
 
     private func configureSnippet(_ hit: SearchHit, loc: LocalizationManager) {
         let snippet = hit.snippet
+        if currentSnippet?.id != snippet.id {
+            speechSession.stop()
+        }
         emptyContainer.isHidden = true
         headerStack.isHidden = false
         bodyDivider.isHidden = false
@@ -290,6 +353,7 @@ final class PalettePreviewPaneView: NSView {
         }
 
         if snippet.isSecret {
+            currentSnippet = nil
             currentImagePath = ""
             bodyScrollView.isHidden = true
             imageContainer.isHidden = true
@@ -297,24 +361,37 @@ final class PalettePreviewPaneView: NSView {
             bodyTextView.string = ""
             secretMaskLabel.stringValue = snippet.maskedReplacement
             secretNoticeLabel.stringValue = loc.s("search.preview.secretNotice")
+            updateSpeechBarVisibility(isVisible: false, isPlayable: false)
         } else if snippet.isImageSnippet {
+            currentSnippet = nil
             bodyScrollView.isHidden = true
             secretContainer.isHidden = true
             imageContainer.isHidden = false
             bodyTextView.string = ""
             loadImagePreview(for: snippet.imagePath)
+            updateSpeechBarVisibility(isVisible: false, isPlayable: false)
         } else {
             currentImagePath = ""
             secretContainer.isHidden = true
             imageContainer.isHidden = true
             bodyScrollView.isHidden = false
             let rendered = MacroPreview.render(snippet.replacementText)
-            bodyTextView.string = rendered
-            bodyTextView.scrollToBeginningOfDocument(nil)
+            if bodyTextView.string != rendered {
+                speechSession.clearHighlight()
+                bodyTextView.string = rendered
+                bodyTextView.scrollToBeginningOfDocument(nil)
+            }
+            let canSpeak = !snippet.isAITransformSnippet
+                && !rendered.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            currentSnippet = canSpeak ? snippet : nil
+            updateSpeechBarVisibility(isVisible: canSpeak, isPlayable: canSpeak)
         }
     }
 
     private func configureCommand(_ hit: PaletteCommandHit, loc: LocalizationManager) {
+        currentSnippet = nil
+        speechSession.stop()
+        updateSpeechBarVisibility(isVisible: false, isPlayable: false)
         currentImagePath = ""
         emptyContainer.isHidden = true
         headerStack.isHidden = false

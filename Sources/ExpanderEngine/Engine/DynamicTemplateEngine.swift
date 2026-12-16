@@ -200,18 +200,37 @@ public final class DynamicTemplateEngine {
 
     public static func templateNeedsClipboard(_ text: String) -> Bool { text.contains("{{clipboard}}") }
 
-    public func resolve(_ template: String, currentDate: Date = Date(), clipboardText: String? = nil) -> ExpansionResult {
-        resolve(template, currentDate: currentDate, clipboardText: clipboardText, environment: .default)
+    public func resolve(
+        _ template: String,
+        currentDate: Date = Date(),
+        clipboardText: String? = nil,
+        selectedText: String = ""
+    ) -> ExpansionResult {
+        resolve(
+            template,
+            currentDate: currentDate,
+            clipboardText: clipboardText,
+            selectedText: selectedText,
+            environment: .default
+        )
     }
 
     public func resolve(
-        _ template: String, currentDate: Date = Date(), clipboardText: String? = nil,
+        _ template: String,
+        currentDate: Date = Date(),
+        clipboardText: String? = nil,
+        selectedText: String = "",
         environment: MacroEnvironment
     ) -> ExpansionResult {
         let clipboard = clipboardText ?? (Self.templateNeedsClipboard(template)
             ? NSPasteboard.general.string(forType: .string) ?? "" : "")
-        let document = render(MacroDocument(template), currentDate: currentDate, clipboardText: clipboard,
-                              environment: environment)
+        let document = render(
+            MacroDocument(template),
+            currentDate: currentDate,
+            clipboardText: clipboard,
+            selectedText: selectedText,
+            environment: environment
+        )
         return result(document)
     }
 
@@ -224,13 +243,18 @@ public final class DynamicTemplateEngine {
     /// Compile template syntax once, then process inner nodes before their containing nodes.
     /// Replacements retain literal provenance and anchors; generated text is never reparsed.
     func render(
-        _ input: MacroDocument, currentDate: Date, clipboardText: String,
-        environment: MacroEnvironment, resolveMustache: Bool = true
+        _ input: MacroDocument,
+        currentDate: Date,
+        clipboardText: String,
+        selectedText: String = "",
+        environment: MacroEnvironment,
+        resolveMustache: Bool = true
     ) -> MacroDocument {
         var document = input
         let evaluator = ExpansionEvaluator(
             currentDate: currentDate,
             clipboardText: clipboardText,
+            selectedText: selectedText,
             environment: environment
         )
         document.evaluate(using: evaluator, resolveMustache: resolveMustache)
@@ -240,12 +264,19 @@ public final class DynamicTemplateEngine {
     private struct ExpansionEvaluator: MustacheTagEvaluator {
         let currentDate: Date
         let clipboardText: String
+        let selectedText: String
         let environment: MacroEnvironment
         let captureNames: Set<String>
 
-        init(currentDate: Date, clipboardText: String, environment: MacroEnvironment) {
+        init(
+            currentDate: Date,
+            clipboardText: String,
+            selectedText: String = "",
+            environment: MacroEnvironment
+        ) {
             self.currentDate = currentDate
             self.clipboardText = clipboardText
+            self.selectedText = selectedText
             self.environment = environment
             captureNames = environment.regexCaptures.isEmpty ? [] : Set(environment.regexCaptures.keys)
         }
@@ -264,6 +295,8 @@ public final class DynamicTemplateEngine {
                 return .replace(anchor, mapsInteriorCursors: true)
             case .clipboard:
                 return .replace(MacroDocument(clipboardText, literal: true))
+            case .selection:
+                return .replace(MacroDocument(selectedText, literal: true))
             case .date(let spec):
                 let value = spec.map {
                     DateFormatLibrary.format($0, now: currentDate, locale: environment.locale, timeZone: environment.timeZone)

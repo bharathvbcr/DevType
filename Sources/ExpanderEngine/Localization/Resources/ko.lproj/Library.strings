@@ -31,6 +31,7 @@
 "secrets.ax.vaultUnlocked" = "비밀 보관함이 %@초 동안 잠금 해제되었습니다.";
 "secrets.ax.vaultLocked" = "비밀 보관함이 잠겼습니다.";
 "secrets.protection.title" = "보관함 보호";
+"secrets.protection.lockNow" = "지금 잠그기";
 "secrets.protection.openPreferences" = "환경설정 열기…";
 "secrets.setup.title" = "보관함 설정 완료";
 "secrets.setup.step.biometry" = "1. %@ 보호 켜기";
@@ -118,10 +119,18 @@
 "secrets.vault.busy.authorizingExport" = "암호화된 보관함을 내보내기 위해 인증하는 중";
 "secrets.vault.busy.authorizingRestore" = "암호화된 보관함을 복원하기 위해 인증하는 중";
 "secrets.vault.busy.authorizingReset" = "비밀 보관함을 재설정하기 위해 인증하는 중";
+"secrets.vault.busy.authorizingSyncEnable" = "암호화된 비밀 동기화를 활성화하기 위해 인증하는 중";
+"secrets.vault.busy.authorizingSyncUnlock" = "암호화된 비밀 동기화 잠금을 해제하기 위해 인증하는 중";
+"secrets.vault.busy.authorizingSyncNow" = "암호화된 비밀을 동기화하기 위해 인증하는 중";
+"secrets.vault.busy.authorizingSyncDisable" = "암호화된 비밀 동기화를 비활성화하기 위해 인증하는 중";
 "secrets.vault.busy.updatingBiometry" = "비밀 보호 설정을 업데이트하는 중";
 "secrets.vault.busy.exporting" = "암호화된 보관함을 내보내는 중";
 "secrets.vault.busy.restoring" = "암호화된 보관함을 복원하는 중";
 "secrets.vault.busy.resetting" = "비밀 보관함을 재설정하는 중";
+"secrets.vault.busy.enablingSync" = "암호화된 비밀 동기화를 활성화하는 중";
+"secrets.vault.busy.unlockingSync" = "암호화된 비밀 동기화 잠금을 해제하는 중";
+"secrets.vault.busy.syncingNow" = "암호화된 비밀을 동기화하는 중";
+"secrets.vault.busy.disablingSync" = "암호화된 비밀 동기화를 비활성화하는 중";
 "secrets.vault.error.authFailed" = "암호 문구가 올바르지 않거나 보관함 파일이 변조되었습니다. 로컬 보관함은 변경되지 않았습니다.";
 "secrets.vault.error.invalidFormat" = "올바른 DevType 암호화 보관함 파일이 아닙니다.";
 "secrets.vault.error.unsupportedVersion" = "이 보관함은 더 최신 버전의 DevType에서 생성되었습니다.";
@@ -485,6 +494,8 @@
 "export.title" = "스니펫 내보내기";
 "export.prompt" = "내보내기";
 "export.format" = "형식";
+"export.includeSyncVault" = "암호화된 비밀 보관함(secrets.syncvault) 포함";
+"export.includeSyncVault.help" = "기본적으로 포함되며 동기화 암호로 계속 암호화됩니다. 이 내보내기에서 제외하려면 선택을 해제하세요.";
 "export.package" = "DevType 패키지 (.devtype)";
 "export.package.file" = "DevTypeLibrary.devtype";
 "export.packageZip" = "DevType 패키지 아카이브 (.devtype.zip)";
@@ -673,7 +684,7 @@
 "import.diagnostic.reason.scriptImportedLiterally" = "축소 변환: 스크립트를 일반 텍스트로";
 "import.diagnostic.reason.markdownImportedLiterally" = "축소 변환: Markdown을 일반 텍스트로";
 "import.diagnostic.reason.uppercaseStyleNotAdapted" = "축소 변환: 기본 대소문자 형식";
-"import.diagnostic.reason.inlineKeyMacro" = "축소 변환: 본문 중간 키 매크로(끝 위치만 지원)";
+"import.diagnostic.reason.inlineKeyMacro" = "축소 변환: 본문 중간 키 매크로(약어 입력 시에만 실행, 인라인 검색과 팔레트에서는 거부)";
 "import.diagnostic.reason.unsupportedKeyMacro" = "축소 변환: 지원되지 않는 키 매크로";
 "import.diagnostic.reason.externalImageCleared" = "축소 변환: 외부 이미지 참조 제거됨";
 "import.diagnostic.reason.dynamicPlaceholderNotAdapted" = "축소 변환: 동적 자리 표시자를 일반 텍스트로 가져옴";
@@ -815,6 +826,7 @@
 "manager.sidebar.section.tags" = "태그";
 "manager.sidebar.pinned" = "고정됨";
 "manager.group.addSubgroup" = "새 하위 그룹…";
+"manager.snippet.listen" = "듣기";
 "manager.snippet.pin" = "스니펫 고정";
 "manager.snippet.unpin" = "스니펫 고정 해제";
 "manager.undo.pin" = "스니펫 고정";
@@ -868,3 +880,7 @@
 "inspector.error.scriptRequiresAdvanced" = "셸 및 스크립트 매크로는 고급 편집기에서 작성하고 승인해야 합니다.";
 "inspector.error.fillInRequiresAdvanced" = "입력 필드 매크로는 고급 편집기에서 작성해야 합니다.";
 "inspector.error.parameterizedRequiresAdvanced" = "매개변수 트리거 자리 표시자는 고급 편집기에서 구성해야 합니다.";
+"inspector.save.tooltip" = "인라인 편집 저장 (⌘S)";
+"inspector.revert.tooltip" = "저장되지 않은 편집 되돌리기 (Esc)";
+"inspector.toggle.docked.tooltip" = "인스펙터 사이드바 전환 (⌥⌘I)";
+"inspector.toggle.popover.tooltip" = "인스펙터 팝오버 전환 (⌥⌘I)";

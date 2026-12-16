@@ -96,6 +96,8 @@
 "ax.searchRow.disabled" = "%@, %@, in group %@, disabled";
 "ax.searchRow.help" = "Press Return to expand. Press Command-%d to jump to this result.";
 "ax.searchRow.helpNoJump" = "Press Return to expand.";
+"ax.searchRow.copyHelp" = "Press Return to copy. Press Command-%d to jump to this result.";
+"ax.searchRow.copyHelpNoJump" = "Press Return to copy.";
 "ax.searchRow.image" = "image snippet";
 "ax.snippetsTable" = "Snippets";
 "ax.groupsTable" = "Snippet groups";
@@ -117,17 +119,20 @@
 "ax.announce.expansion.succeeded" = "Snippet expanded";
 "ax.announce.expansion.succeededWithTitle" = "Expanded %@";
 "ax.announce.expansion.secretSucceeded" = "Secret snippet expanded";
+"ax.announce.expansion.postedUnverified" = "Snippet paste sent";
+"ax.announce.expansion.postedUnverifiedWithTitle" = "Paste sent for %@";
+"ax.announce.expansion.secretPostedUnverified" = "Secret snippet paste sent";
 "ax.announce.expansion.refused.secureInput" = "Expansion paused: Secure Input is active";
 "ax.announce.expansion.refused.gate" = "Expansion blocked in this field";
 "ax.announce.expansion.refused.focusMoved" = "Expansion cancelled: focus moved";
 "ax.announce.expansion.refused.renderFailed" = "Expansion failed: snippet could not be rendered";
 "ax.announce.expansion.refused.permissions" = "Expansion blocked: Accessibility permission required";
 "ax.announce.expansion.refused.aiTransform" = "AI transform expansion could not complete";
-"ax.announce.expansion.refused.inlineKey" = "Expansion blocked: inline key macro cannot be inserted mid-text";
+"ax.announce.expansion.refused.inlineKey" = "Expansion blocked: inline key macro cannot run here";
 "ax.announce.expansion.refused.userInput" = "Expansion cancelled: typing continued";
 "ax.announce.expansion.refused.fillInAborted" = "Expansion cancelled";
 "ax.announce.expansion.refused.pipelineRefused" = "Expansion refused: target could not accept text";
-"ax.announce.expansion.refused.pipelineFailedSilent" = "Expansion failed: text could not be inserted";
+"ax.announce.expansion.refused.pipelineFailedSilent" = "Expansion stopped: text could not be fully inserted";
 "ax.announce.expansion.undoSucceeded" = "Expansion undone";
 "ax.announce.expansion.undoFailed" = "Could not undo expansion";
 "ax.announce.expansion.secureInputPaused" = "Expansion paused for Secure Input";
@@ -363,7 +368,7 @@
 "recovery.refuse.undo" = "Undo was refused because the original insertion could not be verified. Use ⌘Z in the app instead — DevType will not reverse an edit it cannot prove it made.";
 "recovery.refuse.selectionSource" = "The generated text could not be delivered because the source field was no longer available. Click back into it and retry.";
 "recovery.refuse.selectionReplace" = "The result was not pasted because the text it was meant to replace was no longer selected — pasting would have added it beside your original. It is on the clipboard: select the original text and press ⌘V.";
-"recovery.refuse.inlineKey" = "This snippet presses a key before its text. DevType presses keys only at the very end of a snippet, so it was not expanded. Move the key macros to the end, or split the snippet.";
+"recovery.refuse.inlineKey" = "This snippet presses a key before its text. Secret snippets, Inline Search and the palette press keys only at the very end of a snippet, so it was not expanded. Type its abbreviation instead, move the key macros to the end, or split the snippet.";
 "inject.selectionReplaceRefused" = "Selection changed — result copied. Select the original text and press ⌘V.";
 "inject.selectionReplaceRefusedNoCopy" = "Selection changed — nothing was pasted, and the result could not be copied.";
 "inject.replaceNotLanded" = "Couldn't confirm the result was pasted — it's copied. If it isn't there, select the original text and press ⌘V.";
@@ -413,3 +418,13 @@
 "ax.editor.script.approve" = "Approve script command";
 "ax.editor.script.revoke" = "Revoke script approval";
 "ax.editor.script.testRun" = "Test run approved script macro";
+"ax.editor.script.testing" = "Testing script macro";
+
+/* Snippet Manager Accessibility Coordinator */
+"ax.sidebar.smartView" = "%@ smart view";
+"ax.sidebar.tag" = "Tag %@";
+"ax.announce.inspector.shown" = "Inspector shown";
+"ax.announce.inspector.hidden" = "Inspector hidden";
+"ax.announce.manager.mutationCommitted" = "%@ completed";
+"ax.announce.manager.undone" = "Undid %@";
+"ax.announce.manager.redone" = "Redid %@";

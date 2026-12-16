@@ -205,4 +205,42 @@ final class AIUndoStoreLifecycleTests: XCTestCase {
 
         XCTAssertFalse(AIUndoStore.hasUndo)
     }
+
+    func testInAppEditorUndoStashConsumeAndSelectiveClear() {
+        var undoCallCount = 0
+        AIUndoStore.stashInAppEditor("sandbox text") {
+            undoCallCount += 1
+        }
+        XCTAssertTrue(AIUndoStore.hasUndo)
+        XCTAssertEqual(AIUndoStore.stashedOriginal(), "sandbox text")
+
+        guard let entry = AIUndoStore.consumeEntry() else {
+            return XCTFail("Expected in-app undo entry")
+        }
+        switch entry {
+        case .inAppEditor(let originalText, let undoAction):
+            XCTAssertEqual(originalText, "sandbox text")
+            undoAction()
+        case .externalApp:
+            XCTFail("Expected .inAppEditor entry, got .externalApp")
+        }
+        XCTAssertEqual(undoCallCount, 1)
+        XCTAssertFalse(AIUndoStore.hasUndo)
+
+        // clearInAppEditorUndo clears .inAppEditor entries...
+        AIUndoStore.stashInAppEditor("sandbox text") {}
+        XCTAssertTrue(AIUndoStore.hasUndo)
+        AIUndoStore.clearInAppEditorUndo()
+        XCTAssertFalse(AIUndoStore.hasUndo)
+
+        // ...but leaves .externalApp entries untouched.
+        AIUndoStore.stash("external text", sourcePID: ProcessInfo.processInfo.processIdentifier + 1000)
+        AIUndoStore.clearInAppEditorUndo()
+        XCTAssertTrue(AIUndoStore.hasUndo)
+        if case .externalApp(let original, _) = AIUndoStore.consumeEntry() {
+            XCTAssertEqual(original, "external text")
+        } else {
+            XCTFail("Expected .externalApp entry to survive clearInAppEditorUndo")
+        }
+    }
 }
