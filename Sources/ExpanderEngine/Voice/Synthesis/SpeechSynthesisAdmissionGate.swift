@@ -86,7 +86,18 @@ public struct SpeechSynthesisAdmissionGate: Sendable {
         }
         let renderer = speechRenderer ?? self.speechRenderer
         let lookup = snippetLookup ?? self.snippetLookup
-        let rendered = renderer.render(snippet: snippet, snippetLookup: lookup)
+        // Content past the macro template size or work limit renders nothing. Report it as too
+        // large (its own localized message and diagnostic) rather than as empty text.
+        guard let rendered = renderer.renderWithinLimits(
+            content: snippet.replacementText,
+            isMarkdownFormatted: snippet.isMarkdownFormatted,
+            snippetLookup: lookup
+        ) else {
+            return .failure(.exceedsByteLimit(
+                byteCount: snippet.replacementText.utf8.count,
+                limit: maximumUTF8Bytes
+            ))
+        }
         return validate(text: rendered)
     }
 

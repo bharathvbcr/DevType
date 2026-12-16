@@ -772,6 +772,30 @@ final class SpeechSynthesisTests: XCTestCase {
         XCTAssertEqual(backend.spokenCalls[0].text, "Read this aloud")
     }
 
+    func testSnippetPastTheMacroWorkLimitIsReportedAsTooLargeNotEmpty() {
+        // More than MacroDocument.maximumOperations (4096) tokens: text and cursor tokens alternate.
+        let overWorkLimit = String(repeating: "word %| ", count: 3_000)
+        let renderer = SnippetSpeechRenderer()
+        XCTAssertNil(renderer.renderWithinLimits(content: overWorkLimit))
+        XCTAssertEqual(renderer.render(content: overWorkLimit), "", "render keeps its empty-string contract")
+
+        let gate = SpeechSynthesisAdmissionGate(isSecureContext: { false })
+        let snippet = SnippetModel(title: "Huge", triggerKeyword: ";huge", replacementText: overWorkLimit)
+        XCTAssertEqual(
+            gate.validate(snippet: snippet),
+            .failure(.exceedsByteLimit(byteCount: overWorkLimit.utf8.count, limit: gate.maximumUTF8Bytes)),
+            "A snippet the macro renderer refuses must be reported as too large, not dropped as empty text"
+        )
+        XCTAssertEqual(
+            SpeechSynthesisFailure.exceedsByteLimit(byteCount: 0, limit: 0).localizationKey,
+            "voice.error.synthesisInputTooLarge"
+        )
+
+        // Within the limits, a snippet whose macros leave nothing speakable is still empty text.
+        let cursorOnly = SnippetModel(title: "Cursor", triggerKeyword: ";cur", replacementText: "%|")
+        XCTAssertEqual(gate.validate(snippet: cursorOnly), .failure(.emptyText))
+    }
+
     // MARK: - TTS Preferences
 
     func testSpeechSynthesisPreferencesDefaultsClampingAndReset() {

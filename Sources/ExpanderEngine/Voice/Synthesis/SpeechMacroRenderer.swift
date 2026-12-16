@@ -66,13 +66,23 @@ public struct SpeechMacroRenderer: Sendable {
 
     /// Walks tokens from `MacroParser.parse`, builds a `MacroDocument` preserving literal
     /// provenance, and evaluates Mustache tags and case transforms without side effects.
+    /// Returns `""` when the content is past the template size or work limit; callers that
+    /// must tell that apart from content with nothing speakable use `renderWithinLimits`.
     public func render(_ content: String, now: Date = Date()) -> String {
+        renderWithinLimits(content, now: now) ?? ""
+    }
+
+    /// `render`, but `nil` when the content exceeds `MacroDocument`'s size or work limit
+    /// (more than `maximumUTF16` UTF-16 units, more than `maximumOperations` tokens, or a
+    /// document failure while evaluating), so the speech gate can report it instead of
+    /// treating it as empty text.
+    public func renderWithinLimits(_ content: String, now: Date = Date()) -> String? {
         guard content.utf16.prefix(MacroDocument.maximumUTF16 + 1).count <= MacroDocument.maximumUTF16 else {
-            return ""
+            return nil
         }
         let tokens = MacroParser.parse(content)
         guard tokens.count <= MacroDocument.maximumOperations else {
-            return ""
+            return nil
         }
         let labels = labelsProvider()
 
@@ -245,7 +255,7 @@ public struct SpeechMacroRenderer: Sendable {
             now: now
         )
         document.evaluate(using: evaluator)
-        return document.failure == nil ? document.text : ""
+        return document.failure == nil ? document.text : nil
     }
 
     private func formattedDate(_ format: String, now: Date) -> String {

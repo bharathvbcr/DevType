@@ -27,13 +27,31 @@ public struct SnippetSpeechRenderer: Sendable {
         snippetLookup: ((String) -> String?)? = nil,
         now: Date = Date()
     ) -> String {
+        renderWithinLimits(
+            content: content,
+            isMarkdownFormatted: isMarkdownFormatted,
+            snippetLookup: snippetLookup,
+            now: now
+        ) ?? ""
+    }
+
+    /// `render(content:...)`, but `nil` when the resolved content exceeds the macro template
+    /// size or work limit (see `SpeechMacroRenderer.renderWithinLimits`).
+    public func renderWithinLimits(
+        content: String,
+        isMarkdownFormatted: Bool = false,
+        snippetLookup: ((String) -> String?)? = nil,
+        now: Date = Date()
+    ) -> String? {
         let resolved: String
         if let snippetLookup {
             resolved = NestedSnippetResolver.resolve(content, lookup: snippetLookup)
         } else {
             resolved = content
         }
-        let macroRendered = macroRenderer.render(resolved, now: now)
+        guard let macroRendered = macroRenderer.renderWithinLimits(resolved, now: now) else {
+            return nil
+        }
         let speechText = isMarkdownFormatted
             ? markdownRenderer.render(macroRendered)
             : macroRendered
