@@ -1871,6 +1871,16 @@ final class SecretManagementTests: XCTestCase {
             unlockedPopover.lockNowButtonForTesting.nextKeyView,
             unlockedPopover.openPreferencesButtonForTesting
         )
+        // The centralized popover focus presenter (#407) walks focusCandidates; Lock Now (#398)
+        // sits between the switch and Open Preferences so it can receive initial focus too.
+        XCTAssertEqual(
+            unlockedPopover.focusCandidates,
+            [
+                unlockedPopover.toggleSwitchForTesting,
+                unlockedPopover.lockNowButtonForTesting,
+                unlockedPopover.openPreferencesButtonForTesting
+            ]
+        )
 
         unlockedPopover.lockNowButtonForTesting.performClick(nil)
         XCTAssertEqual(gate.lockState(defaults: defaults), .locked)

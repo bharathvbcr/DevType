@@ -1368,7 +1368,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
             lockStatusButton.update(text: loc.s("secrets.lockStatus.unavailable"), tint: DevTypeTheme.statusGray)
             stopCountdownTimer()
         }
-        protectionPopoverController?.refreshState()
+        activeProtectionPopoverController?.refreshState()
     }
 
     private func startCountdownTimerIfNeeded() {

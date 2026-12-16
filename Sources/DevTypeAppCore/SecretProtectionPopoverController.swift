@@ -47,7 +47,7 @@ final class SecretProtectionPopoverController: NSViewController {
     private var coordinatorObserver: UUID?
     private var biometricObserver: UUID?
 
-    var focusCandidates: [NSView] { [requireBiometrySwitch, openPreferencesButton] }
+    var focusCandidates: [NSView] { [requireBiometrySwitch, lockNowButton, openPreferencesButton] }
     var toggleSwitchForTesting: NSSwitch { requireBiometrySwitch }
     var lockNowButtonForTesting: NSButton { lockNowButton }
     var openPreferencesButtonForTesting: NSButton { openPreferencesButton }
@@ -215,7 +215,7 @@ final class SecretProtectionPopoverController: NSViewController {
 
     @objc private func lockNowTapped() {
         biometricGate.invalidate()
-        onDismiss()
+        onDismiss(false)
     }
 
     @objc private func requireBiometryToggled() {
