@@ -4025,7 +4025,9 @@ final class SpeechSynthesisTests: XCTestCase {
         await arbitrator.releaseCaptureLease(captureLease2)
 
         let serviceStopDeadline = Date().addingTimeInterval(2)
-        while (service.isSpeaking || await coordinator.currentState != .idle) && Date() < serviceStopDeadline {
+        while Date() < serviceStopDeadline {
+            let coordinatorState = await coordinator.currentState
+            if !service.isSpeaking && coordinatorState == .idle { break }
             try await Task.sleep(nanoseconds: 10_000_000)
         }
 
