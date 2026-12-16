@@ -4,6 +4,7 @@ import Carbon.HIToolbox
 import CoreGraphics
 import XCTest
 @testable import ExpanderEngine
+@testable import InjectionTestSupport
 
 /// Headless end-to-end benchmarks, deterministic wait-budget assertions, and stage latency
 /// telemetry tests covering the full `EventTapEngine.handleTapEvent` → `performDeferredExpand` →

@@ -1,6 +1,7 @@
 import Carbon.HIToolbox
 import XCTest
 @testable import ExpanderEngine
+@testable import InjectionTestSupport
 
 /// The continue-checks of an inject, driven on the shared harness: an insert that erases nothing is
 /// still held to them, cursor placement checks them between arrows, and the deferred re-verify is

@@ -10,7 +10,13 @@ let benchmarkOnly = ProcessInfo.processInfo.environment["DEVTYPE_BENCH_ONLY"] ==
 let nonBenchmarkTestTargets: [Target] = benchmarkOnly ? [] : [
     .testTarget(
         name: "ExpanderEngineTests",
-        dependencies: ["ExpanderEngine", "BenchmarkTestSupport", "SourceTreeTestSupport", "TestWindowShield"],
+        dependencies: [
+            "ExpanderEngine",
+            "BenchmarkTestSupport",
+            "InjectionTestSupport",
+            "SourceTreeTestSupport",
+            "TestWindowShield"
+        ],
         resources: [
             .copy("Fixtures")
         ]
@@ -272,6 +278,16 @@ let package = Package(
             name: "BenchmarkTestSupport",
             path: "Tests/BenchmarkTestSupport"
         ),
+        // Test support, not product code: the headless injection harness (fake AX tree, real
+        // PasteboardBroker / HIDKeyPoster / EraseExecutor / TextInjectionPipeline wiring) shared by
+        // `ExpanderEngineTests` and the release-clean `DevTypeBenchmarkTests`. It relies on no
+        // `#if DEBUG` hook, so it builds under `DEVTYPE_BENCH_ONLY=1` without `-DDEBUG`; consumers
+        // `@testable import` it (the benchmark build passes `-enable-testing`).
+        .target(
+            name: "InjectionTestSupport",
+            dependencies: ["ExpanderEngine"],
+            path: "Tests/InjectionTestSupport"
+        ),
         // Test support, not product code: keeps every window a test creates transparent at the
         // WindowServer so a test run never shows windows over the person's work. ObjC because it
         // must install from a load-time constructor, before the first test. Every test target
@@ -291,6 +307,7 @@ let package = Package(
                 "ExpanderEngine",
                 "DevTypeAppCore",
                 "BenchmarkTestSupport",
+                "InjectionTestSupport",
                 "SourceTreeTestSupport",
                 "TestWindowShield"
             ]

@@ -449,6 +449,49 @@ class HostedBenchmarkJobTests(unittest.TestCase):
         self.assertIn("DEVTYPE_ISOLATED_BENCH_RUNNER=1", result.stderr)
 
 
+class BenchmarkTargetIsolationTests(unittest.TestCase):
+    """DEVTYPE_BENCH_ONLY=1 drops ExpanderEngineTests from the package graph, so the release-clean
+    DevTypeBenchmarkTests target must not use a type that only that test target defines."""
+
+    @staticmethod
+    def _top_level_types(directory: Path) -> set[str]:
+        import re
+
+        names: set[str] = set()
+        pattern = re.compile(
+            r"^(?:(?:public|internal|fileprivate|private|final|open)\s+)*(?:class|struct|enum|protocol|actor)\s+([A-Za-z_][A-Za-z0-9_]*)",
+            re.MULTILINE,
+        )
+        for path in sorted(directory.rglob("*.swift")):
+            names.update(pattern.findall(path.read_text(encoding="utf-8")))
+        return names
+
+    def test_benchmark_target_uses_no_type_defined_only_in_expander_engine_tests(self) -> None:
+        import re
+
+        engine_only = self._top_level_types(ROOT / "Tests" / "ExpanderEngineTests") - self._top_level_types(
+            ROOT / "Tests" / "DevTypeBenchmarkTests"
+        )
+        offenders: list[str] = []
+        for path in sorted((ROOT / "Tests" / "DevTypeBenchmarkTests").glob("*.swift")):
+            # Code only: suite labels ("TriggerConflictTests") and doc comments name the
+            # original suites without using their types.
+            text = re.sub(r'"(?:\\.|[^"\\\n])*"', '""', path.read_text(encoding="utf-8"))
+            text = re.sub(r"//[^\n]*", "", text)
+            for name in sorted(engine_only):
+                if re.search(rf"\b{re.escape(name)}\b", text):
+                    offenders.append(f"{path.name}: {name}")
+        self.assertEqual(offenders, [], "move shared test helpers into a test-support target")
+
+    def test_injection_harness_lives_in_a_support_target_both_test_targets_depend_on(self) -> None:
+        self.assertTrue((ROOT / "Tests" / "InjectionTestSupport" / "InjectionHarness.swift").is_file())
+        manifest = (ROOT / "Package.swift").read_text(encoding="utf-8")
+        self.assertIn('name: "InjectionTestSupport"', manifest)
+        for target in ("ExpanderEngineTests", "DevTypeBenchmarkTests"):
+            block = manifest.split(f'name: "{target}"', 1)[1].split("]", 1)[0]
+            self.assertIn('"InjectionTestSupport"', block, target)
+
+
 class BenchmarkRunnerTests(unittest.TestCase):
     REQUIRED_SUITES: tuple[str, ...] = (
         "AuditBenchmarkTests",

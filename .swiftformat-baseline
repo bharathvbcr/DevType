@@ -306,7 +306,6 @@ Tests/ExpanderEngineTests/InjectRefusalKindTests.swift
 Tests/ExpanderEngineTests/InjectTimingStoreTests.swift
 Tests/ExpanderEngineTests/InjectionAXReadBudgetTests.swift
 Tests/ExpanderEngineTests/InjectionFocusAndUndoRecoveryTests.swift
-Tests/ExpanderEngineTests/InjectionHarness.swift
 Tests/ExpanderEngineTests/InjectionLifetimeWiringTests.swift
 Tests/ExpanderEngineTests/KeySequenceContinuationTests.swift
 Tests/ExpanderEngineTests/KeyboardLayoutStateTests.swift
@@ -432,6 +431,7 @@ Tests/ExpanderEngineTests/WhisperManagedInferenceAttackTests.swift
 Tests/ExpanderEngineTests/WhisperServerControllerTests.swift
 Tests/ExpanderEngineTests/WhisperServerSetupTests.swift
 Tests/ExpanderEngineTests/WhitespaceFoldingStressTests.swift
+Tests/InjectionTestSupport/InjectionHarness.swift
 Tests/SafariHarnessCoreTests/CasesAndRunnerTests.swift
 Tests/SafariHarnessCoreTests/KeyAndSafetyTests.swift
 Tests/SafariHarnessCoreTests/PreflightAndLogTests.swift

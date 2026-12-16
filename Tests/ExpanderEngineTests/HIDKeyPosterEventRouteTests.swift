@@ -2,6 +2,7 @@ import Carbon.HIToolbox
 import CoreGraphics
 import XCTest
 @testable import ExpanderEngine
+@testable import InjectionTestSupport
 
 /// Every key the poster emits — backspaces, arrows, unicode, inserts, trailing keys and the ⌘V
 /// chord — goes through the one `CommandEventIO`. That is what lets a test drive the destructive

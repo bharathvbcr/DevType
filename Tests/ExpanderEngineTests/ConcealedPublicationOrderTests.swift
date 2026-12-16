@@ -1,6 +1,7 @@
 import AppKit
 import XCTest
 @testable import ExpanderEngine
+@testable import InjectionTestSupport
 
 /// A clipboard manager notices a pasteboard change and reads the board — usually within a
 /// millisecond or two of `clearContents()`, because that is when the change count moves. The

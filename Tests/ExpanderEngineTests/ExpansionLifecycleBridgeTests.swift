@@ -1,5 +1,6 @@
 import XCTest
 @testable import ExpanderEngine
+@testable import InjectionTestSupport
 
 final class ExpansionLifecycleBridgeTests: XCTestCase {
 
