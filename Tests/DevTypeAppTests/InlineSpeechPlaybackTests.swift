@@ -196,6 +196,47 @@ final class InlineSpeechPlaybackTests: XCTestCase {
         XCTAssertEqual(handle.state, .speaking)
     }
 
+    // MARK: - Global HUD suppression follows on-screen visibility
+
+    func testInlineBarSuppressesTheHUDOnlyWhileItsWindowIsOnScreen() {
+        _ = NSApplication.shared
+        let backend = InlineSpeechTestBackend()
+        let controller = makeSpeechController(backend: backend)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 120),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.orderOut(nil) }
+
+        let bar = InlineSpeechControlBar(speechController: controller)
+        window.contentView?.addSubview(bar)
+        XCTAssertFalse(controller.hasVisibleInlineBar, "A bar in a window that was never shown must not suppress the HUD")
+
+        window.orderFront(nil)
+        waitForCondition { controller.hasVisibleInlineBar }
+        XCTAssertTrue(controller.hasVisibleInlineBar)
+
+        window.orderOut(nil)
+        waitForCondition { !controller.hasVisibleInlineBar }
+        XCTAssertFalse(controller.hasVisibleInlineBar, "An ordered-out window's bar must stop suppressing the HUD")
+
+        window.orderFront(nil)
+        waitForCondition { controller.hasVisibleInlineBar }
+        XCTAssertTrue(controller.hasVisibleInlineBar)
+
+        bar.isHidden = true
+        XCTAssertFalse(controller.hasVisibleInlineBar)
+        bar.isHidden = false
+        XCTAssertTrue(controller.hasVisibleInlineBar)
+
+        window.close()
+        waitForCondition { !controller.hasVisibleInlineBar }
+        XCTAssertFalse(controller.hasVisibleInlineBar, "A closed window's bar must stop suppressing the HUD")
+    }
+
     // MARK: - SpokenWordRangeHighlighter
 
     func testHighlighterAppliesAndClearsTemporaryAttributesWithoutMutatingTextStorage() {

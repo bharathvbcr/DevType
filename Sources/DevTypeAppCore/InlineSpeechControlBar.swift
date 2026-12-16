@@ -264,8 +264,28 @@ final class InlineSpeechControlBar: NSView, ThemeReactive {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if let oldWindow = window {
+            stopObservingWindowVisibility(oldWindow)
+        }
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        if let window {
+            observeWindowVisibility(window)
+        }
+        syncHUDVisibilitySuppression()
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        syncHUDVisibilitySuppression()
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
         syncHUDVisibilitySuppression()
     }
 
@@ -451,8 +471,43 @@ final class InlineSpeechControlBar: NSView, ThemeReactive {
         progressFillWidthConstraint?.constant = fillWidth
     }
 
-    private func syncHUDVisibilitySuppression() {
-        let shouldSuppress = !isHidden && window != nil
+    /// Window events that change whether this bar is on screen. `orderOut` and `orderFront` post
+    /// an occlusion change; closing and miniaturizing have their own notifications.
+    private static let windowVisibilityNotifications: [Notification.Name] = [
+        NSWindow.didChangeOcclusionStateNotification,
+        NSWindow.willCloseNotification,
+        NSWindow.didMiniaturizeNotification,
+        NSWindow.didDeminiaturizeNotification
+    ]
+
+    private func observeWindowVisibility(_ window: NSWindow) {
+        for name in Self.windowVisibilityNotifications {
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(windowVisibilityMayHaveChanged(_:)),
+                name: name,
+                object: window
+            )
+        }
+    }
+
+    private func stopObservingWindowVisibility(_ window: NSWindow) {
+        for name in Self.windowVisibilityNotifications {
+            NotificationCenter.default.removeObserver(self, name: name, object: window)
+        }
+    }
+
+    @objc private func windowVisibilityMayHaveChanged(_ notification: Notification) {
+        // willClose fires while the window is still visible; it is about to stop being so.
+        syncHUDVisibilitySuppression(windowIsClosing: notification.name == NSWindow.willCloseNotification)
+    }
+
+    /// The bar holds the controller's global HUD suppression only while it is actually on screen:
+    /// shown, in a window, and that window visible and not miniaturized. A bar left in an
+    /// ordered-out or closed window must not keep suppressing the HUD for unrelated playback.
+    private func syncHUDVisibilitySuppression(windowIsClosing: Bool = false) {
+        let windowIsOnScreen = window.map { $0.isVisible && !$0.isMiniaturized } ?? false
+        let shouldSuppress = !isHiddenOrHasHiddenAncestor && windowIsOnScreen && !windowIsClosing
         if shouldSuppress {
             if hudRegistration == nil, let controller = speechController {
                 hudRegistration = InlineBarHUDRegistration(controller: controller)
