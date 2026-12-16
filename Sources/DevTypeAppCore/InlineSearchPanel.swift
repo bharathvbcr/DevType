@@ -721,6 +721,7 @@ final class InlineSearchController: NSViewController, NSTableViewDataSource, NST
     private let context: CommandPaletteCatalog.PaletteContext
     private let scopeContext: ScopeMatchContext?
     private let isSourceAppMuted: Bool
+    private let speechController: SpeechPlaybackControlling
     private let onPick: (InlineSearchPanel.Pick) -> Void
     private let onCancel: () -> Void
 
@@ -735,6 +736,8 @@ final class InlineSearchController: NSViewController, NSTableViewDataSource, NST
     private var didFinish = false
     private let keyViewLoopCoordinator = KeyViewLoopCoordinator()
     private var listenerToken: UUID?
+    private var speechObserverToken: UUID?
+    private var speechEnabledObserver: NSObjectProtocol?
     /// Clipboard text + changeCount — refreshed on open / when changeCount moves (not every keystroke).
     private var cachedClipboard: String?
     private var cachedClipboardChangeCount: Int = -1
@@ -775,6 +778,7 @@ final class InlineSearchController: NSViewController, NSTableViewDataSource, NST
         context: CommandPaletteCatalog.PaletteContext = .none,
         scopeContext: ScopeMatchContext? = nil,
         isSourceAppMuted: Bool = false,
+        speechController: SpeechPlaybackControlling = VoiceSpeechController.shared,
         announcementCoordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator(),
         onPick: @escaping (InlineSearchPanel.Pick) -> Void,
         onCancel: @escaping () -> Void
@@ -785,6 +789,7 @@ final class InlineSearchController: NSViewController, NSTableViewDataSource, NST
         self.context = context
         self.scopeContext = scopeContext
         self.isSourceAppMuted = isSourceAppMuted
+        self.speechController = speechController
         self.announcementCoordinator = announcementCoordinator
         self.onPick = onPick
         self.onCancel = onCancel
@@ -796,6 +801,8 @@ final class InlineSearchController: NSViewController, NSTableViewDataSource, NST
 
     deinit {
         if let listenerToken { store.removeListener(token: listenerToken) }
+        if let speechObserverToken { speechController.removeStateObserver(speechObserverToken) }
+        if let speechEnabledObserver { NotificationCenter.default.removeObserver(speechEnabledObserver) }
     }
 
     override func loadView() {
@@ -1039,6 +1046,9 @@ final class InlineSearchController: NSViewController, NSTableViewDataSource, NST
         adoptLibrary()
         refreshClipboardCache(force: true)
         aiDisabledReason = AILocaleSupport.disabledReason(loc: loc)
+        if let listenerToken {
+            store.removeListener(token: listenerToken)
+        }
         listenerToken = store.addGroupListener { [weak self] _ in
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -1048,6 +1058,29 @@ final class InlineSearchController: NSViewController, NSTableViewDataSource, NST
                 self.adoptLibrary()
                 self.refreshHits()
             }
+        }
+        if let speechObserverToken {
+            speechController.removeStateObserver(speechObserverToken)
+        }
+        speechObserverToken = speechController.addStateObserver { [weak self] _ in
+            let update: @MainActor @Sendable () -> Void = { [weak self] in
+                self?.refreshHits()
+            }
+            if Thread.isMainThread {
+                update()
+            } else {
+                DispatchQueue.main.async(execute: update)
+            }
+        }
+        if let speechEnabledObserver {
+            NotificationCenter.default.removeObserver(speechEnabledObserver)
+        }
+        speechEnabledObserver = NotificationCenter.default.addObserver(
+            forName: VoicePreferences.speechSynthesisEnabledDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.refreshHits()
         }
         hasLoadedInitialHits = false
         refreshHits()
@@ -1076,6 +1109,14 @@ final class InlineSearchController: NSViewController, NSTableViewDataSource, NST
         // listener while the old one stayed live until deallocation — a panel that
         // appears N times leaked N registrations.
         if let listenerToken { store.removeListener(token: listenerToken); self.listenerToken = nil }
+        if let speechObserverToken {
+            speechController.removeStateObserver(speechObserverToken)
+            self.speechObserverToken = nil
+        }
+        if let speechEnabledObserver {
+            NotificationCenter.default.removeObserver(speechEnabledObserver)
+            self.speechEnabledObserver = nil
+        }
     }
 
     func focusSearch() {
@@ -1218,6 +1259,28 @@ final class InlineSearchController: NSViewController, NSTableViewDataSource, NST
     let announcementCoordinator: VoiceOverAnnouncementCoordinator
     private var hasLoadedInitialHits = false
 
+    var displayedRowsForTesting: [PaletteListRow] { rows }
+
+    private func currentRuntimeContext() -> PaletteRuntimeContext {
+        let playback: PaletteSpeechState.Playback
+        switch speechController.playbackState {
+        case .idle: playback = .idle
+        case .speaking: playback = .speaking
+        case .paused: playback = .paused
+        }
+        return PaletteRuntimeContext(
+            context: context,
+            copyMode: mode.copiesSelection,
+            aiDisabledReason: aiDisabledReason,
+            hasAIUndo: AIUndoStore.hasUndo,
+            speechState: PaletteSpeechState(
+                isEnabled: speechController.isSpeechSynthesisEnabled,
+                playback: playback
+            ),
+            scopeContext: scopeContext
+        )
+    }
+
     private func refreshHits() {
         refreshClipboardCache()
         let query = searchField.stringValue
@@ -1225,6 +1288,7 @@ final class InlineSearchController: NSViewController, NSTableViewDataSource, NST
         rows = CommandPaletteCatalog.buildRows(
             query: query,
             groups: groups,
+            runtime: currentRuntimeContext(),
             loc: loc,
             usageBoost: { [weak store] snippetID in
                 store?.rankBoost(forSnippetID: snippetID) ?? UsageStatsStore.shared.rankBoost(for: snippetID)
@@ -1232,7 +1296,6 @@ final class InlineSearchController: NSViewController, NSTableViewDataSource, NST
             clipboardPreview: cachedClipboard,
             semanticBoostIDs: semanticBoostIDs,
             commandUsageBoost: { CommandUsageStatsStore.shared.rankBoost(for: $0) },
-            aiDisabledReason: aiDisabledReason,
             commandLimit: mode.showsCommands ? 20 : 0,
             snippetLimit: 40,
             // The boost closures below read this panel's own store, not the shared singleton,
@@ -1242,10 +1305,7 @@ final class InlineSearchController: NSViewController, NSTableViewDataSource, NST
             clipboardChangeCount: cachedClipboardChangeCount,
             libraryRevision: groupsRevision,
             libraryID: store.searchCacheIdentity,
-            routedResult: routedResult,
-            context: context,
-            copyMode: mode.copiesSelection,
-            scopeContext: scopeContext
+            routedResult: routedResult
         )
 
         if selection < 0 || !rows.indices.contains(selection) || !rows[selection].isSelectable {

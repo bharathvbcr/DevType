@@ -140,6 +140,32 @@ public struct DateOffset: Equatable, Sendable {
     }
 }
 
+/// Parsed components of a date macro spec (`format`, optional relative `offset`,
+/// optional per-macro `tz=` time zone identifier, and optional `locale=` identifier).
+public struct ParsedDateSpec: Equatable, Sendable {
+    public let format: String
+    public let offset: DateOffset?
+    public let timeZoneIdentifier: String?
+    public let localeIdentifier: String?
+
+    public init(
+        format: String,
+        offset: DateOffset? = nil,
+        timeZoneIdentifier: String? = nil,
+        localeIdentifier: String? = nil
+    ) {
+        self.format = format
+        self.offset = offset
+        self.timeZoneIdentifier = timeZoneIdentifier
+        self.localeIdentifier = localeIdentifier
+    }
+
+    /// True when at least one modifier (`offset`, `tz=`, or `locale=`) was parsed.
+    public var hasModifiers: Bool {
+        offset != nil || timeZoneIdentifier != nil || localeIdentifier != nil
+    }
+}
+
 public enum DateFormatLibrary {
 
     /// Menu / picker ordering. `id` is what appears in snippet macros.
@@ -159,7 +185,7 @@ public enum DateFormatLibrary {
         DatePreset(id: "weekday",   title: "Weekday",       style: .pattern("EEEE")),
         DatePreset(id: "monthyear", title: "Month & Year",  style: .pattern("MMMM yyyy")),
         DatePreset(id: "day",       title: "Day",           style: .pattern("dd")),
-        DatePreset(id: "year",      title: "Year",          style: .pattern("yyyy")),
+        DatePreset(id: "year",      title: "Year",          style: .pattern("yyyy"))
     ]
 
     /// §2.9: built **once**. This used to be a computed property, so the 16-entry dictionary
@@ -167,7 +193,16 @@ public enum DateFormatLibrary {
     private static let presetsByID: [String: DatePreset] =
         Dictionary(presets.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
 
-    /// Preset used when a date macro carries only an offset (`{{date:+1d}}`, `%@+1D%`).
+    /// Built once for fast validation of `locale=<id>` override identifiers.
+    private static let availableLocaleIdentifiers: Set<String> = {
+        var ids = Set(Locale.availableIdentifiers.map {
+            Locale.canonicalIdentifier(from: $0).lowercased()
+        })
+        ids.insert("en_us_posix")
+        return ids
+    }()
+
+    /// Preset used when a date macro carries only modifiers (`{{date:+1d}}`, `{{date:tz=UTC}}`, `%@+1D%`).
     private static let bareOffsetPresetID = "medium"
 
     public static func preset(named name: String) -> DatePreset? {
@@ -234,6 +269,12 @@ public enum DateFormatLibrary {
 
     // MARK: - Spec parsing (§3.5)
 
+    private enum TrailingModifier {
+        case offset(DateOffset)
+        case timeZone(String)
+        case locale(String)
+    }
+
     /// Arithmetic calendar for date offsets. Gregorian so `+1M` means "next month" regardless
     /// of the user's preferred calendar display, with the caller's locale/zone attached so DST
     /// boundaries resolve correctly.
@@ -244,6 +285,49 @@ public enum DateFormatLibrary {
         return calendar
     }
 
+    /// Parses a date macro spec by peeling recognized trailing `:tz=<id>`, `:locale=<id>`,
+    /// and `:<offset>` modifiers from right to left.
+    ///
+    /// Raw `DateFormatter` patterns containing colons (e.g. `HH:mm:ss`) are preserved, and
+    /// fixed timezone offsets containing colons (e.g. `tz=UTC+05:30`) are kept intact.
+    public static func parseSpec(_ spec: String) -> ParsedDateSpec {
+        let trimmed = spec.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return ParsedDateSpec(format: spec) }
+
+        var remaining = trimmed
+        var offset: DateOffset?
+        var timeZoneIdentifier: String?
+        var localeIdentifier: String?
+        var peeledAny = false
+
+        while !remaining.isEmpty, let (prefix, modifier) = peelTrailingModifier(from: remaining) {
+            switch modifier {
+            case .offset(let parsedOffset):
+                if offset == nil {
+                    offset = parsedOffset
+                }
+            case .timeZone(let tz):
+                if timeZoneIdentifier == nil {
+                    timeZoneIdentifier = tz
+                }
+            case .locale(let loc):
+                if localeIdentifier == nil {
+                    localeIdentifier = loc
+                }
+            }
+            peeledAny = true
+            remaining = prefix
+        }
+
+        guard peeledAny else { return ParsedDateSpec(format: spec) }
+        return ParsedDateSpec(
+            format: remaining,
+            offset: offset,
+            timeZoneIdentifier: timeZoneIdentifier,
+            localeIdentifier: localeIdentifier
+        )
+    }
+
     /// §3.5: splits a date macro spec into its format part and an optional trailing offset.
     ///
     ///     "iso:+1d"     -> ("iso", +1 day)
@@ -251,49 +335,230 @@ public enum DateFormatLibrary {
     ///     "HH:mm"       -> ("HH:mm", nil)   // "mm" is not offset syntax
     ///     "yyyy-MM-dd"  -> ("yyyy-MM-dd", nil)
     ///
-    /// Only the segment after the **last** colon is considered, and only when it parses as a
-    /// complete offset — so existing patterns containing colons are untouched.
+    /// Only recognized trailing modifiers are peeled — so existing patterns containing colons
+    /// are untouched.
     public static func splitSpec(_ spec: String) -> (format: String, offset: DateOffset?) {
-        let trimmed = spec.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return (spec, nil) }
-        if let whole = DateOffset.parse(trimmed) { return ("", whole) }
-        guard let colon = trimmed.lastIndex(of: ":") else { return (spec, nil) }
-        let tail = String(trimmed[trimmed.index(after: colon)...])
-        guard let offset = DateOffset.parse(tail) else { return (spec, nil) }
-        return (String(trimmed[..<colon]), offset)
+        let parsed = parseSpec(spec)
+        return (parsed.format, parsed.offset)
+    }
+
+    private static func peelTrailingModifier(from remaining: String) -> (prefix: String, modifier: TrailingModifier)? {
+        if let lastColon = remaining.lastIndex(of: ":") {
+            let tail = String(remaining[remaining.index(after: lastColon)...])
+            if let modifier = parseTrailingModifierSegment(tail) {
+                return (String(remaining[..<lastColon]), modifier)
+            }
+
+            // Support fixed-offset timezone values containing a colon, such as `tz=UTC+05:30`
+            // or `tz=-04:00`, where the final segment is two ASCII minute digits.
+            let trimmedTail = tail.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmedTail.count == 2, trimmedTail.allSatisfy({ $0.isNumber && $0.isASCII }) {
+                let beforeLastColon = remaining[..<lastColon]
+                if let prevColon = beforeLastColon.lastIndex(of: ":") {
+                    let wideTail = String(remaining[remaining.index(after: prevColon)...])
+                    if let modifier = parseColonTimeZoneModifier(wideTail) {
+                        return (String(remaining[..<prevColon]), modifier)
+                    }
+                } else if let modifier = parseColonTimeZoneModifier(remaining) {
+                    return ("", modifier)
+                }
+            }
+
+            return nil
+        }
+
+        if let modifier = parseTrailingModifierSegment(remaining) {
+            return ("", modifier)
+        }
+        return nil
+    }
+
+    private static func parseTrailingModifierSegment(_ segment: String) -> TrailingModifier? {
+        let trimmed = segment.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("tz=") {
+            let value = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !value.isEmpty else { return nil }
+            return .timeZone(value)
+        }
+        if lower.hasPrefix("locale=") {
+            let value = String(trimmed.dropFirst(7)).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !value.isEmpty else { return nil }
+            return .locale(value)
+        }
+        if let offset = DateOffset.parse(trimmed) {
+            return .offset(offset)
+        }
+        return nil
+    }
+
+    private static func parseColonTimeZoneModifier(_ segment: String) -> TrailingModifier? {
+        let trimmed = segment.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.lowercased().hasPrefix("tz=") else { return nil }
+        let value = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, parseFixedOffsetTimeZone(value) != nil else { return nil }
+        return .timeZone(value)
+    }
+
+    // MARK: - Modifier resolution
+
+    /// Resolves a `tz=` modifier value using IANA identifiers, timezone abbreviations,
+    /// and fixed UTC/GMT offsets (e.g. `UTC+05:30`, `GMT-04:00`, `+0530`, `-04`, `Z`).
+    public static func resolveTimeZone(_ identifier: String) -> TimeZone? {
+        let trimmed = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        if trimmed == "Z" || trimmed == "z" {
+            return TimeZone(secondsFromGMT: 0)
+        }
+        if let tz = TimeZone(identifier: trimmed) {
+            return tz
+        }
+        if let tz = TimeZone(abbreviation: trimmed) ?? TimeZone(abbreviation: trimmed.uppercased()) {
+            return tz
+        }
+        return parseFixedOffsetTimeZone(trimmed)
+    }
+
+    private static func parseFixedOffsetTimeZone(_ raw: String) -> TimeZone? {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let upper = text.uppercased()
+        if upper.hasPrefix("UTC") || upper.hasPrefix("GMT") {
+            text = String(text.dropFirst(3))
+        }
+
+        guard let first = text.first, first == "+" || first == "-" else { return nil }
+        let sign = first == "-" ? -1 : 1
+        let body = String(text.dropFirst())
+        guard !body.isEmpty else { return nil }
+
+        let hourText: String
+        let minuteText: String
+        if body.contains(":") {
+            let parts = body.split(separator: ":", omittingEmptySubsequences: false)
+            guard parts.count == 2 else { return nil }
+            hourText = String(parts[0])
+            minuteText = String(parts[1])
+            guard (1...2).contains(hourText.count), minuteText.count == 2 else { return nil }
+        } else if body.count == 4 {
+            hourText = String(body.prefix(2))
+            minuteText = String(body.suffix(2))
+        } else if (1...2).contains(body.count) {
+            hourText = body
+            minuteText = "00"
+        } else {
+            return nil
+        }
+
+        guard hourText.allSatisfy({ $0.isNumber && $0.isASCII }),
+              minuteText.allSatisfy({ $0.isNumber && $0.isASCII }),
+              let hours = Int(hourText),
+              let minutes = Int(minuteText),
+              hours <= 18,
+              minutes < 60
+        else {
+            return nil
+        }
+
+        let totalSeconds = (hours * 3_600) + (minutes * 60)
+        guard totalSeconds <= 18 * 3_600 else { return nil }
+        return TimeZone(secondsFromGMT: sign * totalSeconds)
+    }
+
+    /// Resolves a `locale=` modifier value against known ICU locale identifiers.
+    /// Returns `nil` for unrecognized identifiers so callers fall back to the environment locale.
+    /// A `tz=` value an importer may write into a `{{date:...}}` spec, or `nil`. The value must
+    /// resolve, and may only use characters a time-zone identifier or fixed offset needs: an
+    /// imported string is otherwise written verbatim into the macro, where `}}` would close it
+    /// early and a `:` would smuggle in another modifier.
+    public static func importableTimeZoneModifier(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isImportableModifierValue(trimmed, allowColon: true), resolveTimeZone(trimmed) != nil else {
+            return nil
+        }
+        return trimmed
+    }
+
+    /// A `locale=` value an importer may write into a `{{date:...}}` spec, or `nil`; see
+    /// `importableTimeZoneModifier`. Locale identifiers never need a colon.
+    public static func importableLocaleModifier(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isImportableModifierValue(trimmed, allowColon: false), resolveLocale(trimmed) != nil else {
+            return nil
+        }
+        return trimmed
+    }
+
+    private static func isImportableModifierValue(_ value: String, allowColon: Bool) -> Bool {
+        guard !value.isEmpty, value.utf16.count <= 64 else { return false }
+        return value.unicodeScalars.allSatisfy { scalar in
+            if scalar.isASCII, CharacterSet.alphanumerics.contains(scalar) { return true }
+            switch scalar {
+            case "_", "-", "+", "/", "@", "=", ".", ";": return true
+            case ":": return allowColon
+            default: return false
+            }
+        }
+    }
+
+    public static func resolveLocale(_ identifier: String) -> Locale? {
+        let trimmed = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        // BCP-47 tags ("fr-FR", the form Espanso and most configs use) canonicalize to themselves
+        // on current macOS, while the available-identifier set is ICU-style ("fr_FR"), so fold
+        // the separator in the language/region part first. Keywords after "@" keep theirs.
+        let parts = trimmed.split(separator: "@", maxSplits: 1, omittingEmptySubsequences: false)
+        let icuStyle = parts[0].replacingOccurrences(of: "-", with: "_")
+            + (parts.count > 1 ? "@" + parts[1] : "")
+        let canonical = Locale.canonicalIdentifier(from: icuStyle)
+        let base = canonical.split(separator: "@", maxSplits: 1).first.map(String.init) ?? canonical
+        guard availableLocaleIdentifiers.contains(base.lowercased()) else {
+            return nil
+        }
+        return Locale(identifier: canonical)
     }
 
     // MARK: - Formatting
 
     /// Formats `now` according to `spec`: a preset name (case-insensitive), a raw
-    /// `DateFormatter` pattern, or either of those followed by a `:+1d`-style offset (§3.5).
-    /// Locale/time zone injectable for tests.
+    /// `DateFormatter` pattern, or either of those followed by `:+1d`, `:tz=<id>`, and/or
+    /// `:locale=<id>` modifiers (§3.5). Locale/time zone injectable for tests.
     public static func format(
         _ spec: String,
         now: Date = Date(),
         locale: Locale = .current,
         timeZone: TimeZone = .current
     ) -> String {
-        let (rawFormat, offset) = splitSpec(spec)
+        let parsed = parseSpec(spec)
+        let effectiveLocale = parsed.localeIdentifier.flatMap(resolveLocale) ?? locale
+        let effectiveTimeZone = parsed.timeZoneIdentifier.flatMap(resolveTimeZone) ?? timeZone
+
         let date: Date
-        if let offset {
-            date = offset.apply(to: now, calendar: arithmeticCalendar(locale: locale, timeZone: timeZone))
+        if let offset = parsed.offset {
+            date = offset.apply(
+                to: now,
+                calendar: arithmeticCalendar(locale: effectiveLocale, timeZone: effectiveTimeZone)
+            )
         } else {
             date = now
         }
 
-        // Offset-only spec (`{{date:+1d}}`) — fall back to the localized medium date, which is
-        // what a bare `{{date}}` produces.
-        if rawFormat.isEmpty, offset != nil, let preset = presetsByID[bareOffsetPresetID] {
-            return format(preset: preset, now: date, locale: locale, timeZone: timeZone)
+        // Modifier-only spec (`{{date:+1d}}`, `{{date:tz=UTC}}`, `{{date:locale=fr_FR}}`) —
+        // fall back to the localized medium date, which is what a bare `{{date}}` produces.
+        if parsed.format.isEmpty, parsed.hasModifiers, let preset = presetsByID[bareOffsetPresetID] {
+            return format(preset: preset, now: date, locale: effectiveLocale, timeZone: effectiveTimeZone)
         }
 
-        let key = rawFormat.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let key = parsed.format.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if let preset = presetsByID[key] {
-            return format(preset: preset, now: date, locale: locale, timeZone: timeZone)
+            return format(preset: preset, now: date, locale: effectiveLocale, timeZone: effectiveTimeZone)
         }
         // Unknown spec (including the empty string) stays a raw pattern — historical behavior.
-        return formatter(pattern: rawFormat, locale: locale, timeZone: timeZone).string(from: date)
+        return formatter(pattern: parsed.format, locale: effectiveLocale, timeZone: effectiveTimeZone)
+            .string(from: date)
     }
 
     public static func format(

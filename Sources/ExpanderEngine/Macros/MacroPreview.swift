@@ -185,6 +185,9 @@ public enum MacroPreview {
             case .clipboard:
                 emit("[clipboard]")
 
+            case .selection:
+                emit("[selection]")
+
             case .key:
                 break
 

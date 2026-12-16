@@ -41,19 +41,37 @@ public final class TextInjectionPipeline {
         public let triggerText: String
         public let bundleID: String?
         public let timestamp: Date
+        /// UTF-16 offset within `injectedText` where cursor placement actually parked the caret,
+        /// or `nil` when the caret sits at the end of `injectedText`.
+        public let cursorOffset: Int?
+        /// True when the expansion pasted an image attachment instead of text.
+        public let isImageExpansion: Bool
 
         public init(
             erasePlan: ErasePlan,
             injectedText: String,
             triggerText: String,
             bundleID: String?,
-            timestamp: Date = Date()
+            timestamp: Date = Date(),
+            cursorOffset: Int? = nil,
+            isImageExpansion: Bool = false
         ) {
             self.erasePlan = erasePlan
             self.injectedText = injectedText
             self.triggerText = triggerText
             self.bundleID = bundleID
             self.timestamp = timestamp
+            self.cursorOffset = cursorOffset
+            self.isImageExpansion = isImageExpansion
+        }
+
+        /// UTF-16 distance from the parked mid-text caret to the end of `injectedText`, or `0`
+        /// when the caret sits at the end (or for image expansions).
+        var utf16AfterCursor: Int {
+            guard !isImageExpansion, let offset = cursorOffset else { return 0 }
+            let total = injectedText.utf16.count
+            guard offset >= 0, offset < total else { return 0 }
+            return total - offset
         }
 
         public func isFresh(
@@ -1049,23 +1067,83 @@ public final class TextInjectionPipeline {
         }
         // All mutation, timeout, cancellation, host capability learning, clipboard residency,
         // recovery and delivery evidence now have one owner. Undo never creates another undo.
-        let target = PasteboardBroker.PasteTarget(
-            pid: attempt.target.pid, element: attempt.target.element,
-            range: field.caret.flatMap { caret in
-                field.selection.map { NSRange(location: caret, length: $0) }
+        func enqueuePreparedUndo(field currentField: (value: String?, caret: Int?, selection: Int?)) {
+            let target = PasteboardBroker.PasteTarget(
+                pid: attempt.target.pid, element: attempt.target.element,
+                range: currentField.caret.flatMap { caret in
+                    currentField.selection.map { NSRange(location: caret, length: $0) }
+                }
+            )
+            let prepared = UndoAttempt(
+                record: record,
+                target: target,
+                inputEvents: attempt.inputEvents,
+                inputRevision: attempt.inputRevision,
+                generation: attempt.generation
+            )
+            enqueueInjection(
+                snippet: SnippetModel(title: "Undo expansion", triggerKeyword: "", replacementText: restore),
+                triggerLength: 0, swallowed: .notSwallowed, erasePlan: plan, preResolvedText: restore,
+                eraseCaretVouched: false,
+                shouldContinue: { self.undoAttemptIsCurrent(attempt) }, purpose: .undo(prepared),
+                completion: { [weak self] outcome in
+                    self?.notifyUndoCompleted(outcome.isConfirmedSuccess)
+                }
+            )
+        }
+        let utf16AfterCursor = record.utf16AfterCursor
+        if utf16AfterCursor > 0, let cursorOffset = record.cursorOffset {
+            let focus = FocusedElementSource.resolved(environment.focusedElement() ?? attempt.target.element)
+            if ax.attemptAXAdvanceCaret(byUTF16Offset: utf16AfterCursor, focus: focus) {
+                enqueuePreparedUndo(field: readFieldForUndo())
+                return
             }
-        )
-        let prepared = UndoAttempt(record: record, target: target, inputEvents: attempt.inputEvents,
-                                   inputRevision: attempt.inputRevision, generation: attempt.generation)
-        enqueueInjection(
-            snippet: SnippetModel(title: "Undo expansion", triggerKeyword: "", replacementText: restore),
-            triggerLength: 0, swallowed: .notSwallowed, erasePlan: plan, preResolvedText: restore,
-            eraseCaretVouched: false,
-            shouldContinue: { self.undoAttemptIsCurrent(attempt) }, purpose: .undo(prepared),
-            completion: { [weak self] outcome in
-                self?.notifyUndoCompleted(outcome.isConfirmedSuccess)
+            guard environment.canPostEvents() else {
+                finishRefusedUndo(
+                    "cannot advance caret for mid-text cursor undo",
+                    path: "undoCursorAdvance",
+                    attempt: attempt,
+                    heldBackspace: heldBackspace
+                )
+                return
             }
-        )
+            let arrowCount = HIDKeyPoster.rightArrowCount(text: record.injectedText, cursorOffset: cursorOffset)
+            guard arrowCount > 0, InjectTiming.allowsCursorArrows(count: arrowCount) else {
+                finishRefusedUndo(
+                    "cursor advance exceeds arrow cap",
+                    path: "undoCursorAdvance",
+                    attempt: attempt,
+                    heldBackspace: heldBackspace
+                )
+                return
+            }
+            hid.sendRightArrowsAsync(
+                count: arrowCount,
+                shouldContinue: {
+                    self.undoAttemptIsCurrent(attempt)
+                        && self.undoTargetIsCurrent(attempt.target)
+                        && self.environment.isProcessTrusted()
+                        && !self.environment.secureInputActive()
+                },
+                completion: {
+                    guard self.undoAttemptIsCurrent(attempt),
+                          self.undoTargetIsCurrent(attempt.target),
+                          self.environment.isProcessTrusted(),
+                          !self.environment.secureInputActive() else {
+                        self.finishRefusedUndo(
+                            "context changed",
+                            path: "undoContextChanged",
+                            attempt: attempt,
+                            heldBackspace: nil
+                        )
+                        return
+                    }
+                    enqueuePreparedUndo(field: self.readFieldForUndo())
+                }
+            )
+            return
+        }
+        enqueuePreparedUndo(field: field)
     }
 
     // MARK: - Inject (main thread)
@@ -1917,13 +1995,14 @@ public final class TextInjectionPipeline {
                         allowHID: false,
                         focus: focus,
                         shouldContinue: canProceed
-                    ) {
+                    ) { placement in
                         self.finishSucceeded(
                             outcome: .degradedAXOnly,
                             path: "axOnlyRange",
                             context: context,
                             injectedText: textToInject,
-                            undoable: resolved.undoable,
+                            undoable: resolved.undoable && placement.caretKnown,
+                            cursorOffset: placement.offset,
                             completion: completion
                         )
                     }
@@ -1975,14 +2054,15 @@ public final class TextInjectionPipeline {
                 allowHID: true,
                 focus: focus,
                 shouldContinue: canProceed
-            ) {
+            ) { placement in
                 self.hid.postTrailingKeys(keysToPress, shouldContinue: canProceed)
                 self.finishSucceeded(
                     outcome: .succeeded,
                     path: "axRange",
                     context: context,
                     injectedText: textToInject,
-                    undoable: resolved.undoable,
+                    undoable: resolved.undoable && placement.caretKnown,
+                    cursorOffset: placement.offset,
                     completion: completion
                 )
             }
@@ -2176,14 +2256,15 @@ public final class TextInjectionPipeline {
                             allowHID: true,
                             focus: focus,
                             shouldContinue: canProceedAfterMutation
-                        ) {
+                        ) { placement in
                             self.hid.postTrailingKeys(keysToPress, shouldContinue: canProceedAfterMutation)
                             self.finishSucceeded(
                                 outcome: .postedUnverified,
                                 path: "unicodeInsert",
                                 context: context,
                                 injectedText: textToInject,
-                                undoable: resolved.undoable,
+                                undoable: resolved.undoable && placement.caretKnown,
+                                cursorOffset: placement.offset,
                                 completion: completion
                             )
                         }
@@ -2241,14 +2322,15 @@ public final class TextInjectionPipeline {
                     allowHID: true,
                     focus: focus,
                     shouldContinue: canProceedAfterMutation
-                ) {
+                ) { placement in
                     self.hid.postTrailingKeys(keysToPress, shouldContinue: canProceedAfterMutation)
                     self.finishSucceeded(
                         outcome: .succeeded,
                         path: "axDirect",
                         context: context,
                         injectedText: textToInject,
-                        undoable: resolved.undoable,
+                        undoable: resolved.undoable && placement.caretKnown,
+                        cursorOffset: placement.offset,
                         completion: completion
                     )
                 }
@@ -2465,7 +2547,22 @@ public final class TextInjectionPipeline {
             return nil
         }
         if context.snippet.isMarkdownFormatted {
+            let forcePlainText = policyStore.resolvedPolicy(for: context.frontBundleID).forcePlainText
             context.trace?.beginRTFCompile()
+            if forcePlainText {
+                let compiled = MarkdownRichTextCompiler.compilePlainTextWithOffsetMap(
+                    textToInject,
+                    literalRanges: literalRanges
+                )
+                context.trace?.endRTFCompile()
+                let projectedCursor = cursorOffset.map { compiled.projectCursorOffset($0) }
+                return ResolvedText(
+                    text: compiled.plainText,
+                    cursorOffset: projectedCursor,
+                    trailingKeys: keysToPress,
+                    richRepresentations: []
+                )
+            }
             let compiled = MarkdownRichTextCompiler.compile(
                 textToInject,
                 literalRanges: literalRanges
@@ -2594,18 +2691,27 @@ public final class TextInjectionPipeline {
                     path: "imagePaste"
                 )
                 if case .expansion = context.purpose,
-                   outcome == .succeeded || outcome == .postedUnverified,
-                   let durations = context.trace?.finishDelivery() {
-                    self.telemetry.recordStageLatency(durations, bundleID: context.frontBundleID)
-                    let safeBundle = DevTypeLog.boundedPublicIdentifier(context.frontBundleID, label: "bundleID")
-                    let totalMs = Int((durations.total * 1_000).rounded())
-                    let axGateMs = Int((durations.axGate * 1_000).rounded())
-                    let imageLoadMs = Int((durations.imageLoad * 1_000).rounded())
-                    let eraseMs = Int((durations.erase * 1_000).rounded())
-                    let pasteHoldMs = Int((durations.pasteHold * 1_000).rounded())
-                    DevTypeLog.inject.info(
-                        "[Inject] latency app=\(safeBundle, privacy: .public) path=imagePaste total=\(totalMs, privacy: .public)ms axGate=\(axGateMs, privacy: .public)ms imageLoad=\(imageLoadMs, privacy: .public)ms erase=\(eraseMs, privacy: .public)ms pasteHold=\(pasteHoldMs, privacy: .public)ms"
-                    )
+                   outcome == .succeeded || outcome == .postedUnverified {
+                    if !context.replayKeptDelimiter,
+                       ExpansionUndoPolicy.imageUndoPointAllowed(outcome: outcome) {
+                        self.rememberExpansion(
+                            context: context,
+                            injectedText: "",
+                            isImageExpansion: true
+                        )
+                    }
+                    if let durations = context.trace?.finishDelivery() {
+                        self.telemetry.recordStageLatency(durations, bundleID: context.frontBundleID)
+                        let safeBundle = DevTypeLog.boundedPublicIdentifier(context.frontBundleID, label: "bundleID")
+                        let totalMs = Int((durations.total * 1_000).rounded())
+                        let axGateMs = Int((durations.axGate * 1_000).rounded())
+                        let imageLoadMs = Int((durations.imageLoad * 1_000).rounded())
+                        let eraseMs = Int((durations.erase * 1_000).rounded())
+                        let pasteHoldMs = Int((durations.pasteHold * 1_000).rounded())
+                        DevTypeLog.inject.info(
+                            "[Inject] latency app=\(safeBundle, privacy: .public) path=imagePaste total=\(totalMs, privacy: .public)ms axGate=\(axGateMs, privacy: .public)ms imageLoad=\(imageLoadMs, privacy: .public)ms erase=\(eraseMs, privacy: .public)ms pasteHold=\(pasteHoldMs, privacy: .public)ms"
+                        )
+                    }
                 }
                 completion(outcome)
             }
@@ -2687,23 +2793,31 @@ public final class TextInjectionPipeline {
             literalRanges = expanded.literalRanges
         }
 
+        let underSecureInput = environment.secureInputActive()
+        let frontBundleID = environment.frontmostApp().bundleIdentifier
+        let frontBundle = frontBundleID ?? "nil"
+
         let textToInject: String
         let richRepresentations: [(NSPasteboard.PasteboardType, Data)]
         if snippet.isMarkdownFormatted {
-            let compiled = MarkdownRichTextCompiler.compile(
-                rawTextToInject,
-                literalRanges: literalRanges
-            )
-            textToInject = compiled.plainText
-            richRepresentations = compiled.richRepresentations
+            if policyStore.resolvedPolicy(for: frontBundleID).forcePlainText {
+                textToInject = MarkdownRichTextCompiler.compilePlainText(
+                    rawTextToInject,
+                    literalRanges: literalRanges
+                )
+                richRepresentations = []
+            } else {
+                let compiled = MarkdownRichTextCompiler.compile(
+                    rawTextToInject,
+                    literalRanges: literalRanges
+                )
+                textToInject = compiled.plainText
+                richRepresentations = compiled.richRepresentations
+            }
         } else {
             textToInject = rawTextToInject
             richRepresentations = []
         }
-
-        let underSecureInput = environment.secureInputActive()
-        let frontBundleID = environment.frontmostApp().bundleIdentifier
-        let frontBundle = frontBundleID ?? "nil"
         // #region agent log
         TextInjectionPipeline.debugLogInject(
             hypothesisId: "M4",
@@ -3050,6 +3164,7 @@ public final class TextInjectionPipeline {
             totalUTF16Length: totalUTF16Length,
             trailingKeys: trailingKeys
         )
+        var placement = CursorPlacement.atEnd
         let hooks = PostPasteActionCoordinator.Hooks(
             canContinue: { self.canContinue(context) },
             operationIsCurrent: operationCurrent,
@@ -3061,9 +3176,11 @@ public final class TextInjectionPipeline {
                     totalUTF16Length: totalUTF16Length,
                     allowHID: true,
                     focus: focus,
-                    shouldContinue: shouldContinue,
-                    completion: done
-                )
+                    shouldContinue: shouldContinue
+                ) { applied in
+                    placement = applied
+                    done()
+                }
             },
             postTrailingKeys: { keys, shouldContinue in
                 self.hid.postTrailingKeys(keys, shouldContinue: shouldContinue)
@@ -3077,7 +3194,8 @@ public final class TextInjectionPipeline {
                     path: path,
                     context: context,
                     injectedText: undoText,
-                    undoable: undoable,
+                    undoable: undoable && placement.caretKnown,
+                    cursorOffset: placement.offset,
                     completion: completion
                 )
             }
@@ -3238,6 +3356,7 @@ public final class TextInjectionPipeline {
         context: InjectContext,
         injectedText: String,
         undoable: Bool,
+        cursorOffset: Int? = nil,
         completion: @escaping InjectionCompletion
     ) {
         guard canContinue(context, phase: .afterMutation) else {
@@ -3257,7 +3376,7 @@ public final class TextInjectionPipeline {
             path: context.purpose.deliveryPath(path)
         )
         if undoable, !context.replayKeptDelimiter, case .expansion = context.purpose {
-            rememberExpansion(context: context, injectedText: injectedText)
+            rememberExpansion(context: context, injectedText: injectedText, cursorOffset: cursorOffset)
         }
         if case .expansion = context.purpose, let durations = context.trace?.finishDelivery() {
             telemetry.recordStageLatency(durations, bundleID: context.frontBundleID)
@@ -3280,19 +3399,34 @@ public final class TextInjectionPipeline {
 
     /// §3.1: records the undo point. Only expansions that replaced a real trigger are recorded —
     /// an explicit hotkey / inline-search insert has nothing to revert *to*.
-    private func rememberExpansion(context: InjectContext, injectedText: String) {
-        guard !injectedText.isEmpty else { return }
+    private func rememberExpansion(
+        context: InjectContext,
+        injectedText: String,
+        cursorOffset: Int? = nil,
+        isImageExpansion: Bool = false
+    ) {
+        if !isImageExpansion {
+            guard !injectedText.isEmpty else { return }
+        }
         guard let trigger = context.erasePlan.expectedText, !trigger.isEmpty else { return }
         // The swallowed key never reached the field, but the user did type it, so undo restores it
         // along with the erased text — matching what every other expander puts back.
         let typed = context.swallowed.didSwallow
             ? trigger + context.swallowed.unicode
             : trigger
+        let recordedCursorOffset: Int?
+        if !isImageExpansion, let offset = cursorOffset, offset >= 0, offset < injectedText.utf16.count {
+            recordedCursorOffset = offset
+        } else {
+            recordedCursorOffset = nil
+        }
         let record = LastExpansion(
             erasePlan: context.erasePlan,
             injectedText: injectedText,
             triggerText: typed,
-            bundleID: context.frontBundleID
+            bundleID: context.frontBundleID,
+            cursorOffset: recordedCursorOffset,
+            isImageExpansion: isImageExpansion
         )
         recordUndoExpansion(record, target: PasteboardBroker.PasteTarget.capture(
             focus: .resolved(context.focusedElement), frontmostPID: environment.frontmostApp().processIdentifier
@@ -3325,6 +3459,28 @@ public final class TextInjectionPipeline {
         return text.isEmpty ? nil : text
     }
 
+    /// What cursor placement left behind for the undo record.
+    struct CursorPlacement: Equatable {
+        /// The mid-text offset the caret now sits at, or `nil` when it stayed at the end.
+        let offset: Int?
+        /// `false` when a burst of HID arrows stopped partway: the caret is somewhere inside the
+        /// injected text at a position nothing recorded. Undo assumes either the end or `offset`,
+        /// so in an AX-opaque field it would erase the wrong span; no undo point may be written.
+        let caretKnown: Bool
+
+        static let atEnd = CursorPlacement(offset: nil, caretKnown: true)
+        static let lost = CursorPlacement(offset: nil, caretKnown: false)
+        static func placed(_ offset: Int) -> CursorPlacement {
+            CursorPlacement(offset: offset, caretKnown: true)
+        }
+
+        /// The placement a finished arrow burst proves. Pure for tests.
+        static func afterArrowBurst(offset: Int, requested: Int, posted: Int) -> CursorPlacement {
+            if posted >= requested { return .placed(offset) }
+            return posted <= 0 ? .atEnd : .lost
+        }
+    }
+
     private func positionCursorIfNeeded(
         text: String,
         cursorOffset: Int?,
@@ -3332,27 +3488,27 @@ public final class TextInjectionPipeline {
         allowHID: Bool,
         focus: FocusedElementSource,
         shouldContinue: @escaping () -> Bool,
-        completion: @escaping () -> Void
+        completion: @escaping (CursorPlacement) -> Void
     ) {
         guard shouldContinue(), let offset = cursorOffset, offset >= 0, offset <= totalUTF16Length else {
-            completion()
+            completion(.atEnd)
             return
         }
         let utf16FromEnd = totalUTF16Length - offset
         guard utf16FromEnd > 0 else {
-            completion()
+            completion(.atEnd)
             return
         }
         // Prefer AX caret (works for AX-only Finish-without-Post); HID arrows only when allowed.
         // The AX path is unit-correct: AX ranges and `utf16FromEnd` are both UTF-16 code units.
         if shouldContinue(), environment.isProcessTrusted(),
            ax.attemptAXCaretPosition(utf16OffsetFromEnd: utf16FromEnd, focus: focus) {
-            completion()
+            completion(.placed(offset))
             return
         }
         guard allowHID else {
             // AX caret failed and Post unavailable — accept inject without cursor placement.
-            completion()
+            completion(.atEnd)
             return
         }
         // §1.6: a posted arrow moves one **grapheme cluster**, not one UTF-16 code unit. Posting
@@ -3361,7 +3517,7 @@ public final class TextInjectionPipeline {
         // fallback (Chrome/Electron, the majority path) was ever affected.
         let arrowCount = HIDKeyPoster.leftArrowCount(text: text, utf16OffsetFromEnd: utf16FromEnd)
         guard arrowCount > 0 else {
-            completion()
+            completion(.atEnd)
             return
         }
         // Bounded: an unbounded burst of synthetic arrow keys is not caret placement in a host
@@ -3371,12 +3527,30 @@ public final class TextInjectionPipeline {
             DevTypeLog.inject.notice(
                 "[Inject] cursor placement skipped — needs \(arrowCount, privacy: .public) arrows, over the \(InjectTiming.maxCursorArrowKeys, privacy: .public) cap; text delivered, caret left at end"
             )
-            completion()
+            completion(.atEnd)
             return
         }
         // Fixed settle before HID arrows — best-effort; CGEvent.post success ≠ delivery proof.
         DispatchQueue.main.asyncAfter(deadline: .now() + InjectTiming.preArrowSettleDelay) {
-            self.hid.sendLeftArrowsAsync(count: arrowCount, shouldContinue: shouldContinue, completion: completion)
+            guard shouldContinue(), self.environment.canPostEvents() else {
+                completion(.atEnd)
+                return
+            }
+            self.hid.sendLeftArrowsAsync(
+                count: arrowCount,
+                shouldContinue: shouldContinue,
+                completion: { posted in
+                    let placement = CursorPlacement.afterArrowBurst(
+                        offset: offset, requested: arrowCount, posted: posted
+                    )
+                    if !placement.caretKnown {
+                        DevTypeLog.inject.notice(
+                            "[Inject] cursor placement incomplete — posted \(posted, privacy: .public)/\(arrowCount, privacy: .public) arrows; no undo point recorded"
+                        )
+                    }
+                    completion(placement)
+                }
+            )
         }
     }
 

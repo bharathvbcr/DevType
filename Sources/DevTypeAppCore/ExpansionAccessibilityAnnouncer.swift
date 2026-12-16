@@ -94,6 +94,23 @@ final class ExpansionAccessibilityAnnouncer {
         return localization.s("ax.announce.expansion.succeeded")
     }
 
+    /// Returns a bounded, secret-safe message for an unverified paste delivery (`.postedUnverified`).
+    ///
+    /// Secret snippets always return a generic localized message and never inspect `label`,
+    /// `title`, `triggerKeyword`, or `replacementText`.
+    static func expansionPostedUnverifiedMessage(
+        for snippet: SnippetModel,
+        localization: LocalizationManager = .shared
+    ) -> String {
+        if snippet.isSecret {
+            return localization.s("ax.announce.expansion.secretPostedUnverified")
+        }
+        if let title = boundedDisplayTitle(for: snippet) {
+            return localization.s("ax.announce.expansion.postedUnverifiedWithTitle", title)
+        }
+        return localization.s("ax.announce.expansion.postedUnverified")
+    }
+
     static func boundedDisplayTitle(for snippet: SnippetModel) -> String? {
         guard !snippet.isSecret else { return nil }
         let rawCandidate = !snippet.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -180,6 +197,14 @@ final class ExpansionAccessibilityAnnouncer {
         runOnMain {
             guard self.verbosityProvider() == .all else { return }
             let message = Self.expansionSucceededMessage(for: snippet, localization: self.localization)
+            self.coordinator.announceImmediate(message, priority: .medium, deduplicate: false)
+        }
+    }
+
+    func announceExpansionPostedUnverified(_ snippet: SnippetModel) {
+        runOnMain {
+            guard self.verbosityProvider() == .all else { return }
+            let message = Self.expansionPostedUnverifiedMessage(for: snippet, localization: self.localization)
             self.coordinator.announceImmediate(message, priority: .medium, deduplicate: false)
         }
     }

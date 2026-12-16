@@ -556,9 +556,11 @@ final class SnippetEditTransactionTests: XCTestCase {
                 trigger: exact.triggerKeyword,
                 caseSensitive: exact.isCaseSensitive,
                 requireWordBoundary: exact.requireWordBoundary,
+                groupID: nil,
                 excludingID: nil,
                 groups: groups,
-                detectionEnabled: true
+                detectionEnabled: true,
+                ignoreGroupAffixes: false
             )?.kind,
             .duplicateTrigger
         )
@@ -567,9 +569,11 @@ final class SnippetEditTransactionTests: XCTestCase {
                 trigger: ":mixed",
                 caseSensitive: false,
                 requireWordBoundary: true,
+                groupID: nil,
                 excludingID: nil,
                 groups: groups,
-                detectionEnabled: true
+                detectionEnabled: true,
+                ignoreGroupAffixes: false
             )?.kind,
             .caseShadow
         )
@@ -578,9 +582,11 @@ final class SnippetEditTransactionTests: XCTestCase {
                 trigger: "`shorter",
                 caseSensitive: false,
                 requireWordBoundary: true,
+                groupID: nil,
                 excludingID: nil,
                 groups: groups,
-                detectionEnabled: true
+                detectionEnabled: true,
+                ignoreGroupAffixes: false
             )
         )
         XCTAssertEqual(prefixConflict.kind, .prefixShadow)
@@ -597,9 +603,11 @@ final class SnippetEditTransactionTests: XCTestCase {
                 trigger: existing.triggerKeyword,
                 caseSensitive: existing.isCaseSensitive,
                 requireWordBoundary: existing.requireWordBoundary,
+                groupID: nil,
                 excludingID: existing.id,
                 groups: groups,
-                detectionEnabled: true
+                detectionEnabled: true,
+                ignoreGroupAffixes: false
             )
         )
     }
@@ -613,9 +621,11 @@ final class SnippetEditTransactionTests: XCTestCase {
                 trigger: existing.triggerKeyword,
                 caseSensitive: existing.isCaseSensitive,
                 requireWordBoundary: existing.requireWordBoundary,
+                groupID: nil,
                 excludingID: nil,
                 groups: groups,
-                detectionEnabled: false
+                detectionEnabled: false,
+                ignoreGroupAffixes: false
             )
         )
     }
@@ -636,10 +646,12 @@ final class SnippetEditTransactionTests: XCTestCase {
                 trigger: ":dup",
                 caseSensitive: false,
                 requireWordBoundary: true,
+                groupID: nil,
                 enabled: true,
                 excludingID: nil,
                 groups: groups,
-                detectionEnabled: true
+                detectionEnabled: true,
+                ignoreGroupAffixes: false
             )
         )
         XCTAssertNil(
@@ -647,10 +659,12 @@ final class SnippetEditTransactionTests: XCTestCase {
                 trigger: "`sig",
                 caseSensitive: false,
                 requireWordBoundary: true,
+                groupID: nil,
                 enabled: false,
                 excludingID: nil,
                 groups: groups,
-                detectionEnabled: true
+                detectionEnabled: true,
+                ignoreGroupAffixes: false
             )
         )
         let secretCandidate = SnippetModel(
@@ -664,6 +678,7 @@ final class SnippetEditTransactionTests: XCTestCase {
                 for: secretCandidate,
                 excludingID: nil,
                 groups: groups,
+                groupID: nil,
                 detectionEnabled: true
             )
         )
@@ -673,9 +688,11 @@ final class SnippetEditTransactionTests: XCTestCase {
                 trigger: "`signature",
                 caseSensitive: false,
                 requireWordBoundary: true,
+                groupID: nil,
                 excludingID: nil,
                 groups: groups,
-                detectionEnabled: true
+                detectionEnabled: true,
+                ignoreGroupAffixes: false
             )
         )
         XCTAssertEqual(prefixConflict.kind, .prefixShadow)
@@ -788,6 +805,7 @@ final class SnippetEditTransactionTests: XCTestCase {
                 for: candidate,
                 excludingID: excludingID,
                 groups: groups,
+                groupID: nil,
                 detectionEnabled: true
             )
 
@@ -830,6 +848,166 @@ final class SnippetEditTransactionTests: XCTestCase {
                 conflictDetectionEnabled: true
             )
         )
+    }
+
+    func testLibraryEditCommitsCreateAndEditInSecondaryPrefixedGroup() throws {
+        let primaryExisting = SnippetModel(title: "Primary", triggerKeyword: "sel", replacementText: "PRIMARY")
+        let secondaryExisting = SnippetModel(title: "Secondary", triggerKeyword: "upd", replacementText: "UPDATE")
+        let primaryGroup = SnippetGroup(
+            name: "General",
+            snippets: [primaryExisting],
+            triggerPrefix: ":g."
+        )
+        let secondaryGroup = SnippetGroup(
+            name: "Work",
+            snippets: [secondaryExisting],
+            triggerPrefix: ":w."
+        )
+        let groups = [primaryGroup, secondaryGroup]
+
+        // Creating a snippet with raw trigger "sel" in secondaryGroup composes to ":w.sel",
+        // which does not conflict with primaryGroup's ":g.sel".
+        let created = SnippetModel(title: "Work Select", triggerKeyword: "sel", replacementText: "SELECT")
+        let afterCreate = try XCTUnwrap(
+            SnippetLibraryEdit.applying(
+                snippet: created,
+                existingID: nil,
+                chosenGroupID: secondaryGroup.id,
+                fallbackGroupID: primaryGroup.id,
+                to: groups,
+                conflictDetectionEnabled: true
+            )
+        )
+        XCTAssertEqual(afterCreate[1].snippets.map(\.id), [secondaryExisting.id, created.id])
+
+        // Editing an existing snippet in secondaryGroup to raw trigger "sel" (when primaryGroup
+        // already has ":g.sel") also validates against secondaryGroup and commits cleanly.
+        var edited = secondaryExisting
+        edited.triggerKeyword = "sel"
+        let afterEdit = try XCTUnwrap(
+            SnippetLibraryEdit.applying(
+                snippet: edited,
+                existingID: secondaryExisting.id,
+                chosenGroupID: secondaryGroup.id,
+                fallbackGroupID: primaryGroup.id,
+                to: groups,
+                conflictDetectionEnabled: true
+            )
+        )
+        XCTAssertEqual(afterEdit[1].snippets.first?.triggerKeyword, "sel")
+    }
+
+    func testLibraryEditCommitsCreateAndMoveIntoDisabledDestinationGroup() throws {
+        let activeExisting = SnippetModel(title: "Active", triggerKeyword: ":dup", replacementText: "A")
+        let movable = SnippetModel(title: "Movable", triggerKeyword: ":other", replacementText: "B")
+        let activeGroup = SnippetGroup(name: "Active", enabled: true, snippets: [activeExisting, movable])
+        let disabledGroup = SnippetGroup(name: "Archive", enabled: false)
+        let groups = [activeGroup, disabledGroup]
+
+        // Creating a snippet with a duplicate trigger inside a disabled group must succeed.
+        let createdInDisabled = SnippetModel(title: "Archived", triggerKeyword: ":dup", replacementText: "C")
+        let afterCreate = try XCTUnwrap(
+            SnippetLibraryEdit.applying(
+                snippet: createdInDisabled,
+                existingID: nil,
+                chosenGroupID: disabledGroup.id,
+                fallbackGroupID: activeGroup.id,
+                to: groups,
+                conflictDetectionEnabled: true
+            )
+        )
+        XCTAssertEqual(afterCreate[1].snippets, [createdInDisabled])
+
+        // Moving an existing snippet into a disabled group while renaming it to a colliding trigger
+        // must validate against the disabled destination group and succeed.
+        var moved = movable
+        moved.triggerKeyword = ":dup"
+        let afterMove = try XCTUnwrap(
+            SnippetLibraryEdit.applying(
+                snippet: moved,
+                existingID: movable.id,
+                chosenGroupID: disabledGroup.id,
+                fallbackGroupID: activeGroup.id,
+                to: groups,
+                conflictDetectionEnabled: true
+            )
+        )
+        XCTAssertEqual(afterMove[0].snippets, [activeExisting])
+        XCTAssertEqual(afterMove[1].snippets, [moved])
+    }
+
+    func testAuthoringEvaluatorHandlesGroupPrefixedParameterizedTriggersAndCompilesIntoMatcher() throws {
+        let prGroup = SnippetGroup(name: "GitHub", triggerPrefix: "pr")
+        let evaluation = SnippetTriggerAuthoringEvaluator.evaluate(
+            rawTrigger: "{num:digits}",
+            isCaseSensitive: false,
+            requireWordBoundary: true,
+            excludingID: nil,
+            groupID: prGroup.id,
+            ignoreGroupAffixes: false,
+            groups: [prGroup],
+            detectionEnabled: true
+        )
+
+        XCTAssertEqual(evaluation.effectiveTrigger, "pr{num:digits}")
+        XCTAssertTrue(evaluation.isParameterizedTrigger)
+        XCTAssertEqual(evaluation.validation, .valid)
+
+        // Saving with the evaluator's isParameterizedTrigger flag must register in ParameterizedTriggerMatcher
+        // after SnippetStore.expandableSnippets composes the group prefix.
+        let saved = SnippetModel(
+            title: "PR Link",
+            triggerKeyword: evaluation.trimmedTrigger,
+            replacementText: "https://example.com/pull/{{num}}",
+            requireWordBoundary: true,
+            isParameterizedTrigger: evaluation.isParameterizedTrigger
+        )
+        let after = try XCTUnwrap(
+            SnippetLibraryEdit.applying(
+                snippet: saved,
+                existingID: nil,
+                chosenGroupID: prGroup.id,
+                fallbackGroupID: prGroup.id,
+                to: [prGroup],
+                conflictDetectionEnabled: true
+            )
+        )
+        let expandable = SnippetStore.expandableSnippets(in: after)
+        let matcher = ParameterizedTriggerMatcher(snippets: expandable)
+        XCTAssertEqual(matcher.count, 1)
+        let match = try XCTUnwrap(matcher.match(characters: Array("pr42 ")))
+        XCTAssertEqual(match.captures, ["num": "42"])
+
+        // Opting out of group affixes strips the "pr" prefix, so "{num:digits}" lacks the 2-char prefix.
+        let optedOut = SnippetTriggerAuthoringEvaluator.evaluate(
+            rawTrigger: "{num:digits}",
+            isCaseSensitive: false,
+            requireWordBoundary: true,
+            excludingID: nil,
+            groupID: prGroup.id,
+            ignoreGroupAffixes: true,
+            groups: [prGroup],
+            detectionEnabled: true
+        )
+        XCTAssertEqual(optedOut.effectiveTrigger, "{num:digits}")
+        XCTAssertFalse(optedOut.isParameterizedTrigger)
+        XCTAssertEqual(optedOut.validation, .invalidParameterizedTrigger(.missingPrefix))
+
+        // Regex triggers remain mutually exclusive with parameterized triggers and never compose affixes.
+        let regexEval = SnippetTriggerAuthoringEvaluator.evaluate(
+            rawTrigger: "\\d{2}",
+            isCaseSensitive: false,
+            requireWordBoundary: true,
+            isRegexTrigger: true,
+            excludingID: nil,
+            groupID: prGroup.id,
+            ignoreGroupAffixes: false,
+            groups: [prGroup],
+            detectionEnabled: true
+        )
+        XCTAssertEqual(regexEval.effectiveTrigger, "\\d{2}")
+        XCTAssertFalse(regexEval.isParameterizedTrigger)
+        XCTAssertEqual(regexEval.validation, .valid)
     }
 
     func testNewEditorSafetyCopyExistsInEveryLanguage() {

@@ -331,6 +331,136 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
         )
     }
 
+    func testInspectorValidatorEvaluatesComposedLengthPlaceholderAndIgnoreGroupAffixes() {
+        let prefix = String(repeating: "p", count: 10)
+        let baselineWithAffixes = SnippetModel(
+            title: "Prefixed",
+            triggerKeyword: "ok",
+            replacementText: "Body",
+            ignoreGroupAffixes: false
+        )
+        let baselineIgnoringAffixes = SnippetModel(
+            title: "OptOut",
+            triggerKeyword: "ok2",
+            replacementText: "Body",
+            ignoreGroupAffixes: true
+        )
+        let directCollision = SnippetModel(
+            title: "Direct",
+            triggerKeyword: prefix + "sel",
+            replacementText: "Other",
+            ignoreGroupAffixes: true
+        )
+        let unprefixedCollision = SnippetModel(
+            title: "Unprefixed",
+            triggerKeyword: "raw",
+            replacementText: "Other",
+            ignoreGroupAffixes: true
+        )
+        let prefixedGroup = SnippetGroup(
+            name: "Prefixed",
+            snippets: [baselineWithAffixes, baselineIgnoringAffixes, directCollision, unprefixedCollision],
+            triggerPrefix: prefix
+        )
+
+        // 1. Length limit is enforced on the composed trigger when affixes apply, and ignored on opt-out.
+        let nearLimitTrigger = String(repeating: "a", count: AbbreviationMatcher.matchableTriggerLimit - 4)
+        let overLimitDraft = SnippetInspectorDraft(
+            title: "Long",
+            triggerKeyword: nearLimitTrigger,
+            replacementText: "Body"
+        )
+        let composedTooLong = SnippetInspectorValidator.validate(
+            draft: overLimitDraft,
+            baseline: baselineWithAffixes,
+            groupID: prefixedGroup.id,
+            groups: [prefixedGroup],
+            detectionEnabled: true
+        )
+        XCTAssertEqual(
+            composedTooLong.triggerValidation,
+            .tooLong(limit: AbbreviationMatcher.matchableTriggerLimit)
+        )
+        XCTAssertFalse(composedTooLong.isValid)
+
+        let optOutWithinLimit = SnippetInspectorValidator.validate(
+            draft: overLimitDraft,
+            baseline: baselineIgnoringAffixes,
+            groupID: prefixedGroup.id,
+            groups: [prefixedGroup],
+            detectionEnabled: true
+        )
+        XCTAssertTrue(optOutWithinLimit.isValid)
+
+        // 2. Placeholder syntax is checked on the composed trigger (e.g. group affixes contribute braces).
+        let bracePrefixGroup = SnippetGroup(
+            name: "Braces",
+            snippets: [baselineWithAffixes, baselineIgnoringAffixes],
+            triggerPrefix: "pr{",
+            triggerSuffix: "}"
+        )
+        let composedPlaceholderDraft = SnippetInspectorDraft(
+            title: "Param",
+            triggerKeyword: "num:digits",
+            replacementText: "Body"
+        )
+        let composedPlaceholderResult = SnippetInspectorValidator.validate(
+            draft: composedPlaceholderDraft,
+            baseline: baselineWithAffixes,
+            groupID: bracePrefixGroup.id,
+            groups: [bracePrefixGroup],
+            detectionEnabled: true
+        )
+        XCTAssertEqual(
+            composedPlaceholderResult.bodyIssue,
+            .requiresAdvancedEditorForParameterizedTrigger
+        )
+        XCTAssertFalse(composedPlaceholderResult.isValid)
+
+        let optOutPlaceholderResult = SnippetInspectorValidator.validate(
+            draft: composedPlaceholderDraft,
+            baseline: baselineIgnoringAffixes,
+            groupID: bracePrefixGroup.id,
+            groups: [bracePrefixGroup],
+            detectionEnabled: true
+        )
+        XCTAssertNil(optOutPlaceholderResult.bodyIssue)
+        XCTAssertTrue(optOutPlaceholderResult.isValid)
+
+        // 3. Conflict detection respects baseline.ignoreGroupAffixes:
+        //    - With affixes enabled, "sel" composes to prefix + "sel" and collides with directCollision.
+        //    - With ignoreGroupAffixes == true, "sel" stays "sel" (no conflict), while "raw" collides
+        //      with unprefixedCollision.
+        let selDraft = SnippetInspectorDraft(title: "Select", triggerKeyword: "sel", replacementText: "Body")
+        let withAffixesConflict = SnippetInspectorValidator.validate(
+            draft: selDraft,
+            baseline: baselineWithAffixes,
+            groupID: prefixedGroup.id,
+            groups: [prefixedGroup],
+            detectionEnabled: true
+        )
+        XCTAssertEqual(withAffixesConflict.triggerValidation, .duplicate(trigger: prefix + "sel"))
+
+        let optOutNoConflict = SnippetInspectorValidator.validate(
+            draft: selDraft,
+            baseline: baselineIgnoringAffixes,
+            groupID: prefixedGroup.id,
+            groups: [prefixedGroup],
+            detectionEnabled: true
+        )
+        XCTAssertTrue(optOutNoConflict.isValid)
+
+        let rawDraft = SnippetInspectorDraft(title: "Raw", triggerKeyword: "raw", replacementText: "Body")
+        let optOutRawConflict = SnippetInspectorValidator.validate(
+            draft: rawDraft,
+            baseline: baselineIgnoringAffixes,
+            groupID: prefixedGroup.id,
+            groups: [prefixedGroup],
+            detectionEnabled: true
+        )
+        XCTAssertEqual(optOutRawConflict.triggerValidation, .duplicate(trigger: "raw"))
+    }
+
     func testInspectorLayoutPolicyAutoCollapseAndDefaultWidth() {
         XCTAssertFalse(SnippetInspectorLayoutPolicy.shouldShowInspector(userWantsVisible: true, windowWidth: 700))
         XCTAssertFalse(SnippetInspectorLayoutPolicy.shouldShowInspector(userWantsVisible: true, windowWidth: 900))

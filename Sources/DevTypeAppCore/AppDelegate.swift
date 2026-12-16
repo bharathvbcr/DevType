@@ -85,6 +85,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var paletteAIGeneration: UInt64 = 0
     /// The speech trigger whose focus wait / selection read may still act. Main-thread only.
     var speechSelectionGeneration: UInt64 = 0
+    /// The inline-search selection expansion whose focus wait / brokered read may still act. Main-thread only.
+    var searchSelectionGeneration: UInt64 = 0
     /// Speech playback controller shared across global hotkey and Command Palette triggers.
     var speechController: SpeechPlaybackControlling = VoiceSpeechController.shared
     /// Registration that mirrors `speechController` playback into the menu-bar speaking status.
@@ -97,6 +99,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var speakSelectionReader: (@escaping (SelectionReader.Outcome) -> Void) -> Void = { completion in
         SelectionReader.readSelectionForExplicitUserAction(completion: completion)
     }
+
+    /// Selection reader closure used by Inline Search selection-macro fallback in weak-AX apps (injectable for tests).
+    var searchSelectionReader: (@escaping (SelectionReader.Outcome) -> Void) -> Void = { completion in
+        SelectionReader.readSelectionForExplicitUserAction(completion: completion)
+    }
+
     /// Whether the Voice HUD is on screen (injectable for tests); gates the Focus Voice HUD menu item.
     var voiceHUDIsVisible: () -> Bool = { VoiceHUDPanel.shared.isVisible }
     /// Gives the Voice HUD explicit keyboard focus (injectable for tests).
@@ -107,6 +115,35 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var speakSelectionToastPresenter: (_ message: String, _ symbol: String) -> Void = { message, symbol in
         ToastPanel.show(message, symbol: symbol)
     }
+    /// The selection-capture hotkey trigger whose async selection read may still act. Main-thread only.
+    var snippetCaptureSelectionGeneration: UInt64 = 0
+    /// Selection reader closure used by the New Snippet from Selection hotkey (injectable for tests).
+    var snippetCaptureSelectionReader: (@escaping (SelectionReader.Outcome) -> Void) -> Void = { completion in
+        SelectionReader.readSelectionForExplicitUserAction(completion: completion)
+    }
+    /// Plain-text clipboard provider used by the New Snippet from Clipboard hotkey (injectable for tests).
+    var snippetCaptureClipboardProvider: () -> String? = {
+        NSPasteboard.general.string(forType: .string)
+    }
+    /// nspasteboard.org privacy markers on the clipboard, read from declared types only so a
+    /// marked payload's bytes are never materialized (injectable for tests).
+    var snippetCaptureClipboardMarkersProvider: () -> ClipboardPrivacyMarkers = {
+        let board = NSPasteboard.general
+        let types = (board.types ?? []) + (board.pasteboardItems?.flatMap(\.types) ?? [])
+        return ClipboardPrivacyMarkers.from(types: types)
+    }
+    /// Live snippet group loader used by Edit Last Expanded Snippet (injectable for tests).
+    var snippetCaptureGroupsProvider: () -> [SnippetGroup] = {
+        SnippetStore.shared.loadGroups()
+    }
+    /// Non-blocking toast presenter used by snippet capture and edit-last-expanded hotkeys (injectable for tests).
+    var snippetCaptureToastPresenter: (_ message: String, _ symbol: String) -> Void = { message, symbol in
+        ToastPanel.show(message, symbol: symbol, preempt: true)
+    }
+    /// Optional draft presenter override used by tests to intercept `presentNewSnippet(draft:)`.
+    var snippetCaptureDraftPresenter: ((SnippetModel) -> Void)?
+    /// Optional snippet editor override used by tests to intercept `editSnippetFromPalette(_:)`.
+    var snippetEditPresenter: ((SnippetModel) -> Void)?
     /// Per-app mute store used by menu bar and global mute toggle actions (injectable for tests).
     var appMuteStore: AppMuteStore = .shared
     /// Last external app tracker consulted when DevType itself is frontmost (injectable for tests).
@@ -184,6 +221,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var libraryAlertShown = false
     var activityTransitionTracker = ActivityTransitionTracker()
     let expansionAnnouncer = ExpansionAccessibilityAnnouncer()
+    var feedbackCoordinator: ExpansionFeedbackCoordinator = .shared
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
         UncleanExitSentinel.noteLaunch()

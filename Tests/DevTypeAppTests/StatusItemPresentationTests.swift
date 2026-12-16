@@ -482,6 +482,293 @@ final class StatusItemPresentationTests: XCTestCase {
         XCTAssertNil(HotkeyPreferences.toggleMuteFrontmostAppShortcut)
     }
 
+    func testSnippetCaptureAndEditLastHotkeysAreUnboundByDefaultPersistClearAndAppearInReference() {
+        let keys = [
+            HotkeyPreferences.newSnippetFromSelectionKey,
+            HotkeyPreferences.newSnippetFromClipboardKey,
+            HotkeyPreferences.editLastExpandedSnippetKey
+        ]
+        let saved = Dictionary(uniqueKeysWithValues: keys.map { ($0, UserDefaults.standard.object(forKey: $0)) })
+        defer {
+            for (key, value) in saved {
+                if let value {
+                    UserDefaults.standard.set(value, forKey: key)
+                } else {
+                    UserDefaults.standard.removeObject(forKey: key)
+                }
+            }
+        }
+
+        HotkeyPreferences.resetNewSnippetFromSelectionShortcut()
+        HotkeyPreferences.resetNewSnippetFromClipboardShortcut()
+        HotkeyPreferences.resetEditLastExpandedSnippetShortcut()
+
+        XCTAssertNil(BuiltInHotkey.newSnippetFromSelection.fallback)
+        XCTAssertNil(BuiltInHotkey.newSnippetFromClipboard.fallback)
+        XCTAssertNil(BuiltInHotkey.editLastExpandedSnippet.fallback)
+        XCTAssertNil(HotkeyPreferences.newSnippetFromSelectionShortcut)
+        XCTAssertNil(HotkeyPreferences.newSnippetFromClipboardShortcut)
+        XCTAssertNil(HotkeyPreferences.editLastExpandedSnippetShortcut)
+
+        let manager = HotkeyManager()
+        XCTAssertNil(manager.newSnippetFromSelectionShortcut)
+        XCTAssertNil(manager.newSnippetFromClipboardShortcut)
+        XCTAssertNil(manager.editLastExpandedSnippetShortcut)
+        XCTAssertFalse(manager.isBuiltInRegistered(.newSnippetFromSelection))
+        XCTAssertFalse(manager.isBuiltInRegistered(.newSnippetFromClipboard))
+        XCTAssertFalse(manager.isBuiltInRegistered(.editLastExpandedSnippet))
+
+        let selectionChord = DevTypeShortcut(
+            keyCode: UInt32(kVK_ANSI_N),
+            carbonModifiers: UInt32(cmdKey | optionKey | shiftKey)
+        )
+        let clipboardChord = DevTypeShortcut(
+            keyCode: UInt32(kVK_ANSI_C),
+            carbonModifiers: UInt32(cmdKey | optionKey | shiftKey)
+        )
+        let editLastChord = DevTypeShortcut(
+            keyCode: UInt32(kVK_ANSI_L),
+            carbonModifiers: UInt32(cmdKey | optionKey | shiftKey)
+        )
+        _ = manager.apply(selectionChord, to: .newSnippetFromSelection)
+        _ = manager.apply(clipboardChord, to: .newSnippetFromClipboard)
+        _ = manager.apply(editLastChord, to: .editLastExpandedSnippet)
+        XCTAssertEqual(HotkeyPreferences.newSnippetFromSelectionShortcut, selectionChord)
+        XCTAssertEqual(HotkeyPreferences.newSnippetFromClipboardShortcut, clipboardChord)
+        XCTAssertEqual(HotkeyPreferences.editLastExpandedSnippetShortcut, editLastChord)
+        XCTAssertEqual(manager.newSnippetFromSelectionShortcut, selectionChord)
+        XCTAssertEqual(manager.newSnippetFromClipboardShortcut, clipboardChord)
+        XCTAssertEqual(manager.editLastExpandedSnippetShortcut, editLastChord)
+
+        let loc = LocalizationManager.shared
+        let boundCatalog = ShortcutReferenceCatalog.make(
+            loc: loc,
+            inlineSearch: nil,
+            aiPalette: nil,
+            voice: nil,
+            speakSelection: nil,
+            pauseResumeSpeech: nil,
+            toggleExpansion: nil,
+            toggleMuteFrontmostApp: nil,
+            newSnippetFromSelection: selectionChord,
+            newSnippetFromClipboard: clipboardChord,
+            editLastExpandedSnippet: editLastChord
+        )
+        XCTAssertEqual(
+            boundCatalog.first(where: { $0.title == loc.s("home.hotkeys.newSnippetFromSelection") })?.keyCaps,
+            selectionChord.keyCaps
+        )
+        XCTAssertEqual(
+            boundCatalog.first(where: { $0.title == loc.s("home.hotkeys.newSnippetFromClipboard") })?.keyCaps,
+            clipboardChord.keyCaps
+        )
+        XCTAssertEqual(
+            boundCatalog.first(where: { $0.title == loc.s("home.hotkeys.editLastExpandedSnippet") })?.keyCaps,
+            editLastChord.keyCaps
+        )
+
+        manager.clear(.newSnippetFromSelection)
+        manager.clear(.newSnippetFromClipboard)
+        manager.clear(.editLastExpandedSnippet)
+        XCTAssertNil(HotkeyPreferences.newSnippetFromSelectionShortcut)
+        XCTAssertNil(HotkeyPreferences.newSnippetFromClipboardShortcut)
+        XCTAssertNil(HotkeyPreferences.editLastExpandedSnippetShortcut)
+        XCTAssertNil(manager.newSnippetFromSelectionShortcut)
+        XCTAssertNil(manager.newSnippetFromClipboardShortcut)
+        XCTAssertNil(manager.editLastExpandedSnippetShortcut)
+
+        let unboundCatalog = ShortcutReferenceCatalog.make(
+            loc: loc,
+            inlineSearch: nil,
+            aiPalette: nil,
+            voice: nil,
+            speakSelection: nil,
+            pauseResumeSpeech: nil,
+            toggleExpansion: nil,
+            toggleMuteFrontmostApp: nil,
+            newSnippetFromSelection: nil,
+            newSnippetFromClipboard: nil,
+            editLastExpandedSnippet: nil
+        )
+        let noneCap = [loc.s("shortcut.none")]
+        XCTAssertEqual(
+            unboundCatalog.first(where: { $0.title == loc.s("home.hotkeys.newSnippetFromSelection") })?.keyCaps,
+            noneCap
+        )
+        XCTAssertEqual(
+            unboundCatalog.first(where: { $0.title == loc.s("home.hotkeys.newSnippetFromClipboard") })?.keyCaps,
+            noneCap
+        )
+        XCTAssertEqual(
+            unboundCatalog.first(where: { $0.title == loc.s("home.hotkeys.editLastExpandedSnippet") })?.keyCaps,
+            noneCap
+        )
+    }
+
+    /// A password manager's copy (ConcealedType) or a transient payload must never become a
+    /// durable snippet: both clipboard entry points go through `readClipboardForSnippetDraft`,
+    /// which refuses before the text is even read.
+    @MainActor
+    func testSnippetFromClipboardRefusesConcealedAndTransientPayloads() {
+        _ = NSApplication.shared
+        let loc = LocalizationManager.shared
+        let delegate = AppDelegate()
+        var toasts: [String] = []
+        var drafts: [SnippetModel] = []
+        var textReads = 0
+        delegate.snippetCaptureToastPresenter = { message, _ in toasts.append(message) }
+        delegate.snippetCaptureDraftPresenter = { drafts.append($0) }
+        delegate.snippetCaptureClipboardProvider = {
+            textReads += 1
+            return "hunter2"
+        }
+
+        for markers: ClipboardPrivacyMarkers in [[.concealed], [.transient], [.concealed, .autoGenerated]] {
+            delegate.snippetCaptureClipboardMarkersProvider = { markers }
+            XCTAssertEqual(delegate.readClipboardForSnippetDraft(), .refusedPrivate)
+            delegate.captureSnippetFromClipboard(nil)
+            XCTAssertTrue(drafts.isEmpty, "\(markers.diagnosticLabel) clipboard became a snippet draft")
+            XCTAssertEqual(toasts.last, loc.s("toast.clipboard.private"))
+        }
+        XCTAssertEqual(textReads, 0, "a marked payload's text must not be read")
+
+        // An auto-generated marker alone is not private; the draft opens.
+        delegate.snippetCaptureClipboardMarkersProvider = { [.autoGenerated] }
+        delegate.captureSnippetFromClipboard(nil)
+        XCTAssertEqual(drafts.last?.replacementText, "hunter2")
+    }
+
+    /// Inline Search must not substitute a concealed selection into %selection / {{selection}}.
+    @MainActor
+    func testSearchExpansionRefusesAConcealedSelection() {
+        let concealed = SelectionReader.Result(
+            text: "s3cr3t", bundleID: "com.apple.Notes", isWeakAX: true,
+            clipboardPrivacyMarkers: [.concealed]
+        )
+        let plain = SelectionReader.Result(text: "hello", bundleID: "com.apple.Notes", isWeakAX: false)
+
+        XCTAssertEqual(
+            AppDelegate.searchSelectionRefusal(referencesSelection: true, selection: .selection(concealed)),
+            .concealedSelection
+        )
+        XCTAssertEqual(
+            AppDelegate.searchSelectionRefusal(referencesSelection: true, selection: .failure(.concealedSelection)),
+            .concealedSelection
+        )
+        XCTAssertNil(AppDelegate.searchSelectionRefusal(referencesSelection: true, selection: .selection(plain)))
+        XCTAssertNil(AppDelegate.searchSelectionRefusal(referencesSelection: true, selection: .failure(.emptySelection)))
+        // A snippet that never names the selection is unaffected by what was selected.
+        XCTAssertNil(AppDelegate.searchSelectionRefusal(referencesSelection: false, selection: .selection(concealed)))
+    }
+
+    @MainActor
+    func testSnippetCaptureAndEditLastHandlersHandleEmptyConcealedDeletedAndValidInputs() {
+        _ = NSApplication.shared
+        let loc = LocalizationManager.shared
+        let delegate = AppDelegate()
+        var toasts: [(message: String, symbol: String)] = []
+        var draftedSnippets: [SnippetModel] = []
+        var editedSnippets: [SnippetModel] = []
+
+        delegate.snippetCaptureToastPresenter = { message, symbol in
+            toasts.append((message, symbol))
+        }
+        delegate.snippetCaptureDraftPresenter = { draft in
+            draftedSnippets.append(draft)
+        }
+        delegate.snippetEditPresenter = { snippet in
+            editedSnippets.append(snippet)
+        }
+
+        // Empty selection failure shows toast and does not open an empty editor.
+        delegate.snippetCaptureSelectionReader = { completion in
+            completion(.failure(.emptySelection))
+        }
+        delegate.captureSnippetFromSelection(nil)
+        XCTAssertTrue(draftedSnippets.isEmpty)
+        XCTAssertEqual(toasts.last?.message, SelectionReader.Failure.emptySelection.message(loc: loc))
+        XCTAssertEqual(toasts.last?.symbol, "exclamationmark.triangle.fill")
+
+        // Concealed selection result is refused with concealed failure toast.
+        delegate.snippetCaptureSelectionReader = { completion in
+            completion(.selection(SelectionReader.Result(
+                text: "s3cr3t",
+                bundleID: "com.apple.Notes",
+                isWeakAX: false,
+                clipboardPrivacyMarkers: [.concealed]
+            )))
+        }
+        delegate.captureSnippetFromSelection(nil)
+        XCTAssertTrue(draftedSnippets.isEmpty)
+        XCTAssertEqual(toasts.last?.message, SelectionReader.Failure.concealedSelection.message(loc: loc))
+
+        // Blank selection text is refused without opening an empty editor.
+        delegate.snippetCaptureSelectionReader = { completion in
+            completion(.selection(SelectionReader.Result(
+                text: "   \n\t ",
+                bundleID: "com.apple.Notes",
+                isWeakAX: false
+            )))
+        }
+        delegate.captureSnippetFromSelection(nil)
+        XCTAssertTrue(draftedSnippets.isEmpty)
+        XCTAssertEqual(toasts.last?.message, loc.s("ai.refuse.noSelection"))
+
+        // Valid selection opens a draft with the captured text.
+        delegate.snippetCaptureSelectionReader = { completion in
+            completion(.selection(SelectionReader.Result(
+                text: "Regards,\nTeam",
+                bundleID: "com.apple.Notes",
+                isWeakAX: false
+            )))
+        }
+        delegate.captureSnippetFromSelection(nil)
+        XCTAssertEqual(draftedSnippets.count, 1)
+        XCTAssertEqual(draftedSnippets.last?.replacementText, "Regards,\nTeam")
+
+        // Empty or blank clipboard shows palette.tool.clipboard.empty toast.
+        delegate.snippetCaptureClipboardMarkersProvider = { [] }
+        delegate.snippetCaptureClipboardProvider = { nil }
+        delegate.captureSnippetFromClipboard(nil)
+        XCTAssertEqual(draftedSnippets.count, 1)
+        XCTAssertEqual(toasts.last?.message, loc.s("palette.tool.clipboard.empty"))
+
+        delegate.snippetCaptureClipboardProvider = { "   \n" }
+        delegate.captureSnippetFromClipboard(nil)
+        XCTAssertEqual(draftedSnippets.count, 1)
+        XCTAssertEqual(toasts.last?.message, loc.s("palette.tool.clipboard.empty"))
+
+        // Non-empty clipboard opens a draft with the clipboard text.
+        delegate.snippetCaptureClipboardProvider = { "https://example.com/docs" }
+        delegate.captureSnippetFromClipboard(nil)
+        XCTAssertEqual(draftedSnippets.count, 2)
+        XCTAssertEqual(draftedSnippets.last?.replacementText, "https://example.com/docs")
+
+        // Edit last expanded with empty recentSnippetIDs shows informative toast.
+        delegate.recentSnippetIDs = []
+        delegate.snippetCaptureGroupsProvider = { [] }
+        delegate.editLastExpandedSnippet(nil)
+        XCTAssertTrue(editedSnippets.isEmpty)
+        XCTAssertEqual(toasts.last?.message, loc.s("toast.recentSnippet.none"))
+
+        // Edit last expanded when the snippet was deleted shows unavailable toast and prunes ID.
+        let deletedID = UUID()
+        delegate.recentSnippetIDs = [deletedID]
+        delegate.snippetCaptureGroupsProvider = { [] }
+        delegate.editLastExpandedSnippet(nil)
+        XCTAssertTrue(editedSnippets.isEmpty)
+        XCTAssertTrue(delegate.recentSnippetIDs.isEmpty)
+        XCTAssertEqual(toasts.last?.message, loc.s("menu.recent.unavailable"))
+
+        // Edit last expanded when the snippet exists opens it for editing.
+        let recent = SnippetModel(title: "Signature", triggerKeyword: ";sig", replacementText: "Best, Alex")
+        delegate.recentSnippetIDs = [recent.id]
+        delegate.snippetCaptureGroupsProvider = { [SnippetGroup(name: "Work", snippets: [recent])] }
+        delegate.editLastExpandedSnippet(nil)
+        XCTAssertEqual(editedSnippets.count, 1)
+        XCTAssertEqual(editedSnippets.last?.id, recent.id)
+    }
+
     func testSecureAndSpeakingHelpMentionVoiceOverOpenMenuAction() {
         let button = NSButton()
         let openMenuTitle = LocalizationManager.shared.s("ax.status.item.openMenu")

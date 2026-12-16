@@ -15,16 +15,12 @@ extension CommandPaletteCatalog {
         let language: AppLanguage
         let commandLimit: Int
         let snippetLimit: Int
-        let hasUndo: Bool
         /// Pasteboard `changeCount` when the caller supplies one; otherwise the preview's hash.
         let clipboardChangeCount: Int?
         let clipboardHash: Int
-        let aiDisabledReason: String?
         let semanticBoostIDs: [String]
         let routedText: String?
-        let context: PaletteContext
-        let copyMode: Bool
-        let scopeContext: ScopeMatchContext?
+        let runtime: PaletteRuntimeContext
         /// Revision of whatever stores the caller's boost closures actually read. The two
         /// shared revisions above cannot stand in for them: a caller boosting from its own
         /// store would mutate that store without moving `shared.revision`, leaving the cache
@@ -129,6 +125,7 @@ extension CommandPaletteCatalog {
     /// Never blocks on a model. Optional semantic boost only reorders when `semanticBoostIDs` is set.
     public static func matchCommands(
         query: String,
+        runtime: PaletteRuntimeContext,
         loc: LocalizationManager = .shared,
         now: Date = Date(),
         locale: Locale = .current,
@@ -136,10 +133,7 @@ extension CommandPaletteCatalog {
         clipboardPreview: String? = nil,
         semanticBoostIDs: [String] = [],
         commandUsageBoost: ((String) -> Int)? = nil,
-        aiDisabledReason: String? = nil,
-        context: PaletteContext = .none,
         clipboardChangeCount: Int? = nil,
-        copyMode: Bool = false,
         limit: Int = 40
     ) -> [PaletteCommandHit] {
         guard limit > 0 else { return [] }
@@ -153,36 +147,38 @@ extension CommandPaletteCatalog {
                 now: now,
                 locale: locale,
                 timeZone: timeZone,
-                aiDisabledReason: aiDisabledReason
+                aiDisabledReason: runtime.aiDisabledReason
             )
-            hits.append(contentsOf: copyMode
-                ? typedHits.filter(\.command.action.isAvailableInCopyMode)
-                : typedHits)
+            hits.append(contentsOf: typedHits.filter {
+                availability(for: $0.command, runtime: runtime, loc: loc).isVisible
+            })
         }
 
         if trimmed.isEmpty {
             let top = CommandUsageStatsStore.shared.topCommandIDs(limit: 10)
             let recent = CommandUsageStatsStore.shared.recentCommandIDs(limit: 10)
             var suggestedIDs: [String] = []
+            for id in promotedEmptySuggestionIDs(for: runtime) where !suggestedIDs.contains(id) {
+                suggestedIDs.append(id)
+            }
             for id in top where !suggestedIDs.contains(id) {
                 suggestedIDs.append(id)
             }
             for id in recent where !suggestedIDs.contains(id) {
                 suggestedIDs.append(id)
             }
-            let fallback = suggestionIDs(for: context, aiEnabled: aiDisabledReason == nil)
+            let fallback = suggestionIDs(for: runtime)
             for id in fallback where !suggestedIDs.contains(id) {
                 suggestedIDs.append(id)
-            }
-            if AIUndoStore.hasUndo, !suggestedIDs.contains("ai.undo") {
-                suggestedIDs.insert("ai.undo", at: 0)
             }
             let byID = commandsByID()
             for (index, id) in suggestedIDs.enumerated() {
                 guard let command = byID[id] else { continue }
-                if copyMode, !command.action.isAvailableInCopyMode { continue }
-                if case .undoAI = command.action, !AIUndoStore.hasUndo { continue }
-                var score = (id == "ai.undo" ? 100 : max(1, 40 - index))
+                let status = availability(for: command, runtime: runtime, loc: loc)
+                guard shouldIncludeInEmptySuggestions(command, availability: status) else {
+                    continue
+                }
+                var score = emptyQueryBaseScore(for: command, at: index, runtime: runtime)
                 if let boost = commandUsageBoost?(command.id) {
                     score = Saturating.adding(score, max(0, boost))
                 } else {
@@ -191,18 +187,16 @@ extension CommandPaletteCatalog {
                 // Habit still counts, but a live selection says more about the next step than
                 // a tally does: the most-used command is often a date insert, and that is not
                 // what a paragraph was selected for.
-                score = Saturating.adding(score, contextBoost(
-                    for: command, context: context, aiEnabled: aiDisabledReason == nil
-                ))
+                score = Saturating.adding(score, contextBoost(for: command, runtime: runtime))
                 hits.append(makeHit(
                     command,
                     score: max(1, score),
+                    availability: status,
                     loc: loc,
                     now: now,
                     locale: locale,
                     timeZone: timeZone,
                     clipboardPreview: clipboardPreview,
-                    aiDisabledReason: aiDisabledReason,
                     clipboardChangeCount: clipboardChangeCount
                 ))
             }
@@ -232,23 +226,23 @@ extension CommandPaletteCatalog {
         // Score every command against every term first. Admission depends on which terms the
         // catalogue as a whole understands, so no command can be judged until all of them have
         // been measured.
-        var perCommand: [(entry: CommandIndexEntry, scores: [Int?])] = []
+        var perCommand: [(entry: CommandIndexEntry, availability: PaletteCommandAvailability, scores: [Int?])] = []
         perCommand.reserveCapacity(index.entries.count)
         var scoresByID: [String: [Int?]] = [:]
         var discriminating = [Bool](repeating: false, count: scoredTerms.count)
         for entry in index.entries {
-            if copyMode, !entry.command.action.isAvailableInCopyMode { continue }
-            if case .undoAI = entry.command.action, !AIUndoStore.hasUndo { continue }
+            let status = availability(for: entry.command, runtime: runtime, loc: loc)
+            guard status.isVisible else { continue }
             let scores = termScores(entry: entry, terms: scoredTerms)
             for (i, value) in scores.enumerated()
             where (value ?? 0) >= minimumDiscriminatingTermScore {
                 discriminating[i] = true
             }
             scoresByID[entry.command.id] = scores
-            perCommand.append((entry, scores))
+            perCommand.append((entry, status, scores))
         }
 
-        for (entry, scores) in perCommand {
+        for (entry, status, scores) in perCommand {
             let command = entry.command
             guard let score = combinedScore(
                 termScores: scores, discriminating: discriminating
@@ -263,19 +257,17 @@ extension CommandPaletteCatalog {
             adjusted = Saturating.adding(adjusted, max(0, commandUsageBoost?(command.id)
                 ?? CommandUsageStatsStore.shared.rankBoost(for: command.id)))
             adjusted = Saturating.adding(adjusted, conversationalBoost(query: trimmed, command: command))
-            adjusted = Saturating.adding(adjusted, contextBoost(
-                for: command, context: context, aiEnabled: aiDisabledReason == nil
-            ))
+            adjusted = Saturating.adding(adjusted, contextBoost(for: command, runtime: runtime))
             admitted.insert(command.id)
             hits.append(makeHit(
                 command,
                 score: adjusted,
+                availability: status,
                 loc: loc,
                 now: now,
                 locale: locale,
                 timeZone: timeZone,
                 clipboardPreview: clipboardPreview,
-                aiDisabledReason: aiDisabledReason,
                 clipboardChangeCount: clipboardChangeCount
             ))
         }
@@ -289,8 +281,8 @@ extension CommandPaletteCatalog {
             let byID = commandsByID()
             for (offset, id) in semanticBoostIDs.enumerated() {
                 guard !admitted.contains(id), let command = byID[id] else { continue }
-                if copyMode, !command.action.isAvailableInCopyMode { continue }
-                if case .undoAI = command.action, !AIUndoStore.hasUndo { continue }
+                let status = availability(for: command, runtime: runtime, loc: loc)
+                guard status.isVisible else { continue }
                 // Same veto the lexical pass applies: a command that misses a term the
                 // catalogue understands is not a candidate, however close it looks in
                 // embedding space. Without this, "fix telugu" could reach proofread through
@@ -303,19 +295,17 @@ extension CommandPaletteCatalog {
                 adjusted = Saturating.adding(adjusted, max(0, commandUsageBoost?(command.id)
                     ?? CommandUsageStatsStore.shared.rankBoost(for: command.id)))
                 adjusted = Saturating.adding(adjusted, conversationalBoost(query: trimmed, command: command))
-                adjusted = Saturating.adding(adjusted, contextBoost(
-                    for: command, context: context, aiEnabled: aiDisabledReason == nil
-                ))
+                adjusted = Saturating.adding(adjusted, contextBoost(for: command, runtime: runtime))
                 admitted.insert(id)
                 hits.append(makeHit(
                     command,
                     score: adjusted,
+                    availability: status,
                     loc: loc,
                     now: now,
                     locale: locale,
                     timeZone: timeZone,
                     clipboardPreview: clipboardPreview,
-                    aiDisabledReason: aiDisabledReason,
                     clipboardChangeCount: clipboardChangeCount
                 ))
             }
@@ -334,16 +324,53 @@ extension CommandPaletteCatalog {
         return hits
     }
 
+    /// Compatibility overload forwarding individual runtime flags into `PaletteRuntimeContext`.
+    public static func matchCommands(
+        query: String,
+        loc: LocalizationManager = .shared,
+        now: Date = Date(),
+        locale: Locale = .current,
+        timeZone: TimeZone = .current,
+        clipboardPreview: String? = nil,
+        semanticBoostIDs: [String] = [],
+        commandUsageBoost: ((String) -> Int)? = nil,
+        aiDisabledReason: String? = nil,
+        context: PaletteContext = .none,
+        clipboardChangeCount: Int? = nil,
+        copyMode: Bool = false,
+        limit: Int = 40
+    ) -> [PaletteCommandHit] {
+        matchCommands(
+            query: query,
+            runtime: PaletteRuntimeContext(
+                context: context,
+                copyMode: copyMode,
+                aiDisabledReason: aiDisabledReason,
+                hasAIUndo: AIUndoStore.hasUndo,
+                speechState: .default
+            ),
+            loc: loc,
+            now: now,
+            locale: locale,
+            timeZone: timeZone,
+            clipboardPreview: clipboardPreview,
+            semanticBoostIDs: semanticBoostIDs,
+            commandUsageBoost: commandUsageBoost,
+            clipboardChangeCount: clipboardChangeCount,
+            limit: limit
+        )
+    }
+
     /// Merges command hits with `SnippetSearch` results into a sectioned list.
     public static func buildRows(
         query: String,
         groups: [SnippetGroup],
+        runtime: PaletteRuntimeContext,
         loc: LocalizationManager = .shared,
         usageBoost: ((UUID) -> Int)? = nil,
         clipboardPreview: String? = nil,
         semanticBoostIDs: [String] = [],
         commandUsageBoost: ((String) -> Int)? = nil,
-        aiDisabledReason: String? = nil,
         commandLimit: Int = 20,
         snippetLimit: Int = 40,
         boostRevision: UInt64? = nil,
@@ -351,15 +378,13 @@ extension CommandPaletteCatalog {
         clipboardChangeCount: Int? = nil,
         libraryRevision: UInt64? = nil,
         libraryID: UUID? = nil,
-        routedResult: PaletteToolRouter.Routed? = nil,
-        context: PaletteContext = .none,
-        copyMode: Bool = false,
-        scopeContext: ScopeMatchContext? = nil
+        routedResult: PaletteToolRouter.Routed? = nil
     ) -> [PaletteListRow] {
         guard queryIssue(for: query) == nil else { return [] }
         let trimmed = boundedQuery(query)
         let commandLimit = max(0, commandLimit)
         let snippetLimit = max(0, snippetLimit)
+        let scopeContext = runtime.scopeContext
         // Boost closures cannot be compared, so rankings computed from them are cacheable only
         // when the caller names the object they read and its revision (both are part of the key).
         let canCache = (usageBoost == nil && commandUsageBoost == nil)
@@ -374,16 +399,12 @@ extension CommandPaletteCatalog {
             language: loc.language,
             commandLimit: commandLimit,
             snippetLimit: snippetLimit,
-            hasUndo: AIUndoStore.hasUndo,
             clipboardChangeCount: clipboardChangeCount,
             // Hashing the preview walks the whole clipboard; the change count names it for free.
             clipboardHash: clipboardChangeCount == nil ? (clipboardPreview?.hashValue ?? 0) : 0,
-            aiDisabledReason: aiDisabledReason,
             semanticBoostIDs: semanticBoostIDs,
             routedText: routedResult.flatMap { $0.query == trimmed ? $0.text : nil },
-            context: context,
-            copyMode: copyMode,
-            scopeContext: scopeContext,
+            runtime: runtime,
             boostRevision: boostRevision ?? 0,
             boostSource: boostSource
         ) : nil
@@ -398,9 +419,16 @@ extension CommandPaletteCatalog {
                 guard case .command(let hit) = row else { return row }
                 switch hit.command.action {
                 case .date, .generate:
-                    return .command(makeHit(hit.command, score: hit.score, loc: loc, now: Date(),
-                                            locale: .current, timeZone: .current,
-                                            clipboardPreview: clipboardPreview, aiDisabledReason: aiDisabledReason))
+                    return .command(makeHit(
+                        hit.command,
+                        score: hit.score,
+                        availability: availability(for: hit.command, runtime: runtime, loc: loc),
+                        loc: loc,
+                        now: Date(),
+                        locale: .current,
+                        timeZone: .current,
+                        clipboardPreview: clipboardPreview
+                    ))
                 default: return row
                 }
             }
@@ -414,14 +442,12 @@ extension CommandPaletteCatalog {
 
         let commandHits = matchCommands(
             query: cmdQuery,
+            runtime: runtime,
             loc: loc,
             clipboardPreview: clipboardPreview,
             semanticBoostIDs: semanticBoostIDs,
             commandUsageBoost: commandUsageBoost,
-            aiDisabledReason: aiDisabledReason,
-            context: context,
             clipboardChangeCount: clipboardChangeCount,
-            copyMode: copyMode,
             limit: isExplicitCommandQuery ? max(commandLimit, 50) : commandLimit
         )
 
@@ -610,6 +636,55 @@ extension CommandPaletteCatalog {
         return rows
     }
 
+    /// Compatibility overload forwarding individual runtime flags into `PaletteRuntimeContext`.
+    public static func buildRows(
+        query: String,
+        groups: [SnippetGroup],
+        loc: LocalizationManager = .shared,
+        usageBoost: ((UUID) -> Int)? = nil,
+        clipboardPreview: String? = nil,
+        semanticBoostIDs: [String] = [],
+        commandUsageBoost: ((String) -> Int)? = nil,
+        aiDisabledReason: String? = nil,
+        commandLimit: Int = 20,
+        snippetLimit: Int = 40,
+        boostRevision: UInt64? = nil,
+        boostSource: ObjectIdentifier? = nil,
+        clipboardChangeCount: Int? = nil,
+        libraryRevision: UInt64? = nil,
+        libraryID: UUID? = nil,
+        routedResult: PaletteToolRouter.Routed? = nil,
+        context: PaletteContext = .none,
+        copyMode: Bool = false,
+        scopeContext: ScopeMatchContext? = nil
+    ) -> [PaletteListRow] {
+        buildRows(
+            query: query,
+            groups: groups,
+            runtime: PaletteRuntimeContext(
+                context: context,
+                copyMode: copyMode,
+                aiDisabledReason: aiDisabledReason,
+                hasAIUndo: AIUndoStore.hasUndo,
+                speechState: .default,
+                scopeContext: scopeContext
+            ),
+            loc: loc,
+            usageBoost: usageBoost,
+            clipboardPreview: clipboardPreview,
+            semanticBoostIDs: semanticBoostIDs,
+            commandUsageBoost: commandUsageBoost,
+            commandLimit: commandLimit,
+            snippetLimit: snippetLimit,
+            boostRevision: boostRevision,
+            boostSource: boostSource,
+            clipboardChangeCount: clipboardChangeCount,
+            libraryRevision: libraryRevision,
+            libraryID: libraryID,
+            routedResult: routedResult
+        )
+    }
+
     /// Full `countSummary` once per pasteboard change. A nil change count always scans `text`,
     /// so tests that pass a string without a change count stay honest. The same change count
     /// with different text is a stale read; production updates both together.
@@ -635,51 +710,82 @@ extension CommandPaletteCatalog {
     private static func makeHit(
         _ command: PaletteCommand,
         score: Int,
+        availability: PaletteCommandAvailability,
         loc: LocalizationManager,
         now: Date,
         locale: Locale,
         timeZone: TimeZone,
         clipboardPreview: String?,
-        aiDisabledReason: String?,
         clipboardChangeCount: Int? = nil
     ) -> PaletteCommandHit {
+        let disabledReason = availability.disabledReason
         switch command.action {
         case .date(let tool):
             let text = resolveDate(tool, now: now, locale: locale, timeZone: timeZone)
-            return PaletteCommandHit(command: command, score: score, insertText: text, preview: text)
+            return PaletteCommandHit(
+                command: command,
+                score: score,
+                insertText: text,
+                preview: text,
+                disabledReason: disabledReason
+            )
         case .clipboard:
             let text = clipboardPreview ?? ""
             let preview = text.isEmpty
                 ? loc.s("palette.tool.clipboard.empty")
                 : clippedClipboardPreview(text)
-            return PaletteCommandHit(command: command, score: score, insertText: text, preview: preview)
+            return PaletteCommandHit(
+                command: command,
+                score: score,
+                insertText: text,
+                preview: preview,
+                disabledReason: disabledReason
+            )
         case .generate(let op):
             let text = PaletteTextOps.generate(op)
-            return PaletteCommandHit(command: command, score: score, insertText: text, preview: text)
+            return PaletteCommandHit(
+                command: command,
+                score: score,
+                insertText: text,
+                preview: text,
+                disabledReason: disabledReason
+            )
         case .insert:
             return PaletteCommandHit(
                 command: command,
                 score: score,
                 insertText: "",
-                preview: loc.s(command.subtitleKey)
+                preview: loc.s(command.subtitleKey),
+                disabledReason: disabledReason
             )
         case .count:
             let source = clipboardPreview ?? ""
             let summary = source.isEmpty
                 ? loc.s("palette.tool.count.empty")
                 : countSummary(for: source, changeCount: clipboardChangeCount)
-            return PaletteCommandHit(command: command, score: score, insertText: "", preview: summary)
-        case .undoAI:
-            let preview = AIUndoStore.preview ?? loc.s("palette.ai.undo.detail")
-            return PaletteCommandHit(command: command, score: score, insertText: "", preview: preview)
-        case .ai(let kind) where !kind.requiresModel:
-            // Runs locally (`AILocalTransform`), so the model's availability — and the
-            // locale gate that goes with it — has nothing to say about this row.
             return PaletteCommandHit(
                 command: command,
                 score: score,
                 insertText: "",
-                preview: loc.s("palette.ai.local.subtitle")
+                preview: summary,
+                disabledReason: disabledReason
+            )
+        case .undoAI:
+            let preview = AIUndoStore.preview ?? loc.s("palette.ai.undo.detail")
+            return PaletteCommandHit(
+                command: command,
+                score: score,
+                insertText: "",
+                preview: preview,
+                disabledReason: disabledReason
+            )
+        case .ai(let kind) where !kind.requiresModel:
+            return PaletteCommandHit(
+                command: command,
+                score: score,
+                insertText: "",
+                preview: loc.s("palette.ai.local.subtitle"),
+                disabledReason: disabledReason
             )
         case .ai, .aiCustom:
             return PaletteCommandHit(
@@ -687,7 +793,7 @@ extension CommandPaletteCatalog {
                 score: score,
                 insertText: "",
                 preview: loc.s(command.subtitleKey),
-                disabledReason: aiDisabledReason
+                disabledReason: disabledReason
             )
         case .navigate(.createSnippetFromClipboard):
             let text = clipboardPreview ?? ""
@@ -698,14 +804,16 @@ extension CommandPaletteCatalog {
                 command: command,
                 score: score,
                 insertText: "",
-                preview: preview
+                preview: preview,
+                disabledReason: disabledReason
             )
         case .textOp, .navigate, .voiceDictation, .openTranscriptionStudio, .speakSelection, .togglePauseSpeaking, .stopSpeaking:
             return PaletteCommandHit(
                 command: command,
                 score: score,
                 insertText: "",
-                preview: loc.s(command.subtitleKey)
+                preview: loc.s(command.subtitleKey),
+                disabledReason: disabledReason
             )
         }
     }
