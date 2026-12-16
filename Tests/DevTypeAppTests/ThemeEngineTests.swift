@@ -1,5 +1,5 @@
 import AppKit
-import ExpanderEngine
+@testable import ExpanderEngine
 import SourceTreeTestSupport
 import XCTest
 @testable import DevTypeAppCore
