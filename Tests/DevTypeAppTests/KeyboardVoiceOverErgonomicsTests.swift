@@ -1746,6 +1746,10 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
         // released by AppKit on close, or the test's autorelease pool over-releases it.
         window.isReleasedWhenClosed = false
         window.contentViewController = controller
+        // Assigning contentViewController sizes the window to the controller's fitting
+        // size; restore the 1180pt this helper asks for so the inspector stays docked
+        // (below 940pt it moves into the compact popover).
+        window.setContentSize(NSSize(width: 1180, height: 740))
         window.layoutIfNeeded()
         controller.attachFocusManager(to: window)
         controller.reloadGroups()
@@ -2076,10 +2080,11 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
         controller.toggleInspector()
         XCTAssertEqual(controller.isInspectorCurrentlyVisible, !wasVisible)
         XCTAssertEqual(announced.count, 1)
+        let toggleAnnouncement = try XCTUnwrap(announced.first)
         XCTAssertEqual(
-            announced[0].0,
+            toggleAnnouncement.0,
             loc.s(controller.isInspectorCurrentlyVisible ? "ax.announce.inspector.shown" : "ax.announce.inspector.hidden")
         )
-        XCTAssertEqual(announced[0].1, .medium)
+        XCTAssertEqual(toggleAnnouncement.1, .medium)
     }
 }
