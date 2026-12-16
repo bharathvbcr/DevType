@@ -317,6 +317,7 @@
 "editor.error.conflict.caseShadow" = "“%@” overlaps an existing trigger when case is ignored. Change the trigger or use distinct exact-case spellings.";
 "editor.error.conflict.prefixShadow" = "“%@” fires before “%@” can finish. Avoid prefix triggers, or use a word-started shorter trigger with Word Boundary enabled.";
 "editor.transaction.imageStageFailed" = "Could not stage the image. Nothing was saved.";
+"editor.transaction.rtfdStageFailed" = "Could not save the rich-text document. Nothing was saved.";
 "editor.transaction.secretReadFailed" = "The existing Keychain value could not be read, so nothing was changed.";
 "editor.transaction.secretWriteFailed" = "The Keychain value could not be saved. The library was not changed.";
 "editor.transaction.newerSchema" = "This library was created by a newer DevType version. The editor will stay open; update DevType before saving.";
@@ -417,6 +418,16 @@
 "editor.propagateCase.help" = "When on, typing the trigger Capitalized or in ALL CAPS shapes the expansion the same way. Fill-in values and clipboard text keep their own case.";
 "editor.wordBoundary.help" = "When on, a bare-word trigger only fires after a space, punctuation, Return or Tab. Turn it off to expand the moment the last character is typed. Punctuation-leading triggers always fire instantly.";
 "editor.plainText.help" = "When on, expands as literal plain text. Turn off to author formatted rich text with Markdown.";
+"editor.richText" = "Rich Text";
+"editor.richText.help" = "Author formatted rich text with inline images, saved as a self-contained RTFD package.";
+"editor.richtext.bold" = "Bold";
+"editor.richtext.italic" = "Italic";
+"editor.richtext.underline" = "Underline";
+"editor.richtext.smaller" = "Smaller";
+"editor.richtext.larger" = "Larger";
+"editor.richtext.color" = "Text Color";
+"editor.richtext.insertImage" = "Insert Image";
+"editor.richtext.imageRejected" = "That image could not be inserted because it is unsupported or exceeds DevType's attachment limits.";
 "editor.markdown.bold" = "Bold";
 "editor.markdown.italic" = "Italic";
 "editor.markdown.link" = "Link";

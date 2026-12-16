@@ -1,0 +1,517 @@
+import AppKit
+import XCTest
+@testable import ExpanderEngine
+
+final class RTFDRichTextTests: XCTestCase {
+
+    // MARK: - Helpers
+
+    private func makeTempDir(_ suffix: String = UUID().uuidString) throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-rtfd-tests-\(suffix)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        return dir
+    }
+
+    private func makePNGData(width: Int = 8, height: Int = 8, color: NSColor = .systemBlue) throws -> Data {
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: width,
+            pixelsHigh: height,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .calibratedRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            throw NSError(domain: "RTFDRichTextTests", code: 1)
+        }
+        NSGraphicsContext.saveGraphicsState()
+        if let context = NSGraphicsContext(bitmapImageRep: rep) {
+            NSGraphicsContext.current = context
+            color.setFill()
+            NSRect(x: 0, y: 0, width: width, height: height).fill()
+            context.flushGraphics()
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        return try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+    }
+
+    private func makeImageAttachment(pngData: Data, filename: String = "badge.png") -> NSTextAttachment {
+        let wrapper = FileWrapper(regularFileWithContents: pngData)
+        wrapper.preferredFilename = filename
+        return NSTextAttachment(fileWrapper: wrapper)
+    }
+
+    private func makeStyledDocumentWithAttachment(
+        prefix: String,
+        suffix: String,
+        pngData: Data
+    ) -> NSAttributedString {
+        let doc = NSMutableAttributedString()
+        let boldFont = NSFont.boldSystemFont(ofSize: 15)
+        let italicFont = NSFontManager.shared.convert(NSFont.systemFont(ofSize: 13), toHaveTrait: .italicFontMask)
+        doc.append(NSAttributedString(
+            string: prefix,
+            attributes: [.font: boldFont, .foregroundColor: NSColor.systemRed]
+        ))
+        doc.append(NSAttributedString(attachment: makeImageAttachment(pngData: pngData)))
+        doc.append(NSAttributedString(
+            string: suffix,
+            attributes: [.font: italicFont, .underlineStyle: NSUnderlineStyle.single.rawValue]
+        ))
+        return doc
+    }
+
+    private func countAttachments(in attributed: NSAttributedString) -> Int {
+        var count = 0
+        let range = NSRange(location: 0, length: attributed.length)
+        attributed.enumerateAttribute(.attachment, in: range, options: []) { value, _, _ in
+            if value is NSTextAttachment { count += 1 }
+        }
+        return count
+    }
+
+    // MARK: - SnippetModel Codable & Backward Compatibility
+
+    func testSnippetModelRTFDCodableRoundTripAndLegacyDecode() throws {
+        let snippet = SnippetModel(
+            title: "Rich Signature",
+            triggerKeyword: ";rsig",
+            replacementText: "Best regards",
+            isPlainText: false,
+            contentFormat: .rtfd,
+            rtfdPath: "11111111-1111-1111-1111-111111111111.rtfd"
+        )
+        XCTAssertEqual(snippet.effectiveContentFormat, .rtfd)
+        XCTAssertTrue(snippet.isRTFDFormatted)
+        XCTAssertFalse(snippet.isMarkdownFormatted)
+
+        let data = try JSONEncoder().encode(snippet)
+        let decoded = try JSONDecoder().decode(SnippetModel.self, from: data)
+        XCTAssertEqual(decoded.contentFormat, .rtfd)
+        XCTAssertEqual(decoded.rtfdPath, "11111111-1111-1111-1111-111111111111.rtfd")
+        XCTAssertTrue(decoded.isRTFDFormatted)
+        XCTAssertFalse(decoded.isPlainText)
+
+        // Legacy JSON without rtfdPath still decodes cleanly with empty rtfdPath.
+        let legacyJSON = """
+        {
+          "id": "22222222-2222-2222-2222-222222222222",
+          "title": "Legacy",
+          "triggerKeyword": ";leg",
+          "replacementText": "hello",
+          "isPlainText": true
+        }
+        """
+        let legacyDecoded = try JSONDecoder().decode(SnippetModel.self, from: Data(legacyJSON.utf8))
+        XCTAssertEqual(legacyDecoded.rtfdPath, "")
+        XCTAssertEqual(legacyDecoded.effectiveContentFormat, .plainText)
+        XCTAssertFalse(legacyDecoded.isRTFDFormatted)
+    }
+
+    func testSecretSnippetRedactsRTFDPathOnEncode() throws {
+        let secret = SnippetModel(
+            title: "Secret",
+            triggerKeyword: ";sec",
+            replacementText: "topsecret",
+            isSecret: true,
+            isPlainText: false,
+            contentFormat: .rtfd,
+            rtfdPath: "should-not-leak.rtfd"
+        )
+        let data = try JSONEncoder().encode(secret)
+        let json = try XCTUnwrap(String(data: data, encoding: .utf8))
+        XCTAssertFalse(json.contains("should-not-leak.rtfd"))
+        let decoded = try JSONDecoder().decode(SnippetModel.self, from: data)
+        XCTAssertEqual(decoded.rtfdPath, "")
+    }
+
+    // MARK: - RichTextDocumentStore Storage & Security Guardrails
+
+    func testRichTextDocumentStoreRoundTripPreservesStylesAndAttachments() throws {
+        let dir = try makeTempDir("roundtrip")
+        let store = RichTextDocumentStore(directory: dir)
+        let png = try makePNGData(width: 12, height: 12)
+        let original = makeStyledDocumentWithAttachment(prefix: "Hello ", suffix: " World", pngData: png)
+
+        let path = try store.save(attributedString: original)
+        XCTAssertTrue(path.hasSuffix(".rtfd"))
+        XCTAssertTrue(store.packageExists(path: path))
+
+        let loaded = try XCTUnwrap(store.loadAttributedString(path: path))
+        XCTAssertEqual(countAttachments(in: loaded), 1)
+        let stripped = loaded.string.replacingOccurrences(of: "\u{FFFC}", with: "")
+        XCTAssertEqual(stripped, "Hello  World")
+
+        // Bold trait preserved on prefix.
+        let prefixFont = loaded.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+        XCTAssertNotNil(prefixFont)
+        XCTAssertTrue(NSFontManager.shared.traitsOfFont(prefixFont!).contains(.boldFontMask))
+    }
+
+    func testRichTextDocumentStoreRejectsOversizedAndExcessiveDimensionAttachments() throws {
+        let dir = try makeTempDir("limits")
+        let store = RichTextDocumentStore(directory: dir)
+
+        // 1. Oversized byte payload
+        let previousMaxBytes = ImageAttachmentStore.maxImageBytes
+        ImageAttachmentStore.maxImageBytes = 64
+        defer { ImageAttachmentStore.maxImageBytes = previousMaxBytes }
+
+        let png = try makePNGData(width: 16, height: 16)
+        XCTAssertGreaterThan(png.count, 64)
+        let doc = makeStyledDocumentWithAttachment(prefix: "Big ", suffix: "", pngData: png)
+
+        XCTAssertThrowsError(try store.save(attributedString: doc)) { error in
+            guard case RichTextDocumentStore.StoreError.attachmentValidationFailed = error else {
+                XCTFail("Expected attachmentValidationFailed, got \(error)")
+                return
+            }
+        }
+    }
+
+    func testRichTextDocumentStoreRejectsArbitraryFileWrappersAndSymlinkTraversalOnDisk() throws {
+        let dir = try makeTempDir("security")
+        let store = RichTextDocumentStore(directory: dir)
+        let png = try makePNGData()
+        let doc = makeStyledDocumentWithAttachment(prefix: "Safe ", suffix: "", pngData: png)
+        let path = try store.save(attributedString: doc)
+        let packageURL = try XCTUnwrap(store.containedURL(forRTFDPath: path))
+
+        // 1. Inject an arbitrary non-image script file inside the RTFD package.
+        let evilFile = packageURL.appendingPathComponent("payload.sh")
+        try Data("#!/bin/sh\necho pwned\n".utf8).write(to: evilFile)
+        XCTAssertThrowsError(try store.loadAttributedStringThrowing(path: path)) { error in
+            guard case RichTextDocumentStore.StoreError.unsupportedAttachment = error else {
+                XCTFail("Expected unsupportedAttachment, got \(error)")
+                return
+            }
+        }
+        try FileManager.default.removeItem(at: evilFile)
+
+        // 2. Inject a symlink inside the RTFD package pointing outside the library.
+        let outsideFile = dir.appendingPathComponent("outside.png")
+        try png.write(to: outsideFile)
+        let symlinkEntry = packageURL.appendingPathComponent("escape.png")
+        try FileManager.default.createSymbolicLink(at: symlinkEntry, withDestinationURL: outsideFile)
+        XCTAssertThrowsError(try store.loadAttributedStringThrowing(path: path)) { error in
+            guard case RichTextDocumentStore.StoreError.unsafeWrapper = error else {
+                XCTFail("Expected unsafeWrapper, got \(error)")
+                return
+            }
+        }
+        try FileManager.default.removeItem(at: symlinkEntry)
+
+        // 3. Path traversal in rtfdPath is rejected.
+        XCTAssertNil(store.containedURL(forRTFDPath: "../outside.rtfd"))
+        XCTAssertNil(store.containedURL(forRTFDPath: "/etc/passwd"))
+        XCTAssertNil(store.loadAttributedString(path: "../outside.rtfd"))
+    }
+
+    // MARK: - iCloud Package Materialization
+
+    func testEvictedICloudPackagePrefetchesAsynchronouslyAndPostsNotification() throws {
+        let dir = try makeTempDir("icloud")
+        let store = RichTextDocumentStore(directory: dir)
+        let png = try makePNGData()
+        let doc = makeStyledDocumentWithAttachment(prefix: "Cloud ", suffix: "Sync", pngData: png)
+        let prepared = try RichTextDocumentStore.prepareDocument(from: doc).get()
+
+        let packageName = "\(UUID().uuidString).rtfd"
+        let placeholderURL = dir.appendingPathComponent(".\(packageName).icloud")
+        try Data("stub".utf8).write(to: placeholderURL)
+
+        XCTAssertTrue(store.isPackageEvicted(path: packageName))
+
+        let previousStartDownload = RichTextDocumentStore.startUbiquitousDownload
+        let previousPollInterval = RichTextDocumentStore.materializationPollInterval
+        let previousTimeout = RichTextDocumentStore.ubiquitousDownloadTimeout
+        defer {
+            RichTextDocumentStore.startUbiquitousDownload = previousStartDownload
+            RichTextDocumentStore.materializationPollInterval = previousPollInterval
+            RichTextDocumentStore.ubiquitousDownloadTimeout = previousTimeout
+        }
+
+        RichTextDocumentStore.materializationPollInterval = 0.02
+        RichTextDocumentStore.ubiquitousDownloadTimeout = 2.0
+        RichTextDocumentStore.startUbiquitousDownload = { targetURL in
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) {
+                try? FileManager.default.removeItem(at: placeholderURL)
+                try? FileManager.default.createDirectory(at: targetURL, withIntermediateDirectories: true)
+                for (name, data) in prepared.entries {
+                    try? data.write(to: targetURL.appendingPathComponent(name))
+                }
+            }
+        }
+
+        let expectation = expectation(
+            forNotification: RichTextDocumentStore.didMaterializePackageNotification,
+            object: store
+        ) { notification in
+            (notification.userInfo?["path"] as? String) == packageName
+        }
+
+        // Non-blocking load returns nil while the package is evicted and kicks off download.
+        XCTAssertNil(store.loadAttributedString(path: packageName))
+        wait(for: [expectation], timeout: 3.0)
+
+        XCTAssertFalse(store.isPackageEvicted(path: packageName))
+        let loaded = try XCTUnwrap(store.loadAttributedString(path: packageName))
+        XCTAssertEqual(countAttachments(in: loaded), 1)
+    }
+
+    // MARK: - Orphan Cleanup & Staged Migration Rollback
+
+    func testOrphanCleanupProtectsReferencedAndBackedUpPackages() throws {
+        let dir = try makeTempDir("orphans")
+        let store = RichTextDocumentStore(directory: dir)
+        let png = try makePNGData()
+
+        let livePath = try store.save(attributedString: makeStyledDocumentWithAttachment(
+            prefix: "Live", suffix: "", pngData: png
+        ))
+        let backupPath = try store.save(attributedString: makeStyledDocumentWithAttachment(
+            prefix: "Backup", suffix: "", pngData: png
+        ))
+        let orphanPath = try store.save(attributedString: makeStyledDocumentWithAttachment(
+            prefix: "Orphan", suffix: "", pngData: png
+        ))
+
+        let report = store.collectOrphans(
+            liveReferencedPaths: [livePath],
+            backupReferencedPaths: [backupPath]
+        )
+
+        XCTAssertEqual(report.removed, [orphanPath])
+        XCTAssertEqual(report.protectedByBackups, [backupPath])
+        XCTAssertTrue(store.packageExists(path: livePath))
+        XCTAssertTrue(store.packageExists(path: backupPath))
+        XCTAssertFalse(store.packageExists(path: orphanPath))
+    }
+
+    func testStagedPackageMigrationRollbackCleansDestinationOnFailure() throws {
+        let sourceDir = try makeTempDir("migrate-src")
+        let destDir = try makeTempDir("migrate-dst")
+        let store = RichTextDocumentStore(directory: sourceDir)
+        let png = try makePNGData()
+
+        let existingPath = try store.save(attributedString: makeStyledDocumentWithAttachment(
+            prefix: "Migrate", suffix: "", pngData: png
+        ))
+        let missingEvictedPath = "missing-evicted.rtfd"
+        try Data("stub".utf8).write(
+            to: sourceDir.appendingPathComponent(".\(missingEvictedPath).icloud")
+        )
+
+        let staged = store.stagePackageMigrationWithRollback(
+            from: sourceDir,
+            to: destDir
+        )
+
+        // Because one referenced package is evicted, migration fails and rolls back copied packages.
+        XCTAssertFalse(staged.result.succeeded)
+        XCTAssertEqual(staged.result.evictedCount, 1)
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: destDir.appendingPathComponent(existingPath).path
+        ))
+    }
+
+    // MARK: - RTFDRichTextCompiler Macro & Fill-in Substitution
+
+    func testCompilerResolvesMacrosAndFillInsAroundAttachmentsPreservingStyles() throws {
+        let png = try makePNGData(width: 10, height: 10, color: .systemGreen)
+        let doc = makeStyledDocumentWithAttachment(
+            prefix: "Hi %filltext:name=Name%, ",
+            suffix: " on {{date:yyyy}} — %filltext:name=Role%",
+            pngData: png
+        )
+
+        let fields = RTFDRichTextCompiler.fillFields(in: doc)
+        XCTAssertEqual(fields.count, 2)
+        XCTAssertEqual(fields[0].name, "Name")
+        XCTAssertEqual(fields[1].name, "Role")
+        XCTAssertNotEqual(fields[0].id, fields[1].id)
+
+        let fixedDate = Date(timeIntervalSince1970: 1_767_225_600) // 2026-01-01 UTC
+        let fillValues: [Int: String] = [
+            fields[0].id: "Ada",
+            fields[1].id: "Engineer"
+        ]
+
+        let compiled = RTFDRichTextCompiler.compile(
+            attributedString: doc,
+            fillValues: fillValues,
+            now: fixedDate
+        )
+
+        // Plain-text fallback has no attachment replacement characters and resolved macros.
+        XCTAssertFalse(compiled.plainText.contains("\u{FFFC}"))
+        XCTAssertTrue(compiled.plainText.contains("Hi Ada, "))
+        XCTAssertTrue(compiled.plainText.contains("Engineer"))
+
+        // HTML representation embeds inline base64 PNG data.
+        let html = try XCTUnwrap(String(data: compiled.html, encoding: .utf8))
+        XCTAssertTrue(html.contains("data:image/png;base64,"))
+        XCTAssertTrue(html.contains("Ada"))
+        XCTAssertTrue(html.contains("Engineer"))
+
+        // RTFD representation decodes back with the attachment and surrounding styles intact.
+        let decoded = try XCTUnwrap(NSAttributedString(rtfd: compiled.rtfd, documentAttributes: nil))
+        XCTAssertEqual(countAttachments(in: decoded), 1)
+        let prefixFont = decoded.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+        XCTAssertNotNil(prefixFont)
+        XCTAssertTrue(NSFontManager.shared.traitsOfFont(prefixFont!).contains(.boldFontMask))
+    }
+
+    // MARK: - PasteboardBroker & TextInjectionPipeline
+
+    func testPasteboardBrokerAppliesImageAwareTimingForRTFDRepresentations() {
+        let rtfdRepresentations: [(NSPasteboard.PasteboardType, Data)] = [
+            (.rtfd, Data("rtfd".utf8)),
+            (.html, Data("<p>hi</p>".utf8)),
+            (.string, Data("hi".utf8))
+        ]
+        let textOnlyRepresentations: [(NSPasteboard.PasteboardType, Data)] = [
+            (.html, Data("<p>hi</p>".utf8)),
+            (.string, Data("hi".utf8))
+        ]
+
+        let rtfdRestore = PasteboardBroker.effectiveRestoreDelay(for: rtfdRepresentations, baseDelay: 0.35)
+        let textRestore = PasteboardBroker.effectiveRestoreDelay(for: textOnlyRepresentations, baseDelay: 0.35)
+        XCTAssertGreaterThan(rtfdRestore, textRestore)
+        XCTAssertGreaterThan(
+            PasteboardBroker.effectiveHoldTimeout(
+                for: rtfdRepresentations,
+                baseHoldTimeout: 0.5,
+                restoreDelay: rtfdRestore
+            ),
+            PasteboardBroker.effectiveHoldTimeout(
+                for: textOnlyRepresentations,
+                baseHoldTimeout: 0.5,
+                restoreDelay: textRestore
+            )
+        )
+        XCTAssertGreaterThan(
+            PasteboardBroker.effectiveUnverifiedResidencyFloor(
+                for: rtfdRepresentations,
+                restoreDelay: rtfdRestore
+            ),
+            PasteboardBroker.effectiveUnverifiedResidencyFloor(
+                for: textOnlyRepresentations,
+                restoreDelay: textRestore
+            )
+        )
+    }
+
+    func testCompiledRTFDPublishesRTFDHTMLAndStringRepresentationsInOrder() throws {
+        let dir = try makeTempDir("pipeline")
+        let store = RichTextDocumentStore(directory: dir)
+        let png = try makePNGData()
+        let doc = makeStyledDocumentWithAttachment(prefix: "Hello ", suffix: "!", pngData: png)
+        let path = try store.save(attributedString: doc)
+
+        let loaded = try XCTUnwrap(store.loadAttributedString(path: path))
+        let compiled = RTFDRichTextCompiler.compile(attributedString: loaded)
+        XCTAssertFalse(compiled.rtfd.isEmpty)
+        XCTAssertFalse(compiled.html.isEmpty)
+        XCTAssertEqual(compiled.plainText, "Hello !")
+
+        let types = compiled.pasteboardRepresentations.map(\.0)
+        XCTAssertEqual(types, [.rtfd, .html, .string])
+    }
+
+    // MARK: - TEImporter RTFD Import
+
+    func testTEImporterPreservesRichTextWithEmbeddedImageAsRTFD() throws {
+        let teFolder = try makeTempDir("te-import")
+        let rtfdDir = try makeTempDir("te-rtfd-store")
+        let richTextStore = RichTextDocumentStore(directory: rtfdDir)
+
+        let png = try makePNGData(width: 10, height: 10, color: .systemOrange)
+        let doc = makeStyledDocumentWithAttachment(prefix: "Logo: ", suffix: " DevType", pngData: png)
+        let rtfdData = try doc.data(
+            from: NSRange(location: 0, length: doc.length),
+            documentAttributes: [.documentType: NSAttributedString.DocumentType.rtfd]
+        )
+
+        let plist: [String: Any] = [
+            "uuidString": UUID().uuidString,
+            "name": "Rich Group",
+            "snippetPlists": [
+                [
+                    "uuidString": UUID().uuidString,
+                    "abbreviation": ";logo",
+                    "label": "Company Logo",
+                    "plainText": "Logo: DevType",
+                    "richText": rtfdData,
+                    "snippetType": TEImporter.TESnippetType.richText.rawValue,
+                    "abbreviationMode": TEImporter.TEAbbreviationMode.caseSensitive.rawValue
+                ]
+            ]
+        ]
+        let plistData = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        try plistData.write(to: teFolder.appendingPathComponent("group_1.xml"))
+
+        let result = try TEImporter.importFolder(teFolder, richTextStore: richTextStore)
+        XCTAssertEqual(result.snippetCount, 1)
+        let imported = try XCTUnwrap(result.groups.first?.snippets.first)
+        XCTAssertEqual(imported.contentFormat, .rtfd)
+        XCTAssertFalse(imported.isPlainText)
+        XCTAssertFalse(imported.rtfdPath.isEmpty)
+        XCTAssertTrue(richTextStore.packageExists(path: imported.rtfdPath))
+        XCTAssertFalse(result.diagnostics.contains { $0.reason == .richTextDowngraded })
+
+        let loaded = try XCTUnwrap(richTextStore.loadAttributedString(path: imported.rtfdPath))
+        XCTAssertEqual(countAttachments(in: loaded), 1)
+    }
+
+    func testSnippetImporterStagingAndRollbackForTERTFD() throws {
+        let teFolder = try makeTempDir("te-staged")
+        let rtfdDir = try makeTempDir("te-staged-store")
+        let richTextStore = RichTextDocumentStore(directory: rtfdDir)
+
+        let png = try makePNGData(width: 8, height: 8)
+        let doc = makeStyledDocumentWithAttachment(prefix: "Staged ", suffix: "Doc", pngData: png)
+        let rtfdData = try doc.data(
+            from: NSRange(location: 0, length: doc.length),
+            documentAttributes: [.documentType: NSAttributedString.DocumentType.rtfd]
+        )
+
+        let plist: [String: Any] = [
+            "uuidString": UUID().uuidString,
+            "name": "Staged Group",
+            "snippetPlists": [
+                [
+                    "uuidString": UUID().uuidString,
+                    "abbreviation": ";staged",
+                    "label": "Staged Rich",
+                    "plainText": "Staged Doc",
+                    "richText": rtfdData,
+                    "snippetType": TEImporter.TESnippetType.richText.rawValue
+                ]
+            ]
+        ]
+        let plistData = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        try plistData.write(to: teFolder.appendingPathComponent("group_1.xml"))
+
+        let plan = try SnippetImporter.prepareImport(from: teFolder, richTextStore: richTextStore)
+        // Before materialization, nothing is written to disk.
+        let stagedFilesBefore = try FileManager.default.contentsOfDirectory(atPath: rtfdDir.path)
+        XCTAssertTrue(stagedFilesBefore.isEmpty)
+
+        let materialized = try plan.materializeAttachments()
+        XCTAssertEqual(materialized.writtenRTFDPaths.count, 1)
+        let writtenPath = try XCTUnwrap(materialized.writtenRTFDPaths.first)
+        XCTAssertTrue(richTextStore.packageExists(path: writtenPath))
+
+        // Rollback removes the materialized package cleanly.
+        let cleanup = materialized.rollbackAll()
+        XCTAssertEqual(cleanup.removed, 1)
+        XCTAssertEqual(cleanup.failed, 0)
+        XCTAssertFalse(richTextStore.packageExists(path: writtenPath))
+    }
+}

@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import ExpanderEngine
 
@@ -37,6 +38,8 @@ struct SnippetEditResourceAccess {
     var performSecretTransaction: (_ body: () -> Void) -> Bool = { body in body(); return true }
     var recordSecretDeletion: (UUID) -> Void = { _ in }
     var pushSecretSyncIfUnlocked: () -> Void = {}
+    var saveRTFD: (NSAttributedString) -> Result<String, SnippetEditResourceError> = { _ in .failure(.unavailable) }
+    var deleteRTFD: (String) -> Result<Void, SnippetEditResourceError> = { _ in .success(()) }
 
     static let live = using(secretStore: .shared)
 
@@ -54,6 +57,7 @@ struct SnippetEditResourceAccess {
     static func using(
         secretStore: SecretStore,
         imageStore: ImageAttachmentStore = .shared,
+        richTextStore: RichTextDocumentStore = .shared,
         snippetStore: SnippetStore = .shared
     ) -> Self {
         SnippetEditResourceAccess(
@@ -114,6 +118,27 @@ struct SnippetEditResourceAccess {
                         )
                     }
                 }
+            },
+            saveRTFD: { attributed in
+                do {
+                    return .success(try richTextStore.save(attributedString: attributed))
+                } catch {
+                    return unavailable("rtfd save", error)
+                }
+            },
+            deleteRTFD: { path in
+                guard !path.isEmpty, !path.hasPrefix("/") else { return .success(()) }
+                guard let url = richTextStore.containedURL(forRTFDPath: path) else {
+                    return unavailable("rtfd delete", CocoaError(.fileNoSuchFile))
+                }
+                do {
+                    if FileManager.default.fileExists(atPath: url.path) {
+                        try FileManager.default.removeItem(at: url)
+                    }
+                    return .success(())
+                } catch {
+                    return unavailable("rtfd delete", error)
+                }
             }
         )
     }
@@ -127,6 +152,7 @@ struct SnippetEditorPersistenceReceipt {
     let rollback: () -> SnippetStore.SaveOutcome
     let finalize: () -> Void
     let cleanupImage: (_ path: String, _ deleteImage: (String) -> Bool) -> SnippetStore.ImageCleanupResult
+    let cleanupRTFD: (_ path: String, _ deleteRTFD: (String) -> Bool) -> SnippetStore.ImageCleanupResult
 
     init(
         outcome: SnippetStore.SaveOutcome,
@@ -137,12 +163,19 @@ struct SnippetEditorPersistenceReceipt {
             _ deleteImage: (String) -> Bool
         ) -> SnippetStore.ImageCleanupResult = { path, deleteImage in
             deleteImage(path) ? .removed : .failed
+        },
+        cleanupRTFD: @escaping (
+            _ path: String,
+            _ deleteRTFD: (String) -> Bool
+        ) -> SnippetStore.ImageCleanupResult = { path, deleteRTFD in
+            deleteRTFD(path) ? .removed : .failed
         }
     ) {
         self.outcome = outcome
         self.rollback = rollback
         self.finalize = finalize
         self.cleanupImage = cleanupImage
+        self.cleanupRTFD = cleanupRTFD
     }
 
     static func refused(_ outcome: SnippetStore.SaveOutcome) -> Self {
@@ -181,6 +214,9 @@ struct SnippetEditorPersistenceReceipt {
                 finalize: { finalize(before, after) },
                 cleanupImage: { path, deleteImage in
                     store.deleteImageIfUnreferenced(path, deleteImage: deleteImage)
+                },
+                cleanupRTFD: { path, deleteRTFD in
+                    store.deleteRTFDIfUnreferenced(path, deleteRTFD: deleteRTFD)
                 }
             )
 
@@ -207,6 +243,7 @@ struct SnippetEditorPersistenceReceipt {
 
 enum SnippetEditTransactionFailure: Equatable {
     case imageStaging
+    case rtfdStaging
     case secretRead
     case secretWrite
     case persistence(SnippetStore.SaveOutcome)
@@ -269,6 +306,7 @@ final class SnippetEditTransaction {
         snippet originalCandidate: SnippetModel,
         existing: SnippetModel?,
         pickedImageURL: URL?,
+        pendingRTFDDocument: NSAttributedString? = nil,
         secretIntent: SnippetEditSecretIntent,
         groupID: UUID?,
         persist: @escaping (SnippetModel, UUID?) -> SnippetEditorPersistenceReceipt,
@@ -280,6 +318,7 @@ final class SnippetEditTransaction {
                 snippet: originalCandidate,
                 existing: existing,
                 pickedImageURL: pickedImageURL,
+                pendingRTFDDocument: pendingRTFDDocument,
                 secretIntent: secretIntent,
                 groupID: groupID,
                 persist: { candidate, chosenGroupID in
@@ -290,7 +329,8 @@ final class SnippetEditTransaction {
                         finalize: {
                             deferredFinalize = receipt.finalize
                         },
-                        cleanupImage: receipt.cleanupImage
+                        cleanupImage: receipt.cleanupImage,
+                        cleanupRTFD: receipt.cleanupRTFD
                     )
                 }
             )
@@ -305,6 +345,7 @@ final class SnippetEditTransaction {
         snippet originalCandidate: SnippetModel,
         existing: SnippetModel?,
         pickedImageURL: URL?,
+        pendingRTFDDocument: NSAttributedString? = nil,
         secretIntent: SnippetEditSecretIntent,
         groupID: UUID?,
         persist: (SnippetModel, UUID?) -> SnippetEditorPersistenceReceipt
@@ -331,22 +372,37 @@ final class SnippetEditTransaction {
         if needsSecretTransaction {
             var outcome = SnippetEditTransactionOutcome.failed(.secretWrite)
             guard resources.performSecretTransaction({
-                outcome = saveExclusively(snippet: originalCandidate, existing: existing,
-                    pickedImageURL: pickedImageURL, secretIntent: secretIntent, groupID: groupID, persist: persist)
+                outcome = saveExclusively(
+                    snippet: originalCandidate,
+                    existing: existing,
+                    pickedImageURL: pickedImageURL,
+                    pendingRTFDDocument: pendingRTFDDocument,
+                    secretIntent: secretIntent,
+                    groupID: groupID,
+                    persist: persist
+                )
             }) else { return .failed(.secretWrite) }
             if outcome.didCommit {
                 resources.pushSecretSyncIfUnlocked()
             }
             return outcome
         }
-        return saveExclusively(snippet: originalCandidate, existing: existing,
-            pickedImageURL: pickedImageURL, secretIntent: secretIntent, groupID: groupID, persist: persist)
+        return saveExclusively(
+            snippet: originalCandidate,
+            existing: existing,
+            pickedImageURL: pickedImageURL,
+            pendingRTFDDocument: pendingRTFDDocument,
+            secretIntent: secretIntent,
+            groupID: groupID,
+            persist: persist
+        )
     }
 
     private func saveExclusively(
         snippet originalCandidate: SnippetModel,
         existing: SnippetModel?,
         pickedImageURL: URL?,
+        pendingRTFDDocument: NSAttributedString? = nil,
         secretIntent: SnippetEditSecretIntent,
         groupID: UUID?,
         persist: (SnippetModel, UUID?) -> SnippetEditorPersistenceReceipt
@@ -362,9 +418,10 @@ final class SnippetEditTransaction {
         case .unchanged: willBeSecret = candidate.isSecret
         case .remove: willBeSecret = false
         }
-        // The model makes image+secret unrepresentable on disk. Refuse the inconsistent request
+        // The model makes image/RTFD+secret unrepresentable on disk. Refuse the inconsistent request
         // before copying anything, so a future caller cannot turn that invariant into an orphan.
         if willBeSecret, pickedImageURL != nil { return .failed(.imageStaging) }
+        if willBeSecret, pendingRTFDDocument != nil { return .failed(.rtfdStaging) }
 
         // A newly selected attachment is the only image mutation that must precede persistence:
         // the candidate needs its stable stored name. The old attachment remains untouched.
@@ -374,9 +431,27 @@ final class SnippetEditTransaction {
                 return .failed(.imageStaging)
             case .success(let storedPath):
                 candidate.imagePath = storedPath
+                candidate.rtfdPath = ""
+                candidate.contentFormat = .plainText
                 candidate.replacementText = ""
                 staged.append(Compensation { [resources] in
                     resources.deleteImage(storedPath)
+                })
+            }
+        }
+
+        // Stage a new validated `.rtfd` package before persisting the snippet JSON.
+        if let pendingRTFDDocument {
+            switch resources.saveRTFD(pendingRTFDDocument) {
+            case .failure:
+                return failAfterStaging(.rtfdStaging, staged: staged)
+            case .success(let storedPath):
+                candidate.rtfdPath = storedPath
+                candidate.contentFormat = .rtfd
+                candidate.imagePath = ""
+                candidate.replacementText = RTFDRichTextCompiler.plainTextFallback(from: pendingRTFDDocument)
+                staged.append(Compensation { [resources] in
+                    resources.deleteRTFD(storedPath)
                 })
             }
         }
@@ -416,6 +491,8 @@ final class SnippetEditTransaction {
                 candidate.isSecret = true
                 candidate.replacementText = ""
                 candidate.imagePath = ""
+                candidate.rtfdPath = ""
+                candidate.contentFormat = .plainText
             }
 
         case .remove:
@@ -434,6 +511,17 @@ final class SnippetEditTransaction {
            oldPath != candidate.imagePath {
             let cleanup = receipt.cleanupImage(oldPath) { [resources] path in
                 if case .success = resources.deleteImage(path) { return true }
+                return false
+            }
+            if cleanup == .failed || cleanup == .deferredRemoteChange {
+                cleanupFailed = true
+            }
+        }
+        if let oldRTFDPath = existing?.rtfdPath,
+           !oldRTFDPath.isEmpty,
+           oldRTFDPath != candidate.rtfdPath {
+            let cleanup = receipt.cleanupRTFD(oldRTFDPath) { [resources] path in
+                if case .success = resources.deleteRTFD(path) { return true }
                 return false
             }
             if cleanup == .failed || cleanup == .deferredRemoteChange {
@@ -581,9 +669,11 @@ enum SnippetLibraryEdit {
     /// not also need to recreate a deleted attachment or a prior Keychain value. Resource edits
     /// are already atomic, but cannot be represented honestly by that model-only undo stack.
     static func supportsModelOnlyUndo(existing: SnippetModel?, candidate: SnippetModel) -> Bool {
-        guard let existing else { return !candidate.isSecret && candidate.imagePath.isEmpty }
+        guard let existing else {
+            return !candidate.isSecret && candidate.imagePath.isEmpty && candidate.rtfdPath.isEmpty
+        }
         guard !existing.isSecret, !candidate.isSecret else { return false }
-        return existing.imagePath == candidate.imagePath
+        return existing.imagePath == candidate.imagePath && existing.rtfdPath == candidate.rtfdPath
     }
 
     static func applying(

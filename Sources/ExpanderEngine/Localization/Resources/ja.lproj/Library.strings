@@ -316,6 +316,7 @@
 "editor.error.conflict.caseShadow" = "大文字小文字を無視すると「%@」が既存のトリガーと重なります。トリガーを変更するか、異なる正確な大文字小文字表記を使用してください。";
 "editor.error.conflict.prefixShadow" = "「%@」が「%@」の入力完了前に実行されます。接頭辞トリガーを避けるか、単語で始まる短いトリガーで単語境界を有効にしてください。";
 "editor.transaction.imageStageFailed" = "画像を準備できませんでした。何も保存されていません。";
+"editor.transaction.rtfdStageFailed" = "リッチテキストドキュメントを保存できませんでした。何も保存されていません。";
 "editor.transaction.secretReadFailed" = "既存のキーチェーン値を読み取れなかったため、何も変更されていません。";
 "editor.transaction.secretWriteFailed" = "キーチェーン値を保存できませんでした。ライブラリは変更されていません。";
 "editor.transaction.newerSchema" = "このライブラリは新しいバージョンの DevType で作成されています。エディタは開いたままです。保存する前に DevType を更新してください。";
@@ -405,6 +406,16 @@
 "editor.propagateCase.help" = "オンにすると、トリガーを先頭だけ大文字、またはすべて大文字で入力したとき、展開結果も同じ形になります。入力欄の値とクリップボードのテキストは元の大文字小文字のままです。";
 "editor.wordBoundary.help" = "オンにすると、通常の単語トリガーはスペース・記号・Return・Tab の後だけで動作します。オフにすると最後の文字を入力した瞬間に展開されます。記号で始まるトリガーは常に即座に展開されます。";
 "editor.plainText.help" = "オンにするとプレーンテキストのまま展開します。オフにすると Markdown で書式付きテキストを作成できます。";
+"editor.richText" = "リッチテキスト";
+"editor.richText.help" = "画像を含む書式付きリッチテキストを作成し、自己完結型の RTFD パッケージとして保存します。";
+"editor.richtext.bold" = "太字";
+"editor.richtext.italic" = "斜体";
+"editor.richtext.underline" = "下線";
+"editor.richtext.smaller" = "小さく";
+"editor.richtext.larger" = "大きく";
+"editor.richtext.color" = "テキストカラー";
+"editor.richtext.insertImage" = "画像を挿入";
+"editor.richtext.imageRejected" = "この画像は非対応か DevType の添付制限を超えているため挿入できませんでした。";
 "editor.markdown.bold" = "太字";
 "editor.markdown.italic" = "斜体";
 "editor.markdown.link" = "リンク";

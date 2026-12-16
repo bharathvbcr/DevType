@@ -315,7 +315,11 @@ extension EventTapEngine {
                                     clipboardSnapshot: clipboardSnapshot,
                                     quiescence: postPanel,
                                     armedFocusPID: armedFocusPID,
-                                    textSuffix: textSuffix
+                                    textSuffix: textSuffix,
+                                    fillValues: values,
+                                    renderContext: renderContext,
+                                    caseShape: caseShape,
+                                    captures: captures
                                 )
                             }
                         }
@@ -364,7 +368,10 @@ extension EventTapEngine {
             // §2.2: no panel came between the gate and the inject, so the element the gate
             // approved is the target. The fill-in path above re-resolves: focus left for the panel.
             gateFocus: mainProbe.decision.focus.element,
-            trace: trace
+            trace: trace,
+            renderContext: renderContext,
+            caseShape: caseShape,
+            captures: captures
         )
     }
 
@@ -815,7 +822,11 @@ extension EventTapEngine {
         armedFocusPID: pid_t?,
         textSuffix: String = "",
         gateFocus: AXUIElement? = nil,
-        trace: ExpansionTraceRecorder? = nil
+        trace: ExpansionTraceRecorder? = nil,
+        fillValues: [Int: String] = [:],
+        renderContext: MacroRenderContext? = nil,
+        caseShape: TriggerCaseShape = .asWritten,
+        captures: [String: String] = [:]
     ) {
         let env = expansionEnvironment
         if let failure = resolved.failure {
@@ -929,6 +940,10 @@ extension EventTapEngine {
             preResolvedLiteralRanges: resolved.literalRanges,
             trailingKeys: resolved.trailingKeys,
             snippetLookup: lookup,
+            fillValues: fillValues,
+            renderContext: renderContext,
+            caseShape: caseShape,
+            captures: captures,
             targetFocus: gateFocus.map { .resolved($0) } ?? .live,
             replayKeptDelimiter: replayKeptDelimiter,
             trace: trace

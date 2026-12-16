@@ -1,5 +1,6 @@
 // Adapted from SnipKey Kit (MIT) — Copyright 2026 SnipKey contributors
 
+import AppKit
 import Foundation
 
 /// Imports snippets from TextExpander 4/5 data folders
@@ -102,6 +103,8 @@ public enum TEImporter {
         public var skippedOversized: Int = 0
         /// Structured per-item diagnostics for the preview workbench and migration report.
         public var diagnostics: [SnippetImporter.ImportDiagnostic] = []
+        /// Prepared `.rtfd` documents waiting for `SnippetImporter.ImportPlan` materialization.
+        internal var stagedRichTextDocuments: [SnippetImporter.StagedRichTextDocument] = []
     }
 
     public enum ImportError: LocalizedError {
@@ -160,14 +163,22 @@ public enum TEImporter {
 
     public static func importFolder(
         _ folder: URL,
+        richTextStore: RichTextDocumentStore? = nil,
         limits: SnippetImporter.ResourceLimits = .production
     ) throws -> ImportResult {
-        try importFolder(folder, budget: SnippetImporter.ResourceBudget(limits: limits))
+        try importFolder(
+            folder,
+            richTextStore: richTextStore,
+            budget: SnippetImporter.ResourceBudget(limits: limits),
+            stageRichTextDocuments: false
+        )
     }
 
     internal static func importFolder(
         _ folder: URL,
-        budget: SnippetImporter.ResourceBudget
+        richTextStore: RichTextDocumentStore? = nil,
+        budget: SnippetImporter.ResourceBudget,
+        stageRichTextDocuments: Bool = false
     ) throws -> ImportResult {
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDir), isDir.boolValue else {
@@ -241,6 +252,7 @@ public enum TEImporter {
         var skippedEmpty = 0
         var disabledGroupCount = 0
         var wordBoundaryCount = 0
+        var stagedRichTextDocuments: [SnippetImporter.StagedRichTextDocument] = []
 
         for candidate in bestByUUID.values {
             let plist = candidate.plist
@@ -299,9 +311,12 @@ public enum TEImporter {
 
                 // Payload and format only; the per-type counts and diagnostics are recorded below,
                 // once the snippet is known to survive the size limit.
-                let replacementText: String
+                var replacementText: String
                 let isPlainText: Bool
-                let contentFormat: SnippetModel.ContentFormat?
+                var contentFormat: SnippetModel.ContentFormat?
+                var rtfdPath = ""
+                var pendingPreparedRTFD: RichTextDocumentStore.PreparedDocument?
+                var downgradedRichText = false
 
                 switch snippetType {
                 case .plainText:
@@ -316,19 +331,48 @@ public enum TEImporter {
                     replacementText = makeExecutableMacroToken(command: "applescript:\(plainText)")
                     isPlainText = true
                     contentFormat = nil
-                case .richText:
-                    let rtfData = (raw["richText"] as? Data) ?? (raw["rtfData"] as? Data)
-                    if let rtfData, let markdown = MarkdownImportConverter.rtfToMarkdown(rtfData) {
-                        replacementText = markdown
+                case .richText, .picture:
+                    let richData = (raw["richText"] as? Data)
+                        ?? (raw["rtfdData"] as? Data)
+                        ?? (raw["rtfData"] as? Data)
+                    if let richData,
+                       let decoded = decodeRichTextPayload(richData),
+                       decoded.isRTFD || decoded.hasAttachments || richTextStore != nil || stageRichTextDocuments {
+                        switch RichTextDocumentStore.prepareDocument(from: decoded.attributed) {
+                        case .success(let prepared):
+                            pendingPreparedRTFD = prepared
+                            replacementText = prepared.plainTextFallback.isEmpty
+                                ? plainText
+                                : prepared.plainTextFallback
+                            isPlainText = false
+                            contentFormat = .rtfd
+                        case .failure:
+                            if snippetType == .richText,
+                               let markdown = MarkdownImportConverter.rtfToMarkdown(richData) {
+                                replacementText = markdown
+                                contentFormat = .markdown
+                            } else {
+                                replacementText = plainText
+                                contentFormat = snippetType == .richText ? .markdown : nil
+                            }
+                            isPlainText = false
+                            downgradedRichText = true
+                        }
+                    } else if snippetType == .richText {
+                        if let richData, let markdown = MarkdownImportConverter.rtfToMarkdown(richData) {
+                            replacementText = markdown
+                        } else {
+                            replacementText = plainText
+                        }
+                        isPlainText = false
+                        contentFormat = .markdown
+                        downgradedRichText = true
                     } else {
                         replacementText = plainText
+                        isPlainText = false
+                        contentFormat = nil
+                        downgradedRichText = true
                     }
-                    isPlainText = false
-                    contentFormat = .markdown
-                case .picture:
-                    replacementText = plainText
-                    isPlainText = false
-                    contentFormat = nil
                 }
 
                 // Per-snippet override only when TextExpander wrote one; otherwise inherit group policy.
@@ -351,6 +395,24 @@ public enum TEImporter {
                     continue
                 }
 
+                if let prepared = pendingPreparedRTFD {
+                    if stageRichTextDocuments {
+                        let token = "__staged_rtfd__\(UUID().uuidString)"
+                        stagedRichTextDocuments.append(
+                            SnippetImporter.StagedRichTextDocument(token: token, document: prepared)
+                        )
+                        rtfdPath = token
+                    } else {
+                        let targetStore = richTextStore ?? .shared
+                        do {
+                            rtfdPath = try targetStore.save(prepared: prepared)
+                        } catch {
+                            contentFormat = snippetType == .richText ? .markdown : nil
+                            downgradedRichText = true
+                        }
+                    }
+                }
+
                 if snippetExpandAfter { wordBoundaryCount += 1 }
 
                 switch snippetType {
@@ -367,13 +429,15 @@ public enum TEImporter {
                     ))
                 case .richText, .picture:
                     richTextCount += 1
-                    diagnostics.append(SnippetImporter.ImportDiagnostic(
-                        trigger: abbreviation,
-                        title: title,
-                        groupName: name,
-                        severity: .downgraded,
-                        reason: .richTextDowngraded
-                    ))
+                    if downgradedRichText {
+                        diagnostics.append(SnippetImporter.ImportDiagnostic(
+                            trigger: abbreviation,
+                            title: title,
+                            groupName: name,
+                            severity: .downgraded,
+                            reason: .richTextDowngraded
+                        ))
+                    }
                 }
 
                 if mode == .adaptToCase {
@@ -403,6 +467,7 @@ public enum TEImporter {
                     delimiterModeOverride: snippetModeOverride,
                     isPlainText: isPlainText,
                     contentFormat: contentFormat,
+                    rtfdPath: rtfdPath,
                     enabled: true,
                     createdAt: created,
                     updatedAt: modified
@@ -431,7 +496,8 @@ public enum TEImporter {
             wordBoundaryCount: wordBoundaryCount,
             scriptCount: scriptCount,
             skippedOversized: skippedOversized,
-            diagnostics: diagnostics
+            diagnostics: diagnostics,
+            stagedRichTextDocuments: stagedRichTextDocuments
         )
     }
 
@@ -470,5 +536,41 @@ public enum TEImporter {
         }
         let escaped = command.replacingOccurrences(of: "%", with: "%%")
         return "%script:\(escaped)%"
+    }
+
+    private struct DecodedRichTextPayload {
+        let attributed: NSAttributedString
+        let isRTFD: Bool
+        let hasAttachments: Bool
+    }
+
+    private static func decodeRichTextPayload(_ data: Data) -> DecodedRichTextPayload? {
+        if let attributed = NSAttributedString(rtfd: data, documentAttributes: nil) {
+            return DecodedRichTextPayload(
+                attributed: attributed,
+                isRTFD: true,
+                hasAttachments: containsAttachment(in: attributed)
+            )
+        }
+        if let attributed = NSAttributedString(rtf: data, documentAttributes: nil) {
+            return DecodedRichTextPayload(
+                attributed: attributed,
+                isRTFD: false,
+                hasAttachments: containsAttachment(in: attributed)
+            )
+        }
+        return nil
+    }
+
+    private static func containsAttachment(in attributed: NSAttributedString) -> Bool {
+        var found = false
+        let fullRange = NSRange(location: 0, length: attributed.length)
+        attributed.enumerateAttribute(.attachment, in: fullRange, options: []) { value, _, stop in
+            if value is NSTextAttachment {
+                found = true
+                stop.pointee = true
+            }
+        }
+        return found
     }
 }

@@ -1003,12 +1003,14 @@ public final class SnippetStore {
         Self.setActiveLibraryDirectory(libraryLocation.rootDirectory)
         if loaded.decodeSucceeded, libraryLocation.packageURL != nil {
             ImageAttachmentStore.shared.prefetchReferencedImages(in: loaded.groups)
+            RichTextDocumentStore.shared.prefetchReferencedPackages(in: loaded.groups)
         }
-        // Deferred, backup-aware image GC: once pruning drops the last backup that references an
-        // attachment, the attachment is collected — through the same health gates as the manual
-        // cleanup, and never for a file young enough to be an in-flight edit's staged image.
+        // Deferred, backup-aware image & RTFD GC: once pruning drops the last backup that references
+        // an attachment, the attachment is collected — through the same health gates as the manual
+        // cleanup, and never for a file young enough to be an in-flight edit's staged attachment.
         backups.onDidPrune = { [weak self] _ in
             _ = self?.collectDeferredOrphanedImages()
+            _ = self?.collectDeferredOrphanedRTFDPackages()
         }
 
         // §0.3: an evicted iCloud library materializes in the background; pick it

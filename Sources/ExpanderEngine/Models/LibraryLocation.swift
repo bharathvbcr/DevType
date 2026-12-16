@@ -89,6 +89,21 @@ public enum LibraryLocation: Equatable, Hashable {
         return imagesDirectory
     }
 
+    /// The `RichText/` directory associated with this library location.
+    public var richTextDirectory: URL {
+        switch self {
+        case .package(let packageURL):
+            return LibraryPackage.richTextDirectoryURL(in: packageURL)
+        case .monolithicFile, .directory:
+            return rootDirectory.appendingPathComponent(LibraryPackage.richTextDirectoryName, isDirectory: true)
+        }
+    }
+
+    /// The `RichText/` directory to read and write on disk.
+    public var effectiveRichTextDirectory: URL {
+        richTextDirectory
+    }
+
     /// The `.devtype` package bundle URL when this location is a package, or `nil` otherwise.
     public var packageURL: URL? {
         if case .package(let packageURL) = self {

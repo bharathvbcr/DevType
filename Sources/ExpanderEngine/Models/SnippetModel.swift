@@ -190,10 +190,13 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
     /// the template text alone, never to fill-in values, clipboard contents or generated values.
     public var propagateCase: Bool
     /// Storage format for `replacementText` when `isPlainText` is `false`.
-    /// `replacementText` always stays a plain UTF-8 string with zero binary/base64 payloads.
+    /// `replacementText` always stays a plain UTF-8 string with zero binary/base64 payloads;
+    /// `.rtfd` snippets store their styled text and inline attachments in a managed package
+    /// referenced by `rtfdPath`.
     public enum ContentFormat: String, Codable, Hashable, Sendable {
         case plainText
         case markdown
+        case rtfd
     }
 
     /// Legacy word-boundary flag, retained and written on encode for downgrade compatibility.
@@ -209,6 +212,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         public let storedTrigger: String
         public let composedTrigger: String
     }
+
     /// Transient: set only on the matcher's copy whose `triggerKeyword` carries composed group
     /// affixes. `triggerKeyword` is a persisted field, so encoding and `SnippetDocument` both
     /// write the stored trigger back through `unfoldingGroupAffixes`; a composed copy that reached
@@ -227,6 +231,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         stored.foldedGroupAffixes = nil
         return stored
     }
+
     public var isPlainText: Bool
     /// Optional content format. Only an explicit `.markdown` compiles Markdown at expansion:
     /// `isPlainText == false` existed before Markdown support and expanded as plain text, so a
@@ -235,6 +240,8 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
     public var enabled: Bool
     /// File name of an attached image inside `ImageAttachmentStore` (empty = text snippet).
     public var imagePath: String
+    /// File name of a managed `.rtfd` package inside `RichTextDocumentStore` (empty = not RTFD).
+    public var rtfdPath: String
     public var createdAt: Date
     public var updatedAt: Date
     /// Legacy in-library usage counter. Live counts now live in `UsageStatsStore`
@@ -323,6 +330,11 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         !isPlainText && !isSecret && !isImageSnippet && effectiveContentFormat == .markdown
     }
 
+    /// True when this snippet expands from a managed `.rtfd` rich-text package.
+    public var isRTFDFormatted: Bool {
+        !isPlainText && !isSecret && !isImageSnippet && effectiveContentFormat == .rtfd && !rtfdPath.isEmpty
+    }
+
     /// May this snippet expand from a *typed* trigger?
     ///
     /// Never, for a secret. Two independent reasons, either sufficient:
@@ -381,6 +393,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         contentFormat: ContentFormat? = nil,
         enabled: Bool = true,
         imagePath: String = "",
+        rtfdPath: String = "",
         createdAt: Date = Date(),
         updatedAt: Date = Date(),
         usageCount: Int = 0,
@@ -420,6 +433,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         self.contentFormat = contentFormat
         self.enabled = enabled
         self.imagePath = imagePath
+        self.rtfdPath = rtfdPath
         self.createdAt = createdAt
         self.updatedAt = updatedAt
         self.usageCount = usageCount
@@ -449,6 +463,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         if isSecret {
             self.replacementText = ""
             self.imagePath = ""
+            self.rtfdPath = ""
             self.contentFormat = nil
             // No AI transform either. Nothing routes a secret to the model today, but the field
             // existing on a secret is an invitation for some future path to read it and send a
@@ -475,6 +490,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
             && lhs.contentFormat == rhs.contentFormat
             && lhs.enabled == rhs.enabled
             && lhs.imagePath == rhs.imagePath
+            && lhs.rtfdPath == rhs.rtfdPath
             && lhs.createdAt == rhs.createdAt
             && lhs.updatedAt == rhs.updatedAt
             && lhs.usageCount == rhs.usageCount
@@ -511,6 +527,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         hasher.combine(contentFormat)
         hasher.combine(enabled)
         hasher.combine(imagePath)
+        hasher.combine(rtfdPath)
         hasher.combine(createdAt)
         hasher.combine(updatedAt)
         hasher.combine(usageCount)
@@ -544,7 +561,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         case isCaseSensitive, requireWordBoundary, delimiterModeOverride, isPlainText, contentFormat, enabled
         // Enhancement plan 1.4 — absent in every library written before it.
         case propagateCase
-        case imagePath, createdAt, updatedAt, usageCount
+        case imagePath, rtfdPath, createdAt, updatedAt, usageCount
         // §4.4: added in schema v2.1 — always decoded with `decodeIfPresent`.
         case tags, includeApps, excludeApps
         // Hybrid AX title + browser URL scoping — always decoded with `decodeIfPresent`.
@@ -591,6 +608,9 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         // an ambiguous state every consumer would resolve differently — the copy path reads the
         // keychain, `isImageSnippet` says to paste a file. Make it unrepresentable on disk.
         try c.encode(isSecret ? "" : imagePath, forKey: .imagePath)
+        if !isSecret, !rtfdPath.isEmpty {
+            try c.encode(rtfdPath, forKey: .rtfdPath)
+        }
         try c.encode(createdAt, forKey: .createdAt)
         try c.encode(updatedAt, forKey: .updatedAt)
         try c.encode(usageCount, forKey: .usageCount)
@@ -650,6 +670,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         contentFormat = try c.decodeIfPresent(ContentFormat.self, forKey: .contentFormat)
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
         imagePath = try c.decodeIfPresent(String.self, forKey: .imagePath) ?? ""
+        rtfdPath = try c.decodeIfPresent(String.self, forKey: .rtfdPath) ?? ""
         createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? createdAt
         usageCount = try c.decodeIfPresent(Int.self, forKey: .usageCount) ?? 0
@@ -682,6 +703,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         if isSecret {
             replacementText = ""
             imagePath = ""
+            rtfdPath = ""
             contentFormat = nil
             aiTransform = ""
             isRegexTrigger = false

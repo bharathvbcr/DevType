@@ -407,6 +407,20 @@ public final class LibraryBackupStore {
     /// respecting `maximumBackupBytes` on every read. Fails closed if any retained backup cannot
     /// be read or decoded so deferred image GC never deletes an attachment needed by a backup.
     func referencedImagePaths() -> BackupImageScanResult {
+        referencedAttachmentPaths(\.imagePath, label: "images")
+    }
+
+    /// Scans every retained backup in `directory` for referenced `.rtfd` package paths,
+    /// respecting `maximumBackupBytes` on every read. Fails closed if any retained backup cannot
+    /// be read or decoded so deferred GC never deletes a package needed by a backup.
+    func referencedRTFDPaths() -> BackupImageScanResult {
+        referencedAttachmentPaths(\.rtfdPath, label: "RTFD packages")
+    }
+
+    private func referencedAttachmentPaths(
+        _ keyPath: KeyPath<SnippetModel, String>,
+        label: String
+    ) -> BackupImageScanResult {
         var referenced = Set<String>()
         for entry in entries() {
             do {
@@ -414,21 +428,24 @@ public final class LibraryBackupStore {
                 let document = try SnippetStore.decodeDocument(from: data)
                 guard document.schemaVersion <= SnippetDocument.currentSchemaVersion else {
                     DevTypeLog.store.notice(
-                        "[Backup] Holding image cleanup: backup written by a newer DevType \(entry.url.lastPathComponent, privacy: .public)"
+                        "[Backup] Holding \(label, privacy: .public) cleanup: backup written by a newer DevType \(entry.url.lastPathComponent, privacy: .public)"
                     )
                     return .failedUnsupportedBackup(entry.url)
                 }
-                for snippet in document.snippets where !snippet.imagePath.isEmpty {
-                    referenced.insert(snippet.imagePath)
+                for snippet in document.snippets {
+                    let path = snippet[keyPath: keyPath]
+                    if !path.isEmpty {
+                        referenced.insert(path)
+                    }
                 }
             } catch LibraryConflictRecovery.Failure.oversizedCandidate {
                 DevTypeLog.store.notice(
-                    "[Backup] Holding image cleanup: backup exceeds the bounded read \(entry.url.lastPathComponent, privacy: .public)"
+                    "[Backup] Holding \(label, privacy: .public) cleanup: backup exceeds the bounded read \(entry.url.lastPathComponent, privacy: .public)"
                 )
                 return .failedUnsupportedBackup(entry.url)
             } catch {
                 DevTypeLog.store.error(
-                    "[Backup] Could not scan backup for referenced images \(entry.url.lastPathComponent, privacy: .public) \(DevTypeLog.errorMetadata(error), privacy: .public)"
+                    "[Backup] Could not scan backup for referenced \(label, privacy: .public) \(entry.url.lastPathComponent, privacy: .public) \(DevTypeLog.errorMetadata(error), privacy: .public)"
                 )
                 return .failedUnreadableBackup(entry.url)
             }
