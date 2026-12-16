@@ -132,8 +132,10 @@ extension SnippetStore {
     /// newer schema, or when the current library cannot first be kept as a `pre-restore` backup.
     /// The commit goes through the same serialized save as any edit, so listeners, the search
     /// index and the event tap pick up the restored library without a relaunch. Secret values are
-    /// never in a backup: on the store that owns secrets (`shared`), a restored secret whose value
-    /// is no longer stored is refused by that save rather than restored as an empty secret.
+    /// never in a backup: on the store that owns secrets (`shared`), a backup secret whose value
+    /// is no longer stored (purged or deleted since) is left out, counted in
+    /// `omittedMissingSecretCount`, rather than failing the whole restore or coming back empty.
+    /// A purged value is never resurrected: only metadata is in the backup.
     @discardableResult
     public func restoreLibrary(fromBackup url: URL) -> RestoreResult {
         guard backups.entry(for: url) != nil else {
@@ -159,18 +161,35 @@ extension SnippetStore {
             // (raw bytes, or a hard link / copy when unreadable), or nothing is written. The live
             // path keeps its bytes until that copy exists and the replacement commits.
             let latched = blockedReason() != nil
+            var restorable = document
+            var omittedMissingSecretCount = 0
+            if secretPurgeEnabled, !restorable.secrets.isEmpty {
+                let liveSecretIDs = committedLiveSecretIDs() ?? []
+                let kept = restorable.secrets.filter { secret in
+                    liveSecretIDs.contains(secret.id) || secretStore.hasSecret(for: secret.id)
+                }
+                omittedMissingSecretCount = restorable.secrets.count - kept.count
+                if omittedMissingSecretCount > 0 {
+                    restorable.secrets = kept
+                }
+            }
             let commit = commitGroupsSerialized(
-                document.transactionGroups,
+                restorable.transactionGroups,
                 safetyKind: .preRestore,
                 bypassLatch: latched
             )
-            if commit.write.outcome.didSave {
+            let saved = commit.write.outcome.didSave
+            if saved {
                 DevTypeLog.store.notice(
-                    "[Store] Restored library from \(url.lastPathComponent, privacy: .public)"
+                    "[Store] Restored library from \(url.lastPathComponent, privacy: .public), omitting \(omittedMissingSecretCount, privacy: .public) secret(s) whose values are gone"
                 )
             }
             return (
-                RestoreResult(outcome: commit.write.outcome, preRestoreBackupURL: commit.write.backupURL),
+                RestoreResult(
+                    outcome: commit.write.outcome,
+                    preRestoreBackupURL: commit.write.backupURL,
+                    omittedMissingSecretCount: saved ? omittedMissingSecretCount : 0
+                ),
                 commit.notify
             )
         }

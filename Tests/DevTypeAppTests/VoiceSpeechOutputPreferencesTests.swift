@@ -1317,6 +1317,260 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
         try await Task.sleep(nanoseconds: 80_000_000)
     }
 
+    func testRemoteReadAloudDisableTearsDownPlaybackUpdatesAllSurfacesWithoutFeedbackWrite() async throws {
+        defer { DevTypeAccessibility.setSpeechPlaybackActive(false, source: "voiceSpeechController") }
+        let tempDir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("devtype-runtime-coord-disable-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        VoicePreferences.isSpeechSynthesisEnabled = true
+        let store = SyncedPreferencesStore(defaults: .standard, localDirectory: tempDir)
+        let backend = PreviewTestSpeechBackend()
+        let synthesisCoordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { VoicePreferences.isSpeechSynthesisEnabled },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: synthesisCoordinator,
+            hudProvider: { hud }
+        )
+        let runtimeCoordinator = SyncedPreferencesRuntimeCoordinator(
+            store: store,
+            speechController: speechController
+        )
+        runtimeCoordinator.start()
+        defer { runtimeCoordinator.stop() }
+
+        // Wire status menu and Snippet Editor surfaces to the same speech controller.
+        let delegate = AppDelegate()
+        delegate.speechController = speechController
+        delegate.rebuildMenuForTesting()
+        delegate.bindSpeechController()
+        defer {
+            if let token = delegate.speechObserverToken {
+                speechController.removeStateObserver(token)
+            }
+            if let observer = delegate.speechEnabledObserver {
+                NotificationCenter.default.removeObserver(observer)
+            }
+        }
+        let speakMenuItem = try XCTUnwrap(delegate.speakSelectionMenuItem)
+        XCTAssertTrue(speakMenuItem.isEnabled)
+
+        let editor = SnippetEditorController(
+            existing: nil,
+            draft: nil,
+            groups: [SnippetGroup(name: "General")],
+            currentGroupID: nil,
+            loc: .shared,
+            speechController: speechController,
+            persist: { _, _ in .refused(.failed("test")) },
+            onDismiss: {}
+        )
+        _ = editor.view
+        let listenButton = try XCTUnwrap(editor.listenButton)
+        editor.replacementView.string = "Snippet audition text"
+        editor.textDidChange(Notification(name: NSText.didChangeNotification, object: editor.replacementView))
+        XCTAssertTrue(listenButton.isEnabled)
+
+        // Start active live playback so VoiceHUDPanel is visible.
+        let liveHandle = speechController.startPlayback("Live utterance before remote disable")
+        await liveHandle.startupTask.value
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertTrue(speechController.isSpeaking)
+        XCTAssertTrue(hud.isVisible)
+
+        final class ObservedCounter: @unchecked Sendable {
+            private let lock = UnfairLock()
+            private var storage = 0
+            var count: Int { lock.withLock { storage } }
+            func increment() {
+                lock.withLock { storage += 1 }
+            }
+        }
+
+        final class ObservedEnabledValues: @unchecked Sendable {
+            private let lock = UnfairLock()
+            private var storage: [Bool] = []
+            var values: [Bool] { lock.withLock { storage } }
+            func append(_ value: Bool) {
+                lock.withLock { storage.append(value) }
+            }
+        }
+
+        let preferencesChangedCounter = ObservedCounter()
+        let prefsObserver = NotificationCenter.default.addObserver(
+            forName: .devTypePreferencesChanged,
+            object: nil,
+            queue: .main
+        ) { _ in
+            preferencesChangedCounter.increment()
+        }
+        defer { NotificationCenter.default.removeObserver(prefsObserver) }
+
+        let enabledNotifications = ObservedEnabledValues()
+        let enabledObserver = NotificationCenter.default.addObserver(
+            forName: VoicePreferences.speechSynthesisEnabledDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { notification in
+            if let enabled = notification.userInfo?[VoicePreferences.speechSynthesisEnabledUserInfoKey] as? Bool {
+                enabledNotifications.append(enabled)
+            }
+        }
+        defer { NotificationCenter.default.removeObserver(enabledObserver) }
+
+        // Apply remote snapshot disabling Read Aloud.
+        store.applySnapshot(SyncedPreferencesSnapshot(speechSynthesisEnabled: false), persistToDisk: false)
+
+        XCTAssertEqual(liveHandle.state, .finished)
+        XCTAssertFalse(speechController.isSpeaking)
+        XCTAssertFalse(hud.isVisible)
+        XCTAssertFalse(speakMenuItem.isEnabled)
+        XCTAssertFalse(listenButton.isEnabled)
+        XCTAssertEqual(enabledNotifications.values, [false])
+        XCTAssertEqual(
+            preferencesChangedCounter.count,
+            0,
+            "Applying a remote snapshot must not post .devTypePreferencesChanged back to preferences.json"
+        )
+
+        let deadline = Date().addingTimeInterval(2)
+        while await synthesisCoordinator.currentState != .idle && Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let coordinatorState = await synthesisCoordinator.currentState
+        XCTAssertEqual(coordinatorState, .idle)
+        XCTAssertGreaterThanOrEqual(backend.stopCount, 1)
+    }
+
+    func testRemoteReadAloudDisableStopsActiveAndDebouncedPreviewBeforeHidingControls() throws {
+        let tempDir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("devtype-prefs-preview-disable-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        VoicePreferences.isSpeechSynthesisEnabled = true
+        let store = SyncedPreferencesStore(defaults: .standard, localDirectory: tempDir)
+        let mock = MockSpeechSynthesizer()
+        let controller = VoicePreferencesViewController(
+            speechSynthesizer: mock,
+            speechPreviewDebounceDelay: 5.0,
+            syncedPreferencesStore: store
+        )
+        _ = controller.view
+        controller.reload()
+
+        controller.voiceSpeechPreviewButtonTapped()
+        XCTAssertTrue(mock.isSpeaking)
+        controller.restartSpeechPreviewIfActive(debounced: true)
+        XCTAssertNotNil(controller.speechPreviewRestartWorkItem)
+        let stopCountBefore = mock.stopCallCount
+
+        store.applySnapshot(SyncedPreferencesSnapshot(speechSynthesisEnabled: false), persistToDisk: false)
+
+        XCTAssertFalse(mock.isSpeaking)
+        XCTAssertGreaterThan(mock.stopCallCount, stopCountBefore)
+        XCTAssertNil(controller.speechPreviewRestartWorkItem)
+        XCTAssertTrue(controller.speechControlsContainer.isHidden)
+        XCTAssertEqual(controller.voiceSpeechEnabledSwitch.state, .off)
+    }
+
+    func testRemoteUnrelatedPreferenceUpdateLeavesActiveSpeechUninterruptedWithoutNotification() async throws {
+        defer { DevTypeAccessibility.setSpeechPlaybackActive(false, source: "voiceSpeechController") }
+        let tempDir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("devtype-runtime-coord-unrelated-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let savedUndo = UserDefaults.standard.object(forKey: TextInjectionPipeline.expansionUndoEnabledDefaultsKey)
+        let savedConflict = UserDefaults.standard.object(forKey: SnippetStore.conflictDetectionDisabledDefaultsKey)
+        defer {
+            if let savedUndo {
+                UserDefaults.standard.set(savedUndo, forKey: TextInjectionPipeline.expansionUndoEnabledDefaultsKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: TextInjectionPipeline.expansionUndoEnabledDefaultsKey)
+            }
+            if let savedConflict {
+                UserDefaults.standard.set(savedConflict, forKey: SnippetStore.conflictDetectionDisabledDefaultsKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: SnippetStore.conflictDetectionDisabledDefaultsKey)
+            }
+        }
+
+        VoicePreferences.isSpeechSynthesisEnabled = true
+        let store = SyncedPreferencesStore(defaults: .standard, localDirectory: tempDir)
+        let backend = PreviewTestSpeechBackend()
+        let synthesisCoordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { VoicePreferences.isSpeechSynthesisEnabled },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: synthesisCoordinator,
+            hudProvider: { hud }
+        )
+        let runtimeCoordinator = SyncedPreferencesRuntimeCoordinator(
+            store: store,
+            speechController: speechController
+        )
+        runtimeCoordinator.start()
+        defer { runtimeCoordinator.stop() }
+
+        let liveHandle = speechController.startPlayback("Active utterance during unrelated sync")
+        await liveHandle.startupTask.value
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertTrue(speechController.isSpeaking)
+        XCTAssertTrue(hud.isVisible)
+
+        final class ObservedCounter: @unchecked Sendable {
+            private let lock = UnfairLock()
+            private var storage = 0
+            var count: Int { lock.withLock { storage } }
+            func increment() {
+                lock.withLock { storage += 1 }
+            }
+        }
+
+        let enabledNotificationCounter = ObservedCounter()
+        let enabledObserver = NotificationCenter.default.addObserver(
+            forName: VoicePreferences.speechSynthesisEnabledDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            enabledNotificationCounter.increment()
+        }
+        defer { NotificationCenter.default.removeObserver(enabledObserver) }
+
+        let stopCountBefore = backend.stopCount
+        store.applySnapshot(
+            SyncedPreferencesSnapshot(
+                expansionUndoEnabled: false,
+                conflictDetectionEnabled: false
+            ),
+            persistToDisk: false
+        )
+
+        XCTAssertEqual(liveHandle.state, .speaking)
+        XCTAssertTrue(speechController.isSpeaking)
+        XCTAssertTrue(hud.isVisible)
+        XCTAssertEqual(backend.stopCount, stopCountBefore)
+        XCTAssertEqual(enabledNotificationCounter.count, 0)
+
+        speechController.stop()
+        try await Task.sleep(nanoseconds: 50_000_000)
+    }
+
     func testUseSystemDefaultOnThisMacWritesOnlyLocalOverridePreservesSyncedSnapshotAndPreviewsDefault() throws {
         let tempDir = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("devtype-local-voice-ui-\(UUID().uuidString)", isDirectory: true)
