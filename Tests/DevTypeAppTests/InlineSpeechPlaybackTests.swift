@@ -5,7 +5,8 @@ import XCTest
 
 private final class InlineSpeechTestBackend: SpeechSynthesizingBackend, @unchecked Sendable {
     private let lock = UnfairLock()
-    private var handler: (@Sendable (SessionGeneration, SpeechSynthesisDelegateEvent) -> Void)?
+    private var handler: (@Sendable (SessionGeneration, UInt64, SpeechSynthesisDelegateEvent) -> Void)?
+    private var nextSequence: UInt64 = 0
     private var spokenGenerationsStorage: [SessionGeneration] = []
     private var spokenTextsStorage: [String] = []
     private var stopCountStorage = 0
@@ -14,7 +15,7 @@ private final class InlineSpeechTestBackend: SpeechSynthesizingBackend, @uncheck
     var spokenTexts: [String] { lock.withLock { spokenTextsStorage } }
     var stopCount: Int { lock.withLock { stopCountStorage } }
 
-    func setEventHandler(_ handler: (@Sendable (SessionGeneration, SpeechSynthesisDelegateEvent) -> Void)?) {
+    func setEventHandler(_ handler: (@Sendable (SessionGeneration, UInt64, SpeechSynthesisDelegateEvent) -> Void)?) {
         lock.withLock { self.handler = handler }
     }
 
@@ -54,8 +55,11 @@ private final class InlineSpeechTestBackend: SpeechSynthesizingBackend, @uncheck
     }
 
     func emit(_ event: SpeechSynthesisDelegateEvent, generation: SessionGeneration) {
-        let callback = lock.withLock { handler }
-        callback?(generation, event)
+        let (callback, sequence) = lock.withLock { () -> ((@Sendable (SessionGeneration, UInt64, SpeechSynthesisDelegateEvent) -> Void)?, UInt64) in
+            nextSequence += 1
+            return (handler, nextSequence)
+        }
+        callback?(generation, sequence, event)
     }
 }
 
@@ -189,7 +193,7 @@ final class InlineSpeechPlaybackTests: XCTestCase {
         let loc = LocalizationManager.shared
 
         let textSnippet = SnippetModel(title: "Greeting", triggerKeyword: ";hi", replacementText: "Hello DevType world")
-        let hit = SearchHit(snippet: textSnippet, groupName: "General", score: 100)
+        let hit = SearchHit(snippet: textSnippet, groupID: UUID(), groupName: "General", score: 100)
         pane.configure(for: .snippet(hit), loc: loc)
         XCTAssertFalse(pane.speechControlBar.isHidden)
 
@@ -203,14 +207,14 @@ final class InlineSpeechPlaybackTests: XCTestCase {
 
         // Switching to a secret snippet stops playback, clears highlight, and hides the bar.
         let secretSnippet = SnippetModel(title: "API Key", triggerKeyword: ";key", replacementText: "", isSecret: true)
-        pane.configure(for: .snippet(SearchHit(snippet: secretSnippet, groupName: "Secrets", score: 90)), loc: loc)
+        pane.configure(for: .snippet(SearchHit(snippet: secretSnippet, groupID: UUID(), groupName: "Secrets", score: 90)), loc: loc)
         XCTAssertTrue(pane.speechControlBar.isHidden)
         XCTAssertNil(pane.speechSession.highlighter.highlightedRange)
         XCTAssertFalse(pane.speechSession.isActive)
 
         // Switching to an image snippet also keeps the bar hidden.
         let imageSnippet = SnippetModel(title: "Logo", triggerKeyword: ";logo", replacementText: "", imagePath: "logo.png")
-        pane.configure(for: .snippet(SearchHit(snippet: imageSnippet, groupName: "Images", score: 80)), loc: loc)
+        pane.configure(for: .snippet(SearchHit(snippet: imageSnippet, groupID: UUID(), groupName: "Images", score: 80)), loc: loc)
         XCTAssertTrue(pane.speechControlBar.isHidden)
     }
 
@@ -264,7 +268,7 @@ final class InlineSpeechPlaybackTests: XCTestCase {
 
         AIPreviewPanel.present(
             input: "hello devtype world",
-            kind: .uppercase,
+            kind: .removeMarkdown,
             sourceApp: nil,
             modelAvailable: false,
             loc: .shared,

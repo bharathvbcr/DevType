@@ -4501,11 +4501,11 @@ final class SpeechSynthesisTests: XCTestCase {
         )
 
         let lock = UnfairLock()
-        var globalEvents: [(SessionGeneration, SpeechSynthesisProgress)] = []
+        var globalEvents: [(UUID, SpeechSynthesisProgress)] = []
         var perUtteranceEvents: [SpeechSynthesisProgress] = []
 
-        let globalToken = await coordinator.addUtteranceProgressObserver { gen, progress in
-            lock.withLock { globalEvents.append((gen, progress)) }
+        let globalToken = await coordinator.addUtteranceProgressObserver { id, progress in
+            lock.withLock { globalEvents.append((id, progress)) }
         }
         defer {
             Task { await coordinator.removeUtteranceProgressObserver(globalToken) }
@@ -4538,6 +4538,6 @@ final class SpeechSynthesisTests: XCTestCase {
             ]
         )
         XCTAssertEqual(recordedGlobal.count, 4)
-        XCTAssertTrue(recordedGlobal.allSatisfy { $0.0 == gen })
+        XCTAssertTrue(recordedGlobal.allSatisfy { $0.0 == utteranceID })
     }
 }
