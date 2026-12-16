@@ -238,6 +238,12 @@
 "onboarding.sandbox.placeholder.single" = "ここに %@ と入力してライブ展開を確認…";
 "onboarding.sandbox.inactivePlaceholder" = "ライブ入力を試すにはキーボード監視を有効にしてください…";
 "onboarding.sandbox.verified" = "展開を確認しました！";
+"onboarding.sandbox.chip.fillIn" = "このスタータースニペットには入力項目が必要です。トリガーを入力するか別のスターターチップを選んでください。";
+"onboarding.sandbox.chip.macroFailed" = "マクロの処理に失敗したため、このスタータースニペットを展開できませんでした。";
+"onboarding.sandbox.chip.empty" = "このスタータースニペットの展開結果が空でした。別のスターターチップを試してください。";
+"onboarding.sandbox.chip.refused" = "macOS の権限によりテキスト置換が拒否されました。下の復旧アクションを使ってからもう一度お試しください。";
+"onboarding.sandbox.chip.unverified" = "展開を自動で確認できませんでした。下の入力欄を確認するか、トリガーを直接入力してみてください。";
+"onboarding.sandbox.chip.missingText" = "展開後のテキストがサンドボックス欄に表示されませんでした。入力欄をクリックしてもう一度お試しください。";
 "onboarding.identity.bundleID" = "バンドル ID: %@";
 "onboarding.identity.path" = "パス: %@";
 "onboarding.identity.cdHash" = "CDHash: %@";

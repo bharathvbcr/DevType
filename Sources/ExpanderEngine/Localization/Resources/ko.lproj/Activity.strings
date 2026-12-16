@@ -189,6 +189,12 @@
 "home.try.placeholder.single" = "여기에 %@ 입력하여 실시간 확장 테스트…";
 "home.try.placeholder.inactive" = "실시간 입력을 테스트하려면 키보드 감지를 켜세요…";
 "home.try.action.enableListening" = "키보드 감지 켜기";
+"home.try.chip.fillIn" = "이 시작 스니펫은 입력값이 필요합니다. 트리거를 직접 입력하거나 다른 시작 칩을 선택하세요.";
+"home.try.chip.macroFailed" = "매크로 처리에 실패하여 이 시작 스니펫을 확장할 수 없습니다.";
+"home.try.chip.empty" = "이 시작 스니펫의 확장 결과가 비어 있습니다. 다른 시작 칩을 시도해 보세요.";
+"home.try.chip.refused" = "macOS 권한으로 인해 텍스트 대체가 거부되었습니다. 아래의 키보드 감지 켜기를 눌러 권한을 복구한 뒤 다시 시도하세요.";
+"home.try.chip.unverified" = "확장을 자동으로 확인할 수 없습니다. 아래 입력란을 확인하거나 트리거를 직접 입력해 보세요.";
+"home.try.chip.missingText" = "확장된 텍스트가 스크래치패드에 나타나지 않았습니다. 입력란을 클릭한 뒤 다시 시도하세요.";
 "home.try.aiAction" = "텍스트에 AI 적용해 보기";
 "home.try.aiSample" = "**DevType**은 스니펫과 온디바이스 글쓰기 도구를 빠르고 안전하게 로컬에서 실행합니다.";
 "home.aiSandbox.title" = "AI 변환 샌드박스";

@@ -57,8 +57,16 @@ final class HomeViewController: NSViewController {
     private let starterChipsStack = NSStackView()
     private let scratchField = NSTextField()
     private let scratchRecoveryBtn = CapsuleButton(title: "", style: .secondary)
+    private struct StarterChipFeedback {
+        let message: String
+        let showsRecovery: Bool
+    }
+
     private var selectedStarterTrigger: String?
     private var isLiveExpansionReady = false
+    private var starterChipFeedback: StarterChipFeedback?
+    private var lastScratchPermissionSnapshot: PermissionSnapshot?
+    private var lastScratchLiveListeningActive: Bool?
     private var currentTapRunning: Bool {
         isTapRunningProvider?() ?? engine.isTapRunning
     }
@@ -88,6 +96,7 @@ final class HomeViewController: NSViewController {
 
     private var statusObserver: NSObjectProtocol?
     private var liveStatusObserver: NSObjectProtocol?
+    private var scratchTextObserver: NSObjectProtocol?
     private var checklistObserver: NSObjectProtocol?
     private var isRefreshingChecklist = false
     private var liveStatusRefreshScheduled = false
@@ -187,6 +196,7 @@ final class HomeViewController: NSViewController {
         if let statusObserver { notificationCenter.removeObserver(statusObserver) }
         if let liveStatusObserver { notificationCenter.removeObserver(liveStatusObserver) }
         if let checklistObserver { notificationCenter.removeObserver(checklistObserver) }
+        if let scratchTextObserver { NotificationCenter.default.removeObserver(scratchTextObserver) }
     }
 
     func refreshHotkeyManager(_ manager: HotkeyManager?) {
@@ -308,6 +318,13 @@ final class HomeViewController: NSViewController {
             queue: .main
         ) { [weak self] _ in
             self?.refreshChecklist()
+        }
+        scratchTextObserver = NotificationCenter.default.addObserver(
+            forName: NSControl.textDidChangeNotification,
+            object: scratchField,
+            queue: .main
+        ) { [weak self] _ in
+            self?.clearStarterChipFeedbackIfNeeded()
         }
     }
 
@@ -957,6 +974,7 @@ final class HomeViewController: NSViewController {
 
     @objc private func clearScratchpad() {
         scratchField.stringValue = ""
+        clearStarterChipFeedbackIfNeeded()
         if isLiveExpansionReady {
             view.window?.makeFirstResponder(scratchField)
         }
@@ -1040,6 +1058,24 @@ final class HomeViewController: NSViewController {
         openSecretManagerForSetup()
     }
 
+    private func showStarterChipFeedback(
+        _ message: String,
+        showsRecovery: Bool = false
+    ) {
+        starterChipFeedback = StarterChipFeedback(message: message, showsRecovery: showsRecovery)
+        scratchHintLabel.stringValue = message
+        scratchHintLabel.textColor = DevTypeTheme.statusOrange
+        scratchRecoveryBtn.title = loc.s("home.try.action.enableListening")
+        scratchRecoveryBtn.isHidden = isLiveExpansionReady && !showsRecovery
+        DevTypeAccessibility.announce(message)
+    }
+
+    private func clearStarterChipFeedbackIfNeeded() {
+        guard starterChipFeedback != nil else { return }
+        starterChipFeedback = nil
+        refreshStarterTriggerChips(liveListeningActive: isLiveExpansionReady)
+    }
+
     @objc private func starterChipTapped(_ sender: StarterTriggerChipButton) {
         guard isLiveExpansionReady else { return }
         selectedStarterTrigger = sender.snippet.triggerKeyword
@@ -1054,11 +1090,17 @@ final class HomeViewController: NSViewController {
             content: sender.snippet.replacementText,
             lookup: NestedSnippetResolver(snippets: snippets).lookup
         )
-        guard resolved.failure == nil, !resolved.needsFillIn else {
+        if resolved.failure != nil {
+            showStarterChipFeedback(loc.s("home.try.chip.macroFailed"))
+            return
+        }
+        if resolved.needsFillIn {
+            showStarterChipFeedback(loc.s("home.try.chip.fillIn"))
             return
         }
         let expected = resolved.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !expected.isEmpty else {
+            showStarterChipFeedback(loc.s("home.try.chip.empty"))
             return
         }
         let plan = InjectionPlanner().plan(
@@ -1071,18 +1113,42 @@ final class HomeViewController: NSViewController {
             isMultiLine: resolved.text.contains(where: \.isNewline)
         )
         if case .refuse = plan {
+            showStarterChipFeedback(loc.s("home.try.chip.refused"), showsRecovery: true)
             return
         }
 
+        clearStarterChipFeedbackIfNeeded()
+        let previousText = scratchField.stringValue
         scratchField.stringValue = ""
         view.window?.makeFirstResponder(scratchField)
 
         let handleOutcome: (PermissionCoordinator.InjectOutcome) -> Void = { [weak self] outcome in
             guard let self else { return }
-            guard outcome.isConfirmedSuccess else { return }
+            guard outcome.isConfirmedSuccess else {
+                if self.scratchField.stringValue.isEmpty, !previousText.isEmpty {
+                    self.scratchField.stringValue = previousText
+                }
+                switch outcome {
+                case .refused:
+                    self.showStarterChipFeedback(self.loc.s("home.try.chip.refused"), showsRecovery: true)
+                case .postedUnverified:
+                    self.showStarterChipFeedback(self.loc.s("home.try.chip.unverified"))
+                case .failedSilent:
+                    self.showStarterChipFeedback(self.loc.s("home.try.chip.missingText"))
+                case .succeeded, .degradedAXOnly:
+                    break
+                }
+                return
+            }
             let current = self.scratchField.stringValue
             if current.contains(expected) {
+                self.clearStarterChipFeedbackIfNeeded()
                 self.checklistStore.markLiveExpansionCompleted(inSetup: false)
+            } else {
+                if current.isEmpty, !previousText.isEmpty {
+                    self.scratchField.stringValue = previousText
+                }
+                self.showStarterChipFeedback(self.loc.s("home.try.chip.missingText"))
             }
         }
 
@@ -1288,6 +1354,8 @@ final class HomeViewController: NSViewController {
     var setupBannerRecoveryButtonForTesting: NSButton? { setupBannerRecoveryBtn }
     var accessibilityOnlyBannerForTesting: NSView? { accessibilityOnlyBanner }
     var accessibilityOnlyFixPermissionsButtonForTesting: NSButton? { accessibilityOnlyFixPermissionsBtn }
+    var scratchHintLabelForTesting: NSTextField { scratchHintLabel }
+    var scratchRecoveryButtonForTesting: NSButton { scratchRecoveryBtn }
 
     private func refreshChecklist(liveListeningActive: Bool? = nil) {
         guard !isRefreshingChecklist else { return }
@@ -1483,6 +1551,15 @@ final class HomeViewController: NSViewController {
     }
 
     private func refreshStarterTriggerChips(liveListeningActive: Bool) {
+        let snapshot = permissionSnapshotProvider()
+        let permissionStateChanged = (lastScratchPermissionSnapshot != nil && lastScratchPermissionSnapshot != snapshot)
+            || (lastScratchLiveListeningActive != nil && lastScratchLiveListeningActive != liveListeningActive)
+        if permissionStateChanged || !liveListeningActive {
+            starterChipFeedback = nil
+        }
+        lastScratchPermissionSnapshot = snapshot
+        lastScratchLiveListeningActive = liveListeningActive
+
         let starters = StarterTriggers.select(from: store.loadSnippets(), limit: 4)
         starterChipsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
 
@@ -1507,12 +1584,23 @@ final class HomeViewController: NSViewController {
             scratchField.isEnabled = liveListeningActive
         }
         scratchRecoveryBtn.title = loc.s("home.try.action.enableListening")
-        scratchRecoveryBtn.isHidden = liveListeningActive
+        scratchRecoveryBtn.isHidden = liveListeningActive && (starterChipFeedback?.showsRecovery != true)
 
         if !liveListeningActive {
             scratchHintLabel.stringValue = loc.s("home.try.hint.inactive")
             scratchHintLabel.textColor = DevTypeTheme.statusOrange
             scratchField.placeholderString = loc.s("home.try.placeholder.inactive")
+        } else if let feedback = starterChipFeedback {
+            scratchHintLabel.stringValue = feedback.message
+            scratchHintLabel.textColor = DevTypeTheme.statusOrange
+            if let selected = selectedStarterTrigger {
+                scratchField.placeholderString = loc.s("home.try.placeholder.single", selected)
+            } else if starters.isEmpty {
+                scratchField.placeholderString = loc.s("home.try.placeholder")
+            } else {
+                let triggerList = starters.map(\.triggerKeyword).joined(separator: ", ")
+                scratchField.placeholderString = loc.s("home.try.placeholder.triggers", triggerList)
+            }
         } else if starters.isEmpty {
             scratchHintLabel.stringValue = loc.s("home.try.hint")
             scratchHintLabel.textColor = DevTypeTheme.textSecondary
