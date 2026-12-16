@@ -797,7 +797,10 @@ private final class AIPreviewController: NSViewController {
     /// and picking a tone silently discarded whatever the user had typed.
     private var toneInstruction: String?
     private var customInstructions: String? {
-        AIActionSelection.merged([authoredInstructions, toneInstruction])
+        guard kind == .custom else {
+            return AIActionSelection.merged([toneInstruction])
+        }
+        return AIActionSelection.merged([authoredInstructions, toneInstruction])
     }
     private let loc: LocalizationManager
     private let isCurrent: () -> Bool
@@ -1441,6 +1444,9 @@ private final class AIPreviewController: NSViewController {
         guard kindPopup != nil else { return }
         kindPopup.removeAllItems()
         var availableKinds = AITransformKind.palette(modelAvailable: modelAvailable)
+        if authoredInstructions != nil, !availableKinds.contains(.custom) {
+            availableKinds.insert(.custom, at: 0)
+        }
         if !availableKinds.contains(kind) {
             availableKinds.insert(kind, at: 0)
         }
@@ -2040,14 +2046,14 @@ private final class AIPreviewController: NSViewController {
         }
     }
 
-    /// Whether ⌘C should copy a selection rather than the whole result. In side-by-side mode
-    /// that is the selection of the pane that has focus — the one the text system's copy
-    /// would read — not any pane's: a stale selection left in the other pane must not turn
-    /// ⌘C into a copy of nothing. In unified hunk-list mode there is no partial text selection.
+    /// Whether ⌘C should copy a selection rather than the whole result. Only the text view
+    /// that holds focus — the one the text system's copy would read — can block "copy all":
+    /// a stale selection left in an unfocused pane must not turn ⌘C into a copy of nothing.
+    /// In unified hunk-list mode there is no partial text selection.
     private var hasActiveTextSelection: Bool {
+        let responder = view.window?.firstResponder
         if showingDiff {
             guard diffMode == .split else { return false }
-            let responder = view.window?.firstResponder
             if responder === originalTextView {
                 return originalTextView.selectedRange().length > 0
             }
@@ -2056,7 +2062,7 @@ private final class AIPreviewController: NSViewController {
             }
             return false
         }
-        return textView.selectedRange().length > 0
+        return responder === textView && textView.selectedRange().length > 0
     }
 
     private func isResultPane(_ responder: NSResponder?) -> Bool {

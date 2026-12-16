@@ -162,6 +162,24 @@
       "baseline_ms": 0.01,
       "ceiling_ms": 30.0
     },
+    "markdown.docs_corpus_preview_41": {
+      "suite": "MarkdownCompilerBenchmarkTests",
+      "baseline_ms": 59.0,
+      "ceiling_ms": 2000.0,
+      "provenance": "Measured 2026-12-15 against #355's swift-markdown compiler: release build (-c release -enable-testing -DDEBUG, as run-benchmarks.sh), DEVTYPE_BENCH=1, Apple Silicon dev host under heavy load (1-min load 20-37 on 18 cores, memory in swap); worst of 3 runs (53.2-58.6 ms, 42 docs)."
+    },
+    "markdown.large_doc_preview": {
+      "suite": "MarkdownCompilerBenchmarkTests",
+      "baseline_ms": 12.2,
+      "ceiling_ms": 250.0,
+      "provenance": "Measured 2026-12-15 against #355's swift-markdown compiler: release build (-c release -enable-testing -DDEBUG, as run-benchmarks.sh), DEVTYPE_BENCH=1, Apple Silicon dev host under heavy load (1-min load 20-37 on 18 cores, memory in swap); worst of 3 runs (11.4-12.1 ms)."
+    },
+    "markdown.single_doc_compile": {
+      "suite": "MarkdownCompilerBenchmarkTests",
+      "baseline_ms": 0.52,
+      "ceiling_ms": 25.0,
+      "provenance": "Measured 2026-12-15 against #355's swift-markdown compiler: release build (-c release -enable-testing -DDEBUG, as run-benchmarks.sh), DEVTYPE_BENCH=1, Apple Silicon dev host under heavy load (1-min load 20-37 on 18 cores, memory in swap); worst of 3 runs (0.34-0.52 ms; below the 1.0 ms noise floor)."
+    },
     "palette.q1_narrowing_2000": {
       "suite": "PaletteSearchBenchmarkTests",
       "baseline_ms": 25.0,

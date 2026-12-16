@@ -137,6 +137,7 @@ enum SnippetEditorSheet {
                 MacroPalettePanel.dismiss()
                 FillInBuilderSheet.dismiss()
                 controller?.stopAuditionSpeechIfNeeded()
+                controller?.tearDownMarkdownPreview()
             },
             initialFocus: {
                 controller.focusInitialField()
@@ -213,8 +214,8 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
     var markdownBarHeightConstraint: NSLayoutConstraint?
     var markdownFormatButtons: [MarkdownIconButton] = []
     weak var markdownPreviewToggle: MarkdownPreviewToggleButton?
-    let markdownPreviewView = FormMultilineTextView()
-    weak var markdownPreviewScroll: NSScrollView?
+    let markdownPreviewController = MarkdownPreviewWebController()
+    var markdownPreviewView: NSView { markdownPreviewController.containerView }
     var isMarkdownPreviewActive = false
     let errorLabel = DevTypeTheme.makeLabel("", style: .caption2, weight: .medium, color: DevTypeTheme.accentBright, wrapping: true)
     let bodyErrorLabel = DevTypeTheme.makeLabel("", style: .micro, weight: .medium, color: DevTypeTheme.accentBright, wrapping: true)
@@ -1022,7 +1023,18 @@ final class SnippetEditorController: NSViewController, NSTextViewDelegate, NSTex
         chipsScrollHeightConstraint?.constant = rowHeight + SnippetEditorSheet.chipScrollerBand
         if !(plainChip?.isOn ?? true) {
             markdownBarHeightConstraint?.constant = max(28, snapshot.scaled(28))
+            if isMarkdownPreviewActive {
+                markdownPreviewController.updateAppearance(
+                    isDarkMode: isDarkPreviewAppearance,
+                    fontSize: snapshot.font(for: .callout).pointSize
+                )
+            }
         }
+    }
+
+    override func viewWillDisappear() {
+        super.viewWillDisappear()
+        tearDownMarkdownPreview()
     }
 
     /// Rebuilds the explicit closed key-view loop in reading order across all currently

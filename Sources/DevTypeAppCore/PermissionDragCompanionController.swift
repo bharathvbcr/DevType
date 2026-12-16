@@ -15,11 +15,7 @@ final class PermissionDragCompanionController {
     static let defaultPollInterval: TimeInterval = 1.0
     static let defaultAutoDismissDelay: TimeInterval = 1.2
 
-    enum BundleState: Equatable {
-        case installedAtPreferredPath
-        case relocatedAppBundle
-        case unpackaged
-    }
+    typealias BundleState = BundleInstallState
 
     private final class CompanionPanel: NSPanel {
         var cancelHandler: (() -> Void)?
@@ -59,6 +55,7 @@ final class PermissionDragCompanionController {
     private let visibleFrameProvider: () -> NSRect?
     private let keyViewLoopCoordinator = KeyViewLoopCoordinator()
     var onPermissionGranted: ((PermissionKind, PermissionSnapshot) -> Void)?
+    var onDismissed: (() -> Void)?
 
     private var panel: NSPanel?
     private var glassContainer: GlassContainerView?
@@ -134,11 +131,11 @@ final class PermissionDragCompanionController {
     /// Classifies the running bundle into an installed `.app` under `/Applications` or
     /// `~/Applications` (including subfolders), a packaged `.app` running from another path
     /// (DMG, Downloads, `.build`, etc.), or an unpackaged binary.
-    static func classifyBundleState(isPackaged: Bool, bundlePath: String) -> BundleState {
-        guard isPackaged else { return .unpackaged }
-        return ProcessIdentity.isInstalledAtPreferredPath(bundlePath: bundlePath)
-            ? .installedAtPreferredPath
-            : .relocatedAppBundle
+    static func classifyBundleState(isPackaged: Bool, bundlePath: String) -> BundleInstallState {
+        ProcessIdentity.classifyBundleInstallState(
+            isPackaged: isPackaged,
+            bundlePath: bundlePath
+        )
     }
 
     /// True only for Accessibility or Input Monitoring when that permission is still missing.
@@ -253,6 +250,7 @@ final class PermissionDragCompanionController {
         revealButton = nil
         copyPathButton = nil
         activePanel.close()
+        onDismissed?()
     }
 
     /// Re-renders visible copy when the app language changes.
@@ -262,11 +260,16 @@ final class PermissionDragCompanionController {
         resizeAndPosition(activePanel)
     }
 
-    /// Polls `PermissionProbe` once and transitions to granted + auto-dismiss when allowed.
-    func pollPermissionsOnce() {
-        guard panel != nil, let kind = targetKind, !isGranted else { return }
-        let snapshot = probe()
-        guard Self.isGranted(kind: kind, snapshot: snapshot) else { return }
+    /// Transitions an active companion panel to the granted confirmation state and schedules
+    /// auto-dismiss without cancelling the green confirmation or VoiceOver announcement.
+    @discardableResult
+    func completeGrant(
+        for kind: PermissionKind,
+        snapshot: PermissionSnapshot,
+        notifyGrantObserver: Bool = false
+    ) -> Bool {
+        guard panel != nil, targetKind == kind, !isGranted else { return false }
+        guard Self.isGranted(kind: kind, snapshot: snapshot) else { return false }
 
         isGranted = true
         stopPolling()
@@ -275,8 +278,18 @@ final class PermissionDragCompanionController {
             resizeAndPosition(activePanel)
         }
         announcementCoordinator.announceImmediate(grantedStatusText(for: kind))
-        onPermissionGranted?(kind, snapshot)
+        if notifyGrantObserver {
+            onPermissionGranted?(kind, snapshot)
+        }
         scheduleAutoDismiss()
+        return true
+    }
+
+    /// Polls `PermissionProbe` once and transitions to granted + auto-dismiss when allowed.
+    func pollPermissionsOnce() {
+        guard panel != nil, let kind = targetKind, !isGranted else { return }
+        let snapshot = probe()
+        _ = completeGrant(for: kind, snapshot: snapshot, notifyGrantObserver: true)
     }
 
     // MARK: - Panel Construction

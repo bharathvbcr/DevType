@@ -160,6 +160,18 @@
 "onboarding.welcome.title" = "환영합니다";
 "onboarding.welcome.body" = "DevType가 스니펫을 안정적으로 확장하려면 세 가지 macOS 권한을 사용합니다. 키보드 감지(입력 모니터링), 텍스트 대체(손쉬운 사용), 그리고 선택 사항인 터미널 및 커서 지원(이벤트 전송)입니다.\n\n요청을 누르면 macOS 권한 프롬프트가 표시됩니다. 설정 열기는 시스템 설정의 해당 페이지로 바로 이동합니다.";
 "onboarding.welcome.ok" = "DevType 설정 준비가 완료되었습니다. 계속을 눌러 시작하세요.";
+"onboarding.welcome.relocated" = "DevType가 응용 프로그램 폴더 외부에서 실행 중입니다. 안정적인 권한 유지를 위해 응용 프로그램 폴더로 이동 후 다시 실행하거나, 계속을 눌러 먼저 설정을 진행하세요.";
+"onboarding.welcome.moveToApplications" = "응용 프로그램으로 이동 후 다시 실행";
+"onboarding.welcome.movingToApplications" = "응용 프로그램으로 이동 중…";
+"onboarding.welcome.replaceAlert.title" = "기존 DevType을 교체할까요?";
+"onboarding.welcome.replaceAlert.message" = "%@에 이미 DevType 사본이 있습니다. 현재 사본으로 교체하고 다시 실행할까요?";
+"onboarding.welcome.replaceAlert.confirm" = "교체 후 다시 실행";
+"onboarding.welcome.replaceAlert.cancel" = "취소";
+"onboarding.welcome.relocateCancelled" = "이동이 취소되었습니다. Finder에서 보기 버튼으로 직접 이동하거나 계속을 누르세요.";
+"onboarding.welcome.relocateFailed.runningDestination" = "%@ 사본이 현재 실행 중이라 교체할 수 없습니다. 먼저 종료하거나 Finder에서 이 사본을 확인하세요.";
+"onboarding.welcome.relocateFailed.noWritableDestination" = "/Applications 및 ~/Applications에 쓸 수 없습니다. Finder에서 보기 버튼으로 직접 이동하거나 계속을 누르세요.";
+"onboarding.welcome.relocateFailed.generic" = "DevType을 응용 프로그램 폴더로 이동하지 못했습니다(%@). Finder에서 보기 버튼으로 직접 이동하거나 계속을 누르세요.";
+"onboarding.welcome.relocateRelaunchFailed" = "DevType을 %@에 설치했지만 자동 다시 실행에 실패했습니다. 현재 앱을 종료하고 Finder에서 설치된 앱을 여세요.";
 "onboarding.welcome.unpackaged" = "DevType가 /Applications/DevType.app 외부에서 실행 중입니다. 안정적인 권한 유지를 위해 응용 프로그램 폴더로 이동하는 것이 좋습니다. 계속 진행할 수는 있습니다.";
 "onboarding.welcome.siblings" = "다른 DevType 사본이 실행 중입니다. macOS 권한이 이 앱에 적용되도록 다른 사본을 종료하세요. 계속 진행할 수는 있습니다.";
 "onboarding.im.title" = "키보드 감지";
@@ -268,6 +280,7 @@
 "permission.identity.appPath" = "앱 경로: %@";
 "permission.identity.cdHash" = "CDHash: %@";
 "permission.identity.unpackaged" = "이 프로세스는 패키지된 .app이 아닙니다(%@). 종료한 뒤 %@를 여세요(또는 package + ./Scripts/install-app.sh 실행). 그래야 TCC에 %@가 표시됩니다.";
+"permission.identity.relocated" = "DevType가 %@에서 실행 중입니다(권장: %@). macOS 권한이 안정적으로 유지되도록 DevType.app을 /Applications 또는 ~/Applications로 이동한 뒤 다시 실행하세요.";
 "permission.identity.duplicate" = "다른 DevType 사본이 실행 중입니다. 설정 토글이 이 식별 정보에 적용되도록 해당 사본을 종료하세요:\n• %@";
 "permission.identity.settingsMismatch.intro" = "설정에서 DevType가 활성화되어 있지만 아래의 수신/AX/전송이 거부됨이면 다른 DevType 사본을 활성화한 것입니다.";
 "permission.identity.settingsMismatch.action" = "다른 DevType 항목(목록에 있으면 %@ 포함)을 제거하고 이 경로에서 요청을 누른 뒤 정확한 항목을 활성화하고 다시 실행하세요.";

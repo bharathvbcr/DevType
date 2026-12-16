@@ -18,6 +18,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var secretClipboardObserverToken: UUID?
     var secretAccessCoordinator: SecretAccessCoordinator = .shared
     var secretVaultAccessibilityCoordinator: SecretVaultAccessibilityCoordinator = .shared
+    var secretVaultOperationCoordinator: SecretVaultOperationCoordinator = .shared
     var nestedResolverCache: (revision: UInt64, resolver: NestedSnippetResolver)?
     var snippetWindowController: NSWindowController?
     var snippetManagerRenderedLanguage: AppLanguage?
@@ -245,6 +246,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         DevLogMirror.shared.start()
         startResourceGovernance()
 
+        let automaticRollback = UpdateInstaller.reconcileAutomaticRollbackIfNeeded()
+
         // Confirm clean launch after an in-app update swap (keeps the rollback backup available).
         UpdateInstaller.confirmCleanLaunch()
 
@@ -346,6 +349,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
         presentOnboardingOrRecoveryIfNeeded()
         DispatchQueue.main.async { [weak self] in
+            if let automaticRollback {
+                MainActor.assumeIsolated {
+                    UpdateFlow.presentAutomaticRollbackNotice(automaticRollback)
+                }
+            }
             self?.presentCrashReporterIfNeeded()
         }
         warnIfCompetitorExpandersRunning()
@@ -437,6 +445,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             AsyncOperationCenter.shared.cancelAll()
         }
         DevTypeLog.app.info("[App] terminate — usage stats flushed")
+        UpdateInstaller.noteCleanTermination()
         UncleanExitSentinel.noteCleanTermination()
     }
 

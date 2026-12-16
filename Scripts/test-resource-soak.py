@@ -261,7 +261,7 @@ class ResourceSoakWorkflowContractTests(unittest.TestCase):
         self.assertIn("vars.RESOURCE_SOAK_RUNNER == 'true'", release_yml)
         self.assertIn("uses: ./.github/workflows/resource-soak.yml", release_yml)
         release_job = release_yml.split("\n  release:\n", 1)[1]
-        self.assertIn("needs: [ci, baseline-benchmark, resource-soak]", release_job)
+        self.assertIn("needs: [ci, baseline-benchmark, resource-soak, ai-eval]", release_job)
         self.assertIn(
             "(needs.resource-soak.result == 'success' || needs.resource-soak.result == 'skipped')",
             release_job,

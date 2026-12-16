@@ -9,16 +9,122 @@ import XCTest
 /// DEVTYPE_BENCH=1 swift test -c release -Xswiftc -enable-testing -Xswiftc -DDEBUG --filter 'AITransformBenchmarkTests'
 /// ```
 ///
+/// Emits structured `DEVTYPE_BENCH_RESULT <json>` metrics for `Scripts/run-benchmarks.sh` and
+/// gates each metric against committed baseline targets and regression percentages in
+/// `Eval/baseline.json`.
+///
 /// Skips cleanly when `DEVTYPE_BENCH` is unset, `DEVTYPE_SKIP_LIVE_AI=1`, `FoundationModels` is
 /// unavailable at compile time, the OS is below macOS 26, the model is unavailable, or macOS
 /// defers the request for system state (`.deferredBySystem`).
 final class AITransformBenchmarkTests: XCTestCase {
 
-    /// Generous release-build ceilings (~10x expected single-shot latency on Apple Silicon)
-    /// to catch severe prefill/retry regressions without flaking on thermal variance.
-    private static let singleShotTTFTCeilingMs: Double = 15_000
-    private static let singleShotTotalCeilingMs: Double = 30_000
-    private static let multiLineTotalCeilingMs: Double = 60_000
+    private struct LatencyBaselineEntry: Decodable {
+        let baselineMs: Double
+        let maxRegressionPercent: Double
+        let ceilingMs: Double?
+        /// False for a provisional (unmeasured) baseline: only `ceilingMs` is enforced.
+        var enforcesRegression = true
+
+        private enum CodingKeys: String, CodingKey {
+            case baselineMs, maxRegressionPercent, ceilingMs
+        }
+
+        init(baselineMs: Double, maxRegressionPercent: Double, ceilingMs: Double?, enforcesRegression: Bool = true) {
+            self.baselineMs = baselineMs
+            self.maxRegressionPercent = maxRegressionPercent
+            self.ceilingMs = ceilingMs
+            self.enforcesRegression = enforcesRegression
+        }
+
+        var maxAllowedMs: Double {
+            let regressionCeiling = baselineMs * (1.0 + max(0.0, maxRegressionPercent) / 100.0)
+            if let ceilingMs {
+                return enforcesRegression ? min(regressionCeiling, ceilingMs) : ceilingMs
+            }
+            return regressionCeiling
+        }
+    }
+
+    private struct BaselineProvenanceDocument: Decodable {
+        let provisional: Bool?
+    }
+
+    private struct BaselineDocument: Decodable {
+        let provenance: BaselineProvenanceDocument?
+        let latencyBenchmarks: [String: LatencyBaselineEntry]?
+    }
+
+    private static let suiteName = "AITransformBenchmarkTests"
+
+    /// Used only when Eval/baseline.json is missing or unreadable: no measured numbers back
+    /// these, so they gate on main's previous absolute ceilings (15 s / 30 s / 60 s) only.
+    private static let fallbackBaselines: [String: LatencyBaselineEntry] = [
+        "ai_transform.single_shot_cold_ttft": LatencyBaselineEntry(
+            baselineMs: 1_200.0,
+            maxRegressionPercent: 35.0,
+            ceilingMs: 15_000.0,
+            enforcesRegression: false
+        ),
+        "ai_transform.single_shot_cold_total": LatencyBaselineEntry(
+            baselineMs: 2_400.0,
+            maxRegressionPercent: 35.0,
+            ceilingMs: 30_000.0,
+            enforcesRegression: false
+        ),
+        "ai_transform.single_shot_prewarmed_ttft": LatencyBaselineEntry(
+            baselineMs: 800.0,
+            maxRegressionPercent: 35.0,
+            ceilingMs: 15_000.0,
+            enforcesRegression: false
+        ),
+        "ai_transform.single_shot_prewarmed_total": LatencyBaselineEntry(
+            baselineMs: 1_800.0,
+            maxRegressionPercent: 35.0,
+            ceilingMs: 30_000.0,
+            enforcesRegression: false
+        ),
+        "ai_transform.multiline_proofread_total": LatencyBaselineEntry(
+            baselineMs: 4_500.0,
+            maxRegressionPercent: 40.0,
+            ceilingMs: 60_000.0,
+            enforcesRegression: false
+        )
+    ]
+
+    private static func loadLatencyBaselines() -> [String: LatencyBaselineEntry] {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let baselineURL = repoRoot.appendingPathComponent("Eval/baseline.json")
+        guard let data = try? Data(contentsOf: baselineURL),
+              let doc = try? JSONDecoder().decode(BaselineDocument.self, from: data),
+              let configured = doc.latencyBenchmarks,
+              !configured.isEmpty else {
+            return fallbackBaselines
+        }
+        guard doc.provenance?.provisional == true else { return configured }
+        return configured.mapValues { entry in
+            LatencyBaselineEntry(
+                baselineMs: entry.baselineMs,
+                maxRegressionPercent: entry.maxRegressionPercent,
+                ceilingMs: entry.ceilingMs,
+                enforcesRegression: false
+            )
+        }
+    }
+
+    private static func baselineEntry(
+        for metricID: String,
+        in baselines: [String: LatencyBaselineEntry]
+    ) -> LatencyBaselineEntry {
+        baselines[metricID] ?? fallbackBaselines[metricID] ?? LatencyBaselineEntry(
+            baselineMs: 1_500.0,
+            maxRegressionPercent: 35.0,
+            ceilingMs: 60_000.0,
+            enforcesRegression: false
+        )
+    }
 
     private func requireBenchAndLiveModel() throws {
         try BenchmarkGate.requireBenchMode()
@@ -86,6 +192,12 @@ final class AITransformBenchmarkTests: XCTestCase {
         #if canImport(FoundationModels)
         guard #available(macOS 26.0, *) else { return }
 
+        let baselines = Self.loadLatencyBaselines()
+        let coldTTFTBaseline = Self.baselineEntry(for: "ai_transform.single_shot_cold_ttft", in: baselines)
+        let coldTotalBaseline = Self.baselineEntry(for: "ai_transform.single_shot_cold_total", in: baselines)
+        let warmTTFTBaseline = Self.baselineEntry(for: "ai_transform.single_shot_prewarmed_ttft", in: baselines)
+        let warmTotalBaseline = Self.baselineEntry(for: "ai_transform.single_shot_prewarmed_total", in: baselines)
+
         let input = "Can you send me teh report by tommorow morning? its urgent."
         let rounds = 3
         var bestColdTTFTMs = Double.infinity
@@ -124,68 +236,59 @@ final class AITransformBenchmarkTests: XCTestCase {
             bestPrewarmedTotalMs = min(bestPrewarmedTotalMs, Double(warm.run.elapsedMilliseconds))
         }
 
-        print(String(
-            format: "  AI single-shot cold      ttft %7.1f ms  total %7.1f ms (ceilings %.0f / %.0f ms)",
-            bestColdTTFTMs,
-            bestColdTotalMs,
-            Self.singleShotTTFTCeilingMs,
-            Self.singleShotTotalCeilingMs
-        ))
-        print(String(
-            format: "  AI single-shot prewarmed ttft %7.1f ms  total %7.1f ms (ceilings %.0f / %.0f ms)",
-            bestPrewarmedTTFTMs,
-            bestPrewarmedTotalMs,
-            Self.singleShotTTFTCeilingMs,
-            Self.singleShotTotalCeilingMs
-        ))
-
-        let coldTTFTVerdict = BenchmarkGate.verdict(
+        BenchmarkGate.recordMetric(
+            id: "ai_transform.single_shot_cold_ttft",
+            suite: Self.suiteName,
             measuredMs: bestColdTTFTMs,
-            ceilingMs: Self.singleShotTTFTCeilingMs
+            ceilingMs: coldTTFTBaseline.maxAllowedMs,
+            label: "AI single-shot cold TTFT"
         )
-        if !coldTTFTVerdict.passed {
-            XCTFail(String(
-                format: "Cold single-shot TTFT %.1f ms exceeds ceiling %.0f ms",
-                bestColdTTFTMs,
-                Self.singleShotTTFTCeilingMs
-            ))
-        }
-
-        let coldTotalVerdict = BenchmarkGate.verdict(
+        BenchmarkGate.recordMetric(
+            id: "ai_transform.single_shot_cold_total",
+            suite: Self.suiteName,
             measuredMs: bestColdTotalMs,
-            ceilingMs: Self.singleShotTotalCeilingMs
+            ceilingMs: coldTotalBaseline.maxAllowedMs,
+            label: "AI single-shot cold total"
         )
-        if !coldTotalVerdict.passed {
-            XCTFail(String(
-                format: "Cold single-shot total %.1f ms exceeds ceiling %.0f ms",
-                bestColdTotalMs,
-                Self.singleShotTotalCeilingMs
-            ))
-        }
-
-        let warmTTFTVerdict = BenchmarkGate.verdict(
+        BenchmarkGate.recordMetric(
+            id: "ai_transform.single_shot_prewarmed_ttft",
+            suite: Self.suiteName,
             measuredMs: bestPrewarmedTTFTMs,
-            ceilingMs: Self.singleShotTTFTCeilingMs
+            ceilingMs: warmTTFTBaseline.maxAllowedMs,
+            label: "AI single-shot prewarmed TTFT",
+            comparisonMs: bestColdTTFTMs,
+            speedup: bestPrewarmedTTFTMs > 0 ? bestColdTTFTMs / bestPrewarmedTTFTMs : nil
         )
-        if !warmTTFTVerdict.passed {
-            XCTFail(String(
-                format: "Prewarmed single-shot TTFT %.1f ms exceeds ceiling %.0f ms",
-                bestPrewarmedTTFTMs,
-                Self.singleShotTTFTCeilingMs
-            ))
-        }
-
-        let warmTotalVerdict = BenchmarkGate.verdict(
+        BenchmarkGate.recordMetric(
+            id: "ai_transform.single_shot_prewarmed_total",
+            suite: Self.suiteName,
             measuredMs: bestPrewarmedTotalMs,
-            ceilingMs: Self.singleShotTotalCeilingMs
+            ceilingMs: warmTotalBaseline.maxAllowedMs,
+            label: "AI single-shot prewarmed total",
+            comparisonMs: bestColdTotalMs,
+            speedup: bestPrewarmedTotalMs > 0 ? bestColdTotalMs / bestPrewarmedTotalMs : nil
         )
-        if !warmTotalVerdict.passed {
-            XCTFail(String(
-                format: "Prewarmed single-shot total %.1f ms exceeds ceiling %.0f ms",
-                bestPrewarmedTotalMs,
-                Self.singleShotTotalCeilingMs
-            ))
-        }
+
+        assertWithinBaseline(
+            name: "Cold single-shot TTFT",
+            measuredMs: bestColdTTFTMs,
+            baseline: coldTTFTBaseline
+        )
+        assertWithinBaseline(
+            name: "Cold single-shot total",
+            measuredMs: bestColdTotalMs,
+            baseline: coldTotalBaseline
+        )
+        assertWithinBaseline(
+            name: "Prewarmed single-shot TTFT",
+            measuredMs: bestPrewarmedTTFTMs,
+            baseline: warmTTFTBaseline
+        )
+        assertWithinBaseline(
+            name: "Prewarmed single-shot total",
+            measuredMs: bestPrewarmedTotalMs,
+            baseline: warmTotalBaseline
+        )
         #endif
     }
 
@@ -195,6 +298,9 @@ final class AITransformBenchmarkTests: XCTestCase {
         try requireBenchAndLiveModel()
         #if canImport(FoundationModels)
         guard #available(macOS 26.0, *) else { return }
+
+        let baselines = Self.loadLatencyBaselines()
+        let multiLineBaseline = Self.baselineEntry(for: "ai_transform.multiline_proofread_total", in: baselines)
 
         let input = "first paragrah has a typo.\n\n\nsecond one to.\nand a third line here"
         let rounds = 2
@@ -226,26 +332,50 @@ final class AITransformBenchmarkTests: XCTestCase {
         let run = try XCTUnwrap(observedRun)
         let lineRepairLabel: NSString = run.usedLineRepair ? "true" : "false"
         print(String(
-            format: "  AI multi-line proofread  total %7.1f ms  calls=%d retries=%d chunks=%d lineRepair=%@ (ceiling %.0f ms)",
+            format: "  AI multi-line proofread  total %7.1f ms  calls=%d retries=%d chunks=%d lineRepair=%@ (baseline %.0f ms +%.0f%%)",
             bestTotalMs,
             run.generationCalls,
             run.policyRetries,
             run.chunkCount,
             lineRepairLabel,
-            Self.multiLineTotalCeilingMs
+            multiLineBaseline.baselineMs,
+            multiLineBaseline.maxRegressionPercent
         ))
 
-        let verdict = BenchmarkGate.verdict(
+        BenchmarkGate.recordMetric(
+            id: "ai_transform.multiline_proofread_total",
+            suite: Self.suiteName,
             measuredMs: bestTotalMs,
-            ceilingMs: Self.multiLineTotalCeilingMs
+            ceilingMs: multiLineBaseline.maxAllowedMs,
+            label: "AI multi-line proofread total"
+        )
+
+        assertWithinBaseline(
+            name: "Multi-line proofread",
+            measuredMs: bestTotalMs,
+            baseline: multiLineBaseline
+        )
+        #endif
+    }
+
+    private func assertWithinBaseline(
+        name: String,
+        measuredMs: Double,
+        baseline: LatencyBaselineEntry
+    ) {
+        let verdict = BenchmarkGate.verdict(
+            measuredMs: measuredMs,
+            ceilingMs: baseline.maxAllowedMs
         )
         if !verdict.passed {
             XCTFail(String(
-                format: "Multi-line proofread %.1f ms exceeds ceiling %.0f ms",
-                bestTotalMs,
-                Self.multiLineTotalCeilingMs
+                format: "%@ %.1f ms exceeds baseline ceiling %.1f ms (baseline %.1f ms + %.0f%%)",
+                name,
+                measuredMs,
+                baseline.maxAllowedMs,
+                baseline.baselineMs,
+                baseline.maxRegressionPercent
             ))
         }
-        #endif
     }
 }

@@ -619,7 +619,7 @@ final class SecretVaultAccessibilityCoordinatorTests: XCTestCase {
             announcementCoordinator: voCoordinator
         )
 
-        var completeBiometry: ((Bool) -> Void)?
+        var completeBiometry: ((SecretPreferences.BiometryChangeResult) -> Void)?
         var exportStateChange: ((SecretVaultOperationCoordinator.State) -> Void)?
         var exportFinish: (() -> Void)?
         var restoreFinish: (() -> Void)?
@@ -656,7 +656,7 @@ final class SecretVaultAccessibilityCoordinatorTests: XCTestCase {
             announced.map(\.0),
             [LocalizationManager.shared.s("secrets.vault.busy.authorizingBiometry")]
         )
-        completeBiometry?(true)
+        completeBiometry?(SecretPreferences.BiometryChangeResult(inForce: true, outcome: .authorized))
         XCTAssertEqual(announced.count, 1, "Returning to .idle must not announce")
 
         // Export: .idle -> .authorizing(.exportVault) -> .running(.exportVault) -> .idle

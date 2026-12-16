@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'self'">
+  <title>DevType Markdown Preview</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: transparent;
+      --fg: #1d1d1f;
+      --fg-muted: #6e6e73;
+      --border: rgba(0, 0, 0, 0.14);
+      --code-bg: rgba(0, 0, 0, 0.055);
+      --table-header-bg: rgba(0, 0, 0, 0.045);
+      --table-stripe-bg: rgba(0, 0, 0, 0.02);
+      --quote-border: rgba(220, 38, 38, 0.55);
+      --accent: #0066cc;
+      --warn-bg: rgba(245, 158, 11, 0.12);
+      --warn-border: rgba(245, 158, 11, 0.42);
+      --warn-fg: #92400e;
+      --font-size: 13px;
+    }
+
+    body.theme-dark {
+      --fg: #f5f5f7;
+      --fg-muted: #a1a1a6;
+      --border: rgba(255, 255, 255, 0.16);
+      --code-bg: rgba(255, 255, 255, 0.08);
+      --table-header-bg: rgba(255, 255, 255, 0.07);
+      --table-stripe-bg: rgba(255, 255, 255, 0.03);
+      --quote-border: rgba(248, 113, 113, 0.65);
+      --accent: #4da3ff;
+      --warn-bg: rgba(245, 158, 11, 0.16);
+      --warn-border: rgba(251, 191, 36, 0.45);
+      --warn-fg: #fcd34d;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+      font-size: var(--font-size);
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+      overflow-wrap: break-word;
+    }
+
+    #preview-root {
+      padding: 8px 10px 12px;
+    }
+
+    #preview-root > :first-child {
+      margin-top: 0;
+    }
+
+    #preview-root > :last-child {
+      margin-bottom: 0;
+    }
+
+    h1, h2, h3, h4, h5, h6 {
+      margin: 14px 0 6px;
+      font-weight: 700;
+      line-height: 1.25;
+      color: var(--fg);
+    }
+
+    h1 { font-size: 1.45em; border-bottom: 1px solid var(--border); padding-bottom: 4px; }
+    h2 { font-size: 1.25em; border-bottom: 1px solid var(--border); padding-bottom: 3px; }
+    h3 { font-size: 1.12em; }
+    h4 { font-size: 1.02em; }
+    h5 { font-size: 0.94em; }
+    h6 { font-size: 0.88em; color: var(--fg-muted); }
+
+    p {
+      margin: 0 0 8px;
+    }
+
+    a[href] {
+      color: var(--accent);
+      text-decoration: underline;
+    }
+
+    code {
+      font-family: "SF Mono", ui-monospace, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.92em;
+      background: var(--code-bg);
+      padding: 1px 4px;
+      border-radius: 4px;
+    }
+
+    pre {
+      margin: 8px 0;
+      padding: 8px 10px;
+      background: var(--code-bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      overflow-x: auto;
+    }
+
+    pre code {
+      background: transparent;
+      padding: 0;
+      border-radius: 0;
+      font-size: 0.9em;
+      line-height: 1.45;
+      white-space: pre;
+    }
+
+    ul, ol {
+      margin: 6px 0 8px;
+      padding-left: 20px;
+    }
+
+    li {
+      margin: 2px 0;
+    }
+
+    li.task-list-item {
+      list-style: none;
+      margin-left: -18px;
+    }
+
+    li.task-list-item input[type="checkbox"] {
+      margin-right: 6px;
+      vertical-align: middle;
+    }
+
+    blockquote {
+      margin: 8px 0;
+      padding: 2px 0 2px 12px;
+      border-left: 3px solid var(--quote-border);
+      color: var(--fg-muted);
+    }
+
+    hr {
+      border: 0;
+      border-top: 1px solid var(--border);
+      margin: 12px 0;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 8px 0;
+      font-size: 0.95em;
+    }
+
+    th, td {
+      border: 1px solid var(--border);
+      padding: 5px 8px;
+      text-align: left;
+      vertical-align: top;
+    }
+
+    th[align="center"], td[align="center"] { text-align: center; }
+    th[align="right"], td[align="right"] { text-align: right; }
+
+    thead th {
+      background: var(--table-header-bg);
+      font-weight: 600;
+    }
+
+    tbody tr:nth-child(even) {
+      background: var(--table-stripe-bg);
+    }
+
+    .mermaid-diagram {
+      margin: 8px 0;
+      padding: 8px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--code-bg);
+      overflow-x: auto;
+    }
+
+    .mermaid-diagram svg {
+      max-width: 100%;
+      height: auto;
+      display: block;
+      margin: 0 auto;
+    }
+
+    .mermaid-fallback {
+      margin: 8px 0;
+      border: 1px solid var(--warn-border);
+      border-radius: 6px;
+      overflow: hidden;
+    }
+
+    .mermaid-error-banner {
+      padding: 5px 9px;
+      background: var(--warn-bg);
+      color: var(--warn-fg);
+      font-size: 0.85em;
+      font-weight: 500;
+      border-bottom: 1px solid var(--warn-border);
+    }
+
+    .mermaid-fallback pre {
+      margin: 0;
+      border: 0;
+      border-radius: 0;
+    }
+  </style>
+</head>
+<body class="theme-light">
+  <main id="preview-root" role="document"></main>
+  <script src="purify.min.js"></script>
+  <script src="mermaid.min.js"></script>
+  <script src="preview.js"></script>
+</body>
+</html>
