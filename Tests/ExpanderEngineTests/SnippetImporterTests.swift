@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import ExpanderEngine
 
@@ -331,19 +332,76 @@ final class SnippetImporterTests: XCTestCase {
         ImageAttachmentStore.maxImportedImageBytes = 16
         defer { ImageAttachmentStore.maxImportedImageBytes = savedLimit }
 
-        let result = try SnippetImporter.importFrom(teDir, imageStore: imageStore)
-        XCTAssertEqual(result.snippetCount, 1)
+        let richTextDir = try makeTempDir("te-picture-invalid-rich")
+        defer { removeTempDir(richTextDir) }
+        let result = try SnippetImporter.importFrom(
+            teDir,
+            imageStore: imageStore,
+            richTextStore: RichTextDocumentStore(directory: richTextDir)
+        )
+        // A picture that is not importable as an image is never dropped: with no RTFD payload
+        // to fall back to, it keeps main's plain-text downgrade (and its diagnostic).
+        XCTAssertEqual(result.snippetCount, 4)
         XCTAssertEqual(result.imageCount, 0)
-        XCTAssertEqual(result.groups.first?.snippets.map(\.triggerKeyword), [";ok"])
-        XCTAssertTrue(result.notes.contains(.imageMatchSkipped(3)))
+        XCTAssertEqual(
+            Set(result.groups.first?.snippets.map(\.triggerKeyword) ?? []),
+            Set([";ok", ";corrupt", ";missing", ";oversized"])
+        )
+        XCTAssertTrue(result.groups.first?.snippets.allSatisfy { $0.imagePath.isEmpty } ?? false)
+        XCTAssertFalse(result.diagnostics.contains { $0.severity == .skipped })
 
-        let skippedTriggers = result.diagnostics
-            .filter { $0.severity == .skipped && $0.reason == .imageMissingOrUnsupported }
+        let downgradedTriggers = result.diagnostics
+            .filter { $0.severity == .downgraded && $0.reason == .richTextDowngraded }
             .map(\.trigger)
-        XCTAssertEqual(Set(skippedTriggers), Set([";corrupt", ";missing", ";oversized"]))
+        XCTAssertEqual(Set(downgradedTriggers), Set([";corrupt", ";missing", ";oversized"]))
 
         let writtenFiles = (try? FileManager.default.contentsOfDirectory(atPath: imageStoreDir.path)) ?? []
         XCTAssertTrue(writtenFiles.isEmpty)
+    }
+
+    func testTextExpanderRTFDPictureFallsThroughToRichTextInsteadOfBeingSkipped() throws {
+        let teDir = try makeTempDir("te-picture-rtfd")
+        defer { removeTempDir(teDir) }
+        let imageStoreDir = try makeTempDir("te-picture-rtfd-images")
+        defer { removeTempDir(imageStoreDir) }
+        let richTextDir = try makeTempDir("te-picture-rtfd-rich")
+        defer { removeTempDir(richTextDir) }
+
+        // TextExpander stores pictures as RTFD in `richText`, not as raw image bytes.
+        let attachment = NSTextAttachment()
+        attachment.fileWrapper = FileWrapper(regularFileWithContents: try TestPNG.makePNGData())
+        attachment.fileWrapper?.preferredFilename = "picture.png"
+        let document = NSMutableAttributedString(attachment: attachment)
+        let rtfd = try XCTUnwrap(document.rtfd(
+            from: NSRange(location: 0, length: document.length),
+            documentAttributes: [:]
+        ))
+        try writeTEGroupPlist(
+            to: teDir,
+            fileName: "group_1.xml",
+            name: "Pictures",
+            snippets: [[
+                "uuidString": UUID().uuidString,
+                "abbreviation": ";logo",
+                "plainText": "",
+                "label": "Logo",
+                "snippetType": TEImporter.TESnippetType.picture.rawValue,
+                "richText": rtfd,
+                "abbreviationMode": 0
+            ]]
+        )
+
+        let result = try SnippetImporter.importFrom(
+            teDir,
+            imageStore: ImageAttachmentStore(directory: imageStoreDir),
+            richTextStore: RichTextDocumentStore(directory: richTextDir)
+        )
+        XCTAssertEqual(result.snippetCount, 1)
+        XCTAssertFalse(result.diagnostics.contains { $0.severity == .skipped })
+        let snippet = try XCTUnwrap(result.groups.first?.snippets.first)
+        XCTAssertEqual(snippet.triggerKeyword, ";logo")
+        XCTAssertEqual(snippet.contentFormat, .rtfd)
+        XCTAssertFalse(snippet.rtfdPath.isEmpty)
     }
 
     func testTextExpanderGroupAppScopeRulesParsing() throws {
