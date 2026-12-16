@@ -182,6 +182,8 @@
 "manager.group.delete.message.other" = "“%@”에 스니펫 %d개가 있습니다. 다른 그룹으로 옮기거나 모두 삭제할 수 있습니다.";
 "manager.group.delete.move" = "스니펫 이동";
 "manager.group.delete.last" = "라이브러리에 그룹을 하나 이상 유지해야 합니다.";
+"manager.group.reparent.tooLong.title" = "그룹을 이동할 수 없음";
+"manager.group.reparent.tooLong.message" = "이 그룹을 이동하면 “%1$@” 트리거가 %2$d자 제한을 초과합니다.";
 "manager.group.delete.all" = "모두 삭제";
 "manager.duplicate" = "복제";
 "manager.moveToGroup" = "그룹으로 이동";
@@ -252,6 +254,7 @@
 "groupeditor.scope.label" = "앱 범위";
 "groupeditor.scope.help" = "이 그룹의 모든 스니펫을 특정 앱으로 제한하거나 일부 앱에서 차단합니다. 각 스니펫의 범위와 함께 적용됩니다. 차단은 둘 중 하나라도 지정하면 적용되고, 제한은 양쪽 모두 허용해야 합니다.";
 "groupeditor.enabled" = "활성화";
+"groupeditor.includeInQuickSearch" = "인라인 검색에 포함";
 "groupeditor.expansionMode" = "기본 확장 모드";
 "groupeditor.expansionMode.immediate" = "즉시 확장";
 "groupeditor.expansionMode.keepDelimiter" = "구분자 유지";
@@ -268,6 +271,13 @@
 "groupeditor.save" = "그룹 저장";
 "groupeditor.error.emptyName" = "그룹 이름을 입력하세요.";
 "groupeditor.error.duplicate" = "“%@” 그룹이 이미 있습니다.";
+"groupeditor.triggerPrefix" = "트리거 접두사";
+"groupeditor.triggerPrefix.placeholder" = "예: :w.";
+"groupeditor.triggerSuffix" = "트리거 접미사";
+"groupeditor.triggerSuffix.placeholder" = "예: ;";
+"groupeditor.affixes.inheritedPreview" = "상속: %1$@  →  적용: %2$@";
+"groupeditor.affixes.effectivePreview" = "적용: %@";
+"groupeditor.error.affixTooLong" = "조합된 트리거 “%1$@”이(가) %2$d자 제한을 초과합니다.";
 "editor.delimiterMode" = "구분자 모드";
 "editor.delimiterMode.inherit" = "그룹 기본값 (%@)";
 "editor.delimiterMode.inherited" = "상속됨";
@@ -286,6 +296,8 @@
 "editor.propagateCase" = "트리거 대소문자 따르기";
 "editor.regex" = "정규식";
 "editor.regex.help" = "선형 시간 정규식으로 이 트리거를 일치시킵니다. (?P<name>...) 및 (?<name>...) 캡처를 지원하며, 일정한 저지연을 위해 전후방 탐색과 역참조는 비활성화됩니다.";
+"editor.ignoreGroupAffixes" = "그룹 접사 무시";
+"editor.ignoreGroupAffixes.help" = "그룹의 접두사 및 접미사를 상속하지 않고 이 스니펫의 원래 트리거로 확장합니다.";
 "editor.wordBoundary" = "단어 경계";
 "editor.wordBoundary.inert" = "이 트리거에는 적용되지 않습니다 — “%@”(으)로 시작하므로 입력하는 즉시 실행됩니다. 접두사가 이미 경계 역할을 합니다.";
 "editor.trigger.regexRule" = "선형 시간 정규식 트리거입니다. (?P<id>\\d+) 같은 이름 있는 그룹은 {{id}}로 확장됩니다.";
@@ -353,6 +365,7 @@
 "appscope.bundleID.placeholder" = "com.example.App";
 "appscope.bundleID.duplicate" = "이미 이 목록에 있습니다.";
 "appscope.chooseApp" = "앱 선택…";
+"applist.browseApplications" = "응용 프로그램 찾아보기…";
 "appscope.remove" = "제거";
 "appscope.chip.all" = "모든 앱";
 "appscope.chip.only.other" = "%d개 앱에서만";
@@ -771,6 +784,7 @@
 "script.error.timedOut" = "스크립트가 실행 시간 제한을 초과하여 중지되었습니다.";
 "script.error.nonZeroExit" = "스크립트가 오류로 종료되어 텍스트가 삽입되지 않았습니다.";
 "script.error.outputTooLarge" = "스크립트 출력이 허용된 최대 크기를 초과했습니다.";
+"script.error.inputTooLarge" = "입력 값이 스크립트에 전달할 수 있는 최대 크기를 초과했습니다.";
 "script.error.invalidUTF8" = "스크립트 출력이 올바른 UTF-8 텍스트가 아닙니다.";
 "script.auth.reason" = "\"%@\"의 실행 가능한 스크립트 승인";
 "script.approval.biometricReason" = "DevType 확장을 위해 이 셸 또는 스크립트 명령 승인";
@@ -825,3 +839,32 @@
 "manager.bulk.tags.noChanges" = "변경되는 스니펫이 없습니다.";
 "manager.bulk.tags.ax.add" = "추가할 태그";
 "manager.bulk.tags.ax.remove" = "제거할 태그";
+
+/* Inline Snippet Inspector */
+"inspector.title" = "인스펙터";
+"inspector.toggle" = "인스펙터 전환";
+"inspector.unsaved" = "저장되지 않음";
+"inspector.revert" = "되돌리기";
+"inspector.advancedEditor" = "고급 편집기…";
+"inspector.externalConflict" = "이 스니펫이 다른 곳에서 변경되었습니다. 저장하여 덮어쓰거나 최신 버전을 다시 불러오세요.";
+"inspector.reload" = "다시 불러오기";
+"inspector.empty.title" = "선택된 스니펫 없음";
+"inspector.empty.subtitle" = "스니펫을 선택하면 본문 확인, 매크로 미리보기, 인라인 편집을 할 수 있습니다.";
+"inspector.multi.subtitle" = "아래의 일괄 작업 표시줄에서 여러 스니펫을 한 번에 업데이트할 수 있습니다.";
+"inspector.preview.caption" = "실시간 미리보기";
+"inspector.preview.empty" = "대체 텍스트를 입력하면 출력을 미리 볼 수 있습니다.";
+"inspector.discard.title" = "유효하지 않은 인라인 편집을 버릴까요?";
+"inspector.discard.message" = "현재 인라인 편집에 유효성 오류가 있어 자동으로 저장할 수 없습니다. 변경 내용을 버리고 계속할까요?";
+"inspector.discard.confirm" = "편집 내용 버리기";
+"inspector.discard.keepEditing" = "계속 편집";
+"inspector.readonly.secret" = "비밀 스니펫은 마스킹되어 있으며 보안 창에서 관리됩니다.";
+"inspector.readonly.image" = "이미지 첨부는 여기에서 읽기 전용입니다. 고급 편집기에서 이미지를 변경하거나 제거하세요.";
+"inspector.readonly.markdown" = "서식이 있는 Markdown 스니펫은 인스펙터에서 읽기 전용입니다. 고급 편집기에서 서식을 편집하세요.";
+"inspector.readonly.fillIns" = "입력 필드가 포함된 스니펫은 여기에서 읽기 전용입니다. 고급 편집기에서 편집하세요.";
+"inspector.readonly.regexTrigger" = "정규식 트리거는 여기에서 읽기 전용입니다. 고급 편집기에서 패턴을 편집하세요.";
+"inspector.readonly.parameterizedTrigger" = "매개변수 트리거는 여기에서 읽기 전용입니다. 고급 편집기에서 자리 표시자를 편집하세요.";
+"inspector.readonly.executableScript" = "실행 가능한 스크립트 스니펫은 고급 편집기에서 신뢰 검토가 필요합니다.";
+"inspector.readonly.aiTransform" = "AI 변환 스니펫은 여기에서 읽기 전용입니다. 고급 편집기에서 AI 설정을 변경하세요.";
+"inspector.error.scriptRequiresAdvanced" = "셸 및 스크립트 매크로는 고급 편집기에서 작성하고 승인해야 합니다.";
+"inspector.error.fillInRequiresAdvanced" = "입력 필드 매크로는 고급 편집기에서 작성해야 합니다.";
+"inspector.error.parameterizedRequiresAdvanced" = "매개변수 트리거 자리 표시자는 고급 편집기에서 구성해야 합니다.";

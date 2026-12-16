@@ -13,6 +13,10 @@
 "common.revealInFinder" = "Reveal in Finder";
 "snippet.copied.toast" = "Copied “%@” — press ⌘V";
 "snippet.copied.empty" = "Nothing to copy — this snippet is empty";
+"snippet.copied.aiTransform" = "AI snippets run on selected text in another app";
+"snippet.ai.preview" = "AI Transform · %@";
+"palette.copy.empty" = "Nothing to copy — this command produced no text";
+"palette.copy.unavailable" = "This command requires selected text in another app";
 "clipboard.write.failed" = "Could not write to the clipboard.";
 "updates.checking.title" = "Checking for Updates";
 "updates.available.title" = "DevType %@ is Available";
@@ -40,6 +44,10 @@
 "updates.rollback.confirmMessage" = "DevType will restore the saved backup of version %@ and relaunch.";
 "updates.rollback.confirmButton" = "Roll Back";
 "updates.rollback.failedTitle" = "Rollback Failed";
+"updates.autoRollback.title" = "Update Rolled Back Automatically";
+"updates.autoRollback.messageWithVersions" = "DevType %@ could not finish starting, so your previous version (%@) was restored automatically. Automatic prompts for this version have been paused.";
+"updates.autoRollback.messageRestoredOnly" = "The recent update could not finish starting, so DevType %@ was restored automatically.";
+"updates.autoRollback.messageGeneric" = "The recent update could not finish starting, so your previous version of DevType was restored automatically.";
 "updates.installedNotes.title" = "What's New in DevType %@";
 "updates.installedNotes.message" = "Curated release notes bundled with your installed DevType %@ build.";
 "updates.installedNotes.unavailable" = "No bundled release notes were found for this build.";

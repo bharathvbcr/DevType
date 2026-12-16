@@ -1440,6 +1440,11 @@ final class ModalSheetCoordinatorTests: XCTestCase {
         controller.enabledChip.isOn.toggle()
         XCTAssertFalse(controller.hasUnsavedChanges)
 
+        controller.regexChip.isOn.toggle()
+        XCTAssertTrue(controller.hasUnsavedChanges)
+        controller.regexChip.isOn.toggle()
+        XCTAssertFalse(controller.hasUnsavedChanges)
+
         controller.appScope = SnippetAppScope(includeApps: ["com.apple.Safari"], excludeApps: [])
         XCTAssertTrue(controller.hasUnsavedChanges)
         controller.appScope = .unscoped
@@ -1487,9 +1492,29 @@ final class ModalSheetCoordinatorTests: XCTestCase {
         XCTAssertFalse(FillInBuilderSheet.isOpen)
         XCTAssertTrue(SnippetEditorSheet.isOpen, "Dismissing nested sheet must leave SnippetEditorSheet open")
 
+        // Toggling Regex marks SnippetEditorSheet dirty and prompts before discarding on Escape.
+        let editorViews = descendants(of: try XCTUnwrap(editorPanel.contentView))
+        let editorRegexChip = try XCTUnwrap(
+            editorViews.compactMap { $0 as? ToggleChip }.first {
+                $0.title == LocalizationManager.shared.s("editor.regex")
+            }
+        )
+        XCTAssertTrue(editorRegexChip.sendAction(editorRegexChip.action, to: editorRegexChip.target))
+        XCTAssertTrue(editorRegexChip.isOn)
+        XCTAssertTrue(editorPanel.performKeyEquivalent(with: try keyEvent(keyCode: 53, characters: "\u{1b}")))
+        XCTAssertEqual(alertCount, 2)
+        XCTAssertTrue(lastAlertWindow === editorPanel, "Regex discard alert must attach to SnippetEditorSheet")
+        XCTAssertTrue(SnippetEditorSheet.isOpen)
+
+        // Canceling the discard alert keeps the sheet open; toggling Regex back makes it clean again.
+        pendingHandler?(1)
+        XCTAssertTrue(SnippetEditorSheet.isOpen)
+        XCTAssertTrue(editorRegexChip.sendAction(editorRegexChip.action, to: editorRegexChip.target))
+        XCTAssertFalse(editorRegexChip.isOn)
+
         // Clean SnippetEditorSheet dismisses immediately on Escape.
         XCTAssertTrue(editorPanel.performKeyEquivalent(with: try keyEvent(keyCode: 53, characters: "\u{1b}")))
-        XCTAssertEqual(alertCount, 1)
+        XCTAssertEqual(alertCount, 2)
         XCTAssertFalse(SnippetEditorSheet.isOpen)
     }
 

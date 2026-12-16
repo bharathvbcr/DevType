@@ -116,6 +116,9 @@ extension AppDelegate {
         selection: SelectionReader.Outcome? = nil
     ) {
         let sourceApp = sourceApp ?? NSWorkspace.shared.frontmostApplication
+        if !authorizeSearchExpansionDelivery(for: snippet, sourceApp: sourceApp) {
+            return
+        }
         // Inline search: erase 0, no quiescence (palette typing would always abort).
         let clipboard = NSPasteboard.general.string(forType: .string)
         let lookup = nestedSnippetLookup()
@@ -260,6 +263,9 @@ extension AppDelegate {
             )
             return
         }
+        if !authorizeSearchExpansionDelivery(for: snippet, sourceApp: sourceApp) {
+            return
+        }
         SourceAppDelivery.perform(
             sourceApp: sourceApp,
             allowInitialThirdApp: allowInitialThirdApp,
@@ -320,5 +326,73 @@ extension AppDelegate {
         } else if let refusalReason = outcome.expansionRefusalReason {
             targetAnnouncer.announceExpansionRefused(refusalReason)
         }
+    }
+
+    private func authorizeSearchExpansionDelivery(
+        for snippet: SnippetModel,
+        sourceApp: NSRunningApplication?
+    ) -> Bool {
+        let scopeContext = InlineSearchPanel.capturedScopeContext(sourceApp: sourceApp)
+        let parentGroup = SnippetStore.shared.loadGroups().first { group in
+            group.snippets.contains(where: { $0.id == snippet.id })
+        }
+        switch SearchExpansionDeliveryGuard.evaluate(
+            snippet: snippet,
+            group: parentGroup,
+            scopeContext: scopeContext,
+            muteStore: .shared
+        ) {
+        case .allow:
+            return true
+        case .refuseMutedApp(let bundleID):
+            DevTypeLog.inject.notice(
+                "[SearchDelivery] refused — target app is muted (\(DevTypeLog.boundedPublicIdentifier(bundleID, label: "bundleID"), privacy: .public))"
+            )
+            ToastPanel.show(
+                loc.s("palette.delivery.mutedRefused"),
+                symbol: "speaker.slash.fill",
+                preempt: true
+            )
+            return false
+        case .refuseOutOfScope(let bundleID):
+            DevTypeLog.inject.notice(
+                "[SearchDelivery] refused — snippet is out of scope for target app (\(DevTypeLog.boundedPublicIdentifier(bundleID, label: "bundleID"), privacy: .public))"
+            )
+            ToastPanel.show(
+                loc.s("palette.delivery.outOfScopeRefused"),
+                symbol: "nosign",
+                preempt: true
+            )
+            return false
+        }
+    }
+}
+
+/// Pure authorization verdict for injecting a snippet picked from Inline Search.
+enum SearchExpansionDeliveryDecision: Equatable {
+    case allow
+    case refuseMutedApp(bundleID: String)
+    case refuseOutOfScope(bundleID: String?)
+}
+
+/// Enforces `AppMuteStore` and `AppScoped` rules before Inline Search injects text into a target app.
+enum SearchExpansionDeliveryGuard {
+    static func evaluate(
+        snippet: SnippetModel,
+        group: SnippetGroup?,
+        scopeContext: ScopeMatchContext?,
+        muteStore: AppMuteStore = .shared
+    ) -> SearchExpansionDeliveryDecision {
+        if let bundleID = scopeContext?.bundleID, !bundleID.isEmpty, muteStore.isMuted(bundleID) {
+            return .refuseMutedApp(bundleID: bundleID)
+        }
+        if let scopeContext {
+            let groupApplies = group?.appliesTo(context: scopeContext) ?? true
+            let snippetApplies = snippet.appliesTo(context: scopeContext)
+            if !groupApplies || !snippetApplies {
+                return .refuseOutOfScope(bundleID: scopeContext.bundleID)
+            }
+        }
+        return .allow
     }
 }

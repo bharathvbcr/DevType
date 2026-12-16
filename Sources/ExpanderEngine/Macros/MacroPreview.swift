@@ -45,18 +45,29 @@ public enum MacroPreview {
 
     public static func render(_ content: String, now: Date = Date()) -> String {
         let tokens = MacroParser.parse(content)
-        // Bracket-match every `%fillpart…% … %fillpartend%` pair in one linear
-        // pass. The old code re-scanned the remaining tokens for each skipped
+        // Bracket-match every `%fillpart…% … %fillpartend%` and `%fillcond…% … %fillcondend%`
+        // pair in one linear pass. The old code re-scanned the remaining tokens for each skipped
         // default-off start, so a template of N unterminated starts cost N²/2 —
         // perceptible lag in the editor preview, which runs on the main thread.
         var endsByStart: [Int: Int] = [:]
         var openStarts: [Int] = []
+        var condEndsByStart: [Int: Int] = [:]
+        var openCondStarts: [Int] = []
+        var firstBranchByCondStart: [Int: String] = [:]
         for (index, token) in tokens.enumerated() {
             switch token {
             case .fillPartStart:
                 openStarts.append(index)
             case .fillPartEnd:
                 if let start = openStarts.popLast() { endsByStart[start] = index }
+            case .fillCondStart:
+                openCondStarts.append(index)
+            case .fillBranch(let name):
+                if let start = openCondStarts.last, firstBranchByCondStart[start] == nil, !name.isEmpty {
+                    firstBranchByCondStart[start] = name
+                }
+            case .fillCondEnd:
+                if let start = openCondStarts.popLast() { condEndsByStart[start] = index }
             default:
                 break
             }
@@ -70,6 +81,7 @@ public enum MacroPreview {
         // §3.5: open `%case:…%` blocks as (transform, output length when the block opened).
         var caseStack: [(transform: TextCaseTransform, start: Int)] = []
         var caseBudget = maximumCaseTransformCharacters
+        var condStack: [(selectedBranch: String, branchActive: Bool)] = []
 
         func emit(_ text: String) {
             guard !text.isEmpty else { return }
@@ -93,6 +105,62 @@ public enum MacroPreview {
         while i < tokens.count {
             let token = tokens[i]
             switch token {
+            case .fillCondStart(_, let options, let def):
+                let parentActive = condStack.last?.branchActive ?? true
+                if !parentActive {
+                    if let end = condEndsByStart[i] {
+                        i = end + 1
+                    } else {
+                        i += 1
+                    }
+                    continue
+                }
+                guard condEndsByStart[i] != nil else {
+                    i += 1
+                    continue
+                }
+                let selected = !def.isEmpty ? def : (options.first ?? firstBranchByCondStart[i] ?? "")
+                condStack.append((selectedBranch: selected, branchActive: false))
+                i += 1
+                continue
+
+            case .fillBranch(let name):
+                if !condStack.isEmpty {
+                    let idx = condStack.count - 1
+                    let parentActive = idx == 0 ? true : condStack[idx - 1].branchActive
+                    condStack[idx].branchActive = parentActive && name == condStack[idx].selectedBranch
+                }
+                i += 1
+                continue
+
+            case .fillCondEnd:
+                _ = condStack.popLast()
+                i += 1
+                continue
+
+            case .fillPartStart(_, let defaultOn):
+                let parentActive = condStack.last?.branchActive ?? true
+                if !parentActive || !defaultOn, let end = endsByStart[i] {
+                    i = end + 1
+                    continue
+                }
+                i += 1
+                continue
+
+            case .fillPartEnd:
+                i += 1
+                continue
+
+            default:
+                break
+            }
+
+            guard condStack.last?.branchActive ?? true else {
+                i += 1
+                continue
+            }
+
+            switch token {
             case .text(let s):
                 emit(s)
 
@@ -108,15 +176,7 @@ public enum MacroPreview {
                     emit("(\(name))")
                 }
 
-            case .fillPartStart(_, let defaultOn):
-                if !defaultOn, let end = endsByStart[i] {
-                    i = end + 1
-                    continue
-                }
-                i += 1
-                continue
-
-            case .fillPartEnd:
+            case .fillPartStart, .fillPartEnd, .fillCondStart, .fillBranch, .fillCondEnd:
                 break
 
             case .snippet(let abbrev):

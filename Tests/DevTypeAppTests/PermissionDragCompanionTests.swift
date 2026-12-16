@@ -857,8 +857,7 @@ final class PermissionDragCompanionTests: XCTestCase {
         )
     }
 
-
-    func testOnboardingRequestShowsDragHelperOnSystemSettingsActivationAndSettle() {
+    func testOnboardingRequestWaitsForSystemSettingsAndPreservesGrantConfirmation() {
         var snapshot = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
         var requestedKinds: [PermissionKind] = []
         let companion = PermissionDragCompanionController(
@@ -867,10 +866,11 @@ final class PermissionDragCompanionTests: XCTestCase {
             bundleURLProvider: { URL(fileURLWithPath: "/Applications/DevType.app") },
             revealInFinder: { _ in },
             pollInterval: 0,
-            autoDismissDelay: 0
+            autoDismissDelay: 0.08
         )
         let controller = PermissionOnboardingController(
             permissionSnapshotProvider: { snapshot },
+            settingsDeepLinker: SettingsDeepLinker(openURL: { _ in true }),
             requestPermissionHandler: { requestedKinds.append($0) },
             dragCompanion: companion,
             workspaceNotificationCenter: NotificationCenter(),
@@ -880,45 +880,59 @@ final class PermissionDragCompanionTests: XCTestCase {
         _ = controller.view
         defer { controller.viewDidDisappear() }
 
-        // Step 2: Input Monitoring Request observes System Settings and shows helper on activation or settle.
+        // Step 2: Request starts .awaitingSettings and must NOT open the companion after settle alone.
         controller.setStepForTesting(.inputMonitoring)
         controller.primaryButtonForTesting?.performClick(nil)
         XCTAssertEqual(requestedKinds, [.inputMonitoring])
         XCTAssertTrue(controller.isObservingSystemSettingsActivationForTesting)
-
-        controller.handleActivatedApplication(bundleIdentifier: "com.apple.systempreferences")
-        XCTAssertTrue(companion.isVisible)
-
-        companion.dismiss()
+        XCTAssertEqual(controller.presentationCoordinatorForTesting.state, .awaitingSettings(.inputMonitoring))
         XCTAssertFalse(companion.isVisible)
 
-        let imSettleExpectation = expectation(description: "Input Monitoring settle shows drag helper")
+        let imSettleExpectation = expectation(description: "Input Monitoring settle keeps companion hidden")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
             imSettleExpectation.fulfill()
         }
         wait(for: [imSettleExpectation], timeout: 1.0)
-        XCTAssertTrue(companion.isVisible)
+        XCTAssertFalse(companion.isVisible)
+        XCTAssertTrue(controller.isObservingSystemSettingsActivationForTesting)
+        XCTAssertEqual(controller.presentationCoordinatorForTesting.state, .awaitingSettings(.inputMonitoring))
 
-        // Step change stops observing and dismisses helper.
+        // Activating System Settings opens the companion once and transitions to .presentingCompanion.
+        controller.handleActivatedApplication(bundleIdentifier: "com.apple.systempreferences")
+        XCTAssertTrue(companion.isVisible)
+        XCTAssertFalse(controller.isObservingSystemSettingsActivationForTesting)
+        XCTAssertEqual(controller.presentationCoordinatorForTesting.state, .presentingCompanion(.inputMonitoring))
+
+        // Step change calls dismissImmediately(), stopping observation and hiding immediately.
         controller.setStepForTesting(.accessibilityAndPost)
         XCTAssertFalse(controller.isObservingSystemSettingsActivationForTesting)
         XCTAssertFalse(companion.isVisible)
+        XCTAssertEqual(controller.presentationCoordinatorForTesting.state, .idle)
 
-        // Step 3: Accessibility Request shows helper on System Settings activation, then clears on grant.
-        controller.primaryButtonForTesting?.performClick(nil)
-        XCTAssertEqual(requestedKinds, [.inputMonitoring, .accessibility])
-        XCTAssertTrue(controller.isObservingSystemSettingsActivationForTesting)
-
-        controller.handleActivatedApplication(bundleIdentifier: "com.apple.systempreferences")
+        // Step 3: Clicking Open Settings opens the companion immediately once SettingsDeepLinker succeeds.
+        controller.secondaryButtonForTesting?.performClick(nil)
         XCTAssertTrue(companion.isVisible)
+        XCTAssertEqual(controller.presentationCoordinatorForTesting.state, .presentingCompanion(.accessibility))
 
+        // Granting Accessibility moves to .confirmingGrant and keeps the green confirmation visible
+        // until autoDismissDelay expires, rather than dismissing immediately on render().
         snapshot = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: false)
         controller.renderForTesting()
         XCTAssertFalse(controller.isObservingSystemSettingsActivationForTesting)
+        XCTAssertEqual(controller.presentationCoordinatorForTesting.state, .confirmingGrant(.accessibility))
+        XCTAssertTrue(companion.isVisible)
+        XCTAssertTrue(companion.isGrantedForTesting)
+
+        let autoDismissExpectation = expectation(description: "Granted companion auto-dismisses after delay")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
+            autoDismissExpectation.fulfill()
+        }
+        wait(for: [autoDismissExpectation], timeout: 1.0)
         XCTAssertFalse(companion.isVisible)
+        XCTAssertEqual(controller.presentationCoordinatorForTesting.state, .idle)
     }
 
-    func testRecoveryRequestShowsDragHelperOnSystemSettingsActivationAndSettleAndCleansUp() {
+    func testRecoveryRequestWaitsForSystemSettingsPreservesGrantConfirmationAndCleansUp() {
         var snapshot = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
         var requestedKinds: [PermissionKind] = []
         let companion = PermissionDragCompanionController(
@@ -927,7 +941,7 @@ final class PermissionDragCompanionTests: XCTestCase {
             bundleURLProvider: { URL(fileURLWithPath: "/Applications/DevType.app") },
             revealInFinder: { _ in },
             pollInterval: 0,
-            autoDismissDelay: 0
+            autoDismissDelay: 0.08
         )
         // Recovery renders from coordinator status (#259), so the injected status follows the
         // same snapshot the request seam and companion read.
@@ -946,49 +960,71 @@ final class PermissionDragCompanionTests: XCTestCase {
         _ = controller.view
         defer { controller.viewDidDisappear() }
 
-        // Accessibility Request shows helper on System Settings activation and after settle if still missing.
+        // Accessibility Request enters .awaitingSettings and must NOT spawn companion on settle alone.
         controller.accessibilityRequestButtonForTesting?.performClick(nil)
         XCTAssertEqual(requestedKinds, [.accessibility])
         XCTAssertTrue(controller.isObservingSystemSettingsActivationForTesting)
-
-        controller.handleActivatedApplication(bundleIdentifier: "com.apple.systempreferences")
-        XCTAssertTrue(companion.isVisible)
-
-        companion.dismiss()
+        XCTAssertEqual(controller.presentationCoordinatorForTesting.state, .awaitingSettings(.accessibility))
         XCTAssertFalse(companion.isVisible)
 
-        let axSettleExpectation = expectation(description: "Recovery Accessibility settle shows drag helper")
+        let axSettleExpectation = expectation(description: "Recovery Accessibility settle keeps companion hidden")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
             axSettleExpectation.fulfill()
         }
         wait(for: [axSettleExpectation], timeout: 1.0)
-        XCTAssertTrue(companion.isVisible)
+        XCTAssertFalse(companion.isVisible)
+        XCTAssertEqual(controller.presentationCoordinatorForTesting.state, .awaitingSettings(.accessibility))
 
-        // Granting Accessibility stops observing and dismisses helper.
+        // Activating System Settings opens companion once and transitions to .presentingCompanion.
+        controller.handleActivatedApplication(bundleIdentifier: "com.apple.systempreferences")
+        XCTAssertTrue(companion.isVisible)
+        XCTAssertFalse(controller.isObservingSystemSettingsActivationForTesting)
+        XCTAssertEqual(controller.presentationCoordinatorForTesting.state, .presentingCompanion(.accessibility))
+
+        // Granting Accessibility enters .confirmingGrant and keeps companion visible until autoDismissDelay.
         snapshot = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: false)
         controller.refreshPermissionsForTesting()
         XCTAssertFalse(controller.isObservingSystemSettingsActivationForTesting)
-        XCTAssertFalse(companion.isVisible)
-
-        // Input Monitoring Request shows helper and cleans up on window close (viewDidDisappear).
-        controller.inputMonitoringRequestButtonForTesting?.performClick(nil)
-        XCTAssertEqual(requestedKinds, [.accessibility, .inputMonitoring])
-        XCTAssertTrue(controller.isObservingSystemSettingsActivationForTesting)
-
-        controller.handleActivatedApplication(bundleIdentifier: "com.apple.systempreferences")
+        XCTAssertEqual(controller.presentationCoordinatorForTesting.state, .confirmingGrant(.accessibility))
         XCTAssertTrue(companion.isVisible)
+        XCTAssertTrue(companion.isGrantedForTesting)
 
+        let grantDismissExpectation = expectation(description: "Recovery granted companion auto-dismisses after delay")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
+            grantDismissExpectation.fulfill()
+        }
+        wait(for: [grantDismissExpectation], timeout: 1.0)
+        XCTAssertFalse(companion.isVisible)
+        XCTAssertEqual(controller.presentationCoordinatorForTesting.state, .idle)
+
+        // Open Settings succeeding opens companion immediately for Input Monitoring.
+        let imURLs = SettingsDeepLinker.settingsURLs(for: .inputMonitoring)
+        controller.presentOpenResultForTesting(
+            SettingsDeepLinker.OpenResult(
+                modernURL: imURLs.modern,
+                legacyURL: imURLs.legacy,
+                usedModern: true,
+                didOpen: true
+            ),
+            kind: .inputMonitoring
+        )
+        XCTAssertTrue(companion.isVisible)
+        XCTAssertEqual(controller.presentationCoordinatorForTesting.state, .presentingCompanion(.inputMonitoring))
+
+        // Window close (viewDidDisappear) dismisses immediately and stops observing.
         controller.viewDidDisappear()
         XCTAssertFalse(controller.isObservingSystemSettingsActivationForTesting)
         XCTAssertFalse(companion.isVisible)
+        XCTAssertEqual(controller.presentationCoordinatorForTesting.state, .idle)
 
         // Refresh UI state so Post Events button is enabled again after viewDidDisappear cleared requestInFlight.
         controller.refreshPermissionsForTesting()
 
         // Post Events remains ineligible for the drag helper.
         controller.postEventRequestButtonForTesting?.performClick(nil)
-        XCTAssertEqual(requestedKinds, [.accessibility, .inputMonitoring, .postEvent])
+        XCTAssertEqual(requestedKinds, [.accessibility, .postEvent])
         XCTAssertFalse(controller.isObservingSystemSettingsActivationForTesting)
+        XCTAssertEqual(controller.presentationCoordinatorForTesting.state, .idle)
 
         let postSettleExpectation = expectation(description: "Post Events settle never shows drag helper")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
@@ -996,6 +1032,160 @@ final class PermissionDragCompanionTests: XCTestCase {
         }
         wait(for: [postSettleExpectation], timeout: 1.0)
         XCTAssertFalse(companion.isVisible)
+    }
+
+    func testPresentationCoordinatorStateMachineTransitionsAndDeduplicatesActivation() {
+        var snapshot = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        let companion = PermissionDragCompanionController(
+            probe: { snapshot },
+            isPackagedProvider: { true },
+            bundleURLProvider: { URL(fileURLWithPath: "/Applications/DevType.app") },
+            revealInFinder: { _ in },
+            pollInterval: 0,
+            autoDismissDelay: 0.08
+        )
+        let coordinator = PermissionRequestPresentationCoordinator(
+            dragCompanion: companion,
+            workspaceNotificationCenter: NotificationCenter()
+        )
+        defer { coordinator.dismissImmediately() }
+
+        XCTAssertEqual(coordinator.state, .idle)
+        XCTAssertFalse(coordinator.isObservingSystemSettingsActivation)
+
+        // Request enters .awaitingSettings and ignores unrelated app activations.
+        coordinator.beginRequest(for: .accessibility)
+        XCTAssertEqual(coordinator.state, .awaitingSettings(.accessibility))
+        XCTAssertTrue(coordinator.isObservingSystemSettingsActivation)
+        XCTAssertFalse(companion.isVisible)
+
+        coordinator.handleActivatedApplication(bundleIdentifier: "com.apple.TextEdit")
+        XCTAssertEqual(coordinator.state, .awaitingSettings(.accessibility))
+        XCTAssertFalse(companion.isVisible)
+
+        // System Settings activation opens companion once and stops observing.
+        coordinator.handleActivatedApplication(bundleIdentifier: "com.apple.systempreferences")
+        XCTAssertEqual(coordinator.state, .presentingCompanion(.accessibility))
+        XCTAssertFalse(coordinator.isObservingSystemSettingsActivation)
+        XCTAssertTrue(companion.isVisible)
+
+        // User dismissing companion returns coordinator to .idle; later Settings activation stays idle.
+        companion.dismiss()
+        XCTAssertEqual(coordinator.state, .idle)
+        coordinator.handleActivatedApplication(bundleIdentifier: "com.apple.systempreferences")
+        XCTAssertEqual(coordinator.state, .idle)
+        XCTAssertFalse(companion.isVisible)
+
+        // openSettingsSucceeded opens immediately and handlePermissionSnapshot preserves confirmation.
+        coordinator.openSettingsSucceeded(for: .accessibility)
+        XCTAssertEqual(coordinator.state, .presentingCompanion(.accessibility))
+        XCTAssertTrue(companion.isVisible)
+
+        snapshot = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: false)
+        coordinator.handlePermissionSnapshot(snapshot)
+        XCTAssertEqual(coordinator.state, .confirmingGrant(.accessibility))
+        XCTAssertTrue(companion.isVisible)
+        XCTAssertTrue(companion.isGrantedForTesting)
+
+        // Repeated snapshot updates during confirmation must not cancel the confirmation timer.
+        coordinator.handlePermissionSnapshot(snapshot)
+        XCTAssertEqual(coordinator.state, .confirmingGrant(.accessibility))
+        XCTAssertTrue(companion.isVisible)
+
+        let dismissed = expectation(description: "Coordinator returns to idle after auto-dismiss")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
+            dismissed.fulfill()
+        }
+        wait(for: [dismissed], timeout: 1.0)
+        XCTAssertFalse(companion.isVisible)
+        XCTAssertEqual(coordinator.state, .idle)
+    }
+
+    func testPresentationCoordinatorCompanionPollingAutoAdvancesOnboardingWithoutCancellingConfirmation() {
+        var snapshot = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        let companion = PermissionDragCompanionController(
+            probe: { snapshot },
+            isPackagedProvider: { true },
+            bundleURLProvider: { URL(fileURLWithPath: "/Applications/DevType.app") },
+            revealInFinder: { _ in },
+            pollInterval: 0,
+            autoDismissDelay: 0.08
+        )
+        let controller = PermissionOnboardingController(
+            permissionSnapshotProvider: { snapshot },
+            dragCompanion: companion,
+            workspaceNotificationCenter: NotificationCenter(),
+            requestSettleInterval: 0.02,
+            onFinished: { _ in }
+        )
+        _ = controller.view
+        defer { controller.viewDidDisappear() }
+
+        controller.setStepForTesting(.inputMonitoring)
+        controller.presentationCoordinatorForTesting.openSettingsSucceeded(for: .inputMonitoring)
+        XCTAssertTrue(companion.isVisible)
+        XCTAssertEqual(controller.presentationCoordinatorForTesting.state, .presentingCompanion(.inputMonitoring))
+
+        // Granting Input Monitoring via companion poll auto-advances Setup immediately while
+        // keeping the companion in its green confirmation state until autoDismissDelay elapses.
+        snapshot = PermissionSnapshot(canListenTap: true, canUseAX: false, canPostEvents: false)
+        companion.pollPermissionsOnce()
+
+        XCTAssertEqual(controller.currentStepForTesting, .accessibilityAndPost)
+        XCTAssertEqual(controller.presentationCoordinatorForTesting.state, .confirmingGrant(.inputMonitoring))
+        XCTAssertTrue(companion.isVisible)
+        XCTAssertTrue(companion.isGrantedForTesting)
+
+        let autoDismiss = expectation(description: "Onboarding polling grant auto-dismisses after delay")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
+            autoDismiss.fulfill()
+        }
+        wait(for: [autoDismiss], timeout: 1.0)
+        XCTAssertFalse(companion.isVisible)
+        XCTAssertEqual(controller.presentationCoordinatorForTesting.state, .idle)
+    }
+
+    func testPresentationCoordinatorHandlesGrantWhileAwaitingAndKindSwitching() {
+        var snapshot = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        let companion = PermissionDragCompanionController(
+            probe: { snapshot },
+            isPackagedProvider: { true },
+            bundleURLProvider: { URL(fileURLWithPath: "/Applications/DevType.app") },
+            revealInFinder: { _ in },
+            pollInterval: 0,
+            autoDismissDelay: 0.08
+        )
+        let coordinator = PermissionRequestPresentationCoordinator(
+            dragCompanion: companion,
+            workspaceNotificationCenter: NotificationCenter()
+        )
+        defer { coordinator.dismissImmediately() }
+
+        // Grant arriving while only .awaitingSettings stops observing and returns to .idle.
+        coordinator.beginRequest(for: .accessibility)
+        XCTAssertTrue(coordinator.isObservingSystemSettingsActivation)
+        snapshot = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: false)
+        coordinator.handlePermissionSnapshot(snapshot)
+        XCTAssertFalse(coordinator.isObservingSystemSettingsActivation)
+        XCTAssertEqual(coordinator.state, .idle)
+        XCTAssertFalse(companion.isVisible)
+
+        // Switching to a different permission kind dismisses the previous companion immediately.
+        snapshot = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        coordinator.openSettingsSucceeded(for: .inputMonitoring)
+        XCTAssertTrue(companion.isVisible)
+        XCTAssertEqual(coordinator.state, .presentingCompanion(.inputMonitoring))
+
+        coordinator.beginRequest(for: .accessibility)
+        XCTAssertFalse(companion.isVisible)
+        XCTAssertEqual(coordinator.state, .awaitingSettings(.accessibility))
+        XCTAssertTrue(coordinator.isObservingSystemSettingsActivation)
+
+        // Switching to an ineligible kind tears down observation and stays .idle.
+        coordinator.beginRequest(for: .postEvent)
+        XCTAssertFalse(companion.isVisible)
+        XCTAssertFalse(coordinator.isObservingSystemSettingsActivation)
+        XCTAssertEqual(coordinator.state, .idle)
     }
 
     func testCompanionSourceContractNeverStealsFocusAndIntegratesWithControllers() throws {
@@ -1008,18 +1198,34 @@ final class PermissionDragCompanionTests: XCTestCase {
         XCTAssertTrue(companion.contains("VoiceOverAnnouncementCoordinator"))
         XCTAssertTrue(companion.contains("DTOrderFrontRegardlessCatchingException"))
         XCTAssertTrue(companion.contains("WindowOrdering.logCaught"))
+        XCTAssertTrue(companion.contains("func completeGrant("))
         XCTAssertFalse(companion.contains("makeKeyAndOrderFront"))
         XCTAssertFalse(companion.contains("NSApp.activate"))
 
+        let coordinator = try SourceTree.text("Sources/DevTypeAppCore/PermissionRequestPresentationCoordinator.swift")
+        XCTAssertTrue(coordinator.contains("didActivateApplicationNotification"))
+        XCTAssertTrue(coordinator.contains("systemSettingsBundleIdentifiers"))
+        XCTAssertTrue(coordinator.contains("dragCompanion.show(for: kind, anchorScreen:"))
+        XCTAssertTrue(coordinator.contains("dragCompanion.completeGrant(for: kind, snapshot: snapshot)"))
+        XCTAssertTrue(coordinator.contains("dragCompanion.dismiss()"))
+
         let onboarding = try SourceTree.text("Sources/DevTypeAppCore/PermissionOnboardingController.swift")
-        XCTAssertTrue(onboarding.contains("dragCompanion.show(for: kind, anchorScreen:"))
-        XCTAssertTrue(onboarding.contains("dragCompanion.dismiss()"))
-        XCTAssertTrue(onboarding.contains("dragCompanion.refreshLocalization()"))
+        XCTAssertTrue(onboarding.contains("presentationCoordinator.beginRequest(for: kind)"))
+        XCTAssertTrue(onboarding.contains("presentationCoordinator.openSettingsSucceeded("))
+        XCTAssertTrue(onboarding.contains("presentationCoordinator.handlePermissionSnapshot(snapshot)"))
+        XCTAssertTrue(onboarding.contains("presentationCoordinator.dismissImmediately()"))
+        XCTAssertTrue(onboarding.contains("presentationCoordinator.refreshLocalization()"))
+        XCTAssertFalse(onboarding.contains("dragCompanion.show("))
+        XCTAssertFalse(onboarding.contains("dragCompanion.dismiss()"))
 
         let recovery = try SourceTree.text("Sources/DevTypeAppCore/PermissionRecoveryController.swift")
-        XCTAssertTrue(recovery.contains("dragCompanion.show(for: kind, anchorScreen:"))
-        XCTAssertTrue(recovery.contains("dragCompanion.dismiss()"))
-        XCTAssertTrue(recovery.contains("dragCompanion.refreshLocalization()"))
+        XCTAssertTrue(recovery.contains("presentationCoordinator.beginRequest(for: kind)"))
+        XCTAssertTrue(recovery.contains("presentationCoordinator.openSettingsSucceeded("))
+        XCTAssertTrue(recovery.contains("presentationCoordinator.handlePermissionSnapshot("))
+        XCTAssertTrue(recovery.contains("presentationCoordinator.dismissImmediately()"))
+        XCTAssertTrue(recovery.contains("presentationCoordinator.refreshLocalization()"))
+        XCTAssertFalse(recovery.contains("dragCompanion.show("))
+        XCTAssertFalse(recovery.contains("dragCompanion.dismiss()"))
     }
 
     func testControllersBuildTheDefaultCompanionFromTheInjectedSnapshot() {

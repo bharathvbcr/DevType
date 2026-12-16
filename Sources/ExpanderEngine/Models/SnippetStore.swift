@@ -38,6 +38,9 @@ public struct SnippetDocument: Codable, Equatable {
         self.groups = groups.compactMap { group in
             var copy = group
             copy.snippets.removeAll(where: \.isSecret)
+            // A matcher copy from `SnippetStore.expandableSnippets` carries composed group
+            // affixes in `triggerKeyword`; the document holds the stored trigger.
+            copy.snippets = copy.snippets.map(\.unfoldingGroupAffixes)
             guard group.id == Self.secretGroupID else { return copy }
             // Nothing but secrets: this is the projection round-tripping back in, not user data.
             guard !copy.snippets.isEmpty else { return nil }

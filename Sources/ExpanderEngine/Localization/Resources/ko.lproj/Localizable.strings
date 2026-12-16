@@ -13,6 +13,10 @@
 "common.revealInFinder" = "Finder에서 보기";
 "snippet.copied.toast" = "“%@” 복사됨 — ⌘V를 누르세요";
 "snippet.copied.empty" = "복사할 내용이 없습니다 — 빈 스니펫입니다";
+"snippet.copied.aiTransform" = "AI 스니펫은 다른 앱에서 선택한 텍스트에 실행됩니다";
+"snippet.ai.preview" = "AI 변환 · %@";
+"palette.copy.empty" = "복사할 내용이 없습니다 — 이 명령은 텍스트를 생성하지 않았습니다";
+"palette.copy.unavailable" = "이 명령은 다른 앱에서 선택한 텍스트가 필요합니다";
 "clipboard.write.failed" = "클립보드에 쓸 수 없습니다.";
 "updates.checking.title" = "업데이트 확인 중";
 "updates.available.title" = "DevType %@ 사용 가능";
@@ -40,6 +44,10 @@
 "updates.rollback.confirmMessage" = "저장된 %@ 버전 백업을 복원한 뒤 DevType을 다시 시작합니다.";
 "updates.rollback.confirmButton" = "되돌리기";
 "updates.rollback.failedTitle" = "롤백 실패";
+"updates.autoRollback.title" = "업데이트가 자동으로 되돌려졌습니다";
+"updates.autoRollback.messageWithVersions" = "DevType %@ 실행을 완료하지 못해 이전 버전(%@)으로 자동 복원되었습니다. 이 버전에 대한 자동 알림이 일시 중지되었습니다.";
+"updates.autoRollback.messageRestoredOnly" = "최근 업데이트 실행을 완료하지 못해 DevType %@ 버전으로 자동 복원되었습니다.";
+"updates.autoRollback.messageGeneric" = "최근 업데이트 실행을 완료하지 못해 이전 버전의 DevType으로 자동 복원되었습니다.";
 "updates.installedNotes.title" = "DevType %@의 새로운 기능";
 "updates.installedNotes.message" = "설치된 DevType %@ 빌드에 포함된 릴리스 노트입니다.";
 "updates.installedNotes.unavailable" = "이 빌드에 포함된 릴리스 노트를 찾을 수 없습니다.";

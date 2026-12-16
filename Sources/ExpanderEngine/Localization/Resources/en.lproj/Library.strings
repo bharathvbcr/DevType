@@ -183,6 +183,8 @@
 "manager.group.delete.message.other" = "“%@” contains %d snippets. Move them to another group, or delete everything.";
 "manager.group.delete.move" = "Move Snippets";
 "manager.group.delete.last" = "Keep at least one group in your library.";
+"manager.group.reparent.tooLong.title" = "Cannot Move Group";
+"manager.group.reparent.tooLong.message" = "Moving this group makes “%1$@” exceed the %2$d-character trigger limit.";
 "manager.group.delete.all" = "Delete All";
 "manager.duplicate" = "Duplicate";
 "manager.moveToGroup" = "Move to Group";
@@ -253,6 +255,7 @@
 "groupeditor.scope.label" = "App scope";
 "groupeditor.scope.help" = "Limit every snippet in this group to certain apps, or block them in some. Composes with each snippet's own scope: blocking applies if either says so, and limits must both allow the app.";
 "groupeditor.enabled" = "Enabled";
+"groupeditor.includeInQuickSearch" = "Include in Inline Search";
 "groupeditor.expansionMode" = "Default Expansion Mode";
 "groupeditor.expansionMode.immediate" = "Immediately";
 "groupeditor.expansionMode.keepDelimiter" = "Keep Delimiter";
@@ -269,6 +272,13 @@
 "groupeditor.save" = "Save Group";
 "groupeditor.error.emptyName" = "Enter a name for this group.";
 "groupeditor.error.duplicate" = "A group named “%@” already exists.";
+"groupeditor.triggerPrefix" = "Trigger Prefix";
+"groupeditor.triggerPrefix.placeholder" = "e.g. :w.";
+"groupeditor.triggerSuffix" = "Trigger Suffix";
+"groupeditor.triggerSuffix.placeholder" = "e.g. ;";
+"groupeditor.affixes.inheritedPreview" = "Inherited: %1$@  →  Effective: %2$@";
+"groupeditor.affixes.effectivePreview" = "Effective: %@";
+"groupeditor.error.affixTooLong" = "Composed trigger “%1$@” exceeds the %2$d-character limit.";
 "editor.delimiterMode" = "Delimiter Mode";
 "editor.delimiterMode.inherit" = "Group Default (%@)";
 "editor.delimiterMode.inherited" = "Inherited";
@@ -287,6 +297,8 @@
 "editor.propagateCase" = "Match Trigger Case";
 "editor.regex" = "Regex";
 "editor.regex.help" = "Match this trigger with a linear-time regular expression. Supports (?P<name>...) and (?<name>...) captures; lookarounds and backreferences are disabled for guaranteed low latency.";
+"editor.ignoreGroupAffixes" = "Ignore group affixes";
+"editor.ignoreGroupAffixes.help" = "Expand this snippet on its exact trigger keyword without inheriting its group's prefix or suffix.";
 "editor.wordBoundary" = "Word Boundary";
 "editor.wordBoundary.inert" = "Not used for this trigger — it starts with “%@”, so it fires the moment you type it. The prefix already acts as the boundary.";
 "editor.trigger.regexRule" = "Linear-time regex trigger. Named groups like (?P<id>\\d+) expand as {{id}}.";
@@ -362,6 +374,7 @@
 "appscope.bundleID.placeholder" = "com.example.App";
 "appscope.bundleID.duplicate" = "Already in this list.";
 "appscope.chooseApp" = "Choose App…";
+"applist.browseApplications" = "Browse Applications…";
 "appscope.remove" = "Remove";
 "appscope.chip.all" = "All apps";
 "appscope.chip.only.one" = "Only %d app";
@@ -803,6 +816,7 @@
 "script.error.timedOut" = "The script exceeded its execution timeout and was stopped.";
 "script.error.nonZeroExit" = "The script exited with an error; no text was inserted.";
 "script.error.outputTooLarge" = "The script output exceeded the maximum allowed size.";
+"script.error.inputTooLarge" = "Fill-in input exceeded the maximum allowed script payload size.";
 "script.error.invalidUTF8" = "The script output was not valid UTF-8 text.";
 "script.auth.reason" = "Approve executable script in \"%@\"";
 "script.approval.biometricReason" = "Approve this shell or script command for DevType expansion";
@@ -861,3 +875,32 @@
 "manager.bulk.tags.noChanges" = "No snippets will change.";
 "manager.bulk.tags.ax.add" = "Tags to add";
 "manager.bulk.tags.ax.remove" = "Tags to remove";
+
+/* Inline Snippet Inspector */
+"inspector.title" = "Inspector";
+"inspector.toggle" = "Toggle Inspector";
+"inspector.unsaved" = "Unsaved";
+"inspector.revert" = "Revert";
+"inspector.advancedEditor" = "Advanced Editor…";
+"inspector.externalConflict" = "This snippet changed elsewhere. Save to overwrite or reload the latest version.";
+"inspector.reload" = "Reload";
+"inspector.empty.title" = "No Snippet Selected";
+"inspector.empty.subtitle" = "Select a snippet to inspect its body, preview macros, or edit inline.";
+"inspector.multi.subtitle" = "Use the bulk action bar below to update multiple snippets at once.";
+"inspector.preview.caption" = "Live Preview";
+"inspector.preview.empty" = "Enter replacement text to preview output.";
+"inspector.discard.title" = "Discard invalid inline edits?";
+"inspector.discard.message" = "Your inline edits currently have validation errors and cannot be saved automatically. Discard them to continue?";
+"inspector.discard.confirm" = "Discard Edits";
+"inspector.discard.keepEditing" = "Keep Editing";
+"inspector.readonly.secret" = "Secret snippets are masked and managed in the Secrets window.";
+"inspector.readonly.image" = "Image attachments are read-only here. Use Advanced Editor to replace or remove the image.";
+"inspector.readonly.markdown" = "Rich Markdown snippets are read-only in the inspector. Open Advanced Editor to edit formatting.";
+"inspector.readonly.fillIns" = "Snippets with fill-in fields are read-only here. Open Advanced Editor to edit fill-in macros.";
+"inspector.readonly.regexTrigger" = "Regex triggers are read-only here. Open Advanced Editor to edit the pattern.";
+"inspector.readonly.parameterizedTrigger" = "Parameterized triggers are read-only here. Open Advanced Editor to edit placeholders.";
+"inspector.readonly.executableScript" = "Executable script snippets require trust review in Advanced Editor.";
+"inspector.readonly.aiTransform" = "AI transform snippets are read-only here. Open Advanced Editor to change AI settings.";
+"inspector.error.scriptRequiresAdvanced" = "Shell and script macros must be authored and approved in Advanced Editor.";
+"inspector.error.fillInRequiresAdvanced" = "Fill-in macros must be authored in Advanced Editor.";
+"inspector.error.parameterizedRequiresAdvanced" = "Parameterized trigger placeholders must be configured in Advanced Editor.";

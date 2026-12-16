@@ -173,6 +173,8 @@ enum BuiltInHotkey: CaseIterable {
     case voiceDictation
     case speakSelection
     case pauseResumeSpeech
+    case toggleExpansion
+    case toggleMuteFrontmostApp
 
     var logName: String {
         switch self {
@@ -181,6 +183,8 @@ enum BuiltInHotkey: CaseIterable {
         case .voiceDictation: return "Voice dictation"
         case .speakSelection: return "Speak selection"
         case .pauseResumeSpeech: return "Pause or resume speech"
+        case .toggleExpansion: return "Toggle expansion"
+        case .toggleMuteFrontmostApp: return "Mute or unmute frontmost app"
         }
     }
 
@@ -191,6 +195,8 @@ enum BuiltInHotkey: CaseIterable {
         case .voiceDictation: return HotkeyPreferences.voiceKey
         case .speakSelection: return HotkeyPreferences.speakSelectionKey
         case .pauseResumeSpeech: return HotkeyPreferences.pauseResumeSpeechKey
+        case .toggleExpansion: return HotkeyPreferences.toggleExpansionKey
+        case .toggleMuteFrontmostApp: return HotkeyPreferences.toggleMuteFrontmostAppKey
         }
     }
 
@@ -201,6 +207,8 @@ enum BuiltInHotkey: CaseIterable {
         case .voiceDictation: return .voiceDefault
         case .speakSelection: return .speakSelectionDefault
         case .pauseResumeSpeech: return nil
+        case .toggleExpansion: return nil
+        case .toggleMuteFrontmostApp: return nil
         }
     }
 }
@@ -215,6 +223,8 @@ enum HotkeyPreferences {
     static let voiceKey = "devtype.voice.hotkey"
     static let speakSelectionKey = "devtype.hotkey.speakSelection"
     static let pauseResumeSpeechKey = "devtype.hotkey.pauseResumeSpeech"
+    static let toggleExpansionKey = "devtype.hotkey.toggleExpansion"
+    static let toggleMuteFrontmostAppKey = "devtype.hotkey.toggleMuteFrontmostApp"
     static let macrosKey = "devtype.hotkeyMacros"
     static let shortcutsDisabledKey = "devtype.hotkeys.disabled"
 
@@ -332,6 +342,24 @@ enum HotkeyPreferences {
     }
 
     static func resetPauseResumeSpeechShortcut() { reset(.pauseResumeSpeech) }
+
+    /// Optional global shortcut to pause or resume text expansion. Ships unbound (`nil`)
+    /// so upgrades never introduce Carbon hotkey collisions.
+    static var toggleExpansionShortcut: DevTypeShortcut? {
+        get { shortcut(for: .toggleExpansion) }
+        set { setShortcut(newValue, for: .toggleExpansion) }
+    }
+
+    static func resetToggleExpansionShortcut() { reset(.toggleExpansion) }
+
+    /// Optional global shortcut to mute or unmute the active external app. Ships unbound (`nil`)
+    /// so upgrades never introduce Carbon hotkey collisions.
+    static var toggleMuteFrontmostAppShortcut: DevTypeShortcut? {
+        get { shortcut(for: .toggleMuteFrontmostApp) }
+        set { setShortcut(newValue, for: .toggleMuteFrontmostApp) }
+    }
+
+    static func resetToggleMuteFrontmostAppShortcut() { reset(.toggleMuteFrontmostApp) }
 
     /// §4.3: the macro list was readable only by hand-crafting JSON into
     /// `devtype.hotkeyMacros`. Writing goes through here so the Preferences UI

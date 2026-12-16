@@ -203,6 +203,30 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
     /// Transient group policy folded by `SnippetStore.expandableSnippets(in:)`. Never persisted
     /// and excluded from `Equatable`/`Hashable` so stored-model equality is unaffected by folding.
     public var foldedExpansionPolicy: ExpansionPolicy?
+    /// The trigger the user stored and the one `SnippetStore.expandableSnippets(in:)` composed
+    /// from it with the group's trigger affixes.
+    public struct FoldedGroupAffixes: Hashable, Sendable {
+        public let storedTrigger: String
+        public let composedTrigger: String
+    }
+    /// Transient: set only on the matcher's copy whose `triggerKeyword` carries composed group
+    /// affixes. `triggerKeyword` is a persisted field, so encoding and `SnippetDocument` both
+    /// write the stored trigger back through `unfoldingGroupAffixes`; a composed copy that reached
+    /// a save would otherwise gain the prefix again on every load. Never persisted; excluded from
+    /// equality.
+    public var foldedGroupAffixes: FoldedGroupAffixes?
+
+    /// This snippet as stored: while `triggerKeyword` is still the composed trigger, the user's
+    /// own trigger. A trigger edited after folding is kept as edited.
+    public var unfoldingGroupAffixes: SnippetModel {
+        guard let folded = foldedGroupAffixes else { return self }
+        var stored = self
+        if stored.triggerKeyword == folded.composedTrigger {
+            stored.triggerKeyword = folded.storedTrigger
+        }
+        stored.foldedGroupAffixes = nil
+        return stored
+    }
     public var isPlainText: Bool
     /// Optional content format. Only an explicit `.markdown` compiles Markdown at expansion:
     /// `isPlainText == false` existed before Markdown support and expanded as plain text, so a
@@ -263,6 +287,11 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         didSet { if isRegexTrigger, isParameterizedTrigger { isParameterizedTrigger = false } }
     }
 
+    /// When `true`, this snippet opts out of inherited group `triggerPrefix` and `triggerSuffix`
+    /// affixes and expands on its literal `triggerKeyword`. Backward-compatible via `decodeIfPresent`
+    /// (defaults to `false`).
+    public var ignoreGroupAffixes: Bool
+
     /// The trigger is a literal key: neither a regex nor a parameterized template. Only literal
     /// triggers can duplicate, case-shadow or prefix-shadow one another, or be nested by name.
     public var isLiteralTrigger: Bool { !isRegexTrigger && !isParameterizedTrigger }
@@ -277,6 +306,12 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
 
     /// True when this snippet pastes an image instead of text.
     public var isImageSnippet: Bool { !isSecret && !imagePath.isEmpty }
+
+    /// True when this snippet runs an on-device AI transform on selected text rather than
+    /// expanding literal replacement text.
+    public var isAITransformSnippet: Bool {
+        !isSecret && !aiTransform.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     /// Effective format used during expansion and editor presentation.
     public var effectiveContentFormat: ContentFormat {
@@ -364,7 +399,8 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         isRegexTrigger: Bool = false,
         isSecret: Bool = false,
         isParameterizedTrigger: Bool = false,
-        isPinned: Bool = false
+        isPinned: Bool = false,
+        ignoreGroupAffixes: Bool = false
     ) {
         self.id = id
         self.title = title
@@ -379,6 +415,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         self.delimiterModeOverride = delimiterModeOverride
         self.requireWordBoundary = delimiterModeOverride?.requiresDelimiter ?? requireWordBoundary
         self.foldedExpansionPolicy = nil
+        self.foldedGroupAffixes = nil
         self.isPlainText = isPlainText
         self.contentFormat = contentFormat
         self.enabled = enabled
@@ -404,6 +441,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         self.foldedGroupIncludeExecPatterns = nil
         self.aiTransform = aiTransform
         self.isRegexTrigger = isRegexTrigger
+        self.ignoreGroupAffixes = isSecret ? false : ignoreGroupAffixes
         self.isSecret = isSecret
         // A secret's value never lives in the struct, not even transiently: an initialiser that
         // accepted one would put it in every copy, every listener callback, and every `Recent`
@@ -454,6 +492,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
             && lhs.excludeExecPatterns == rhs.excludeExecPatterns
             && lhs.aiTransform == rhs.aiTransform
             && lhs.isRegexTrigger == rhs.isRegexTrigger
+            && lhs.ignoreGroupAffixes == rhs.ignoreGroupAffixes
             && lhs.isSecret == rhs.isSecret
     }
 
@@ -489,6 +528,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         hasher.combine(excludeExecPatterns)
         hasher.combine(aiTransform)
         hasher.combine(isRegexTrigger)
+        hasher.combine(ignoreGroupAffixes)
         hasher.combine(isSecret)
     }
 
@@ -522,6 +562,8 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         case isParameterizedTrigger
         // Pinned favorites — absent in every library written before them.
         case isPinned
+        // Per-snippet group affix opt-out — absent in every library written before it.
+        case ignoreGroupAffixes
     }
 
     /// Encoding is where the guarantee is enforced, not at the call sites.
@@ -535,7 +577,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         try c.encode(id, forKey: .id)
         try c.encode(title, forKey: .title)
         try c.encode(label, forKey: .label)
-        try c.encode(triggerKeyword, forKey: .triggerKeyword)
+        try c.encode(unfoldingGroupAffixes.triggerKeyword, forKey: .triggerKeyword)
         try c.encode(isSecret ? "" : replacementText, forKey: .replacementText)
         try c.encode(isCaseSensitive, forKey: .isCaseSensitive)
         try c.encode(propagateCase, forKey: .propagateCase)
@@ -584,6 +626,9 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         try c.encode(isSecret, forKey: .isSecret)
         try c.encode(isSecret ? false : isParameterizedTrigger, forKey: .isParameterizedTrigger)
         try c.encode(isPinned, forKey: .isPinned)
+        if !isSecret, ignoreGroupAffixes {
+            try c.encode(ignoreGroupAffixes, forKey: .ignoreGroupAffixes)
+        }
     }
 
     public init(from decoder: Decoder) throws {
@@ -600,6 +645,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         delimiterModeOverride = decodedOverride
         requireWordBoundary = decodedOverride?.requiresDelimiter ?? decodedBoundary
         foldedExpansionPolicy = nil
+        foldedGroupAffixes = nil
         isPlainText = try c.decodeIfPresent(Bool.self, forKey: .isPlainText) ?? true
         contentFormat = try c.decodeIfPresent(ContentFormat.self, forKey: .contentFormat)
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
@@ -628,6 +674,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         isSecret = try c.decodeIfPresent(Bool.self, forKey: .isSecret) ?? false
         isParameterizedTrigger = try c.decodeIfPresent(Bool.self, forKey: .isParameterizedTrigger) ?? false
         isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
+        ignoreGroupAffixes = try c.decodeIfPresent(Bool.self, forKey: .ignoreGroupAffixes) ?? false
         // A hand-edited or merged library can carry both flags; regex wins, as in `init`.
         if isRegexTrigger { isParameterizedTrigger = false }
         // Belt and braces against a library written by a build that did not redact, or edited by
@@ -639,6 +686,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
             aiTransform = ""
             isRegexTrigger = false
             isParameterizedTrigger = false
+            ignoreGroupAffixes = false
         }
     }
 }
@@ -739,6 +787,16 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
     /// Optional parent group ID for hierarchical sidebar nesting while keeping `SnippetDocument.groups` flat.
     /// Backward-compatible via `decodeIfPresent` (defaults to `nil`, meaning a root group).
     public var parentID: UUID?
+    /// Whether snippets in this group appear in Inline Search (Quick Search).
+    /// Affects only Inline Search; typed expansion is unaffected. Defaults to `true` for
+    /// backward compatibility with existing library files and sync payloads.
+    public var includeInQuickSearch: Bool
+    /// Dynamic trigger prefix inherited by snippets in this group and its descendant subgroups.
+    /// Composed outer-to-inner along the `SnippetGroupTree` ancestor chain.
+    public var triggerPrefix: String
+    /// Dynamic trigger suffix inherited by snippets in this group and its descendant subgroups.
+    /// Composed inner-to-outer along the `SnippetGroupTree` ancestor chain.
+    public var triggerSuffix: String
 
     /// Effective policy shown in editors when `expansionPolicy` has not been customized yet.
     public var effectiveExpansionPolicy: ExpansionPolicy {
@@ -763,7 +821,10 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
         excludeExecPatterns: [String] = [],
         expansionPolicy: ExpansionPolicy? = nil,
         snippets: [SnippetModel] = [],
-        parentID: UUID? = nil
+        parentID: UUID? = nil,
+        includeInQuickSearch: Bool = true,
+        triggerPrefix: String = "",
+        triggerSuffix: String = ""
     ) {
         self.id = id
         self.name = name
@@ -783,6 +844,9 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
         self.expansionPolicy = expansionPolicy
         self.snippets = snippets
         self.parentID = parentID
+        self.includeInQuickSearch = includeInQuickSearch
+        self.triggerPrefix = triggerPrefix
+        self.triggerSuffix = triggerSuffix
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -790,7 +854,7 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
         case includeWindowTitles, excludeWindowTitles, includeURLs, excludeURLs
         case includeWindowTitleRegexes, excludeWindowTitleRegexes
         case includeExecPatterns, excludeExecPatterns
-        case expansionPolicy, snippets, parentID
+        case expansionPolicy, snippets, parentID, includeInQuickSearch, triggerPrefix, triggerSuffix
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -829,6 +893,13 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
         try c.encodeIfPresent(expansionPolicy, forKey: .expansionPolicy)
         try c.encode(snippets, forKey: .snippets)
         try c.encodeIfPresent(parentID, forKey: .parentID)
+        try c.encode(includeInQuickSearch, forKey: .includeInQuickSearch)
+        if !triggerPrefix.isEmpty {
+            try c.encode(triggerPrefix, forKey: .triggerPrefix)
+        }
+        if !triggerSuffix.isEmpty {
+            try c.encode(triggerSuffix, forKey: .triggerSuffix)
+        }
     }
 
     public init(from decoder: Decoder) throws {
@@ -851,6 +922,9 @@ public struct SnippetGroup: Codable, Identifiable, Hashable {
         expansionPolicy = try c.decodeIfPresent(ExpansionPolicy.self, forKey: .expansionPolicy)
         snippets = try c.decodeIfPresent([SnippetModel].self, forKey: .snippets) ?? []
         parentID = try c.decodeIfPresent(UUID.self, forKey: .parentID)
+        includeInQuickSearch = try c.decodeIfPresent(Bool.self, forKey: .includeInQuickSearch) ?? true
+        triggerPrefix = try c.decodeIfPresent(String.self, forKey: .triggerPrefix) ?? ""
+        triggerSuffix = try c.decodeIfPresent(String.self, forKey: .triggerSuffix) ?? ""
     }
 }
 
