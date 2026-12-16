@@ -3425,4 +3425,319 @@ final class SpeechSynthesisTests: XCTestCase {
 
         await coordinator.stop()
     }
+
+    func testPostLeaseDisablementFinishesUtteranceObserverAndResetsOutputService() async throws {
+        final class EnabledFlag: @unchecked Sendable {
+            private let lock = UnfairLock()
+            private var value = true
+            var isEnabled: Bool {
+                get { lock.withLock { value } }
+                set { lock.withLock { value = newValue } }
+            }
+        }
+
+        final class LifecycleRecorder: @unchecked Sendable {
+            private let lock = UnfairLock()
+            private var storage: [SpeechUtteranceLifecycleState] = []
+            var states: [SpeechUtteranceLifecycleState] { lock.withLock { storage } }
+            func record(_ state: SpeechUtteranceLifecycleState) {
+                lock.withLock { storage.append(state) }
+            }
+        }
+
+        // Direct coordinator path: per-utterance observer receives `.failed(.disabled)` and is removed.
+        let enabledFlag = EnabledFlag()
+        let lifecycleRecorder = LifecycleRecorder()
+        let recorder = makeIsolatedRecorder()
+        let inspector = SynthesisMockOutputDeviceInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let arbitrator = makeArbitrator(inspector: inspector, recorder: recorder)
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: arbitrator,
+            diagnosticsRecorder: recorder,
+            isEnabledProvider: { enabledFlag.isEnabled },
+            preferredLanguageProvider: { "en-US" }
+        )
+
+        let captureLease = try await arbitrator.acquireCaptureLease(
+            for: SessionGeneration(rawValue: 1),
+            playStartCue: false
+        )
+
+        let utteranceID = UUID()
+        await coordinator.registerUtteranceObserver(for: utteranceID) { state in
+            lifecycleRecorder.record(state)
+        }
+
+        let speakTask = Task {
+            try await coordinator.speak("Disabled while waiting for lease", utteranceID: utteranceID)
+        }
+
+        let prepareDeadline = Date().addingTimeInterval(2)
+        while Date() < prepareDeadline {
+            if case .preparing = await coordinator.currentState {
+                break
+            }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let observerCountWhilePreparing = await coordinator.registeredUtteranceObserverCountForTesting
+        XCTAssertEqual(observerCountWhilePreparing, 1)
+
+        enabledFlag.isEnabled = false
+        await arbitrator.releaseCaptureLease(captureLease)
+
+        do {
+            _ = try await speakTask.value
+            XCTFail("Expected disabled failure after lease acquisition")
+        } catch let failure as SpeechSynthesisFailure {
+            XCTAssertEqual(failure, .disabled)
+        }
+
+        XCTAssertEqual(lifecycleRecorder.states, [.failed(.disabled)])
+        let observerCountAfterDisable = await coordinator.registeredUtteranceObserverCountForTesting
+        let stateAfterDisable = await coordinator.currentState
+        let leaseActiveAfterDisable = await arbitrator.isOutputLeaseActive
+        let retainsUtteranceAfterDisable = await coordinator.hasRetainedUtteranceForTesting
+        XCTAssertEqual(observerCountAfterDisable, 0)
+        XCTAssertEqual(stateAfterDisable, .idle)
+        XCTAssertFalse(leaseActiveAfterDisable)
+        XCTAssertFalse(retainsUtteranceAfterDisable)
+        XCTAssertTrue(backend.spokenCalls.isEmpty)
+
+        // AVSpeechOutputService path: `isSpeaking` resets to `false` and coordinator observer is cleaned up.
+        enabledFlag.isEnabled = true
+        let appleVoice = SynthesisVoiceCandidate(
+            identifier: "com.apple.voice.compact.en-US.Samantha",
+            name: "Samantha",
+            language: "en-US"
+        )
+        let service = AVSpeechOutputService(
+            coordinator: coordinator,
+            availableVoicesProvider: { [appleVoice] }
+        )
+        let captureLease2 = try await arbitrator.acquireCaptureLease(
+            for: SessionGeneration(rawValue: 2),
+            playStartCue: false
+        )
+
+        XCTAssertTrue(service.speak("Service disabled after lease", configuration: .defaults))
+        let servicePrepareDeadline = Date().addingTimeInterval(2)
+        while Date() < servicePrepareDeadline {
+            if case .preparing = await coordinator.currentState {
+                break
+            }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let serviceObserverCountWhilePreparing = await coordinator.registeredUtteranceObserverCountForTesting
+        XCTAssertEqual(serviceObserverCountWhilePreparing, 1)
+
+        enabledFlag.isEnabled = false
+        await arbitrator.releaseCaptureLease(captureLease2)
+
+        let serviceStopDeadline = Date().addingTimeInterval(2)
+        while (service.isSpeaking || await coordinator.currentState != .idle) && Date() < serviceStopDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        XCTAssertFalse(service.isSpeaking)
+        let serviceObserverCountAfterDisable = await coordinator.registeredUtteranceObserverCountForTesting
+        let serviceStateAfterDisable = await coordinator.currentState
+        let serviceLeaseAfterDisable = await arbitrator.isOutputLeaseActive
+        XCTAssertEqual(serviceObserverCountAfterDisable, 0)
+        XCTAssertEqual(serviceStateAfterDisable, .idle)
+        XCTAssertFalse(serviceLeaseAfterDisable)
+        XCTAssertTrue(backend.spokenCalls.isEmpty)
+    }
+
+    func testDeferredRouteRecoveryWithNilSliceFinishesObserverAndResetsOutputService() async throws {
+        final class LifecycleRecorder: @unchecked Sendable {
+            private let lock = UnfairLock()
+            private var storage: [SpeechUtteranceLifecycleState] = []
+            var states: [SpeechUtteranceLifecycleState] { lock.withLock { storage } }
+            func record(_ state: SpeechUtteranceLifecycleState) {
+                lock.withLock { storage.append(state) }
+            }
+        }
+
+        // Direct coordinator path: deferred recovery with nil slice finishes and removes observer.
+        let lifecycleRecorder = LifecycleRecorder()
+        let recorder = makeIsolatedRecorder()
+        let inspector = SynthesisMockOutputDeviceInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let arbitrator = makeArbitrator(inspector: inspector, recorder: recorder)
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: arbitrator,
+            diagnosticsRecorder: recorder,
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" },
+            routeRecoveryDebounceNanoseconds: 10_000_000,
+            maximumRouteRecoveryAttempts: 3
+        )
+
+        let utteranceID = UUID()
+        await coordinator.registerUtteranceObserver(for: utteranceID) { state in
+            lifecycleRecorder.record(state)
+        }
+
+        let text = "Short utterance"
+        let gen1 = try await coordinator.speak(text, utteranceID: utteranceID)
+        await coordinator.handleDelegateEvent(
+            .willSpeak(utf16Location: text.utf16.count, utf16Length: 0),
+            generation: gen1
+        )
+        let paused = await coordinator.pause()
+        XCTAssertTrue(paused)
+
+        inspector.emitRouteChange(AudioDeviceRoute(deviceID: 20, transportType: kAudioDeviceTransportTypeBluetooth))
+        let resetDeadline = Date().addingTimeInterval(2)
+        while backend.routeResetCount < 1 && Date() < resetDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(backend.routeResetCount, 1)
+
+        let resumed = await coordinator.resume()
+        XCTAssertFalse(resumed)
+        XCTAssertEqual(lifecycleRecorder.states, [.speaking, .paused, .finished])
+        let observerCount = await coordinator.registeredUtteranceObserverCountForTesting
+        let state = await coordinator.currentState
+        let leaseActive = await arbitrator.isOutputLeaseActive
+        let retainsUtterance = await coordinator.hasRetainedUtteranceForTesting
+        XCTAssertEqual(observerCount, 0)
+        XCTAssertEqual(state, .idle)
+        XCTAssertFalse(leaseActive)
+        XCTAssertFalse(retainsUtterance)
+
+        // AVSpeechOutputService path: `isSpeaking` resets to `false` instead of stranding at `true`.
+        let serviceRecorder = makeIsolatedRecorder()
+        let serviceInspector = SynthesisMockOutputDeviceInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let serviceArbitrator = makeArbitrator(inspector: serviceInspector, recorder: serviceRecorder)
+        let appleVoice = SynthesisVoiceCandidate(
+            identifier: "com.apple.voice.compact.en-US.Samantha",
+            name: "Samantha",
+            language: "en-US"
+        )
+        let serviceBackend = FakeSpeechSynthesizerBackend(voices: [appleVoice])
+        let serviceCoordinator = SpeechSynthesisCoordinator(
+            backend: serviceBackend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: serviceArbitrator,
+            diagnosticsRecorder: serviceRecorder,
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" },
+            routeRecoveryDebounceNanoseconds: 10_000_000,
+            maximumRouteRecoveryAttempts: 3
+        )
+        let service = AVSpeechOutputService(
+            coordinator: serviceCoordinator,
+            availableVoicesProvider: { [appleVoice] }
+        )
+
+        let previewText = "Short preview"
+        XCTAssertTrue(service.speak(previewText, configuration: .defaults))
+        let startDeadline = Date().addingTimeInterval(2)
+        while serviceBackend.spokenCalls.isEmpty && Date() < startDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(serviceBackend.spokenCalls.count, 1)
+
+        let serviceGen = await serviceCoordinator.currentGeneration
+        await serviceCoordinator.handleDelegateEvent(
+            .willSpeak(utf16Location: previewText.utf16.count, utf16Length: 0),
+            generation: serviceGen
+        )
+        let servicePaused = await serviceCoordinator.pause()
+        XCTAssertTrue(servicePaused)
+
+        serviceInspector.emitRouteChange(AudioDeviceRoute(deviceID: 20, transportType: kAudioDeviceTransportTypeBluetooth))
+        let serviceResetDeadline = Date().addingTimeInterval(2)
+        while serviceBackend.routeResetCount < 1 && Date() < serviceResetDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(serviceBackend.routeResetCount, 1)
+
+        let serviceResumed = await serviceCoordinator.resume()
+        XCTAssertFalse(serviceResumed)
+
+        let serviceStopDeadline = Date().addingTimeInterval(2)
+        while service.isSpeaking && Date() < serviceStopDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertFalse(service.isSpeaking)
+        let serviceObserverCount = await serviceCoordinator.registeredUtteranceObserverCountForTesting
+        let serviceState = await serviceCoordinator.currentState
+        let serviceLeaseActive = await serviceArbitrator.isOutputLeaseActive
+        XCTAssertEqual(serviceObserverCount, 0)
+        XCTAssertEqual(serviceState, .idle)
+        XCTAssertFalse(serviceLeaseActive)
+    }
+
+    func testDeferredRouteRecoveryRestartNotifiesUtteranceObserverSpeaking() async throws {
+        final class LifecycleRecorder: @unchecked Sendable {
+            private let lock = UnfairLock()
+            private var storage: [SpeechUtteranceLifecycleState] = []
+            var states: [SpeechUtteranceLifecycleState] { lock.withLock { storage } }
+            func record(_ state: SpeechUtteranceLifecycleState) {
+                lock.withLock { storage.append(state) }
+            }
+        }
+
+        let lifecycleRecorder = LifecycleRecorder()
+        let recorder = makeIsolatedRecorder()
+        let inspector = SynthesisMockOutputDeviceInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let arbitrator = makeArbitrator(inspector: inspector, recorder: recorder)
+        let backend = FakeSpeechSynthesizerBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: arbitrator,
+            diagnosticsRecorder: recorder,
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" },
+            routeRecoveryDebounceNanoseconds: 10_000_000,
+            maximumRouteRecoveryAttempts: 3
+        )
+
+        let utteranceID = UUID()
+        await coordinator.registerUtteranceObserver(for: utteranceID) { state in
+            lifecycleRecorder.record(state)
+        }
+
+        let text = "Hello world from DevType speech"
+        let gen1 = try await coordinator.speak(text, utteranceID: utteranceID)
+        await coordinator.handleDelegateEvent(.willSpeak(utf16Location: 6, utf16Length: 5), generation: gen1)
+
+        let paused = await coordinator.pause()
+        XCTAssertTrue(paused)
+        XCTAssertEqual(lifecycleRecorder.states, [.speaking, .paused])
+
+        inspector.emitRouteChange(AudioDeviceRoute(deviceID: 20, transportType: kAudioDeviceTransportTypeBluetooth))
+        let resetDeadline = Date().addingTimeInterval(2)
+        while backend.routeResetCount < 1 && Date() < resetDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(backend.routeResetCount, 1)
+
+        let resumed = await coordinator.resume()
+        XCTAssertTrue(resumed)
+        XCTAssertEqual(lifecycleRecorder.states, [.speaking, .paused, .speaking])
+        let observerCountWhileSpeaking = await coordinator.registeredUtteranceObserverCountForTesting
+        XCTAssertEqual(observerCountWhileSpeaking, 1)
+
+        await coordinator.stop()
+        XCTAssertEqual(lifecycleRecorder.states, [.speaking, .paused, .speaking, .finished])
+        let observerCountAfterStop = await coordinator.registeredUtteranceObserverCountForTesting
+        XCTAssertEqual(observerCountAfterStop, 0)
+    }
 }

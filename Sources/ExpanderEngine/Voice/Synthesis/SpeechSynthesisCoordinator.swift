@@ -102,6 +102,7 @@ public actor SpeechSynthesisCoordinator {
     public var currentGeneration: SessionGeneration { generation }
     public var currentVoiceName: String { activeVoiceName }
     var hasRetainedUtteranceForTesting: Bool { activeUtterance != nil }
+    var registeredUtteranceObserverCountForTesting: Int { perUtteranceObservers.count }
 
     public func setOnStateChange(_ handler: (@Sendable (SpeechSynthesisState, String) -> Void)?) {
         onStateChange = handler
@@ -428,6 +429,7 @@ public actor SpeechSynthesisCoordinator {
         }
 
         guard isEnabledProvider() else {
+            finishActiveUtterance(with: .failed(.disabled))
             clearVolatileState()
             transition(to: .idle)
             await audioArbitrator.releaseOutputLease(lease)
@@ -529,6 +531,7 @@ public actor SpeechSynthesisCoordinator {
                 activeOutputLease = nil
                 _ = backend.stopImmediately()
                 generation = generation.next()
+                finishActiveUtterance(with: .finished)
                 clearVolatileState()
                 transition(to: .idle)
                 if let leaseToRelease {
@@ -566,6 +569,7 @@ public actor SpeechSynthesisCoordinator {
                 utf16Length: 0,
                 totalUTF16Length: activeTotalUTF16Length
             )
+            notifyActiveUtterance(.speaking)
             transition(to: .speaking(generation: activeGen, progress: resumedProgress))
             return true
         }
