@@ -127,6 +127,12 @@
       "baseline_ms": 8.0,
       "ceiling_ms": 50.0
     },
+    "audit.tap_callback_scoped_1000": {
+      "suite": "AuditBenchmarkTests",
+      "baseline_ms": 25.0,
+      "ceiling_ms": 50.0,
+      "provenance": "Calibrated initial hosted macos-26 baseline pending first hosted runner measurement."
+    },
     "expansion.s1_plain_text": {
       "suite": "ExpansionHotPathBenchmarkTests",
       "baseline_ms": 135.0,
@@ -151,6 +157,12 @@
       "suite": "ExpansionHotPathBenchmarkTests",
       "baseline_ms": 285.0,
       "ceiling_ms": 550.0
+    },
+    "expansion.s6_image_attachment": {
+      "suite": "ExpansionHotPathBenchmarkTests",
+      "baseline_ms": 700.0,
+      "ceiling_ms": 950.0,
+      "provenance": "Calibrated initial hosted macos-26 baseline from deterministic imageDeliveryHoldTimeout (500 ms) waits pending first hosted runner measurement."
     },
     "follow_through.b4_folded_macro_rank_40": {
       "suite": "FollowThroughBenchmarkTests",
@@ -229,6 +241,12 @@
       "suite": "PaletteSearchBenchmarkTests",
       "baseline_ms": 35.0,
       "ceiling_ms": 500.0
+    },
+    "post_paste.coordinator_dispatch_1000": {
+      "suite": "PostPasteActionCoordinatorTests",
+      "baseline_ms": 10.0,
+      "ceiling_ms": 50.0,
+      "provenance": "Calibrated initial hosted macos-26 baseline for 1,000 deterministic ScheduledWorkQueue dispatches pending first hosted runner measurement."
     },
     "selection_monitor.hop_ms": {
       "suite": "SelectionMonitorBenchmarkTests",

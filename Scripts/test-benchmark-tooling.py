@@ -218,6 +218,24 @@ class BenchmarkBaselineCheckerTests(unittest.TestCase):
                     metrics[metric_id]["baseline_ms"],
                 )
 
+    def test_tap_image_and_post_paste_metrics_are_baselined(self) -> None:
+        expected = {
+            "audit.tap_callback_scoped_1000": "AuditBenchmarkTests",
+            "expansion.s6_image_attachment": "ExpansionHotPathBenchmarkTests",
+            "post_paste.coordinator_dispatch_1000": "PostPasteActionCoordinatorTests",
+        }
+        for baseline_path in (BASELINE_PATH, HOSTED_BASELINE_PATH):
+            baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+            metrics = baseline["metrics"]
+            for metric_id, suite in expected.items():
+                self.assertIn(metric_id, metrics, f"{metric_id} missing from {baseline_path.name}")
+                self.assertEqual(metrics[metric_id]["suite"], suite)
+                self.assertGreater(metrics[metric_id]["baseline_ms"], 0)
+                self.assertGreaterEqual(
+                    metrics[metric_id]["ceiling_ms"],
+                    metrics[metric_id]["baseline_ms"],
+                )
+
     def test_ci_local_enforces_strict_new_against_release_baseline(self) -> None:
         ci_local = (ROOT / "Scripts" / "ci-local.sh").read_text(encoding="utf-8")
         self.assertIn("check-benchmark-baseline.py", ci_local)
@@ -273,6 +291,7 @@ class BenchmarkRunnerTests(unittest.TestCase):
         "LocalAITransformBenchmarkTests",
         "MarkdownCompilerBenchmarkTests",
         "PaletteSearchBenchmarkTests",
+        "PostPasteActionCoordinatorTests",
         "SelectionMonitorBenchmarkTests",
         "SnippetStoreAsyncMutationTests",
         "TriggerConflictTests",

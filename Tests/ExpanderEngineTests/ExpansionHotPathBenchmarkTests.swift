@@ -1,3 +1,4 @@
+import AppKit
 import BenchmarkTestSupport
 import Carbon.HIToolbox
 import CoreGraphics
@@ -22,6 +23,7 @@ final class ExpansionHotPathBenchmarkTests: XCTestCase {
         static let markdownRTFExpansionMs: Double = 320
         static let largeLibraryExpansionMs: Double = 300
         static let backToBackBoardHoldOffMs: Double = 550
+        static let imageAttachmentExpansionMs: Double = 950
     }
 
     private static let benchmarkSuite = "ExpansionHotPathBenchmarkTests"
@@ -157,6 +159,68 @@ final class ExpansionHotPathBenchmarkTests: XCTestCase {
             }
             return completed && !engine.isExpanding
         }
+
+        /// Drives an image snippet expansion through `handleTapEvent` and waits until the pipeline
+        /// posts the image paste chord, records stage telemetry, and clears `isExpanding`.
+        @discardableResult
+        func expandImage(trigger: String, resetField: Bool = true, timeout: TimeInterval = 5.0) -> Bool {
+            if resetField {
+                harness.page.values[harness.page.key(harness.field)] = ""
+                harness.page.selections[harness.page.key(harness.field)] = NSRange(location: 0, length: 0)
+            }
+            engine.resetBuffer()
+
+            let beforeTelemetryCount = harness.telemetry.recentStageLatencies().count
+            let beforeChords = harness.chords
+
+            for character in trigger {
+                let text = String(character)
+                let source = CGEventSource(stateID: .privateState)
+                guard let event = CGEvent(
+                    keyboardEventSource: source,
+                    virtualKey: 0,
+                    keyDown: true
+                ) else {
+                    XCTFail("Failed to construct synthetic CGEvent")
+                    return false
+                }
+                let units = Array(text.utf16)
+                units.withUnsafeBufferPointer {
+                    event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: $0.baseAddress)
+                }
+                event.timestamp = CGEventTimestamp(DispatchTime.now().uptimeNanoseconds)
+                let passedThrough = engine.handleTapEvent(type: .keyDown, event: event)
+                if passedThrough != nil {
+                    harness.page.insert(text, into: harness.field)
+                }
+            }
+
+            let deadline = Date(timeIntervalSinceNow: timeout)
+            while harness.telemetry.recentStageLatencies().count <= beforeTelemetryCount
+                || engine.isExpanding,
+                Date() < deadline {
+                RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.005))
+            }
+            return harness.chords > beforeChords
+                && harness.telemetry.recentStageLatencies().count > beforeTelemetryCount
+                && !engine.isExpanding
+        }
+    }
+
+    private func makeOnePixelPNGData() throws -> Data {
+        let pixels = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: 1,
+            pixelsHigh: 1,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 4,
+            bitsPerPixel: 32
+        ))
+        return try XCTUnwrap(pixels.representation(using: .png, properties: [:]))
     }
 
     private func makeSnippet(
@@ -313,6 +377,46 @@ final class ExpansionHotPathBenchmarkTests: XCTestCase {
                 "First payload Second payload"
             )
         }
+    }
+
+    func testScenario6ImageAttachmentExpansion() throws {
+        try BenchmarkGate.requireBenchMode()
+        let driver = try HeadlessExpansionDriver(snippets: [], bundleID: "com.example.image-bench")
+        let pngData = try makeOnePixelPNGData()
+        let savedFileName = try driver.harness.imageStore.save(data: pngData, preferredExtension: "png")
+        let imageSnippet = SnippetModel(
+            title: "Image fixture",
+            triggerKeyword: ";img",
+            replacementText: "",
+            isCaseSensitive: false,
+            requireWordBoundary: false,
+            imagePath: savedFileName
+        )
+        driver.engine.snippets = [imageSnippet]
+
+        BenchmarkGate.assertWithin(
+            "E2E S6 image attachment expansion",
+            metricID: "expansion.s6_image_attachment",
+            suite: Self.benchmarkSuite,
+            ceilingMs: Ceiling.imageAttachmentExpansionMs,
+            warmup: 1,
+            runs: 3
+        ) {
+            XCTAssertTrue(driver.expandImage(trigger: ";img"))
+        }
+
+        let recorded = try XCTUnwrap(driver.harness.telemetry.recentStageLatencies().last)
+        XCTAssertEqual(recorded.bundleID, "com.example.image-bench")
+        XCTAssertGreaterThanOrEqual(recorded.durations.imageLoad, 0)
+        XCTAssertGreaterThanOrEqual(recorded.durations.erase, 0)
+        XCTAssertGreaterThan(recorded.durations.pasteHold, 0)
+        XCTAssertGreaterThan(recorded.durations.total, 0)
+        XCTAssertEqual(
+            recorded.durations.componentSum,
+            recorded.durations.total,
+            accuracy: 0.001,
+            "Image expansion stage durations must reconcile with total elapsed time"
+        )
     }
 
     // MARK: - Artificial delay ceiling violation (always runs)
@@ -474,6 +578,55 @@ final class ExpansionHotPathBenchmarkTests: XCTestCase {
         XCTAssertEqual(durations.total, 0.190, accuracy: 1e-6)
         XCTAssertEqual(durations.componentSum, durations.total, accuracy: 1e-6)
         XCTAssertNil(recorder.finishDelivery(), "finishDelivery must finalize at most once")
+    }
+
+    func testExpansionTraceSeparatesImageLoadAndPostPasteWithoutInflatingAXGateOrOverhead() throws {
+        var now: TimeInterval = 300.000
+        let recorder = ExpansionTraceRecorder(tapMatchedAt: now, clock: { now })
+
+        // AX gate, clipboard read, and macro render boundary.
+        now = 300.009
+        recorder.markAXGateCompleted()
+        now = 300.011
+        recorder.markClipboardReadCompleted()
+        now = 300.013
+        recorder.markMacroRenderCompleted()
+
+        // Image load stage before erase and paste hold.
+        now = 300.015
+        recorder.beginImageLoad()
+        now = 300.040
+        recorder.endImageLoad()
+
+        // Erase and paste hold stages.
+        now = 300.042
+        recorder.beginErase()
+        now = 300.056
+        recorder.endErase()
+        now = 300.058
+        recorder.beginPasteHold()
+        now = 300.118
+        recorder.endPasteHold()
+
+        // Post-paste coordination stage before delivery completion.
+        now = 300.120
+        recorder.beginPostPaste()
+        now = 300.155
+        recorder.endPostPaste()
+        now = 300.157
+
+        let durations = try XCTUnwrap(recorder.finishDelivery())
+        XCTAssertEqual(durations.axGate, 0.009, accuracy: 1e-6)
+        XCTAssertEqual(durations.clipboardRead, 0.002, accuracy: 1e-6)
+        XCTAssertEqual(durations.macroRender, 0.002, accuracy: 1e-6)
+        XCTAssertEqual(durations.imageLoad, 0.025, accuracy: 1e-6)
+        XCTAssertEqual(durations.erase, 0.014, accuracy: 1e-6)
+        XCTAssertEqual(durations.pasteHold, 0.060, accuracy: 1e-6)
+        XCTAssertEqual(durations.postPaste, 0.035, accuracy: 1e-6)
+        // Only the 2 ms gaps between stages (0.002 * 5 = 0.010 s) belong to overhead.
+        XCTAssertEqual(durations.overhead, 0.010, accuracy: 1e-6)
+        XCTAssertEqual(durations.total, 0.157, accuracy: 1e-6)
+        XCTAssertEqual(durations.componentSum, durations.total, accuracy: 1e-6)
     }
 
     func testStageLatencyTelemetryRespectsBoundedRingAndSharedLRUEviction() {
