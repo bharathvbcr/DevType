@@ -332,12 +332,9 @@ public actor SpeechSynthesisCoordinator {
         routeRecoveryTask = nil
         pendingRouteChange = nil
 
-        if outcome.shouldClearPersistedPreference,
-           voiceIdentifier == nil,
-           let removedID = outcome.removedVoiceIdentifier,
-           persistedVoiceID == removedID {
-            VoicePreferences.speechSynthesisVoiceIdentifier = nil
-        }
+        // A persisted voice this Mac does not have (outcome.reason == .removedVoiceFallback) is not
+        // cleared: the identifier is a synced preference, and clearing it here would write the
+        // empty value to every Mac at the next snapshot. The fallback applies to this utterance.
 
         let resolvedVoice = outcome.voice
 

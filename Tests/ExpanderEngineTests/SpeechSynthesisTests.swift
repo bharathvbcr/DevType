@@ -2126,7 +2126,7 @@ final class SpeechSynthesisTests: XCTestCase {
         }
     }
 
-    func testCoordinatorSelfHealsRemovedAppleVoicePreferenceAndUpdatesHUDVoiceName() async throws {
+    func testCoordinatorFallsBackFromRemovedAppleVoiceWithoutClearingTheSyncedPreference() async throws {
         let standard = SynthesisVoiceCandidate(
             identifier: "com.apple.voice.compact.en-US.Samantha",
             name: "Samantha",
@@ -2159,10 +2159,19 @@ final class SpeechSynthesisTests: XCTestCase {
         XCTAssertEqual(backend.spokenCalls[0].voiceIdentifier, premium.identifier)
         let activeVoice = await coordinator.currentVoiceName
         XCTAssertEqual(activeVoice, "Ava")
-        XCTAssertNil(
+        // The voice identifier is a synced preference (#359). A Mac that lacks the voice falls back
+        // for this utterance only; clearing the key would sync the empty value to every Mac.
+        XCTAssertEqual(
             VoicePreferences.speechSynthesisVoiceIdentifier,
-            "Stale removed com.apple. preference must self-heal to nil"
+            "com.apple.voice.enhanced.en-US.RemovedVoice",
+            "Speaking on a Mac without the voice must leave the synced identifier in place"
         )
+        let syncDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("speech-voice-sync-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: syncDirectory) }
+        let snapshot = SyncedPreferencesStore(defaults: .standard, localDirectory: syncDirectory).currentSnapshot()
+        XCTAssertEqual(snapshot.speechVoiceIdentifier, "com.apple.voice.enhanced.en-US.RemovedVoice")
+        VoicePreferences.speechSynthesisVoiceIdentifier = nil
     }
 
     func testLanguageAutoSwitchOverridesPinnedVoiceWhenEnabledAndPreservesWhenDisabled() async throws {
