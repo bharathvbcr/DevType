@@ -530,7 +530,10 @@ enum LibraryExporter {
         }) || snippets.contains(where: {
             !$0.aiTransform.isEmpty || $0.delimiterModeOverride != nil || $0.ignoreGroupAffixes
         })
-        let hasCSVOnlyOmissions = snippets.contains(where: { $0.propagateCase || $0.isMarkdownFormatted })
+        // CSV has one trigger column: aliases (which Espanso's `triggers:` list carries) are lost.
+        let hasCSVOnlyOmissions = snippets.contains(where: {
+            $0.propagateCase || $0.isMarkdownFormatted || !$0.triggerAliases.isEmpty
+        })
 
         switch choice {
         case .devTypePackage, .devTypePackageZip, .devTypeArchive:

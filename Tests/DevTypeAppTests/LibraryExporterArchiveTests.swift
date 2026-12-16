@@ -411,5 +411,13 @@ final class LibraryExporterArchiveTests: XCTestCase {
             .monolithicFile
         )
     }
+
+    func testCSVExportWarnsThatTriggerAliasesAreNotCarried() {
+        let groups = [SnippetGroup(name: "G", snippets: [
+            SnippetModel(title: "Sig", triggerKeyword: ":sig", triggerAliases: [":signature"], replacementText: "x")
+        ])]
+        XCTAssertNotNil(LibraryExporter.lossyFormatNotice(for: .csv, groups: groups))
+    }
 }
+
 
