@@ -480,6 +480,10 @@
 "library.diff.filter.accessibility" = "変更フィルター";
 "library.diff.filter.announcement.other" = "%@、%d件の変更を表示中";
 "library.diff.row.groupHeader.other" = "%@、%d件の変更";
+"library.diff.restore.selected" = "選択項目を復元";
+"library.diff.restore.selected.count" = "選択項目を復元 (%d)";
+"library.diff.selectGroup.accessibility" = "グループ %@ を選択";
+"library.diff.selectSnippet.accessibility" = "スニペット %@ を選択";
 "library.banner.details" = "詳細…";
 "library.banner.dismiss" = "閉じる";
 "export.title" = "スニペットを書き出す";

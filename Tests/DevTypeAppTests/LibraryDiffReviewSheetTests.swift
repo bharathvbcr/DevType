@@ -89,4 +89,78 @@ final class LibraryDiffReviewSheetTests: XCTestCase {
         sheet.restoreTapped()
         XCTAssertEqual(capturedAction, .restore)
     }
+
+    func testBackupRestoreModeSupportsSnippetAndGroupSelection() throws {
+        let diff = makeSampleDiff()
+        let backup = SnippetStore.LibraryBackup(
+            url: URL(fileURLWithPath: "/tmp/2026-01-01-save.json"),
+            createdAt: Date(),
+            kind: .save,
+            snippetCount: 3
+        )
+        var capturedAction: LibraryDiffReviewSheet.Action?
+        let sheet = LibraryDiffReviewSheet(
+            mode: .backupRestore(backup: backup),
+            diff: diff,
+            onAction: { action in
+                capturedAction = action
+            }
+        )
+        _ = sheet.view
+
+        let restoreSelectedBtn = try XCTUnwrap(sheet.restoreSelectedButton)
+        XCTAssertTrue(sheet.selectedSnippetIDs.isEmpty)
+        XCTAssertFalse(restoreSelectedBtn.isEnabled)
+
+        let generalGroup = try XCTUnwrap(diff.groups.first(where: { $0.groupName == "General" }))
+        let firstChange = try XCTUnwrap(generalGroup.changes.first)
+
+        // Single snippet selection enables Restore Selected and sets group header to mixed state.
+        sheet.toggleSnippetSelection(firstChange.snippetID)
+        XCTAssertEqual(sheet.selectedSnippetIDs, [firstChange.snippetID])
+        XCTAssertTrue(restoreSelectedBtn.isEnabled)
+
+        let mixedHeaderRow = try XCTUnwrap(sheet.tableView(sheet.tableView, viewFor: nil, row: 0))
+        let mixedCheckbox = try XCTUnwrap(mixedHeaderRow.subviews.compactMap { $0 as? NSButton }.first)
+        XCTAssertEqual(mixedCheckbox.state, .mixed)
+
+        // Group header toggle selects all changes in the group; toggling again clears them.
+        sheet.toggleGroupSelection(named: "General")
+        let allGeneralIDs = Set(generalGroup.changes.map(\.snippetID))
+        XCTAssertEqual(sheet.selectedSnippetIDs, allGeneralIDs)
+
+        let checkedHeaderRow = try XCTUnwrap(sheet.tableView(sheet.tableView, viewFor: nil, row: 0))
+        let checkedCheckbox = try XCTUnwrap(checkedHeaderRow.subviews.compactMap { $0 as? NSButton }.first)
+        XCTAssertEqual(checkedCheckbox.state, .on)
+
+        let loop = sheet.rebuildKeyViewLoop()
+        XCTAssertTrue(loop.contains(where: { $0 === restoreSelectedBtn }))
+        XCTAssertTrue(loop.contains(where: { $0 === checkedCheckbox }))
+
+        sheet.restoreSelectedTapped()
+        XCTAssertEqual(capturedAction, .restoreSelected(allGeneralIDs))
+    }
+
+    func testConflictResolutionModeOmitsSelectionControls() throws {
+        let diff = makeSampleDiff()
+        let conflict = SnippetStore.ConflictVersion(
+            url: URL(fileURLWithPath: "/tmp/General (conflicted copy).json"),
+            modificationDate: Date(),
+            deviceName: "Dropbox",
+            source: .dropbox,
+            groupName: "General"
+        )
+        let sheet = LibraryDiffReviewSheet(
+            mode: .conflictResolution(versions: [conflict]),
+            diff: diff,
+            onAction: { _ in }
+        )
+        _ = sheet.view
+
+        XCTAssertNil(sheet.restoreSelectedButton)
+        let headerRow = try XCTUnwrap(sheet.tableView(sheet.tableView, viewFor: nil, row: 0))
+        XCTAssertTrue(headerRow.subviews.compactMap { $0 as? NSButton }.isEmpty)
+        let changeRow = try XCTUnwrap(sheet.tableView(sheet.tableView, viewFor: nil, row: 1))
+        XCTAssertTrue(changeRow.subviews.compactMap { $0 as? NSButton }.isEmpty)
+    }
 }

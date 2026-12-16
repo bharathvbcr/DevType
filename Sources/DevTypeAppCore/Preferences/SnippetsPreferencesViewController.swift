@@ -872,8 +872,15 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
                         mode: .backupRestore(backup: backup),
                         diff: diff
                     ) { [weak self] action in
-                        guard let self, action == .restore else { return }
-                        self.restore(backup, store: store)
+                        guard let self else { return }
+                        switch action {
+                        case .restore:
+                            self.restore(backup, store: store)
+                        case .restoreSelected(let snippetIDs):
+                            self.restoreSelected(backup, snippetIDs: snippetIDs, store: store)
+                        case .keepLocal, .keepRemote, .merge, .cancel:
+                            return
+                        }
                     }
                 case .failure(let error):
                     DevTypeAlert.warn(
@@ -889,6 +896,16 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     private func restore(_ backup: SnippetStore.LibraryBackup, store: SnippetStore) {
         performBackupRestore(backup) {
             store.restoreLibrary(fromBackup: backup.url)
+        }
+    }
+
+    private func restoreSelected(
+        _ backup: SnippetStore.LibraryBackup,
+        snippetIDs: Set<UUID>,
+        store: SnippetStore
+    ) {
+        performBackupRestore(backup) {
+            store.restoreSnippets(fromBackup: backup.url, snippetIDs: snippetIDs)
         }
     }
 

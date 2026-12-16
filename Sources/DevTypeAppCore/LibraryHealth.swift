@@ -559,7 +559,7 @@ enum LibraryHealthPresenter {
                         case .keepLocal: choice = .local
                         case .keepRemote: choice = .remote
                         case .merge: choice = .merge
-                        case .restore, .cancel: return
+                        case .restore, .restoreSelected, .cancel: return
                         }
                         applyConflictChoice(choice, window: window, store: store)
                     }
