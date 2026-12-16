@@ -150,10 +150,7 @@ extension AppDelegate {
             ToastPanel.show(message, symbol: "exclamationmark.triangle.fill", preempt: true)
         }
         EventTapEngine.shared.onEscapeKey = {
-            if VoiceDictationController.shared.cancelActiveDictationIfNeeded() {
-                return true
-            }
-            return VoiceSpeechController.shared.cancelActiveSpeechIfNeeded()
+            ExpansionFeedbackCoordinator.shared.handleEscapeKey()
         }
     }
 
@@ -178,6 +175,12 @@ extension AppDelegate {
         }
         hotkeyManager.onToggleMuteFrontmostApp = { [weak self] in
             self?.muteFrontmostApp(nil)
+        }
+        hotkeyManager.onCancelActiveTask = { [weak self] in
+            MainActor.assumeIsolated {
+                let coordinator = self?.feedbackCoordinator ?? .shared
+                _ = coordinator.handleCancelActiveTaskHotkey()
+            }
         }
         hotkeyManager.onVoiceDictationReleased = {
             VoiceDictationController.shared.handleCarbonVoiceHotkeyReleased()

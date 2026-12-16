@@ -486,6 +486,8 @@
 "prefs.hotkeys.toggleExpansion.hint" = "Globally pause or resume text expansion. Leave unset if you prefer toggling from the menu bar.";
 "prefs.hotkeys.toggleMuteFrontmostApp" = "Mute or Unmute Frontmost App";
 "prefs.hotkeys.toggleMuteFrontmostApp.hint" = "Toggle per-app mute for the active external application. Leave unset if you prefer using the menu bar.";
+"prefs.hotkeys.cancelActiveTask" = "Cancel Active Task";
+"prefs.hotkeys.cancelActiveTask.hint" = "Cancel the topmost active task in the floating activity HUD from any app, even when keyboard listening is paused. Leave unset if you prefer using Escape or the Cancel button.";
 
 /* Voice History & Storage */
 "prefs.voice.history.card" = "Dictation History & Storage";

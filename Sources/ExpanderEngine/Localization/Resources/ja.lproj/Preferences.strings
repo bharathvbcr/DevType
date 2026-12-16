@@ -482,6 +482,8 @@
 "prefs.hotkeys.toggleExpansion.hint" = "テキスト展開をグローバルに一時停止または再開します。メニューバーから切り替える場合は未設定のままにしてください。";
 "prefs.hotkeys.toggleMuteFrontmostApp" = "最前面アプリのミュートを切り替え";
 "prefs.hotkeys.toggleMuteFrontmostApp.hint" = "アクティブな外部アプリのミュート状態を切り替えます。メニューバーから操作する場合は未設定のままにしてください。";
+"prefs.hotkeys.cancelActiveTask" = "実行中のタスクをキャンセル";
+"prefs.hotkeys.cancelActiveTask.hint" = "キーボード監視が一時停止中でも、どのアプリからでもフローティング HUD の最上位タスクをキャンセルします。Escape キーやキャンセルボタンを使う場合は未設定のままにしてください。";
 
 /* Voice History & Storage */
 "prefs.voice.history.card" = "ディクテーション履歴とストレージ";

@@ -99,16 +99,27 @@ final class AsyncProgressBarView: NSView, ThemeReactive {
 final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
     static let shared = ActivityStatusHUDPanel()
 
-    override var canBecomeKey: Bool { false }
+    override var canBecomeKey: Bool { isExplicitFocusActive }
     override var canBecomeMain: Bool { false }
 
     private static let panelWidth: CGFloat = 320
 
     private let operationCenter: AsyncOperationCenter
     private let loc: LocalizationManager
+    private let feedbackCoordinator: ExpansionFeedbackCoordinator
+    private let frontmostApplicationProvider: () -> NSRunningApplication?
+    private let appActivator: (NSRunningApplication) -> Void
+    private let keyViewLoopCoordinator = KeyViewLoopCoordinator()
     private var observerToken: UUID?
     private var escapeKeyMonitor: Any?
     private var lastAnnouncedOperationIDs: Set<UUID> = []
+    private var isExplicitFocusActive = false
+    private var priorFrontmostApplication: NSRunningApplication?
+
+    /// Ordered `Cancel` buttons currently linked into the HUD's keyboard focus loop.
+    var focusableCancelButtonsForTesting: [NSButton] {
+        renderedOperationIDOrder.compactMap { rowViewsByID[$0]?.currentCancelButton }
+    }
 
     /// Exposed for unit tests to verify the Escape monitor is active only while
     /// cancellable operations are rendered in the HUD.
@@ -147,15 +158,25 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
     private(set) var renderedOperations: [AsyncOperation] = []
 
     convenience init() {
-        self.init(operationCenter: .shared, loc: .shared)
+        self.init(operationCenter: .shared, loc: .shared, feedbackCoordinator: .shared)
     }
 
     init(
         operationCenter: AsyncOperationCenter,
-        loc: LocalizationManager = .shared
+        loc: LocalizationManager = .shared,
+        feedbackCoordinator: ExpansionFeedbackCoordinator = .shared,
+        frontmostApplicationProvider: @escaping () -> NSRunningApplication? = {
+            NSWorkspace.shared.frontmostApplication
+        },
+        appActivator: @escaping (NSRunningApplication) -> Void = { app in
+            _ = app.activate(options: [])
+        }
     ) {
         self.operationCenter = operationCenter
         self.loc = loc
+        self.feedbackCoordinator = feedbackCoordinator
+        self.frontmostApplicationProvider = frontmostApplicationProvider
+        self.appActivator = appActivator
         self.surfaceContainer = AdaptivePanelContainer(
             cornerRadius: DevTypeTheme.Radius.card,
             material: .hudWindow,
@@ -270,6 +291,7 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
         renderedOperations = foreground
 
         let currentIDs = Set(foreground.map(\.id))
+        feedbackCoordinator.syncForegroundHUDTasks(foreground)
         let newlyAdded = foreground.filter { !lastAnnouncedOperationIDs.contains($0.id) }
         lastAnnouncedOperationIDs = currentIDs
         for op in newlyAdded {
@@ -277,12 +299,12 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
                 .compactMap { $0 }
                 .filter { !$0.isEmpty }
                 .joined(separator: ". ")
-            DevTypeAccessibility.announce(announcement)
+            feedbackCoordinator.announceHUDTaskStarted(announcement)
         }
 
         for previousOp in previousForeground where !currentIDs.contains(previousOp.id) {
             if operationCenter.terminalOutcome(for: previousOp.id) == .completed {
-                DevTypeAccessibility.announce(
+                feedbackCoordinator.announceHUDTaskCompleted(
                     loc.s("activity.ops.completed", previousOp.title)
                 )
             }
@@ -290,6 +312,7 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
 
         guard !foreground.isEmpty else {
             clearRows()
+            updateKeyViewLoop()
             hidePanel()
             return
         }
@@ -297,6 +320,7 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
         headerTitleLabel.stringValue = loc.s("activity.ops.header")
         headerCountLabel.stringValue = loc.s("activity.ops.runningCount", foreground.count)
         syncRows(for: foreground)
+        updateKeyViewLoop()
         showPanel()
         updateEscapeKeyMonitor()
     }
@@ -397,6 +421,8 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
         private var progressBar: AsyncProgressBarView?
         private weak var cancelTarget: AnyObject?
         private let cancelAction: Selector
+
+        var currentCancelButton: NSButton? { cancelButton }
 
         init(
             operation: AsyncOperation,
@@ -579,6 +605,99 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
         operationCenter.cancel(id: id)
     }
 
+    // MARK: - Opt-in Keyboard Focus & Key-View Loop
+
+    /// Explicitly focuses the Activity HUD for keyboard Tab traversal across rendered
+    /// `Cancel` buttons without activating DevType. Returns `false` when hidden or when
+    /// no cancellable controls are available.
+    @discardableResult
+    func focusForKeyboardInteraction() -> Bool {
+        guard isVisible else { return false }
+        let buttons = updateKeyViewLoop()
+        guard !buttons.isEmpty else { return false }
+        capturePriorFrontmostApplicationIfNeeded()
+        isExplicitFocusActive = true
+        WindowOrdering.logCaught(DTOrderFrontRegardlessCatchingException(self), context: "ActivityStatusHUD.focus")
+        WindowOrdering.logCaught(DTMakeKeyCatchingException(self), context: "ActivityStatusHUD.focus")
+        if let initial = initialFirstResponder {
+            makeFirstResponder(initial)
+        }
+        return true
+    }
+
+    override func becomeKey() {
+        capturePriorFrontmostApplicationIfNeeded()
+        super.becomeKey()
+        _ = updateKeyViewLoop()
+        if firstResponder == nil || firstResponder === self, let initial = initialFirstResponder {
+            makeFirstResponder(initial)
+        }
+    }
+
+    override func resignKey() {
+        super.resignKey()
+        isExplicitFocusActive = false
+        if let frontmost = frontmostApplicationProvider(),
+           frontmost.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+            priorFrontmostApplication = nil
+        }
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        if let cancellable = renderedOperations.first(where: \.isCancellable) {
+            operationCenter.cancel(id: cancellable.id)
+            return
+        }
+        releaseKeyFocusAndRestorePriorApp()
+    }
+
+    override func close() {
+        isExplicitFocusActive = false
+        super.close()
+        restorePriorFrontmostApplication()
+    }
+
+    @discardableResult
+    private func updateKeyViewLoop() -> [NSView] {
+        let cancelButtons: [NSView] = renderedOperationIDOrder.compactMap {
+            rowViewsByID[$0]?.currentCancelButton
+        }
+        let active = keyViewLoopCoordinator.update(
+            sections: [cancelButtons],
+            in: self,
+            preferredInitialFirstResponder: cancelButtons.first
+        )
+        if active.isEmpty, isExplicitFocusActive {
+            releaseKeyFocusAndRestorePriorApp()
+        }
+        return active
+    }
+
+    private func capturePriorFrontmostApplicationIfNeeded() {
+        guard priorFrontmostApplication == nil else { return }
+        let frontmost = frontmostApplicationProvider()
+        if let frontmost, frontmost.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+            priorFrontmostApplication = frontmost
+        }
+    }
+
+    private func releaseKeyFocusAndRestorePriorApp() {
+        isExplicitFocusActive = false
+        if isKeyWindow {
+            resignKey()
+        }
+        restorePriorFrontmostApplication()
+    }
+
+    private func restorePriorFrontmostApplication() {
+        guard let prior = priorFrontmostApplication else { return }
+        priorFrontmostApplication = nil
+        guard let frontmost = frontmostApplicationProvider(),
+              frontmost.processIdentifier == ProcessInfo.processInfo.processIdentifier,
+              prior.processIdentifier != frontmost.processIdentifier else { return }
+        appActivator(prior)
+    }
+
     /// The HUD never becomes key, so its local Escape monitor sees Escape aimed at DevType's own
     /// windows too. It may take Escape only when no other DevType window is key; otherwise
     /// Escape belongs to that window (closing a sheet, cancelling an edit) and must not also
@@ -679,6 +798,9 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
 
     private func hidePanel() {
         removeEscapeKeyMonitor()
+        if isExplicitFocusActive {
+            releaseKeyFocusAndRestorePriorApp()
+        }
         guard isVisible else { return }
         if DevTypeAccessibility.reduceMotion {
             orderOut(nil)

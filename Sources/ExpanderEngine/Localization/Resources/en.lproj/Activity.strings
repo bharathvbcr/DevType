@@ -372,6 +372,7 @@
 "home.hotkeys.pauseResumeSpeech" = "Pause or Resume Speech";
 "home.hotkeys.toggleExpansion" = "Pause or Resume Expansion";
 "home.hotkeys.toggleMuteFrontmostApp" = "Mute or Unmute Frontmost App";
+"home.hotkeys.cancelActiveTask" = "Cancel Active Task";
 
 /* Async Activity Coordinator */
 "activity.ops.header" = "Active Tasks";
@@ -401,6 +402,7 @@
 "prefs.general.updates.checking" = "Checking…";
 "ax.activity.hud.title" = "Active Tasks";
 "ax.activity.cancel" = "Cancel %@";
+"ax.toast.panel.title" = "Notification";
 "menu.transcriptionStudio" = "Transcription Studio…";
 
 /* Crash Reporter & Local Crash History */

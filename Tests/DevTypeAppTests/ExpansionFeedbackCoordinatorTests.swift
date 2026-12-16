@@ -1,0 +1,491 @@
+import AppKit
+import Carbon.HIToolbox
+import ExpanderEngine
+import XCTest
+@testable import DevTypeAppCore
+
+@MainActor
+final class ExpansionFeedbackCoordinatorTests: XCTestCase {
+    private var savedCancelShortcut: Any?
+    private var savedShortcutsDisabled: Any?
+    private var savedLanguage: AppLanguage?
+    private var previousAnnouncementObserver: ((String, NSAccessibilityPriorityLevel) -> Void)?
+
+    override func setUp() {
+        super.setUp()
+        _ = NSApplication.shared
+        let defaults = UserDefaults.standard
+        savedCancelShortcut = defaults.object(forKey: BuiltInHotkey.cancelActiveTask.defaultsKey)
+        savedShortcutsDisabled = defaults.object(forKey: HotkeyPreferences.shortcutsDisabledKey)
+        defaults.removeObject(forKey: BuiltInHotkey.cancelActiveTask.defaultsKey)
+        defaults.removeObject(forKey: HotkeyPreferences.shortcutsDisabledKey)
+        savedLanguage = LocalizationManager.shared.language
+        LocalizationManager.shared.language = .en
+        previousAnnouncementObserver = DevTypeAccessibility.announcementObserverForTesting
+        ToastPanel.dismiss()
+        ExpansionFeedbackCoordinator.shared.resetStateForTesting()
+    }
+
+    override func tearDown() {
+        ToastPanel.dismiss()
+        ExpansionFeedbackCoordinator.shared.resetStateForTesting()
+        DevTypeAccessibility.announcementObserverForTesting = previousAnnouncementObserver
+        let defaults = UserDefaults.standard
+        if let savedCancelShortcut {
+            defaults.set(savedCancelShortcut, forKey: BuiltInHotkey.cancelActiveTask.defaultsKey)
+        } else {
+            defaults.removeObject(forKey: BuiltInHotkey.cancelActiveTask.defaultsKey)
+        }
+        if let savedShortcutsDisabled {
+            defaults.set(savedShortcutsDisabled, forKey: HotkeyPreferences.shortcutsDisabledKey)
+        } else {
+            defaults.removeObject(forKey: HotkeyPreferences.shortcutsDisabledKey)
+        }
+        if let savedLanguage {
+            LocalizationManager.shared.language = savedLanguage
+        }
+        super.tearDown()
+    }
+
+    // MARK: - Toast Presentation Speech & Panel Accessibility
+
+    func testQueuedToastStaysSilentUntilPresentedAndDroppedQueuedToastNeverSpeaks() {
+        var observed: [(message: String, priority: NSAccessibilityPriorityLevel)] = []
+        DevTypeAccessibility.announcementObserverForTesting = { message, priority in
+            observed.append((message, priority))
+        }
+
+        ToastPanel.show("First toast", tone: .info, preempt: false)
+        XCTAssertEqual(observed.count, 1)
+        XCTAssertEqual(observed[0].message, "First toast")
+        XCTAssertEqual(observed[0].priority, .medium)
+
+        // Second toast is queued behind the first toast's minimum visibility window and must not speak yet.
+        ToastPanel.show("Queued toast", tone: .info, preempt: false)
+        XCTAssertEqual(observed.count, 1)
+
+        // Preempting drops the queued toast so it never speaks.
+        ToastPanel.show("Urgent error", tone: .error, preempt: true)
+        XCTAssertEqual(observed.count, 2)
+        XCTAssertEqual(observed[1].message, "Urgent error")
+        XCTAssertEqual(observed[1].priority, .high)
+        XCTAssertFalse(observed.contains { $0.message == "Queued toast" })
+
+        // Dismissing a queued toast also ensures it never speaks.
+        ToastPanel.show("Queued then dismissed", tone: .warning, preempt: false)
+        XCTAssertEqual(observed.count, 2)
+        ToastPanel.dismiss()
+        XCTAssertEqual(observed.count, 2)
+        XCTAssertFalse(observed.contains { $0.message == "Queued then dismissed" })
+    }
+
+    func testToastPanelNonActivatingPanelSetsLocalizedAccessibilityTitleAndLabel() throws {
+        let message = "Snippet expanded"
+        let detail = "Press ⌘Z to undo"
+        ToastPanel.show(message, detail: detail, tone: .success, preempt: true)
+
+        let toast = try XCTUnwrap(visibleToast(containing: message))
+        XCTAssertFalse(toast.canBecomeKey)
+        XCTAssertFalse(toast.canBecomeMain)
+        XCTAssertEqual(
+            toast.accessibilityTitle(),
+            LocalizationManager.shared.s("ax.toast.panel.title")
+        )
+        XCTAssertEqual(
+            toast.accessibilityLabel(),
+            ToastPanel.spokenText(message, detail: detail)
+        )
+    }
+
+    // MARK: - Delivery Outcome Dispatch (.postedUnverified & Secret Safety)
+
+    func testHandleDeliveryOutcomeAnnouncesPostedUnverifiedWithoutRecordingUsage() {
+        var posted: [(message: String, priority: NSAccessibilityPriorityLevel)] = []
+        let announcer = ExpansionAccessibilityAnnouncer(
+            modeProvider: { .all },
+            poster: { message, priority in
+                posted.append((message, priority))
+            }
+        )
+        let coordinator = ExpansionFeedbackCoordinator(
+            announcer: announcer,
+            observeAppActivation: false
+        )
+
+        let secretSnippet = SnippetModel(
+            title: "Prod AWS Token",
+            triggerKeyword: ";aws",
+            replacementText: "AKIA-TOP-SECRET-VALUE",
+            isSecret: true
+        )
+
+        var usageRecorded = 0
+        XCTAssertFalse(PermissionCoordinator.InjectOutcome.postedUnverified.isConfirmedSuccess)
+        coordinator.handleDeliveryOutcome(.postedUnverified, snippet: secretSnippet) {
+            usageRecorded += 1
+        }
+        XCTAssertEqual(usageRecorded, 0, ".postedUnverified must not record snippet usage.")
+        XCTAssertEqual(posted.count, 1)
+        XCTAssertEqual(posted[0].priority, .medium)
+        XCTAssertEqual(
+            posted[0].message,
+            LocalizationManager.shared.s("ax.announce.expansion.secretPostedUnverified")
+        )
+        XCTAssertFalse(posted[0].message.contains("Prod AWS Token"))
+        XCTAssertFalse(posted[0].message.contains(";aws"))
+        XCTAssertFalse(posted[0].message.contains("AKIA-TOP-SECRET-VALUE"))
+
+        let titledSnippet = SnippetModel(
+            title: "Greeting",
+            triggerKeyword: ";hi",
+            replacementText: "Hello sensitive body"
+        )
+        coordinator.handleDeliveryOutcome(.postedUnverified, snippet: titledSnippet) {
+            usageRecorded += 1
+        }
+        XCTAssertEqual(usageRecorded, 0)
+        XCTAssertEqual(posted.count, 2)
+        XCTAssertEqual(posted[1].priority, .medium)
+        XCTAssertEqual(
+            posted[1].message,
+            LocalizationManager.shared.s("ax.announce.expansion.postedUnverifiedWithTitle", "Greeting")
+        )
+        XCTAssertFalse(posted[1].message.contains("Hello sensitive body"))
+
+        let untitledSnippet = SnippetModel(
+            title: "   ",
+            triggerKeyword: ";u",
+            replacementText: "Body"
+        )
+        coordinator.handleDeliveryOutcome(.postedUnverified, snippet: untitledSnippet) {
+            usageRecorded += 1
+        }
+        XCTAssertEqual(usageRecorded, 0)
+        XCTAssertEqual(posted.count, 3)
+        XCTAssertEqual(
+            posted[2].message,
+            LocalizationManager.shared.s("ax.announce.expansion.postedUnverified")
+        )
+
+        coordinator.handleDeliveryOutcome(.succeeded, snippet: titledSnippet) {
+            usageRecorded += 1
+        }
+        coordinator.handleDeliveryOutcome(.degradedAXOnly, snippet: titledSnippet) {
+            usageRecorded += 1
+        }
+        XCTAssertEqual(usageRecorded, 2)
+
+        coordinator.handleDeliveryOutcome(.refused("focus changed"), snippet: titledSnippet) {
+            usageRecorded += 1
+        }
+        coordinator.handleDeliveryOutcome(.failedSilent, snippet: titledSnippet) {
+            usageRecorded += 1
+        }
+        XCTAssertEqual(usageRecorded, 2)
+        XCTAssertEqual(posted.last?.priority, .high)
+    }
+
+    // MARK: - Error Toast Preemption & Secret Auth Failure Routing
+
+    func testPresentErrorToastEnforcesErrorTonePreemptAndHighPriority() throws {
+        var capturedTone: ToastPanel.Tone?
+        var capturedPreempt: Bool?
+        var capturedAnnounce: Bool?
+        let spyCoordinator = ExpansionFeedbackCoordinator(
+            toastPresenter: { _, _, _, tone, _, preempt, announce in
+                capturedTone = tone
+                capturedPreempt = preempt
+                capturedAnnounce = announce
+            },
+            observeAppActivation: false
+        )
+
+        spyCoordinator.presentErrorToast("Authentication failed", detail: "Try again")
+        XCTAssertEqual(capturedTone, .error)
+        XCTAssertEqual(capturedPreempt, true)
+        XCTAssertEqual(capturedAnnounce, true)
+
+        // End-to-end through ToastPanel + DevTypeAccessibility: preempts live toast and uses .high priority.
+        var observed: [(message: String, priority: NSAccessibilityPriorityLevel)] = []
+        DevTypeAccessibility.announcementObserverForTesting = { message, priority in
+            observed.append((message, priority))
+        }
+        ToastPanel.show("Background info", tone: .info, preempt: false)
+        ExpansionFeedbackCoordinator.shared.presentErrorToast("Touch ID failed", detail: "Cancelled")
+        XCTAssertEqual(observed.count, 2)
+        XCTAssertEqual(observed[1].message, "Touch ID failed. Cancelled")
+        XCTAssertEqual(observed[1].priority, .high)
+
+        // Source contract: secret authentication failure in AppDelegate+Delivery routes through presentErrorToast.
+        let deliverySource = try SourceTree.text("Sources/DevTypeAppCore/AppDelegate+Delivery.swift")
+        let authArm = try XCTUnwrap(
+            deliverySource.components(separatedBy: "case .failure(.authenticationFailed):").dropFirst().first
+        )
+        let authBody = authArm.components(separatedBy: "case .").first ?? ""
+        XCTAssertTrue(authBody.contains("feedbackCoordinator.presentErrorToast("))
+    }
+
+    // MARK: - Cross-Surface HUD / Toast Collision Window
+
+    func testHUDCompletionSpeechSuppressedDuringToastCollisionWindow() {
+        var now = Date(timeIntervalSince1970: 1_000)
+        var spoken: [(message: String, priority: NSAccessibilityPriorityLevel)] = []
+        let coordinator = ExpansionFeedbackCoordinator(
+            speechPoster: { message, priority in
+                spoken.append((message, priority))
+            },
+            clock: { now },
+            hudToastCollisionWindow: 0.35,
+            observeAppActivation: false
+        )
+
+        coordinator.announceToast(
+            message: "AI transform applied",
+            detail: nil,
+            tone: .success,
+            preempt: false,
+            observers: []
+        )
+        XCTAssertEqual(spoken.count, 1)
+
+        // Inside the collision window: HUD completion announcement is suppressed.
+        now = now.addingTimeInterval(0.10)
+        coordinator.announceHUDTaskCompleted("AI transform finished")
+        XCTAssertEqual(spoken.count, 1)
+
+        // Outside the collision window: HUD completion announcement is spoken normally.
+        now = now.addingTimeInterval(0.40)
+        coordinator.announceHUDTaskCompleted("AI transform finished")
+        XCTAssertEqual(spoken.count, 2)
+        XCTAssertEqual(spoken[1].message, "AI transform finished")
+        XCTAssertEqual(spoken[1].priority, .medium)
+    }
+
+    // MARK: - Global Carbon Cancel Shortcut & Escape Precedence
+
+    func testCancelActiveTaskHotkeyPersistsRespectsDisabledAndCancelsWithoutEventTap() throws {
+        XCTAssertNil(BuiltInHotkey.cancelActiveTask.fallback)
+        XCTAssertNil(HotkeyPreferences.cancelActiveTaskShortcut)
+
+        let shortcut = DevTypeShortcut(
+            keyCode: UInt32(kVK_ANSI_X),
+            carbonModifiers: UInt32(cmdKey | optionKey)
+        )
+        HotkeyPreferences.cancelActiveTaskShortcut = shortcut
+        XCTAssertEqual(HotkeyPreferences.cancelActiveTaskShortcut, shortcut)
+
+        let manager = HotkeyManager()
+        XCTAssertEqual(manager.apply(nil, to: .cancelActiveTask), noErr)
+        XCTAssertNil(manager.cancelActiveTaskShortcut)
+        XCTAssertFalse(manager.isBuiltInRegistered(.cancelActiveTask))
+
+        // Respects HotkeyPreferences.shortcutsDisabled.
+        HotkeyPreferences.shortcutsDisabled = true
+        XCTAssertEqual(manager.apply(shortcut, to: .cancelActiveTask), noErr)
+        XCTAssertFalse(manager.isBuiltInRegistered(.cancelActiveTask))
+        HotkeyPreferences.shortcutsDisabled = false
+
+        HotkeyPreferences.resetCancelActiveTaskShortcut()
+        XCTAssertNil(HotkeyPreferences.cancelActiveTaskShortcut)
+
+        // Cancelling topmost active HUD task works without starting EventTapEngine.
+        let center = AsyncOperationCenter()
+        var cancelledIDs: [UUID] = []
+        let firstID = try XCTUnwrap(
+            center.begin(
+                kind: .aiTransform,
+                title: "First Task",
+                showsInFloatingHUD: true,
+                onCancel: { cancelledIDs.append(UUID()) }
+            )
+        )
+        var secondCancelled = false
+        let secondID = try XCTUnwrap(
+            center.begin(
+                kind: .aiTransform,
+                title: "Second Task",
+                showsInFloatingHUD: true,
+                onCancel: { secondCancelled = true }
+            )
+        )
+        XCTAssertTrue(
+            ExpansionFeedbackCoordinator.shared.handleCancelActiveTaskHotkey(operationCenter: center)
+        )
+        XCTAssertTrue(secondCancelled || !cancelledIDs.isEmpty)
+        center.finish(id: firstID)
+        center.finish(id: secondID)
+        XCTAssertFalse(
+            ExpansionFeedbackCoordinator.shared.handleCancelActiveTaskHotkey(operationCenter: center)
+        )
+    }
+
+    func testHandleEscapeKeyPrecedenceDictationSpeechThenHUD() throws {
+        let center = AsyncOperationCenter()
+        var hudCancelled = false
+        let opID = try XCTUnwrap(
+            center.begin(
+                kind: .aiTransform,
+                title: "Running AI…",
+                showsInFloatingHUD: true,
+                onCancel: { hudCancelled = true }
+            )
+        )
+        defer { center.finish(id: opID) }
+
+        let coordinator = ExpansionFeedbackCoordinator(observeAppActivation: false)
+
+        // Dictation takes precedence over speech and HUD.
+        XCTAssertTrue(
+            coordinator.handleEscapeKey(
+                dictationCanceller: { true },
+                speechCanceller: { false },
+                operationCenter: center,
+                keyWindowProvider: { nil }
+            )
+        )
+        XCTAssertFalse(hudCancelled)
+
+        // Speech takes precedence over HUD.
+        XCTAssertTrue(
+            coordinator.handleEscapeKey(
+                dictationCanceller: { false },
+                speechCanceller: { true },
+                operationCenter: center,
+                keyWindowProvider: { nil }
+            )
+        )
+        XCTAssertFalse(hudCancelled)
+
+        // Another DevType key window prevents HUD from consuming Escape.
+        let otherWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 200, height: 100),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        XCTAssertFalse(
+            coordinator.handleEscapeKey(
+                dictationCanceller: { false },
+                speechCanceller: { false },
+                operationCenter: center,
+                keyWindowProvider: { otherWindow }
+            )
+        )
+        XCTAssertFalse(hudCancelled)
+
+        // With no competing DevType key window, Escape cancels the HUD task.
+        XCTAssertTrue(
+            coordinator.handleEscapeKey(
+                dictationCanceller: { false },
+                speechCanceller: { false },
+                operationCenter: center,
+                keyWindowProvider: { nil }
+            )
+        )
+        XCTAssertTrue(hudCancelled)
+    }
+
+    // MARK: - ActivityStatusHUDPanel Opt-In Keyboard Focus & Key-View Loop
+
+    func testActivityStatusHUDPanelOptInKeyboardFocusAndCancelLoop() throws {
+        let center = AsyncOperationCenter()
+        let coordinator = ExpansionFeedbackCoordinator(observeAppActivation: false)
+        let panel = ActivityStatusHUDPanel(
+            operationCenter: center,
+            feedbackCoordinator: coordinator
+        )
+        defer { panel.orderOut(nil) }
+
+        // No cancellable tasks: focus is refused and panel remains non-key / non-main.
+        XCTAssertFalse(coordinator.focusActivityHUDForKeyboardInteraction(panel))
+        XCTAssertFalse(panel.canBecomeKey)
+        XCTAssertFalse(panel.canBecomeMain)
+
+        let firstID = try XCTUnwrap(
+            center.begin(
+                kind: .aiTransform,
+                title: "Task One",
+                showsInFloatingHUD: true,
+                onCancel: {}
+            )
+        )
+        let secondID = try XCTUnwrap(
+            center.begin(
+                kind: .aiTransform,
+                title: "Task Two",
+                showsInFloatingHUD: true,
+                onCancel: {}
+            )
+        )
+        defer {
+            center.finish(id: firstID)
+            center.finish(id: secondID)
+        }
+
+        // Before opt-in focus, panel stays non-activating.
+        XCTAssertFalse(panel.canBecomeKey)
+        XCTAssertFalse(panel.canBecomeMain)
+
+        XCTAssertTrue(coordinator.focusActivityHUDForKeyboardInteraction(panel))
+        XCTAssertTrue(panel.canBecomeKey)
+        XCTAssertFalse(panel.canBecomeMain)
+
+        let buttons = panel.focusableCancelButtonsForTesting
+        XCTAssertEqual(buttons.count, 2)
+        XCTAssertTrue(buttons[0].nextKeyView === buttons[1])
+        XCTAssertTrue(buttons[1].nextKeyView === buttons[0])
+
+        // Resigning key immediately drops opt-in key eligibility.
+        panel.resignKey()
+        XCTAssertFalse(panel.canBecomeKey)
+        XCTAssertFalse(panel.canBecomeMain)
+    }
+
+    // MARK: - Preferences UI & Localization Parity
+
+    func testHotkeysPreferencesViewControllerExposesCancelActiveTaskControl() {
+        let controller = HotkeysPreferencesViewController()
+        _ = controller.view
+
+        XCTAssertNotNil(controller.cancelActiveTaskRecorder)
+        XCTAssertNotNil(controller.clearCancelActiveTaskButton)
+        XCTAssertNil(controller.cancelActiveTaskRecorder?.shortcut)
+    }
+
+    func testAllCoordinatorLocalizationKeysExistAcrossAllLanguages() {
+        let keys = [
+            "home.hotkeys.cancelActiveTask",
+            "ax.toast.panel.title",
+            "ax.announce.expansion.postedUnverified",
+            "ax.announce.expansion.postedUnverifiedWithTitle",
+            "ax.announce.expansion.secretPostedUnverified",
+            "prefs.hotkeys.cancelActiveTask",
+            "prefs.hotkeys.cancelActiveTask.hint"
+        ]
+        for language in AppLanguage.concreteCases {
+            let table = LocalizationManager.stringTable(for: language)
+            for key in keys {
+                XCTAssertFalse(table[key]?.isEmpty ?? true, "Missing \(key) in \(language)")
+            }
+        }
+    }
+
+    // MARK: - Helpers
+
+    private func visibleToast(containing text: String) -> NSPanel? {
+        for window in NSApp.windows {
+            guard let panel = window as? NSPanel, panel.isVisible else { continue }
+            if let root = panel.contentView,
+               descendants(of: root)
+                .compactMap({ $0 as? NSTextField })
+                .contains(where: { $0.stringValue == text }) {
+                return panel
+            }
+        }
+        return nil
+    }
+
+    private func descendants(of view: NSView) -> [NSView] {
+        view.subviews + view.subviews.flatMap { descendants(of: $0) }
+    }
+}

@@ -363,6 +363,7 @@
 "home.hotkeys.pauseResumeSpeech" = "読み上げを一時停止／再開";
 "home.hotkeys.toggleExpansion" = "展開を一時停止／再開";
 "home.hotkeys.toggleMuteFrontmostApp" = "最前面アプリのミュートを切り替え";
+"home.hotkeys.cancelActiveTask" = "実行中のタスクをキャンセル";
 
 /* Async Activity Coordinator */
 "activity.ops.header" = "実行中のタスク";
@@ -392,6 +393,7 @@
 "prefs.general.updates.checking" = "確認中…";
 "ax.activity.hud.title" = "実行中のタスク";
 "ax.activity.cancel" = "%@をキャンセル";
+"ax.toast.panel.title" = "通知";
 "menu.transcriptionStudio" = "文字起こしスタジオ…";
 
 /* Crash Reporter & Local Crash History */

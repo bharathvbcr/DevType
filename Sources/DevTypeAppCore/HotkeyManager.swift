@@ -29,6 +29,7 @@ final class HotkeyManager {
     var onPauseResumeSpeech: (() -> Void)?
     var onToggleExpansion: (() -> Void)?
     var onToggleMuteFrontmostApp: (() -> Void)?
+    var onCancelActiveTask: (() -> Void)?
     var onVoiceDictationReleased: (() -> Void)?
     var onInsertText: ((String) -> Void)?
     var onOpenURL: ((String) -> Void)?
@@ -67,6 +68,9 @@ final class HotkeyManager {
     /// Persisted in `devtype.hotkey.toggleMuteFrontmostApp`. Unbound (`nil`) by default.
     var toggleMuteFrontmostAppShortcut: DevTypeShortcut? = HotkeyPreferences.toggleMuteFrontmostAppShortcut
 
+    /// Persisted in `devtype.hotkey.cancelActiveTask`. Unbound (`nil`) by default.
+    var cancelActiveTaskShortcut: DevTypeShortcut? = HotkeyPreferences.cancelActiveTaskShortcut
+
     func registerAll() {
         installHandlerIfNeeded()
         unregisterAll()
@@ -100,6 +104,7 @@ final class HotkeyManager {
         case .pauseResumeSpeech: pauseResumeSpeechShortcut = shortcut
         case .toggleExpansion: toggleExpansionShortcut = shortcut
         case .toggleMuteFrontmostApp: toggleMuteFrontmostAppShortcut = shortcut
+        case .cancelActiveTask: cancelActiveTaskShortcut = shortcut
         }
         builtInRegistrationStatus[kind] = noErr
         registerAll()
@@ -209,6 +214,7 @@ final class HotkeyManager {
         case .pauseResumeSpeech: return pauseResumeSpeechShortcut
         case .toggleExpansion: return toggleExpansionShortcut
         case .toggleMuteFrontmostApp: return toggleMuteFrontmostAppShortcut
+        case .cancelActiveTask: return cancelActiveTaskShortcut
         }
     }
 
@@ -329,6 +335,7 @@ final class HotkeyManager {
                 case .pauseResumeSpeech: self?.onPauseResumeSpeech?()
                 case .toggleExpansion: self?.onToggleExpansion?()
                 case .toggleMuteFrontmostApp: self?.onToggleMuteFrontmostApp?()
+                case .cancelActiveTask: self?.onCancelActiveTask?()
                 }
             }
             return

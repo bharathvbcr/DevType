@@ -181,6 +181,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var libraryAlertShown = false
     var activityTransitionTracker = ActivityTransitionTracker()
     let expansionAnnouncer = ExpansionAccessibilityAnnouncer()
+    var feedbackCoordinator: ExpansionFeedbackCoordinator = .shared
 
     public func applicationDidFinishLaunching(_ notification: Notification) {
         UncleanExitSentinel.noteLaunch()

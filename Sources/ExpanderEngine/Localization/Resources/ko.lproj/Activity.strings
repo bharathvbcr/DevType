@@ -363,6 +363,7 @@
 "home.hotkeys.pauseResumeSpeech" = "말하기 일시정지 또는 재개";
 "home.hotkeys.toggleExpansion" = "확장 일시정지 또는 재개";
 "home.hotkeys.toggleMuteFrontmostApp" = "최상위 앱 음소거 전환";
+"home.hotkeys.cancelActiveTask" = "실행 중인 작업 취소";
 
 /* Async Activity Coordinator */
 "activity.ops.header" = "실행 중인 작업";
@@ -392,6 +393,7 @@
 "prefs.general.updates.checking" = "확인 중…";
 "ax.activity.hud.title" = "실행 중인 작업";
 "ax.activity.cancel" = "%@ 취소";
+"ax.toast.panel.title" = "알림";
 "menu.transcriptionStudio" = "전사 스튜디오…";
 
 /* Crash Reporter & Local Crash History */

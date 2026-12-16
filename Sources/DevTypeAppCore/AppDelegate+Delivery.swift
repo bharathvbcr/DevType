@@ -102,12 +102,12 @@ extension AppDelegate {
         snippet: SnippetModel,
         announcer: ExpansionAccessibilityAnnouncer? = nil
     ) {
-        let targetAnnouncer = announcer ?? expansionAnnouncer
-        if outcome.isConfirmedSuccess {
-            targetAnnouncer.announceExpansionSucceeded(snippet)
-        } else if let refusalReason = outcome.expansionRefusalReason {
-            targetAnnouncer.announceExpansionRefused(refusalReason)
-        }
+        feedbackCoordinator.handleDeliveryOutcome(
+            outcome,
+            snippet: snippet,
+            recordUsage: nil,
+            announcer: announcer ?? expansionAnnouncer
+        )
     }
 
     func expandFromSearch(
@@ -157,7 +157,7 @@ extension AppDelegate {
                 case .failure(.selectionChanged):
                     self.applyCopyResult(.failure(.selectionChanged), for: snippet)
                 case .failure(.authenticationFailed(let reason)):
-                    ToastPanel.show(
+                    self.feedbackCoordinator.presentErrorToast(
                         self.loc.s("secret.auth.failed"),
                         detail: reason,
                         symbol: "exclamationmark.lock.fill"
@@ -318,14 +318,15 @@ extension AppDelegate {
         snippet: SnippetModel,
         announcer: ExpansionAccessibilityAnnouncer? = nil
     ) {
-        let targetAnnouncer = announcer ?? expansionAnnouncer
-        if outcome.isConfirmedSuccess {
-            SnippetStore.shared.incrementUsage(for: snippet.id)
-            recordRecent(snippet)
-            targetAnnouncer.announceExpansionSucceeded(snippet)
-        } else if let refusalReason = outcome.expansionRefusalReason {
-            targetAnnouncer.announceExpansionRefused(refusalReason)
-        }
+        feedbackCoordinator.handleDeliveryOutcome(
+            outcome,
+            snippet: snippet,
+            recordUsage: {
+                SnippetStore.shared.incrementUsage(for: snippet.id)
+                self.recordRecent(snippet)
+            },
+            announcer: announcer ?? expansionAnnouncer
+        )
     }
 
     private func authorizeSearchExpansionDelivery(

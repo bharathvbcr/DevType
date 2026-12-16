@@ -144,7 +144,8 @@ final class P1UICompletionTests: XCTestCase {
             speakSelection: speak,
             pauseResumeSpeech: pauseSpeech,
             toggleExpansion: nil,
-            toggleMuteFrontmostApp: nil
+            toggleMuteFrontmostApp: nil,
+            cancelActiveTask: nil
         ).map { ($0.title, $0.keyCaps) }
         let expected: [(String, [String])] = [
             (loc.s("home.hotkeys.search"), search.keyCaps),
@@ -154,6 +155,7 @@ final class P1UICompletionTests: XCTestCase {
             (loc.s("home.hotkeys.pauseResumeSpeech"), ["⌥", "⌘", "P"]),
             (loc.s("home.hotkeys.toggleExpansion"), [loc.s("shortcut.none")]),
             (loc.s("home.hotkeys.toggleMuteFrontmostApp"), [loc.s("shortcut.none")]),
+            (loc.s("home.hotkeys.cancelActiveTask"), [loc.s("shortcut.none")]),
 
             (loc.s("common.edit"), ["↩"]),
             (loc.s("manager.context.duplicate"), ["⌘", "D"]),

@@ -175,6 +175,7 @@ enum BuiltInHotkey: CaseIterable {
     case pauseResumeSpeech
     case toggleExpansion
     case toggleMuteFrontmostApp
+    case cancelActiveTask
 
     var logName: String {
         switch self {
@@ -185,6 +186,7 @@ enum BuiltInHotkey: CaseIterable {
         case .pauseResumeSpeech: return "Pause or resume speech"
         case .toggleExpansion: return "Toggle expansion"
         case .toggleMuteFrontmostApp: return "Mute or unmute frontmost app"
+        case .cancelActiveTask: return "Cancel active task"
         }
     }
 
@@ -197,6 +199,7 @@ enum BuiltInHotkey: CaseIterable {
         case .pauseResumeSpeech: return HotkeyPreferences.pauseResumeSpeechKey
         case .toggleExpansion: return HotkeyPreferences.toggleExpansionKey
         case .toggleMuteFrontmostApp: return HotkeyPreferences.toggleMuteFrontmostAppKey
+        case .cancelActiveTask: return HotkeyPreferences.cancelActiveTaskKey
         }
     }
 
@@ -209,6 +212,7 @@ enum BuiltInHotkey: CaseIterable {
         case .pauseResumeSpeech: return nil
         case .toggleExpansion: return nil
         case .toggleMuteFrontmostApp: return nil
+        case .cancelActiveTask: return nil
         }
     }
 }
@@ -225,6 +229,7 @@ enum HotkeyPreferences {
     static let pauseResumeSpeechKey = "devtype.hotkey.pauseResumeSpeech"
     static let toggleExpansionKey = "devtype.hotkey.toggleExpansion"
     static let toggleMuteFrontmostAppKey = "devtype.hotkey.toggleMuteFrontmostApp"
+    static let cancelActiveTaskKey = "devtype.hotkey.cancelActiveTask"
     static let macrosKey = "devtype.hotkeyMacros"
     static let shortcutsDisabledKey = "devtype.hotkeys.disabled"
 
@@ -360,6 +365,16 @@ enum HotkeyPreferences {
     }
 
     static func resetToggleMuteFrontmostAppShortcut() { reset(.toggleMuteFrontmostApp) }
+
+    /// Optional global shortcut to cancel the topmost active task in `ActivityStatusHUDPanel`
+    /// even when `EventTapEngine` is paused. Ships unbound (`nil`) so upgrades never introduce
+    /// Carbon hotkey collisions.
+    static var cancelActiveTaskShortcut: DevTypeShortcut? {
+        get { shortcut(for: .cancelActiveTask) }
+        set { setShortcut(newValue, for: .cancelActiveTask) }
+    }
+
+    static func resetCancelActiveTaskShortcut() { reset(.cancelActiveTask) }
 
     /// §4.3: the macro list was readable only by hand-crafting JSON into
     /// `devtype.hotkeyMacros`. Writing goes through here so the Preferences UI
