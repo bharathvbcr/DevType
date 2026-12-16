@@ -385,8 +385,13 @@ jobs:
           python3 ./Scripts/sync-portfolio-contracts.py --dry-run
 
       - name: Open or update Portfolio-VBCR contract-sync PR
-        # Advisory post-release automation: uses a least-privilege secret scoped to
-        # opening pull requests on Portfolio-VBCR (never auto-merged). Missing token
+        # Advisory post-release automation. PORTFOLIO_SYNC_TOKEN is a fine-grained token
+        # limited to Portfolio-VBCR with Contents: write and Pull requests: write. The script
+        # only pushes a chore/sync-devtype-contracts-<tag> branch and opens a PR (never
+        # auto-merged), but Contents: write would also let the token push to Portfolio-VBCR's
+        # main, so that branch must stay protected (PRs required). A claims tag that differs
+        # from the release tag cannot reach this job: release-preflight.sh runs
+        # verify-doc-claims.py --release-tag and fails the release job first. Missing token
         # or upstream refusal must not turn an already-published release red.
         if: github.ref_type == 'tag'
         continue-on-error: true
