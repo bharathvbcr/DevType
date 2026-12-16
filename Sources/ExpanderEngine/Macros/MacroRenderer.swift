@@ -106,8 +106,9 @@ public final class MacroRenderContext {
 }
 
 /// Resolves both TextExpander (`%snippet:...%`) and Mustache (`{{snippet:...}}`) nested
-/// snippet references under one shared `MacroParser.NestedSnippetBudget`.
-public enum NestedSnippetResolver {
+/// snippet references under one shared `MacroParser.NestedSnippetBudget`. A static member of
+/// the library-backed `NestedSnippetResolver` (Matching/), whose `lookup` callers pass here.
+extension NestedSnippetResolver {
     public static func resolve(
         _ content: String,
         lookup: (String) -> String?,
