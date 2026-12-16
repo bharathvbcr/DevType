@@ -6,18 +6,20 @@ import Foundation
 /// arguments, so every branch is reachable without a window server or a focused field.
 public enum ExpansionUndoPolicy {
 
-    /// §3.1: whether an expansion's end state supports an undo point at all. Every undo erase
-    /// geometry rests on one premise: *the caret sits immediately after `injectedText`*. Trailing
-    /// keys (Enter/Tab land after the text and may submit or move focus) and mid-text cursor
-    /// placement both break that premise before the record is even written, so those expansions
-    /// are not undoable. Pure for tests.
+    /// §3.1: whether an expansion's end state supports an undo point at all. Trailing keys
+    /// (Enter/Tab land after the text and may submit or move focus) still break the undo premise
+    /// before the record is written. Mid-text `{{cursor}}` placement (`0 <= cursorOffset <= totalUTF16`)
+    /// is allowed because `performUndo` advances the caret back to the end of `injectedText` before
+    /// erasing. Pure for tests.
     static func undoPointAllowed(
         trailingKeys: [String],
         cursorOffset: Int?,
         totalUTF16: Int
     ) -> Bool {
         guard trailingKeys.isEmpty else { return false }
-        if let cursorOffset, cursorOffset < totalUTF16 { return false }
+        if let cursorOffset {
+            return cursorOffset >= 0 && cursorOffset <= totalUTF16
+        }
         return true
     }
 
@@ -184,8 +186,36 @@ public enum ExpansionUndoPolicy {
     ) -> UndoPreparation {
         if let selection = field.selection, selection > 0 { return .refused(.selection) }
         guard inputEvents >= 0 else { return .refused(.verification) }
+        if record.isImageExpansion {
+            guard inputEvents == 0 else { return .refused(.verification) }
+            return .replacement(.counted(1), record.triggerText)
+        }
         var plan = ErasePlan(text: record.injectedText)
         var restore = record.triggerText
+        let utf16AfterCursor = record.utf16AfterCursor
+        if utf16AfterCursor > 0 {
+            guard inputEvents == 0 else { return .refused(.verification) }
+            let verificationCaret: Int?
+            if let value = field.value, let caret = field.caret,
+               caret >= 0, caret <= value.utf16.count, value.utf16.count >= plan.utf16Count {
+                let (expectedEnd, overflow) = caret.addingReportingOverflow(utf16AfterCursor)
+                guard !overflow, expectedEnd <= value.utf16.count else {
+                    return .refused(.verification)
+                }
+                verificationCaret = expectedEnd
+            } else {
+                verificationCaret = field.caret
+            }
+            let result = ErasePreconditionChecker.evaluate(
+                plan: plan, value: field.value, caretLocation: verificationCaret, selectionLength: field.selection,
+                insertionPointFollowsExpectedText: false
+            )
+            if undoEraseRefusalReason(result: result, inputEventsSinceExpansion: inputEvents) != nil {
+                if case .unavailable = result { return .refused(.unreadable) }
+                return .refused(.verification)
+            }
+            return .replacement(plan, restore)
+        }
         if inputEvents > 0 {
             guard let originalRange, originalRange.length == 0, originalRange.location >= 0 else {
                 return .refused(.originalPosition)
