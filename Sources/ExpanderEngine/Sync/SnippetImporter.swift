@@ -2105,6 +2105,7 @@ public enum SnippetImporter {
                 result = try DevTypeJSONImporter.importPackageZip(
                     url,
                     imageStore: imageStore,
+                    richTextStore: richTextStore,
                     budget: budget,
                     stageAttachments: stageAttachments
                 )
@@ -2112,6 +2113,7 @@ public enum SnippetImporter {
                 result = try DevTypeJSONImporter.importPackage(
                     url,
                     imageStore: imageStore,
+                    richTextStore: richTextStore,
                     budget: budget,
                     stageAttachments: stageAttachments
                 )
@@ -2155,7 +2157,7 @@ public enum SnippetImporter {
                 preferences: result.preferences,
                 injectionPolicies: result.injectionPolicies,
                 hasEncryptedSyncVault: hasEncryptedSyncVault
-            ), result.stagedAttachments, [])
+            ), result.stagedAttachments, result.stagedRichTextDocuments)
 
         case .devTypeArchive:
             let result = try DevTypeArchiveImporter.importArchive(

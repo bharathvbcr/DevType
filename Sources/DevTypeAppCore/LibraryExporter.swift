@@ -607,6 +607,8 @@ enum LibraryExporter {
             switch exportError {
             case .imageUnavailable:
                 return loc.s("export.failed.imageUnavailable", choice.displayName)
+            case .richTextUnavailable:
+                return loc.s("export.failed.richTextUnavailable", choice.displayName)
             case .yamlSerializationFailed, .encodingFailed:
                 return loc.s("export.failed.encoding", choice.displayName)
             }

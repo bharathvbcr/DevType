@@ -531,6 +531,7 @@
 "export.failed.space" = "%@ 형식을 저장할 공간이 부족합니다. 공간을 확보하거나 다른 위치를 선택하세요.";
 "export.failed.encoding" = "%@ 형식을 준비할 수 없습니다. 다른 내보내기 형식을 선택한 후 재시도하세요.";
 "export.failed.imageUnavailable" = "첨부된 이미지 중 하나 이상이 없거나 사용할 수 없어 %@ 형식을 준비할 수 없습니다.";
+"export.failed.richTextUnavailable" = "리치 텍스트 문서 중 하나 이상이 없거나 사용할 수 없어 %@ 형식을 준비할 수 없습니다.";
 "export.failed.generic" = "%@ 내보내기를 완료할 수 없습니다. 선택한 위치를 확인한 후 재시도하세요.";
 "export.done.title" = "내보내기 완료";
 "export.done.body" = "스니펫 %d개를 %@ 형식으로 저장했습니다.";

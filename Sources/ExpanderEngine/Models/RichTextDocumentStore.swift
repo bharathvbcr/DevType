@@ -589,6 +589,50 @@ public final class RichTextDocumentStore {
         return PreparedDocument(entries: entries, plainTextFallback: plainFallback)
     }
 
+    /// Validates raw `.rtfd` package members carried by an export (`RichText/<name>.rtfd/*` in a
+    /// `.devtype` package or `.devtype.zip`) with the same member rules as a package on disk.
+    public static func prepareDocument(fromPackageEntries rawEntries: [String: Data]) throws -> PreparedDocument {
+        var entries: [String: Data] = [:]
+        var totalBytes = 0
+        var attachmentCount = 0
+        for (name, data) in rawEntries.sorted(by: { $0.key < $1.key }) {
+            try validateChildFileName(name)
+            try validateMemberBytes(
+                name: name,
+                data: data,
+                totalBytes: &totalBytes,
+                attachmentCount: &attachmentCount
+            )
+            entries[name] = data
+        }
+        guard entries[rtfBodyFileName] != nil else { throw StoreError.missingRTFBody }
+        guard let attributed = buildAttributedString(fromValidatedEntries: entries) else {
+            throw StoreError.invalidDocument("Could not decode validated RTFD package")
+        }
+        return PreparedDocument(
+            entries: entries,
+            plainTextFallback: RTFDRichTextCompiler.plainTextFallback(from: attributed)
+        )
+    }
+
+    /// The validated members of a managed package, for export. Throws when the package is
+    /// missing, evicted, outside the store, or fails validation.
+    public func exportEntries(forRTFDPath path: String) throws -> [String: Data] {
+        guard let url = containedURL(forRTFDPath: path) else { throw StoreError.unsafeWrapper(path) }
+        return try Self.readValidatedEntries(fromPackageAt: url)
+    }
+
+    /// True for a single managed package name (`<name>.rtfd`) that is safe as a path component.
+    public static func isSafePackageName(_ name: String) -> Bool {
+        !name.isEmpty
+            && !name.hasPrefix(".")
+            && !name.contains("/")
+            && !name.contains("\\")
+            && !name.contains("\0")
+            && !name.contains("..")
+            && (name as NSString).pathExtension.lowercased() == packageExtension
+    }
+
     /// Validates an `NSFileWrapper` representing an `.rtfd` directory bundle.
     static func validateFileWrapper(_ wrapper: FileWrapper) throws -> [String: Data] {
         guard wrapper.isDirectory, !wrapper.isSymbolicLink, let children = wrapper.fileWrappers else {

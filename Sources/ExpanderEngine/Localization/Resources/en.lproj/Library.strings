@@ -551,6 +551,7 @@
 "export.failed.space" = "There is not enough available storage to save %@. Free some space or choose another location.";
 "export.failed.encoding" = "DevType could not prepare %@. Choose another export format and try again.";
 "export.failed.imageUnavailable" = "DevType could not prepare %@ because one or more attached images are missing or unavailable.";
+"export.failed.richTextUnavailable" = "DevType could not prepare %@ because one or more rich-text documents are missing or unavailable.";
 "export.failed.generic" = "DevType could not finish the %@ export. Check the selected location and try again.";
 "export.done.title" = "Export Complete";
 "export.done.body" = "Wrote %d snippets as %@.";

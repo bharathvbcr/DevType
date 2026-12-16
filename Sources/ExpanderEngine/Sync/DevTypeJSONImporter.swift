@@ -124,6 +124,22 @@ public enum DevTypeJSONImporter {
                         continue
                     }
                 }
+                // A loose JSON file carries no `RichText/` folder: keep the plain-text fallback
+                // instead of a path into a store this library does not have.
+                if sanitized.contentFormat == .rtfd || !sanitized.rtfdPath.isEmpty {
+                    let wasRichText = sanitized.contentFormat == .rtfd
+                    sanitized.rtfdPath = ""
+                    if wasRichText {
+                        sanitized.contentFormat = nil
+                        diagnostics.append(SnippetImporter.ImportDiagnostic(
+                            trigger: sanitized.triggerKeyword,
+                            title: sanitized.displayTitle,
+                            groupName: group.name,
+                            severity: .downgraded,
+                            reason: .richTextDowngraded
+                        ))
+                    }
+                }
 
                 try budget.consumeSnippets(1)
                 sanitizedSnippets.append(sanitized)
@@ -181,6 +197,8 @@ public enum DevTypeJSONImporter {
         public var skippedOversized: Int
         public var diagnostics: [SnippetImporter.ImportDiagnostic]
         internal var stagedAttachments: [SnippetImporter.StagedAttachment]
+        /// Prepared `RichText/*.rtfd` packages waiting for materialization (staged imports only).
+        internal var stagedRichTextDocuments: [SnippetImporter.StagedRichTextDocument] = []
     }
 
     /// Imports a `.devtype` package directory while enforcing `O_NOFOLLOW`, `ResourceBudget`,
@@ -189,11 +207,13 @@ public enum DevTypeJSONImporter {
     public static func importPackage(
         _ packageURL: URL,
         imageStore: ImageAttachmentStore = .shared,
+        richTextStore: RichTextDocumentStore = .shared,
         limits: SnippetImporter.ResourceLimits = .production
     ) throws -> PackageImportResult {
         try importPackage(
             packageURL,
             imageStore: imageStore,
+            richTextStore: richTextStore,
             budget: SnippetImporter.ResourceBudget(limits: limits),
             stageAttachments: false
         )
@@ -202,6 +222,7 @@ public enum DevTypeJSONImporter {
     internal static func importPackage(
         _ packageURL: URL,
         imageStore: ImageAttachmentStore,
+        richTextStore: RichTextDocumentStore = .shared,
         budget: SnippetImporter.ResourceBudget,
         stageAttachments: Bool
     ) throws -> PackageImportResult {
@@ -284,6 +305,7 @@ public enum DevTypeJSONImporter {
         }
 
         let imagesDir = LibraryPackage.imagesDirectoryURL(in: packageURL)
+        let richTextDir = LibraryPackage.richTextDirectoryURL(in: packageURL)
         return try importPackageDocument(
             document: document,
             sourcePath: packageURL.path,
@@ -293,8 +315,17 @@ public enum DevTypeJSONImporter {
             injectionPoliciesUnreadable: injectionPoliciesUnreadable,
             encryptedSyncVault: encryptedSyncVault,
             imageStore: imageStore,
+            richTextStore: richTextStore,
             budget: budget,
-            stageAttachments: stageAttachments
+            stageAttachments: stageAttachments,
+            loadRichTextEntries: { name in
+                let rtfdURL = richTextDir.appendingPathComponent(name, isDirectory: true)
+                guard FileManager.default.fileExists(atPath: rtfdURL.path) else { return nil }
+                try budget.registerFile(rtfdURL)
+                let entries = try RichTextDocumentStore.readValidatedEntries(fromPackageAt: rtfdURL)
+                try budget.consumeBytes(entries.values.reduce(0) { $0 + $1.count }, from: rtfdURL)
+                return entries
+            }
         ) { fileName in
             let imageURL = imagesDir.appendingPathComponent(fileName)
             guard FileManager.default.fileExists(atPath: imageURL.path) else { return nil }
@@ -314,11 +345,13 @@ public enum DevTypeJSONImporter {
     public static func importPackageZip(
         _ zipURL: URL,
         imageStore: ImageAttachmentStore = .shared,
+        richTextStore: RichTextDocumentStore = .shared,
         limits: SnippetImporter.ResourceLimits = .production
     ) throws -> PackageImportResult {
         try importPackageZip(
             zipURL,
             imageStore: imageStore,
+            richTextStore: richTextStore,
             budget: SnippetImporter.ResourceBudget(limits: limits),
             stageAttachments: false
         )
@@ -327,6 +360,7 @@ public enum DevTypeJSONImporter {
     internal static func importPackageZip(
         _ zipURL: URL,
         imageStore: ImageAttachmentStore,
+        richTextStore: RichTextDocumentStore = .shared,
         budget: SnippetImporter.ResourceBudget,
         stageAttachments: Bool
     ) throws -> PackageImportResult {
@@ -412,8 +446,22 @@ public enum DevTypeJSONImporter {
             injectionPoliciesUnreadable: injectionPoliciesUnreadable,
             encryptedSyncVault: encryptedSyncVault,
             imageStore: imageStore,
+            richTextStore: richTextStore,
             budget: budget,
-            stageAttachments: stageAttachments
+            stageAttachments: stageAttachments,
+            loadRichTextEntries: { name in
+                let prefix = "\(LibraryPackage.richTextDirectoryName)/\(name)/"
+                var members: [String: Data] = [:]
+                for (path, data) in entriesByMemberPath where path.hasPrefix(prefix) {
+                    let member = String(path.dropFirst(prefix.count))
+                    guard !member.isEmpty else { continue }
+                    guard !member.contains("/") else {
+                        throw RichTextDocumentStore.StoreError.unsafeWrapper(member)
+                    }
+                    members[member] = data
+                }
+                return members.isEmpty ? nil : members
+            }
         ) { fileName in
             let canonicalKey = "\(LibraryPackage.imagesDirectoryName)/\(fileName)"
             let lowerKey = "images/\(fileName)"
@@ -660,8 +708,10 @@ public enum DevTypeJSONImporter {
         injectionPoliciesUnreadable: Bool,
         encryptedSyncVault: Data?,
         imageStore: ImageAttachmentStore,
+        richTextStore: RichTextDocumentStore,
         budget: SnippetImporter.ResourceBudget,
         stageAttachments: Bool,
+        loadRichTextEntries: (String) throws -> [String: Data]?,
         loadImageData: (String) throws -> Data?
     ) throws -> PackageImportResult {
 
@@ -677,6 +727,8 @@ public enum DevTypeJSONImporter {
         var stagedAttachments: [SnippetImporter.StagedAttachment] = []
         var stagedByKey: [String: SnippetImporter.StagedAttachment] = [:]
         var savedNameByKey: [String: String] = [:]
+        var stagedRichTextDocuments: [SnippetImporter.StagedRichTextDocument] = []
+        var richTextPathByName: [String: String] = [:]
 
         for group in document.groups {
             var sanitizedSnippets: [SnippetModel] = []
@@ -787,6 +839,51 @@ public enum DevTypeJSONImporter {
                     }
                 }
 
+                if sanitized.contentFormat == .rtfd || !sanitized.rtfdPath.isEmpty {
+                    let name = sanitized.rtfdPath
+                    if let existing = richTextPathByName[name] {
+                        sanitized.rtfdPath = existing
+                    } else {
+                        var resolved: String?
+                        if sanitized.contentFormat == .rtfd, RichTextDocumentStore.isSafePackageName(name) {
+                            do {
+                                if let entries = try loadRichTextEntries(name) {
+                                    let prepared = try RichTextDocumentStore.prepareDocument(fromPackageEntries: entries)
+                                    if stageAttachments {
+                                        let token = "__staged_rtfd__\(UUID().uuidString)"
+                                        stagedRichTextDocuments.append(
+                                            SnippetImporter.StagedRichTextDocument(token: token, document: prepared)
+                                        )
+                                        resolved = token
+                                    } else {
+                                        resolved = try richTextStore.save(prepared: prepared)
+                                    }
+                                }
+                            } catch let importError as SnippetImporter.ImportError {
+                                throw importError
+                            } catch {
+                                resolved = nil
+                            }
+                        }
+                        if let resolved {
+                            richTextPathByName[name] = resolved
+                            sanitized.rtfdPath = resolved
+                        } else {
+                            // The package is missing or invalid: keep the snippet as its plain-text
+                            // fallback rather than pointing at a document this library does not have.
+                            sanitized.rtfdPath = ""
+                            if sanitized.contentFormat == .rtfd { sanitized.contentFormat = nil }
+                            diagnostics.append(SnippetImporter.ImportDiagnostic(
+                                trigger: sanitized.triggerKeyword,
+                                title: sanitized.displayTitle,
+                                groupName: group.name,
+                                severity: .downgraded,
+                                reason: .richTextDowngraded
+                            ))
+                        }
+                    }
+                }
+
                 try budget.consumeSnippets(1)
                 sanitizedSnippets.append(sanitized)
                 totalSnippets += 1
@@ -815,7 +912,8 @@ public enum DevTypeJSONImporter {
             skippedEmptyTrigger: skippedEmptyTrigger,
             skippedOversized: skippedOversized,
             diagnostics: diagnostics,
-            stagedAttachments: stagedAttachments
+            stagedAttachments: stagedAttachments,
+            stagedRichTextDocuments: stagedRichTextDocuments
         )
     }
 

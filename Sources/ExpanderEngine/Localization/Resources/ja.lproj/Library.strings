@@ -531,6 +531,7 @@
 "export.failed.space" = "%@ を保存する空き容量がありません。空き容量を増やすか、別の場所を選択してください。";
 "export.failed.encoding" = "%@ を準備できませんでした。別の書き出し形式を選択して再試行してください。";
 "export.failed.imageUnavailable" = "添付画像が見つからないか利用できないため、%@ を準備できませんでした。";
+"export.failed.richTextUnavailable" = "リッチテキスト文書が見つからないか利用できないため、%@ を準備できませんでした。";
 "export.failed.generic" = "%@ の書き出しを完了できませんでした。選択した場所を確認して再試行してください。";
 "export.done.title" = "書き出し完了";
 "export.done.body" = "%d 件のスニペットを %@ 形式で保存しました。";

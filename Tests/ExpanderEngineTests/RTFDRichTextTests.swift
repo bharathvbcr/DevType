@@ -158,6 +158,68 @@ final class RTFDRichTextTests: XCTestCase {
         XCTAssertEqual(legacy.contentFormat, .rtfd)
     }
 
+    func testDevTypePackageAndZipExportsCarryRichTextPackagesAndImportRestoresThem() throws {
+        let sourceDir = try makeTempDir("export-rich-src")
+        let sourceStore = RichTextDocumentStore(directory: sourceDir)
+        let png = try makePNGData(width: 8, height: 8)
+        let doc = makeStyledDocumentWithAttachment(prefix: "Hi ", suffix: " there", pngData: png)
+        let path = try sourceStore.save(attributedString: doc)
+        let rich = SnippetModel(
+            title: "Rich",
+            triggerKeyword: ";rich",
+            replacementText: "Hi  there",
+            isPlainText: false,
+            contentFormat: .rtfd,
+            rtfdPath: path
+        )
+        let groups = [SnippetGroup(name: "G", snippets: [rich])]
+        let options = SnippetExporter.Options(imageStore: nil, richTextStore: sourceStore)
+
+        for layout in [LibraryLocation.PackageLayout.monolithicFile, .perGroup] {
+            let exportRoot = try makeTempDir("export-rich-pkg")
+            let packageURL = exportRoot.appendingPathComponent("Library.devtype", isDirectory: true)
+            try SnippetExporter.writeDevTypePackage(from: groups, to: packageURL, layout: layout, options: options)
+            XCTAssertTrue(FileManager.default.fileExists(
+                atPath: LibraryPackage.richTextDirectoryURL(in: packageURL)
+                    .appendingPathComponent(path).appendingPathComponent(RichTextDocumentStore.rtfBodyFileName).path
+            ))
+
+            let targetDir = try makeTempDir("export-rich-target")
+            let targetStore = RichTextDocumentStore(directory: targetDir)
+            let imported = try DevTypeJSONImporter.importPackage(
+                packageURL,
+                imageStore: ImageAttachmentStore(directory: try makeTempDir("export-rich-img")),
+                richTextStore: targetStore
+            )
+            let restored = try XCTUnwrap(imported.groups.first?.snippets.first)
+            XCTAssertEqual(restored.contentFormat, .rtfd)
+            XCTAssertEqual(countAttachments(in: try XCTUnwrap(targetStore.loadAttributedString(path: restored.rtfdPath))), 1)
+
+            let zipData = try SnippetExporter.devTypePackageZipData(from: groups, layout: layout, options: options)
+            let zipURL = exportRoot.appendingPathComponent("Library.devtype.zip")
+            try zipData.write(to: zipURL)
+            let zipTargetStore = RichTextDocumentStore(directory: try makeTempDir("export-rich-zip-target"))
+            let zipImported = try DevTypeJSONImporter.importPackageZip(
+                zipURL,
+                imageStore: ImageAttachmentStore(directory: try makeTempDir("export-rich-zip-img")),
+                richTextStore: zipTargetStore
+            )
+            let zipRestored = try XCTUnwrap(zipImported.groups.first?.snippets.first)
+            XCTAssertEqual(zipRestored.contentFormat, .rtfd)
+            XCTAssertNotNil(zipTargetStore.loadAttributedString(path: zipRestored.rtfdPath))
+        }
+
+        // A package export refuses to drop a rich-text document it cannot read.
+        let missing = SnippetModel(
+            title: "Gone", triggerKeyword: ";gone", replacementText: "x",
+            isPlainText: false, contentFormat: .rtfd, rtfdPath: "\(UUID().uuidString).rtfd"
+        )
+        XCTAssertThrowsError(try SnippetExporter.devTypePackageZipData(
+            from: [SnippetGroup(name: "G", snippets: [missing])],
+            options: options
+        ))
+    }
+
     func testSecretSnippetRedactsRTFDPathOnEncode() throws {
         let secret = SnippetModel(
             title: "Secret",
