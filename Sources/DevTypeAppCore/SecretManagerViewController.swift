@@ -505,6 +505,11 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
                                            style: .largeTitle, weight: .semibold, color: DevTypeTheme.textPrimary)
         let hint = DevTypeTheme.makeLabel(loc.s("secrets.hint"),
                                           style: .caption2, color: DevTypeTheme.textTertiary, wrapping: true)
+        // The stack's low resistance alone does not let a wrapping label narrow: the label keeps
+        // its default resistance and holds the header at its single-line width, which at large
+        // text scale pushes the whole window content past its minimum width.
+        hint.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        hint.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let headingText = NSStackView(views: [title, hint])
         headingText.orientation = .vertical
         headingText.alignment = .leading
@@ -757,6 +762,11 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         vaultSyncTitleLabel.stringValue = loc.s("secrets.vaultSync.title")
         vaultSyncTitleLabel.lineBreakMode = .byTruncatingTail
         vaultSyncSubtitleLabel.lineBreakMode = .byTruncatingTail
+        // Truncating labels only truncate when they may compress; at default resistance they hold
+        // the sync card, and with it the window content, at their full single-line width.
+        for label in [vaultSyncTitleLabel, vaultSyncSubtitleLabel] {
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        }
 
         let textStack = NSStackView(views: [vaultSyncTitleLabel, vaultSyncSubtitleLabel])
         textStack.orientation = .vertical
