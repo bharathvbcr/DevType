@@ -4081,6 +4081,7 @@ final class SpeechSynthesisTests: XCTestCase {
         )
         let paused = await coordinator.pause()
         XCTAssertTrue(paused)
+        await coordinator.handleDelegateEvent(.didPause, generation: gen1)
 
         inspector.emitRouteChange(AudioDeviceRoute(deviceID: 20, transportType: kAudioDeviceTransportTypeBluetooth))
         let resetDeadline = Date().addingTimeInterval(2)
@@ -4143,6 +4144,7 @@ final class SpeechSynthesisTests: XCTestCase {
         )
         let servicePaused = await serviceCoordinator.pause()
         XCTAssertTrue(servicePaused)
+        await serviceCoordinator.handleDelegateEvent(.didPause, generation: serviceGen)
 
         serviceInspector.emitRouteChange(AudioDeviceRoute(deviceID: 20, transportType: kAudioDeviceTransportTypeBluetooth))
         let serviceResetDeadline = Date().addingTimeInterval(2)
@@ -4206,6 +4208,7 @@ final class SpeechSynthesisTests: XCTestCase {
 
         let paused = await coordinator.pause()
         XCTAssertTrue(paused)
+        await coordinator.handleDelegateEvent(.didPause, generation: gen1)
         XCTAssertEqual(lifecycleRecorder.states, [.speaking, .paused])
 
         inspector.emitRouteChange(AudioDeviceRoute(deviceID: 20, transportType: kAudioDeviceTransportTypeBluetooth))
