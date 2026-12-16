@@ -1337,27 +1337,32 @@ final class SourceContractTests: XCTestCase {
         )
     }
 
-    /// The AI preview panel animates its frame in, so it cannot take the *equal*-size lock;
-    /// it takes a required upper bound instead, and its free-form labels yield to it. Bounding
-    /// the error label alone was not enough — the header pushed the panel to 652pt against a
-    /// declared 560, which left `positionNearTop` centring a width the panel never had.
+    /// The AI preview panel holds its content at the declared size through
+    /// `WindowContentSizeLock` (scaled with text size), and `animateIn` moves only the origin
+    /// and opacity, so the animation never fights the required size. The free-form labels
+    /// still yield to it: the header once pushed the panel to 652pt against a declared 560,
+    /// which left `positionNearTop` centring a width the panel never had.
     func testAnimatedPreviewPanelBoundsItsOwnContentSize() throws {
         let preview = try source("Sources/DevTypeAppCore/AIPreviewPanel.swift")
-        XCTAssertTrue(preview.contains("errorLabel.preferredMaxLayoutWidth = AIPreviewPanel.panelSize.width - 36"))
+        XCTAssertTrue(preview.contains("panel.dtLockContentSize(panelSize)"), "the preview must lock its content size")
+        XCTAssertTrue(preview.contains("errorLabel.preferredMaxLayoutWidth = max(200, targetWidth - 36)"))
         XCTAssertTrue(preview.contains("errorLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)"))
-        XCTAssertFalse(preview.contains("dtLockContentSize("), "an animated frame would fight a required size")
-
-        for bound in [
-            "glass.widthAnchor.constraint(lessThanOrEqualToConstant: AIPreviewPanel.panelSize.width)",
-            "glass.heightAnchor.constraint(lessThanOrEqualToConstant: AIPreviewPanel.panelSize.height)"
-        ] {
-            XCTAssertTrue(preview.contains(bound), "Missing size bound: \(bound)")
-        }
         for yielding in [
             "titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)",
             "subtitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)"
         ] {
             XCTAssertTrue(preview.contains(yielding), "Missing compression yield: \(yielding)")
+        }
+
+        let chrome = try source("Sources/DevTypeAppCore/FloatingPanelChrome.swift")
+        let start = try XCTUnwrap(chrome.range(of: "static func animateIn(_ panel: NSPanel) {"))
+        let end = try XCTUnwrap(chrome.range(of: "\n    }\n", range: start.upperBound..<chrome.endIndex))
+        let animateIn = String(chrome[start.lowerBound..<end.upperBound])
+        XCTAssertTrue(animateIn.contains("let finalFrame = panel.frame"))
+        XCTAssertTrue(animateIn.contains("panel.setFrameOrigin(startOrigin)"))
+        XCTAssertTrue(animateIn.contains("panel.animator().setFrame(finalFrame, display: true)"))
+        for resizing in ["setContentSize", "finalFrame.insetBy", "size: NSSize", "width:"] {
+            XCTAssertFalse(animateIn.contains(resizing), "animateIn must not change the locked size (\(resizing))")
         }
     }
 
