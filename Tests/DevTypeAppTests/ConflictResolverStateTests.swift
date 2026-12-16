@@ -37,6 +37,41 @@ final class ConflictResolverStateTests: XCTestCase {
         XCTAssertEqual(snapshot.rows.first?.affectedSnippetCount, 5)
     }
 
+    func testAliasConflictRowNamesTheAliasAndRenameChecksTheSnippetsAliases() {
+        let primary = snippet(":thanks", title: "Thanks")
+        let aliased = SnippetModel(
+            title: "Thank you",
+            triggerKeyword: ":ty",
+            triggerAliases: [":thanks"],
+            replacementText: "Thank you"
+        )
+        let groups = [SnippetGroup(name: "G", snippets: [primary, aliased])]
+
+        let snapshot = ConflictResolverSnapshot(groups: groups, detectionEnabled: true)
+        let item = snapshot.rows.flatMap(\.items).first { $0.snippet.id == aliased.id }
+        XCTAssertEqual(item?.conflictingAlias, ":thanks")
+        XCTAssertEqual(item?.effectiveTrigger, ":thanks")
+        XCTAssertNil(snapshot.rows.flatMap(\.items).first { $0.snippet.id == primary.id }?.conflictingAlias)
+
+        // Renaming the plain snippet's trigger onto the other snippet's alias is still a conflict
+        // the other way round: a rename of `aliased` must count its own aliases.
+        let other = snippet(":other", title: "Other")
+        let renameGroups = [SnippetGroup(name: "G", snippets: [other, aliased])]
+        let validation = ConflictInlineRenameValidator.validate(
+            rawTrigger: ":fresh",
+            for: SnippetModel(
+                id: aliased.id,
+                title: aliased.title,
+                triggerKeyword: aliased.triggerKeyword,
+                triggerAliases: [":other"],
+                replacementText: aliased.replacementText
+            ),
+            in: renameGroups,
+            detectionEnabled: true
+        )
+        XCTAssertFalse(validation.isValid, "the snippet's alias :other collides even after the rename")
+    }
+
     func testSnapshotDoesNotClaimConflictFreeWhenDetectionIsDisabled() {
         let snippets = [snippet(":same", title: "A"), snippet(":same", title: "B")]
         let snapshot = ConflictResolverSnapshot(
