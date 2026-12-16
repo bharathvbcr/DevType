@@ -141,6 +141,35 @@ final class LibraryDiffReviewSheetTests: XCTestCase {
         XCTAssertEqual(capturedAction, .restoreSelected(allGeneralIDs))
     }
 
+    func testRebuildingARowReplacesItsCheckboxInsteadOfAddingAnother() throws {
+        let diff = makeSampleDiff()
+        let backup = SnippetStore.LibraryBackup(
+            url: URL(fileURLWithPath: "/tmp/2026-01-01-save.json"),
+            createdAt: Date(),
+            kind: .save,
+            snippetCount: 3
+        )
+        let sheet = LibraryDiffReviewSheet(mode: .backupRestore(backup: backup), diff: diff, onAction: { _ in })
+        _ = sheet.view
+
+        // A row-only reload asks for the same rows again; the key-view loop must hold one
+        // checkbox per row, not one per time the row was built.
+        _ = sheet.tableView(sheet.tableView, viewFor: nil, row: 0)
+        _ = sheet.tableView(sheet.tableView, viewFor: nil, row: 1)
+        let once = sheet.rebuildKeyViewLoop()
+        let rebuiltHeader = try XCTUnwrap(sheet.tableView(sheet.tableView, viewFor: nil, row: 0))
+        _ = sheet.tableView(sheet.tableView, viewFor: nil, row: 1)
+        let twice = sheet.rebuildKeyViewLoop()
+        XCTAssertEqual(once.count, twice.count)
+        let headerBox = try XCTUnwrap(rebuiltHeader.subviews.compactMap { $0 as? NSButton }.first)
+        XCTAssertTrue(twice.contains { $0 === headerBox })
+
+        // The header toggles the IDs it was built from.
+        let general = try XCTUnwrap(diff.groups.first { $0.groupName == "General" })
+        sheet.toggleGroupSelection(snippetIDs: general.changes.map(\.snippetID))
+        XCTAssertEqual(sheet.selectedSnippetIDs, Set(general.changes.map(\.snippetID)))
+    }
+
     func testConflictResolutionModeOmitsSelectionControls() throws {
         let diff = makeSampleDiff()
         let conflict = SnippetStore.ConflictVersion(

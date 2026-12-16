@@ -99,7 +99,9 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
     private let footerBar = ThemedSurfaceView(background: { DevTypeTheme.cardBackground })
     private var actionButtons: [CapsuleButton] = []
     private(set) var restoreSelectedButton: CapsuleButton?
-    private var rowSelectionControls: [NSView] = []
+    /// Selection checkbox per table row. Keyed by row so reloading one row replaces its control
+    /// instead of appending a second one.
+    private var rowSelectionControls: [Int: NSButton] = [:]
     private var rowSelectionHandlers: [ObjectIdentifier: () -> Void] = [:]
     private let keyViewLoopCoordinator = KeyViewLoopCoordinator()
     private var didFinish = false
@@ -429,7 +431,7 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
         } else {
             selectedSnippetIDs.insert(snippetID)
         }
-        syncSelectionUI()
+        syncSelectionUI(affecting: [snippetID])
     }
 
     func toggleGroupSelection(named groupName: String) {
@@ -439,13 +441,20 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
             return snippetIDs
         }.first ?? diff.groups.first(where: { $0.groupName == groupName })?.changes.map(\.snippetID) ?? []
         guard !visibleIDs.isEmpty else { return }
-        let groupSet = Set(visibleIDs)
+        toggleGroupSelection(snippetIDs: visibleIDs)
+    }
+
+    /// The header checkbox toggles exactly the snippet IDs its row was built from, so two
+    /// headers can never act on each other's rows through a shared name.
+    func toggleGroupSelection(snippetIDs: [UUID]) {
+        guard isSelectiveRestoreEnabled, !snippetIDs.isEmpty else { return }
+        let groupSet = Set(snippetIDs)
         if groupSet.isSubset(of: selectedSnippetIDs) {
             selectedSnippetIDs.subtract(groupSet)
         } else {
             selectedSnippetIDs.formUnion(groupSet)
         }
-        syncSelectionUI()
+        syncSelectionUI(affecting: groupSet)
     }
 
     private func updateRestoreSelectedButtonState() {
@@ -460,12 +469,45 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
         rowSelectionControls.removeAll()
         rowSelectionHandlers.removeAll()
         tableView.reloadData()
+        // Row views are made during layout; build the loop once they exist.
+        tableView.layoutSubtreeIfNeeded()
         rebuildKeyViewLoop()
     }
 
-    private func syncSelectionUI() {
+    /// A checkbox toggle reloads only the rows whose state it changed (those snippets and their
+    /// group headers), keeps keyboard focus on the replaced checkbox, and then rebuilds the loop.
+    private func syncSelectionUI(affecting snippetIDs: Set<UUID>) {
         updateRestoreSelectedButtonState()
-        reloadTableAndLoop()
+        var affectedRows = IndexSet()
+        for (index, row) in rows.enumerated() {
+            switch row {
+            case .snippetChange(let change) where snippetIDs.contains(change.snippetID):
+                affectedRows.insert(index)
+            case .groupHeader(_, let ids) where !snippetIDs.isDisjoint(with: ids):
+                affectedRows.insert(index)
+            default:
+                break
+            }
+        }
+        guard !affectedRows.isEmpty else { return }
+        let focusedRow = rowSelectionControls.first { _, control in
+            control.window?.firstResponder === control
+        }?.key
+        let columns = IndexSet(integersIn: 0..<max(tableView.numberOfColumns, 1))
+        tableView.reloadData(forRowIndexes: affectedRows, columnIndexes: columns)
+        tableView.layoutSubtreeIfNeeded()
+        rebuildKeyViewLoop()
+        if let focusedRow, let replacement = rowSelectionControls[focusedRow] {
+            replacement.window?.makeFirstResponder(replacement)
+        }
+    }
+
+    private func registerSelectionControl(_ checkbox: NSButton, row: Int, handler: @escaping () -> Void) {
+        if let previous = rowSelectionControls[row] {
+            rowSelectionHandlers.removeValue(forKey: ObjectIdentifier(previous))
+        }
+        rowSelectionControls[row] = checkbox
+        rowSelectionHandlers[ObjectIdentifier(checkbox)] = handler
     }
 
     private func syncFilterUI() {
@@ -485,7 +527,7 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
             sections: [
                 filterChipBar.chipButtons,
                 [tableView],
-                rowSelectionControls,
+                rowSelectionControls.sorted { $0.key < $1.key }.map(\.value),
                 actionButtons
             ],
             in: targetWindow,
@@ -603,9 +645,8 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
                 checkbox.setAccessibilityLabel(loc.s("library.diff.selectGroup.accessibility", name))
                 checkbox.translatesAutoresizingMaskIntoConstraints = false
                 container.addSubview(checkbox)
-                rowSelectionControls.append(checkbox)
-                rowSelectionHandlers[ObjectIdentifier(checkbox)] = { [weak self] in
-                    self?.toggleGroupSelection(named: name)
+                registerSelectionControl(checkbox, row: row) { [weak self] in
+                    self?.toggleGroupSelection(snippetIDs: snippetIDs)
                 }
                 interactiveChildren = [checkbox]
 
@@ -632,11 +673,11 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
             return container
 
         case .snippetChange(let change):
-            return makeChangeCell(for: change)
+            return makeChangeCell(for: change, row: row)
         }
     }
 
-    private func makeChangeCell(for change: LibraryDiff.SnippetChange) -> NSView {
+    private func makeChangeCell(for change: LibraryDiff.SnippetChange, row: Int) -> NSView {
         let card = ThemedSurfaceView(
             background: { DevTypeTheme.cardBackground },
             border: { DevTypeTheme.hairline },
@@ -704,8 +745,7 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
             checkbox.setAccessibilityLabel(loc.s("library.diff.selectSnippet.accessibility", headingText))
             checkbox.translatesAutoresizingMaskIntoConstraints = false
             card.addSubview(checkbox)
-            rowSelectionControls.append(checkbox)
-            rowSelectionHandlers[ObjectIdentifier(checkbox)] = { [weak self] in
+            registerSelectionControl(checkbox, row: row) { [weak self] in
                 self?.toggleSnippetSelection(change.snippetID)
             }
             interactiveChildren = [checkbox]
