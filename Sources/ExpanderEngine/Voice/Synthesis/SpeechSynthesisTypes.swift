@@ -32,7 +32,9 @@ public enum SpeechSynthesisState: Equatable, Sendable {
     case idle
     case preparing(generation: SessionGeneration)
     case speaking(generation: SessionGeneration, progress: SpeechSynthesisProgress)
+    case pausing(generation: SessionGeneration, progress: SpeechSynthesisProgress)
     case paused(generation: SessionGeneration, progress: SpeechSynthesisProgress)
+    case resuming(generation: SessionGeneration, progress: SpeechSynthesisProgress)
     case stopping(generation: SessionGeneration)
 
     public var generation: SessionGeneration? {
@@ -41,7 +43,9 @@ public enum SpeechSynthesisState: Equatable, Sendable {
             return nil
         case .preparing(let generation),
              .speaking(let generation, _),
+             .pausing(let generation, _),
              .paused(let generation, _),
+             .resuming(let generation, _),
              .stopping(let generation):
             return generation
         }
@@ -51,14 +55,17 @@ public enum SpeechSynthesisState: Equatable, Sendable {
         switch self {
         case .idle:
             return false
-        case .preparing, .speaking, .paused, .stopping:
+        case .preparing, .speaking, .pausing, .paused, .resuming, .stopping:
             return true
         }
     }
 
     public var progress: SpeechSynthesisProgress? {
         switch self {
-        case .speaking(_, let progress), .paused(_, let progress):
+        case .speaking(_, let progress),
+             .pausing(_, let progress),
+             .paused(_, let progress),
+             .resuming(_, let progress):
             return progress
         case .idle, .preparing, .stopping:
             return nil

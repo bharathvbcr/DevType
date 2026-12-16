@@ -31,6 +31,7 @@
 "secrets.ax.vaultUnlocked" = "シークレットボールトのロックを %@ 秒間解除しました。";
 "secrets.ax.vaultLocked" = "シークレットボールトがロックされました。";
 "secrets.protection.title" = "ボールト保護";
+"secrets.protection.lockNow" = "今すぐロック";
 "secrets.protection.openPreferences" = "環境設定を開く…";
 "secrets.setup.title" = "ボールトのセットアップを完了";
 "secrets.setup.step.biometry" = "1. %@ 保護をオンにする";
@@ -118,10 +119,18 @@
 "secrets.vault.busy.authorizingExport" = "暗号化ボールトを書き出すため認証中";
 "secrets.vault.busy.authorizingRestore" = "暗号化ボールトを復元するため認証中";
 "secrets.vault.busy.authorizingReset" = "シークレットボールトをリセットするため認証中";
+"secrets.vault.busy.authorizingSyncEnable" = "暗号化シークレット同期を有効にするため認証中";
+"secrets.vault.busy.authorizingSyncUnlock" = "暗号化シークレット同期のロックを解除するため認証中";
+"secrets.vault.busy.authorizingSyncNow" = "暗号化シークレットを同期するため認証中";
+"secrets.vault.busy.authorizingSyncDisable" = "暗号化シークレット同期を無効にするため認証中";
 "secrets.vault.busy.updatingBiometry" = "シークレット保護を更新中";
 "secrets.vault.busy.exporting" = "暗号化ボールトを書き出し中";
 "secrets.vault.busy.restoring" = "暗号化ボールトを復元中";
 "secrets.vault.busy.resetting" = "シークレットボールトをリセット中";
+"secrets.vault.busy.enablingSync" = "暗号化シークレット同期を有効化中";
+"secrets.vault.busy.unlockingSync" = "暗号化シークレット同期のロックを解除中";
+"secrets.vault.busy.syncingNow" = "暗号化シークレットを同期中";
+"secrets.vault.busy.disablingSync" = "暗号化シークレット同期を無効化中";
 "secrets.vault.error.authFailed" = "パスフレーズが正しくないか、ボールトファイルが改ざんされています。ローカルボールトは変更されていません。";
 "secrets.vault.error.invalidFormat" = "このファイルは有効な DevType 暗号化ボールトではありません。";
 "secrets.vault.error.unsupportedVersion" = "このボールトは新しいバージョンの DevType で作成されました。";
@@ -485,6 +494,8 @@
 "export.title" = "スニペットを書き出す";
 "export.prompt" = "書き出す";
 "export.format" = "フォーマット";
+"export.includeSyncVault" = "暗号化されたシークレットボールト (secrets.syncvault) を含める";
+"export.includeSyncVault.help" = "デフォルトで含まれ、同期パスフレーズで暗号化されたままです。この書き出しから除外するにはチェックを外してください。";
 "export.package" = "DevType パッケージ (.devtype)";
 "export.package.file" = "DevTypeLibrary.devtype";
 "export.packageZip" = "DevType パッケージアーカイブ (.devtype.zip)";
@@ -815,6 +826,7 @@
 "manager.sidebar.section.tags" = "タグ";
 "manager.sidebar.pinned" = "ピン留め";
 "manager.group.addSubgroup" = "新規サブグループ…";
+"manager.snippet.listen" = "読み上げ";
 "manager.snippet.pin" = "ピン留め";
 "manager.snippet.unpin" = "ピン留めを解除";
 "manager.undo.pin" = "スニペットをピン留め";
