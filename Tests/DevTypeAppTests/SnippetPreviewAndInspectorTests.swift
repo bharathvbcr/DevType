@@ -975,6 +975,31 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
         XCTAssertFalse(controller.inspectorCard.isHidden)
     }
 
+    func testDiscardConfirmationAlreadyShowingDeclinesInsteadOfDroppingTheContinuation() throws {
+        let first = SnippetModel(title: "Alpha", triggerKeyword: ":alpha", replacementText: "Alpha body")
+        let store = try makeStore(snippets: [first])
+        let (window, controller) = makeHostedManager(store: store, width: 1080, initiallyVisible: true)
+        defer {
+            controller.isConfirmingInspectorDiscard = false
+            window.orderOut(nil)
+        }
+
+        var promptCount = 0
+        DevTypeAlert.presenterOverride = { _, _, _, _, _, _ in promptCount += 1 }
+        defer { DevTypeAlert.presenterOverride = nil }
+
+        controller.isConfirmingInspectorDiscard = true
+        var proceeded = false
+        var cancelled = false
+        controller.confirmDiscardInvalidInspectorDraft(
+            onProceed: { proceeded = true },
+            onCancel: { cancelled = true }
+        )
+        XCTAssertEqual(promptCount, 0, "a second confirmation must not stack on the first")
+        XCTAssertFalse(proceeded)
+        XCTAssertTrue(cancelled, "the caller's continuation was silently dropped")
+    }
+
     func testAdaptiveInspectorLocalizationKeysExistInAllLanguages() {
         let keys = [
             "inspector.save.tooltip",

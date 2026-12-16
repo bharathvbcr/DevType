@@ -911,7 +911,12 @@ extension SnippetManagerViewController {
         onProceed: @escaping () -> Void,
         onCancel: @escaping () -> Void
     ) {
-        guard !isConfirmingInspectorDiscard else { return }
+        guard !isConfirmingInspectorDiscard else {
+            // A confirmation is already on screen and owns the outcome; this request is
+            // declined rather than dropped, so the caller's continuation always runs.
+            onCancel()
+            return
+        }
         isConfirmingInspectorDiscard = true
         DevTypeAlert.confirm(
             title: loc.s("inspector.discard.title"),
