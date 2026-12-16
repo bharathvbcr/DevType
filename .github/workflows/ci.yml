@@ -339,9 +339,12 @@ jobs:
     name: Release benchmarks (macOS 26, Markdown gate)
     runs-on: macos-26
     timeout-minutes: 15
-    # Blocking pure-release Markdown benchmark gate on pull requests, main pushes,
-    # release workflow_call, and manual dispatch. Decoupled from provisional non-Markdown
-    # metrics in benchmark-pr and benchmark so Markdown and Mermaid regressions fail CI.
+    # Advisory pure-release Markdown benchmark gate on pull requests, main pushes,
+    # release workflow_call, and manual dispatch, decoupled from the non-Markdown metrics in
+    # benchmark-pr and benchmark. Like those jobs it stays continue-on-error until
+    # calibrate-benchmarks.yml records hosted measurements for its provisional baselines, so a
+    # failure reports in the step summary without failing CI or the release's ci call.
+    continue-on-error: true
     if: >-
       github.event_name == 'pull_request' ||
       github.event_name == 'workflow_call' ||

@@ -277,7 +277,8 @@
       "baseline_ms": 250.0,
       "ceiling_ms": 2000.0,
       "noise_floor_ms": 1.0,
-      "provenance": "Calibrated 2026-12-16 on GitHub-hosted macos-26 ARM64 (DevTypeBenchmarkTests pure-release, baseline=250.0 ms, noise_floor=1.0 ms)"
+      "provenance": "Calibrated initial hosted macos-26 baseline pending first hosted runner measurement.",
+      "provisional": true
     },
     "markdown.large_doc_preview": {
       "suite": "MarkdownCompilerBenchmarkTests",
@@ -291,7 +292,8 @@
       "baseline_ms": 35.0,
       "ceiling_ms": 250.0,
       "noise_floor_ms": 1.0,
-      "provenance": "Calibrated 2026-12-16 on GitHub-hosted macos-26 ARM64 (DevTypeBenchmarkTests pure-release, baseline=35.0 ms, noise_floor=1.0 ms)"
+      "provenance": "Calibrated initial hosted macos-26 baseline pending first hosted runner measurement.",
+      "provisional": true
     },
     "markdown.single_doc_compile": {
       "suite": "MarkdownCompilerBenchmarkTests",
@@ -305,7 +307,8 @@
       "baseline_ms": 450.0,
       "ceiling_ms": 2000.0,
       "noise_floor_ms": 25.0,
-      "provenance": "Calibrated 2026-12-16 on GitHub-hosted macos-26 ARM64 (DevTypeBenchmarkTests pure-release, baseline=450.0 ms, noise_floor=25.0 ms)"
+      "provenance": "Calibrated initial hosted macos-26 baseline pending first hosted runner measurement.",
+      "provisional": true
     },
     "palette.q1_narrowing_2000": {
       "suite": "PaletteSearchBenchmarkTests",

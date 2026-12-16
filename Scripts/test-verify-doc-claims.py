@@ -529,35 +529,6 @@ class DocClaimsTests(unittest.TestCase):
         errors = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
         self.assertTrue(any("unmeasured/debug provenance" in e for e in errors), errors)
 
-    def test_advisory_benchmark_docs_enforce_blocking_benchmark_markdown_job(self):
-        self.emit_fixture("v1.2.0")
-        self._write_benchmark_parity_fixture(advisory_readme=True, continue_on_error=True)
-        ci_path = self.repo / ".github/workflows/ci.yml"
-        base_ci = ci_path.read_text(encoding="utf-8").replace(
-            "  benchmark:\n    runs-on: macos-26\n",
-            "  benchmark:\n    runs-on: macos-26\n    continue-on-error: true\n",
-        )
-        blocking_md = (
-            "  benchmark-markdown:\n"
-            "    runs-on: macos-26\n"
-            "    if: github.event_name == 'pull_request'\n"
-            "    steps:\n"
-            "      - run: python3 ./Scripts/run-benchmark-gate.py --tier markdown --baseline docs/benchmarks/hosted-macos-26-baseline.json\n"
-        )
-        ci_path.write_text(base_ci + blocking_md, encoding="utf-8")
-        self.assertEqual(VERIFY.verify_repo(self.repo, release_tag="v1.2.0"), [])
-
-        advisory_md = blocking_md.replace(
-            "    runs-on: macos-26\n",
-            "    runs-on: macos-26\n    continue-on-error: true\n",
-        )
-        ci_path.write_text(base_ci + advisory_md, encoding="utf-8")
-        errors = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
-        self.assertTrue(
-            any("'benchmark-markdown' sets continue-on-error: true" in e for e in errors),
-            errors,
-        )
-
     def test_benchmark_ci_parity_rejects_continue_on_error_label_gate_and_unmeasured_baseline(self):
         self.emit_fixture("v1.2.0")
 

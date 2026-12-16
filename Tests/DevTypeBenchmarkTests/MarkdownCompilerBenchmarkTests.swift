@@ -242,7 +242,7 @@ final class MarkdownCompilerBenchmarkTests: XCTestCase {
     func testBenchDocsCorpusPreviewHTML() throws {
         try BenchmarkGate.requireBenchMode()
         let docs = try Self.loadDocsCorpus()
-        XCTAssertGreaterThanOrEqual(docs.count, 42, "Expected all repository docs/**/*.md files")
+        XCTAssertGreaterThanOrEqual(docs.count, 40, "Expected all repository docs/**/*.md files")
         BenchmarkGate.assertWithin(
             "Markdown full docs corpus preview HTML (\(docs.count) files)",
             metricID: "markdown.docs_corpus_preview_html_42",

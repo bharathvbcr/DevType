@@ -615,13 +615,7 @@ def verify_benchmark_ci_parity(repo_root: Path) -> list[str]:
             has_continue_on_error = bool(
                 re.search(r"^\s*continue-on-error:\s*true\b", info["header"], re.MULTILINE)
             )
-            if job_name == "benchmark-markdown":
-                if has_continue_on_error:
-                    errors.append(
-                        f"{CI_WORKFLOW_REL} job '{job_name}' sets continue-on-error: true, "
-                        f"contradicting the enforced Markdown benchmark gate"
-                    )
-            elif not has_continue_on_error:
+            if not has_continue_on_error:
                 errors.append(
                     f"{CI_WORKFLOW_REL} job '{job_name}' lacks continue-on-error: true, "
                     f"contradicting the advisory status documented in {BENCHMARK_README_REL}"
