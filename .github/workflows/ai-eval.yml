@@ -207,11 +207,19 @@ jobs:
     needs: [live-ai-eval]
     # Preserve the same runner availability and fork pull-request security guardrail:
     # untrusted fork PR code must never execute on the self-hosted Mac.
+    # Advisory: a runner without a loopback Ollama server must never fail the caller
+    # (release.yml's ai-eval job). Outside a manual dispatch the job runs only when the
+    # repository opts in with vars.AI_EVAL_LOCAL_RUNNER == 'true', and a failure is
+    # reported on the job without failing the workflow.
+    continue-on-error: true
     if: >-
       !cancelled() &&
       (
         (github.event_name != 'pull_request' && github.event_name != 'schedule') ||
         vars.AI_EVAL_RUNNER == 'true'
+      ) && (
+        github.event_name == 'workflow_dispatch' ||
+        vars.AI_EVAL_LOCAL_RUNNER == 'true'
       ) && (
         github.event_name != 'pull_request' ||
         github.event.pull_request.head.repo.full_name == github.repository

@@ -546,6 +546,13 @@ class LocalAIEvalScriptTests(unittest.TestCase):
         self.assertIn("--backend router", local_job)
         self.assertIn("--baseline Eval/local-baseline.json", local_job)
 
+    def test_live_local_llm_job_is_advisory_and_opt_in_outside_manual_dispatch(self) -> None:
+        workflow = (ROOT / ".github/workflows/ai-eval.yml").read_text(encoding="utf-8")
+        local_job = workflow.split("\n  live-local-llm-eval:\n", 1)[1].split("\n    steps:\n", 1)[0]
+        self.assertIn("continue-on-error: true", local_job)
+        self.assertIn("github.event_name == 'workflow_dispatch' ||", local_job)
+        self.assertIn("vars.AI_EVAL_LOCAL_RUNNER == 'true'", local_job)
+
     def test_rejects_non_loopback_endpoint_before_network_call(self) -> None:
         result = subprocess.run(
             [
