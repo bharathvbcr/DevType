@@ -621,6 +621,42 @@ final class UpdateInstallerTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: rollbackMarker.path))
     }
 
+    func testRelaunchWatchdogOutlastsASlowFirstLaunchAssessment() {
+        // The helper rolls back with reason startup_timeout when the new build is never seen
+        // running within the watchdog window; a first-launch Gatekeeper assessment of a freshly
+        // swapped bundle can take tens of seconds, so the window must be well past the 30 s
+        // old-process wait (and at least two minutes at the 0.1 s poll interval).
+        XCTAssertEqual(Double(UpdateInstaller.relaunchPollInterval), 0.1)
+        XCTAssertGreaterThanOrEqual(Double(UpdateInstaller.relaunchWatchdogMaxPolls) * 0.1, 120)
+        XCTAssertGreaterThan(UpdateInstaller.relaunchWatchdogMaxPolls, UpdateInstaller.relaunchMaxPolls)
+
+        let arguments = UpdateInstaller.relaunchHelperArguments(
+            appURL: URL(fileURLWithPath: "/Applications/DevType.app"),
+            previousBackupURL: URL(fileURLWithPath: "/tmp/Rollback/DevType.app"),
+            currentPID: 1
+        )
+        XCTAssertTrue(arguments.contains(String(UpdateInstaller.relaunchWatchdogMaxPolls)))
+    }
+
+    func testConfirmCleanLaunchReportsAndKeepsAMarkerForAnotherVersion() throws {
+        let rollbackDir = tempRoot.appendingPathComponent("Rollback", isDirectory: true)
+        let marker = UpdateInstaller.pendingCleanLaunchMarkerURL(in: rollbackDir)
+        let running = try XCTUnwrap(AppVersion("1.6.0"))
+
+        XCTAssertEqual(UpdateInstaller.confirmCleanLaunch(currentVersion: running, markerURL: marker), .noMarker)
+
+        XCTAssertTrue(UpdateInstaller.writePendingCleanLaunchMarker(version: "1.6.1", in: rollbackDir))
+        XCTAssertEqual(
+            UpdateInstaller.confirmCleanLaunch(currentVersion: running, markerURL: marker),
+            .keptForDifferentVersion(markerVersion: "1.6.1", runningVersion: "1.6.0")
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: marker.path))
+
+        let updated = try XCTUnwrap(AppVersion("1.6.1"))
+        XCTAssertEqual(UpdateInstaller.confirmCleanLaunch(currentVersion: updated, markerURL: marker), .cleared)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
+    }
+
     func testRelaunchHelperWritesRollbackCompletedMarkerOnOpenerFailure() throws {
         let app = tempRoot.appendingPathComponent("DevType.app", isDirectory: true)
         let rollbackDir = tempRoot.appendingPathComponent("Rollback", isDirectory: true)

@@ -338,37 +338,55 @@ public actor UpdateInstaller {
         }
     }
 
+    /// What `confirmCleanLaunch` did with the file-backed clean-launch marker.
+    public enum CleanLaunchMarkerResolution: Equatable, Sendable {
+        /// No marker was present.
+        case noMarker
+        /// The marker matched the running version (or was empty/corrupt) and was removed.
+        case cleared
+        /// The marker names another version, so it was left for the watchdog of that install.
+        case keptForDifferentVersion(markerVersion: String, runningVersion: String?)
+    }
+
     /// Removes the file-backed clean-launch marker when it matches `currentVersion` (or is corrupt).
+    /// A marker naming a different version is left in place and logged, because the relaunch
+    /// watchdog keys its rollback decision on that file.
     private static func clearPendingCleanLaunchMarkerIfMatching(
         currentVersion: AppVersion?,
         markerURL: URL
-    ) {
+    ) -> CleanLaunchMarkerResolution {
         let fm = FileManager.default
-        guard fm.fileExists(atPath: markerURL.path) else { return }
+        guard fm.fileExists(atPath: markerURL.path) else { return .noMarker }
         let raw = (try? String(contentsOf: markerURL, encoding: .utf8))?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if raw.isEmpty {
             try? fm.removeItem(at: markerURL)
-            return
+            return .cleared
         }
         guard let markerVersion = AppVersion(raw) else {
             try? fm.removeItem(at: markerURL)
-            return
+            return .cleared
         }
         if let currentVersion,
            AppVersion.compare(currentVersion, markerVersion) == .orderedSame {
             try? fm.removeItem(at: markerURL)
+            return .cleared
         }
+        DevTypeLog.updates.notice(
+            "clean-launch marker left in place: marker version=\(raw, privacy: .public) running version=\(currentVersion?.rawValue ?? "unknown", privacy: .public)"
+        )
+        return .keptForDifferentVersion(markerVersion: raw, runningVersion: currentVersion?.rawValue)
     }
 
     /// Confirms clean launch of an upgraded build by clearing both `UpdatePreferences.pendingCleanLaunchVersion`
     /// and the file-backed clean-launch marker. Keeps the rollback backup available for manual rollback.
+    @discardableResult
     public static func confirmCleanLaunch(
         currentVersion: AppVersion? = AppVersion.current(),
         markerURL: URL = pendingCleanLaunchMarkerURL()
-    ) {
+    ) -> CleanLaunchMarkerResolution {
         UpdatePreferences.confirmCleanLaunch(currentVersion: currentVersion)
-        clearPendingCleanLaunchMarkerIfMatching(currentVersion: currentVersion, markerURL: markerURL)
+        return clearPendingCleanLaunchMarkerIfMatching(currentVersion: currentVersion, markerURL: markerURL)
     }
 
     /// Clears the file-backed clean-launch marker on an intentional clean termination
@@ -774,9 +792,14 @@ public actor UpdateInstaller {
     /// Poll ceiling (300 x 0.1 s = 30 s, matching `AppRelauncher.maxWaitSeconds`).
     public static let relaunchMaxPolls = 300
 
-    /// Startup watchdog poll ceiling (300 x 0.1 s = 30 s) for waiting on the new build to
+    /// Startup watchdog poll ceiling (1800 x 0.1 s = 180 s) for waiting on the new build to
     /// appear after `/usr/bin/open` returns and confirm clean launch.
-    public static let relaunchWatchdogMaxPolls = 300
+    ///
+    /// Deliberately much longer than the 30 s old-PID wait: the first launch of a freshly swapped
+    /// bundle can sit in a Gatekeeper assessment before its process exists, and the helper treats
+    /// "never seen running" at the ceiling as a failed start and restores the backup. A ceiling
+    /// that a slow but healthy first launch can outlast would roll a good update back.
+    public static let relaunchWatchdogMaxPolls = 1_800
 
     /// Detached `/bin/sh` program behind `spawnRelaunchHelper`.
     ///
