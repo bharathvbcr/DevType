@@ -184,6 +184,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         action: nil
     )
     private var backButton: CapsuleButton?
+    private var footerButtonBar: AdaptiveButtonBar?
     private var stepPill: PillBadgeView?
     private var progressSegments: [ThemedSurfaceView] = []
 
@@ -581,22 +582,16 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         cancelButton.contentTintColor = DevTypeTheme.textTertiary
         cancelButton.translatesAutoresizingMaskIntoConstraints = false
 
-        let leftStack = NSStackView(views: [back, cancelButton])
-        leftStack.orientation = .horizontal
-        leftStack.alignment = .centerY
-        leftStack.spacing = 10
-        leftStack.detachesHiddenViews = true
-        leftStack.translatesAutoresizingMaskIntoConstraints = false
+        let buttonBar = AdaptiveButtonBar(
+            leadingButtons: [back, cancelButton],
+            trailingButtons: [utility, secondary, primary],
+            horizontalSpacing: 8,
+            groupSpacing: 12,
+            rowSpacing: 8
+        )
+        footerButtonBar = buttonBar
 
-        let rightStack = NSStackView(views: [utility, secondary, primary])
-        rightStack.orientation = .horizontal
-        rightStack.alignment = .centerY
-        rightStack.spacing = 8
-        rightStack.detachesHiddenViews = true
-        rightStack.translatesAutoresizingMaskIntoConstraints = false
-
-        mainView.addSubview(leftStack)
-        mainView.addSubview(rightStack)
+        mainView.addSubview(buttonBar)
 
         NSLayoutConstraint.activate([
             header.topAnchor.constraint(equalTo: mainView.topAnchor, constant: 44),
@@ -614,14 +609,11 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
             scrollView.topAnchor.constraint(equalTo: progressStack.bottomAnchor, constant: 14),
             scrollView.leadingAnchor.constraint(equalTo: mainView.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: mainView.trailingAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: rightStack.topAnchor, constant: -12),
+            scrollView.bottomAnchor.constraint(equalTo: buttonBar.topAnchor, constant: -12),
 
-            leftStack.leadingAnchor.constraint(equalTo: mainView.leadingAnchor, constant: 22),
-            leftStack.centerYAnchor.constraint(equalTo: rightStack.centerYAnchor),
-            leftStack.trailingAnchor.constraint(lessThanOrEqualTo: rightStack.leadingAnchor, constant: -12),
-
-            rightStack.trailingAnchor.constraint(equalTo: mainView.trailingAnchor, constant: -22),
-            rightStack.bottomAnchor.constraint(equalTo: mainView.bottomAnchor, constant: -16)
+            buttonBar.leadingAnchor.constraint(equalTo: mainView.leadingAnchor, constant: 22),
+            buttonBar.trailingAnchor.constraint(equalTo: mainView.trailingAnchor, constant: -22),
+            buttonBar.bottomAnchor.constraint(equalTo: mainView.bottomAnchor, constant: -16)
         ])
 
         mainView.onDidMoveToWindow = { [weak self] window in
@@ -1181,6 +1173,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
                 ? transientHint.text
                 : lastStatusSummaryForVoiceOver + ". " + transientHint.text
         }
+        footerButtonBar?.invalidateLayout()
         announceStatusIfNeeded()
     }
 
@@ -1691,6 +1684,8 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         sandboxField.focusRingType = .exterior
         sandboxField.delegate = self
         sandboxField.translatesAutoresizingMaskIntoConstraints = false
+        sandboxField.setAccessibilityLabel(loc.s("onboarding.sandbox.title"))
+        sandboxField.setAccessibilityTitleUIElement(sandboxTitleLabel)
 
         permissionActionBar.onRequest = { [weak self] kind in
             self?.requestPermission(for: kind)
@@ -1818,6 +1813,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         lastSandboxLiveListeningActive = liveListeningActive
 
         sandboxTitleLabel.stringValue = loc.s("onboarding.sandbox.title")
+        sandboxField.setAccessibilityLabel(loc.s("onboarding.sandbox.title"))
         sandboxVerifiedLabel.stringValue = loc.s("onboarding.sandbox.verified")
         sandboxInactiveBadge.update(
             text: loc.s("onboarding.verify.state.notEnabled"),
@@ -2193,6 +2189,8 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     var secondaryButtonForTesting: NSButton? { secondaryButton }
     var primaryButtonForTesting: NSButton? { primaryButton }
     var backButtonForTesting: NSButton? { backButton }
+    var footerButtonBarForTesting: AdaptiveButtonBar? { footerButtonBar }
+    var sandboxTitleLabelForTesting: NSTextField { sandboxTitleLabel }
     var troubleshootingToggleButtonForTesting: NSButton { troubleshootingDisclosureButton }
     var troubleshootingBlockForTesting: NSView { identityBlock }
     var troubleshootingTextForTesting: String { identityLabel.stringValue }
