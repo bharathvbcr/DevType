@@ -243,7 +243,11 @@ final class AITransformRouterWarmUpTests: XCTestCase {
         )
         let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds &- startNs) / 1_000_000.0
 
-        XCTAssertEqual(interactiveResult, .unavailable(.localServerUnreachable))
+        XCTAssertEqual(
+            interactiveResult,
+            .unavailable(.localServerStillChecking),
+            "A probe that has not answered yet must read as still checking, not unreachable"
+        )
         XCTAssertLessThan(
             elapsedMs,
             1_000.0,
@@ -254,16 +258,6 @@ final class AITransformRouterWarmUpTests: XCTestCase {
             cancellationSeen.get(),
             "Expiring the interactive budget must not cancel the underlying background probe"
         )
-
-        let budgetProbe = try XCTUnwrap(
-            AIDiagnosticsStore.shared.recentAvailabilityProbes().last { probe in
-                probe.outcome == "budgetExceeded"
-                    && probe.hitInteractiveBudget
-                    && probe.at >= startedAt
-            },
-            "Interactive budget fallback must record an AvailabilityProbe entry"
-        )
-        XCTAssertEqual(budgetProbe.interactiveBudgetMilliseconds, 400)
 
         // Release the stalled stub server and verify the background probe finishes updating the cache.
         await gate.release()
@@ -278,6 +272,83 @@ final class AITransformRouterWarmUpTests: XCTestCase {
         )
         XCTAssertFalse(cancellationSeen.get())
         XCTAssertEqual(backend.probeCount, 1, "Background completion must reuse the single coalesced probe")
+
+        // One probe ran, so exactly one entry is recorded; it carries the budget hit.
+        let recorded = AIDiagnosticsStore.shared.recentAvailabilityProbes().filter { $0.at >= startedAt }
+        XCTAssertEqual(recorded.count, 1, "Each probe is recorded once: \(recorded)")
+        let budgetProbe = try XCTUnwrap(recorded.first)
+        XCTAssertEqual(budgetProbe.outcome, "available")
+        XCTAssertTrue(budgetProbe.hitInteractiveBudget)
+        XCTAssertEqual(budgetProbe.interactiveBudgetMilliseconds, 400)
+    }
+
+    func testInteractiveBudgetKeepsASlowServerUsableAndRecordsEachProbeOnce() async throws {
+        let endpoint = try XCTUnwrap(URL(string: "http://127.0.0.1:11434/api/chat"))
+        let gate = AsyncProbeGate()
+        let stall = MutableSendableBox(false)
+        let backend = CountingProbeBackend(result: .available) {
+            if stall.get() {
+                await gate.wait()
+            }
+            return .available
+        }
+        let router = AITransformRouter(
+            appleBackend: nil,
+            localBackend: backend,
+            providerModeProvider: { .localLLM },
+            endpointProvider: { endpoint },
+            isEnabledProvider: { true }
+        )
+
+        // A fast, budgeted probe: one probe, one diagnostics entry (it used to be two).
+        let fastStartedAt = Date()
+        let fast = await router.refreshedAvailability(
+            interactiveBudget: AITransformRouter.defaultInteractiveProbeBudget
+        )
+        XCTAssertEqual(fast, .available)
+        let fastRecords = AIDiagnosticsStore.shared.recentAvailabilityProbes().filter { $0.at >= fastStartedAt }
+        XCTAssertEqual(fastRecords.count, 1, "A budgeted probe that completes is recorded once: \(fastRecords)")
+        XCTAssertEqual(fastRecords.first?.interactiveBudgetMilliseconds, 400)
+        XCTAssertEqual(fastRecords.first?.hitInteractiveBudget, false)
+
+        // Now the server is slow: the budget expires, but the last completed probe found it up,
+        // so the interactive caller proceeds instead of reporting it unreachable.
+        stall.set(true)
+        let slowStartedAt = Date()
+        async let first = router.refreshedAvailability(
+            interactiveBudget: AITransformRouter.defaultInteractiveProbeBudget
+        )
+        async let second = router.refreshedAvailability(
+            interactiveBudget: AITransformRouter.defaultInteractiveProbeBudget
+        )
+        let (firstResult, secondResult) = await (first, second)
+        XCTAssertEqual(firstResult, .available)
+        XCTAssertEqual(secondResult, .available)
+        XCTAssertEqual(backend.probeCount, 2, "The two slow callers share one probe")
+
+        await gate.release()
+        let deadline = Date().addingTimeInterval(2.0)
+        var slowRecords: [AIDiagnosticsStore.AvailabilityProbe] = []
+        while Date() < deadline {
+            slowRecords = AIDiagnosticsStore.shared.recentAvailabilityProbes().filter { $0.at >= slowStartedAt }
+            if !slowRecords.isEmpty { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(slowRecords.count, 1, "One coalesced probe is recorded once: \(slowRecords)")
+        XCTAssertEqual(slowRecords.first?.coalesced, true)
+        XCTAssertEqual(slowRecords.first?.hitInteractiveBudget, true)
+    }
+
+    func testAvailabilityAfterInteractiveBudgetIsNeverUnreachable() {
+        XCTAssertEqual(AITransformRouter.availabilityAfterInteractiveBudget(lastCompleted: .available), .available)
+        XCTAssertEqual(
+            AITransformRouter.availabilityAfterInteractiveBudget(lastCompleted: nil),
+            .unavailable(.localServerStillChecking)
+        )
+        XCTAssertEqual(
+            AITransformRouter.availabilityAfterInteractiveBudget(lastCompleted: .unavailable(.localServerUnreachable)),
+            .unavailable(.localServerStillChecking)
+        )
     }
 
     func testInteractiveRefreshedAvailabilityReturnsHealthyServerWithinBudget() async throws {

@@ -26,6 +26,11 @@ public actor AITransformRouter: AITransformBackend {
         let endpointKey: String
         let generation: UInt64
         let task: Task<AIModelAvailability, Never>
+        /// What the probe's waiters saw, folded into the probe's single diagnostics record
+        /// when it completes (`completeLocalProbe`), so one probe is counted once.
+        var interactiveBudgetMilliseconds: Int?
+        var hitInteractiveBudget = false
+        var coalesced = false
     }
 
     /// Default TTL for cached `.unavailable` local availability snapshots before a fresh probe runs.
@@ -164,8 +169,11 @@ public actor AITransformRouter: AITransformBackend {
     /// Always starts or joins a live local readiness probe (bypassing any cached `.unavailable`
     /// TTL), but bounds how long the caller waits to `interactiveBudget`. If the local server
     /// responds within the budget, its live result is returned and cached. If the budget expires
-    /// first, this returns `.unavailable(.localServerUnreachable)` immediately while the coalesced
-    /// probe continues running in the background and updates `LocalAvailabilityCache` on completion.
+    /// first, the coalesced probe keeps running in the background and updates
+    /// `LocalAvailabilityCache` on completion, and this returns at once: `.available` when the
+    /// last completed probe of this endpoint found the server up (a slow server stays usable),
+    /// otherwise `.unavailable(.localServerStillChecking)` — not `.localServerUnreachable`,
+    /// because a probe that has not answered yet has not shown the server is down.
     public func refreshedAvailability(
         interactiveBudget: TimeInterval
     ) async -> AIModelAvailability {
@@ -246,6 +254,10 @@ public actor AITransformRouter: AITransformBackend {
                !existing.task.isCancelled {
                 probeTask = existing.task
                 didCoalesce = true
+                inFlightLocalProbe?.coalesced = true
+                if inFlightLocalProbe?.interactiveBudgetMilliseconds == nil {
+                    inFlightLocalProbe?.interactiveBudgetMilliseconds = budgetMilliseconds
+                }
             } else {
                 inFlightLocalProbe?.task.cancel()
                 let backend = localBackend
@@ -266,7 +278,8 @@ public actor AITransformRouter: AITransformBackend {
                 inFlightLocalProbe = InFlightLocalProbe(
                     endpointKey: endpointKey,
                     generation: generation,
-                    task: created
+                    task: created,
+                    interactiveBudgetMilliseconds: budgetMilliseconds
                 )
                 availabilityCache.registerActiveProbe(created, generation: generation)
                 probeTask = created
@@ -284,19 +297,18 @@ public actor AITransformRouter: AITransformBackend {
                     result = resolved
                 case .budgetExceeded:
                     let elapsedMs = Self.elapsedMilliseconds(since: waitStartedAt)
-                    AIDiagnosticsStore.shared.recordAvailabilityProbe(
-                        AIDiagnosticsStore.AvailabilityProbe(
-                            outcome: "budgetExceeded",
-                            elapsedMilliseconds: elapsedMs,
-                            hitInteractiveBudget: true,
-                            coalesced: didCoalesce,
-                            interactiveBudgetMilliseconds: budgetMilliseconds
-                        )
-                    )
+                    // Recorded on the probe's own entry when it completes, not as a second entry.
+                    if let current = inFlightLocalProbe,
+                       current.endpointKey == endpointKey,
+                       current.generation == generation {
+                        inFlightLocalProbe?.hitInteractiveBudget = true
+                    }
                     DevTypeLog.store.debug(
                         "[AI] local availability probe hit interactive budget elapsedMs=\(elapsedMs, privacy: .public) budgetMs=\(budgetMilliseconds ?? 0, privacy: .public) coalesced=\(didCoalesce, privacy: .public)"
                     )
-                    return .unavailable(.localServerUnreachable)
+                    return Self.availabilityAfterInteractiveBudget(
+                        lastCompleted: availabilityCache.get(for: endpoint)
+                    )
                 }
             } else {
                 result = await probeTask.value
@@ -306,17 +318,7 @@ public actor AITransformRouter: AITransformBackend {
                 || availabilityCache.currentGeneration() != generation
                 || endpointProvider().absoluteString != endpointKey
             if !superseded {
-                if didCoalesce || budgetMilliseconds != nil {
-                    AIDiagnosticsStore.shared.recordAvailabilityProbe(
-                        AIDiagnosticsStore.AvailabilityProbe(
-                            outcome: Self.probeOutcomeLabel(for: result),
-                            elapsedMilliseconds: Self.elapsedMilliseconds(since: waitStartedAt),
-                            hitInteractiveBudget: false,
-                            coalesced: didCoalesce,
-                            interactiveBudgetMilliseconds: budgetMilliseconds
-                        )
-                    )
-                }
+                // completeLocalProbe already recorded this probe, once, with what its waiters saw.
                 return result
             }
             if Task.isCancelled || !retryWhenSuperseded {
@@ -334,9 +336,11 @@ public actor AITransformRouter: AITransformBackend {
         wasCancelled: Bool,
         elapsedMilliseconds: Int
     ) {
+        var waiters: InFlightLocalProbe?
         if let current = inFlightLocalProbe,
            current.endpointKey == endpointKey,
            current.generation == generation {
+            waiters = current
             inFlightLocalProbe = nil
         }
         availabilityCache.clearActiveProbe(generation: generation)
@@ -352,14 +356,26 @@ public actor AITransformRouter: AITransformBackend {
             AIDiagnosticsStore.AvailabilityProbe(
                 outcome: outcome,
                 elapsedMilliseconds: elapsedMilliseconds,
-                hitInteractiveBudget: false,
-                coalesced: false,
-                interactiveBudgetMilliseconds: nil
+                hitInteractiveBudget: waiters?.hitInteractiveBudget ?? false,
+                coalesced: waiters?.coalesced ?? false,
+                interactiveBudgetMilliseconds: waiters?.interactiveBudgetMilliseconds
             )
         )
         DevTypeLog.store.debug(
             "[AI] local availability probe completed outcome=\(outcome, privacy: .public) elapsedMs=\(elapsedMilliseconds, privacy: .public)"
         )
+    }
+
+    /// What an interactive caller gets when its budget runs out before the probe answers.
+    /// The last completed probe's `.available` is kept (the server was up and is only slow);
+    /// anything else is "still checking", never "unreachable", since nothing has failed yet.
+    static func availabilityAfterInteractiveBudget(
+        lastCompleted: AIModelAvailability?
+    ) -> AIModelAvailability {
+        if case .available? = lastCompleted {
+            return .available
+        }
+        return .unavailable(.localServerStillChecking)
     }
 
     private static func probeOutcomeLabel(for availability: AIModelAvailability) -> String {

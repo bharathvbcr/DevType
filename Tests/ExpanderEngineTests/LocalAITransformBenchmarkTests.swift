@@ -74,7 +74,7 @@ final class LocalAITransformBenchmarkTests: XCTestCase {
                 interactiveBudget: AITransformRouter.defaultInteractiveProbeBudget
             )
             let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds &- startedAt) / 1_000_000.0
-            XCTAssertEqual(result, .unavailable(.localServerUnreachable))
+            XCTAssertEqual(result, .unavailable(.localServerStillChecking))
             bestMs = min(bestMs, elapsedMs)
 
             // Release the background probe so it finishes cleanly and populates the cache.
