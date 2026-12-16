@@ -1,0 +1,810 @@
+import AppKit
+import Carbon.HIToolbox
+import ExpanderEngine
+
+/// Third-column inspector for `SnippetManagerViewController`.
+///
+/// Displays full multi-line snippet bodies, metadata (group, tags, app scope), and a live
+/// `MacroPreview.render` strip. Standard text snippets can be edited inline (title, trigger,
+/// replacement text) with validation parity against `SnippetEditorSheet`, while secrets,
+/// images, and advanced features stay read-only with a one-click button to open
+/// `SnippetEditorSheet`.
+final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegate, NSTextViewDelegate {
+    private static let imagePreviewEdge: CGFloat = 180
+
+    struct Context {
+        let snippet: SnippetModel
+        let groupName: String
+        let groupID: UUID?
+    }
+
+    enum SelectionDisplay {
+        case empty
+        case multiple(Int)
+        case single(Context)
+    }
+
+    var onRequestSave: ((SnippetModel, SnippetModel, (() -> Void)?) -> Void)?
+    var onRequestAdvancedEditor: ((SnippetModel) -> Void)?
+    var onDraftStateChanged: (() -> Void)?
+    var groupsProvider: (() -> [SnippetGroup])?
+
+    private let loc: LocalizationManager
+    private(set) var baselineContext: Context?
+    private(set) var editability: SnippetInspectorEditability = .editable
+    private(set) var hasExternalConflict = false
+    private var isApplyingModel = false
+    private var currentImagePath: String = ""
+
+    // MARK: - Views
+
+    private let emptyContainer = NSView()
+    private let emptyIconView = NSImageView()
+    let emptyLabel = DevTypeTheme.makeLabel("", style: .callout, weight: .medium, color: DevTypeTheme.textSecondary, wrapping: true)
+    private let emptySubLabel = DevTypeTheme.makeLabel("", style: .caption2, color: DevTypeTheme.textTertiary, wrapping: true)
+
+    private let contentScroll = NSScrollView()
+    private let contentDoc = FlippedView()
+
+    // Header
+    private let headerTitleLabel = DevTypeTheme.makeLabel("", style: .tiny, weight: .bold, color: DevTypeTheme.textTertiary)
+    let dirtyBadge = PillBadgeView(text: "", tint: DevTypeTheme.statusOrange, style: .micro, weight: .semibold)
+    let saveButton = CapsuleButton(title: "", symbol: "checkmark", style: .primary, target: nil, action: nil)
+    let revertButton = CapsuleButton(title: "", style: .secondary, target: nil, action: nil)
+    let advancedEditorButton = CapsuleButton(title: "", symbol: "slider.horizontal.3", style: .secondary, target: nil, action: nil)
+
+    // External change banner
+    private let externalConflictBanner = ThemedSurfaceView(
+        background: { DevTypeTheme.statusOrange.withAlphaComponent(0.12) },
+        border: { DevTypeTheme.statusOrange.withAlphaComponent(0.38) },
+        borderWidth: 1,
+        cornerRadius: 8
+    )
+    private let externalConflictLabel = DevTypeTheme.makeLabel("", style: .micro, weight: .medium, color: DevTypeTheme.textPrimary, wrapping: true)
+    private let reloadExternalButton = CapsuleButton(title: "", style: .secondary, target: nil, action: nil)
+
+    // Read-only notice banner
+    private let readOnlyBanner = ThemedSurfaceView(
+        background: { DevTypeTheme.accent.withAlphaComponent(0.08) },
+        border: { DevTypeTheme.accent.withAlphaComponent(0.24) },
+        borderWidth: 1,
+        cornerRadius: 8
+    )
+    let readOnlyBannerLabel = DevTypeTheme.makeLabel("", style: .micro, weight: .medium, color: DevTypeTheme.textSecondary, wrapping: true)
+
+    // Metadata strip
+    private let metadataStack = NSStackView()
+    let groupBadge = PillBadgeView(text: "", tint: DevTypeTheme.accent, style: .micro, weight: .semibold, truncates: true)
+    let scopeBadge = PillBadgeView(text: "", tint: DevTypeTheme.statusBlue, style: .micro, weight: .medium, truncates: true)
+    let tagsLabel = DevTypeTheme.makeLabel("", style: .tiny, weight: .medium, color: DevTypeTheme.textTertiary, wrapping: true)
+
+    // Editable fields
+    private let titleCaption = DevTypeTheme.makeLabel("", style: .tiny, weight: .bold, color: DevTypeTheme.textTertiary)
+    let titleField = GlassTextField(style: .callout, weight: .semibold)
+    private let triggerCaption = DevTypeTheme.makeLabel("", style: .tiny, weight: .bold, color: DevTypeTheme.textTertiary)
+    let triggerField = GlassTextField(style: .callout, weight: .semibold, family: .monospaced)
+    let triggerErrorLabel = DevTypeTheme.makeLabel("", style: .micro, weight: .medium, color: DevTypeTheme.accentBright, wrapping: true)
+
+    private let bodyCaption = DevTypeTheme.makeLabel("", style: .tiny, weight: .bold, color: DevTypeTheme.textTertiary)
+    private let bodyContainer = ThemedSurfaceView(
+        background: { DevTypeTheme.editorWellBackground },
+        border: { DevTypeTheme.hairline },
+        borderWidth: 1,
+        cornerRadius: 8
+    )
+    let bodyScrollView = NSScrollView()
+    let bodyTextView = NSTextView()
+    /// Typing history for `bodyTextView`, owned by the inspector. Without it the text view
+    /// resolves its undo manager through the responder chain to the manager's snippet-level
+    /// `undoManager`, and clearing typing history on every load wiped committed snippet edits.
+    private let bodyUndoManager = UndoManager()
+    let bodyErrorLabel = DevTypeTheme.makeLabel("", style: .micro, weight: .medium, color: DevTypeTheme.accentBright, wrapping: true)
+
+    // Secret masked placeholder
+    private let secretCard = ThemedSurfaceView(
+        background: { DevTypeTheme.editorWellBackground },
+        border: { DevTypeTheme.hairline },
+        borderWidth: 1,
+        cornerRadius: 8
+    )
+    let secretMaskLabel = DevTypeTheme.makeLabel("", style: .callout, weight: .semibold, family: .monospaced, color: DevTypeTheme.textPrimary)
+    private let secretNoticeLabel = DevTypeTheme.makeLabel("", style: .caption2, color: DevTypeTheme.textSecondary, wrapping: true)
+
+    // Image preview card
+    private let imageCard = ThemedSurfaceView(
+        background: { DevTypeTheme.editorWellBackground },
+        border: { DevTypeTheme.hairline },
+        borderWidth: 1,
+        cornerRadius: 8
+    )
+    let imagePreviewView = NSImageView()
+    private let imagePathLabel = DevTypeTheme.makeLabel("", style: .tiny, weight: .medium, color: DevTypeTheme.textTertiary)
+
+    // Rendered Macro Preview strip
+    private let macroPreviewCaption = DevTypeTheme.makeLabel("", style: .tiny, weight: .bold, color: DevTypeTheme.textTertiary)
+    private let macroPreviewCard = ThemedSurfaceView(
+        background: { DevTypeTheme.subtleControlFill },
+        border: { DevTypeTheme.hairline },
+        borderWidth: 1,
+        cornerRadius: 8
+    )
+    let macroPreviewLabel = DevTypeTheme.makeLabel("", style: .caption2, color: DevTypeTheme.textSecondary, wrapping: true)
+
+    private let formStack = NSStackView()
+
+    // MARK: - Derived State
+
+    var inspectedSnippetID: UUID? { baselineContext?.snippet.id }
+
+    var currentDraft: SnippetInspectorDraft {
+        SnippetInspectorDraft(
+            title: titleField.stringValue,
+            triggerKeyword: triggerField.stringValue,
+            replacementText: bodyTextView.string
+        )
+    }
+
+    var hasUnsavedChanges: Bool {
+        guard editability.isEditable, let baseline = baselineContext?.snippet else { return false }
+        return currentDraft.hasChanges(comparedTo: baseline)
+    }
+
+    var isShowingSecretPlaceholder: Bool { !secretCard.isHidden }
+    var isShowingImagePreview: Bool { !imageCard.isHidden }
+
+    var keyLoopControls: [NSView] {
+        guard let baseline = baselineContext else { return [] }
+        var views: [NSView] = []
+        if editability.isEditable {
+            views.append(titleField)
+            views.append(triggerField)
+            views.append(bodyTextView)
+            if !saveButton.isHidden, saveButton.isEnabled { views.append(saveButton) }
+            if !revertButton.isHidden { views.append(revertButton) }
+        }
+        if !baseline.snippet.isSecret, !advancedEditorButton.isHidden {
+            views.append(advancedEditorButton)
+        }
+        return views
+    }
+
+    init(loc: LocalizationManager = .shared) {
+        self.loc = loc
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func loadView() {
+        let root = NSView()
+        root.translatesAutoresizingMaskIntoConstraints = false
+
+        setupEmptyState(in: root)
+        setupInspectorContent(in: root)
+
+        self.view = root
+        display(.empty)
+    }
+
+    private func setupEmptyState(in root: NSView) {
+        emptyContainer.translatesAutoresizingMaskIntoConstraints = false
+        emptyIconView.translatesAutoresizingMaskIntoConstraints = false
+        emptyIconView.image = DevTypeTheme.tintedSymbol(
+            "sidebar.right",
+            size: 26,
+            weight: .light,
+            color: DevTypeTheme.textTertiary
+        )
+        emptyIconView.imageScaling = .scaleProportionallyUpOrDown
+        emptyIconView.dtSetAccessibilityElement(false)
+
+        emptyLabel.translatesAutoresizingMaskIntoConstraints = false
+        emptyLabel.alignment = .center
+        emptySubLabel.translatesAutoresizingMaskIntoConstraints = false
+        emptySubLabel.alignment = .center
+
+        let stack = NSStackView(views: [emptyIconView, emptyLabel, emptySubLabel])
+        stack.orientation = .vertical
+        stack.alignment = .centerX
+        stack.spacing = 6
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        emptyContainer.addSubview(stack)
+        root.addSubview(emptyContainer)
+
+        NSLayoutConstraint.activate([
+            emptyContainer.topAnchor.constraint(equalTo: root.topAnchor),
+            emptyContainer.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            emptyContainer.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            emptyContainer.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+
+            stack.centerXAnchor.constraint(equalTo: emptyContainer.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: emptyContainer.centerYAnchor),
+            stack.leadingAnchor.constraint(greaterThanOrEqualTo: emptyContainer.leadingAnchor, constant: 18),
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: emptyContainer.trailingAnchor, constant: -18),
+            emptyIconView.widthAnchor.constraint(equalToConstant: 28),
+            emptyIconView.heightAnchor.constraint(equalToConstant: 28)
+        ])
+    }
+
+    private func setupInspectorContent(in root: NSView) {
+        headerTitleLabel.stringValue = loc.s("inspector.title").uppercased()
+        headerTitleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        dirtyBadge.update(text: loc.s("inspector.unsaved"), tint: DevTypeTheme.statusOrange)
+        dirtyBadge.isHidden = true
+
+        saveButton.title = loc.s("editor.save")
+        saveButton.controlSize = .small
+        saveButton.target = self
+        saveButton.action = #selector(saveTapped)
+        saveButton.isHidden = true
+        saveButton.setAccessibilityLabel(loc.s("editor.save"))
+
+        revertButton.title = loc.s("inspector.revert")
+        revertButton.controlSize = .small
+        revertButton.target = self
+        revertButton.action = #selector(revertTapped)
+        revertButton.isHidden = true
+        revertButton.setAccessibilityLabel(loc.s("inspector.revert"))
+
+        advancedEditorButton.title = loc.s("inspector.advancedEditor")
+        advancedEditorButton.controlSize = .small
+        advancedEditorButton.target = self
+        advancedEditorButton.action = #selector(advancedEditorTapped)
+        advancedEditorButton.setAccessibilityLabel(loc.s("inspector.advancedEditor"))
+
+        let headerRow = NSStackView(views: [headerTitleLabel, dirtyBadge])
+        headerRow.orientation = .horizontal
+        headerRow.alignment = .centerY
+        headerRow.spacing = 6
+        headerRow.translatesAutoresizingMaskIntoConstraints = false
+
+        let actionRow = NSStackView(views: [saveButton, revertButton, advancedEditorButton])
+        actionRow.orientation = .horizontal
+        actionRow.alignment = .centerY
+        actionRow.spacing = 6
+        actionRow.translatesAutoresizingMaskIntoConstraints = false
+
+        // External conflict banner
+        externalConflictBanner.translatesAutoresizingMaskIntoConstraints = false
+        externalConflictBanner.isHidden = true
+        externalConflictLabel.stringValue = loc.s("inspector.externalConflict")
+        externalConflictLabel.translatesAutoresizingMaskIntoConstraints = false
+        reloadExternalButton.title = loc.s("inspector.reload")
+        reloadExternalButton.controlSize = .small
+        reloadExternalButton.target = self
+        reloadExternalButton.action = #selector(reloadExternalTapped)
+        let conflictStack = NSStackView(views: [externalConflictLabel, reloadExternalButton])
+        conflictStack.orientation = .vertical
+        conflictStack.alignment = .leading
+        conflictStack.spacing = 6
+        conflictStack.translatesAutoresizingMaskIntoConstraints = false
+        externalConflictBanner.addSubview(conflictStack)
+        NSLayoutConstraint.activate([
+            conflictStack.topAnchor.constraint(equalTo: externalConflictBanner.topAnchor, constant: 8),
+            conflictStack.leadingAnchor.constraint(equalTo: externalConflictBanner.leadingAnchor, constant: 10),
+            conflictStack.trailingAnchor.constraint(equalTo: externalConflictBanner.trailingAnchor, constant: -10),
+            conflictStack.bottomAnchor.constraint(equalTo: externalConflictBanner.bottomAnchor, constant: -8)
+        ])
+
+        // Read-only notice banner
+        readOnlyBanner.translatesAutoresizingMaskIntoConstraints = false
+        readOnlyBanner.isHidden = true
+        readOnlyBannerLabel.translatesAutoresizingMaskIntoConstraints = false
+        readOnlyBanner.addSubview(readOnlyBannerLabel)
+        NSLayoutConstraint.activate([
+            readOnlyBannerLabel.topAnchor.constraint(equalTo: readOnlyBanner.topAnchor, constant: 8),
+            readOnlyBannerLabel.leadingAnchor.constraint(equalTo: readOnlyBanner.leadingAnchor, constant: 10),
+            readOnlyBannerLabel.trailingAnchor.constraint(equalTo: readOnlyBanner.trailingAnchor, constant: -10),
+            readOnlyBannerLabel.bottomAnchor.constraint(equalTo: readOnlyBanner.bottomAnchor, constant: -8)
+        ])
+
+        // Metadata
+        groupBadge.maximumWidth = 140
+        scopeBadge.maximumWidth = 140
+        scopeBadge.isHidden = true
+        metadataStack.orientation = .horizontal
+        metadataStack.alignment = .centerY
+        metadataStack.spacing = 6
+        metadataStack.translatesAutoresizingMaskIntoConstraints = false
+        metadataStack.addArrangedSubview(groupBadge)
+        metadataStack.addArrangedSubview(scopeBadge)
+
+        tagsLabel.translatesAutoresizingMaskIntoConstraints = false
+        tagsLabel.isHidden = true
+
+        // Title field
+        titleCaption.stringValue = loc.s("editor.name").uppercased()
+        titleCaption.translatesAutoresizingMaskIntoConstraints = false
+        titleField.translatesAutoresizingMaskIntoConstraints = false
+        titleField.setThemedPlaceholder(loc.s("editor.untitled"))
+        titleField.delegate = self
+        titleField.setAccessibilityLabel(loc.s("editor.name"))
+
+        // Trigger field
+        triggerCaption.stringValue = loc.s("editor.trigger").uppercased()
+        triggerCaption.translatesAutoresizingMaskIntoConstraints = false
+        triggerField.translatesAutoresizingMaskIntoConstraints = false
+        triggerField.setThemedPlaceholder(loc.s("editor.trigger.placeholder"))
+        triggerField.delegate = self
+        triggerField.setAccessibilityLabel(loc.s("editor.trigger"))
+
+        triggerErrorLabel.translatesAutoresizingMaskIntoConstraints = false
+        triggerErrorLabel.isHidden = true
+
+        // Body text view
+        bodyCaption.stringValue = loc.s("editor.replacement").uppercased()
+        bodyCaption.translatesAutoresizingMaskIntoConstraints = false
+
+        bodyContainer.translatesAutoresizingMaskIntoConstraints = false
+        bodyScrollView.translatesAutoresizingMaskIntoConstraints = false
+        bodyScrollView.hasVerticalScroller = true
+        bodyScrollView.autohidesScrollers = true
+        bodyScrollView.borderType = .noBorder
+        bodyScrollView.drawsBackground = false
+
+        bodyTextView.isRichText = false
+        bodyTextView.allowsUndo = true
+        bodyTextView.isAutomaticQuoteSubstitutionEnabled = false
+        bodyTextView.isAutomaticDashSubstitutionEnabled = false
+        bodyTextView.isAutomaticTextReplacementEnabled = false
+        bodyTextView.drawsBackground = false
+        bodyTextView.font = DevTypeTheme.mono(.callout)
+        bodyTextView.textColor = DevTypeTheme.textPrimary
+        bodyTextView.insertionPointColor = DevTypeTheme.accent
+        bodyTextView.textContainerInset = NSSize(width: 6, height: 6)
+        bodyTextView.isHorizontallyResizable = false
+        bodyTextView.isVerticallyResizable = true
+        bodyTextView.autoresizingMask = [.width]
+        bodyTextView.textContainer?.widthTracksTextView = true
+        bodyTextView.textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
+        bodyTextView.delegate = self
+        bodyTextView.setAccessibilityLabel(loc.s("editor.replacement"))
+        bodyScrollView.documentView = bodyTextView
+        bodyContainer.addSubview(bodyScrollView)
+
+        NSLayoutConstraint.activate([
+            bodyScrollView.topAnchor.constraint(equalTo: bodyContainer.topAnchor, constant: 2),
+            bodyScrollView.leadingAnchor.constraint(equalTo: bodyContainer.leadingAnchor, constant: 2),
+            bodyScrollView.trailingAnchor.constraint(equalTo: bodyContainer.trailingAnchor, constant: -2),
+            bodyScrollView.bottomAnchor.constraint(equalTo: bodyContainer.bottomAnchor, constant: -2),
+            bodyContainer.heightAnchor.constraint(greaterThanOrEqualToConstant: 140)
+        ])
+
+        bodyErrorLabel.translatesAutoresizingMaskIntoConstraints = false
+        bodyErrorLabel.isHidden = true
+
+        // Secret card
+        secretCard.translatesAutoresizingMaskIntoConstraints = false
+        secretCard.isHidden = true
+        let lockIcon = NSImageView()
+        lockIcon.translatesAutoresizingMaskIntoConstraints = false
+        lockIcon.image = DevTypeTheme.tintedSymbol("lock.shield.fill", size: 22, weight: .medium, color: DevTypeTheme.accent)
+        lockIcon.dtSetAccessibilityElement(false)
+        secretMaskLabel.translatesAutoresizingMaskIntoConstraints = false
+        secretMaskLabel.alignment = .center
+        secretNoticeLabel.translatesAutoresizingMaskIntoConstraints = false
+        secretNoticeLabel.alignment = .center
+        let secretStack = NSStackView(views: [lockIcon, secretMaskLabel, secretNoticeLabel])
+        secretStack.orientation = .vertical
+        secretStack.alignment = .centerX
+        secretStack.spacing = 6
+        secretStack.translatesAutoresizingMaskIntoConstraints = false
+        secretCard.addSubview(secretStack)
+        NSLayoutConstraint.activate([
+            lockIcon.widthAnchor.constraint(equalToConstant: 24),
+            lockIcon.heightAnchor.constraint(equalToConstant: 24),
+            secretStack.topAnchor.constraint(equalTo: secretCard.topAnchor, constant: 16),
+            secretStack.leadingAnchor.constraint(equalTo: secretCard.leadingAnchor, constant: 12),
+            secretStack.trailingAnchor.constraint(equalTo: secretCard.trailingAnchor, constant: -12),
+            secretStack.bottomAnchor.constraint(equalTo: secretCard.bottomAnchor, constant: -16)
+        ])
+
+        // Image preview card
+        imageCard.translatesAutoresizingMaskIntoConstraints = false
+        imageCard.isHidden = true
+        imagePreviewView.translatesAutoresizingMaskIntoConstraints = false
+        imagePreviewView.imageScaling = .scaleProportionallyDown
+        imagePreviewView.wantsLayer = true
+        imagePreviewView.layer?.cornerRadius = 6
+        imagePreviewView.layer?.masksToBounds = true
+        imagePreviewView.dtSetAccessibilityElement(false)
+        imagePathLabel.translatesAutoresizingMaskIntoConstraints = false
+        imagePathLabel.alignment = .center
+        imagePathLabel.lineBreakMode = .byTruncatingMiddle
+        let imageStack = NSStackView(views: [imagePreviewView, imagePathLabel])
+        imageStack.orientation = .vertical
+        imageStack.alignment = .centerX
+        imageStack.spacing = 6
+        imageStack.translatesAutoresizingMaskIntoConstraints = false
+        imageCard.addSubview(imageStack)
+        NSLayoutConstraint.activate([
+            imagePreviewView.widthAnchor.constraint(lessThanOrEqualToConstant: Self.imagePreviewEdge),
+            imagePreviewView.heightAnchor.constraint(lessThanOrEqualToConstant: Self.imagePreviewEdge),
+            imageStack.topAnchor.constraint(equalTo: imageCard.topAnchor, constant: 12),
+            imageStack.leadingAnchor.constraint(equalTo: imageCard.leadingAnchor, constant: 12),
+            imageStack.trailingAnchor.constraint(equalTo: imageCard.trailingAnchor, constant: -12),
+            imageStack.bottomAnchor.constraint(equalTo: imageCard.bottomAnchor, constant: -12)
+        ])
+
+        // Rendered macro preview strip
+        macroPreviewCaption.stringValue = loc.s("inspector.preview.caption").uppercased()
+        macroPreviewCaption.translatesAutoresizingMaskIntoConstraints = false
+        macroPreviewCard.translatesAutoresizingMaskIntoConstraints = false
+        macroPreviewLabel.translatesAutoresizingMaskIntoConstraints = false
+        macroPreviewLabel.maximumNumberOfLines = 6
+        macroPreviewLabel.lineBreakMode = .byTruncatingTail
+        macroPreviewCard.addSubview(macroPreviewLabel)
+        NSLayoutConstraint.activate([
+            macroPreviewLabel.topAnchor.constraint(equalTo: macroPreviewCard.topAnchor, constant: 8),
+            macroPreviewLabel.leadingAnchor.constraint(equalTo: macroPreviewCard.leadingAnchor, constant: 10),
+            macroPreviewLabel.trailingAnchor.constraint(equalTo: macroPreviewCard.trailingAnchor, constant: -10),
+            macroPreviewLabel.bottomAnchor.constraint(equalTo: macroPreviewCard.bottomAnchor, constant: -8)
+        ])
+
+        // Main vertical stack inside scroll view
+        formStack.orientation = .vertical
+        formStack.alignment = .leading
+        formStack.spacing = 8
+        formStack.translatesAutoresizingMaskIntoConstraints = false
+        for sub in [
+            headerRow,
+            actionRow,
+            externalConflictBanner,
+            readOnlyBanner,
+            metadataStack,
+            tagsLabel,
+            titleCaption,
+            titleField,
+            triggerCaption,
+            triggerField,
+            triggerErrorLabel,
+            bodyCaption,
+            bodyContainer,
+            secretCard,
+            imageCard,
+            bodyErrorLabel,
+            macroPreviewCaption,
+            macroPreviewCard
+        ] {
+            formStack.addArrangedSubview(sub)
+        }
+
+        contentDoc.translatesAutoresizingMaskIntoConstraints = false
+        contentDoc.addSubview(formStack)
+
+        contentScroll.translatesAutoresizingMaskIntoConstraints = false
+        contentScroll.hasVerticalScroller = true
+        contentScroll.autohidesScrollers = true
+        contentScroll.borderType = .noBorder
+        contentScroll.drawsBackground = false
+        contentScroll.documentView = contentDoc
+        root.addSubview(contentScroll)
+
+        NSLayoutConstraint.activate([
+            contentScroll.topAnchor.constraint(equalTo: root.topAnchor),
+            contentScroll.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            contentScroll.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            contentScroll.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+
+            contentDoc.topAnchor.constraint(equalTo: contentScroll.contentView.topAnchor),
+            contentDoc.leadingAnchor.constraint(equalTo: contentScroll.contentView.leadingAnchor),
+            contentDoc.widthAnchor.constraint(equalTo: contentScroll.widthAnchor),
+
+            formStack.topAnchor.constraint(equalTo: contentDoc.topAnchor, constant: 12),
+            formStack.leadingAnchor.constraint(equalTo: contentDoc.leadingAnchor, constant: 12),
+            formStack.trailingAnchor.constraint(equalTo: contentDoc.trailingAnchor, constant: -12),
+            formStack.bottomAnchor.constraint(equalTo: contentDoc.bottomAnchor, constant: -12),
+
+            externalConflictBanner.widthAnchor.constraint(equalTo: formStack.widthAnchor),
+            readOnlyBanner.widthAnchor.constraint(equalTo: formStack.widthAnchor),
+            titleField.widthAnchor.constraint(equalTo: formStack.widthAnchor),
+            triggerField.widthAnchor.constraint(equalTo: formStack.widthAnchor),
+            triggerErrorLabel.widthAnchor.constraint(equalTo: formStack.widthAnchor),
+            bodyContainer.widthAnchor.constraint(equalTo: formStack.widthAnchor),
+            secretCard.widthAnchor.constraint(equalTo: formStack.widthAnchor),
+            imageCard.widthAnchor.constraint(equalTo: formStack.widthAnchor),
+            bodyErrorLabel.widthAnchor.constraint(equalTo: formStack.widthAnchor),
+            macroPreviewCard.widthAnchor.constraint(equalTo: formStack.widthAnchor),
+            tagsLabel.widthAnchor.constraint(equalTo: formStack.widthAnchor)
+        ])
+    }
+
+    // MARK: - Public API
+
+    func display(_ selection: SelectionDisplay) {
+        _ = view
+        switch selection {
+        case .empty:
+            baselineContext = nil
+            hasExternalConflict = false
+            currentImagePath = ""
+            contentScroll.isHidden = true
+            emptyContainer.isHidden = false
+            emptyLabel.stringValue = loc.s("inspector.empty.title")
+            emptySubLabel.stringValue = loc.s("inspector.empty.subtitle")
+        case .multiple(let count):
+            baselineContext = nil
+            hasExternalConflict = false
+            currentImagePath = ""
+            contentScroll.isHidden = true
+            emptyContainer.isHidden = false
+            emptyLabel.stringValue = loc.s("manager.bulk.selected", count)
+            emptySubLabel.stringValue = loc.s("inspector.multi.subtitle")
+        case .single(let context):
+            loadContext(context, forceReload: true)
+        }
+    }
+
+    /// Reconciles an external `SnippetStore` reload with the currently inspected snippet.
+    ///
+    /// If the user has unsaved inline edits, the draft is NEVER silently overwritten:
+    /// - If the underlying snippet did not change, the draft continues undisturbed.
+    /// - If the underlying snippet changed externally, a non-destructive reload banner appears.
+    func reconcileExternalUpdate(_ context: Context) {
+        _ = view
+        guard let existing = baselineContext, existing.snippet.id == context.snippet.id else {
+            loadContext(context, forceReload: true)
+            return
+        }
+        if hasUnsavedChanges {
+            if existing.snippet != context.snippet {
+                hasExternalConflict = true
+                externalConflictBanner.isHidden = false
+            }
+            groupBadge.update(text: context.groupName, tint: DevTypeTheme.accent)
+            return
+        }
+        loadContext(context, forceReload: true)
+    }
+
+    /// Evaluates the current inline draft against the latest library groups.
+    func validateCurrentDraft() -> SnippetInspectorValidationResult? {
+        guard editability.isEditable, let context = baselineContext else { return nil }
+        return SnippetInspectorValidator.validate(
+            draft: currentDraft,
+            baseline: context.snippet,
+            groupID: context.groupID,
+            groups: groupsProvider?() ?? []
+        )
+    }
+
+    /// Builds `(original, updated)` if the inspector has valid unsaved edits ready to commit.
+    func pendingValidCommit() -> (original: SnippetModel, updated: SnippetModel)? {
+        guard hasUnsavedChanges,
+              let baseline = baselineContext?.snippet,
+              let validation = validateCurrentDraft(),
+              validation.isValid else {
+            return nil
+        }
+        let updated = currentDraft.applying(to: baseline, loc: loc)
+        return (baseline, updated)
+    }
+
+    /// Clears dirty state immediately after handing off a committed edit to the manager.
+    func markCommitted(_ updated: SnippetModel) {
+        guard let existing = baselineContext, existing.snippet.id == updated.id else { return }
+        baselineContext = Context(snippet: updated, groupName: existing.groupName, groupID: existing.groupID)
+        hasExternalConflict = false
+        externalConflictBanner.isHidden = true
+        updateDirtyAndValidationUI()
+    }
+
+    /// Discards any unsaved inline edits and restores the baseline snippet values.
+    func discardChanges() {
+        guard let baselineContext else { return }
+        loadContext(baselineContext, forceReload: true)
+    }
+
+    private func loadContext(_ context: Context, forceReload: Bool) {
+        guard forceReload || baselineContext?.snippet != context.snippet else { return }
+        isApplyingModel = true
+        defer { isApplyingModel = false }
+
+        baselineContext = context
+        hasExternalConflict = false
+        externalConflictBanner.isHidden = true
+
+        let snippet = context.snippet
+        editability = SnippetInspectorPolicy.editability(for: snippet)
+
+        emptyContainer.isHidden = true
+        contentScroll.isHidden = false
+
+        // Metadata
+        groupBadge.update(text: context.groupName, tint: DevTypeTheme.accent)
+        let scope = SnippetAppScope(
+            includeApps: snippet.includeApps,
+            excludeApps: snippet.excludeApps,
+            includeWindowTitles: snippet.includeWindowTitles,
+            excludeWindowTitles: snippet.excludeWindowTitles,
+            includeURLs: snippet.includeURLs,
+            excludeURLs: snippet.excludeURLs
+        )
+        if scope.isScoped {
+            scopeBadge.update(text: SnippetAppScopeSummary.chipTitle(scope: scope, loc: loc), tint: DevTypeTheme.statusBlue)
+            scopeBadge.isHidden = false
+        } else {
+            scopeBadge.isHidden = true
+        }
+
+        let cleanedTags = snippet.tags
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        if !cleanedTags.isEmpty {
+            tagsLabel.stringValue = cleanedTags.map { "#\($0)" }.joined(separator: "  ")
+            tagsLabel.isHidden = false
+        } else {
+            tagsLabel.stringValue = ""
+            tagsLabel.isHidden = true
+        }
+
+        // Read-only notice & Advanced Editor button
+        advancedEditorButton.isHidden = snippet.isSecret
+        if let reason = editability.readOnlyReason {
+            readOnlyBannerLabel.stringValue = loc.s(reason.localizationKey)
+            readOnlyBanner.isHidden = false
+        } else {
+            readOnlyBanner.isHidden = true
+        }
+
+        // Fields
+        titleField.stringValue = snippet.title
+        triggerField.stringValue = snippet.triggerKeyword
+        titleField.isEditable = editability.isEditable
+        triggerField.isEditable = editability.isEditable
+        titleField.isEnabled = editability.isEditable
+        triggerField.isEnabled = editability.isEditable
+
+        if snippet.isSecret {
+            currentImagePath = ""
+            bodyContainer.isHidden = true
+            imageCard.isHidden = true
+            secretCard.isHidden = false
+            macroPreviewCaption.isHidden = true
+            macroPreviewCard.isHidden = true
+            bodyTextView.string = ""
+            bodyTextView.isEditable = false
+            secretMaskLabel.stringValue = snippet.maskedReplacement
+            secretNoticeLabel.stringValue = loc.s("search.preview.secretNotice")
+        } else if snippet.isImageSnippet {
+            bodyContainer.isHidden = true
+            secretCard.isHidden = true
+            imageCard.isHidden = false
+            macroPreviewCaption.isHidden = true
+            macroPreviewCard.isHidden = true
+            bodyTextView.string = ""
+            bodyTextView.isEditable = false
+            loadImagePreview(for: snippet.imagePath)
+        } else {
+            currentImagePath = ""
+            secretCard.isHidden = true
+            imageCard.isHidden = true
+            bodyContainer.isHidden = false
+            macroPreviewCaption.isHidden = false
+            macroPreviewCard.isHidden = false
+            bodyTextView.string = snippet.replacementText
+            bodyTextView.isEditable = editability.isEditable
+            bodyUndoManager.removeAllActions()
+            updateMacroPreview(for: snippet.replacementText)
+        }
+
+        updateDirtyAndValidationUI()
+    }
+
+    private func loadImagePreview(for path: String) {
+        currentImagePath = path
+        imagePathLabel.stringValue = (path as NSString).lastPathComponent
+        if let cached = SnippetThumbnailCache.shared.thumbnail(
+            for: path,
+            edge: Self.imagePreviewEdge,
+            completion: { [weak self] image in
+                guard let self, self.currentImagePath == path else { return }
+                self.imagePreviewView.image = image
+            }
+        ) {
+            imagePreviewView.image = cached
+        } else {
+            imagePreviewView.image = DevTypeTheme.symbol(
+                "photo",
+                size: 32,
+                weight: .regular,
+                color: DevTypeTheme.textTertiary
+            )
+        }
+    }
+
+    private func updateMacroPreview(for text: String) {
+        let rendered = MacroPreview.render(text)
+        macroPreviewLabel.stringValue = rendered.isEmpty ? loc.s("inspector.preview.empty") : rendered
+    }
+
+    private func updateDirtyAndValidationUI() {
+        let dirty = hasUnsavedChanges
+        dirtyBadge.isHidden = !dirty
+        saveButton.isHidden = !dirty
+        revertButton.isHidden = !dirty
+
+        guard editability.isEditable, dirty, let validation = validateCurrentDraft() else {
+            triggerErrorLabel.isHidden = true
+            bodyErrorLabel.isHidden = true
+            bodyContainer.borderColorProvider = { DevTypeTheme.hairline }
+            saveButton.isEnabled = false
+            return
+        }
+
+        if let triggerError = validation.triggerErrorMessage(loc: loc) {
+            triggerErrorLabel.stringValue = triggerError
+            triggerErrorLabel.isHidden = false
+        } else {
+            triggerErrorLabel.isHidden = true
+        }
+
+        if let bodyError = validation.bodyErrorMessage(loc: loc) {
+            bodyErrorLabel.stringValue = bodyError
+            bodyErrorLabel.isHidden = false
+            bodyContainer.borderColorProvider = { DevTypeTheme.accentBright.withAlphaComponent(0.70) }
+        } else {
+            bodyErrorLabel.isHidden = true
+            bodyContainer.borderColorProvider = { DevTypeTheme.hairline }
+        }
+
+        saveButton.isEnabled = validation.isValid
+    }
+
+    // MARK: - Actions
+
+    @objc func saveTapped() {
+        guard let (original, updated) = pendingValidCommit() else {
+            updateDirtyAndValidationUI()
+            return
+        }
+        onRequestSave?(original, updated, nil)
+    }
+
+    @objc private func revertTapped() {
+        discardChanges()
+        onDraftStateChanged?()
+    }
+
+    @objc private func reloadExternalTapped() {
+        guard let id = inspectedSnippetID,
+              let groups = groupsProvider?() else { return }
+        for group in groups {
+            if let fresh = group.snippets.first(where: { $0.id == id }) {
+                loadContext(Context(snippet: fresh, groupName: group.name, groupID: group.id), forceReload: true)
+                onDraftStateChanged?()
+                return
+            }
+        }
+    }
+
+    @objc private func advancedEditorTapped() {
+        guard let snippet = baselineContext?.snippet, !snippet.isSecret else { return }
+        onRequestAdvancedEditor?(snippet)
+    }
+
+    // MARK: - Delegates
+
+    func controlTextDidChange(_ obj: Notification) {
+        guard !isApplyingModel else { return }
+        updateDirtyAndValidationUI()
+        onDraftStateChanged?()
+    }
+
+    func undoManager(for view: NSTextView) -> UndoManager? {
+        view === bodyTextView ? bodyUndoManager : nil
+    }
+
+    func textDidChange(_ notification: Notification) {
+        guard !isApplyingModel else { return }
+        updateMacroPreview(for: bodyTextView.string)
+        updateDirtyAndValidationUI()
+        onDraftStateChanged?()
+    }
+
+    func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(commandSelector, in: textView)
+    }
+}

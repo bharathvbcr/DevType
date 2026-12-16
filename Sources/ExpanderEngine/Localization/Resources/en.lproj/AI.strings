@@ -11,6 +11,7 @@
 "ai.availability.notEnabled" = "Turn on Apple Intelligence in System Settings";
 "ai.availability.modelNotReady" = "On-device model is downloading or not ready yet";
 "ai.availability.localServerUnreachable" = "Local LLM server is unreachable — start Ollama or LM Studio on localhost";
+"ai.availability.localServerStillChecking" = "Still checking the local LLM server — try again in a moment";
 "ai.availability.localEndpointInvalid" = "Local LLM endpoint must use http/https on localhost, 127.0.0.1, or [::1]";
 "ai.alert.disabled.title" = "AI Is Off";
 "ai.alert.disabled.message" = "Turn on on-device AI transforms in Preferences → AI.";

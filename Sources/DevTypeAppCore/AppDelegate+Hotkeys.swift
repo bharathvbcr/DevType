@@ -107,6 +107,12 @@ extension AppDelegate {
         }
         EventTapEngine.shared.onMutedContextChanged = { [weak self] isMuted in
             self?.expansionAnnouncer.announceMutedContextChanged(isMuted: isMuted)
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.isFrontmostAppMuted = isMuted
+                self.refreshMuteFrontmostMenuItem()
+                self.refreshStatusItemUI()
+            }
         }
         TextInjectionPipeline.shared.onUndoCompleted = { [weak self] succeeded in
             self?.expansionAnnouncer.announceUndoCompleted(succeeded: succeeded)
@@ -166,6 +172,12 @@ extension AppDelegate {
         }
         hotkeyManager.onPauseResumeSpeech = { [weak self] in
             self?.togglePauseSpeaking(nil)
+        }
+        hotkeyManager.onToggleExpansion = { [weak self] in
+            self?.toggleEngine(nil)
+        }
+        hotkeyManager.onToggleMuteFrontmostApp = { [weak self] in
+            self?.muteFrontmostApp(nil)
         }
         hotkeyManager.onVoiceDictationReleased = {
             VoiceDictationController.shared.handleCarbonVoiceHotkeyReleased()
@@ -252,11 +264,26 @@ extension AppDelegate {
             speechController.stop()
             return
         }
+        guard speechController.isSpeechSynthesisEnabled else {
+            presentSpeechDisabledToast()
+            return
+        }
         let generation = speechSelectionGeneration
         speakSelectionReader { [weak self] outcome in
             guard let self, self.speechSelectionGeneration == generation else { return }
+            guard self.speechController.isSpeechSynthesisEnabled else {
+                self.presentSpeechDisabledToast()
+                return
+            }
             self.handleSpeakSelectionOutcome(outcome)
         }
+    }
+
+    func presentSpeechDisabledToast() {
+        speakSelectionToastPresenter(
+            loc.s(SpeechSynthesisFailure.disabled.localizationKey),
+            "exclamationmark.triangle.fill"
+        )
     }
 
     func handleSpeakSelectionOutcome(_ outcome: SelectionReader.Outcome) {
@@ -272,19 +299,27 @@ extension AppDelegate {
     }
 
     func speakAdmittedSelection(_ resolved: SelectionReader.Result) {
-        switch speechAdmissionGate.validate(selection: resolved) {
-        case .success(let validatedText):
-            guard !SelectionReader.isBlankSelection(validatedText) else { return }
-            // This check only decides the toast. The coordinator's speak(selection:) re-validates
-            // the same result and is what actually refuses a concealed or secure-input selection.
-            speechController.speak(selection: resolved)
-        case .failure(.emptyText):
-            return
-        case .failure(let failure):
-            speakSelectionToastPresenter(
-                loc.s(failure.localizationKey),
-                "exclamationmark.triangle.fill"
-            )
+        let generation = speechSelectionGeneration
+        let gate = speechAdmissionGate
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let validation = gate.validate(selection: resolved)
+            DispatchQueue.main.async {
+                guard let self, self.speechSelectionGeneration == generation else { return }
+                switch validation {
+                case .success(let validatedText):
+                    guard !SelectionReader.isBlankSelection(validatedText) else { return }
+                    // This check only decides the toast. The coordinator's speak(selection:) re-validates
+                    // the same result and is what actually refuses a concealed or secure-input selection.
+                    self.speechController.speak(selection: resolved)
+                case .failure(.emptyText):
+                    return
+                case .failure(let failure):
+                    self.speakSelectionToastPresenter(
+                        self.loc.s(failure.localizationKey),
+                        "exclamationmark.triangle.fill"
+                    )
+                }
+            }
         }
     }
 

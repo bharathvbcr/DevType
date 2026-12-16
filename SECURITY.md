@@ -22,7 +22,7 @@ Optional application data and asset paths:
 | Path | Default | What is sent, and to whom |
 |---|---|---|
 | **Gemini dictation** | Off | Your recorded audio and steering text go to Google (`generativelanguage.googleapis.com`). Requires selecting the Gemini engine, supplying your own API key, **and** granting a separate explicit cloud-audio consent — selecting the engine and saving a key are not by themselves consent. |
-| **Update check** | Off | An unauthenticated request to the GitHub releases API. No telemetry, device identifiers, or usage data. Automatic checks are spaced at least 24 hours apart; a check you trigger yourself from the menu runs when you ask it to. DevType never downloads or installs an update — it opens the release page in your browser. |
+| **Update check** | On (opt-out) | An unauthenticated request to GitHub Releases with zero telemetry, device identifiers, or usage data. Automatic checks run at most once every 24 hours (disable in **Preferences → General**); a manual check runs when you ask it to. DevType never installs updates without your confirmation. When you choose to install an update in-app, DevType downloads the release DMG, verifies its SHA-256 digest and Apple notarization, backs up your current app for rollback, and stages the replacement in place. |
 | **Model and speech-asset setup** | User-initiated | Whisper model downloads contact Hugging Face; Apple speech assets are installed through system services. Download requests expose ordinary connection metadata to their providers, and are separate from local inference. |
 | **Synced snippet library** | Off | If you point your library at a folder your sync client watches (iCloud Drive, Dropbox, and similar), that provider handles your snippet text, metadata, and attached images like any other file in that folder. DevType does not sync anything on its own; this is entirely a consequence of where you put the file. |
 
@@ -45,6 +45,7 @@ Voice recovery can retain audio and transcripts under `VoiceSessions` in the app
 ### 2. Keystroke Protection & Fail-Closed Safety
 - **Volatile Ring Buffer**: Intercepted keystrokes are temporarily held in an in-memory ring buffer solely for abbreviation prefix matching. Keystrokes are never logged, written to disk, or retained.
 - **Secure Text Fields**: Whenever a password field (`NSSecureTextField`) is active or macOS `IsSecureEventInputEnabled()` is true, DevType immediately pauses event tapping and prefix matching.
+- **Read Aloud (speech synthesis)**: Speaking a selection, snippet, or preview is refused while macOS Secure Event Input is on, and while the focused element is a secure field by role or subrole (`AXSecureTextField` or `AXSecureTextArea`). The check fails closed: when Accessibility is not trusted or no focused element can be read, speech is refused, the same as for expansion. Secrets (`SecretModel`, secret snippets) and clipboard captures carrying the concealed marker are always refused. Speak Selection runs this check off the main thread and discards a result that a newer request has superseded; the speech coordinator re-checks before any audio plays.
 - **App Muting**: Users can specify sensitive applications (e.g. password managers, financial software, terminal sessions) where DevType is completely deactivated.
 
 ### 3. Secrets Architecture

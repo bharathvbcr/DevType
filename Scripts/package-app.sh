@@ -313,6 +313,17 @@ if [[ ! -d "${ENGINE_RESOURCES_SRC}" ]]; then
   exit 1
 fi
 
+# Semantic color assets (Colors.xcassets) and offline Markdown/Mermaid preview assets live in
+# DevTypeAppCore's SwiftPM resource bundle, built next to the binary.
+# DevTypeTheme and MarkdownPreviewWebController load them from Contents/Resources.
+APPCORE_RESOURCES_NAME="DevType_DevTypeAppCore.bundle"
+APPCORE_RESOURCES_SRC="$(dirname "${BINARY}")/${APPCORE_RESOURCES_NAME}"
+APPCORE_RESOURCES_DST="${RESOURCES_DIR}/${APPCORE_RESOURCES_NAME}"
+if [[ ! -d "${APPCORE_RESOURCES_SRC}" ]]; then
+  echo "error: built ${APPCORE_RESOURCES_NAME} not found next to ${BINARY}" >&2
+  exit 1
+fi
+
 # Assert Info.plist identity before packaging.
 if ! grep -q "<string>${BUNDLE_ID}</string>" "${PLIST_SRC}"; then
   echo "error: ${PLIST_SRC} missing CFBundleIdentifier ${BUNDLE_ID}" >&2
@@ -432,6 +443,11 @@ engine_resources_match() {
   diff -rq -x _CodeSignature "${ENGINE_RESOURCES_SRC}" "${ENGINE_RESOURCES_DST}" >/dev/null 2>&1
 }
 
+appcore_resources_match() {
+  [[ -d "${APPCORE_RESOURCES_DST}" ]] || return 1
+  diff -rq -x _CodeSignature "${APPCORE_RESOURCES_SRC}" "${APPCORE_RESOURCES_DST}" >/dev/null 2>&1
+}
+
 VERSION_CORE="${VERSION_SHORT%%[-+]*}"
 RELEASE_NOTES_SRC="${ROOT}/docs/releases/v${VERSION_CORE}.md"
 RELEASE_NOTES_DST="${RESOURCES_DIR}/ReleaseNotes.md"
@@ -448,6 +464,9 @@ release_notes_match() {
 
 IDENTITY_SUPPORT_UNCHANGED=1
 if ! engine_resources_match; then
+  IDENTITY_SUPPORT_UNCHANGED=0
+fi
+if ! appcore_resources_match; then
   IDENTITY_SUPPORT_UNCHANGED=0
 fi
 if ! identity_plist_unchanged; then
@@ -544,6 +563,8 @@ else
   # Replace, not merge: a table removed from the source must not survive in the bundle.
   rm -rf "${ENGINE_RESOURCES_DST}"
   cp -R "${ENGINE_RESOURCES_SRC}" "${ENGINE_RESOURCES_DST}"
+  rm -rf "${APPCORE_RESOURCES_DST}"
+  cp -R "${APPCORE_RESOURCES_SRC}" "${APPCORE_RESOURCES_DST}"
 
   # Bundle matching curated release notes for offline "View Release Notes" in Preferences.
   if [[ -s "${RELEASE_NOTES_SRC}" ]]; then
@@ -662,6 +683,18 @@ while IFS= read -r PACKAGED_TABLE; do
 done < <(find "${ENGINE_RESOURCES_DST}" -path '*.lproj/*.strings' -type f | sort)
 if [[ "${ENGINE_TABLE_COUNT}" -eq 0 ]]; then
   echo "error: ${ENGINE_RESOURCES_NAME} carries no .lproj string tables" >&2
+  exit 1
+fi
+if ! appcore_resources_match; then
+  echo "error: packaged ${APPCORE_RESOURCES_NAME} does not match the built one" >&2
+  exit 1
+fi
+if [[ -z "$(find "${APPCORE_RESOURCES_DST}" -name 'Assets.car' -type f 2>/dev/null)" ]]; then
+  echo "error: ${APPCORE_RESOURCES_NAME} carries no compiled Assets.car" >&2
+  exit 1
+fi
+if [[ -z "$(find "${APPCORE_RESOURCES_DST}" -path '*/MarkdownPreview/index.html' -type f 2>/dev/null)" ]]; then
+  echo "error: ${APPCORE_RESOURCES_NAME} carries no MarkdownPreview/index.html" >&2
   exit 1
 fi
 PACKAGED_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "${CONTENTS}/Info.plist")"

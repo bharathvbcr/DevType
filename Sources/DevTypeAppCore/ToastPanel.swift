@@ -168,16 +168,28 @@ enum ToastPanel {
             .joined(separator: ". ")
     }
 
+    /// Returns `.high` priority for error or preemptive toasts so VoiceOver delivers them
+    /// immediately during voice capture or speech playback, and `.medium` otherwise.
+    static func announcementPriority(tone: Tone, preempt: Bool) -> NSAccessibilityPriorityLevel {
+        (tone == .error || preempt) ? .high : .medium
+    }
+
     /// Speaks a toast unless a registered observer has just said the same thing, then tells every
     /// observer it was shown so they can suppress or defer their own speech.
-    private static func announceToast(_ message: String, detail: String?) {
+    private static func announceToast(
+        _ message: String,
+        detail: String?,
+        tone: Tone,
+        preempt: Bool
+    ) {
         let spoken = spokenText(message, detail: detail)
         guard !spoken.isEmpty else { return }
         announcementObserverLock.lock()
         let observers = announcementObservers.compactMap(\.value)
         announcementObserverLock.unlock()
         if !observers.contains(where: { $0.shouldSuppressToastAnnouncement(spoken) }) {
-            DevTypeAccessibility.announce(spoken)
+            let priority = announcementPriority(tone: tone, preempt: preempt)
+            DevTypeAccessibility.announce(spoken, priority: priority)
         }
         for observer in observers {
             observer.noteToastAnnouncement(spoken)
@@ -187,6 +199,10 @@ enum ToastPanel {
     private static var queue: [Pending] = []
     private static var shownAt: Date?
     private static var drainWorkItem: DispatchWorkItem?
+    /// Optional observer invoked on the main thread for every `ToastPanel.show` call (used by unit tests).
+    static var showObserverForTesting: (
+        (_ message: String, _ detail: String?, _ symbol: String, _ announce: Bool) -> Void
+    )?
 
     /// Display time for a message, scaled by how much there is to read.
     static func duration(for message: String, detail: String?) -> TimeInterval {
@@ -226,12 +242,14 @@ enum ToastPanel {
             return
         }
 
+        showObserverForTesting?(message, detail, symbol, announce)
+
         // Announced whether or not anything is on screen. The panel is deliberately
         // non-activating and `ignoresMouseEvents`, so VoiceOver never moves focus to it — an
         // announcement is the only way a screen-reader user learns the action succeeded, and
         // toasts are the app's primary transient feedback across every surface.
         if announce {
-            announceToast(message, detail: detail)
+            announceToast(message, detail: detail, tone: tone, preempt: preempt)
         }
 
         let pending = Pending(
@@ -417,6 +435,7 @@ enum ToastPanel {
         icon.image = DevTypeTheme.symbol(symbol, size: 18, weight: .semibold, color: toneColor)
         icon.imageScaling = .scaleProportionallyUpOrDown
         icon.contentTintColor = toneColor
+        icon.dtSetAccessibilityElement(false)
 
         let title = DevTypeTheme.makeLabel(
             clamped(message),

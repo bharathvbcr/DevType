@@ -8,11 +8,14 @@ import ExpanderEngine
 final class HotkeysPreferencesViewController: PreferencesPaneViewController {
 
     weak var hotkeyManager: HotkeyManager?
-    let keyViewLoopCoordinator = KeyViewLoopCoordinator()
     private var inlineRecorder: ShortcutRecorderView?
     private var speakSelectionRecorder: ShortcutRecorderView?
     private(set) var pauseResumeSpeechRecorder: ShortcutRecorderView?
     private(set) var clearPauseResumeSpeechButton: CapsuleButton?
+    private(set) var toggleExpansionRecorder: ShortcutRecorderView?
+    private(set) var clearToggleExpansionButton: CapsuleButton?
+    private(set) var toggleMuteFrontmostRecorder: ShortcutRecorderView?
+    private(set) var clearToggleMuteFrontmostButton: CapsuleButton?
     private let hotkeyWarningLabel = DevTypeTheme.makeLabel(
         "",
         style: .micro, weight: .medium,
@@ -28,9 +31,9 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
     private var macros: [HotkeyMacroAction] = []
     private var cachedGroups: [SnippetGroup] = []
     private var macroRecorder: ShortcutRecorderView?
-    let macroKindPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let macroKindPopup = DevTypeTheme.makePopUpButton()
     let macroArgumentField = NSTextField()
-    let macroAITargetPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let macroAITargetPopup = DevTypeTheme.makePopUpButton()
 
     override func build(into stack: NSStackView) {
         let searchCard = makeCard(title: loc.s("prefs.hotkeys.inlineSearch"), symbol: "magnifyingglass")
@@ -133,6 +136,82 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
 
         stackInCard(pauseCard, views: [pauseHint, pauseRecorderRow])
 
+        let toggleExpansionCard = makeCard(
+            title: loc.s("prefs.hotkeys.toggleExpansion"),
+            symbol: "pause.circle"
+        )
+        let toggleExpansionHint = DevTypeTheme.makeLabel(
+            loc.s("prefs.hotkeys.toggleExpansion.hint"),
+            style: .micro,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        toggleExpansionHint.translatesAutoresizingMaskIntoConstraints = false
+
+        let expansionRecorder = ShortcutRecorderView(
+            shortcut: HotkeyPreferences.toggleExpansionShortcut,
+            accessibilityLabel: loc.s("prefs.hotkeys.toggleExpansion")
+        )
+        expansionRecorder.onChange = { [weak self] shortcut in
+            self?.applyToggleExpansionShortcut(shortcut)
+        }
+        toggleExpansionRecorder = expansionRecorder
+
+        let clearExpansionButton = CapsuleButton(
+            title: loc.s("shortcut.clear"),
+            symbol: "xmark",
+            style: .secondary,
+            target: self,
+            action: #selector(resetToggleExpansionShortcut)
+        )
+        clearExpansionButton.isEnabled = HotkeyPreferences.toggleExpansionShortcut != nil
+        clearToggleExpansionButton = clearExpansionButton
+
+        let expansionRecorderRow = NSStackView(views: [expansionRecorder, clearExpansionButton])
+        expansionRecorderRow.orientation = .horizontal
+        expansionRecorderRow.spacing = 10
+        expansionRecorderRow.translatesAutoresizingMaskIntoConstraints = false
+
+        stackInCard(toggleExpansionCard, views: [toggleExpansionHint, expansionRecorderRow])
+
+        let toggleMuteCard = makeCard(
+            title: loc.s("prefs.hotkeys.toggleMuteFrontmostApp"),
+            symbol: "speaker.slash"
+        )
+        let toggleMuteHint = DevTypeTheme.makeLabel(
+            loc.s("prefs.hotkeys.toggleMuteFrontmostApp.hint"),
+            style: .micro,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        toggleMuteHint.translatesAutoresizingMaskIntoConstraints = false
+
+        let muteRecorder = ShortcutRecorderView(
+            shortcut: HotkeyPreferences.toggleMuteFrontmostAppShortcut,
+            accessibilityLabel: loc.s("prefs.hotkeys.toggleMuteFrontmostApp")
+        )
+        muteRecorder.onChange = { [weak self] shortcut in
+            self?.applyToggleMuteFrontmostAppShortcut(shortcut)
+        }
+        toggleMuteFrontmostRecorder = muteRecorder
+
+        let clearMuteButton = CapsuleButton(
+            title: loc.s("shortcut.clear"),
+            symbol: "xmark",
+            style: .secondary,
+            target: self,
+            action: #selector(resetToggleMuteFrontmostAppShortcut)
+        )
+        clearMuteButton.isEnabled = HotkeyPreferences.toggleMuteFrontmostAppShortcut != nil
+        clearToggleMuteFrontmostButton = clearMuteButton
+
+        let muteRecorderRow = NSStackView(views: [muteRecorder, clearMuteButton])
+        muteRecorderRow.orientation = .horizontal
+        muteRecorderRow.spacing = 10
+        muteRecorderRow.translatesAutoresizingMaskIntoConstraints = false
+
+        stackInCard(toggleMuteCard, views: [toggleMuteHint, muteRecorderRow])
+
         // §4.3: the macro list that had no UI.
         let macroCard = makeCard(title: loc.s("prefs.hotkeys.macros"), symbol: "text.insert")
         let macroHint = DevTypeTheme.makeLabel(
@@ -210,18 +289,13 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
         stack.addArrangedSubview(searchCard)
         stack.addArrangedSubview(speakCard)
         stack.addArrangedSubview(pauseCard)
+        stack.addArrangedSubview(toggleExpansionCard)
+        stack.addArrangedSubview(toggleMuteCard)
         stack.addArrangedSubview(macroCard)
-        pinWidth(of: [searchCard, speakCard, pauseCard, macroCard], to: stack)
-
-        keyViewLoopCoordinator.update(sections: [
-            [recorder, resetButton],
-            [speakRecorder, resetSpeakButton],
-            [pauseRecorder, clearPauseButton],
-            [
-                macroTable, newRecorder, macroKindPopup, macroArgumentField,
-                macroAITargetPopup, addMacroButton, removeMacroButton
-            ]
-        ])
+        pinWidth(
+            of: [searchCard, speakCard, pauseCard, toggleExpansionCard, toggleMuteCard, macroCard],
+            to: stack
+        )
     }
 
     override func reload() {
@@ -231,6 +305,12 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
         let pauseShortcut = HotkeyPreferences.pauseResumeSpeechShortcut
         pauseResumeSpeechRecorder?.setShortcut(pauseShortcut)
         clearPauseResumeSpeechButton?.isEnabled = pauseShortcut != nil
+        let expansionShortcut = HotkeyPreferences.toggleExpansionShortcut
+        toggleExpansionRecorder?.setShortcut(expansionShortcut)
+        clearToggleExpansionButton?.isEnabled = expansionShortcut != nil
+        let muteShortcut = HotkeyPreferences.toggleMuteFrontmostAppShortcut
+        toggleMuteFrontmostRecorder?.setShortcut(muteShortcut)
+        clearToggleMuteFrontmostButton?.isEnabled = muteShortcut != nil
         let isDefaultInline = shortcut?.isDefaultInlineSearch == true
         hotkeyWarningLabel.stringValue = isDefaultInline
             ? loc.s("prefs.hotkeys.conflictWarning")
@@ -244,7 +324,6 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
         macroEmptyLabel.stringValue = macros.isEmpty ? loc.s("prefs.hotkeys.macros.empty") : ""
         macroEmptyLabel.isHidden = !macros.isEmpty
         refreshRemovalButton(for: macroTable)
-        keyViewLoopCoordinator.apply()
     }
 
     @objc private func macroKindChanged() {
@@ -255,7 +334,6 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
         let isAI = selectedMacroKind == .aiTransform
         macroArgumentField.isHidden = isAI
         macroAITargetPopup.isHidden = !isAI
-        keyViewLoopCoordinator.apply()
     }
 
     private var selectedMacroKind: HotkeyMacroAction.Kind {
@@ -323,6 +401,22 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
 
     @objc private func resetPauseResumeSpeechShortcut() {
         applyPauseResumeSpeechShortcut(nil)
+    }
+
+    private func applyToggleExpansionShortcut(_ shortcut: DevTypeShortcut?) {
+        HotkeyBindingApply.apply(shortcut, .toggleExpansion, hotkeyManager, loc, view.window, reload)
+    }
+
+    @objc private func resetToggleExpansionShortcut() {
+        applyToggleExpansionShortcut(nil)
+    }
+
+    private func applyToggleMuteFrontmostAppShortcut(_ shortcut: DevTypeShortcut?) {
+        HotkeyBindingApply.apply(shortcut, .toggleMuteFrontmostApp, hotkeyManager, loc, view.window, reload)
+    }
+
+    @objc private func resetToggleMuteFrontmostAppShortcut() {
+        applyToggleMuteFrontmostAppShortcut(nil)
     }
 
     @objc private func addMacro() {

@@ -172,4 +172,231 @@ final class LibraryExporterArchiveTests: XCTestCase {
         XCTAssertNotNil(LibraryExporter.lossyFormatNotice(for: .espansoDirectory, groups: richGroups, loc: loc))
         XCTAssertNotNil(LibraryExporter.lossyFormatNotice(for: .csv, groups: richGroups, loc: loc))
     }
+
+    func testFullPackageAndZipExportIncludesEncryptedSyncVaultWhilePartialExportOmitsIt() throws {
+        defer { SecretSyncVault.lock() }
+
+        let pkg = LibraryPackage.packageURL(in: root.appendingPathComponent("Active", isDirectory: true))
+        try LibraryPackage.ensurePackageStructure(at: pkg)
+        let supportDir = root.appendingPathComponent("Support", isDirectory: true)
+        try FileManager.default.createDirectory(at: supportDir, withIntermediateDirectories: true)
+        let suiteName = "com.devtype.tests.libexporter.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let snippetA = SnippetModel(title: "Alpha", triggerKeyword: ";alpha", replacementText: "A")
+        let snippetB = SnippetModel(title: "Beta", triggerKeyword: ";beta", replacementText: "B")
+        let groups = [SnippetGroup(name: "General", snippets: [snippetA, snippetB])]
+
+        let store = SnippetStore(
+            location: .init(fileURL: LibraryPackage.snippetsFileURL(in: pkg), expectsExistingLibrary: false),
+            deviceDefaults: defaults,
+            localSupportDirectory: supportDir,
+            watcherFactory: { _ in nil },
+            secretStore: SecretStore(backing: InMemorySecretBackingStore())
+        )
+        XCTAssertEqual(store.saveGroups(groups), .saved)
+
+        let secret = SecretModel(title: "Token", label: "prod")
+        let vaultBytes = try SecretSyncVault.encrypt(
+            records: [.live(secret: secret, value: "s3cr3t-value")],
+            passphrase: "export-test-passphrase",
+            iterations: SecretSyncVault.minimumIterations
+        )
+        try SecretSyncVault.writeEncryptedVault(vaultBytes, in: pkg)
+
+        // Full-library package exports include secrets.syncvault by default (the standing
+        // contract the export summary reports); unticking the save-panel checkbox omits it.
+        XCTAssertEqual(try LibraryExporter.encryptedSyncVaultForExport(
+            choice: .devTypePackage,
+            store: store,
+            restrictedTo: nil
+        ), vaultBytes)
+        XCTAssertEqual(try LibraryExporter.encryptedSyncVaultForExport(
+            choice: .devTypePackageZip,
+            store: store,
+            restrictedTo: nil
+        ), vaultBytes)
+        XCTAssertNil(try LibraryExporter.encryptedSyncVaultForExport(
+            choice: .devTypePackage,
+            store: store,
+            restrictedTo: nil,
+            includeEncryptedSyncVault: false
+        ))
+        XCTAssertNil(try LibraryExporter.encryptedSyncVaultForExport(
+            choice: .devTypePackageZip,
+            store: store,
+            restrictedTo: nil,
+            includeEncryptedSyncVault: false
+        ))
+
+        // An explicit true (the checkbox left ticked) carries the vault too.
+        let fullPackageVault = try LibraryExporter.encryptedSyncVaultForExport(
+            choice: .devTypePackage,
+            store: store,
+            restrictedTo: nil,
+            includeEncryptedSyncVault: true
+        )
+        XCTAssertEqual(fullPackageVault, vaultBytes)
+
+        let fullZipVault = try LibraryExporter.encryptedSyncVaultForExport(
+            choice: .devTypePackageZip,
+            store: store,
+            restrictedTo: nil,
+            includeEncryptedSyncVault: true
+        )
+        XCTAssertEqual(fullZipVault, vaultBytes)
+
+        // Partial and non-package exports must never carry the encrypted secret vault, even when ticked.
+        let partialIDs: Set<UUID> = [snippetA.id]
+        XCTAssertNil(try LibraryExporter.encryptedSyncVaultForExport(
+            choice: .devTypePackage,
+            store: store,
+            restrictedTo: partialIDs,
+            includeEncryptedSyncVault: true
+        ))
+        XCTAssertNil(try LibraryExporter.encryptedSyncVaultForExport(
+            choice: .devTypePackageZip,
+            store: store,
+            restrictedTo: partialIDs,
+            includeEncryptedSyncVault: true
+        ))
+        for nonPackageChoice in [
+            LibraryExporter.Choice.devTypeArchive,
+            .json,
+            .espansoYAML,
+            .espansoDirectory,
+            .csv
+        ] {
+            XCTAssertNil(try LibraryExporter.encryptedSyncVaultForExport(
+                choice: nonPackageChoice,
+                store: store,
+                restrictedTo: nil,
+                includeEncryptedSyncVault: true
+            ))
+            XCTAssertFalse(LibraryExporter.canOfferEncryptedSyncVault(
+                choice: nonPackageChoice,
+                restrictedTo: nil,
+                hasActiveSyncVault: true
+            ))
+        }
+
+        // Verify checkbox visibility predicate for full vs partial exports and active vault presence.
+        XCTAssertTrue(LibraryExporter.canOfferEncryptedSyncVault(
+            choice: .devTypePackage,
+            restrictedTo: nil,
+            hasActiveSyncVault: true
+        ))
+        XCTAssertTrue(LibraryExporter.canOfferEncryptedSyncVault(
+            choice: .devTypePackageZip,
+            restrictedTo: nil,
+            hasActiveSyncVault: true
+        ))
+        XCTAssertFalse(LibraryExporter.canOfferEncryptedSyncVault(
+            choice: .devTypePackage,
+            restrictedTo: nil,
+            hasActiveSyncVault: false
+        ))
+        XCTAssertFalse(LibraryExporter.canOfferEncryptedSyncVault(
+            choice: .devTypePackage,
+            restrictedTo: partialIDs,
+            hasActiveSyncVault: true
+        ))
+        XCTAssertFalse(LibraryExporter.canOfferEncryptedSyncVault(
+            choice: .devTypePackageZip,
+            restrictedTo: partialIDs,
+            hasActiveSyncVault: true
+        ))
+
+        let exportImageStore = ImageAttachmentStore(
+            directory: root.appendingPathComponent("ExportImages", isDirectory: true)
+        )
+        let importImageStore = ImageAttachmentStore(
+            directory: root.appendingPathComponent("ImportImages", isDirectory: true)
+        )
+
+        // Verify .devtype package export includes vault when provided and omits it when nil.
+        let fullPkgURL = root.appendingPathComponent("Full.devtype", isDirectory: true)
+        try LibraryExporter.write(
+            choice: .devTypePackage,
+            groups: groups,
+            to: fullPkgURL,
+            protecting: store.activeLocationURL,
+            encryptedSyncVault: fullPackageVault,
+            options: SnippetExporter.Options(imageStore: exportImageStore)
+        )
+        let importedFullPkg = try DevTypeJSONImporter.importPackage(fullPkgURL, imageStore: importImageStore)
+        XCTAssertEqual(importedFullPkg.encryptedSyncVault, vaultBytes)
+
+        let partialPkgURL = root.appendingPathComponent("Partial.devtype", isDirectory: true)
+        try LibraryExporter.write(
+            choice: .devTypePackage,
+            groups: [SnippetGroup(name: "General", snippets: [snippetA])],
+            to: partialPkgURL,
+            protecting: store.activeLocationURL,
+            encryptedSyncVault: nil,
+            options: SnippetExporter.Options(imageStore: exportImageStore)
+        )
+        let importedPartialPkg = try DevTypeJSONImporter.importPackage(partialPkgURL, imageStore: importImageStore)
+        XCTAssertNil(importedPartialPkg.encryptedSyncVault)
+
+        // Verify .devtype.zip export includes vault when provided and omits it when nil.
+        let fullZipURL = root.appendingPathComponent("Full.devtype.zip")
+        try LibraryExporter.write(
+            choice: .devTypePackageZip,
+            groups: groups,
+            to: fullZipURL,
+            protecting: store.activeLocationURL,
+            encryptedSyncVault: fullZipVault,
+            options: SnippetExporter.Options(imageStore: exportImageStore)
+        )
+        let importedFullZip = try DevTypeJSONImporter.importPackageZip(fullZipURL, imageStore: importImageStore)
+        XCTAssertEqual(importedFullZip.encryptedSyncVault, vaultBytes)
+
+        let partialZipURL = root.appendingPathComponent("Partial.devtype.zip")
+        try LibraryExporter.write(
+            choice: .devTypePackageZip,
+            groups: [SnippetGroup(name: "General", snippets: [snippetA])],
+            to: partialZipURL,
+            protecting: store.activeLocationURL,
+            encryptedSyncVault: nil,
+            options: SnippetExporter.Options(imageStore: exportImageStore)
+        )
+        let importedPartialZip = try DevTypeJSONImporter.importPackageZip(partialZipURL, imageStore: importImageStore)
+        XCTAssertNil(importedPartialZip.encryptedSyncVault)
+    }
+
+    /// #314 embeds the encrypted `secrets.syncvault` in a full-library package export. The
+    /// completion notice must say so, because a user sharing the export would not expect it.
+    func testExportNoticeMentionsTheEmbeddedEncryptedSyncVault() {
+        let loc = LocalizationManager()
+        loc.language = .en
+        let groups = [SnippetGroup(name: "G", snippets: [
+            SnippetModel(title: "A", triggerKeyword: ":a", replacementText: "a")
+        ])]
+
+        let withVault = LibraryExporter.exportNotice(
+            for: .devTypePackage,
+            groups: groups,
+            includesEncryptedSyncVault: true,
+            loc: loc
+        )
+        XCTAssertTrue(withVault?.contains("secrets.syncvault") == true, withVault ?? "nil")
+        XCTAssertNil(LibraryExporter.exportNotice(
+            for: .devTypePackageZip,
+            groups: groups,
+            includesEncryptedSyncVault: false,
+            loc: loc
+        ))
+
+        // Lossy-format notices are kept, and joined with the vault notice when both apply.
+        let imageGroups = [SnippetGroup(name: "G", snippets: [
+            SnippetModel(title: "Img", triggerKeyword: ":img", replacementText: "", imagePath: "a.png")
+        ])]
+        let csv = LibraryExporter.exportNotice(for: .csv, groups: imageGroups, includesEncryptedSyncVault: false, loc: loc)
+        XCTAssertEqual(csv, LibraryExporter.lossyFormatNotice(for: .csv, groups: imageGroups, loc: loc))
+        let both = LibraryExporter.exportNotice(for: .csv, groups: imageGroups, includesEncryptedSyncVault: true, loc: loc)
+        XCTAssertTrue(both?.hasPrefix(csv ?? "<none>") == true)
+        XCTAssertTrue(both?.contains("secrets.syncvault") == true)
+    }
 }

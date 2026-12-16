@@ -1,0 +1,104 @@
+# Release-mode resource soak harness with live whisper-server profiling.
+#
+# Runs ONLY on a dedicated self-hosted Apple Silicon macOS runner so multi-minute
+# idle CPU, memory growth slope, expansion burst RSS, and live whisper-server
+# child RSS / ResourceGovernor eviction measurements are hardware-calibrated and
+# free of shared-runner noise.
+name: Resource Soak Gate
+
+# Tagged releases call this through workflow_call from release.yml.
+on:
+  workflow_dispatch:
+    inputs:
+      duration:
+        description: 'Idle soak duration in seconds (default: 180)'
+        required: false
+        default: '180'
+        type: string
+      whisper_model:
+        description: 'Verified GGML model ID to profile (tiny.en or base.en)'
+        required: false
+        default: 'tiny.en'
+        type: choice
+        options:
+          - tiny.en
+          - base.en
+      require_whisper:
+        description: 'Fail if whisper-cpp or the verified GGML model is missing on the runner'
+        required: false
+        default: false
+        type: boolean
+  workflow_call:
+    inputs:
+      release_tag:
+        description: 'Optional release tag stamped into resource-soak-report.json'
+        required: false
+        default: ''
+        type: string
+      duration:
+        description: 'Idle soak duration in seconds (default: 180)'
+        required: false
+        default: '180'
+        type: string
+      whisper_model:
+        description: 'Verified GGML model ID to profile (tiny.en or base.en)'
+        required: false
+        default: 'tiny.en'
+        type: string
+      require_whisper:
+        description: 'Fail if whisper-cpp or the verified GGML model is missing on the runner'
+        required: false
+        default: true
+        type: boolean
+
+concurrency:
+  # Keep distinct from CI and Release concurrency groups so callers never deadlock.
+  group: resource-soak-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  resource-soak:
+    name: Release Resource Soak & Whisper Profiling (Apple Silicon)
+    runs-on: [self-hosted, macOS, ARM64, devtype-gui-bench]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Run release-mode resource soak and enforce baselines
+        env:
+          SOAK_DURATION: ${{ inputs.duration || '180' }}
+          SOAK_WHISPER_MODEL: ${{ inputs.whisper_model || 'tiny.en' }}
+          SOAK_REQUIRE_WHISPER: ${{ inputs.require_whisper || false }}
+          SOAK_RELEASE_TAG: ${{ inputs.release_tag || (github.ref_type == 'tag' && github.ref_name || '') }}
+        run: |
+          mkdir -p artifacts
+          args=(
+            --duration "${SOAK_DURATION}"
+            --interval 5
+            --whisper-model "${SOAK_WHISPER_MODEL}"
+            --output artifacts/resource-soak-report.json
+            --baseline docs/benchmarks/resource-baseline.json
+            --enforce-baselines
+            --markdown-summary "${GITHUB_STEP_SUMMARY}"
+          )
+          if [[ -n "${SOAK_RELEASE_TAG}" ]]; then
+            args+=(--release-tag "${SOAK_RELEASE_TAG}")
+          fi
+          if [[ "${SOAK_REQUIRE_WHISPER}" == "true" ]]; then
+            args+=(--require-whisper)
+          fi
+          ./Scripts/run-resource-soak.sh "${args[@]}"
+
+      - name: Upload verified resource soak report artifact
+        if: always() && hashFiles('artifacts/resource-soak-report.json') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: resource-soak-report
+          path: artifacts/resource-soak-report.json
+          retention-days: 30

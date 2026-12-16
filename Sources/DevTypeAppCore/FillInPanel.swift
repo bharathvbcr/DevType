@@ -207,6 +207,7 @@ final class FillInFormController: AccessiblePanelController,
     private var textViews: [Int: FocusObservableTextView] = [:]
     private var popups: [Int: FocusObservablePopUpButton] = [:]
     private var toggles: [Int: FocusObservableSwitch] = [:]
+    private var fieldContainers: [Int: NSView] = [:]
     private var controlFieldIDs: [ObjectIdentifier: Int] = [:]
     private var orderedControls: [NSView] = []
     private var areaHeightConstraints: [NSLayoutConstraint] = []
@@ -390,6 +391,7 @@ final class FillInFormController: AccessiblePanelController,
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 12
+        stack.detachesHiddenViews = true
         stack.translatesAutoresizingMaskIntoConstraints = false
         fieldsStack = stack
 
@@ -399,9 +401,11 @@ final class FillInFormController: AccessiblePanelController,
             let initialValue = restoredDraft?[field.id] ?? baseline
             values[field.id] = initialValue
             let fieldView = makeFieldView(field, initialValue: initialValue)
+            fieldContainers[field.id] = fieldView
             stack.addArrangedSubview(fieldView)
             fieldView.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
+        updateConditionalFieldVisibility(resize: false)
         // §4: name the form container; each control inside is labelled below.
         stack.setAccessibilityRole(NSAccessibility.Role.group)
         stack.setAccessibilityLabel(loc.s("ax.fillin.form"))
@@ -420,7 +424,7 @@ final class FillInFormController: AccessiblePanelController,
         )
         errorIcon.identifier = NSUserInterfaceItemIdentifier("fillin.previewErrorIcon")
         errorIcon.isHidden = true
-        errorIcon.setAccessibilityElement(false)
+        errorIcon.dtSetAccessibilityElement(false)
         previewErrorIcon = errorIcon
 
         let previewCaption = DevTypeTheme.makeLabel(
@@ -429,7 +433,7 @@ final class FillInFormController: AccessiblePanelController,
             color: DevTypeTheme.textSecondary
         )
         previewCaption.translatesAutoresizingMaskIntoConstraints = false
-        previewCaption.setAccessibilityElement(false)
+        previewCaption.dtSetAccessibilityElement(false)
 
         let previewHeaderRow = NSStackView(views: [errorIcon, previewCaption])
         previewHeaderRow.orientation = .horizontal
@@ -697,7 +701,7 @@ final class FillInFormController: AccessiblePanelController,
                 textFields[field.id]?.stringValue = baseline
             case .area:
                 textViews[field.id]?.string = baseline
-            case .popup(let options):
+            case .popup(let options), .conditional(let options):
                 if let popup = popups[field.id] {
                     if let idx = options.firstIndex(of: baseline) {
                         popup.selectItem(at: idx)
@@ -709,6 +713,7 @@ final class FillInFormController: AccessiblePanelController,
                 toggles[field.id]?.state = (baseline.lowercased() != "no") ? .on : .off
             }
         }
+        updateConditionalFieldVisibility(resize: true)
         if let banner = draftBanner, !banner.isHidden {
             banner.isHidden = true
             formScrollTopToBanner?.isActive = false
@@ -723,12 +728,68 @@ final class FillInFormController: AccessiblePanelController,
 
     @objc private func popupChanged(_ sender: NSPopUpButton) {
         activeFieldID = sender.tag
+        updateConditionalFieldVisibility(resize: true)
         refreshPreview()
     }
 
     @objc private func toggleChanged(_ sender: NSSwitch) {
         activeFieldID = sender.tag
+        updateConditionalFieldVisibility(resize: true)
         refreshPreview()
+    }
+
+    func updateConditionalFieldVisibility(resize: Bool) {
+        let currentValues = collectValues()
+        var visibilityChanged = false
+        var focusedContainerHidden: NSView?
+        let focusedView: NSView? = if isViewLoaded, let window = view.window {
+            AccessiblePanelController.resolvedFocusedView(in: window)
+        } else {
+            nil
+        }
+
+        for field in fields {
+            guard let container = fieldContainers[field.id] else { continue }
+            let shouldBeHidden = !field.isVisible(for: currentValues, defaults: defaultValues)
+            guard container.isHidden != shouldBeHidden else { continue }
+            if shouldBeHidden, let focusedView,
+               focusedView === container || focusedView.isDescendant(of: container) {
+                focusedContainerHidden = container
+            }
+            container.isHidden = shouldBeHidden
+            visibilityChanged = true
+        }
+
+        if let activeID = activeFieldID, fieldContainers[activeID]?.isHidden == true {
+            activeFieldID = fields.first(where: { fieldContainers[$0.id]?.isHidden == false })?.id
+        }
+
+        guard visibilityChanged else { return }
+
+        let active = rebuildKeyViewLoop()
+        if let departed = focusedContainerHidden, isViewLoaded, let window = view.window {
+            let fallback: NSView?
+            if let preferred = preferredInitialFocusView,
+               preferred !== departed,
+               !preferred.isDescendant(of: departed),
+               active.contains(where: { $0 === preferred }) {
+                fallback = preferred
+            } else {
+                fallback = active.first { $0 !== departed && !$0.isDescendant(of: departed) }
+            }
+            if let fallback, window.makeFirstResponder(fallback) {
+                didRescueFocus(to: fallback)
+            }
+        }
+        fieldsStack?.needsLayout = true
+        // `loadView` applies the initial visibility before it assigns `view`; reading `view`
+        // there would call `loadView` again and recurse until the stack overflows.
+        if isViewLoaded {
+            view.needsLayout = true
+        }
+        if resize {
+            sizeLock?.recalculateSize()
+        }
     }
 
     // MARK: - Live change delegates
@@ -829,7 +890,7 @@ final class FillInFormController: AccessiblePanelController,
         switch field.kind {
         case .text, .area:
             return field.defaultValue
-        case .popup(let options):
+        case .popup(let options), .conditional(let options):
             if !field.defaultValue.isEmpty, options.contains(field.defaultValue) {
                 return field.defaultValue
             }
@@ -851,7 +912,7 @@ final class FillInFormController: AccessiblePanelController,
             weight: .semibold,
             color: DevTypeTheme.accentBright
         )
-        icon.setAccessibilityElement(false)
+        icon.dtSetAccessibilityElement(false)
 
         let label = DevTypeTheme.makeLabel(
             loc.s("fillin.draft.restored"),
@@ -862,11 +923,16 @@ final class FillInFormController: AccessiblePanelController,
         label.lineBreakMode = .byTruncatingTail
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        let clear = NSButton(title: loc.s("common.clear"), target: self, action: #selector(clearDraftTapped))
+        let clear = DevTypeTheme.makeButton(
+            title: loc.s("common.clear"),
+            target: self,
+            action: #selector(clearDraftTapped),
+            style: .caption2,
+            weight: .semibold
+        )
         clear.translatesAutoresizingMaskIntoConstraints = false
         clear.bezelStyle = .rounded
         clear.controlSize = .small
-        clear.dtBindFont(style: .caption2, weight: .semibold)
         clear.setContentHuggingPriority(.required, for: .horizontal)
         clear.setContentCompressionResistancePriority(.required, for: .horizontal)
         clearDraftButton = clear
@@ -943,7 +1009,7 @@ final class FillInFormController: AccessiblePanelController,
             )
             // §4: the caption is a sibling view of the control, so it is decoration
             // for AX purposes — every control below carries `field.name` itself.
-            caption.setAccessibilityElement(false)
+            caption.dtSetAccessibilityElement(false)
             // Snippet-authored, so unbounded: it truncates inside the form instead of pushing the
             // scrolled document — and with it the panel — wider.
             caption.lineBreakMode = .byTruncatingTail
@@ -1035,7 +1101,7 @@ final class FillInFormController: AccessiblePanelController,
             ])
             container.addArrangedSubview(editorContainer)
             editorContainer.widthAnchor.constraint(equalTo: container.widthAnchor).isActive = true
-        case .popup(let options):
+        case .popup(let options), .conditional(let options):
             let popup = FocusObservablePopUpButton()
             popup.translatesAutoresizingMaskIntoConstraints = false
             popup.addItems(withTitles: options)
@@ -1086,7 +1152,7 @@ final class FillInFormController: AccessiblePanelController,
             // §4: NSSwitch carries no title of its own; the label beside it is a
             // separate view that AppKit will not associate automatically.
             toggle.setAccessibilityLabel(loc.s("fillin.include", field.name))
-            label.setAccessibilityElement(false)
+            label.dtSetAccessibilityElement(false)
 
             row.addSubview(label)
             row.addSubview(toggle)

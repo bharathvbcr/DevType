@@ -15,6 +15,7 @@ struct SnippetManagerLocalizationState: Equatable {
     let groupScrollOrigin: NSPoint
     let snippetScrollOrigin: NSPoint
     let sidebarSelection: SnippetManagerSidebarSelection?
+    let isInspectorVisible: Bool
 
     init(
         selectedGroupID: UUID?,
@@ -25,7 +26,8 @@ struct SnippetManagerLocalizationState: Equatable {
         sortMode: SnippetSortMode,
         groupScrollOrigin: NSPoint,
         snippetScrollOrigin: NSPoint,
-        sidebarSelection: SnippetManagerSidebarSelection? = nil
+        sidebarSelection: SnippetManagerSidebarSelection? = nil,
+        isInspectorVisible: Bool = true
     ) {
         self.selectedGroupID = selectedGroupID
         self.selectedSnippetIDs = selectedSnippetIDs
@@ -36,5 +38,6 @@ struct SnippetManagerLocalizationState: Equatable {
         self.groupScrollOrigin = groupScrollOrigin
         self.snippetScrollOrigin = snippetScrollOrigin
         self.sidebarSelection = sidebarSelection
+        self.isInspectorVisible = isInspectorVisible
     }
 }

@@ -9,6 +9,12 @@ import ExpanderEngine
 final class SecretAccessCoordinator {
     static let shared = SecretAccessCoordinator()
 
+    enum RecoveryOutcome: Equatable {
+        case recovered
+        case cancelled
+        case failed
+    }
+
     typealias Resolver = (
         _ snippet: SnippetModel,
         _ clipboardText: String?,
@@ -17,15 +23,16 @@ final class SecretAccessCoordinator {
         _ loc: LocalizationManager,
         _ completion: @escaping (Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>) -> Void
     ) -> Void
-    typealias KeychainUnlockHandler = (_ thenRetry: @escaping () -> Void) -> Void
+    typealias KeychainUnlockHandler = (_ completion: @escaping (RecoveryOutcome) -> Void) -> Void
     typealias SecretMigrationHandler = (
         _ snippet: SnippetModel,
         _ pendingCount: Int,
-        _ thenRetry: @escaping () -> Void
+        _ completion: @escaping (RecoveryOutcome) -> Void
     ) -> Void
     typealias ExpiryScheduler = (TimeInterval, @escaping () -> Void) -> () -> Void
 
     private let gate: BiometricGate
+    private let accessibilityCoordinator: SecretVaultAccessibilityCoordinator
     private let clock: () -> Date
     private let scheduleExpiry: ExpiryScheduler
     private let resolver: Resolver
@@ -35,9 +42,12 @@ final class SecretAccessCoordinator {
     private var gateObserverToken: UUID?
     private var cancelPendingExpiry: (() -> Void)?
     private var lockObservers: [UUID: () -> Void] = [:]
+    private var isResolvingSecret = false
+    private var resolvingObservers: [UUID: (Bool) -> Void] = [:]
 
     init(
         gate: BiometricGate = .shared,
+        accessibilityCoordinator: SecretVaultAccessibilityCoordinator = .shared,
         clock: @escaping () -> Date = Date.init,
         scheduleExpiry: @escaping ExpiryScheduler = SecretAccessCoordinator.defaultScheduleExpiry,
         resolver: @escaping Resolver = SecretAccessCoordinator.defaultResolve,
@@ -45,6 +55,7 @@ final class SecretAccessCoordinator {
         offerSecretMigration: SecretMigrationHandler? = nil
     ) {
         self.gate = gate
+        self.accessibilityCoordinator = accessibilityCoordinator
         self.clock = clock
         self.scheduleExpiry = scheduleExpiry
         self.resolver = resolver
@@ -99,9 +110,39 @@ final class SecretAccessCoordinator {
         lock.unlock()
     }
 
+    /// True while a secret resolution (including biometric authentication or recovery) is in flight.
+    var isResolving: Bool {
+        lock.lock()
+        let resolving = isResolvingSecret
+        lock.unlock()
+        return resolving
+    }
+
+    /// Registers a main-thread observer notified whenever secret resolution begins or finishes.
+    @discardableResult
+    func addResolvingObserver(_ observer: @escaping (Bool) -> Void) -> UUID {
+        let token = UUID()
+        lock.lock()
+        resolvingObservers[token] = observer
+        lock.unlock()
+        return token
+    }
+
+    func removeResolvingObserver(_ token: UUID) {
+        lock.lock()
+        resolvingObservers.removeValue(forKey: token)
+        lock.unlock()
+    }
+
     /// Resolves a snippet through `SecretMenuFlow.resolve` (or the injected test resolver) and,
     /// when `allowInteractiveRecovery` is `true`, routes `.keychainLocked` and
     /// `.migrationRequired` through the configured recovery closures and retries automatically.
+    ///
+    /// Overlapping secret requests are deduplicated so at most one biometric authentication runs
+    /// at a time. A duplicate of an in-flight secret resolution is not run: its completion is
+    /// called at once with the silent `.authenticationCancelled` (so no caller is left waiting)
+    /// and the call returns `false`.
+    @discardableResult
     func resolve(
         _ snippet: SnippetModel,
         clipboardText: String? = nil,
@@ -110,7 +151,54 @@ final class SecretAccessCoordinator {
         loc: LocalizationManager = .shared,
         allowInteractiveRecovery: Bool = true,
         completion: @escaping (Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>) -> Void
-    ) {
+    ) -> Bool {
+        if snippet.isSecret {
+            lock.lock()
+            if isResolvingSecret {
+                lock.unlock()
+                completion(.failure(.authenticationCancelled))
+                return false
+            }
+            isResolvingSecret = true
+            lock.unlock()
+            notifyResolvingObservers(true)
+
+            if case .locked = gate.lockState() {
+                accessibilityCoordinator.announceAuthStarted()
+            }
+
+            let finishLock = NSLock()
+            var finished = false
+            let finish: (Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>) -> Void = { [weak self] result in
+                finishLock.lock()
+                let shouldFinish = !finished
+                finished = true
+                finishLock.unlock()
+                guard shouldFinish else { return }
+
+                if let self {
+                    self.lock.lock()
+                    self.isResolvingSecret = false
+                    self.lock.unlock()
+                    self.notifyResolvingObservers(false)
+                }
+                completion(result)
+            }
+
+            resolveWithRecoveryTracking(
+                snippet,
+                clipboardText: clipboardText,
+                lookup: lookup,
+                renderContext: renderContext,
+                loc: loc,
+                allowInteractiveRecovery: allowInteractiveRecovery,
+                attemptedUnlock: false,
+                attemptedMigration: false,
+                completion: finish
+            )
+            return true
+        }
+
         resolveWithRecoveryTracking(
             snippet,
             clipboardText: clipboardText,
@@ -122,16 +210,17 @@ final class SecretAccessCoordinator {
             attemptedMigration: false,
             completion: completion
         )
+        return true
     }
 
-    /// Invokes the configured unlock or migration doorway for a recoverable failure and runs
-    /// `retry` once recovery succeeds. Returns `false` if the failure is not recoverable or no
-    /// handler is configured.
+    /// Invokes the configured unlock or migration doorway for a recoverable failure and reports
+    /// the typed `RecoveryOutcome` once the flow finishes. Returns `false` if the failure is not
+    /// recoverable or no handler is configured.
     @discardableResult
     func recover(
         from failure: SecretMenuFlow.ResolveFailure,
         for snippet: SnippetModel,
-        thenRetry retry: @escaping () -> Void
+        completion: @escaping (RecoveryOutcome) -> Void
     ) -> Bool {
         lock.lock()
         let unlockHandler = offerKeychainUnlock
@@ -141,11 +230,11 @@ final class SecretAccessCoordinator {
         switch failure {
         case .keychainLocked:
             guard let unlockHandler else { return false }
-            unlockHandler(retry)
+            unlockHandler(completion)
             return true
         case .migrationRequired(let pendingCount):
             guard let migrationHandler else { return false }
-            migrationHandler(snippet, pendingCount, retry)
+            migrationHandler(snippet, pendingCount, completion)
             return true
         default:
             return false
@@ -164,7 +253,10 @@ final class SecretAccessCoordinator {
         completion: @escaping (Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>) -> Void
     ) {
         resolver(snippet, clipboardText, lookup, renderContext, loc) { [weak self] result in
-            guard let self else { return }
+            guard let self else {
+                completion(result)
+                return
+            }
             guard allowInteractiveRecovery, case .failure(let failure) = result else {
                 completion(result)
                 return
@@ -172,42 +264,86 @@ final class SecretAccessCoordinator {
 
             switch failure {
             case .keychainLocked where !attemptedUnlock:
-                let handled = self.recover(from: failure, for: snippet) { [weak self] in
-                    self?.resolveWithRecoveryTracking(
-                        snippet,
-                        clipboardText: clipboardText,
-                        lookup: lookup,
-                        renderContext: renderContext,
-                        loc: loc,
-                        allowInteractiveRecovery: allowInteractiveRecovery,
-                        attemptedUnlock: true,
-                        attemptedMigration: attemptedMigration,
-                        completion: completion
-                    )
-                }
-                if !handled {
-                    completion(result)
-                }
+                self.attemptRecovery(
+                    from: failure,
+                    initialResult: result,
+                    snippet: snippet,
+                    clipboardText: clipboardText,
+                    lookup: lookup,
+                    renderContext: renderContext,
+                    loc: loc,
+                    allowInteractiveRecovery: allowInteractiveRecovery,
+                    nextAttemptedUnlock: true,
+                    nextAttemptedMigration: attemptedMigration,
+                    completion: completion
+                )
             case .migrationRequired where !attemptedMigration:
-                let handled = self.recover(from: failure, for: snippet) { [weak self] in
-                    self?.resolveWithRecoveryTracking(
-                        snippet,
-                        clipboardText: clipboardText,
-                        lookup: lookup,
-                        renderContext: renderContext,
-                        loc: loc,
-                        allowInteractiveRecovery: allowInteractiveRecovery,
-                        attemptedUnlock: attemptedUnlock,
-                        attemptedMigration: true,
-                        completion: completion
-                    )
-                }
-                if !handled {
-                    completion(result)
-                }
+                self.attemptRecovery(
+                    from: failure,
+                    initialResult: result,
+                    snippet: snippet,
+                    clipboardText: clipboardText,
+                    lookup: lookup,
+                    renderContext: renderContext,
+                    loc: loc,
+                    allowInteractiveRecovery: allowInteractiveRecovery,
+                    nextAttemptedUnlock: attemptedUnlock,
+                    nextAttemptedMigration: true,
+                    completion: completion
+                )
             default:
                 completion(result)
             }
+        }
+    }
+
+    private func attemptRecovery(
+        from failure: SecretMenuFlow.ResolveFailure,
+        initialResult: Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>,
+        snippet: SnippetModel,
+        clipboardText: String?,
+        lookup: ((String) -> String?)?,
+        renderContext: MacroRenderContext?,
+        loc: LocalizationManager,
+        allowInteractiveRecovery: Bool,
+        nextAttemptedUnlock: Bool,
+        nextAttemptedMigration: Bool,
+        completion: @escaping (Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>) -> Void
+    ) {
+        let recoveryLock = NSLock()
+        var completedRecovery = false
+        let handled = recover(from: failure, for: snippet) { [weak self] outcome in
+            recoveryLock.lock()
+            let shouldHandle = !completedRecovery
+            completedRecovery = true
+            recoveryLock.unlock()
+            guard shouldHandle else { return }
+
+            switch outcome {
+            case .recovered:
+                guard let self else {
+                    completion(initialResult)
+                    return
+                }
+                self.resolveWithRecoveryTracking(
+                    snippet,
+                    clipboardText: clipboardText,
+                    lookup: lookup,
+                    renderContext: renderContext,
+                    loc: loc,
+                    allowInteractiveRecovery: allowInteractiveRecovery,
+                    attemptedUnlock: nextAttemptedUnlock,
+                    attemptedMigration: nextAttemptedMigration,
+                    completion: completion
+                )
+            case .cancelled:
+                completion(.failure(.authenticationCancelled))
+            case .failed:
+                completion(initialResult)
+            }
+        }
+        if !handled {
+            completion(initialResult)
         }
     }
 
@@ -267,6 +403,23 @@ final class SecretAccessCoordinator {
         let deliver = {
             for observer in observers {
                 observer()
+            }
+        }
+        if Thread.isMainThread {
+            deliver()
+        } else {
+            DispatchQueue.main.async(execute: deliver)
+        }
+    }
+
+    private func notifyResolvingObservers(_ resolving: Bool) {
+        lock.lock()
+        let observers = Array(resolvingObservers.values)
+        lock.unlock()
+        guard !observers.isEmpty else { return }
+        let deliver = {
+            for observer in observers {
+                observer(resolving)
             }
         }
         if Thread.isMainThread {

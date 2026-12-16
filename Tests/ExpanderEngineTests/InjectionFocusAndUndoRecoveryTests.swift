@@ -2,6 +2,7 @@ import Carbon.HIToolbox
 import CoreGraphics
 import XCTest
 @testable import ExpanderEngine
+@testable import InjectionTestSupport
 
 /// Three delivery bugs that share the post-erase path:
 /// a pid-only continue must not finish an expansion in a different control of the same process,

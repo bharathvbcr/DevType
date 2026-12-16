@@ -28,7 +28,22 @@ public struct SpeechSynthesisAdmissionGate: Sendable {
         self.isSecureContext = isSecureContext
     }
 
-    /// Production fail-closed gate matching `SECURITY.md` secure input rules.
+    /// Pure production policy for speech secure-context blocking.
+    ///
+    /// Checks OS Secure Event Input first so `focusedElementSecure` is only consulted when
+    /// Secure Event Input is inactive. `focusedElementSecure` is fail-closed: untrusted
+    /// Accessibility or missing focus reports `true` and refuses speech, as on the expansion path.
+    public static func isLiveSecureContext(
+        secureEventInputEnabled: () -> Bool,
+        focusedElementSecure: () -> Bool
+    ) -> Bool {
+        if secureEventInputEnabled() {
+            return true
+        }
+        return focusedElementSecure()
+    }
+
+    /// Production speech admission gate matching `SECURITY.md` secure input rules.
     public static func live(
         maximumUTF8Bytes: Int = SpeechSynthesisAdmissionGate.defaultMaximumUTF8Bytes,
         speechRenderer: SnippetSpeechRenderer = SnippetSpeechRenderer(),
@@ -39,8 +54,10 @@ public struct SpeechSynthesisAdmissionGate: Sendable {
             speechRenderer: speechRenderer,
             snippetLookup: snippetLookup,
             isSecureContext: {
-                AXContextChecker.isSecureEventInputEnabledLive()
-                    || AXContextChecker.shared.isFocusedElementSecure()
+                Self.isLiveSecureContext(
+                    secureEventInputEnabled: { AXContextChecker.isSecureEventInputEnabledLive() },
+                    focusedElementSecure: { AXContextChecker.shared.isFocusedElementSecureForSpeech() }
+                )
             }
         )
     }
@@ -69,7 +86,18 @@ public struct SpeechSynthesisAdmissionGate: Sendable {
         }
         let renderer = speechRenderer ?? self.speechRenderer
         let lookup = snippetLookup ?? self.snippetLookup
-        let rendered = renderer.render(snippet: snippet, snippetLookup: lookup)
+        // Content past the macro template size or work limit renders nothing. Report it as too
+        // large (its own localized message and diagnostic) rather than as empty text.
+        guard let rendered = renderer.renderWithinLimits(
+            content: snippet.replacementText,
+            isMarkdownFormatted: snippet.isMarkdownFormatted,
+            snippetLookup: lookup
+        ) else {
+            return .failure(.exceedsByteLimit(
+                byteCount: snippet.replacementText.utf8.count,
+                limit: maximumUTF8Bytes
+            ))
+        }
         return validate(text: rendered)
     }
 

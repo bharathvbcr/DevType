@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-15",
+  "environment": "Release-mode resource soak ceilings for dedicated Apple Silicon runner [self-hosted, macOS, ARM64, devtype-gui-bench]",
+  "calibration": {
+    "runner_labels": [
+      "self-hosted",
+      "macOS",
+      "ARM64",
+      "devtype-gui-bench"
+    ],
+    "calibrated_at": "2026-12-15",
+    "status": "provisional-tightened-pending-devtype-gui-bench-recording",
+    "notes": "Tightened from power-of-two placeholders; update from recorded resource-soak-report.json runs on devtype-gui-bench with whisper-cpp and verified GGML models installed."
+  },
+  "idle": {
+    "max_steady_state_cpu_percent": 1.5,
+    "max_peak_phys_footprint_bytes": 95000000,
+    "max_memory_growth_slope_bytes_per_min": 200000
+  },
+  "expansion_burst": {
+    "min_matched_ratio": 0.99,
+    "max_peak_phys_footprint_bytes": 125000000,
+    "max_post_burst_retained_delta_bytes": 12000000
+  },
+  "whisper_server": {
+    "require_eviction_reclaimed": true,
+    "models": {
+      "tiny.en": {
+        "catalog_bytes": 77704715,
+        "max_cold_start_seconds": 10.0,
+        "max_cold_start_rss_bytes": 210000000,
+        "max_idle_rss_bytes": 220000000
+      },
+      "base.en": {
+        "catalog_bytes": 147964211,
+        "max_cold_start_seconds": 15.0,
+        "max_cold_start_rss_bytes": 340000000,
+        "max_idle_rss_bytes": 350000000
+      }
+    }
+  }
+}

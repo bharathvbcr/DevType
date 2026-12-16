@@ -30,6 +30,7 @@ enum ModalSheetShortcut: Equatable {
     case editItem
     case duplicateItem
     case deleteItem
+    case togglePreview
 }
 
 /// Shortcut families enabled on a `ModalSheetKeyboardPolicy`.
@@ -43,6 +44,7 @@ enum ModalSheetShortcutKind: Hashable {
     case editItem
     case duplicateItem
     case deleteItemInPopover
+    case togglePreview
 }
 
 /// Callbacks wired by a modal sheet window or panel for `ModalSheetKeyboardPolicy`.
@@ -138,6 +140,7 @@ struct ModalSheetKeyboardPolicy: Equatable {
         static let keyK = UInt16(kVK_ANSI_K)
         static let keyE = UInt16(kVK_ANSI_E)
         static let keyD = UInt16(kVK_ANSI_D)
+        static let keyY = UInt16(kVK_ANSI_Y)
     }
 
     private static let digitKeyCodes: [UInt16: Int] = [
@@ -276,7 +279,7 @@ struct ModalSheetKeyboardPolicy: Equatable {
         handlesArrowNavigation: true
     )
 
-    /// Floating inline search palette: IME-safe search, `⌘1`–`⌘9`, `⌘K`, `⌘↩`, `⌘E`, `⌘D`,
+    /// Floating inline search palette: IME-safe search, `⌘1`–`⌘9`, `⌘K`, `⌘Y`, `⌘↩`, `⌘E`, `⌘D`,
     /// `⌘⌫`, activable-control Return passthrough for Actions, and modal popover key trapping.
     static let inlineSearchPalette = ModalSheetKeyboardPolicy(
         returnBehavior: .paletteCommit,
@@ -290,6 +293,7 @@ struct ModalSheetKeyboardPolicy: Equatable {
         supportedShortcuts: [
             .commandDigits,
             .toggleActions,
+            .togglePreview,
             .commandReturnCopyItem,
             .editItem,
             .duplicateItem,
@@ -447,6 +451,13 @@ struct ModalSheetKeyboardPolicy: Equatable {
            significant == .command,
            Self.matchesKey(event, character: "k", keyCode: KeyCode.keyK),
            handlers.shortcut?(.toggleActions, event) == true {
+            return .handled
+        }
+
+        if supportedShortcuts.contains(.togglePreview),
+           significant == .command,
+           Self.matchesKey(event, character: "y", keyCode: KeyCode.keyY),
+           handlers.shortcut?(.togglePreview, event) == true {
             return .handled
         }
 
@@ -636,10 +647,13 @@ struct ModalSheetKeyboardPolicy: Equatable {
 
     /// Shared Tab / Shift-Tab / Option-Tab handler for multi-line form `NSTextView` editors.
     ///
-    /// - Tab advances focus along the window's key-view loop without inserting a tab character.
+    /// - Tab runs `FormMultilineTextView.beforeTabTraversal` when present; if unhandled, it
+    ///   advances focus along the window's key-view loop without inserting a tab character,
+    ///   unless the view opts into `plainTabInsertsLiteralTab` (then plain Tab inserts a tab and
+    ///   Control-Tab still advances focus).
     /// - Shift-Tab reverses focus along the window's key-view loop.
     /// - Option-Tab (`insertTabIgnoringFieldEditor(_:)`, or `insertTab(_:)` with `.option`)
-    ///   inserts a literal tab character.
+    ///   inserts a literal tab character when `textView.isEditable` is `true`.
     /// - Active IME marked text (`hasMarkedText()`) always takes precedence and returns `false`.
     @discardableResult
     static func handleFormTextViewTabCommand(
@@ -653,13 +667,28 @@ struct ModalSheetKeyboardPolicy: Equatable {
         let significant = (modifierFlags ?? []).intersection([.command, .option, .control, .shift])
 
         if commandSelector == #selector(NSResponder.insertTabIgnoringFieldEditor(_:)) {
-            textView.insertText("\t", replacementRange: textView.selectedRange())
+            if textView.isEditable {
+                textView.insertText("\t", replacementRange: textView.selectedRange())
+            }
             return true
         }
         if commandSelector == #selector(NSResponder.insertTab(_:)) {
             if significant == .option {
-                textView.insertText("\t", replacementRange: textView.selectedRange())
+                if textView.isEditable {
+                    textView.insertText("\t", replacementRange: textView.selectedRange())
+                }
                 return true
+            }
+            if let formTextView = textView as? FormMultilineTextView {
+                if formTextView.beforeTabTraversal?(formTextView) == true {
+                    return true
+                }
+                if formTextView.plainTabInsertsLiteralTab, significant.isEmpty {
+                    if textView.isEditable {
+                        textView.insertText("\t", replacementRange: textView.selectedRange())
+                    }
+                    return true
+                }
             }
             textView.window?.selectNextKeyView(textView)
             return true
@@ -673,8 +702,105 @@ struct ModalSheetKeyboardPolicy: Equatable {
 }
 
 /// Multi-line form `NSTextView` that traverses the window's key-view loop on Tab / Shift-Tab,
-/// inserts a literal tab on Option-Tab, and defers to active IME marked text.
+/// inserts a literal tab on Option-Tab (when editable), and defers to active IME marked text.
 class FormMultilineTextView: NSTextView {
+    /// Optional hook invoked on plain Tab after the IME marked-text check and before advancing
+    /// focus along the key-view loop. Return `true` to consume Tab (e.g. stepping through macro
+    /// placeholders); return `false` to advance focus to the next key view.
+    var beforeTabTraversal: ((FormMultilineTextView) -> Bool)?
+
+    /// When `true`, an unmodified Tab not consumed by `beforeTabTraversal` inserts a literal tab
+    /// instead of advancing focus. For editors whose content legitimately needs tab characters
+    /// (snippet bodies); Shift-Tab, Control-Tab and Option-Tab keep their form behaviour.
+    var plainTabInsertsLiteralTab = false
+
+    /// Configures a borderless, transparent `NSScrollView` paired with an existing
+    /// `FormMultilineTextView` (or subclass such as `FocusObservableTextView`), enforcing
+    /// viewport width tracking and a caller-supplied accessibility label.
+    static func makeScrollableEditor<TextView: FormMultilineTextView>(
+        textView: TextView,
+        accessibilityLabel: String,
+        initialText: String = "",
+        isEditable: Bool = true,
+        isRichText: Bool = false,
+        fontStyle: DevTypeTextStyle = .callout,
+        fontFamily: DevTypeFontFamily = .system,
+        textContainerInset: NSSize = NSSize(width: 6, height: 6),
+        initialContainerWidth: CGFloat = 400,
+        autohidesScrollers: Bool = true,
+        delegate: NSTextViewDelegate? = nil,
+        beforeTabTraversal: ((FormMultilineTextView) -> Bool)? = nil
+    ) -> (scrollView: NSScrollView, textView: TextView) {
+        let scrollView = NSScrollView()
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.autohidesScrollers = autohidesScrollers
+        scrollView.borderType = .noBorder
+        scrollView.drawsBackground = false
+
+        textView.isEditable = isEditable
+        textView.isSelectable = true
+        textView.isRichText = isRichText
+        textView.dtBindFont(style: fontStyle, family: fontFamily)
+        textView.textColor = DevTypeTheme.textPrimary
+        textView.backgroundColor = .clear
+        textView.insertionPointColor = DevTypeTheme.accentBright
+        textView.string = initialText
+        textView.delegate = delegate
+        textView.textContainerInset = textContainerInset
+        textView.minSize = NSSize(width: 0, height: 0)
+        textView.maxSize = NSSize(
+            width: CGFloat.greatestFiniteMagnitude,
+            height: CGFloat.greatestFiniteMagnitude
+        )
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = [.width]
+        textView.textContainer?.containerSize = NSSize(
+            width: initialContainerWidth,
+            height: CGFloat.greatestFiniteMagnitude
+        )
+        textView.textContainer?.widthTracksTextView = true
+        textView.beforeTabTraversal = beforeTabTraversal
+        textView.setAccessibilityLabel(accessibilityLabel)
+        scrollView.documentView = textView
+
+        return (scrollView, textView)
+    }
+
+    /// Constructs and configures a borderless, transparent `NSScrollView` paired with a new
+    /// `FormMultilineTextView`, enforcing viewport width tracking and a caller-supplied
+    /// accessibility label.
+    static func makeScrollableEditor(
+        accessibilityLabel: String,
+        initialText: String = "",
+        isEditable: Bool = true,
+        isRichText: Bool = false,
+        fontStyle: DevTypeTextStyle = .callout,
+        fontFamily: DevTypeFontFamily = .system,
+        textContainerInset: NSSize = NSSize(width: 6, height: 6),
+        initialContainerWidth: CGFloat = 400,
+        autohidesScrollers: Bool = true,
+        delegate: NSTextViewDelegate? = nil,
+        beforeTabTraversal: ((FormMultilineTextView) -> Bool)? = nil
+    ) -> (scrollView: NSScrollView, textView: FormMultilineTextView) {
+        makeScrollableEditor(
+            textView: FormMultilineTextView(),
+            accessibilityLabel: accessibilityLabel,
+            initialText: initialText,
+            isEditable: isEditable,
+            isRichText: isRichText,
+            fontStyle: fontStyle,
+            fontFamily: fontFamily,
+            textContainerInset: textContainerInset,
+            initialContainerWidth: initialContainerWidth,
+            autohidesScrollers: autohidesScrollers,
+            delegate: delegate,
+            beforeTabTraversal: beforeTabTraversal
+        )
+    }
+
     override func insertTab(_ sender: Any?) {
         if ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(
             #selector(NSResponder.insertTab(_:)),
@@ -1001,6 +1127,209 @@ final class ModalSheetPresenter {
         guard host.firstResponder !== responder else { return }
         if let view = responder as? NSView {
             guard view.window === host else { return }
+        }
+        host.makeFirstResponder(responder)
+    }
+}
+
+/// Reusable coordinator for `NSPopover` keyboard focus lifecycle.
+///
+/// Weakly captures the host window and its `firstResponder` on open, focuses the popover's first
+/// eligible control when shown, and restores the captured host responder on close unless the
+/// close was explicitly marked as a window handoff (such as opening Preferences).
+final class PopoverFocusPresenter: NSObject, NSPopoverDelegate {
+    private final class Session {
+        let popover: NSPopover
+        let contentViewController: NSViewController
+        let focusCandidates: () -> [NSView]
+        weak var hostWindow: NSWindow?
+        weak var previousFirstResponder: NSResponder?
+        let hostWasVisibleAtPresent: Bool
+        var suppressFocusReturn = false
+        let onDidClose: (() -> Void)?
+
+        init(
+            popover: NSPopover,
+            contentViewController: NSViewController,
+            focusCandidates: @escaping () -> [NSView],
+            hostWindow: NSWindow?,
+            previousFirstResponder: NSResponder?,
+            hostWasVisibleAtPresent: Bool,
+            onDidClose: (() -> Void)?
+        ) {
+            self.popover = popover
+            self.contentViewController = contentViewController
+            self.focusCandidates = focusCandidates
+            self.hostWindow = hostWindow
+            self.previousFirstResponder = previousFirstResponder
+            self.hostWasVisibleAtPresent = hostWasVisibleAtPresent
+            self.onDidClose = onDidClose
+        }
+    }
+
+    private var activeSession: Session?
+
+    var isOpen: Bool { activeSession != nil }
+    var isShown: Bool { activeSession?.popover.isShown == true }
+    var activeContentViewController: NSViewController? { activeSession?.contentViewController }
+    var activePopover: NSPopover? { activeSession?.popover }
+
+    /// Presents `contentViewController` inside an `NSPopover` anchored to `positioningView`.
+    ///
+    /// Captures the host window's `firstResponder` (falling back to `fallbackResponder` when the
+    /// host window has no focused control), focuses the first eligible control returned by
+    /// `focusCandidates`, and restores the captured host responder on close unless
+    /// `close(handoffToAnotherWindow: true)` is called.
+    @discardableResult
+    func present(
+        contentViewController: NSViewController,
+        relativeTo positioningView: NSView,
+        preferredEdge: NSRectEdge = .maxY,
+        behavior: NSPopover.Behavior = .transient,
+        animates: Bool = !DevTypeAccessibility.reduceMotion,
+        fallbackResponder: NSResponder? = nil,
+        focusCandidates: @escaping () -> [NSView],
+        onDidClose: (() -> Void)? = nil
+    ) -> NSPopover {
+        if activeSession != nil {
+            close(handoffToAnotherWindow: true)
+        }
+
+        let popover = NSPopover()
+        popover.behavior = behavior
+        popover.delegate = self
+        popover.animates = animates
+        popover.contentViewController = contentViewController
+
+        let hostWindow = positioningView.window
+        let captured = ModalSheetPresenter.captureFirstResponder(from: hostWindow)
+        let previousResponder: NSResponder?
+        if let captured, captured !== hostWindow {
+            previousResponder = captured
+        } else {
+            previousResponder = fallbackResponder ?? captured
+        }
+
+        let session = Session(
+            popover: popover,
+            contentViewController: contentViewController,
+            focusCandidates: focusCandidates,
+            hostWindow: hostWindow,
+            previousFirstResponder: previousResponder,
+            hostWasVisibleAtPresent: hostWindow?.isVisible ?? false,
+            onDidClose: onDidClose
+        )
+        activeSession = session
+
+        if positioningView.window != nil {
+            popover.show(
+                relativeTo: positioningView.bounds,
+                of: positioningView,
+                preferredEdge: preferredEdge
+            )
+            _ = focusInitialControl(in: session)
+        }
+        return popover
+    }
+
+    /// Closes the active popover, restoring the captured host responder unless
+    /// `handoffToAnotherWindow` is `true`.
+    func close(handoffToAnotherWindow: Bool = false) {
+        guard let session = activeSession else { return }
+        session.suppressFocusReturn = handoffToAnotherWindow
+        finishSession(session, closePopover: true)
+    }
+
+    func popoverDidShow(_ notification: Notification) {
+        guard let session = activeSession else { return }
+        if let shownPopover = notification.object as? NSPopover,
+           shownPopover !== session.popover {
+            return
+        }
+        focusInitialControlIfNeeded(in: session)
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        guard let session = activeSession else { return }
+        if let closingPopover = notification.object as? NSPopover,
+           closingPopover !== session.popover {
+            return
+        }
+        finishSession(session, closePopover: false)
+    }
+
+    @discardableResult
+    private func focusInitialControl(in session: Session) -> Bool {
+        let candidates = session.focusCandidates()
+        guard let popoverWindow = session.contentViewController.view.window else { return false }
+        for candidate in candidates {
+            guard candidate.window === popoverWindow else { continue }
+            guard KeyViewLoopCoordinator.isEligible(candidate) else { continue }
+            if popoverWindow.makeFirstResponder(candidate) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func focusInitialControlIfNeeded(in session: Session) {
+        let candidates = session.focusCandidates()
+        guard let popoverWindow = session.contentViewController.view.window else { return }
+        if let current = ModalSheetPresenter.captureFirstResponder(from: popoverWindow) as? NSView,
+           candidates.contains(where: { $0 === current }),
+           KeyViewLoopCoordinator.isEligible(current) {
+            return
+        }
+        _ = focusInitialControl(in: session)
+    }
+
+    private func finishSession(_ session: Session, closePopover: Bool) {
+        if activeSession === session {
+            activeSession = nil
+        }
+        session.popover.delegate = nil
+
+        let hostWindow = session.hostWindow
+        let previousResponder = session.previousFirstResponder
+        let hostWasVisibleAtPresent = session.hostWasVisibleAtPresent
+        let suppressFocusReturn = session.suppressFocusReturn
+        let onDidClose = session.onDidClose
+        let controller = session.contentViewController
+
+        if closePopover, session.popover.isShown {
+            session.popover.performClose(nil)
+        }
+        session.popover.contentViewController = nil
+
+        if !suppressFocusReturn {
+            restoreHostFocus(
+                previousResponder,
+                in: hostWindow,
+                hostWasVisibleAtPresent: hostWasVisibleAtPresent
+            )
+        }
+
+        onDidClose?()
+
+        // Hold the content view controller for one runloop turn so closures owned by it do not
+        // deallocate while their own body is still executing.
+        DispatchQueue.main.async { _ = controller }
+    }
+
+    private func restoreHostFocus(
+        _ responder: NSResponder?,
+        in host: NSWindow?,
+        hostWasVisibleAtPresent: Bool
+    ) {
+        guard let host, let responder else { return }
+        if hostWasVisibleAtPresent && !host.isVisible {
+            return
+        }
+        guard host.attachedSheet == nil else { return }
+        guard host.firstResponder !== responder else { return }
+        if let view = responder as? NSView {
+            guard view.window === host else { return }
+            guard KeyViewLoopCoordinator.isEligible(view) else { return }
         }
         host.makeFirstResponder(responder)
     }

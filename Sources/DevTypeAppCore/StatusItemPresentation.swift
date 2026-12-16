@@ -20,9 +20,15 @@ struct EngineDisplayPresentation: Equatable {
         snapshot: PermissionSnapshot,
         urgentInject: Bool,
         injectIssueIsSafeRefusal: Bool = false,
+        isFrontmostAppMuted: Bool = false,
         loc: LocalizationManager = .shared
     ) {
-        statusName = Self.statusName(for: display, urgentInject: urgentInject, loc: loc)
+        statusName = Self.statusName(
+            for: display,
+            urgentInject: urgentInject,
+            isFrontmostAppMuted: isFrontmostAppMuted,
+            loc: loc
+        )
         let permissionCopy = PermissionCopy.localized(using: loc)
 
         switch display {
@@ -58,6 +64,8 @@ struct EngineDisplayPresentation: Equatable {
                     "status.tooltip.degraded",
                     permissionCopy.missingCapabilitiesSummary(snapshot)
                 )
+            } else if isFrontmostAppMuted {
+                toolTip = loc.s("status.tooltip.muted")
             } else {
                 toolTip = loc.s("status.tooltip.active")
             }
@@ -67,11 +75,12 @@ struct EngineDisplayPresentation: Equatable {
     static func statusName(
         for display: EngineDisplayStatus,
         urgentInject: Bool,
+        isFrontmostAppMuted: Bool = false,
         loc: LocalizationManager = .shared
     ) -> String {
         if urgentInject, display == .active { return loc.s("status.injectIssue") }
         switch display {
-        case .active: return loc.s("status.active")
+        case .active: return loc.s(isFrontmostAppMuted ? "status.muted" : "status.active")
         case .secure: return loc.s("status.secure")
         case .paused: return loc.s("status.paused")
         case .needsPermissions: return loc.s("status.needsPermissions")
@@ -101,7 +110,8 @@ struct StatusItemPresentation {
         display: EngineDisplayStatus,
         snapshot: PermissionSnapshot,
         isSecureInputActive: Bool,
-        isSpeaking: Bool = false,
+        speechState: SpeechPlaybackState = .idle,
+        isFrontmostAppMuted: Bool = false,
         urgentInject: Bool,
         libraryUnhealthy: Bool,
         vaultUnhealthy: Bool = false,
@@ -112,20 +122,31 @@ struct StatusItemPresentation {
         loc: LocalizationManager = .shared
     ) {
         let urgent = urgentInject || snapshot.isDegradedInject
+        let isMutedActive = display == .active && !urgent && isFrontmostAppMuted
         let enginePresentation = EngineDisplayPresentation(
             display: display,
             snapshot: snapshot,
             urgentInject: urgentInject,
             injectIssueIsSafeRefusal: injectIssueIsSafeRefusal,
+            isFrontmostAppMuted: isMutedActive,
             loc: loc
         )
         statusName = enginePresentation.statusName
-        statusColor = Self.statusColor(for: display, urgent: urgent)
-        headerStatusName = isSpeaking ? loc.s("status.speaking") : statusName
-        headerStatusColor = isSpeaking ? DevTypeTheme.statusBlue : statusColor
+        statusColor = Self.statusColor(for: display, urgent: urgent, isFrontmostAppMuted: isMutedActive)
+        switch speechState {
+        case .idle:
+            headerStatusName = statusName
+            headerStatusColor = statusColor
+        case .speaking:
+            headerStatusName = loc.s("status.speaking")
+            headerStatusColor = DevTypeTheme.statusBlue
+        case .paused:
+            headerStatusName = loc.s("status.paused")
+            headerStatusColor = DevTypeTheme.statusGray
+        }
         needsAttention = display.requiresAction || urgent
         offersCopySecret = isSecureInputActive
-        offersStopSpeaking = !isSecureInputActive && isSpeaking
+        offersStopSpeaking = !isSecureInputActive && speechState.isActive
         accessibilityLabel = loc.s("ax.status.item")
 
         if offersCopySecret {
@@ -148,10 +169,15 @@ struct StatusItemPresentation {
                 : help
         } else if offersStopSpeaking {
             let action = loc.s("menu.stopSpeaking")
+            let isPaused = speechState == .paused
+            let symbolName = isPaused ? "pause.circle" : "speaker.wave.2.fill"
             title = " \(action)"
-            image = DevTypeTheme.menuIcon("speaker.wave.2.fill", description: action)
+            image = DevTypeTheme.menuIcon(symbolName, description: action)
                 ?? DevTypeTheme.statusItemImage(badge: nil, highlighted: highlighted, accessibilityLabel: action)
-            let help = loc.s("status.speaking.stopHelp", action)
+            let help = loc.s(
+                isPaused ? "status.speaking.pausedStopHelp" : "status.speaking.stopHelp",
+                action
+            )
             let showsSeparateDiagnosis = needsAttention && enginePresentation.toolTip != help
             toolTip = showsSeparateDiagnosis ? "\(help)\n\(enginePresentation.toolTip)" : help
             accessibilityValue = action
@@ -159,8 +185,8 @@ struct StatusItemPresentation {
                 ? "\(help) \(statusName). \(enginePresentation.toolTip)"
                 : help
         } else {
-            let kind = Self.statusKind(for: display)
-            let quiet = display == .active && !urgent && !vaultUnhealthy
+            let kind = Self.statusKind(for: display, isFrontmostAppMuted: isMutedActive)
+            let quiet = display == .active && !urgent && !vaultUnhealthy && !isMutedActive
             let badge: (EngineDisplayStatusKind, NSColor)?
             if quiet {
                 badge = nil
@@ -199,10 +225,15 @@ struct StatusItemPresentation {
         button.setAccessibilityHelp(accessibilityHelp)
     }
 
-    private static func statusColor(for display: EngineDisplayStatus, urgent: Bool) -> NSColor {
+    private static func statusColor(
+        for display: EngineDisplayStatus,
+        urgent: Bool,
+        isFrontmostAppMuted: Bool = false
+    ) -> NSColor {
         switch display {
         case .active:
-            return urgent ? DevTypeTheme.statusOrange : DevTypeTheme.statusGreen
+            if urgent { return DevTypeTheme.statusOrange }
+            return isFrontmostAppMuted ? DevTypeTheme.statusGray : DevTypeTheme.statusGreen
         case .secure:
             return DevTypeTheme.statusBlue
         case .paused:
@@ -216,9 +247,12 @@ struct StatusItemPresentation {
     /// These three helpers add the non-colour channels: a glyph stamped into the
     /// badge, a localized name spoken by VoiceOver, and an optional text title
     /// beside the icon.
-    private static func statusKind(for display: EngineDisplayStatus) -> EngineDisplayStatusKind {
+    private static func statusKind(
+        for display: EngineDisplayStatus,
+        isFrontmostAppMuted: Bool = false
+    ) -> EngineDisplayStatusKind {
         switch display {
-        case .active: return .active
+        case .active: return isFrontmostAppMuted ? .muted : .active
         case .secure: return .secure
         case .paused: return .paused
         case .needsPermissions: return .needsPermissions
@@ -233,37 +267,40 @@ struct StatusItemPresentation {
 struct StatusItemContext {
     private(set) var menuIsOpen = false
     private(set) var offersCopySecret = false
-    private(set) var isSpeaking = false
+    private(set) var speechState: SpeechPlaybackState = .idle
 
     /// Copy Secret retains priority over Stop Speaking when Secure Input is active.
     var offersStopSpeaking: Bool {
-        !offersCopySecret && isSpeaking
+        !offersCopySecret && speechState.isActive
     }
 
-    mutating func refresh(secureInputActive: Bool, isSpeaking: Bool = false) {
+    mutating func refresh(secureInputActive: Bool, speechState: SpeechPlaybackState = .idle) {
         offersCopySecret = secureInputActive || (menuIsOpen && offersCopySecret)
-        self.isSpeaking = isSpeaking
+        self.speechState = speechState
     }
 
-    mutating func openMenu(secureInputActive: Bool, isSpeaking: Bool = false) {
+    mutating func openMenu(secureInputActive: Bool, speechState: SpeechPlaybackState = .idle) {
         menuIsOpen = true
-        refresh(secureInputActive: secureInputActive, isSpeaking: isSpeaking)
+        refresh(secureInputActive: secureInputActive, speechState: speechState)
     }
 
-    mutating func closeMenu(secureInputActive: Bool, isSpeaking: Bool = false) {
+    mutating func closeMenu(secureInputActive: Bool, speechState: SpeechPlaybackState = .idle) {
         menuIsOpen = false
-        refresh(secureInputActive: secureInputActive, isSpeaking: isSpeaking)
+        refresh(secureInputActive: secureInputActive, speechState: speechState)
     }
 }
 
 /// Dispatch the status button's native action before mouse-up can change field focus.
 /// A secondary click always preserves access to settings, diagnostics, and the full menu.
 final class StatusItemInteraction: NSObject {
+    private weak var button: NSButton?
     private let offersCopySecret: () -> Bool
     private let offersStopSpeaking: () -> Bool
     private let openSearchSecrets: () -> Void
     private let stopSpeaking: () -> Void
     private let openMenu: (NSButton) -> Void
+    private let canOpenMenu: () -> Bool
+    private let loc: LocalizationManager
     private var lastClickEvent: NSEvent?
 
     init(
@@ -272,17 +309,48 @@ final class StatusItemInteraction: NSObject {
         offersStopSpeaking: @escaping () -> Bool = { false },
         openSearchSecrets: @escaping () -> Void,
         stopSpeaking: @escaping () -> Void = {},
-        openMenu: @escaping (NSButton) -> Void
+        openMenu: @escaping (NSButton) -> Void,
+        canOpenMenu: @escaping () -> Bool = { true },
+        loc: LocalizationManager = .shared
     ) {
+        self.button = button
         self.offersCopySecret = offersCopySecret
         self.offersStopSpeaking = offersStopSpeaking
         self.openSearchSecrets = openSearchSecrets
         self.stopSpeaking = stopSpeaking
         self.openMenu = openMenu
+        self.canOpenMenu = canOpenMenu
+        self.loc = loc
         super.init()
         button.target = self
         button.action = #selector(activate(_:))
         button.sendAction(on: [.leftMouseDown, .rightMouseUp])
+        refreshAccessibilityActions()
+    }
+
+    func refreshAccessibilityActions() {
+        assertMainThread()
+        guard let button else { return }
+        let openMenuAction = NSAccessibilityCustomAction(name: loc.s("ax.status.item.openMenu")) { [weak self, weak button] in
+            guard let self, let button else { return false }
+            return self.showMenu(from: button)
+        }
+        button.setAccessibilityCustomActions([openMenuAction])
+    }
+
+    @discardableResult
+    func showMenu() -> Bool {
+        assertMainThread()
+        guard let button else { return false }
+        return showMenu(from: button)
+    }
+
+    @discardableResult
+    func showMenu(from sender: NSButton) -> Bool {
+        assertMainThread()
+        guard canOpenMenu() else { return false }
+        openMenu(sender)
+        return true
     }
 
     @objc private func activate(_ sender: NSButton) {
@@ -307,7 +375,7 @@ final class StatusItemInteraction: NSObject {
         } else if !secondaryClick && offersStopSpeaking() {
             stopSpeaking()
         } else {
-            openMenu(sender)
+            showMenu(from: sender)
         }
     }
 }

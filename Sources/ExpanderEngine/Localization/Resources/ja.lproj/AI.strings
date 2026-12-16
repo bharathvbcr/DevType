@@ -11,6 +11,7 @@
 "ai.availability.notEnabled" = "システム設定で Apple Intelligence をオンにしてください";
 "ai.availability.modelNotReady" = "オンデバイスモデルをダウンロード中か、まだ準備できていません";
 "ai.availability.localServerUnreachable" = "ローカル LLM サーバーに接続できません — localhost で Ollama または LM Studio を起動してください";
+"ai.availability.localServerStillChecking" = "ローカル LLM サーバーを確認しています — しばらくしてからもう一度お試しください";
 "ai.availability.localEndpointInvalid" = "ローカル LLM エンドポイントは localhost、127.0.0.1、または [::1] の HTTP/HTTPS である必要があります";
 "ai.alert.disabled.title" = "AI はオフです";
 "ai.alert.disabled.message" = "環境設定 → AI でオンデバイス AI 変換をオンにしてください。";

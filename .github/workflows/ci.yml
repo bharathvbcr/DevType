@@ -151,15 +151,57 @@ jobs:
       - name: Swift lint and format
         run: ./Scripts/ci-swift-lint.sh
 
+  benchmark-pr:
+    name: Release benchmarks (macOS 26, PR fast gate)
+    runs-on: macos-26
+    timeout-minutes: 15
+    # Fast hot-path release gate on every pull request (no label required). Compiles
+    # DevTypeBenchmarkTests in pure release mode without -DDEBUG and applies a bounded single
+    # retry for individual failing metrics to filter runner jitter.
+    # Advisory until .github/workflows/calibrate-benchmarks.yml has landed recorded hosted
+    # macos-26 measurements in docs/benchmarks/hosted-macos-26-baseline.json: the report and
+    # step summary publish, but a failure does not fail the workflow.
+    continue-on-error: true
+    if: github.event_name == 'pull_request'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Toolchain and build cache
+        uses: ./.github/actions/swift-build-cache
+        with:
+          runner: macos-26
+
+      - name: Run fast PR release benchmark gate
+        run: >-
+          python3 ./Scripts/run-benchmark-gate.py
+          --tier pr
+          --baseline docs/benchmarks/hosted-macos-26-baseline.json
+          --output .build/benchmark-report-pr.json
+          --strict-new
+          --max-retries 1
+          --markdown-summary "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload PR benchmark report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: benchmark-report-macos-26-pr
+          path: .build/benchmark-report-pr.json
+          retention-days: 30
+          if-no-files-found: warn
+
   benchmark:
-    name: Release benchmarks (macOS 26, advisory)
+    name: Release benchmarks (macOS 26, full gate)
     runs-on: macos-26
     timeout-minutes: 30
-    # Advisory until a hosted-runner baseline exists. docs/benchmarks/release-baseline.json
-    # holds local Apple Silicon numbers, and hosted runners share cores and throttle, so a
-    # 2x-over-baseline reading here is not evidence of a regression. The report and step
-    # summary still publish; the blocking gate is DEVTYPE_BENCH=1 ./Scripts/ci-local.sh.
-    # release.yml calls this workflow, so a blocking job here would also hold releases.
+    # Full 11-suite release benchmark gate on main pushes, release workflow_call, manual
+    # dispatch, and pull requests carrying the run-benchmarks label. Advisory (like
+    # benchmark-pr) until calibrate-benchmarks.yml has landed recorded hosted measurements;
+    # release.yml calls this workflow, so failing here would also hold releases. The blocking
+    # gate meanwhile is DEVTYPE_BENCH=1 ./Scripts/ci-local.sh against release-baseline.json.
     continue-on-error: true
     if: >-
       github.event_name == 'workflow_call' ||
@@ -177,14 +219,14 @@ jobs:
         with:
           runner: macos-26
 
-      - name: Run release benchmarks
-        run: ./Scripts/run-benchmarks.sh --output .build/benchmark-report.json
-
-      - name: Compare against committed baseline
+      - name: Run full release benchmark gate
         run: >-
-          python3 ./Scripts/check-benchmark-baseline.py
-          --baseline docs/benchmarks/release-baseline.json
-          --current .build/benchmark-report.json
+          python3 ./Scripts/run-benchmark-gate.py
+          --tier full
+          --baseline docs/benchmarks/hosted-macos-26-baseline.json
+          --output .build/benchmark-report.json
+          --strict-new
+          --max-retries 1
           --markdown-summary "${GITHUB_STEP_SUMMARY}"
 
       - name: Upload benchmark report
@@ -195,3 +237,102 @@ jobs:
           path: .build/benchmark-report.json
           retention-days: 30
           if-no-files-found: warn
+
+  markdown-eval:
+    name: Markdown conformance scorecard
+    runs-on: macos-14
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Toolchain and build cache
+        uses: ./.github/actions/swift-build-cache
+        with:
+          runner: macos-14
+
+      - name: Build MarkdownEvalHarness
+        run: swift build -c debug --product MarkdownEvalHarness
+
+      - name: Run Markdown conformance harness
+        run: |
+          BIN="$(swift build -c debug --show-bin-path)/MarkdownEvalHarness"
+          "${BIN}" \
+            --baseline Eval/markdown-baseline.json \
+            --docs-dir docs \
+            --json-out .build/markdown-eval-scorecard.json \
+            --markdown-out .build/markdown-eval-scorecard.md
+
+      - name: Publish scorecard to step summary
+        if: always()
+        run: |
+          if [[ -f .build/markdown-eval-scorecard.md ]]; then
+            cat .build/markdown-eval-scorecard.md >> "${GITHUB_STEP_SUMMARY}"
+          fi
+
+      - name: Upload Markdown conformance scorecard
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: markdown-eval-scorecard
+          path: |
+            .build/markdown-eval-scorecard.json
+            .build/markdown-eval-scorecard.md
+          retention-days: 30
+          if-no-files-found: warn
+
+  resource-metrics-filter:
+    name: Detect runtime paths for XCTMetric
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      should_run: ${{ steps.filter.outputs.should_run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Check modified runtime paths
+        id: filter
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          changed="$(git diff --name-only "${BASE_SHA}...${HEAD_SHA}")"
+          should_run="false"
+          while IFS= read -r path; do
+            case "${path}" in
+              Sources/*|Tests/*|ResourceMetrics.xctestplan|Scripts/run-resource-metrics.sh|Scripts/extract-xctmetrics.py)
+                should_run="true"
+                break
+                ;;
+            esac
+          done <<< "${changed}"
+          echo "should_run=${should_run}" >> "${GITHUB_OUTPUT}"
+
+  resource-metrics:
+    needs: [resource-metrics-filter]
+    if: >-
+      always() &&
+      (
+        github.event_name == 'workflow_call' ||
+        github.event_name == 'workflow_dispatch' ||
+        (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+        (
+          github.event_name == 'pull_request' &&
+          needs.resource-metrics-filter.result == 'success' &&
+          needs.resource-metrics-filter.outputs.should_run == 'true'
+        )
+      )
+    uses: ./.github/workflows/resource-metrics.yml
+    # Advisory from CI: a reusable-workflow caller job cannot carry continue-on-error, so
+    # CI asks resource-metrics.yml not to enforce the tightened ceilings until macos-14
+    # trend artifacts back them. The weekly schedule and manual dispatch still enforce.
+    with:
+      enforce_baselines: false
+    permissions:
+      contents: read

@@ -32,6 +32,32 @@ final class SecretManagementTests: XCTestCase {
         _ = NSApplication.shared
     }
 
+    /// A temporary `.devtype` package whose `secrets.syncvault` is unlocked in this session, for
+    /// asserting that Lock Now also forgets cached sync-vault passphrases.
+    private func unlockedSyncVaultPackage(defaults: UserDefaults) throws -> URL {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let pkg = LibraryPackage.packageURL(in: directory)
+        try LibraryPackage.ensurePackageStructure(at: pkg)
+        let secretStore = SecretStore(backing: InMemorySecretBackingStore())
+        let snippetStore = SnippetStore(
+            location: .init(fileURL: LibraryPackage.snippetsFileURL(in: pkg), expectsExistingLibrary: false),
+            deviceDefaults: defaults,
+            localSupportDirectory: directory,
+            watcherFactory: { _ in nil },
+            secretStore: secretStore
+        )
+        _ = try SecretSyncVault.enableSync(
+            in: pkg,
+            passphrase: "lock-now-sync-passphrase",
+            snippetStore: snippetStore,
+            secretStore: secretStore,
+            iterations: SecretSyncVault.minimumIterations
+        )
+        XCTAssertTrue(SecretSyncVault.isUnlocked(for: pkg))
+        return pkg
+    }
+
     private func store(secrets: [SecretModel] = [], snippets: [SnippetModel] = []) throws -> SnippetStore {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -907,12 +933,13 @@ final class SecretManagementTests: XCTestCase {
             manager.vaultSyncDetailsButtonForTesting,
             "Tab order must visit vaultSyncBar controls after the lock status pill"
         )
+        // The in-memory store reports vault sync unprovisioned, so the switch is disabled and
+        // (PR #302: KeyViewLoop skips disabled controls) left out of the Tab loop with its stale
+        // link cleared; Tab goes from the sync details button straight to the banner action.
+        XCTAssertFalse(manager.isVaultSyncToggleEnabledForTesting)
+        XCTAssertNil(manager.vaultSyncSwitchForTesting.nextKeyView)
         XCTAssertEqual(
             manager.vaultSyncDetailsButtonForTesting.nextKeyView,
-            manager.vaultSyncSwitchForTesting
-        )
-        XCTAssertEqual(
-            manager.vaultSyncSwitchForTesting.nextKeyView,
             manager.enableProtectionButtonForTesting,
             "Visible banner action button must sit in the key view loop after vaultSyncBar"
         )
@@ -1181,13 +1208,13 @@ final class SecretManagementTests: XCTestCase {
             var revealAttempts = 0
             let coordinator = SecretAccessCoordinator(
                 gate: BiometricGate(authenticator: StubBiometricAuthenticator()),
-                offerKeychainUnlock: { retry in
+                offerKeychainUnlock: { completion in
                     unlockCalls += 1
-                    retry()
+                    completion(.recovered)
                 },
-                offerSecretMigration: { snippet, pendingCount, retry in
+                offerSecretMigration: { snippet, pendingCount, completion in
                     migrationCalls.append((snippet.id, pendingCount))
-                    retry()
+                    completion(.recovered)
                 }
             )
             let editor = SecretEditorController(
@@ -1244,9 +1271,9 @@ final class SecretManagementTests: XCTestCase {
                 unlockResolveCalls += 1
                 completion(unlockResolveCalls == 1 ? .failure(.keychainLocked) : .success(.secret("unlocked-token")))
             },
-            offerKeychainUnlock: { retry in
+            offerKeychainUnlock: { completion in
                 unlockAttempts += 1
-                retry()
+                completion(.recovered)
             }
         )
         let delegate = AppDelegate()
@@ -1270,9 +1297,9 @@ final class SecretManagementTests: XCTestCase {
                         : .success(.secret("migrated-token"))
                 )
             },
-            offerSecretMigration: { snippet, pendingCount, retry in
+            offerSecretMigration: { snippet, pendingCount, completion in
                 migrationAttempts.append((snippet.id, pendingCount))
-                retry()
+                completion(.recovered)
             }
         )
         delegate.secretAccessCoordinator = migrationCoordinator
@@ -1291,6 +1318,156 @@ final class SecretManagementTests: XCTestCase {
         XCTAssertFalse(freshCoordinator.hasConfiguredRecovery)
         freshDelegate.bindSecretAccessCoordinator()
         XCTAssertTrue(freshCoordinator.hasConfiguredRecovery)
+    }
+
+    func testSecretAccessCoordinatorInvokesCompletionOnceOnCancelFailAndBoundedRetry() {
+        let secret = SecretModel(title: "Deploy token").snippetAdapter
+        let recoverableFailures: [SecretMenuFlow.ResolveFailure] = [
+            .keychainLocked,
+            .migrationRequired(pendingCount: 2)
+        ]
+
+        for failure in recoverableFailures {
+            // Cancelled recovery -> completes once with .authenticationCancelled, no retry.
+            var cancelResolveCalls = 0
+            var cancelCompletions: [Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>] = []
+            let cancelCoordinator = SecretAccessCoordinator(
+                gate: BiometricGate(authenticator: StubBiometricAuthenticator()),
+                resolver: { _, _, _, _, _, completion in
+                    cancelResolveCalls += 1
+                    completion(.failure(failure))
+                },
+                offerKeychainUnlock: { completion in
+                    completion(.cancelled)
+                    completion(.cancelled)
+                },
+                offerSecretMigration: { _, _, completion in
+                    completion(.cancelled)
+                    completion(.cancelled)
+                }
+            )
+            cancelCoordinator.resolve(secret) { cancelCompletions.append($0) }
+            XCTAssertEqual(cancelResolveCalls, 1)
+            XCTAssertEqual(cancelCompletions, [.failure(.authenticationCancelled)])
+
+            // Failed recovery -> completes once with the original failure, no retry.
+            var failResolveCalls = 0
+            var failCompletions: [Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>] = []
+            let failCoordinator = SecretAccessCoordinator(
+                gate: BiometricGate(authenticator: StubBiometricAuthenticator()),
+                resolver: { _, _, _, _, _, completion in
+                    failResolveCalls += 1
+                    completion(.failure(failure))
+                },
+                offerKeychainUnlock: { completion in
+                    completion(.failed)
+                    completion(.failed)
+                },
+                offerSecretMigration: { _, _, completion in
+                    completion(.failed)
+                    completion(.failed)
+                }
+            )
+            failCoordinator.resolve(secret) { failCompletions.append($0) }
+            XCTAssertEqual(failResolveCalls, 1)
+            XCTAssertEqual(failCompletions, [.failure(failure)])
+
+            // Recovered but retry still fails -> retries at most once, completes once with failure.
+            var retryResolveCalls = 0
+            var retryCompletions: [Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>] = []
+            let retryCoordinator = SecretAccessCoordinator(
+                gate: BiometricGate(authenticator: StubBiometricAuthenticator()),
+                resolver: { _, _, _, _, _, completion in
+                    retryResolveCalls += 1
+                    completion(.failure(failure))
+                },
+                offerKeychainUnlock: { completion in
+                    completion(.recovered)
+                },
+                offerSecretMigration: { _, _, completion in
+                    completion(.recovered)
+                }
+            )
+            retryCoordinator.resolve(secret) { retryCompletions.append($0) }
+            XCTAssertEqual(retryResolveCalls, 2)
+            XCTAssertEqual(retryCompletions, [.failure(failure)])
+        }
+    }
+
+    func testCopyToClipboardAndExpandFromSearchShowSingleToastOnFailureAndNoneOnCancel() {
+        defer {
+            ToastPanel.showObserverForTesting = nil
+            ToastPanel.dismiss()
+            DevTypeAlert.presenterOverride = nil
+        }
+
+        let loc = LocalizationManager.shared
+        let secret = SecretModel(title: "Deploy token").snippetAdapter
+        let cases: [(SecretMenuFlow.ResolveFailure, String)] = [
+            (.keychainLocked, loc.s("secret.keychainLocked.stillLocked")),
+            (.migrationRequired(pendingCount: 2), loc.s("secret.migrate.declined.toast", secret.displayTitle))
+        ]
+
+        for (failure, expectedMessage) in cases {
+            // 1. Recovery .failed -> exactly 1 toast on copyToClipboard and 1 toast on expandFromSearch.
+            let failDelegate = AppDelegate()
+            failDelegate.secretAccessCoordinator = SecretAccessCoordinator(
+                gate: BiometricGate(authenticator: StubBiometricAuthenticator()),
+                resolver: { _, _, _, _, _, completion in
+                    completion(.failure(failure))
+                },
+                offerKeychainUnlock: { completion in
+                    completion(.failed)
+                },
+                offerSecretMigration: { _, _, completion in
+                    completion(.failed)
+                }
+            )
+
+            var copyFailToasts: [String] = []
+            ToastPanel.showObserverForTesting = { message, _, _, _ in
+                copyFailToasts.append(message)
+            }
+            failDelegate.copyToClipboard(secret)
+            XCTAssertEqual(copyFailToasts, [expectedMessage])
+
+            var searchFailToasts: [String] = []
+            ToastPanel.showObserverForTesting = { message, _, _, _ in
+                searchFailToasts.append(message)
+            }
+            failDelegate.expandFromSearch(secret, sourceApp: nil)
+            XCTAssertEqual(searchFailToasts, [expectedMessage])
+
+            // 2. Recovery .cancelled -> 0 toasts on copyToClipboard and 0 toasts on expandFromSearch.
+            let cancelDelegate = AppDelegate()
+            DevTypeAlert.presenterOverride = { _, _, _, _, _, handler in
+                handler?(1) // Cancel button
+            }
+            cancelDelegate.secretAccessCoordinator = SecretAccessCoordinator(
+                gate: BiometricGate(authenticator: StubBiometricAuthenticator()),
+                resolver: { _, _, _, _, _, completion in
+                    completion(.failure(failure))
+                },
+                offerKeychainUnlock: { [weak cancelDelegate] completion in
+                    cancelDelegate?.offerKeychainUnlock(completion: completion)
+                },
+                offerSecretMigration: { [weak cancelDelegate] snippet, pendingCount, completion in
+                    cancelDelegate?.offerSecretMigration(
+                        for: snippet,
+                        pendingCount: pendingCount,
+                        completion: completion
+                    )
+                }
+            )
+
+            var cancelToasts: [String] = []
+            ToastPanel.showObserverForTesting = { message, _, _, _ in
+                cancelToasts.append(message)
+            }
+            cancelDelegate.copyToClipboard(secret)
+            cancelDelegate.expandFromSearch(secret, sourceApp: nil)
+            XCTAssertTrue(cancelToasts.isEmpty)
+        }
     }
 
     /// A failure that survives `SecretAccessCoordinator`'s single recovery attempt maps to the
@@ -1564,6 +1741,483 @@ final class SecretManagementTests: XCTestCase {
         XCTAssertTrue(saveButton.isEnabled)
         XCTAssertEqual(saveButton.title, loc.s("secrets.save"))
         XCTAssertTrue(savingStatusStack.isHidden)
+    }
+
+    func testSecretEditorPreservesNameAndTagsFocusDuringTouchIDLock() throws {
+        let suite = "SecretManagementTests.lockFocus.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let stub = StubBiometricAuthenticator(availability: .biometry("Touch ID"), outcomes: [.authorized, .authorized])
+        let gate = BiometricGate(authenticator: stub, defaults: defaults)
+        let coordinator = SecretAccessCoordinator(gate: gate)
+
+        let secret = SecretModel(title: "Deploy Token", tags: ["prod"])
+        let editor = SecretEditorController(
+            existing: secret,
+            store: try store(secrets: [secret]),
+            resources: Values().access,
+            revealStoredValue: { _, completion in
+                gate.authorize(reason: "reveal") { _ in
+                    completion(.success(.secret("synthetic-stored-secret")))
+                }
+            },
+            announce: { _, _ in },
+            secretAccessCoordinator: coordinator,
+            onDismiss: {}
+        )
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: SecretEditorSheet.panelSize),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentViewController = editor
+        defer { window.close() }
+        _ = editor.view
+
+        func isFocused(_ field: NSTextField) -> Bool {
+            window.firstResponder === field || window.firstResponder === field.currentEditor()
+        }
+
+        // Reveal secret, then focus nameField and trigger Touch ID lock.
+        try revealButton(editor).performClick(nil)
+        XCTAssertEqual(editor.revealedField.stringValue, "synthetic-stored-secret")
+        XCTAssertTrue(window.makeFirstResponder(editor.nameField))
+        XCTAssertTrue(isFocused(editor.nameField))
+
+        gate.invalidate()
+        XCTAssertEqual(editor.revealedField.stringValue, "")
+        XCTAssertEqual(editor.valueField.stringValue, "")
+        XCTAssertTrue(isFocused(editor.nameField), "Touch ID lock must not hijack focus from nameField")
+
+        // Re-reveal secret, focus tagsField, and trigger Touch ID lock again.
+        try revealButton(editor).performClick(nil)
+        XCTAssertEqual(editor.revealedField.stringValue, "synthetic-stored-secret")
+        XCTAssertTrue(window.makeFirstResponder(editor.tagsField))
+        XCTAssertTrue(isFocused(editor.tagsField))
+
+        gate.invalidate()
+        XCTAssertEqual(editor.revealedField.stringValue, "")
+        XCTAssertEqual(editor.valueField.stringValue, "")
+        XCTAssertTrue(isFocused(editor.tagsField), "Touch ID lock must not hijack focus from tagsField")
+    }
+    func testKeyEpochBannerIconIsHiddenFromAccessibility() throws {
+        let store = try store()
+        let manager = SecretManagerViewController(
+            store: store,
+            onCopy: { _ in },
+            onRepair: {}
+        )
+        _ = manager.view
+
+        let banner = try XCTUnwrap(
+            descendants(manager.view).first { $0.identifier?.rawValue == "secrets.keyEpochBanner" }
+        )
+        let icon = try XCTUnwrap(
+            descendants(banner).compactMap { $0 as? NSImageView }.first
+        )
+        XCTAssertFalse(
+            icon.isAccessibilityElement(),
+            "Decorative keyEpochBannerIcon must be hidden from VoiceOver"
+        )
+    }
+
+    // MARK: - Manual vault lock, wrapping action bar & single-flight copy guard
+
+    func testProtectionPopoverLockNowVisibilityKeyLoopAndImmediateInvalidation() throws {
+        let suite = "SecretManagementTests.popoverLockNow.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let loc = LocalizationManager.shared
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let stub = StubBiometricAuthenticator(availability: .biometry("Touch ID"), outcomes: [.authorized])
+        let gate = BiometricGate(authenticator: stub, clock: { now }, defaults: defaults)
+
+        var announced: [String] = []
+        let voCoordinator = VoiceOverAnnouncementCoordinator(
+            coalesceInterval: 0.25,
+            post: { message, _, _ in announced.append(message) },
+            schedule: { _, block in
+                block()
+                return {}
+            }
+        )
+        let axCoordinator = SecretVaultAccessibilityCoordinator(
+            gate: gate,
+            loc: loc,
+            clock: { now },
+            announcementCoordinator: voCoordinator,
+            scheduleExpiry: { _, _ in {} },
+            scheduleDeferred: { _, _ in {} }
+        )
+
+        let manager = SecretManagerViewController(
+            store: try store(secrets: [SecretModel(title: "Deploy Key")]),
+            biometricGate: gate,
+            defaults: defaults,
+            secretClipboard: SecretClipboard(),
+            vaultAccessibilityCoordinator: axCoordinator,
+            clock: { now },
+            onCopy: { _ in },
+            onRepair: {}
+        )
+        _ = manager.view
+
+        // Locked: Lock Now is hidden and excluded from the popover key view loop.
+        manager.lockStatusButtonForTesting.performClick(nil)
+        let lockedPopover = try XCTUnwrap(manager.protectionPopoverControllerForTesting)
+        _ = lockedPopover.view
+        XCTAssertTrue(lockedPopover.lockNowButtonForTesting.isHidden)
+        XCTAssertNil(lockedPopover.lockNowButtonForTesting.nextKeyView)
+        XCTAssertEqual(
+            lockedPopover.toggleSwitchForTesting.nextKeyView,
+            lockedPopover.openPreferencesButtonForTesting
+        )
+        manager.closeProtectionPopover()
+
+        // Unlocked: Lock Now is visible, in the key view loop, invalidates immediately, dismisses, and announces.
+        var authOutcome: BiometricGate.Outcome?
+        gate.authorize(reason: "copy") { authOutcome = $0 }
+        XCTAssertEqual(authOutcome, .authorized)
+        XCTAssertEqual(manager.lockStatusTextForTesting, loc.s("secrets.lockStatus.unlocked", "30"))
+
+        manager.lockStatusButtonForTesting.performClick(nil)
+        let unlockedPopover = try XCTUnwrap(manager.protectionPopoverControllerForTesting)
+        _ = unlockedPopover.view
+        XCTAssertFalse(unlockedPopover.lockNowButtonForTesting.isHidden)
+        XCTAssertTrue(unlockedPopover.lockNowButtonForTesting.isEnabled)
+        XCTAssertEqual(
+            unlockedPopover.toggleSwitchForTesting.nextKeyView,
+            unlockedPopover.lockNowButtonForTesting
+        )
+        XCTAssertEqual(
+            unlockedPopover.lockNowButtonForTesting.nextKeyView,
+            unlockedPopover.openPreferencesButtonForTesting
+        )
+        // The centralized popover focus presenter (#407) walks focusCandidates; Lock Now (#398)
+        // sits between the switch and Open Preferences so it can receive initial focus too.
+        XCTAssertEqual(
+            unlockedPopover.focusCandidates,
+            [
+                unlockedPopover.toggleSwitchForTesting,
+                unlockedPopover.lockNowButtonForTesting,
+                unlockedPopover.openPreferencesButtonForTesting
+            ]
+        )
+
+        let syncPackage = try unlockedSyncVaultPackage(defaults: defaults)
+        defer { SecretSyncVault.lock(packageURL: syncPackage) }
+        unlockedPopover.lockNowButtonForTesting.performClick(nil)
+        XCTAssertEqual(gate.lockState(defaults: defaults), .locked)
+        XCTAssertFalse(SecretSyncVault.isUnlocked(for: syncPackage), "Lock Now must also lock secrets.syncvault")
+        XCTAssertNil(manager.protectionPopoverControllerForTesting)
+        XCTAssertEqual(manager.lockStatusTextForTesting, loc.s("secrets.lockStatus.required", "Touch ID"))
+        XCTAssertTrue(announced.contains(loc.s("secrets.ax.vaultLocked")))
+
+        // Disabled: Lock Now is hidden.
+        defaults.set(false, forKey: SecretPreferences.requireBiometryKey)
+        manager.lockStatusButtonForTesting.performClick(nil)
+        let disabledPopover = try XCTUnwrap(manager.protectionPopoverControllerForTesting)
+        _ = disabledPopover.view
+        XCTAssertTrue(disabledPopover.lockNowButtonForTesting.isHidden)
+        manager.closeProtectionPopover()
+
+        // Unavailable: Lock Now is hidden.
+        let unavailableGate = BiometricGate(
+            authenticator: StubBiometricAuthenticator(availability: .unavailable),
+            defaults: defaults
+        )
+        let unavailableManager = SecretManagerViewController(
+            store: try store(secrets: [SecretModel(title: "Deploy Key")]),
+            biometricGate: unavailableGate,
+            defaults: defaults,
+            secretClipboard: SecretClipboard(),
+            onCopy: { _ in },
+            onRepair: {}
+        )
+        _ = unavailableManager.view
+        unavailableManager.lockStatusButtonForTesting.performClick(nil)
+        let unavailablePopover = try XCTUnwrap(unavailableManager.protectionPopoverControllerForTesting)
+        _ = unavailablePopover.view
+        XCTAssertTrue(unavailablePopover.lockNowButtonForTesting.isHidden)
+    }
+
+    func testSecretsMenuShowsLockSecretsNowWhenUnlockedAndRefreshesOnTransitions() throws {
+        let suite = "SecretManagementTests.menuLockNow.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let loc = LocalizationManager.shared
+        var now = Date(timeIntervalSince1970: 1_700_000_000)
+        var fireExpiry: (() -> Void)?
+        let stub = StubBiometricAuthenticator(
+            availability: .biometry("Touch ID"),
+            outcomes: [.authorized, .authorized]
+        )
+        let gate = BiometricGate(authenticator: stub, clock: { now }, defaults: defaults)
+        let accessCoordinator = SecretAccessCoordinator(
+            gate: gate,
+            clock: { now },
+            scheduleExpiry: { _, block in
+                fireExpiry = block
+                return { fireExpiry = nil }
+            }
+        )
+        let vaultCoordinator = SecretVaultOperationCoordinator(
+            store: try store(),
+            biometricGate: gate,
+            defaults: defaults
+        )
+
+        let delegate = AppDelegate()
+        let submenu = NSMenu()
+        delegate.secretsSubmenu = submenu
+        delegate.secretAccessCoordinator = accessCoordinator
+        delegate.secretVaultOperationCoordinator = vaultCoordinator
+        delegate.bindBiometricLockMenuObserver()
+        defer {
+            delegate.cancelBiometricLockMenuObservers?()
+            delegate.cancelBiometricLockMenuObservers = nil
+        }
+
+        let lockTitle = loc.s("menu.lockSecretsNow")
+        delegate.rebuildSecretsMenu()
+        XCTAssertFalse(submenu.items.contains { $0.title == lockTitle })
+
+        // Unlocking automatically refreshes the submenu to include Lock Secrets Now.
+        gate.authorize(reason: "copy") { _ in }
+        XCTAssertTrue(submenu.items.contains { $0.title == lockTitle })
+
+        // Selecting Lock Secrets Now invalidates immediately, locks the sync vault, and removes the item.
+        let syncPackage = try unlockedSyncVaultPackage(defaults: defaults)
+        defer { SecretSyncVault.lock(packageURL: syncPackage) }
+        delegate.lockSecretsNow(nil)
+        XCTAssertEqual(gate.lockState(defaults: defaults), .locked)
+        XCTAssertFalse(SecretSyncVault.isUnlocked(for: syncPackage), "Lock Secrets Now must also lock secrets.syncvault")
+        XCTAssertFalse(submenu.items.contains { $0.title == lockTitle })
+
+        // Reuse-window expiry also refreshes the submenu automatically.
+        gate.authorize(reason: "copy again") { _ in }
+        XCTAssertTrue(submenu.items.contains { $0.title == lockTitle })
+        now = now.addingTimeInterval(BiometricGate.reuseWindow + 1)
+        fireExpiry?()
+        XCTAssertEqual(gate.lockState(defaults: defaults), .locked)
+        XCTAssertFalse(submenu.items.contains { $0.title == lockTitle })
+    }
+
+    func testSecretManagerBottomActionBarWrapsWithoutClippingAtMinimumWidthAndLargeTextScale() throws {
+        defer {
+            ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.0))
+        }
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.5))
+
+        let manager = SecretManagerViewController(
+            store: try store(secrets: [SecretModel(title: "Prod API Key")]),
+            secretClipboard: SecretClipboard(),
+            onCopy: { _ in },
+            onRepair: {}
+        )
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 740, height: 500),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.minSize = NSSize(width: 740, height: 500)
+        window.isReleasedWhenClosed = false
+        window.contentViewController = manager
+        defer { window.close() }
+        _ = manager.view
+        manager.view.frame = NSRect(x: 0, y: 0, width: 740, height: 500)
+        manager.view.layoutSubtreeIfNeeded()
+
+        let actionBar = try XCTUnwrap(manager.actionBarRowForTesting)
+        actionBar.layoutSubtreeIfNeeded()
+        XCTAssertEqual(actionBar.arrangedSubviews.count, 8)
+        XCTAssertEqual(actionBar.bounds.width, 692, accuracy: 0.5)
+        XCTAssertGreaterThanOrEqual(
+            actionBar.rowCountForTesting,
+            2,
+            "Bottom action bar must wrap onto multiple rows at 740pt width and 1.5x text scale"
+        )
+        for subview in actionBar.arrangedSubviews where !subview.isHidden {
+            XCTAssertGreaterThanOrEqual(subview.frame.minX, -0.5)
+            XCTAssertLessThanOrEqual(
+                subview.frame.maxX,
+                actionBar.bounds.width + 0.5,
+                "Action bar control must not clip past the 692pt content width"
+            )
+            XCTAssertLessThanOrEqual(
+                subview.frame.maxY,
+                actionBar.bounds.height + 0.5,
+                "Wrapped action bar control must fit within the action bar height"
+            )
+        }
+
+        // Key view loop order across the wrapped action buttons remains intact.
+        let addBtn = try XCTUnwrap(manager.firstActionButtonForTesting)
+        let exportBtn = try XCTUnwrap(manager.exportVaultButtonForTesting)
+        let restoreBtn = try XCTUnwrap(manager.restoreVaultButtonForTesting)
+        XCTAssertEqual(addBtn.nextKeyView, exportBtn)
+        XCTAssertEqual(exportBtn.nextKeyView, restoreBtn)
+    }
+
+    func testSingleFlightSecretCopyDeduplicatesPromptsDisablesTriggersAnnouncesAndRestoresFocus() throws {
+        let suite = "SecretManagementTests.singleFlightCopy.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let loc = LocalizationManager.shared
+        let stub = StubBiometricAuthenticator(availability: .biometry("Touch ID"), outcomes: [])
+        let gate = BiometricGate(authenticator: stub, defaults: defaults)
+
+        var announced: [String] = []
+        let voCoordinator = VoiceOverAnnouncementCoordinator(
+            coalesceInterval: 0.25,
+            post: { message, _, _ in announced.append(message) },
+            schedule: { _, block in
+                block()
+                return {}
+            }
+        )
+        let axCoordinator = SecretVaultAccessibilityCoordinator(
+            gate: gate,
+            loc: loc,
+            announcementCoordinator: voCoordinator,
+            scheduleExpiry: { _, _ in {} },
+            scheduleDeferred: { _, _ in {} }
+        )
+
+        var resolveCalls = 0
+        var pendingCompletion: ((Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>) -> Void)?
+        let coordinator = SecretAccessCoordinator(
+            gate: gate,
+            accessibilityCoordinator: axCoordinator,
+            resolver: { _, _, _, _, _, completion in
+                resolveCalls += 1
+                pendingCompletion = completion
+            }
+        )
+
+        let secret = SecretModel(title: "Database Password")
+        let secretStore = try store(secrets: [secret])
+        let manager = SecretManagerViewController(
+            store: secretStore,
+            biometricGate: gate,
+            defaults: defaults,
+            secretClipboard: SecretClipboard(),
+            secretAccessCoordinator: coordinator,
+            vaultAccessibilityCoordinator: axCoordinator,
+            onCopy: { selected in
+                coordinator.resolve(selected.snippetAdapter) { _ in }
+            },
+            onRepair: {}
+        )
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 740, height: 500),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentViewController = manager
+        defer { window.close() }
+        _ = manager.view
+
+        manager.tableViewForTesting.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        let copyButton = try XCTUnwrap(manager.copyButtonForTesting)
+        let editCopyItem = NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+
+        // Focus Copy Secret button, trigger copy, and attempt overlapping Return / Cmd-C / Edit Copy / direct resolve.
+        XCTAssertTrue(window.makeFirstResponder(copyButton))
+        copyButton.performClick(nil)
+
+        XCTAssertEqual(resolveCalls, 1)
+        XCTAssertTrue(coordinator.isResolving)
+        XCTAssertFalse(copyButton.isEnabled)
+        XCTAssertEqual(copyButton.title, loc.s("secrets.value.authenticating"))
+        XCTAssertTrue(manager.isVaultOperationSpinnerActiveForTesting)
+        XCTAssertFalse(manager.validateMenuItem(editCopyItem))
+        XCTAssertEqual(
+            announced.filter { $0 == loc.s("secrets.value.authenticating") }.count,
+            1
+        )
+
+        // Rapid overlapping triggers must not start a second authentication prompt or announcement.
+        copyButton.performClick(nil)
+        if let returnEvent = NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: "\r",
+            charactersIgnoringModifiers: "\r",
+            isARepeat: false,
+            keyCode: 36
+        ) {
+            manager.tableViewForTesting.keyDown(with: returnEvent)
+        }
+        if let cmdCEvent = NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: .command,
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: "c",
+            charactersIgnoringModifiers: "c",
+            isARepeat: false,
+            keyCode: 8
+        ) {
+            _ = manager.tableViewForTesting.performKeyEquivalent(with: cmdCEvent)
+        }
+        manager.copy(nil)
+        var duplicateResults: [Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>] = []
+        let acceptedDuplicate = coordinator.resolve(secret.snippetAdapter) { duplicateResults.append($0) }
+        XCTAssertFalse(acceptedDuplicate)
+        // The dropped duplicate still completes, silently, instead of vanishing.
+        XCTAssertEqual(duplicateResults.count, 1)
+        if case .failure(.authenticationCancelled)? = duplicateResults.first {} else {
+            XCTFail("a deduplicated secret request must complete with .authenticationCancelled")
+        }
+        XCTAssertTrue(coordinator.isResolving, "the duplicate's completion must not end the in-flight resolve")
+        XCTAssertEqual(resolveCalls, 1)
+        XCTAssertEqual(
+            announced.filter { $0 == loc.s("secrets.value.authenticating") }.count,
+            1
+        )
+
+        // Cancellation re-enables controls and restores focus cleanly to Copy Secret.
+        pendingCompletion?(.failure(.authenticationCancelled))
+        XCTAssertFalse(coordinator.isResolving)
+        XCTAssertTrue(copyButton.isEnabled)
+        XCTAssertEqual(copyButton.title, loc.s("menu.copySecret"))
+        XCTAssertFalse(manager.isVaultOperationSpinnerActiveForTesting)
+        XCTAssertTrue(window.firstResponder === copyButton)
+
+        // Focus table, verify Edit -> Copy is enabled, trigger failure, then success.
+        XCTAssertTrue(window.makeFirstResponder(manager.tableViewForTesting))
+        XCTAssertTrue(manager.validateMenuItem(editCopyItem))
+        manager.copy(nil)
+        XCTAssertEqual(resolveCalls, 2)
+        XCTAssertFalse(manager.validateMenuItem(editCopyItem))
+        pendingCompletion?(.failure(.authenticationFailed("Biometry locked out")))
+        XCTAssertTrue(copyButton.isEnabled)
+        XCTAssertTrue(manager.validateMenuItem(editCopyItem))
+        XCTAssertTrue(window.firstResponder === manager.tableViewForTesting)
+
+        manager.copy(nil)
+        XCTAssertEqual(resolveCalls, 3)
+        pendingCompletion?(.success(.secret("synthetic-secret")))
+        XCTAssertFalse(coordinator.isResolving)
+        XCTAssertTrue(copyButton.isEnabled)
+        XCTAssertTrue(manager.validateMenuItem(editCopyItem))
+        XCTAssertTrue(window.firstResponder === manager.tableViewForTesting)
     }
 
 }

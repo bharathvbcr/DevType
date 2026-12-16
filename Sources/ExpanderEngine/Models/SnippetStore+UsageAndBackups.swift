@@ -133,9 +133,10 @@ extension SnippetStore {
     /// The commit goes through the same serialized save as any edit, so listeners, the search
     /// index and the event tap pick up the restored library without a relaunch. Secret values are
     /// never in a backup: on the store that owns secrets (`shared`), secrets whose values are
-    /// still retained in `SecretStore` are restored intact, while secrets whose values were
-    /// previously purged or manually erased are omitted rather than failing the restore or
-    /// restoring empty secrets.
+    /// still retained in `SecretStore` are restored intact, while a backup secret whose value
+    /// is no longer stored (purged or permanently erased since) is left out, counted in
+    /// `omittedMissingSecretCount`, rather than failing the whole restore or coming back empty.
+    /// A purged value is never resurrected: only metadata is in the backup.
     @discardableResult
     public func restoreLibrary(fromBackup url: URL) -> RestoreResult {
         guard backups.entry(for: url) != nil else {
@@ -161,43 +162,34 @@ extension SnippetStore {
             // (raw bytes, or a hard link / copy when unreadable), or nothing is written. The live
             // path keeps its bytes until that copy exists and the replacement commits.
             let latched = blockedReason() != nil
-            var candidateDocument = document
+            var restorable = document
             var omittedMissingSecretCount = 0
-            if secretPurgeEnabled, !candidateDocument.secrets.isEmpty {
-                let previouslyLiveSecretIDs = committedLiveSecretIDs() ?? []
-                let filteredSecrets = candidateDocument.secrets.filter { secret in
-                    previouslyLiveSecretIDs.contains(secret.id) || secretStore.hasSecret(for: secret.id)
+            if secretPurgeEnabled, !restorable.secrets.isEmpty {
+                let liveSecretIDs = committedLiveSecretIDs() ?? []
+                let kept = restorable.secrets.filter { secret in
+                    liveSecretIDs.contains(secret.id) || secretStore.hasSecret(for: secret.id)
                 }
-                omittedMissingSecretCount = candidateDocument.secrets.count - filteredSecrets.count
+                omittedMissingSecretCount = restorable.secrets.count - kept.count
                 if omittedMissingSecretCount > 0 {
-                    candidateDocument = SnippetDocument(
-                        schemaVersion: candidateDocument.schemaVersion,
-                        groups: candidateDocument.groups,
-                        secrets: filteredSecrets
-                    )
+                    restorable.secrets = kept
                 }
             }
             let commit = commitGroupsSerialized(
-                candidateDocument.transactionGroups,
+                restorable.transactionGroups,
                 safetyKind: .preRestore,
                 bypassLatch: latched
             )
-            if commit.write.outcome.didSave {
-                if omittedMissingSecretCount > 0 {
-                    DevTypeLog.store.notice(
-                        "[Store] Restored library from \(url.lastPathComponent, privacy: .public) omitting \(omittedMissingSecretCount, privacy: .public) secret(s) with missing values"
-                    )
-                } else {
-                    DevTypeLog.store.notice(
-                        "[Store] Restored library from \(url.lastPathComponent, privacy: .public)"
-                    )
-                }
+            let saved = commit.write.outcome.didSave
+            if saved {
+                DevTypeLog.store.notice(
+                    "[Store] Restored library from \(url.lastPathComponent, privacy: .public), omitting \(omittedMissingSecretCount, privacy: .public) secret(s) whose values are gone"
+                )
             }
             return (
                 RestoreResult(
                     outcome: commit.write.outcome,
                     preRestoreBackupURL: commit.write.backupURL,
-                    omittedMissingSecretCount: commit.write.outcome.didSave ? omittedMissingSecretCount : 0
+                    omittedMissingSecretCount: saved ? omittedMissingSecretCount : 0
                 ),
                 commit.notify
             )

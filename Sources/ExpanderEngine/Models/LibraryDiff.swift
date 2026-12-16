@@ -157,30 +157,51 @@ public struct LibraryDiff: Equatable {
 
     /// Snippet-level 2-way merge between `local` and `remote` documents.
     ///
-    /// Unions groups by ID (falling back to name) and snippets by ID. When the same snippet ID
-    /// was edited on both sides, the snippet with the newer `updatedAt` timestamp wins (local
-    /// breaks ties). Secrets metadata is unioned by ID in the same way.
+    /// Unions groups by ID (falling back to name) and snippets globally by ID across all groups.
+    /// When the same snippet ID appears in both documents — even in different groups after a
+    /// move — the copy with the newer `updatedAt` timestamp wins in its group (local breaks ties)
+    /// and the older copy is removed from its prior group. Secrets metadata is unioned by ID in
+    /// the same way.
     public static func merge(local: SnippetDocument, remote: SnippetDocument) -> SnippetDocument {
         var mergedGroups = local.groups
+        var snippetGroupIndex: [UUID: Int] = [:]
+        for (groupIdx, group) in mergedGroups.enumerated() {
+            for snippet in group.snippets where snippetGroupIndex[snippet.id] == nil {
+                snippetGroupIndex[snippet.id] = groupIdx
+            }
+        }
 
         for remoteGroup in remote.groups {
-            let matchIndex = mergedGroups.firstIndex(where: { $0.id == remoteGroup.id })
-                ?? mergedGroups.firstIndex(where: { $0.name == remoteGroup.name })
-            guard let idx = matchIndex else {
-                mergedGroups.append(remoteGroup)
-                continue
+            let targetGroupIndex: Int
+            if let matchIndex = mergedGroups.firstIndex(where: { $0.id == remoteGroup.id })
+                ?? mergedGroups.firstIndex(where: { $0.name == remoteGroup.name }) {
+                targetGroupIndex = matchIndex
+            } else {
+                var newGroup = remoteGroup
+                newGroup.snippets = []
+                mergedGroups.append(newGroup)
+                targetGroupIndex = mergedGroups.count - 1
             }
-            var mergedSnippets = mergedGroups[idx].snippets
+
             for remoteSnippet in remoteGroup.snippets {
-                if let snippetIdx = mergedSnippets.firstIndex(where: { $0.id == remoteSnippet.id }) {
-                    if remoteSnippet.updatedAt > mergedSnippets[snippetIdx].updatedAt {
-                        mergedSnippets[snippetIdx] = remoteSnippet
+                if let existingGroupIdx = snippetGroupIndex[remoteSnippet.id],
+                   let existingSnippetIdx = mergedGroups[existingGroupIdx].snippets
+                       .firstIndex(where: { $0.id == remoteSnippet.id }) {
+                    let existingSnippet = mergedGroups[existingGroupIdx].snippets[existingSnippetIdx]
+                    if remoteSnippet.updatedAt > existingSnippet.updatedAt {
+                        if existingGroupIdx == targetGroupIndex {
+                            mergedGroups[existingGroupIdx].snippets[existingSnippetIdx] = remoteSnippet
+                        } else {
+                            mergedGroups[existingGroupIdx].snippets.remove(at: existingSnippetIdx)
+                            mergedGroups[targetGroupIndex].snippets.append(remoteSnippet)
+                            snippetGroupIndex[remoteSnippet.id] = targetGroupIndex
+                        }
                     }
                 } else {
-                    mergedSnippets.append(remoteSnippet)
+                    mergedGroups[targetGroupIndex].snippets.append(remoteSnippet)
+                    snippetGroupIndex[remoteSnippet.id] = targetGroupIndex
                 }
             }
-            mergedGroups[idx].snippets = mergedSnippets
         }
 
         var mergedSecrets = local.secrets

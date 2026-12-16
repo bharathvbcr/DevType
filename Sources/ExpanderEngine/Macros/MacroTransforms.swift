@@ -16,7 +16,7 @@ import Foundation
 ///
 /// Available as `{{upper:…}}` / `{{lower:…}}` / `{{title:…}}` / `{{sentence:…}}` in the mustache
 /// syntax, and as the block form `%case:upper%…%caseend%` in the TextExpander syntax.
-public enum TextCaseTransform: String, Equatable, CaseIterable {
+public enum TextCaseTransform: String, Equatable, CaseIterable, Sendable {
     case upper
     case lower
     case title
@@ -228,22 +228,62 @@ public final class MacroCounterStore: @unchecked Sendable {
 
     public static let defaultDefaultsKey = "devtype.macroCounters"
 
+    /// How long counter changes are coalesced before `.devTypeMacroCountersChanged` is posted.
+    /// A burst of `%counter%` expansions produces one notification (and so one
+    /// `preferences.json` package write) instead of one per expansion.
+    public static let defaultChangeNotificationDelay: TimeInterval = 0.5
+
     private let lock = UnfairLock()
     // Serialize mutations through persistence; readers never wait on UserDefaults callbacks.
     private let mutationLock = NSLock()
     private let defaults: UserDefaults
     private let defaultsKey: String
     private var values: [String: Int]
+    private let changeNotificationDelay: TimeInterval
+    /// Owns `changeNotificationPending`; the coalesced post runs here, never on the expansion thread.
+    private let notifyQueue = DispatchQueue(label: "devtype.macroCounters.notify", qos: .utility)
+    private var changeNotificationPending = false
 
-    public init(defaults: UserDefaults = .standard, defaultsKey: String = MacroCounterStore.defaultDefaultsKey) {
+    public init(
+        defaults: UserDefaults = .standard,
+        defaultsKey: String = MacroCounterStore.defaultDefaultsKey,
+        changeNotificationDelay: TimeInterval = MacroCounterStore.defaultChangeNotificationDelay
+    ) {
         self.defaults = defaults
         self.defaultsKey = defaultsKey
-        self.values = (defaults.dictionary(forKey: defaultsKey) as? [String: Int]) ?? [:]
+        self.changeNotificationDelay = max(0, changeNotificationDelay)
+        self.values = Self.normalizeCounters(
+            (defaults.dictionary(forKey: defaultsKey) as? [String: Int]) ?? [:]
+        )
     }
 
     private static func normalize(_ name: String) -> String {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return trimmed.isEmpty ? "default" : trimmed
+    }
+
+    public static func normalizeCounters(_ raw: [String: Int]) -> [String: Int] {
+        var normalized: [String: Int] = [:]
+        normalized.reserveCapacity(raw.count)
+        for key in raw.keys.sorted() {
+            if let value = raw[key] {
+                normalized[normalize(key)] = value
+            }
+        }
+        return normalized
+    }
+
+    /// Reloads in-memory counter values from `defaults` without posting change notifications
+    /// (used after `SyncedPreferencesStore` applies a remote snapshot to `UserDefaults`).
+    public func reloadFromDefaults() {
+        mutationLock.lock()
+        defer { mutationLock.unlock() }
+        let loaded = Self.normalizeCounters(
+            (defaults.dictionary(forKey: defaultsKey) as? [String: Int]) ?? [:]
+        )
+        lock.lock()
+        values = loaded
+        lock.unlock()
     }
 
     /// Current value without advancing. Used by previews so the editor never mutates state.
@@ -260,24 +300,27 @@ public final class MacroCounterStore: @unchecked Sendable {
     /// persisted to defaults.
     @discardableResult
     public func advance(_ name: String, by step: Int = 1) -> Int {
-        mutationLock.lock()
-        defer { mutationLock.unlock() }
-        let key = Self.normalize(name)
-        let snapshot: [String: Int]
-        let next: Int
-        lock.lock()
-        let (sum, overflow) = (values[key] ?? 0).addingReportingOverflow(step)
-        next = overflow ? (step > 0 ? Int.max : Int.min) : sum
-        values[key] = next
-        snapshot = values
-        lock.unlock()
-        defaults.set(snapshot, forKey: defaultsKey)
+        let next: Int = {
+            mutationLock.lock()
+            defer { mutationLock.unlock() }
+            let key = Self.normalize(name)
+            let snapshot: [String: Int]
+            let computed: Int
+            lock.lock()
+            let (sum, overflow) = (values[key] ?? 0).addingReportingOverflow(step)
+            computed = overflow ? (step > 0 ? Int.max : Int.min) : sum
+            values[key] = computed
+            snapshot = values
+            lock.unlock()
+            defaults.set(snapshot, forKey: defaultsKey)
+            return computed
+        }()
+        scheduleChangeNotification()
         return next
     }
 
     public func set(_ name: String, to newValue: Int) {
         mutationLock.lock()
-        defer { mutationLock.unlock() }
         let key = Self.normalize(name)
         let snapshot: [String: Int]
         lock.lock()
@@ -285,6 +328,8 @@ public final class MacroCounterStore: @unchecked Sendable {
         snapshot = values
         lock.unlock()
         defaults.set(snapshot, forKey: defaultsKey)
+        mutationLock.unlock()
+        scheduleChangeNotification()
     }
 
     public func reset(_ name: String) {
@@ -293,12 +338,37 @@ public final class MacroCounterStore: @unchecked Sendable {
 
     public func resetAll() {
         mutationLock.lock()
-        defer { mutationLock.unlock() }
         lock.lock()
         values.removeAll()
         lock.unlock()
         defaults.removeObject(forKey: defaultsKey)
+        mutationLock.unlock()
+        scheduleChangeNotification()
     }
+
+    /// Posts one `.devTypeMacroCountersChanged` (object: this store) per coalescing window.
+    ///
+    /// Counter changes deliberately do not post `.devTypePreferencesChanged`: that notification
+    /// fans out to menu rebuilds, the Home view, the secret manager and a synchronous package
+    /// write, none of which should run once per `%counter%` expansion. The post happens on
+    /// `notifyQueue` after the window, so the observer reads the latest persisted values.
+    private func scheduleChangeNotification() {
+        notifyQueue.async { [weak self] in
+            guard let self, !self.changeNotificationPending else { return }
+            self.changeNotificationPending = true
+            self.notifyQueue.asyncAfter(deadline: .now() + self.changeNotificationDelay) { [weak self] in
+                guard let self else { return }
+                self.changeNotificationPending = false
+                NotificationCenter.default.post(name: .devTypeMacroCountersChanged, object: self)
+            }
+        }
+    }
+}
+
+extension Notification.Name {
+    /// Coalesced signal that `MacroCounterStore` persisted new counter values. Only
+    /// `SyncedPreferencesStore` observes it, to carry the counters into `preferences.json`.
+    public static let devTypeMacroCountersChanged = Notification.Name("devtype.macroCounters.changed")
 }
 
 // MARK: - Volatile value memoization

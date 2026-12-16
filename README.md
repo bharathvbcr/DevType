@@ -12,23 +12,23 @@ A native macOS menu bar app for reusable snippets, voice dictation, on-device wr
 
 ## What you can do
 
-- **Expand a few characters into the text you reuse.** Organize text, image, template, and AI-action snippets into groups. Import TextExpander, Espanso, DevType Package (`.devtype`), DevType Archive (`.devtypelib`), DevType JSON, Raycast JSON, CSV, Alfred, or macOS Text Replacements snippets from **Preferences → Snippets**, or pick Multiple Sources at once; export to DevType JSON, Espanso YAML, an Espanso folder, or CSV.
+- **Expand a few characters into the text you reuse.** Organize text, image, template, and AI-action snippets into groups. Import TextExpander, Espanso, DevType Package (`.devtype`), DevType Archive (`.devtypelib`), DevType JSON, Raycast JSON, CSV, Alfred, or macOS Text Replacements snippets from **Preferences → Snippets**, or pick Multiple Sources at once; export to DevType Package (`.devtype`), DevType Package Archive (`.devtype.zip`), DevType Archive (`.devtypelib`), DevType JSON, Espanso YAML, Espanso Folder, or CSV.
 - **Find it with `⌘/`.** Search snippets, calculate, insert dates, change case, format JSON, generate UUIDs, or run a custom AI instruction. Structured queries such as `group:"Client Work" -tag:draft` narrow your library.
 - **Work on selected text with `⌘⌥A`.** Proofread, rewrite, condense, translate, and use code-oriented actions through Apple Foundation Models. Remove Markdown and other deterministic text operations also work without an AI model.
 - **Dictate with `⌘⌥V` and speak text with `⌘⌥S`.** Choose Apple Speech, Local AI, Local Whisper, or optional Gemini cloud transcription. Type progressively, preview in the floating bubble, or insert at the end. Press `⌘⌥S` to speak selected text aloud on-device.
-- **Keep secrets separate.** Add passwords in **Copy Secret → Manage Secrets…**, then deliberately copy and paste. Secrets have no typed trigger. Values live in encrypted storage, separate from snippet exports.
+- **Keep secrets separate.** Add passwords in **Copy Secret → Manage Secrets…**, then deliberately copy and paste. Secrets have no typed trigger. Values live in encrypted storage and are excluded from snippet exports, except that full-library `.devtype` and `.devtype.zip` exports include the encrypted `secrets.syncvault` by default, with a notice; untick the save-panel checkbox to omit it.
 - **Control where expansion happens.** Mute apps, pause during secure input, rebind global shortcuts, and choose whether Backspace reverses a recent expansion.
 
 ## Start here
 
-1. **Install via Homebrew Cask** (recommended for CLI upgrades):
+1. **Install via Homebrew Cask** (recommended for CLI upgrades; tracks tagged GitHub Releases):
 
    ```sh
    brew tap bharathvbcr/devtype https://github.com/bharathvbcr/DevType
    brew install --cask devtype
    ```
 
-   Upgrade later with `brew upgrade --cask devtype`, which fetches the SHA-256 verified DMG automatically.
+   `brew install --cask devtype` delivers the latest published release DMG from GitHub Releases rather than unpublished local builds. Upgrade later with `brew upgrade --cask devtype`, which fetches the SHA-256 verified DMG automatically.
 2. **Or download directly from GitHub Releases**: download `DevType-<version>.dmg` (and its companion `DevType-<version>.dmg.sha256` checksum file) from [GitHub Releases](https://github.com/bharathvbcr/DevType/releases/latest), move **DevType.app** to **Applications**, and open it. Tagged releases are signed with a `Developer ID Application` certificate, notarized and stapled by Apple for macOS Gatekeeper, and attested with GitHub build provenance.
    - To verify download integrity, Gatekeeper notarization, and cryptographic build provenance before opening the disk image, place both files in the same directory and run:
 
@@ -67,7 +67,7 @@ App availability and model readiness are separate. Preferences reports the selec
 | `⌘⌥V` | Voice dictation |
 | `⌘⌥S` | Speak Selection |
 
-These four global shortcuts are configurable in **Preferences → Hotkeys**, which also offers a fifth, **Pause or Resume Speech**, unbound by default. Menu commands also expose **Snippet Manager** (`⌘⇧M`), **Preferences** (`⌘,`), and **Permission Recovery** (`⌘⇧P`); they are not additional globally registered hotkeys.
+These four global shortcuts are configurable in **Preferences → Hotkeys**, which also offers three more, unbound by default: **Pause or Resume Speech**, **Pause or Resume Expansion**, and **Mute or Unmute Frontmost App**. Menu commands also expose **Snippet Manager** (`⌘⇧M`), **Preferences** (`⌘,`), and **Permission Recovery** (`⌘⇧P`); they are not additional globally registered hotkeys.
 
 ## Privacy, with the boundaries explained
 

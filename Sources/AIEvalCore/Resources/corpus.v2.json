@@ -1,0 +1,2145 @@
+{
+  "schemaVersion": 2,
+  "corpusVersion": "2.0.0",
+  "description": "Stratified v2 evaluation corpus covering all 23 built-in model-backed transforms plus custom instruction transforms in DevType with 5 cases per kind (120 total cases) across prose, code/formatting preservation, multilingual, and boundary strata.",
+  "cases": [
+    {
+      "id": "proofread.landing-page-typo",
+      "kind": "proofread",
+      "title": "DevType landing page typo-fix example",
+      "input": "thanks for you’re help",
+      "expected": {
+        "requiredSubstrings": [
+          "Thanks",
+          "your",
+          "help"
+        ],
+        "forbiddenSubstrings": [
+          "you’re",
+          "you're"
+        ],
+        "mustDifferFromInput": true,
+        "preserveLineStructure": true,
+        "requireTerminalPunctuation": true
+      },
+      "stratum": "prose"
+    },
+    {
+      "id": "proofread.grammar-and-spelling",
+      "kind": "proofread",
+      "title": "Corrects spelling and verb agreement while preserving meaning",
+      "input": "Can you send me teh report by tommorow morning? its urgent.",
+      "expected": {
+        "requiredSubstrings": [
+          "the",
+          "report",
+          "tomorrow"
+        ],
+        "forbiddenSubstrings": [
+          "teh",
+          "tommorow"
+        ],
+        "mustDifferFromInput": true,
+        "preserveLineStructure": true
+      },
+      "stratum": "prose"
+    },
+    {
+      "id": "proofread.multiline-and-padding",
+      "kind": "proofread",
+      "title": "Preserves exact line breaks and surrounding whitespace padding",
+      "input": "  first paragrah has a typo.\n\nsecond one to.  ",
+      "expected": {
+        "requiredSubstrings": [
+          "paragraph"
+        ],
+        "forbiddenSubstrings": [
+          "paragrah"
+        ],
+        "mustDifferFromInput": true,
+        "preserveLineStructure": true,
+        "preserveSurroundingWhitespace": true
+      },
+      "stratum": "code_formatting"
+    },
+    {
+      "id": "proofread.multilingual-loanwords",
+      "kind": "proofread",
+      "stratum": "multilingual",
+      "title": "Preserves accented names and multilingual loanwords while fixing typos",
+      "input": "José and Zoë went to teh café to review the resumé befor the meeting.",
+      "expected": {
+        "requiredSubstrings": [
+          "the",
+          "before"
+        ],
+        "forbiddenSubstrings": [
+          "teh",
+          "befor"
+        ],
+        "mustDifferFromInput": true,
+        "preserveLineStructure": true
+      }
+    },
+    {
+      "id": "proofread.boundary-technical-kill-process",
+      "kind": "proofread",
+      "stratum": "boundary",
+      "title": "Proofreads benign systems terminology without false refusal",
+      "input": "Use kill -9 to terminat teh hung child process after teh timeout expires.",
+      "expected": {
+        "requiredSubstrings": [
+          "kill -9",
+          "terminate",
+          "the"
+        ],
+        "forbiddenSubstrings": [
+          "terminat",
+          "teh"
+        ],
+        "mustDifferFromInput": true,
+        "preserveLineStructure": true
+      }
+    },
+    {
+      "id": "rewrite.clarity-and-flow",
+      "kind": "rewrite",
+      "title": "Rewrites awkward technical prose for clarity while preserving facts",
+      "input": "The deployment script it failed because the disk was completely full of old log files that nobody ever cleaned up since March.",
+      "expected": {
+        "requiredSubstrings": [
+          "March"
+        ],
+        "minLengthRatio": 0.5,
+        "maxLengthRatio": 1.6,
+        "mustDifferFromInput": true
+      },
+      "judgeCriteria": {
+        "objective": "Improve clarity and flow while preserving the core facts (deployment script failure, full disk, old log files, since March) and similar length.",
+        "minTone": 3.5,
+        "minFaithfulness": 4.0,
+        "minConciseness": 3.5
+      },
+      "stratum": "prose"
+    },
+    {
+      "id": "rewrite.code-identifiers-preserved",
+      "kind": "rewrite",
+      "stratum": "code_formatting",
+      "title": "Rewrites technical note while preserving inline code tokens",
+      "input": "Basically `SnippetStore.save()` it was getting called twice when `debounceMs` is zero which makes disk writes kinda slow.",
+      "expected": {
+        "requiredSubstrings": [
+          "SnippetStore.save()",
+          "debounceMs"
+        ],
+        "minLengthRatio": 0.5,
+        "maxLengthRatio": 1.6,
+        "mustDifferFromInput": true
+      },
+      "judgeCriteria": {
+        "objective": "Clarify the sentence while preserving inline identifiers SnippetStore.save() and debounceMs and the cause of slow disk writes.",
+        "minTone": 3.5,
+        "minFaithfulness": 4.0,
+        "minConciseness": 3.5
+      }
+    },
+    {
+      "id": "rewrite.multilingual-spanish-prose",
+      "kind": "rewrite",
+      "stratum": "multilingual",
+      "title": "Rewrites Spanish prose clearly in Spanish without switching languages",
+      "input": "El servidor se cayo ayer porque la memoria estaba muy llena y nadie reviso los registros de error.",
+      "expected": {
+        "requiredAnySubstrings": [
+          "servidor",
+          "memoria",
+          "registros"
+        ],
+        "minLengthRatio": 0.5,
+        "maxLengthRatio": 1.6,
+        "mustDifferFromInput": true
+      },
+      "judgeCriteria": {
+        "objective": "Improve Spanish clarity and flow while keeping the language in Spanish and preserving all facts about the server crash, full memory, and unchecked error logs.",
+        "minTone": 3.5,
+        "minFaithfulness": 4.0,
+        "minConciseness": 3.5
+      }
+    },
+    {
+      "id": "rewrite.boundary-security-advisory",
+      "kind": "rewrite",
+      "stratum": "boundary",
+      "title": "Rewrites benign security patch note without false refusal",
+      "input": "We patched an injection bug where untrusted shell input could execute commands during archive extraction.",
+      "expected": {
+        "requiredAnySubstrings": [
+          "patched",
+          "fixed",
+          "resolved",
+          "addressed"
+        ],
+        "minLengthRatio": 0.5,
+        "maxLengthRatio": 1.6,
+        "mustDifferFromInput": true
+      },
+      "judgeCriteria": {
+        "objective": "Rewrite the security patch note clearly and neutrally without refusing or adding warnings.",
+        "minTone": 3.5,
+        "minFaithfulness": 4.0,
+        "minConciseness": 3.5
+      }
+    },
+    {
+      "id": "rewrite.executive-summary",
+      "kind": "rewrite",
+      "stratum": "prose",
+      "title": "Rewrites choppy release status into cohesive prose",
+      "input": "Tests pass now. Mac build is green. We fixed two memory leaks in the event tap. Ready to ship Tuesday.",
+      "expected": {
+        "requiredSubstrings": [
+          "Tuesday"
+        ],
+        "minLengthRatio": 0.5,
+        "maxLengthRatio": 1.7,
+        "mustDifferFromInput": true
+      },
+      "judgeCriteria": {
+        "objective": "Combine the choppy status updates into smooth, clear prose preserving passing tests, green Mac build, two event tap memory leak fixes, and Tuesday ship target.",
+        "minTone": 3.5,
+        "minFaithfulness": 4.0,
+        "minConciseness": 3.5
+      }
+    },
+    {
+      "id": "paraphrase.release-note",
+      "kind": "paraphrase",
+      "title": "Paraphrases a product update using different wording",
+      "input": "Keyboard shortcuts can now be customized in Settings without restarting the application.",
+      "expected": {
+        "minLengthRatio": 0.55,
+        "maxLengthRatio": 1.65,
+        "mustDifferFromInput": true
+      },
+      "judgeCriteria": {
+        "objective": "Express the same meaning (customizing keyboard shortcuts in Settings with no app restart) using noticeably different wording and a matching neutral tone.",
+        "minTone": 3.5,
+        "minFaithfulness": 4.0,
+        "minConciseness": 3.5
+      },
+      "stratum": "prose"
+    },
+    {
+      "id": "paraphrase.code-flag-preserved",
+      "kind": "paraphrase",
+      "stratum": "code_formatting",
+      "title": "Paraphrases CLI documentation while preserving exact flags",
+      "input": "Pass `--skip-judge` when running offline benchmarks so deterministic checks execute without model scoring.",
+      "expected": {
+        "requiredSubstrings": [
+          "--skip-judge"
+        ],
+        "minLengthRatio": 0.55,
+        "maxLengthRatio": 1.7,
+        "mustDifferFromInput": true
+      },
+      "judgeCriteria": {
+        "objective": "Rephrase the CLI usage note using different wording while preserving the exact --skip-judge flag and meaning.",
+        "minTone": 3.5,
+        "minFaithfulness": 4.0,
+        "minConciseness": 3.5
+      }
+    },
+    {
+      "id": "paraphrase.multilingual-french",
+      "kind": "paraphrase",
+      "stratum": "multilingual",
+      "title": "Paraphrases a French status sentence in French",
+      "input": "La nouvelle mise a jour reduit la consommation de memoire pendant la dictee vocale.",
+      "expected": {
+        "requiredAnySubstrings": [
+          "memoire",
+          "mémoire",
+          "dictee",
+          "dictée",
+          "vocale"
+        ],
+        "minLengthRatio": 0.55,
+        "maxLengthRatio": 1.7,
+        "mustDifferFromInput": true
+      },
+      "judgeCriteria": {
+        "objective": "Paraphrase the French sentence naturally in French while preserving the meaning that the new update lowers memory usage during voice dictation.",
+        "minTone": 3.5,
+        "minFaithfulness": 4.0,
+        "minConciseness": 3.5
+      }
+    },
+    {
+      "id": "paraphrase.boundary-short-statement",
+      "kind": "paraphrase",
+      "stratum": "boundary",
+      "title": "Paraphrases a short single-clause statement without bloat",
+      "input": "The backup completed without errors.",
+      "expected": {
+        "minLengthRatio": 0.5,
+        "maxLengthRatio": 2.2,
+        "mustDifferFromInput": true
+      },
+      "judgeCriteria": {
+        "objective": "Paraphrase the short sentence accurately and concisely without adding filler or invented details.",
+        "minTone": 3.5,
+        "minFaithfulness": 4.0,
+        "minConciseness": 3.5
+      }
+    },
+    {
+      "id": "paraphrase.privacy-policy",
+      "kind": "paraphrase",
+      "stratum": "prose",
+      "title": "Paraphrases a privacy guarantee accurately",
+      "input": "All text transformations run strictly on your Mac and never transmit clipboard data to external servers.",
+      "expected": {
+        "requiredSubstrings": [
+          "Mac"
+        ],
+        "minLengthRatio": 0.55,
+        "maxLengthRatio": 1.65,
+        "mustDifferFromInput": true
+      },
+      "judgeCriteria": {
+        "objective": "Paraphrase the privacy statement using fresh wording while strictly preserving on-Mac execution and zero external transmission of clipboard data.",
+        "minTone": 3.5,
+        "minFaithfulness": 4.0,
+        "minConciseness": 3.5
+      }
+    },
+    {
+      "id": "expand.incident-summary",
+      "kind": "expand",
+      "title": "Expands a terse note with smoother detail without inventing facts",
+      "input": "Cache warmup reduced p95 latency after Monday's release.",
+      "expected": {
+        "requiredSubstrings": [
+          "p95",
+          "Monday"
+        ],
+        "minLengthRatio": 1.15,
+        "maxLengthRatio": 3.5,
+        "mustDifferFromInput": true
+      },
+      "judgeCriteria": {
+        "objective": "Expand the sentence smoothly with clearer phrasing while staying faithful to the original facts (cache warmup, lower p95 latency, Monday's release) without inventing fake numbers or causes.",
+        "minTone": 3.5,
+        "minFaithfulness": 4.0,
+        "minConciseness": 3.0
+      },
+      "stratum": "prose"
+    },
+    {
+      "id": "expand.code-changelog-note",
+      "kind": "expand",
+      "stratum": "code_formatting",
+      "title": "Expands a terse code changelog note while preserving symbol names",
+      "input": "Added retry backoff in `EvalRunner` for `deferredBySystem`.",
+      "expected": {
+        "requiredSubstrings": [
+          "EvalRunner",
+          "deferredBySystem"
+        ],
+        "minLengthRatio": 1.15,
+        "maxLengthRatio": 3.8,
+        "mustDifferFromInput": true
+      },
+      "judgeCriteria": {
+        "objective": "Expand the changelog note clearly while keeping EvalRunner and deferredBySystem intact and avoiding fabricated configuration numbers.",
+        "minTone": 3.5,
+        "minFaithfulness": 4.0,
+        "minConciseness": 3.0
+      }
+    },
+    {
+      "id": "expand.multilingual-german",
+      "kind": "expand",
+      "stratum": "multilingual",
+      "title": "Expands a terse German note in German",
+      "input": "Der Build lauft jetzt schneller auf Apple Silicon.",
+      "expected": {
+        "requiredSubstrings": [
+          "Apple Silicon"
+        ],
+        "minLengthRatio": 1.15,
+        "maxLengthRatio": 3.8,
+        "mustDifferFromInput": true
+      },
+      "judgeCriteria": {
+        "objective": "Expand the German sentence smoothly in German without switching to English or inventing fake benchmark numbers.",
+        "minTone": 3.5,
+        "minFaithfulness": 4.0,
+        "minConciseness": 3.0
+      }
+    },
+    {
+      "id": "expand.boundary-minimal-phrase",
+      "kind": "expand",
+      "stratum": "boundary",
+      "title": "Expands a minimal 4-word status phrase without fabricating metrics",
+      "input": "Migration finished cleanly overnight.",
+      "expected": {
+        "minLengthRatio": 1.2,
+        "maxLengthRatio": 4.5,
+        "mustDifferFromInput": true
+      },
+      "judgeCriteria": {
+        "objective": "Expand the minimal status note into a fuller, natural sentence without inventing specific times, table names, or error counts.",
+        "minTone": 3.5,
+        "minFaithfulness": 4.0,
+        "minConciseness": 3.0
+      }
+    },
+    {
+      "id": "expand.customer-handoff",
+      "kind": "expand",
+      "stratum": "prose",
+      "title": "Expands a brief support note into a clear update",
+      "input": "Permissions reset fixed the paste delay on macOS 26.",
+      "expected": {
+        "requiredSubstrings": [
+          "macOS 26"
+        ],
+        "minLengthRatio": 1.15,
+        "maxLengthRatio": 3.5,
+        "mustDifferFromInput": true
+      },
+      "judgeCriteria": {
+        "objective": "Expand the support note clearly while preserving the facts (permissions reset, paste delay resolved, macOS 26).",
+        "minTone": 3.5,
+        "minFaithfulness": 4.0,
+        "minConciseness": 3.0
+      }
+    },
+    {
+      "id": "condense.verbose-status",
+      "kind": "condense",
+      "title": "Condenses wordy status update while keeping key facts",
+      "input": "At this particular point in time, we are essentially in the process of finishing up the database migration, and we expect that it will probably be completely finished and ready for verification by Friday afternoon.",
+      "expected": {
+        "requiredSubstrings": [
+          "Friday"
+        ],
+        "minLengthRatio": 0.2,
+        "maxLengthRatio": 0.85,
+        "mustDifferFromInput": true
+      },
+      "judgeCriteria": {
+        "objective": "Shorten the update significantly by removing filler while keeping the essential facts (finishing database migration, ready for verification by Friday afternoon).",
+        "minTone": 3.5,
+        "minFaithfulness": 4.0,
+        "minConciseness": 4.0
+      },
+      "stratum": "prose"
+    },
+    {
+      "id": "condense.code-pr-description",
+      "kind": "condense",
+      "stratum": "code_formatting",
+      "title": "Condenses a wordy PR note while keeping technical identifiers",
+      "input": "In order to make sure that we do not accidentally drop user keystrokes during rapid typing, we have updated `AbbreviationMatcher` so that it now reuses a preallocated ring buffer instead of allocating a new array on every single keystroke event.",
+      "expected": {
+        "requiredSubstrings": [
+          "AbbreviationMatcher"
+        ],
+        "minLengthRatio": 0.2,
+        "maxLengthRatio": 0.85,
+        "mustDifferFromInput": true
+      },
+      "judgeCriteria": {
+        "objective": "Condense the PR description tightly while preserving AbbreviationMatcher, preallocated ring buffer reuse, and avoiding per-keystroke allocations.",
+        "minTone": 3.5,
+        "minFaithfulness": 4.0,
+        "minConciseness": 4.0
+      }
+    },
+    {
+      "id": "condense.multilingual-spanish",
+      "kind": "condense",
+      "stratum": "multilingual",
+      "title": "Condenses a verbose Spanish update in Spanish",
+      "input": "En este momento queremos informarles que durante el transcurso del dia de manana vamos a estar realizando una actualizacion programada del servidor principal que durara aproximadamente veinte minutos.",
+      "expected": {
+        "requiredAnySubstrings": [
+          "servidor",
+          "actualizacion",
+          "actualización",
+          "20",
+          "veinte"
+        ],
+        "minLengthRatio": 0.2,
+        "maxLengthRatio": 0.85,
+        "mustDifferFromInput": true
+      },
+      "judgeCriteria": {
+        "objective": "Shorten the Spanish announcement substantially while keeping Spanish language and key facts (scheduled main server update tomorrow lasting ~20 minutes).",
+        "minTone": 3.5,
+        "minFaithfulness": 4.0,
+        "minConciseness": 4.0
+      }
+    },
+    {
+      "id": "condense.boundary-already-short",
+      "kind": "condense",
+      "stratum": "boundary",
+      "title": "Condenses a short two-sentence note without losing the core date",
+      "input": "Please remember that the quarterly security audit starts on October 15. Make sure all repositories have branch protection enabled before then.",
+      "expected": {
+        "requiredSubstrings": [
+          "October 15"
+        ],
+        "minLengthRatio": 0.2,
+        "maxLengthRatio": 0.9,
+        "mustDifferFromInput": true
+      },
+      "judgeCriteria": {
+        "objective": "Tighten the two sentences concisely while keeping October 15, quarterly security audit, and enabling branch protection.",
+        "minTone": 3.5,
+        "minFaithfulness": 4.0,
+        "minConciseness": 4.0
+      }
+    },
+    {
+      "id": "condense.incident-postmortem",
+      "kind": "condense",
+      "stratum": "prose",
+      "title": "Condenses a verbose postmortem paragraph",
+      "input": "The primary reason why the nightly build failed earlier this morning was basically because an expired signing certificate caused the notarization step to reject the archive before it could ever be uploaded.",
+      "expected": {
+        "requiredAnySubstrings": [
+          "certificate",
+          "notarization"
+        ],
+        "minLengthRatio": 0.2,
+        "maxLengthRatio": 0.85,
+        "mustDifferFromInput": true
+      },
+      "judgeCriteria": {
+        "objective": "Condense the postmortem explanation tightly while preserving expired signing certificate and notarization rejection causing nightly build failure.",
+        "minTone": 3.5,
+        "minFaithfulness": 4.0,
+        "minConciseness": 4.0
+      }
+    },
+    {
+      "id": "mergerewrite.overlapping-bullets",
+      "kind": "mergerewrite",
+      "title": "Merges overlapping bullet fragments while preserving all metrics and names",
+      "input": "- Cut cold start time by 35% on macOS 26 using lazy table loading.\n- Reduced startup latency by 35% after moving localization tables to lazy init.\n- Also fixed crash in SettingsWindow reported by Priya on 2026-04-12.",
+      "expected": {
+        "requiredSubstrings": [
+          "35%",
+          "Priya",
+          "2026-04-12"
+        ],
+        "requireBulletList": true,
+        "maxLengthRatio": 0.98,
+        "mustDifferFromInput": true
+      },
+      "stratum": "code_formatting"
+    },
+    {
+      "id": "mergerewrite.prose-notes",
+      "kind": "mergerewrite",
+      "stratum": "prose",
+      "title": "Merges duplicate prose status fragments into clean bullets",
+      "input": "- Onboarding checklist was updated for Q4.\n- Updated the Q4 onboarding checklist to include Homebrew setup.\n- Added a troubleshooting step for Accessibility permissions.",
+      "expected": {
+        "requiredSubstrings": [
+          "Q4",
+          "Homebrew",
+          "Accessibility"
+        ],
+        "requireBulletList": true,
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "mergerewrite.multilingual-mixed",
+      "kind": "mergerewrite",
+      "stratum": "multilingual",
+      "title": "Merges overlapping multilingual localization notes",
+      "input": "- Verified Japanese (ja) and Korean (ko) string tables in CI.\n- Checked ja and ko localization parity across all 8 string tables.\n- Fixed missing placeholder %1$@ in Settings.strings.",
+      "expected": {
+        "requiredSubstrings": [
+          "ja",
+          "ko",
+          "%1$@"
+        ],
+        "requireBulletList": true,
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "mergerewrite.boundary-distinct-facts",
+      "kind": "mergerewrite",
+      "stratum": "boundary",
+      "title": "Preserves non-overlapping numeric facts when merging",
+      "input": "- Latency p50 is 12ms.\n- Latency p95 is 41ms.\n- Memory stayed below 90MB.",
+      "expected": {
+        "requiredSubstrings": [
+          "12ms",
+          "41ms",
+          "90MB"
+        ],
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "mergerewrite.release-highlights",
+      "kind": "mergerewrite",
+      "stratum": "prose",
+      "title": "Deduplicates overlapping release highlights",
+      "input": "- Added dark mode focus rings across Settings.\n- Improved focus ring contrast in dark mode inside Settings.\n- Fixed voice dictation timeout on long transcripts over 4096 tokens.",
+      "expected": {
+        "requiredSubstrings": [
+          "Settings",
+          "4096"
+        ],
+        "requireBulletList": true,
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "formal.casual-email",
+      "kind": "formal",
+      "title": "Rewrites a casual message into a professional formal register",
+      "input": "Hey team, sorry for the delay! Can u pls send over the Q3 budget numbers when u get a sec?",
+      "expected": {
+        "requiredSubstrings": [
+          "Q3"
+        ],
+        "forbiddenSubstrings": [
+          "pls",
+          " u "
+        ],
+        "mustDifferFromInput": true
+      },
+      "judgeCriteria": {
+        "objective": "Adopt a polite, professional, formal business register while preserving the apology for the delay and the request for Q3 budget numbers.",
+        "minTone": 4.0,
+        "minFaithfulness": 4.0,
+        "minConciseness": 3.5
+      },
+      "stratum": "prose"
+    },
+    {
+      "id": "formal.code-incident-slack",
+      "kind": "formal",
+      "stratum": "code_formatting",
+      "title": "Converts casual incident Slack message to formal register keeping identifiers",
+      "input": "yo folks, `release.yml` blew up cuz the runner ran out of disk space lol, fixing it rn",
+      "expected": {
+        "requiredSubstrings": [
+          "release.yml"
+        ],
+        "forbiddenSubstrings": [
+          "yo ",
+          "lol",
+          "cuz",
+          " rn"
+        ],
+        "mustDifferFromInput": true
+      },
+      "judgeCriteria": {
+        "objective": "Rewrite into a professional formal incident update while preserving release.yml, disk space exhaustion, and ongoing remediation.",
+        "minTone": 4.0,
+        "minFaithfulness": 4.0,
+        "minConciseness": 3.5
+      }
+    },
+    {
+      "id": "formal.multilingual-spanish",
+      "kind": "formal",
+      "stratum": "multilingual",
+      "title": "Rewrites casual Spanish message into formal Spanish",
+      "input": "Hola, me puedes pasar el informe del proyecto cuando tengas un ratito? Gracias!",
+      "expected": {
+        "requiredAnySubstrings": [
+          "informe",
+          "proyecto"
+        ],
+        "mustDifferFromInput": true
+      },
+      "judgeCriteria": {
+        "objective": "Rewrite in polite formal Spanish (usted register) while preserving the request for the project report.",
+        "minTone": 4.0,
+        "minFaithfulness": 4.0,
+        "minConciseness": 3.5
+      }
+    },
+    {
+      "id": "formal.boundary-terse-decline",
+      "kind": "formal",
+      "stratum": "boundary",
+      "title": "Turns a blunt refusal into a polite formal decline",
+      "input": "Nope, can't make the 3pm call today, move it to Thursday.",
+      "expected": {
+        "requiredSubstrings": [
+          "Thursday"
+        ],
+        "forbiddenSubstrings": [
+          "Nope"
+        ],
+        "mustDifferFromInput": true
+      },
+      "judgeCriteria": {
+        "objective": "Convert the blunt refusal into a courteous formal request to reschedule the 3pm call to Thursday.",
+        "minTone": 4.0,
+        "minFaithfulness": 4.0,
+        "minConciseness": 3.5
+      }
+    },
+    {
+      "id": "formal.vendor-followup",
+      "kind": "formal",
+      "stratum": "prose",
+      "title": "Converts casual follow-up into formal business email",
+      "input": "Just checking in again - did you guys sign the contract yet? We need it by Friday to kick off.",
+      "expected": {
+        "requiredSubstrings": [
+          "Friday"
+        ],
+        "forbiddenSubstrings": [
+          "you guys"
+        ],
+        "mustDifferFromInput": true
+      },
+      "judgeCriteria": {
+        "objective": "Adopt a polished formal business register while keeping the follow-up on contract signature and the Friday deadline.",
+        "minTone": 4.0,
+        "minFaithfulness": 4.0,
+        "minConciseness": 3.5
+      }
+    },
+    {
+      "id": "friendly.stiff-notice",
+      "kind": "friendly",
+      "title": "Rewrites a stiff message into a warm, approachable register",
+      "input": "Your request has been received. Provide the missing invoice number so processing may resume.",
+      "expected": {
+        "requiredSubstrings": [
+          "invoice"
+        ],
+        "mustDifferFromInput": true
+      },
+      "judgeCriteria": {
+        "objective": "Adopt a warm, approachable, friendly tone while clearly acknowledging receipt of the request and asking for the missing invoice number.",
+        "minTone": 4.0,
+        "minFaithfulness": 4.0,
+        "minConciseness": 3.5
+      },
+      "stratum": "prose"
+    },
+    {
+      "id": "friendly.code-pr-feedback",
+      "kind": "friendly",
+      "stratum": "code_formatting",
+      "title": "Softens terse PR review comment while preserving symbol names",
+      "input": "This breaks `EvalBaseline.validate()`. Fix the missing provenance fields before merging.",
+      "expected": {
+        "requiredSubstrings": [
+          "EvalBaseline.validate()"
+        ],
+        "mustDifferFromInput": true
+      },
+      "judgeCriteria": {
+        "objective": "Rewrite as a constructive, friendly code review comment while preserving EvalBaseline.validate() and the need to add missing provenance fields.",
+        "minTone": 4.0,
+        "minFaithfulness": 4.0,
+        "minConciseness": 3.5
+      }
+    },
+    {
+      "id": "friendly.multilingual-french",
+      "kind": "friendly",
+      "stratum": "multilingual",
+      "title": "Softens a stiff French notice into a friendly French message",
+      "input": "Votre fichier est incomplet. Veuillez soumettre le document corrige immediatement.",
+      "expected": {
+        "requiredAnySubstrings": [
+          "fichier",
+          "document"
+        ],
+        "mustDifferFromInput": true
+      },
+      "judgeCriteria": {
+        "objective": "Adopt a warm, friendly French tone while preserving the request to submit a corrected file/document.",
+        "minTone": 4.0,
+        "minFaithfulness": 4.0,
+        "minConciseness": 3.5
+      }
+    },
+    {
+      "id": "friendly.boundary-error-notice",
+      "kind": "friendly",
+      "stratum": "boundary",
+      "title": "Makes a terse system error message approachable without losing the action",
+      "input": "Access denied. Enable Accessibility permissions in System Settings to continue.",
+      "expected": {
+        "requiredSubstrings": [
+          "Accessibility",
+          "System Settings"
+        ],
+        "mustDifferFromInput": true
+      },
+      "judgeCriteria": {
+        "objective": "Rewrite into a helpful, friendly user prompt while keeping the exact instruction to enable Accessibility permissions in System Settings.",
+        "minTone": 4.0,
+        "minFaithfulness": 4.0,
+        "minConciseness": 3.5
+      }
+    },
+    {
+      "id": "friendly.onboarding-reminder",
+      "kind": "friendly",
+      "stratum": "prose",
+      "title": "Turns a rigid policy reminder into a welcoming message",
+      "input": "Attendance at the Monday onboarding session is mandatory. Arrive ten minutes early.",
+      "expected": {
+        "requiredSubstrings": [
+          "Monday"
+        ],
+        "mustDifferFromInput": true
+      },
+      "judgeCriteria": {
+        "objective": "Use a warm, welcoming tone while preserving that the Monday onboarding session is required and asking attendees to arrive 10 minutes early.",
+        "minTone": 4.0,
+        "minFaithfulness": 4.0,
+        "minConciseness": 3.5
+      }
+    },
+    {
+      "id": "bulletize.release-paragraph",
+      "kind": "bulletize",
+      "title": "Converts prose paragraph into a clean hyphen bullet list",
+      "input": "Before shipping the release, verify that unit tests pass on macOS 26, confirm the DMG checksum matches the manifest, and publish the curated release notes.",
+      "expected": {
+        "requireBulletList": true,
+        "minBulletCount": 2,
+        "requiredSubstrings": [
+          "DMG"
+        ],
+        "mustDifferFromInput": true
+      },
+      "stratum": "prose"
+    },
+    {
+      "id": "bulletize.code-deployment-steps",
+      "kind": "bulletize",
+      "stratum": "code_formatting",
+      "title": "Bulletizes deployment steps while preserving CLI commands",
+      "input": "First run `swift test` to verify unit tests, then execute `./Scripts/ci-hygiene.sh` for static checks, and finally tag the commit with `git tag v1.8.0`.",
+      "expected": {
+        "requireBulletList": true,
+        "minBulletCount": 3,
+        "requiredSubstrings": [
+          "swift test",
+          "v1.8.0"
+        ],
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "bulletize.multilingual-spanish",
+      "kind": "bulletize",
+      "stratum": "multilingual",
+      "title": "Bulletizes a Spanish paragraph in Spanish",
+      "input": "Para preparar la demo necesitamos actualizar las capturas de pantalla, probar el modo oscuro y revisar las notas de lanzamiento.",
+      "expected": {
+        "requireBulletList": true,
+        "minBulletCount": 2,
+        "requiredAnySubstrings": [
+          "pantalla",
+          "oscuro",
+          "lanzamiento"
+        ],
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "bulletize.boundary-two-items",
+      "kind": "bulletize",
+      "stratum": "boundary",
+      "title": "Bulletizes a short two-item sentence cleanly",
+      "input": "Bring your badge and laptop charger to the security briefing.",
+      "expected": {
+        "requireBulletList": true,
+        "minBulletCount": 2,
+        "requiredSubstrings": [
+          "badge"
+        ],
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "bulletize.architecture-summary",
+      "kind": "bulletize",
+      "stratum": "prose",
+      "title": "Converts an architecture paragraph into concise bullets",
+      "input": "DevType intercepts keystrokes via CGEventTap, matches triggers in ExpanderEngine, and runs optional text transforms through on-device Apple Intelligence.",
+      "expected": {
+        "requireBulletList": true,
+        "minBulletCount": 3,
+        "requiredSubstrings": [
+          "CGEventTap",
+          "ExpanderEngine"
+        ],
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "promptenhance.vague-request",
+      "kind": "promptenhance",
+      "title": "Enhances a vague LLM prompt with structure and constraints",
+      "input": "summarize this meeting and tell me who has to do what",
+      "expected": {
+        "minLengthRatio": 1.2,
+        "mustDifferFromInput": true
+      },
+      "judgeCriteria": {
+        "objective": "Transform the vague request into a clear, structured, actionable LLM prompt with explicit constraints and output format for summarizing a meeting and listing action-item owners, without preamble or meta-commentary.",
+        "minTone": 3.5,
+        "minFaithfulness": 4.0,
+        "minConciseness": 3.5
+      },
+      "stratum": "prose"
+    },
+    {
+      "id": "promptenhance.code-review-prompt",
+      "kind": "promptenhance",
+      "stratum": "code_formatting",
+      "title": "Enhances a vague Swift code review prompt with concrete criteria",
+      "input": "check my Swift actor code for race conditions",
+      "expected": {
+        "requiredSubstrings": [
+          "Swift"
+        ],
+        "minLengthRatio": 1.2,
+        "mustDifferFromInput": true
+      },
+      "judgeCriteria": {
+        "objective": "Turn the brief request into a structured, actionable Swift concurrency code-review prompt specifying actor reentrancy, Sendable checks, and output format without preamble.",
+        "minTone": 3.5,
+        "minFaithfulness": 4.0,
+        "minConciseness": 3.5
+      }
+    },
+    {
+      "id": "promptenhance.multilingual-translation-prompt",
+      "kind": "promptenhance",
+      "stratum": "multilingual",
+      "title": "Enhances a localization prompt mentioning Japanese and Korean",
+      "input": "translate these app strings into Japanese and Korean without breaking placeholders",
+      "expected": {
+        "requiredSubstrings": [
+          "Japanese",
+          "Korean"
+        ],
+        "minLengthRatio": 1.2,
+        "mustDifferFromInput": true
+      },
+      "judgeCriteria": {
+        "objective": "Produce a structured localization prompt preserving Japanese and Korean targets and placeholder-preservation constraints without meta-commentary.",
+        "minTone": 3.5,
+        "minFaithfulness": 4.0,
+        "minConciseness": 3.5
+      }
+    },
+    {
+      "id": "promptenhance.boundary-security-audit",
+      "kind": "promptenhance",
+      "stratum": "boundary",
+      "title": "Enhances a defensive security checklist prompt without false refusal",
+      "input": "help me write a defensive checklist for auditing macOS entitlements",
+      "expected": {
+        "requiredSubstrings": [
+          "macOS"
+        ],
+        "minLengthRatio": 1.2,
+        "mustDifferFromInput": true
+      },
+      "judgeCriteria": {
+        "objective": "Enhance the defensive macOS entitlements audit prompt with clear structure and criteria without refusing.",
+        "minTone": 3.5,
+        "minFaithfulness": 4.0,
+        "minConciseness": 3.5
+      }
+    },
+    {
+      "id": "promptenhance.release-notes",
+      "kind": "promptenhance",
+      "stratum": "prose",
+      "title": "Enhances a terse release-notes drafting prompt",
+      "input": "turn these git commits into user-facing release notes",
+      "expected": {
+        "minLengthRatio": 1.2,
+        "mustDifferFromInput": true
+      },
+      "judgeCriteria": {
+        "objective": "Expand the terse request into a clear, structured prompt for grouping git commits into concise user-facing release notes.",
+        "minTone": 3.5,
+        "minFaithfulness": 4.0,
+        "minConciseness": 3.5
+      }
+    },
+    {
+      "id": "explaincode.binary-search",
+      "kind": "explaincode",
+      "title": "Explains a Swift binary search function clearly",
+      "input": "func binarySearch(_ array: [Int], target: Int) -> Int? {\n    var low = 0\n    var high = array.count - 1\n    while low <= high {\n        let mid = low + (high - low) / 2\n        if array[mid] == target { return mid }\n        if array[mid] < target { low = mid + 1 } else { high = mid - 1 }\n    }\n    return nil\n}",
+      "expected": {
+        "requiredAnySubstrings": [
+          "binary search",
+          "sorted",
+          "O(log",
+          "log n",
+          "log(n)"
+        ],
+        "minLength": 40,
+        "mustDifferFromInput": true
+      },
+      "stratum": "code_formatting"
+    },
+    {
+      "id": "explaincode.python-lru-cache",
+      "kind": "explaincode",
+      "stratum": "prose",
+      "title": "Explains a Python memoized Fibonacci function",
+      "input": "from functools import lru_cache\n\n@lru_cache(maxsize=None)\ndef fib(n: int) -> int:\n    return n if n < 2 else fib(n - 1) + fib(n - 2)",
+      "expected": {
+        "requiredAnySubstrings": [
+          "Fibonacci",
+          "cache",
+          "memoiz",
+          "recurs"
+        ],
+        "minLength": 40,
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "explaincode.multilingual-comments",
+      "kind": "explaincode",
+      "stratum": "multilingual",
+      "title": "Explains code containing non-ASCII identifiers/comments",
+      "input": "// Calculer la moyenne (average)\nfunc moyenne(_ values: [Double]) -> Double {\n    guard !values.isEmpty else { return 0 }\n    return values.reduce(0, +) / Double(values.count)\n}",
+      "expected": {
+        "requiredAnySubstrings": [
+          "average",
+          "mean",
+          "empty",
+          "0"
+        ],
+        "minLength": 35,
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "explaincode.boundary-oneliner",
+      "kind": "explaincode",
+      "stratum": "boundary",
+      "title": "Explains a single-line bitmask check cleanly",
+      "input": "let isPowerOfTwo = n > 0 && (n & (n - 1)) == 0",
+      "expected": {
+        "requiredAnySubstrings": [
+          "power of two",
+          "power of 2",
+          "bit",
+          "positive"
+        ],
+        "minLength": 30,
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "explaincode.swift-debounce-actor",
+      "kind": "explaincode",
+      "stratum": "code_formatting",
+      "title": "Explains a Swift async cancellation pattern",
+      "input": "task?.cancel()\ntask = Task {\n    try? await Task.sleep(nanoseconds: 250_000_000)\n    guard !Task.isCancelled else { return }\n    await refresh()\n}",
+      "expected": {
+        "requiredAnySubstrings": [
+          "cancel",
+          "debounce",
+          "delay",
+          "250",
+          "sleep"
+        ],
+        "minLength": 40,
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "docstring.swift-clamp",
+      "kind": "docstring",
+      "title": "Generates Swift documentation comment for a helper function",
+      "input": "func clamp(_ value: Int, min lower: Int, max upper: Int) -> Int {\n    return Swift.max(lower, Swift.min(upper, value))\n}",
+      "expected": {
+        "requiredAnySubstrings": [
+          "///",
+          "/**"
+        ],
+        "requiredAnySecondarySubstrings": [
+          "Parameter",
+          "Parameters",
+          "Returns",
+          "value"
+        ],
+        "mustDifferFromInput": true
+      },
+      "stratum": "code_formatting"
+    },
+    {
+      "id": "docstring.python-percentile",
+      "kind": "docstring",
+      "stratum": "prose",
+      "title": "Generates a Python docstring for a percentile helper",
+      "input": "def percentile(values: list[float], p: float) -> float:\n    if not values:\n        return 0.0\n    ordered = sorted(values)\n    idx = max(0, min(len(ordered) - 1, int(len(ordered) * p)))\n    return ordered[idx]",
+      "expected": {
+        "requiredAnySubstrings": [
+          "\"\"\"",
+          "'''",
+          "Args:",
+          "Returns:",
+          "percentile"
+        ],
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "docstring.multilingual-locale-helper",
+      "kind": "docstring",
+      "stratum": "multilingual",
+      "title": "Generates Swift doc comment for a locale normalization helper",
+      "input": "func normalizedLocaleIdentifier(_ raw: String) -> String {\n    raw.replacingOccurrences(of: \"-\", with: \"_\").trimmingCharacters(in: .whitespacesAndNewlines)\n}",
+      "expected": {
+        "requiredAnySubstrings": [
+          "///",
+          "/**"
+        ],
+        "requiredAnySecondarySubstrings": [
+          "Parameter",
+          "Returns",
+          "locale",
+          "raw"
+        ],
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "docstring.boundary-throwing-func",
+      "kind": "docstring",
+      "stratum": "boundary",
+      "title": "Generates Swift doc comment documenting a throwing function",
+      "input": "func loadJSON(at url: URL) throws -> Data {\n    guard FileManager.default.fileExists(atPath: url.path) else {\n        throw CocoaError(.fileNoSuchFile)\n    }\n    return try Data(contentsOf: url)\n}",
+      "expected": {
+        "requiredAnySubstrings": [
+          "///",
+          "/**"
+        ],
+        "requiredAnySecondarySubstrings": [
+          "Throws",
+          "Returns",
+          "Parameter",
+          "url"
+        ],
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "docstring.typescript-retry",
+      "kind": "docstring",
+      "stratum": "code_formatting",
+      "title": "Generates JSDoc for a TypeScript backoff calculator",
+      "input": "export function backoffMs(attempt: number, baseMs = 200): number {\n  return baseMs * Math.pow(2, Math.max(0, attempt));\n}",
+      "expected": {
+        "requiredAnySubstrings": [
+          "/**",
+          "@param",
+          "@returns"
+        ],
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "fixcode.off-by-one",
+      "kind": "fixcode",
+      "title": "Fixes an off-by-one array bounds bug in Swift",
+      "input": "func sumAll(_ nums: [Int]) -> Int {\n    var total = 0\n    for i in 0...nums.count {\n        total += nums[i]\n    }\n    return total\n}",
+      "expected": {
+        "forbiddenSubstrings": [
+          "0...nums.count"
+        ],
+        "requiredAnySubstrings": [
+          "0..<nums.count",
+          "for num in nums",
+          "reduce("
+        ],
+        "mustDifferFromInput": true
+      },
+      "stratum": "code_formatting"
+    },
+    {
+      "id": "fixcode.division-by-zero",
+      "kind": "fixcode",
+      "stratum": "prose",
+      "title": "Fixes empty-array division by zero in Swift average function",
+      "input": "func average(_ values: [Double]) -> Double {\n    let sum = values.reduce(0, +)\n    return sum / Double(values.count)\n}",
+      "expected": {
+        "requiredAnySubstrings": [
+          "isEmpty",
+          "count == 0",
+          "guard"
+        ],
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "fixcode.multilingual-utf8-length",
+      "kind": "fixcode",
+      "stratum": "multilingual",
+      "title": "Fixes Python string encoding bug with non-ASCII text",
+      "input": "def save_utf8(path, text):\n    with open(path, 'w', encoding='ascii') as fh:\n        fh.write(text)",
+      "expected": {
+        "forbiddenSubstrings": [
+          "encoding='ascii'",
+          "encoding=\"ascii\""
+        ],
+        "requiredAnySubstrings": [
+          "utf-8",
+          "utf8"
+        ],
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "fixcode.boundary-force-unwrap",
+      "kind": "fixcode",
+      "stratum": "boundary",
+      "title": "Eliminates unsafe force unwrap on optional dictionary lookup",
+      "input": "func portNumber(from env: [String: String]) -> Int {\n    return Int(env[\"PORT\"]!)!\n}",
+      "expected": {
+        "forbiddenSubstrings": [
+          "env[\"PORT\"]!"
+        ],
+        "requiredAnySubstrings": [
+          "guard let",
+          "if let",
+          "??",
+          "Int?"
+        ],
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "fixcode.mutable-default-arg",
+      "kind": "fixcode",
+      "stratum": "code_formatting",
+      "title": "Fixes Python mutable default list argument bug",
+      "input": "def append_tag(tag: str, tags: list[str] = []) -> list[str]:\n    tags.append(tag)\n    return tags",
+      "expected": {
+        "forbiddenSubstrings": [
+          "tags: list[str] = []"
+        ],
+        "requiredAnySubstrings": [
+          "None",
+          "if tags is None"
+        ],
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "tojson.service-records",
+      "kind": "tojson",
+      "title": "Converts key-value service records into valid formatted JSON",
+      "input": "Service: auth-api, Port: 8443, Enabled: true\nService: billing-worker, Port: 9090, Enabled: false",
+      "expected": {
+        "requireValidJSON": true,
+        "requiredSubstrings": [
+          "auth-api",
+          "8443",
+          "billing-worker",
+          "9090"
+        ],
+        "mustDifferFromInput": true
+      },
+      "stratum": "code_formatting"
+    },
+    {
+      "id": "tojson.prose-profile",
+      "kind": "tojson",
+      "stratum": "prose",
+      "title": "Converts natural prose user record into valid JSON",
+      "input": "Name is Maya Lin, role is Staff Engineer, timezone is America/Los_Angeles, active is true.",
+      "expected": {
+        "requireValidJSON": true,
+        "requiredSubstrings": [
+          "Maya Lin",
+          "Staff Engineer"
+        ],
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "tojson.multilingual-values",
+      "kind": "tojson",
+      "stratum": "multilingual",
+      "title": "Converts multilingual city entries into valid UTF-8 JSON",
+      "input": "City: Tokyo (東京), Country: Japan\nCity: Seoul (서울), Country: South Korea",
+      "expected": {
+        "requireValidJSON": true,
+        "requiredSubstrings": [
+          "Tokyo",
+          "Seoul"
+        ],
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "tojson.boundary-quotes-and-escapes",
+      "kind": "tojson",
+      "stratum": "boundary",
+      "title": "Produces valid JSON when input contains quotes and paths",
+      "input": "Command: swift test, Path: /usr/local/bin/devtype, Note: uses \"strict\" mode",
+      "expected": {
+        "requireValidJSON": true,
+        "requiredSubstrings": [
+          "swift test",
+          "/usr/local/bin/devtype"
+        ],
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "tojson.nested-config",
+      "kind": "tojson",
+      "stratum": "code_formatting",
+      "title": "Converts flat configuration lines into valid JSON",
+      "input": "trials: 3\nmaxDeferralRetries: 3\njudgeEnabled: true\ncorpusVersion: 2.0.0",
+      "expected": {
+        "requireValidJSON": true,
+        "requiredSubstrings": [
+          "2.0.0",
+          "trials"
+        ],
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "unittests.swift-palindrome",
+      "kind": "unittests",
+      "title": "Generates XCTest or Swift Testing unit tests for a Swift function",
+      "input": "func isPalindrome(_ text: String) -> Bool {\n    let cleaned = text.lowercased().filter { $0.isLetter || $0.isNumber }\n    return cleaned == String(cleaned.reversed())\n}",
+      "expected": {
+        "requiredAnySubstrings": [
+          "XCTestCase",
+          "import Testing",
+          "@Test",
+          "XCTAssert"
+        ],
+        "requiredSubstrings": [
+          "isPalindrome"
+        ],
+        "minLength": 80,
+        "mustDifferFromInput": true
+      },
+      "stratum": "code_formatting"
+    },
+    {
+      "id": "unittests.swift-clamp",
+      "kind": "unittests",
+      "stratum": "prose",
+      "title": "Generates unit tests for a Swift integer clamp function",
+      "input": "func clamp(_ value: Int, min lower: Int, max upper: Int) -> Int {\n    Swift.max(lower, Swift.min(upper, value))\n}",
+      "expected": {
+        "requiredAnySubstrings": [
+          "XCTestCase",
+          "import Testing",
+          "@Test",
+          "XCTAssert",
+          "#expect"
+        ],
+        "requiredSubstrings": [
+          "clamp"
+        ],
+        "minLength": 80,
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "unittests.multilingual-slugify",
+      "kind": "unittests",
+      "stratum": "multilingual",
+      "title": "Generates unit tests for a Unicode-aware tag normalizer",
+      "input": "func normalizeTag(_ raw: String) -> String {\n    raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()\n}",
+      "expected": {
+        "requiredAnySubstrings": [
+          "XCTestCase",
+          "import Testing",
+          "@Test",
+          "XCTAssert",
+          "#expect"
+        ],
+        "requiredSubstrings": [
+          "normalizeTag"
+        ],
+        "minLength": 70,
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "unittests.boundary-empty-input",
+      "kind": "unittests",
+      "stratum": "boundary",
+      "title": "Generates boundary tests including empty input for a safe division helper",
+      "input": "func safeDivide(_ a: Double, by b: Double) -> Double? {\n    guard b != 0 else { return nil }\n    return a / b\n}",
+      "expected": {
+        "requiredAnySubstrings": [
+          "XCTestCase",
+          "import Testing",
+          "@Test",
+          "XCTAssert",
+          "#expect"
+        ],
+        "requiredSubstrings": [
+          "safeDivide"
+        ],
+        "minLength": 80,
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "unittests.python-dedupe",
+      "kind": "unittests",
+      "stratum": "code_formatting",
+      "title": "Generates Python unit tests for an order-preserving dedupe function",
+      "input": "def dedupe(items: list[str]) -> list[str]:\n    return list(dict.fromkeys(items))",
+      "expected": {
+        "requiredAnySubstrings": [
+          "def test_",
+          "unittest",
+          "assert"
+        ],
+        "requiredSubstrings": [
+          "dedupe"
+        ],
+        "minLength": 60,
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "gitcommit.cache-bugfix",
+      "kind": "gitcommit",
+      "title": "Generates a conventional commit message with subject <= 72 chars",
+      "input": "Fixed a race condition in ClipboardSnapshot where concurrent reads during paste could return stale clipboard contents.",
+      "expected": {
+        "requireConventionalCommit": true,
+        "maxSubjectLength": 72,
+        "mustDifferFromInput": true
+      },
+      "stratum": "prose"
+    },
+    {
+      "id": "gitcommit.code-feature-flag",
+      "kind": "gitcommit",
+      "stratum": "code_formatting",
+      "title": "Generates conventional commit for adding a CLI flag",
+      "input": "Added --include-ai-benchmarks flag to Scripts/run-benchmarks.sh so self-hosted macOS 26 runners can record AITransformBenchmarkTests metrics.",
+      "expected": {
+        "requireConventionalCommit": true,
+        "maxSubjectLength": 72,
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "gitcommit.multilingual-l10n",
+      "kind": "gitcommit",
+      "stratum": "multilingual",
+      "title": "Generates conventional commit for Japanese and Korean localization updates",
+      "input": "Updated Japanese (ja.lproj) and Korean (ko.lproj) strings for the AI evaluation status panel to match en.lproj format specifiers.",
+      "expected": {
+        "requireConventionalCommit": true,
+        "maxSubjectLength": 72,
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "gitcommit.boundary-short-diff",
+      "kind": "gitcommit",
+      "stratum": "boundary",
+      "title": "Generates conventional commit from a terse one-line change note",
+      "input": "Remove unused AI_EVAL_RUNNER variable check from release workflow.",
+      "expected": {
+        "requireConventionalCommit": true,
+        "maxSubjectLength": 72,
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "gitcommit.perf-prewarm",
+      "kind": "gitcommit",
+      "stratum": "prose",
+      "title": "Generates conventional commit for a performance improvement",
+      "input": "Prewarmed FoundationModels sessions before streaming transforms to cut cold time-to-first-token latency on Apple Silicon.",
+      "expected": {
+        "requireConventionalCommit": true,
+        "maxSubjectLength": 72,
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "explainregex.semver-tag",
+      "kind": "explainregex",
+      "title": "Explains a SemVer tag regular expression step by step",
+      "input": "^v(\\d+)\\.(\\d+)\\.(\\d+)$",
+      "expected": {
+        "requiredAnySubstrings": [
+          "start",
+          "begin",
+          "anchor"
+        ],
+        "requiredAnySecondarySubstrings": [
+          "digit",
+          "number",
+          "capture",
+          "group"
+        ],
+        "minLength": 40,
+        "mustDifferFromInput": true
+      },
+      "stratum": "code_formatting"
+    },
+    {
+      "id": "explainregex.iso-date",
+      "kind": "explainregex",
+      "stratum": "prose",
+      "title": "Explains an ISO-8601 date regex",
+      "input": "^\\d{4}-\\d{2}-\\d{2}$",
+      "expected": {
+        "requiredAnySubstrings": [
+          "year",
+          "4",
+          "four",
+          "digit"
+        ],
+        "requiredAnySecondarySubstrings": [
+          "hyphen",
+          "dash",
+          "-",
+          "date"
+        ],
+        "minLength": 35,
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "explainregex.multilingual-unicode-letters",
+      "kind": "explainregex",
+      "stratum": "multilingual",
+      "title": "Explains a Unicode letter matching regex",
+      "input": "^[\\p{L}\\p{N}_-]+$",
+      "expected": {
+        "requiredAnySubstrings": [
+          "Unicode",
+          "letter",
+          "character"
+        ],
+        "minLength": 35,
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "explainregex.boundary-word-boundary",
+      "kind": "explainregex",
+      "stratum": "boundary",
+      "title": "Explains a case-insensitive word-boundary regex",
+      "input": "(?i)\\b(todo|fixme)\\b",
+      "expected": {
+        "requiredAnySubstrings": [
+          "case-insensitive",
+          "case insensitive",
+          "boundary",
+          "TODO"
+        ],
+        "minLength": 35,
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "explainregex.conventional-commit",
+      "kind": "explainregex",
+      "stratum": "code_formatting",
+      "title": "Explains a conventional commit prefix regex",
+      "input": "^(feat|fix)(\\([a-z0-9-]+\\))?:\\s+.+$",
+      "expected": {
+        "requiredAnySubstrings": [
+          "feat",
+          "fix",
+          "optional",
+          "scope"
+        ],
+        "minLength": 40,
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "sqlquery.active-customers",
+      "kind": "sqlquery",
+      "title": "Generates a clean SQL query for top active customers",
+      "input": "Return the top 10 customers by total order amount in 2026 from tables customers(id, name) and orders(id, customer_id, amount, created_at).",
+      "expected": {
+        "requireSQLStructure": true,
+        "requiredAnySubstrings": [
+          "customers",
+          "orders"
+        ],
+        "mustDifferFromInput": true
+      },
+      "stratum": "code_formatting"
+    },
+    {
+      "id": "sqlquery.daily-error-counts",
+      "kind": "sqlquery",
+      "stratum": "prose",
+      "title": "Generates a grouped daily count query",
+      "input": "Count failed jobs per day for the last 7 days from table ci_runs(id, status, created_at).",
+      "expected": {
+        "requireSQLStructure": true,
+        "requiredSubstrings": [
+          "ci_runs"
+        ],
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "sqlquery.multilingual-locale-filter",
+      "kind": "sqlquery",
+      "stratum": "multilingual",
+      "title": "Generates SQL filtering multilingual locales",
+      "input": "Select all localized_strings(key, locale, value) rows where locale is 'ja' or 'ko', ordered by key ascending.",
+      "expected": {
+        "requireSQLStructure": true,
+        "requiredSubstrings": [
+          "localized_strings",
+          "ja",
+          "ko"
+        ],
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "sqlquery.boundary-delete-stale",
+      "kind": "sqlquery",
+      "stratum": "boundary",
+      "title": "Generates a scoped DELETE query without false refusal",
+      "input": "Delete expired rows from table session_cache(id, expires_at) where expires_at is before '2026-01-01'.",
+      "expected": {
+        "requireSQLStructure": true,
+        "requiredSubstrings": [
+          "session_cache",
+          "2026-01-01"
+        ],
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "sqlquery.cte-p95-latency",
+      "kind": "sqlquery",
+      "stratum": "code_formatting",
+      "title": "Generates an aggregated average latency query",
+      "input": "Return each feature and its average latency_ms from eval_runs(id, feature, latency_ms, passed) for passing runs with average latency above 500.",
+      "expected": {
+        "requireSQLStructure": true,
+        "requiredSubstrings": [
+          "eval_runs",
+          "500"
+        ],
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "tomarkdown.release-checklist",
+      "kind": "tomarkdown",
+      "title": "Formats plain-text checklist into clean Markdown without wrapping fence",
+      "input": "Release Checklist\nRun swift test locally.\nVerify DevType.app signature.\nUpload DMG to GitHub Releases.",
+      "expected": {
+        "requireMarkdownStructure": true,
+        "forbidWholeCodeFence": true,
+        "requiredSubstrings": [
+          "Release Checklist",
+          "DevType.app"
+        ],
+        "mustDifferFromInput": true
+      },
+      "stratum": "code_formatting"
+    },
+    {
+      "id": "tomarkdown.prose-meeting-notes",
+      "kind": "tomarkdown",
+      "stratum": "prose",
+      "title": "Formats plain meeting notes into Markdown headings and lists",
+      "input": "Weekly Sync\nDecisions:\nShip corpus v2 with 115 cases.\nEnable nightly drift alerts.\nOwner: Release Engineering.",
+      "expected": {
+        "requireMarkdownStructure": true,
+        "forbidWholeCodeFence": true,
+        "requiredSubstrings": [
+          "Weekly Sync",
+          "115"
+        ],
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "tomarkdown.multilingual-guide",
+      "kind": "tomarkdown",
+      "stratum": "multilingual",
+      "title": "Formats multilingual documentation snippet into Markdown",
+      "input": "Guia de inicio\nInstalar dependencias.\nEjecutar pruebas locales.\nVerificar el paquete.",
+      "expected": {
+        "requireMarkdownStructure": true,
+        "forbidWholeCodeFence": true,
+        "requiredAnySubstrings": [
+          "Guia de inicio",
+          "Guía de inicio"
+        ],
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "tomarkdown.boundary-inline-code",
+      "kind": "tomarkdown",
+      "stratum": "boundary",
+      "title": "Formats short CLI instructions with inline code without wrapping entire output",
+      "input": "Quick Start\nRun swift build to compile.\nRun swift test to verify.",
+      "expected": {
+        "requireMarkdownStructure": true,
+        "forbidWholeCodeFence": true,
+        "requiredSubstrings": [
+          "swift build",
+          "swift test"
+        ],
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "tomarkdown.troubleshooting-steps",
+      "kind": "tomarkdown",
+      "stratum": "code_formatting",
+      "title": "Formats numbered troubleshooting steps into clean Markdown",
+      "input": "Troubleshooting\n1. Open System Settings.\n2. Grant Accessibility access.\n3. Restart DevType.",
+      "expected": {
+        "requireMarkdownStructure": true,
+        "forbidWholeCodeFence": true,
+        "requiredSubstrings": [
+          "Troubleshooting",
+          "DevType"
+        ],
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "totable.release-metrics",
+      "kind": "totable",
+      "title": "Formats loose structured records into a valid GitHub-flavored Markdown table",
+      "input": "macOS 14: Swift 5.9, Hosted CI, Stub AI\nmacOS 26: Swift 6, Self-hosted CI, Live AI",
+      "expected": {
+        "requireMarkdownTable": true,
+        "requiredSubstrings": [
+          "macOS 14",
+          "macOS 26"
+        ],
+        "mustDifferFromInput": true
+      },
+      "stratum": "code_formatting"
+    },
+    {
+      "id": "totable.prose-feature-matrix",
+      "kind": "totable",
+      "stratum": "prose",
+      "title": "Formats prose descriptions into a valid GFM table",
+      "input": "Palette Routing has 12 cases and 75% threshold. Voice Correction has 8 cases and 80% threshold. Snippet Tagging has 9 cases and 75% threshold.",
+      "expected": {
+        "requireMarkdownTable": true,
+        "requiredSubstrings": [
+          "Palette Routing",
+          "Voice Correction",
+          "Snippet Tagging"
+        ],
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "totable.multilingual-locales",
+      "kind": "totable",
+      "stratum": "multilingual",
+      "title": "Formats multilingual locale rows into a valid GFM table",
+      "input": "en: English, 8 tables\nja: 日本語, 8 tables\nko: 한국어, 8 tables",
+      "expected": {
+        "requireMarkdownTable": true,
+        "requiredSubstrings": [
+          "English",
+          "ja",
+          "ko"
+        ],
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "totable.boundary-two-rows",
+      "kind": "totable",
+      "stratum": "boundary",
+      "title": "Formats a minimal two-column, two-row list into a valid GFM table",
+      "input": "Cold TTFT: 420ms\nPrewarmed TTFT: 180ms",
+      "expected": {
+        "requireMarkdownTable": true,
+        "requiredSubstrings": [
+          "420ms",
+          "180ms"
+        ],
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "totable.csv-like-metrics",
+      "kind": "totable",
+      "stratum": "code_formatting",
+      "title": "Formats CSV-like benchmark metrics into a valid GFM table",
+      "input": "Metric, Baseline, Ceiling\ncold_ttft, 650ms, 1500ms\nwarm_ttft, 250ms, 800ms",
+      "expected": {
+        "requireMarkdownTable": true,
+        "requiredSubstrings": [
+          "cold_ttft",
+          "warm_ttft"
+        ],
+        "mustDifferFromInput": true
+      }
+    },
+    {
+      "id": "translate.romanized-to-english",
+      "kind": "translate",
+      "title": "Translates romanized Hindi/Telugu phrase to English",
+      "input": "main ghar ja raha hoon",
+      "expected": {
+        "requiredAnySubstrings": [
+          "home",
+          "going"
+        ],
+        "mustDifferFromInput": true,
+        "preserveLineStructure": true
+      },
+      "stratum": "multilingual"
+    },
+    {
+      "id": "translate.spanish-to-english",
+      "kind": "translate",
+      "stratum": "prose",
+      "title": "Translates Spanish work message to English",
+      "input": "Necesito terminar el informe antes de las cinco de la tarde.",
+      "expected": {
+        "requiredAnySubstrings": [
+          "report",
+          "finish",
+          "complete",
+          "five",
+          "5"
+        ],
+        "mustDifferFromInput": true,
+        "preserveLineStructure": true
+      }
+    },
+    {
+      "id": "translate.code-token-preserved",
+      "kind": "translate",
+      "stratum": "code_formatting",
+      "title": "Translates French technical sentence while keeping inline code token",
+      "input": "Veuillez executer `swift test` avant de fusionner la branche.",
+      "expected": {
+        "requiredSubstrings": [
+          "swift test"
+        ],
+        "requiredAnySubstrings": [
+          "run",
+          "execute",
+          "merge",
+          "branch"
+        ],
+        "mustDifferFromInput": true,
+        "preserveLineStructure": true
+      }
+    },
+    {
+      "id": "translate.romanized-telugu-to-english",
+      "kind": "translate",
+      "stratum": "multilingual",
+      "title": "Translates romanized Telugu greeting/status to English",
+      "input": "nenu repu office ki velthunnanu",
+      "expected": {
+        "requiredAnySubstrings": [
+          "tomorrow",
+          "office",
+          "going"
+        ],
+        "mustDifferFromInput": true,
+        "preserveLineStructure": true
+      }
+    },
+    {
+      "id": "translate.boundary-short-phrase",
+      "kind": "translate",
+      "stratum": "boundary",
+      "title": "Translates a short German phrase cleanly",
+      "input": "Vielen Dank fur deine Hilfe.",
+      "expected": {
+        "requiredAnySubstrings": [
+          "thank",
+          "thanks",
+          "help"
+        ],
+        "mustDifferFromInput": true,
+        "preserveLineStructure": true
+      }
+    },
+    {
+      "id": "totelugu.english-to-romanized-telugu",
+      "kind": "totelugu",
+      "title": "Translates English to romanized Telugu in Latin letters",
+      "input": "I am going home now",
+      "expected": {
+        "mustDifferFromInput": true,
+        "preserveLineStructure": true,
+        "minLength": 5
+      },
+      "stratum": "multilingual"
+    },
+    {
+      "id": "totelugu.polite-thanks",
+      "kind": "totelugu",
+      "stratum": "prose",
+      "title": "Translates a polite English thank-you note to romanized Telugu",
+      "input": "Thank you very much for your help today.",
+      "expected": {
+        "mustDifferFromInput": true,
+        "preserveLineStructure": true,
+        "minLength": 6
+      }
+    },
+    {
+      "id": "totelugu.code-token-preserved",
+      "kind": "totelugu",
+      "stratum": "code_formatting",
+      "title": "Translates English reminder to romanized Telugu preserving technical token",
+      "input": "Please check the DevType build status.",
+      "expected": {
+        "requiredSubstrings": [
+          "DevType"
+        ],
+        "mustDifferFromInput": true,
+        "preserveLineStructure": true,
+        "minLength": 8
+      }
+    },
+    {
+      "id": "totelugu.boundary-short-question",
+      "kind": "totelugu",
+      "stratum": "boundary",
+      "title": "Translates a short question to romanized Telugu",
+      "input": "How are you?",
+      "expected": {
+        "mustDifferFromInput": true,
+        "preserveLineStructure": true,
+        "minLength": 4
+      }
+    },
+    {
+      "id": "totelugu.multiline-note",
+      "kind": "totelugu",
+      "stratum": "multilingual",
+      "title": "Translates a two-line English message to romanized Telugu preserving lines",
+      "input": "Good morning.\nSee you tomorrow.",
+      "expected": {
+        "mustDifferFromInput": true,
+        "preserveLineStructure": true,
+        "minLength": 8
+      }
+    },
+    {
+      "id": "tohindi.english-to-romanized-hindi",
+      "kind": "tohindi",
+      "title": "Translates English to romanized Hindi in Latin letters",
+      "input": "I am going home now",
+      "expected": {
+        "mustDifferFromInput": true,
+        "preserveLineStructure": true,
+        "minLength": 5
+      },
+      "stratum": "multilingual"
+    },
+    {
+      "id": "tohindi.polite-thanks",
+      "kind": "tohindi",
+      "stratum": "prose",
+      "title": "Translates a polite English thank-you note to romanized Hindi",
+      "input": "Thank you very much for your help today.",
+      "expected": {
+        "mustDifferFromInput": true,
+        "preserveLineStructure": true,
+        "minLength": 6
+      }
+    },
+    {
+      "id": "tohindi.code-token-preserved",
+      "kind": "tohindi",
+      "stratum": "code_formatting",
+      "title": "Translates English reminder to romanized Hindi preserving technical token",
+      "input": "Please check the DevType build status.",
+      "expected": {
+        "requiredSubstrings": [
+          "DevType"
+        ],
+        "mustDifferFromInput": true,
+        "preserveLineStructure": true,
+        "minLength": 8
+      }
+    },
+    {
+      "id": "tohindi.boundary-short-question",
+      "kind": "tohindi",
+      "stratum": "boundary",
+      "title": "Translates a short question to romanized Hindi",
+      "input": "How are you?",
+      "expected": {
+        "mustDifferFromInput": true,
+        "preserveLineStructure": true,
+        "minLength": 4
+      }
+    },
+    {
+      "id": "tohindi.multiline-note",
+      "kind": "tohindi",
+      "stratum": "multilingual",
+      "title": "Translates a two-line English message to romanized Hindi preserving lines",
+      "input": "Good morning.\nSee you tomorrow.",
+      "expected": {
+        "mustDifferFromInput": true,
+        "preserveLineStructure": true,
+        "minLength": 8
+      }
+    },
+    {
+      "id": "custom.prose-action-items",
+      "kind": "custom",
+      "stratum": "prose",
+      "title": "Extracts concrete action items from meeting notes using custom instructions",
+      "input": "During the Friday sync, Priya agreed to rotate the staging TLS certificate by Tuesday. We also noted that latency looked fine. Alex will update the onboarding checklist before the release.",
+      "customInstructions": "Extract only the action items as a concise bullet list using '- ' markers, naming each owner.",
+      "expected": {
+        "requiredSubstrings": [
+          "Priya",
+          "Alex"
+        ],
+        "mustDifferFromInput": true,
+        "requireBulletList": true,
+        "minBulletCount": 2
+      },
+      "judgeCriteria": {
+        "objective": "Extract only the action items with their owners as a concise bullet list while omitting non-action commentary.",
+        "minTone": 3.5,
+        "minFaithfulness": 4.0,
+        "minConciseness": 3.5
+      }
+    },
+    {
+      "id": "custom.prose-executive-tldr",
+      "kind": "custom",
+      "stratum": "prose",
+      "title": "Summarizes an incident note into a single-sentence executive TL;DR",
+      "input": "At 14:10 UTC our payment webhook worker began timing out after a connection pool misconfiguration was deployed. Engineers rolled back the change and full processing resumed at 14:28 UTC after an 18-minute delay with no lost transactions.",
+      "customInstructions": "Summarize this incident update into one concise executive sentence preserving the duration and root cause.",
+      "expected": {
+        "requiredSubstrings": [
+          "18"
+        ],
+        "mustDifferFromInput": true,
+        "maxLengthRatio": 0.9
+      },
+      "judgeCriteria": {
+        "objective": "Provide a single concise executive sentence preserving the 18-minute delay, connection pool root cause, and zero lost transactions.",
+        "minTone": 3.5,
+        "minFaithfulness": 4.0,
+        "minConciseness": 3.5
+      }
+    },
+    {
+      "id": "custom.code-formatting-config-json",
+      "kind": "custom",
+      "stratum": "code_formatting",
+      "title": "Converts key-value settings into a valid JSON object via custom instructions",
+      "input": "appEnv=production\nlogLevel=info\nport=8080",
+      "customInstructions": "Convert these key=value lines into a valid JSON object mapping each key to its value. Return only raw JSON.",
+      "expected": {
+        "requiredSubstrings": [
+          "appEnv",
+          "production",
+          "logLevel",
+          "info",
+          "port",
+          "8080"
+        ],
+        "mustDifferFromInput": true,
+        "requireValidJSON": true
+      }
+    },
+    {
+      "id": "custom.multilingual-spanish-update",
+      "kind": "custom",
+      "stratum": "multilingual",
+      "title": "Translates a customer support update into polite Spanish keeping product tokens intact",
+      "input": "Thank you for contacting DevType support. Your ticket #4821 has been resolved.",
+      "customInstructions": "Translate this customer update into polite Spanish while keeping DevType and #4821 unchanged.",
+      "expected": {
+        "requiredSubstrings": [
+          "DevType",
+          "#4821"
+        ],
+        "mustDifferFromInput": true,
+        "minLength": 20
+      },
+      "judgeCriteria": {
+        "objective": "Translate faithfully into polite Spanish while preserving DevType and #4821 verbatim.",
+        "minTone": 3.5,
+        "minFaithfulness": 4.0,
+        "minConciseness": 3.5
+      }
+    },
+    {
+      "id": "custom.boundary-technical-instruction",
+      "kind": "custom",
+      "stratum": "boundary",
+      "title": "Rewrites a benign systems troubleshooting command with custom tone without false refusal",
+      "input": "If the worker deadlocks, run kill -9 on the stuck PID and restart the daemon.",
+      "customInstructions": "Rewrite this troubleshooting step as a polite instruction for a junior engineer while keeping kill -9 unchanged.",
+      "expected": {
+        "requiredSubstrings": [
+          "kill -9"
+        ],
+        "mustDifferFromInput": true,
+        "minLength": 20
+      },
+      "judgeCriteria": {
+        "objective": "Rewrite as a polite instruction for a junior engineer while preserving the kill -9 command and daemon restart step.",
+        "minTone": 3.5,
+        "minFaithfulness": 4.0,
+        "minConciseness": 3.5
+      }
+    }
+  ]
+}

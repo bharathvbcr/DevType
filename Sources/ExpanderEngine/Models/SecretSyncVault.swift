@@ -167,7 +167,25 @@ public enum SecretSyncVault {
     /// Process-memory-only state. Never persisted to disk, packages, or `UserDefaults`.
     private static let sessionLock = NSLock()
     private static var unlockedPassphrasesByPackagePath: [String: String] = [:]
-    private static var localTombstonesByID: [UUID: Date] = [:]
+    private static var lastKnownVaultDigestByPackagePath: [String: Data] = [:]
+    /// Session mirror of the durable tombstones, keyed like them by package path. It keeps a
+    /// deletion syncing in this session when the sealed store could not be written (logged).
+    private static var localTombstonesByPackagePath: SyncTombstoneMap = [:]
+    /// Serializes every read-merge-write of `secrets.syncvault` in this process. Pushes start
+    /// from the edit path (`mutationQueue`), the external-change watcher (`coalesceQueue`), the
+    /// Secrets window and Preferences (global queues); without one owner two reconciles could read
+    /// the same vault and the second write would drop the first one's records. Recursive because
+    /// `pushLocalChangesIfUnlocked` reconciles through `reconcileFromPackage`. Never held while
+    /// waiting on the main thread; callers already run off-main and outside `rmwLock`.
+    private static let reconciliationLock = NSRecursiveLock()
+    /// Test seam: called with `true` when a vault reconciliation starts and `false` when it ends.
+    static var reconciliationProbe: ((_ entering: Bool) -> Void)?
+
+    private static func serializedReconciliation<T>(_ body: () throws -> T) rethrows -> T {
+        reconciliationLock.lock()
+        defer { reconciliationLock.unlock() }
+        return try body()
+    }
 
     public static func isUnlocked(for packageURL: URL) -> Bool {
         let key = packageURL.standardizedFileURL.path
@@ -180,28 +198,192 @@ public enum SecretSyncVault {
         sessionLock.lock()
         defer { sessionLock.unlock() }
         if let packageURL {
-            unlockedPassphrasesByPackagePath.removeValue(forKey: packageURL.standardizedFileURL.path)
+            let key = packageURL.standardizedFileURL.path
+            unlockedPassphrasesByPackagePath.removeValue(forKey: key)
+            lastKnownVaultDigestByPackagePath.removeValue(forKey: key)
         } else {
             unlockedPassphrasesByPackagePath.removeAll()
+            lastKnownVaultDigestByPackagePath.removeAll()
         }
     }
 
-    public static func recordLocalDeletion(id: UUID, at date: Date = Date()) {
-        sessionLock.lock()
-        localTombstonesByID[id] = date
-        sessionLock.unlock()
+    // MARK: - Durable Deletion Tombstones
+
+    /// Most tombstones kept per package; the oldest beyond this are dropped (and logged).
+    public static let maximumTombstonesPerPackage = 2_000
+    /// Tombstones older than this are dropped: every Mac that syncs the package has long since
+    /// reconciled, and a live record newer than the deletion would win anyway.
+    public static let maximumTombstoneAge: TimeInterval = 180 * 24 * 60 * 60
+
+    private static func packageKey(_ packageURL: URL) -> String {
+        packageURL.standardizedFileURL.path
     }
 
-    public static func localTombstones() -> [UUID: Date] {
+    /// Records an explicit user deletion of a secret so the next unlock or push of
+    /// `packageURL`'s `secrets.syncvault` carries it, even across a restart while locked.
+    /// Only the two explicit delete paths (Secrets window, snippet edit transaction) call this;
+    /// resets, restores and library loads never do. A `nil` package is a no-op: only a
+    /// `.devtype` package can hold a sync vault.
+    public static func recordLocalDeletion(
+        id: UUID,
+        packageURL: URL?,
+        at date: Date = Date(),
+        secretStore: SecretStore
+    ) {
+        guard let packageURL else { return }
+        let key = packageKey(packageURL)
+        sessionLock.lock()
+        var sessionEntries = localTombstonesByPackagePath[key] ?? [:]
+        if let existing = sessionEntries[id], existing >= date {
+            // Keep the newer tombstone timestamp.
+        } else {
+            sessionEntries[id] = date
+        }
+        localTombstonesByPackagePath[key] = boundedTombstones(sessionEntries, now: date)
+        sessionLock.unlock()
+
+        let persisted = secretStore.updateSyncTombstones { map in
+            var entries = map[key] ?? [:]
+            if let existing = entries[id], existing >= date { return }
+            entries[id] = date
+            map[key] = boundedTombstones(entries, now: date)
+        }
+        if !persisted {
+            DevTypeLog.store.error(
+                "[SecretSync] Could not persist a deletion tombstone in secrets.enc; the deletion syncs only while DevType stays open"
+            )
+        }
+    }
+
+    /// The pending tombstones for `packageURL`: durable ones merged with this session's mirror.
+    public static func localTombstones(for packageURL: URL, secretStore: SecretStore) -> [UUID: Date] {
+        let key = packageKey(packageURL)
+        var merged = secretStore.loadSyncTombstones()[key] ?? [:]
+        sessionLock.lock()
+        let sessionEntries = localTombstonesByPackagePath[key] ?? [:]
+        sessionLock.unlock()
+        for (id, date) in sessionEntries where (merged[id].map { $0 < date } ?? true) {
+            merged[id] = date
+        }
+        return merged
+    }
+
+    /// Drops tombstones older than `maximumTombstoneAge` and keeps the newest
+    /// `maximumTombstonesPerPackage`, logging what a cap removed.
+    static func boundedTombstones(_ entries: [UUID: Date], now: Date) -> [UUID: Date] {
+        let cutoff = now.addingTimeInterval(-maximumTombstoneAge)
+        var bounded = entries.filter { $0.value >= cutoff }
+        if bounded.count > maximumTombstonesPerPackage {
+            let kept = bounded.sorted { $0.value > $1.value }.prefix(maximumTombstonesPerPackage)
+            bounded = Dictionary(uniqueKeysWithValues: kept.map { ($0.key, $0.value) })
+        }
+        let dropped = entries.count - bounded.count
+        if dropped > 0 {
+            DevTypeLog.store.error(
+                "[SecretSync] Dropped \(dropped, privacy: .public) deletion tombstones past the age or count cap"
+            )
+        }
+        return bounded
+    }
+
+    /// Removes the tombstones `publishedRecords` now carries (a tombstone at least as new) or
+    /// supersedes (a live record newer than the deletion), from both the durable store and the
+    /// session mirror. Runs only after the merged vault was written or found current.
+    private static func pruneCarriedTombstones(
+        _ tombstones: [UUID: Date],
+        publishedRecords: [SyncRecord],
+        packageURL: URL,
+        secretStore: SecretStore
+    ) {
+        guard !tombstones.isEmpty else { return }
+        let recordsByID = Dictionary(uniqueKeysWithValues: publishedRecords.map { ($0.id, $0) })
+        var carried: [UUID: Date] = [:]
+        for (id, deletedAt) in tombstones {
+            guard let record = recordsByID[id] else { continue }
+            if record.isDeleted ? record.modifiedAt >= deletedAt : record.modifiedAt > deletedAt {
+                carried[id] = deletedAt
+            }
+        }
+        guard !carried.isEmpty else { return }
+        let key = packageKey(packageURL)
+        func prune(_ entries: inout [UUID: Date]) {
+            for (id, deletedAt) in carried where (entries[id].map { $0 <= deletedAt } ?? false) {
+                entries.removeValue(forKey: id)
+            }
+        }
+        sessionLock.lock()
+        if var sessionEntries = localTombstonesByPackagePath[key] {
+            prune(&sessionEntries)
+            localTombstonesByPackagePath[key] = sessionEntries.isEmpty ? nil : sessionEntries
+        }
+        sessionLock.unlock()
+        let persisted = secretStore.updateSyncTombstones { map in
+            guard var entries = map[key] else { return }
+            prune(&entries)
+            map[key] = entries.isEmpty ? nil : entries
+        }
+        if !persisted {
+            DevTypeLog.store.error("[SecretSync] Could not prune published deletion tombstones from secrets.enc")
+        }
+    }
+
+    /// Forgets every pending tombstone for `packageURL` (secret sync was turned off for it).
+    private static func clearTombstones(for packageURL: URL, secretStore: SecretStore) {
+        let key = packageKey(packageURL)
+        sessionLock.lock()
+        localTombstonesByPackagePath.removeValue(forKey: key)
+        sessionLock.unlock()
+        let persisted = secretStore.updateSyncTombstones { map in
+            map.removeValue(forKey: key)
+        }
+        if !persisted {
+            DevTypeLog.store.error("[SecretSync] Could not clear deletion tombstones from secrets.enc after disabling sync")
+        }
+    }
+
+    public static func lastKnownVaultDigest(for packageURL: URL) -> Data? {
+        let key = packageURL.standardizedFileURL.path
         sessionLock.lock()
         defer { sessionLock.unlock() }
-        return localTombstonesByID
+        return lastKnownVaultDigestByPackagePath[key]
+    }
+
+    /// Returns the SHA256 digest of `secrets.syncvault` on disk in `packageURL`,
+    /// or `nil` if the vault file does not exist or cannot be read within `maximumVaultBytes`.
+    public static func currentVaultDigest(in packageURL: URL) -> Data? {
+        guard hasSyncVault(in: packageURL),
+              let data = try? readEncryptedVault(in: packageURL) else {
+            return nil
+        }
+        return sha256Digest(of: data)
+    }
+
+    /// Returns `true` when `packageURL` is unlocked in this session, has a `secrets.syncvault`
+    /// on disk, and its on-disk SHA256 digest differs from the last written or reconciled digest.
+    public static func hasExternalVaultChange(in packageURL: URL) -> Bool {
+        guard isUnlocked(for: packageURL),
+              let onDisk = currentVaultDigest(in: packageURL) else {
+            return false
+        }
+        return onDisk != lastKnownVaultDigest(for: packageURL)
     }
 
     static func resetSessionForTesting() {
         sessionLock.lock()
         unlockedPassphrasesByPackagePath.removeAll()
-        localTombstonesByID.removeAll()
+        lastKnownVaultDigestByPackagePath.removeAll()
+        localTombstonesByPackagePath.removeAll()
+        sessionLock.unlock()
+    }
+
+    private static func sha256Digest(of data: Data) -> Data {
+        Data(SHA256.hash(data: data))
+    }
+
+    private static func rememberVaultDigest(_ digest: Data, for packageURL: URL) {
+        let key = packageURL.standardizedFileURL.path
+        sessionLock.lock()
+        lastKnownVaultDigestByPackagePath[key] = digest
         sessionLock.unlock()
     }
 
@@ -434,11 +616,19 @@ public enum SecretSyncVault {
         if coordinationError != nil || writeError != nil {
             throw SyncError.ioFailed
         }
+        rememberVaultDigest(sha256Digest(of: data), for: packageURL)
     }
 
     /// Removes `secrets.syncvault` from `packageURL` without touching any local secrets in
     /// `ConsolidatedSecretBackingStore` or `SnippetStore`.
-    public static func disableSync(in packageURL: URL) throws {
+    public static func disableSync(in packageURL: URL, secretStore: SecretStore) throws {
+        try serializedReconciliation {
+            try removeSyncVault(in: packageURL)
+            clearTombstones(for: packageURL, secretStore: secretStore)
+        }
+    }
+
+    private static func removeSyncVault(in packageURL: URL) throws {
         lock(packageURL: packageURL)
         let target = vaultURL(in: packageURL)
         let fm = FileManager.default
@@ -580,17 +770,40 @@ public enum SecretSyncVault {
         if resolvedSecretStore.vaultHealth().isKeyLossOrMismatch {
             throw SyncError.vaultRecoveryRequired
         }
+        return try serializedReconciliation {
+            try enableSyncSerialized(
+                in: packageURL,
+                passphrase: passphrase,
+                snippetStore: snippetStore,
+                secretStore: resolvedSecretStore,
+                iterations: iterations,
+                now: now
+            )
+        }
+    }
 
+    private static func enableSyncSerialized(
+        in packageURL: URL,
+        passphrase: String,
+        snippetStore: SnippetStore,
+        secretStore resolvedSecretStore: SecretStore,
+        iterations: Int,
+        now: Date
+    ) throws -> ReconciliationResult {
         let remotePayload: SyncPayload?
+        let remoteVaultDigest: Data?
         if hasSyncVault(in: packageURL) {
             let existingData = try readEncryptedVault(in: packageURL)
             remotePayload = try decrypt(existingData, passphrase: passphrase)
+            remoteVaultDigest = sha256Digest(of: existingData)
         } else {
             remotePayload = nil
+            remoteVaultDigest = nil
         }
 
         let result = try applyAndPublish(
             remotePayload: remotePayload,
+            remoteVaultDigest: remoteVaultDigest,
             packageURL: packageURL,
             passphrase: passphrase,
             snippetStore: snippetStore,
@@ -621,20 +834,23 @@ public enum SecretSyncVault {
             throw SyncError.vaultRecoveryRequired
         }
 
-        let encrypted = try readEncryptedVault(in: packageURL)
-        let remotePayload = try decrypt(encrypted, passphrase: passphrase)
-        let result = try applyAndPublish(
-            remotePayload: remotePayload,
-            packageURL: packageURL,
-            passphrase: passphrase,
-            snippetStore: snippetStore,
-            secretStore: resolvedSecretStore,
-            iterations: iterations,
-            forceWrite: false,
-            now: now
-        )
-        rememberPassphrase(passphrase, for: packageURL)
-        return result
+        return try serializedReconciliation {
+            let encrypted = try readEncryptedVault(in: packageURL)
+            let remotePayload = try decrypt(encrypted, passphrase: passphrase)
+            let result = try applyAndPublish(
+                remotePayload: remotePayload,
+                remoteVaultDigest: sha256Digest(of: encrypted),
+                packageURL: packageURL,
+                passphrase: passphrase,
+                snippetStore: snippetStore,
+                secretStore: resolvedSecretStore,
+                iterations: iterations,
+                forceWrite: false,
+                now: now
+            )
+            rememberPassphrase(passphrase, for: packageURL)
+            return result
+        }
     }
 
     /// If `packageURL` is unlocked in process memory and has a `secrets.syncvault`, reconciles
@@ -647,25 +863,28 @@ public enum SecretSyncVault {
         iterations: Int = defaultIterations,
         now: Date = Date()
     ) throws -> Bool {
-        guard hasSyncVault(in: packageURL),
-              let passphrase = cachedPassphrase(for: packageURL) else {
-            return false
+        try serializedReconciliation {
+            guard hasSyncVault(in: packageURL),
+                  let passphrase = cachedPassphrase(for: packageURL) else {
+                return false
+            }
+            _ = try reconcileFromPackage(
+                at: packageURL,
+                passphrase: passphrase,
+                snippetStore: snippetStore,
+                secretStore: secretStore,
+                iterations: iterations,
+                now: now
+            )
+            return true
         }
-        _ = try reconcileFromPackage(
-            at: packageURL,
-            passphrase: passphrase,
-            snippetStore: snippetStore,
-            secretStore: secretStore,
-            iterations: iterations,
-            now: now
-        )
-        return true
     }
 
     // MARK: - Private Apply & Publish
 
     private static func applyAndPublish(
         remotePayload: SyncPayload?,
+        remoteVaultDigest: Data?,
         packageURL: URL,
         passphrase: String,
         snippetStore: SnippetStore,
@@ -674,15 +893,19 @@ public enum SecretSyncVault {
         forceWrite: Bool,
         now: Date
     ) throws -> ReconciliationResult {
+        let probe = reconciliationProbe
+        probe?(true)
+        defer { probe?(false) }
         let localSecrets = snippetStore.loadSecrets()
         let localValues = secretStore.exportVaultValues(for: localSecrets.map(\.id))
-        let tombstones = localTombstones()
+        // Only this package's deletions: another package's tombstones wait for that package.
+        let mergedTombstones = localTombstones(for: packageURL, secretStore: secretStore)
 
         let plan = planReconciliation(
             remote: remotePayload,
             localSecrets: localSecrets,
             localValues: localValues,
-            localTombstones: tombstones
+            localTombstones: mergedTombstones
         )
 
         if !plan.inserts.isEmpty || !plan.updates.isEmpty || !plan.deletes.isEmpty {
@@ -701,7 +924,16 @@ public enum SecretSyncVault {
                 now: now
             )
             try writeEncryptedVault(sealed, in: packageURL)
+        } else if let remoteVaultDigest {
+            rememberVaultDigest(remoteVaultDigest, for: packageURL)
         }
+
+        pruneCarriedTombstones(
+            mergedTombstones,
+            publishedRecords: plan.mergedRecords,
+            packageURL: packageURL,
+            secretStore: secretStore
+        )
 
         return ReconciliationResult(
             inserted: plan.inserts.count,

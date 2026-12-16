@@ -201,9 +201,10 @@ private final class QuarantinedArchiveRowView: NSView {
         nameLabel.stringValue = archive.fileName
         detailLabel.stringValue = metadata
         toolTip = "\(archive.fileName)\n\(metadata)"
-        setAccessibilityElement(true)
-        setAccessibilityRole(.staticText)
-        setAccessibilityLabel("\(archive.fileName), \(metadata)")
+        dtApplyRowAccessibility(RowAccessibilityDescriptor(
+            role: .row,
+            label: "\(archive.fileName), \(metadata)"
+        ))
     }
 }
 
@@ -357,6 +358,7 @@ final class VaultRecoveryViewController: NSViewController, NSTableViewDataSource
         repairSpinner.controlSize = .small
         repairSpinner.isDisplayedWhenStopped = false
         repairSpinner.translatesAutoresizingMaskIntoConstraints = false
+        repairSpinner.setAccessibilityLabel(loc.s("prefs.advanced.secretRepair.running"))
 
         let repairBtn = CapsuleButton(
             title: loc.s("vault.recovery.repairKeychain"),
@@ -688,7 +690,7 @@ final class VaultRecoveryViewController: NSViewController, NSTableViewDataSource
 
     private func runInteractiveRepair() {
         isRepairRunning = true
-        repairSpinner.startAnimation(nil)
+        repairSpinner.dtBindIndeterminateProgress(isRunning: true)
         repairRowView?.invalidateWrappedLayout()
         let runningMessage = loc.s("prefs.advanced.secretRepair.running")
         feedbackLabel.stringValue = runningMessage
@@ -703,7 +705,7 @@ final class VaultRecoveryViewController: NSViewController, NSTableViewDataSource
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.isRepairRunning = false
-                self.repairSpinner.stopAnimation(nil)
+                self.repairSpinner.dtBindIndeterminateProgress(isRunning: false)
                 self.repairRowView?.invalidateWrappedLayout()
                 let outstanding = summary.needsUser + summary.failed
                 if outstanding > 0 {
@@ -803,6 +805,7 @@ final class VaultRecoveryViewController: NSViewController, NSTableViewDataSource
 // MARK: - Sheet / Window presenter
 
 enum VaultRecoverySheet {
+    private static let presenter = ModalSheetPresenter(context: "VaultRecovery")
     private static let recoveryKeyboardPolicy = ModalSheetKeyboardPolicy(
         returnBehavior: .controlDefault,
         multilineReturnInsertsNewline: false,
@@ -812,6 +815,12 @@ enum VaultRecoverySheet {
         escapeDismissesSheet: true,
         respectsIMEMarkedText: true
     )
+
+    static var isOpen: Bool { presenter.isOpen }
+
+    static func dismiss(afterDismiss: (() -> Void)? = nil) {
+        presenter.dismiss(afterDismiss: afterDismiss)
+    }
 
     /// Presents `VaultRecoveryViewController` as a sheet on `host` when a host window is available
     /// and not already presenting a sheet, or returns a standalone `NSWindowController` when
@@ -824,6 +833,7 @@ enum VaultRecoverySheet {
         loc: LocalizationManager = .shared
     ) -> NSWindowController? {
         if let host, host.attachedSheet == nil {
+            if presenter.isOpen { return nil }
             let panel = VaultRecoveryKeyablePanel(
                 contentRect: NSRect(x: 0, y: 0, width: 580, height: 520),
                 styleMask: [.titled, .resizable],
@@ -831,22 +841,34 @@ enum VaultRecoverySheet {
                 defer: false
             )
             panel.keyboardPolicy = recoveryKeyboardPolicy
+            let panelTitle = loc.s("vault.recovery.title")
+            panel.title = panelTitle
+            panel.setAccessibilityTitle(panelTitle)
+            panel.setAccessibilityLabel(panelTitle)
             panel.minSize = NSSize(width: 540, height: 460)
             let controller = VaultRecoveryViewController(
                 monitor: monitor,
                 store: store,
                 loc: loc
-            ) { [weak host, weak panel] in
-                guard let panel else { return }
-                host?.endSheet(panel)
-                panel.close()
+            ) {
+                presenter.dismiss()
             }
             panel.contentViewController = controller
             panel.cancelHandler = { [weak controller] in
                 controller?.doneTapped()
             }
-            _ = controller.rebuildKeyViewLoop(in: panel)
-            host.beginSheet(panel)
+            presenter.present(
+                window: panel,
+                controller: controller,
+                from: host,
+                initialFocus: { [weak controller, weak panel] in
+                    guard let controller, let panel else { return }
+                    let active = controller.rebuildKeyViewLoop(in: panel)
+                    if let first = panel.initialFirstResponder ?? active.first {
+                        panel.makeFirstResponder(first)
+                    }
+                }
+            )
             return nil
         }
 
@@ -858,7 +880,10 @@ enum VaultRecoverySheet {
         )
         panel.takesMainWindowStatus = true
         panel.keyboardPolicy = recoveryKeyboardPolicy
-        panel.title = loc.s("vault.recovery.title")
+        let panelTitle = loc.s("vault.recovery.title")
+        panel.title = panelTitle
+        panel.setAccessibilityTitle(panelTitle)
+        panel.setAccessibilityLabel(panelTitle)
         panel.minSize = NSSize(width: 540, height: 460)
         let controller = VaultRecoveryViewController(
             monitor: monitor,

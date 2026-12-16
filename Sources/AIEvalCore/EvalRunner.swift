@@ -1,9 +1,37 @@
 import ExpanderEngine
 import Foundation
 
-/// Abstracts `AITextTransformer` execution so `EvalRunner` is fully unit-testable on macOS 14.
+/// Abstracts AI transform execution so `EvalRunner` is backend-agnostic and unit-testable on macOS 14+.
 public protocol AITransformExecutor: Sendable {
-    func transform(kind: AITransformKind, input: String) async -> Result<String, AITransformError>
+    func transform(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String?
+    ) async -> Result<String, AITransformError>
+}
+
+public extension AITransformExecutor {
+    func transform(kind: AITransformKind, input: String) async -> Result<String, AITransformError> {
+        await transform(kind: kind, input: input, customInstructions: nil)
+    }
+}
+
+/// Executes evaluation transforms through any `AITransformBackend` (including
+/// `LocalHTTPTransformBackend` and `AITransformRouter`) on macOS 14+.
+public struct BackendAITransformExecutor: AITransformExecutor {
+    private let backend: any AITransformBackend
+
+    public init(backend: any AITransformBackend) {
+        self.backend = backend
+    }
+
+    public func transform(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String? = nil
+    ) async -> Result<String, AITransformError> {
+        await backend.transform(kind: kind, input: input, customInstructions: customInstructions)
+    }
 }
 
 #if canImport(FoundationModels)
@@ -15,8 +43,12 @@ public struct LiveAITransformExecutor: AITransformExecutor {
         self.transformer = transformer
     }
 
-    public func transform(kind: AITransformKind, input: String) async -> Result<String, AITransformError> {
-        await transformer.transform(kind: kind, input: input)
+    public func transform(
+        kind: AITransformKind,
+        input: String,
+        customInstructions: String? = nil
+    ) async -> Result<String, AITransformError> {
+        await transformer.transform(kind: kind, input: input, customInstructions: customInstructions)
     }
 }
 #endif
@@ -152,6 +184,8 @@ public struct EvalRunner {
         corpus: EvalCorpus,
         baseline: EvalBaseline,
         configuration: EvalRunnerConfiguration,
+        pipelineSummaries: [PipelineScoreSummary] = [],
+        latencyBenchmarks: [StreamingLatencyMetricResult] = [],
         metadata: EvalRunMetadata = EvalRunMetadata.current()
     ) async throws -> EvalScorecard {
         try corpus.validate(requireAllKinds: configuration.kindFilter == nil)
@@ -179,12 +213,14 @@ public struct EvalRunner {
         )
         let gate = EvalGateEvaluator.evaluate(
             summaries: summaries,
+            pipelineSummaries: pipelineSummaries,
+            latencyBenchmarks: latencyBenchmarks,
             baseline: baseline,
             judgeEnabled: configuration.judgeEnabled && judge != nil
         )
 
         return EvalScorecard(
-            schemaVersion: 1,
+            schemaVersion: 2,
             corpusVersion: corpus.corpusVersion,
             judgePromptVersion: JudgePrompt.version,
             trialsPerCase: configuration.trials,
@@ -193,6 +229,8 @@ public struct EvalRunner {
             metadata: metadata,
             gate: gate,
             kindSummaries: summaries,
+            pipelineSummaries: pipelineSummaries,
+            latencyBenchmarks: latencyBenchmarks,
             trials: outcomes
         )
     }
@@ -208,7 +246,11 @@ public struct EvalRunner {
         var transformResult: Result<String, AITransformError> = .failure(.deferredBySystem)
 
         for attempt in 0...configuration.maxDeferralRetries {
-            let result = await executor.transform(kind: kind, input: evalCase.input)
+            let result = await executor.transform(
+                kind: kind,
+                input: evalCase.input,
+                customInstructions: evalCase.customInstructions
+            )
             if case .failure(.deferredBySystem) = result, attempt < configuration.maxDeferralRetries {
                 deferralRetries += 1
                 await sleep(configuration.deferralBackoffNanoseconds)
@@ -220,7 +262,7 @@ public struct EvalRunner {
 
         switch transformResult {
         case .failure(let error):
-            let elapsed = Int(Date().timeIntervalSince(start) * 1000.0)
+            let elapsed = Int(Date().timeIntervalSince(start) * 1_000.0)
             return TrialOutcome(
                 caseID: evalCase.id,
                 kind: evalCase.kind,
@@ -252,7 +294,8 @@ public struct EvalRunner {
                         kind: kind,
                         input: evalCase.input,
                         output: output,
-                        criteria: criteria
+                        criteria: criteria,
+                        customInstructions: evalCase.customInstructions
                     )
                     if case .failure(.deferredBySystem) = result, attempt < configuration.maxDeferralRetries {
                         deferralRetries += 1
@@ -270,7 +313,7 @@ public struct EvalRunner {
                 }
             }
 
-            let elapsed = Int(Date().timeIntervalSince(start) * 1000.0)
+            let elapsed = Int(Date().timeIntervalSince(start) * 1_000.0)
             let trialPassed: Bool
             if let judgeError {
                 return TrialOutcome(
@@ -358,6 +401,7 @@ public struct EvalRunner {
                 averageJudgeFaithfulness: avgFaithfulness,
                 averageJudgeConciseness: avgConciseness,
                 isSubjective: EvalCorpus.subjectiveKinds.contains(kind)
+                    || selectedCases.contains { $0.transformKind == kind && $0.judgeCriteria != nil }
             )
         }
     }

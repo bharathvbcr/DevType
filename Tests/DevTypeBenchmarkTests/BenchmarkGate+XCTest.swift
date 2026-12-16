@@ -12,7 +12,7 @@ extension BenchmarkGate {
     static func assertWithin(
         _ label: String,
         metricID: String? = nil,
-        suite: String = "FollowThroughBenchmarkTests",
+        suite: String = "AuditBenchmarkTests",
         ceilingMs: Double,
         warmup: Int = 1,
         runs: Int = 5,
@@ -29,7 +29,8 @@ extension BenchmarkGate {
         if !result.passed {
             XCTFail(
                 String(format: "%@: min-of-%d %.2f ms exceeds ceiling %.0f ms", label, runs, ms, ceilingMs),
-                file: file, line: line
+                file: file,
+                line: line
             )
         }
         return ms

@@ -22,7 +22,7 @@ on:
         type: number
         default: 3
       kind:
-        description: 'Optional single AITransformKind rawValue filter (blank runs all 23 kinds)'
+        description: 'Optional single AITransformKind rawValue filter (blank runs all 26 capabilities)'
         required: false
         type: string
         default: ''
@@ -34,7 +34,7 @@ on:
         type: number
         default: 3
       kind:
-        description: 'Optional single AITransformKind rawValue filter (blank runs all 23 kinds)'
+        description: 'Optional single AITransformKind rawValue filter (blank runs all 26 capabilities)'
         required: false
         type: string
         default: ''
@@ -50,7 +50,7 @@ permissions:
 
 jobs:
   live-ai-eval:
-    name: Live Apple Intelligence Eval (23 kinds)
+    name: Live Apple Intelligence Eval (26 capabilities)
     # Automatic triggers (pull_request, schedule) run only once the repository variable
     # AI_EVAL_RUNNER is 'true', i.e. a self-hosted runner with these labels is registered;
     # otherwise every PR and nightly run would sit queued with no runner to take it.
@@ -68,7 +68,10 @@ jobs:
         github.event.pull_request.head.repo.full_name == github.repository
       )
     runs-on: [self-hosted, macOS, ARM64, macos-26]
-    timeout-minutes: 45
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -95,7 +98,8 @@ jobs:
       - name: Build AIEvalHarness
         run: swift build -c debug --product AIEvalHarness
 
-      - name: Run 23-kind hybrid AI evaluation
+      - name: Run 26-capability hybrid AI evaluation
+        id: ai-eval
         env:
           EVAL_TRIALS: ${{ inputs.trials || 3 }}
           EVAL_KIND: ${{ inputs.kind || '' }}
@@ -130,9 +134,283 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ai-eval-scorecard-${{ github.event_name }}-${{ github.run_id }}
+          name: ${{ github.event_name == 'workflow_call' && 'ai-eval-scorecard' || format('ai-eval-scorecard-{0}-{1}', github.event_name, github.run_id) }}
           path: |
             ${{ runner.temp }}/ai-eval-scorecard.json
             ${{ runner.temp }}/ai-eval-scorecard.md
           if-no-files-found: warn
           retention-days: 30
+
+      - name: Open or update nightly AI drift alert issue
+        if: failure() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          MD_OUT: ${{ runner.temp }}/ai-eval-scorecard.md
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          BODY_FILE="${RUNNER_TEMP}/ai-drift-issue-body.md"
+          OS_VERSION="$(sw_vers -productVersion 2>/dev/null || echo unknown)"
+          HW_MODEL="$(sysctl -n hw.model 2>/dev/null || echo unknown)"
+          TIMESTAMP="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          {
+            echo "## Nightly Apple Intelligence Drift Alert"
+            echo ""
+            echo "- **Detected at**: \`${TIMESTAMP}\`"
+            echo "- **Workflow run**: ${RUN_URL}"
+            echo "- **Commit**: \`${COMMIT_SHA}\`"
+            echo "- **macOS**: \`${OS_VERSION}\`"
+            echo "- **Hardware**: \`${HW_MODEL}\`"
+            echo ""
+            if [[ -s "${MD_OUT}" ]]; then
+              cat "${MD_OUT}"
+            else
+              echo "_Scorecard Markdown was not produced before the evaluation job failed. Inspect the workflow run logs for details._"
+            fi
+          } > "${BODY_FILE}"
+
+          gh label create ai-drift \
+            --repo "${GH_REPO}" \
+            --color B60205 \
+            --description "Nightly Apple Intelligence quality or latency drift alert" \
+            --force >/dev/null 2>&1 || true
+
+          EXISTING_ISSUE="$(gh issue list \
+            --repo "${GH_REPO}" \
+            --label ai-drift \
+            --state open \
+            --limit 1 \
+            --json number \
+            --jq '.[0].number // empty')"
+
+          if [[ -n "${EXISTING_ISSUE}" ]]; then
+            gh issue edit "${EXISTING_ISSUE}" \
+              --repo "${GH_REPO}" \
+              --body-file "${BODY_FILE}"
+            gh issue comment "${EXISTING_ISSUE}" \
+              --repo "${GH_REPO}" \
+              --body-file "${BODY_FILE}"
+          else
+            gh issue create \
+              --repo "${GH_REPO}" \
+              --title "AI Drift Alert: Nightly Apple Intelligence eval gate failed" \
+              --label ai-drift \
+              --body-file "${BODY_FILE}"
+          fi
+
+  live-local-llm-eval:
+    name: Live Local LLM Eval (Ollama + Router)
+    # Serialize after live-ai-eval within the shared ai-eval-self-hosted concurrency group
+    # so Apple Intelligence and local Ollama weights never compete for unified memory.
+    needs: [live-ai-eval]
+    # Preserve the same runner availability and fork pull-request security guardrail:
+    # untrusted fork PR code must never execute on the self-hosted Mac.
+    # Advisory: a runner without a loopback Ollama server must never fail the caller
+    # (release.yml's ai-eval job). Outside a manual dispatch the job runs only when the
+    # repository opts in with vars.AI_EVAL_LOCAL_RUNNER == 'true', and a failure is
+    # reported on the job without failing the workflow.
+    continue-on-error: true
+    if: >-
+      !cancelled() &&
+      (
+        (github.event_name != 'pull_request' && github.event_name != 'schedule') ||
+        vars.AI_EVAL_RUNNER == 'true'
+      ) && (
+        github.event_name == 'workflow_dispatch' ||
+        vars.AI_EVAL_LOCAL_RUNNER == 'true'
+      ) && (
+        github.event_name != 'pull_request' ||
+        github.event.pull_request.head.repo.full_name == github.repository
+      )
+    runs-on: [self-hosted, macOS, ARM64, macos-26]
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Verify pinned loopback Ollama model
+        env:
+          LOCAL_ENDPOINT: http://127.0.0.1:11434/api/chat
+          LOCAL_MODEL: ${{ vars.AI_EVAL_LOCAL_MODEL || 'llama3.2:3b' }}
+        run: |
+          set -euo pipefail
+          TAGS_URL="http://127.0.0.1:11434/api/tags"
+          echo "Verifying loopback Ollama server at ${TAGS_URL} for pinned model '${LOCAL_MODEL}'"
+          TAGS_JSON="$(curl --fail --silent --show-error --max-time 5 --max-redirs 0 "${TAGS_URL}")"
+          python3 - "${LOCAL_MODEL}" "${TAGS_JSON}" <<'PY'
+          import json
+          import sys
+
+          expected = sys.argv[1].strip()
+          payload = json.loads(sys.argv[2])
+          names = [
+              entry.get("name", "")
+              for entry in payload.get("models", [])
+              if isinstance(entry, dict)
+          ]
+          if expected not in names and f"{expected}:latest" not in names:
+              sys.exit(
+                  f"error: pinned local model '{expected}' not found on loopback Ollama "
+                  f"(available: {', '.join(names) or 'none'})"
+              )
+          print(f"Verified pinned loopback Ollama model: {expected}")
+          PY
+          swift --version
+
+      - name: Build AIEvalHarness
+        run: swift build -c debug --product AIEvalHarness
+
+      - name: Run live local-LLM and router evaluations
+        id: local-ai-eval
+        env:
+          LOCAL_ENDPOINT: http://127.0.0.1:11434/api/chat
+          LOCAL_MODEL: ${{ vars.AI_EVAL_LOCAL_MODEL || 'llama3.2:3b' }}
+          EVAL_TRIALS: ${{ inputs.trials || 1 }}
+          EVAL_KIND: ${{ inputs.kind || '' }}
+          LOCAL_JSON_OUT: ${{ runner.temp }}/ai-eval-local-scorecard.json
+          LOCAL_MD_OUT: ${{ runner.temp }}/ai-eval-local-scorecard.md
+          ROUTER_JSON_OUT: ${{ runner.temp }}/ai-eval-router-scorecard.json
+          ROUTER_MD_OUT: ${{ runner.temp }}/ai-eval-router-scorecard.md
+        run: |
+          set -euo pipefail
+          BIN="$(swift build -c debug --show-bin-path)/AIEvalHarness"
+
+          LOCAL_ARGS=(
+            --backend local
+            --endpoint "${LOCAL_ENDPOINT}"
+            --model "${LOCAL_MODEL}"
+            --trials "${EVAL_TRIALS}"
+            --baseline Eval/local-baseline.json
+            --deferral-retries 1
+            --deferral-backoff-ms 1500
+            --json-out "${LOCAL_JSON_OUT}"
+            --markdown-out "${LOCAL_MD_OUT}"
+          )
+          ROUTER_ARGS=(
+            --backend router
+            --endpoint "${LOCAL_ENDPOINT}"
+            --model "${LOCAL_MODEL}"
+            --trials "${EVAL_TRIALS}"
+            --baseline Eval/local-baseline.json
+            --deferral-retries 1
+            --deferral-backoff-ms 1500
+            --json-out "${ROUTER_JSON_OUT}"
+            --markdown-out "${ROUTER_MD_OUT}"
+          )
+          if [[ -n "${EVAL_KIND}" ]]; then
+            LOCAL_ARGS+=(--kind "${EVAL_KIND}")
+            ROUTER_ARGS+=(--kind "${EVAL_KIND}")
+          fi
+
+          set +e
+          "${BIN}" "${LOCAL_ARGS[@]}"
+          LOCAL_STATUS=$?
+          "${BIN}" "${ROUTER_ARGS[@]}"
+          ROUTER_STATUS=$?
+          set -e
+
+          if (( LOCAL_STATUS != 0 || ROUTER_STATUS != 0 )); then
+            echo "::error::Local LLM eval failed (local=${LOCAL_STATUS}, router=${ROUTER_STATUS})"
+            exit 1
+          fi
+
+      - name: Publish local and router Markdown scorecards to job summary
+        if: always()
+        env:
+          LOCAL_MD_OUT: ${{ runner.temp }}/ai-eval-local-scorecard.md
+          ROUTER_MD_OUT: ${{ runner.temp }}/ai-eval-router-scorecard.md
+        run: |
+          if [[ -f "${LOCAL_MD_OUT}" ]]; then
+            cat "${LOCAL_MD_OUT}" >> "${GITHUB_STEP_SUMMARY}"
+            printf '\n---\n\n' >> "${GITHUB_STEP_SUMMARY}"
+          fi
+          if [[ -f "${ROUTER_MD_OUT}" ]]; then
+            cat "${ROUTER_MD_OUT}" >> "${GITHUB_STEP_SUMMARY}"
+          fi
+
+      - name: Upload local-LLM evaluation scorecards
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ github.event_name == 'workflow_call' && 'ai-eval-local-scorecard' || format('ai-eval-local-scorecard-{0}-{1}', github.event_name, github.run_id) }}
+          path: |
+            ${{ runner.temp }}/ai-eval-local-scorecard.json
+            ${{ runner.temp }}/ai-eval-local-scorecard.md
+            ${{ runner.temp }}/ai-eval-router-scorecard.json
+            ${{ runner.temp }}/ai-eval-router-scorecard.md
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Open or update nightly local-LLM drift alert issue
+        if: failure() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          LOCAL_MODEL: ${{ vars.AI_EVAL_LOCAL_MODEL || 'llama3.2:3b' }}
+          LOCAL_MD_OUT: ${{ runner.temp }}/ai-eval-local-scorecard.md
+          ROUTER_MD_OUT: ${{ runner.temp }}/ai-eval-router-scorecard.md
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          BODY_FILE="${RUNNER_TEMP}/ai-local-drift-issue-body.md"
+          OS_VERSION="$(sw_vers -productVersion 2>/dev/null || echo unknown)"
+          HW_MODEL="$(sysctl -n hw.model 2>/dev/null || echo unknown)"
+          TIMESTAMP="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          {
+            echo "## Nightly Local LLM & Router Drift Alert"
+            echo ""
+            echo "- **Detected at**: \`${TIMESTAMP}\`"
+            echo "- **Workflow run**: ${RUN_URL}"
+            echo "- **Commit**: \`${COMMIT_SHA}\`"
+            echo "- **Model**: \`${LOCAL_MODEL}\`"
+            echo "- **macOS**: \`${OS_VERSION}\`"
+            echo "- **Hardware**: \`${HW_MODEL}\`"
+            echo ""
+            if [[ -s "${LOCAL_MD_OUT}" ]]; then
+              cat "${LOCAL_MD_OUT}"
+              echo ""
+            fi
+            if [[ -s "${ROUTER_MD_OUT}" ]]; then
+              cat "${ROUTER_MD_OUT}"
+            fi
+            if [[ ! -s "${LOCAL_MD_OUT}" && ! -s "${ROUTER_MD_OUT}" ]]; then
+              echo "_Scorecard Markdown was not produced before the local-LLM evaluation job failed. Inspect the workflow run logs for details._"
+            fi
+          } > "${BODY_FILE}"
+
+          gh label create ai-drift-local \
+            --repo "${GH_REPO}" \
+            --color B60205 \
+            --description "Nightly local LLM or router quality/latency drift alert" \
+            --force >/dev/null 2>&1 || true
+
+          EXISTING_ISSUE="$(gh issue list \
+            --repo "${GH_REPO}" \
+            --label ai-drift-local \
+            --state open \
+            --limit 1 \
+            --json number \
+            --jq '.[0].number // empty')"
+
+          if [[ -n "${EXISTING_ISSUE}" ]]; then
+            gh issue edit "${EXISTING_ISSUE}" \
+              --repo "${GH_REPO}" \
+              --body-file "${BODY_FILE}"
+            gh issue comment "${EXISTING_ISSUE}" \
+              --repo "${GH_REPO}" \
+              --body-file "${BODY_FILE}"
+          else
+            gh issue create \
+              --repo "${GH_REPO}" \
+              --title "AI Drift Alert: Nightly local LLM eval gate failed" \
+              --label ai-drift-local \
+              --body-file "${BODY_FILE}"
+          fi

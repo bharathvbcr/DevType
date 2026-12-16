@@ -8,17 +8,25 @@ import OSLog
 /// on the `CGEventTap` callback thread or retaining any snippet, trigger, or clipboard content.
 public struct ExpansionTrace: Equatable, Sendable {
     public var tapMatchedAt: TimeInterval
+    public var urlVerifyStartedAt: TimeInterval?
+    public var urlVerifyCompletedAt: TimeInterval?
     public var axGateCompletedAt: TimeInterval?
     public var clipboardReadCompletedAt: TimeInterval?
     public var macroRenderCompletedAt: TimeInterval?
+    public var scriptMacroStartedAt: TimeInterval?
+    public var scriptMacroCompletedAt: TimeInterval?
     public var boardHoldOffStartedAt: TimeInterval?
     public var boardHoldOffCompletedAt: TimeInterval?
     public var rtfCompileStartedAt: TimeInterval?
     public var rtfCompileCompletedAt: TimeInterval?
+    public var imageLoadStartedAt: TimeInterval?
+    public var imageLoadCompletedAt: TimeInterval?
     public var eraseStartedAt: TimeInterval?
     public var eraseCompletedAt: TimeInterval?
     public var pasteHoldStartedAt: TimeInterval?
     public var pasteHoldCompletedAt: TimeInterval?
+    public var postPasteStartedAt: TimeInterval?
+    public var postPasteCompletedAt: TimeInterval?
     public var deliveredAt: TimeInterval?
 
     /// Non-negative stage durations (seconds) derived from a completed `ExpansionTrace`.
@@ -27,42 +35,54 @@ public struct ExpansionTrace: Equatable, Sendable {
     /// `overhead` captures the remaining scheduling/precondition/finalization time so the sum of
     /// all stage components reconciles with `total` within clock rounding.
     public struct StageDurations: Equatable, Sendable {
+        public let urlVerify: TimeInterval
         public let axGate: TimeInterval
         public let clipboardRead: TimeInterval
         public let macroRender: TimeInterval
+        public let scriptMacro: TimeInterval
         public let boardHoldOff: TimeInterval
         public let rtfCompile: TimeInterval
+        public let imageLoad: TimeInterval
         public let erase: TimeInterval
         public let pasteHold: TimeInterval
+        public let postPaste: TimeInterval
         public let overhead: TimeInterval
         public let total: TimeInterval
 
         public init(
+            urlVerify: TimeInterval = 0,
             axGate: TimeInterval,
             clipboardRead: TimeInterval,
             macroRender: TimeInterval,
+            scriptMacro: TimeInterval = 0,
             boardHoldOff: TimeInterval,
             rtfCompile: TimeInterval,
+            imageLoad: TimeInterval = 0,
             erase: TimeInterval,
             pasteHold: TimeInterval,
+            postPaste: TimeInterval = 0,
             overhead: TimeInterval,
             total: TimeInterval
         ) {
+            self.urlVerify = Self.clampedNonNegative(urlVerify)
             self.axGate = Self.clampedNonNegative(axGate)
             self.clipboardRead = Self.clampedNonNegative(clipboardRead)
             self.macroRender = Self.clampedNonNegative(macroRender)
+            self.scriptMacro = Self.clampedNonNegative(scriptMacro)
             self.boardHoldOff = Self.clampedNonNegative(boardHoldOff)
             self.rtfCompile = Self.clampedNonNegative(rtfCompile)
+            self.imageLoad = Self.clampedNonNegative(imageLoad)
             self.erase = Self.clampedNonNegative(erase)
             self.pasteHold = Self.clampedNonNegative(pasteHold)
+            self.postPaste = Self.clampedNonNegative(postPaste)
             self.overhead = Self.clampedNonNegative(overhead)
             self.total = Self.clampedNonNegative(total)
         }
 
         /// Sum of every disjoint stage component including `overhead`.
         public var componentSum: TimeInterval {
-            axGate + clipboardRead + macroRender + boardHoldOff
-                + rtfCompile + erase + pasteHold + overhead
+            urlVerify + axGate + clipboardRead + macroRender + scriptMacro
+                + boardHoldOff + rtfCompile + imageLoad + erase + pasteHold + postPaste + overhead
         }
 
         private static func clampedNonNegative(_ value: TimeInterval) -> TimeInterval {
@@ -78,28 +98,37 @@ public struct ExpansionTrace: Equatable, Sendable {
     /// Computes non-negative, reconciled stage durations at completion time `completedAt`.
     public func durations(completedAt: TimeInterval? = nil) -> StageDurations {
         let end = completedAt ?? deliveredAt ?? tapMatchedAt
-        let axGate = Self.interval(from: tapMatchedAt, to: axGateCompletedAt)
+        let urlVerify = Self.interval(from: urlVerifyStartedAt, to: urlVerifyCompletedAt)
+        let axGateStart = urlVerifyCompletedAt ?? tapMatchedAt
+        let axGate = Self.interval(from: axGateStart, to: axGateCompletedAt)
         let clipboardRead = Self.interval(from: axGateCompletedAt, to: clipboardReadCompletedAt)
         let macroRender = Self.interval(from: clipboardReadCompletedAt, to: macroRenderCompletedAt)
+        let scriptMacro = Self.interval(from: scriptMacroStartedAt, to: scriptMacroCompletedAt)
         let boardHoldOff = Self.interval(from: boardHoldOffStartedAt, to: boardHoldOffCompletedAt)
         let rtfCompile = Self.interval(from: rtfCompileStartedAt, to: rtfCompileCompletedAt)
+        let imageLoad = Self.interval(from: imageLoadStartedAt, to: imageLoadCompletedAt)
         let erase = Self.interval(from: eraseStartedAt, to: eraseCompletedAt)
         let pasteHold = Self.interval(from: pasteHoldStartedAt, to: pasteHoldCompletedAt)
+        let postPaste = Self.interval(from: postPasteStartedAt, to: postPasteCompletedAt)
 
-        let namedSum = axGate + clipboardRead + macroRender + boardHoldOff
-            + rtfCompile + erase + pasteHold
+        let namedSum = urlVerify + axGate + clipboardRead + macroRender + scriptMacro
+            + boardHoldOff + rtfCompile + imageLoad + erase + pasteHold + postPaste
         let rawTotal = Self.interval(from: tapMatchedAt, to: end)
         let total = max(namedSum, rawTotal)
         let overhead = max(0, total - namedSum)
 
         return StageDurations(
+            urlVerify: urlVerify,
             axGate: axGate,
             clipboardRead: clipboardRead,
             macroRender: macroRender,
+            scriptMacro: scriptMacro,
             boardHoldOff: boardHoldOff,
             rtfCompile: rtfCompile,
+            imageLoad: imageLoad,
             erase: erase,
             pasteHold: pasteHold,
+            postPaste: postPaste,
             overhead: overhead,
             total: total
         )
@@ -120,7 +149,7 @@ public struct ExpansionTrace: Equatable, Sendable {
 ///
 /// Public only so `TextInjectionPipeline.inject(trace:)` can name it; every member stays
 /// internal, so nothing outside the engine can construct or drive one.
-public final class ExpansionTraceRecorder {
+public final class ExpansionTraceRecorder: @unchecked Sendable {
     private static let signposter = OSSignposter(logger: DevTypeLog.inject)
 
     private let lock = UnfairLock()
@@ -128,13 +157,17 @@ public final class ExpansionTraceRecorder {
     private let signpostID: OSSignpostID
     private var trace: ExpansionTrace
     private var totalInterval: OSSignpostIntervalState?
+    private var urlVerifyInterval: OSSignpostIntervalState?
     private var axGateInterval: OSSignpostIntervalState?
     private var clipboardReadInterval: OSSignpostIntervalState?
     private var macroRenderInterval: OSSignpostIntervalState?
+    private var scriptMacroInterval: OSSignpostIntervalState?
     private var boardHoldOffInterval: OSSignpostIntervalState?
     private var rtfCompileInterval: OSSignpostIntervalState?
+    private var imageLoadInterval: OSSignpostIntervalState?
     private var eraseInterval: OSSignpostIntervalState?
     private var pasteHoldInterval: OSSignpostIntervalState?
+    private var postPasteInterval: OSSignpostIntervalState?
     private var finished = false
 
     init(
@@ -146,6 +179,34 @@ public final class ExpansionTraceRecorder {
         self.trace = ExpansionTrace(tapMatchedAt: tapMatchedAt)
         self.totalInterval = Self.signposter.beginInterval("ExpansionTotal", id: signpostID)
         self.axGateInterval = Self.signposter.beginInterval("ExpansionAXGate", id: signpostID)
+    }
+
+    func beginURLVerify() {
+        let now = clock()
+        lock.lock()
+        trace.urlVerifyStartedAt = now
+        if let state = axGateInterval {
+            Self.signposter.endInterval("ExpansionAXGate", state)
+            axGateInterval = nil
+        }
+        if urlVerifyInterval == nil {
+            urlVerifyInterval = Self.signposter.beginInterval("ExpansionURLVerify", id: signpostID)
+        }
+        lock.unlock()
+    }
+
+    func endURLVerify() {
+        let now = clock()
+        lock.lock()
+        trace.urlVerifyCompletedAt = now
+        if let state = urlVerifyInterval {
+            Self.signposter.endInterval("ExpansionURLVerify", state)
+            urlVerifyInterval = nil
+        }
+        if axGateInterval == nil {
+            axGateInterval = Self.signposter.beginInterval("ExpansionAXGate", id: signpostID)
+        }
+        lock.unlock()
     }
 
     func markAXGateCompleted() {
@@ -183,6 +244,27 @@ public final class ExpansionTraceRecorder {
         if let state = macroRenderInterval {
             Self.signposter.endInterval("ExpansionMacroRender", state)
             macroRenderInterval = nil
+        }
+        lock.unlock()
+    }
+
+    func beginScriptMacro() {
+        let now = clock()
+        lock.lock()
+        trace.scriptMacroStartedAt = now
+        if scriptMacroInterval == nil {
+            scriptMacroInterval = Self.signposter.beginInterval("ExpansionScriptMacro", id: signpostID)
+        }
+        lock.unlock()
+    }
+
+    func endScriptMacro() {
+        let now = clock()
+        lock.lock()
+        trace.scriptMacroCompletedAt = now
+        if let state = scriptMacroInterval {
+            Self.signposter.endInterval("ExpansionScriptMacro", state)
+            scriptMacroInterval = nil
         }
         lock.unlock()
     }
@@ -229,6 +311,27 @@ public final class ExpansionTraceRecorder {
         lock.unlock()
     }
 
+    func beginImageLoad() {
+        let now = clock()
+        lock.lock()
+        trace.imageLoadStartedAt = now
+        if imageLoadInterval == nil {
+            imageLoadInterval = Self.signposter.beginInterval("ExpansionImageLoad", id: signpostID)
+        }
+        lock.unlock()
+    }
+
+    func endImageLoad() {
+        let now = clock()
+        lock.lock()
+        trace.imageLoadCompletedAt = now
+        if let state = imageLoadInterval {
+            Self.signposter.endInterval("ExpansionImageLoad", state)
+            imageLoadInterval = nil
+        }
+        lock.unlock()
+    }
+
     func beginErase() {
         let now = clock()
         lock.lock()
@@ -271,6 +374,27 @@ public final class ExpansionTraceRecorder {
         lock.unlock()
     }
 
+    func beginPostPaste() {
+        let now = clock()
+        lock.lock()
+        trace.postPasteStartedAt = now
+        if postPasteInterval == nil {
+            postPasteInterval = Self.signposter.beginInterval("ExpansionPostPaste", id: signpostID)
+        }
+        lock.unlock()
+    }
+
+    func endPostPaste() {
+        let now = clock()
+        lock.lock()
+        trace.postPasteCompletedAt = now
+        if let state = postPasteInterval {
+            Self.signposter.endInterval("ExpansionPostPaste", state)
+            postPasteInterval = nil
+        }
+        lock.unlock()
+    }
+
     /// Marks the expansion complete once, closes any open signpost intervals, and returns the
     /// finalized stage durations (or `nil` if already finalized).
     func finishDelivery() -> ExpansionTrace.StageDurations? {
@@ -294,6 +418,10 @@ public final class ExpansionTraceRecorder {
     }
 
     private func closeOpenIntervalsLocked() {
+        if let state = urlVerifyInterval {
+            Self.signposter.endInterval("ExpansionURLVerify", state)
+            urlVerifyInterval = nil
+        }
         if let state = axGateInterval {
             Self.signposter.endInterval("ExpansionAXGate", state)
             axGateInterval = nil
@@ -306,6 +434,10 @@ public final class ExpansionTraceRecorder {
             Self.signposter.endInterval("ExpansionMacroRender", state)
             macroRenderInterval = nil
         }
+        if let state = scriptMacroInterval {
+            Self.signposter.endInterval("ExpansionScriptMacro", state)
+            scriptMacroInterval = nil
+        }
         if let state = boardHoldOffInterval {
             Self.signposter.endInterval("ExpansionBoardHoldOff", state)
             boardHoldOffInterval = nil
@@ -314,6 +446,10 @@ public final class ExpansionTraceRecorder {
             Self.signposter.endInterval("ExpansionRTFCompile", state)
             rtfCompileInterval = nil
         }
+        if let state = imageLoadInterval {
+            Self.signposter.endInterval("ExpansionImageLoad", state)
+            imageLoadInterval = nil
+        }
         if let state = eraseInterval {
             Self.signposter.endInterval("ExpansionErase", state)
             eraseInterval = nil
@@ -321,6 +457,10 @@ public final class ExpansionTraceRecorder {
         if let state = pasteHoldInterval {
             Self.signposter.endInterval("ExpansionPasteHold", state)
             pasteHoldInterval = nil
+        }
+        if let state = postPasteInterval {
+            Self.signposter.endInterval("ExpansionPostPaste", state)
+            postPasteInterval = nil
         }
         if let state = totalInterval {
             Self.signposter.endInterval("ExpansionTotal", state)

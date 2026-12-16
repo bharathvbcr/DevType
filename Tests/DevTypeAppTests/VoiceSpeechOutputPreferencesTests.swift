@@ -160,17 +160,20 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
         controller.voiceSpeechRateSliderChanged(controller.voiceSpeechRateSlider)
         XCTAssertEqual(VoicePreferences.speechRate, 0.75, accuracy: 0.001)
         XCTAssertEqual(controller.voiceSpeechRateValueLabel.stringValue, "1.50x")
+        XCTAssertEqual(controller.voiceSpeechRateSlider.accessibilityValueDescription(), "1.50x")
         XCTAssertEqual(controller.voiceSpeechRatePresetsControl.selectedSegment, 3)
 
         controller.voiceSpeechPitchSlider.doubleValue = 1.5
         controller.voiceSpeechPitchSliderChanged(controller.voiceSpeechPitchSlider)
         XCTAssertEqual(VoicePreferences.speechPitch, 1.5, accuracy: 0.001)
         XCTAssertEqual(controller.voiceSpeechPitchValueLabel.stringValue, "1.50x")
+        XCTAssertEqual(controller.voiceSpeechPitchSlider.accessibilityValueDescription(), "1.50x")
 
         controller.voiceSpeechVolumeSlider.doubleValue = 0.4
         controller.voiceSpeechVolumeSliderChanged(controller.voiceSpeechVolumeSlider)
         XCTAssertEqual(VoicePreferences.speechVolume, 0.4, accuracy: 0.001)
         XCTAssertEqual(controller.voiceSpeechVolumeValueLabel.stringValue, "40%")
+        XCTAssertEqual(controller.voiceSpeechVolumeSlider.accessibilityValueDescription(), "40%")
 
         // Reopening Preferences restores the persisted selections.
         let reopened = VoicePreferencesViewController(speechSynthesizer: mock)
@@ -178,8 +181,11 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
         reopened.reload()
         XCTAssertEqual(reopened.voiceSpeechVoicePopup.indexOfSelectedItem, 2)
         XCTAssertEqual(reopened.voiceSpeechRateSlider.doubleValue, 0.75, accuracy: 0.001)
+        XCTAssertEqual(reopened.voiceSpeechRateSlider.accessibilityValueDescription(), "1.50x")
         XCTAssertEqual(reopened.voiceSpeechPitchSlider.doubleValue, 1.5, accuracy: 0.001)
+        XCTAssertEqual(reopened.voiceSpeechPitchSlider.accessibilityValueDescription(), "1.50x")
         XCTAssertEqual(reopened.voiceSpeechVolumeSlider.doubleValue, 0.4, accuracy: 0.001)
+        XCTAssertEqual(reopened.voiceSpeechVolumeSlider.accessibilityValueDescription(), "40%")
     }
 
     func testPreviewButtonTogglesPlayStopAndResetsOnCompletion() throws {
@@ -363,14 +369,17 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
             controller.voiceSpeechRateSlider.accessibilityLabel(),
             LocalizationManager.shared.s("prefs.voice.speech.rate")
         )
+        XCTAssertEqual(controller.voiceSpeechRateSlider.accessibilityValueDescription(), "1.00x")
         XCTAssertEqual(
             controller.voiceSpeechPitchSlider.accessibilityLabel(),
             LocalizationManager.shared.s("prefs.voice.speech.pitch")
         )
+        XCTAssertEqual(controller.voiceSpeechPitchSlider.accessibilityValueDescription(), "1.00x")
         XCTAssertEqual(
             controller.voiceSpeechVolumeSlider.accessibilityLabel(),
             LocalizationManager.shared.s("prefs.voice.speech.volume")
         )
+        XCTAssertEqual(controller.voiceSpeechVolumeSlider.accessibilityValueDescription(), "100%")
         XCTAssertEqual(
             try XCTUnwrap(controller.voiceSpeechPreviewButton).accessibilityLabel(),
             LocalizationManager.shared.s("prefs.voice.speech.preview")
@@ -379,6 +388,235 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
             try XCTUnwrap(controller.voiceSpeechResetButton).accessibilityLabel(),
             LocalizationManager.shared.s("prefs.voice.speech.reset")
         )
+    }
+
+    func testSpeechSliderAccessibilityValueDescriptionsTrackPresetsSlidersAndReset() {
+        let mock = MockSpeechSynthesizer()
+        let controller = VoicePreferencesViewController(speechSynthesizer: mock)
+        _ = controller.view
+        controller.reload()
+
+        controller.voiceSpeechRatePresetsControl.selectedSegment = 2
+        controller.voiceSpeechRatePresetChanged(controller.voiceSpeechRatePresetsControl)
+        XCTAssertEqual(controller.voiceSpeechRateSlider.accessibilityValueDescription(), "1.25x")
+
+        controller.voiceSpeechRateSlider.doubleValue = Double(SpeechRatePreset.rawRate(forMultiplier: 1.35))
+        controller.voiceSpeechRateSliderChanged(controller.voiceSpeechRateSlider)
+        XCTAssertEqual(controller.voiceSpeechRateSlider.accessibilityValueDescription(), "1.35x")
+
+        controller.voiceSpeechPitchSlider.doubleValue = 1.25
+        controller.voiceSpeechPitchSliderChanged(controller.voiceSpeechPitchSlider)
+        XCTAssertEqual(controller.voiceSpeechPitchSlider.accessibilityValueDescription(), "1.25x")
+
+        controller.voiceSpeechVolumeSlider.doubleValue = 0.65
+        controller.voiceSpeechVolumeSliderChanged(controller.voiceSpeechVolumeSlider)
+        XCTAssertEqual(controller.voiceSpeechVolumeSlider.accessibilityValueDescription(), "65%")
+
+        controller.voiceSpeechResetButtonTapped()
+        XCTAssertEqual(controller.voiceSpeechRateSlider.accessibilityValueDescription(), "1.00x")
+        XCTAssertEqual(controller.voiceSpeechPitchSlider.accessibilityValueDescription(), "1.00x")
+        XCTAssertEqual(controller.voiceSpeechVolumeSlider.accessibilityValueDescription(), "100%")
+    }
+
+    func testIdleSpeechPreferenceEditsPersistWithoutStartingPreview() async throws {
+        let mock = MockSpeechSynthesizer()
+        let controller = VoicePreferencesViewController(
+            speechSynthesizer: mock,
+            speechPreviewDebounceDelay: 0.02
+        )
+        _ = controller.view
+        controller.reload()
+
+        controller.voiceSpeechVoicePopup.selectItem(at: 2)
+        controller.voiceSpeechVoicePopupChanged(controller.voiceSpeechVoicePopup)
+
+        controller.voiceSpeechRatePresetsControl.selectedSegment = 2
+        controller.voiceSpeechRatePresetChanged(controller.voiceSpeechRatePresetsControl)
+
+        controller.voiceSpeechRateSlider.doubleValue = 0.75
+        controller.voiceSpeechRateSliderChanged(controller.voiceSpeechRateSlider)
+
+        controller.voiceSpeechPitchSlider.doubleValue = 1.35
+        controller.voiceSpeechPitchSliderChanged(controller.voiceSpeechPitchSlider)
+
+        controller.voiceSpeechVolumeSlider.doubleValue = 0.5
+        controller.voiceSpeechVolumeSliderChanged(controller.voiceSpeechVolumeSlider)
+
+        try await Task.sleep(nanoseconds: 80_000_000)
+
+        XCTAssertTrue(mock.spokenUtterances.isEmpty)
+        XCTAssertFalse(mock.isSpeaking)
+        XCTAssertEqual(VoicePreferences.speechVoiceIdentifier, "com.apple.voice.ja-JP.Kyoko")
+        XCTAssertEqual(VoicePreferences.speechRate, 0.75, accuracy: 0.001)
+        XCTAssertEqual(VoicePreferences.speechPitch, 1.35, accuracy: 0.001)
+        XCTAssertEqual(VoicePreferences.speechVolume, 0.5, accuracy: 0.001)
+    }
+
+    func testVoicePopupAndRatePresetImmediatelyRestartActivePreview() throws {
+        let mock = MockSpeechSynthesizer()
+        let controller = VoicePreferencesViewController(
+            speechSynthesizer: mock,
+            speechPreviewDebounceDelay: 0.05
+        )
+        _ = controller.view
+        controller.reload()
+
+        controller.voiceSpeechPreviewButtonTapped()
+        XCTAssertEqual(mock.spokenUtterances.count, 1)
+        XCTAssertNil(mock.spokenUtterances.last?.configuration.voiceIdentifier)
+
+        // Switching to an explicit voice restarts immediately with that voice.
+        controller.voiceSpeechVoicePopup.selectItem(at: 2)
+        controller.voiceSpeechVoicePopupChanged(controller.voiceSpeechVoicePopup)
+        XCTAssertEqual(mock.spokenUtterances.count, 2)
+        XCTAssertEqual(
+            mock.spokenUtterances.last?.configuration.voiceIdentifier,
+            "com.apple.voice.ja-JP.Kyoko"
+        )
+
+        // Selecting a disallowed voice resets to System Default and restarts with nil.
+        controller.voiceSpeechVoicePopup.addItem(withTitle: "CloudVoice")
+        controller.voiceSpeechVoicePopup.lastItem?.representedObject = "com.thirdparty.CloudVoice"
+        controller.voiceSpeechVoicePopup.selectItem(at: controller.voiceSpeechVoicePopup.numberOfItems - 1)
+        controller.voiceSpeechVoicePopupChanged(controller.voiceSpeechVoicePopup)
+        XCTAssertEqual(controller.voiceSpeechVoicePopup.indexOfSelectedItem, 0)
+        XCTAssertNil(VoicePreferences.speechVoiceIdentifier)
+        XCTAssertEqual(mock.spokenUtterances.count, 3)
+        XCTAssertNil(mock.spokenUtterances.last?.configuration.voiceIdentifier)
+
+        // Selecting a rate preset restarts immediately with the preset rate.
+        controller.voiceSpeechRatePresetsControl.selectedSegment = 2
+        controller.voiceSpeechRatePresetChanged(controller.voiceSpeechRatePresetsControl)
+        XCTAssertEqual(mock.spokenUtterances.count, 4)
+        XCTAssertEqual(
+            try XCTUnwrap(mock.spokenUtterances.last).configuration.rate,
+            SpeechRatePreset.fast.rawRate,
+            accuracy: 0.001
+        )
+    }
+
+    func testSliderChangesDebounceAndRestartActivePreviewWithLatestValues() async throws {
+        let mock = MockSpeechSynthesizer()
+        let controller = VoicePreferencesViewController(
+            speechSynthesizer: mock,
+            speechPreviewDebounceDelay: 0.03
+        )
+        _ = controller.view
+        controller.reload()
+
+        controller.voiceSpeechPreviewButtonTapped()
+        XCTAssertEqual(mock.spokenUtterances.count, 1)
+
+        controller.voiceSpeechRateSlider.doubleValue = 0.625
+        controller.voiceSpeechRateSliderChanged(controller.voiceSpeechRateSlider)
+        controller.voiceSpeechRateSlider.doubleValue = 0.75
+        controller.voiceSpeechRateSliderChanged(controller.voiceSpeechRateSlider)
+        controller.voiceSpeechPitchSlider.doubleValue = 1.4
+        controller.voiceSpeechPitchSliderChanged(controller.voiceSpeechPitchSlider)
+        controller.voiceSpeechVolumeSlider.doubleValue = 0.55
+        controller.voiceSpeechVolumeSliderChanged(controller.voiceSpeechVolumeSlider)
+
+        // Rapid slider drags are coalesced until the debounce interval elapses.
+        XCTAssertEqual(mock.spokenUtterances.count, 1)
+
+        try await Task.sleep(nanoseconds: 100_000_000)
+
+        XCTAssertEqual(mock.spokenUtterances.count, 2)
+        let restarted = try XCTUnwrap(mock.spokenUtterances.last)
+        XCTAssertEqual(restarted.configuration.rate, 0.75, accuracy: 0.001)
+        XCTAssertEqual(restarted.configuration.pitch, 1.4, accuracy: 0.001)
+        XCTAssertEqual(restarted.configuration.volume, 0.55, accuracy: 0.001)
+    }
+
+    func testPendingSliderPreviewRestartCancelsOnStopDisableResetRetireFinishAndDeinit() async throws {
+        let mock = MockSpeechSynthesizer()
+        var controller: VoicePreferencesViewController? = VoicePreferencesViewController(
+            speechSynthesizer: mock,
+            speechPreviewDebounceDelay: 0.03
+        )
+        _ = controller?.view
+        controller?.reload()
+
+        // 1. Stop cancels a queued slider restart.
+        controller?.voiceSpeechPreviewButtonTapped()
+        XCTAssertEqual(mock.spokenUtterances.count, 1)
+        controller?.voiceSpeechRateSlider.doubleValue = 0.75
+        if let slider = controller?.voiceSpeechRateSlider {
+            controller?.voiceSpeechRateSliderChanged(slider)
+        }
+        controller?.stopSpeechPreview()
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(mock.spokenUtterances.count, 1)
+        XCTAssertFalse(mock.isSpeaking)
+
+        // 2. Disabling Read Aloud cancels a queued slider restart.
+        controller?.voiceSpeechPreviewButtonTapped()
+        XCTAssertEqual(mock.spokenUtterances.count, 2)
+        controller?.voiceSpeechPitchSlider.doubleValue = 1.4
+        if let slider = controller?.voiceSpeechPitchSlider {
+            controller?.voiceSpeechPitchSliderChanged(slider)
+        }
+        controller?.voiceSpeechEnabledSwitch.state = .off
+        if let toggle = controller?.voiceSpeechEnabledSwitch {
+            controller?.voiceSpeechEnabledSwitchChanged(toggle)
+        }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(mock.spokenUtterances.count, 2)
+        XCTAssertFalse(mock.isSpeaking)
+
+        // Re-enable Read Aloud for remaining scenarios.
+        controller?.voiceSpeechEnabledSwitch.state = .on
+        if let toggle = controller?.voiceSpeechEnabledSwitch {
+            controller?.voiceSpeechEnabledSwitchChanged(toggle)
+        }
+
+        // 3. Reset cancels a queued slider restart.
+        controller?.voiceSpeechPreviewButtonTapped()
+        XCTAssertEqual(mock.spokenUtterances.count, 3)
+        controller?.voiceSpeechVolumeSlider.doubleValue = 0.4
+        if let slider = controller?.voiceSpeechVolumeSlider {
+            controller?.voiceSpeechVolumeSliderChanged(slider)
+        }
+        controller?.voiceSpeechResetButtonTapped()
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(mock.spokenUtterances.count, 3)
+        XCTAssertFalse(mock.isSpeaking)
+
+        // 4. Retiring live operations (tab switch / window close) cancels a queued slider restart.
+        controller?.voiceSpeechPreviewButtonTapped()
+        XCTAssertEqual(mock.spokenUtterances.count, 4)
+        controller?.voiceSpeechRateSlider.doubleValue = 0.625
+        if let slider = controller?.voiceSpeechRateSlider {
+            controller?.voiceSpeechRateSliderChanged(slider)
+        }
+        controller?.retireLiveOperations()
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(mock.spokenUtterances.count, 4)
+        XCTAssertFalse(mock.isSpeaking)
+
+        // 5. Natural playback completion before the debounce ends skips the restart.
+        controller?.voiceSpeechPreviewButtonTapped()
+        XCTAssertEqual(mock.spokenUtterances.count, 5)
+        controller?.voiceSpeechPitchSlider.doubleValue = 1.25
+        if let slider = controller?.voiceSpeechPitchSlider {
+            controller?.voiceSpeechPitchSliderChanged(slider)
+        }
+        mock.simulateFinish()
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(mock.spokenUtterances.count, 5)
+        XCTAssertFalse(mock.isSpeaking)
+
+        // 6. Deinit cancels a queued slider restart.
+        controller?.voiceSpeechPreviewButtonTapped()
+        XCTAssertEqual(mock.spokenUtterances.count, 6)
+        controller?.voiceSpeechVolumeSlider.doubleValue = 0.6
+        if let slider = controller?.voiceSpeechVolumeSlider {
+            controller?.voiceSpeechVolumeSliderChanged(slider)
+        }
+        controller = nil
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(mock.spokenUtterances.count, 6)
+        XCTAssertFalse(mock.isSpeaking)
     }
 
     func testRatePresetSegmentsSyncWithSliderAndCustomDragClearsPresetSelection() {
@@ -477,6 +715,7 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
             "prefs.voice.speech.hint",
             "prefs.voice.speech.voice",
             "prefs.voice.speech.voice.systemDefault",
+            "prefs.voice.speech.section.novelty",
             "prefs.voice.speech.quality.enhanced",
             "prefs.voice.speech.quality.premium",
             "prefs.voice.speech.autoDetectLanguage",
@@ -677,16 +916,35 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
         )
     }
 
-    func testReloadClearsRemovedAppleVoicePreferenceButPreservesThirdPartyPolicyViolation() {
+    func testReloadPreservesUninstalledAppleVoicePreferenceButRejectsThirdPartyVoice() {
         let mock = MockSpeechSynthesizer()
         let controller = VoicePreferencesViewController(speechSynthesizer: mock)
         _ = controller.view
 
-        // Stale removed Apple voice self-heals to System Default (nil).
+        var notificationCount = 0
+        let observer = NotificationCenter.default.addObserver(
+            forName: .devTypePreferencesChanged,
+            object: nil,
+            queue: nil
+        ) { _ in
+            notificationCount += 1
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        // An uninstalled synced Apple voice falls back to System Default in the UI and preview
+        // without clearing UserDefaults or triggering a sync write-back.
         VoicePreferences.speechVoiceIdentifier = "com.apple.voice.enhanced.en-US.Removed"
         controller.reload()
-        XCTAssertNil(VoicePreferences.speechVoiceIdentifier)
+        XCTAssertEqual(VoicePreferences.speechVoiceIdentifier, "com.apple.voice.enhanced.en-US.Removed")
         XCTAssertEqual(controller.voiceSpeechVoicePopup.indexOfSelectedItem, 0)
+        XCTAssertEqual(notificationCount, 0)
+
+        controller.voiceSpeechPreviewButtonTapped()
+        XCTAssertEqual(mock.spokenUtterances.count, 1)
+        XCTAssertNil(mock.spokenUtterances.first?.configuration.voiceIdentifier)
+        XCTAssertEqual(VoicePreferences.speechVoiceIdentifier, "com.apple.voice.enhanced.en-US.Removed")
+        XCTAssertEqual(notificationCount, 0)
+        controller.stopSpeechPreview()
 
         // A third-party identifier never reaches the store: #155's sanitizing setter refuses it
         // (and its getter drops a legacy one), so the preview speaks System Default rather than
@@ -698,8 +956,108 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
         XCTAssertEqual(controller.voiceSpeechVoicePopup.indexOfSelectedItem, 0)
 
         controller.voiceSpeechPreviewButtonTapped()
-        XCTAssertEqual(mock.spokenUtterances.count, 1)
-        XCTAssertNil(mock.spokenUtterances.first?.configuration.voiceIdentifier)
+        XCTAssertEqual(mock.spokenUtterances.count, 2)
+        XCTAssertNil(mock.spokenUtterances.last?.configuration.voiceIdentifier)
+    }
+
+    func testSpeechOutputHandlersAndResetPostPreferencesChangedAndDeferContinuousSliderDrags() {
+        let mock = MockSpeechSynthesizer()
+        let controller = VoicePreferencesViewController(speechSynthesizer: mock)
+        _ = controller.view
+        controller.reload()
+
+        var postCount = 0
+        let observer = NotificationCenter.default.addObserver(
+            forName: .devTypePreferencesChanged,
+            object: nil,
+            queue: nil
+        ) { _ in
+            postCount += 1
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        controller.voiceSpeechEnabledSwitch.state = .off
+        controller.voiceSpeechEnabledSwitchChanged(controller.voiceSpeechEnabledSwitch)
+        XCTAssertEqual(postCount, 1)
+
+        controller.voiceSpeechEnabledSwitch.state = .on
+        controller.voiceSpeechEnabledSwitchChanged(controller.voiceSpeechEnabledSwitch)
+        XCTAssertEqual(postCount, 2)
+
+        controller.voiceSpeechVoicePopup.selectItem(at: 1)
+        controller.voiceSpeechVoicePopupChanged(controller.voiceSpeechVoicePopup)
+        XCTAssertEqual(postCount, 3)
+
+        controller.voiceSpeechAutoDetectLanguageSwitch.state = .off
+        controller.voiceSpeechAutoDetectLanguageChanged()
+        XCTAssertEqual(postCount, 4)
+
+        controller.voiceSpeechRatePresetsControl.selectedSegment = 2
+        controller.voiceSpeechRatePresetChanged(controller.voiceSpeechRatePresetsControl)
+        XCTAssertEqual(postCount, 5)
+
+        // Programmatic / non-drag slider events post immediately.
+        controller.voiceSpeechRateSlider.doubleValue = 0.65
+        controller.voiceSpeechRateSliderChanged(controller.voiceSpeechRateSlider)
+        XCTAssertEqual(postCount, 6)
+
+        controller.voiceSpeechPitchSlider.doubleValue = 1.25
+        controller.voiceSpeechPitchSliderChanged(controller.voiceSpeechPitchSlider)
+        XCTAssertEqual(postCount, 7)
+
+        controller.voiceSpeechVolumeSlider.doubleValue = 0.5
+        controller.voiceSpeechVolumeSliderChanged(controller.voiceSpeechVolumeSlider)
+        XCTAssertEqual(postCount, 8)
+
+        // Continuous mouse drag events must not post until drag completion (.leftMouseUp).
+        controller.notifySpeechSliderPreferenceChanged(eventType: .leftMouseDown)
+        controller.notifySpeechSliderPreferenceChanged(eventType: .leftMouseDragged)
+        XCTAssertEqual(postCount, 8)
+        controller.notifySpeechSliderPreferenceChanged(eventType: .leftMouseUp)
+        XCTAssertEqual(postCount, 9)
+
+        controller.voiceSpeechResetButtonTapped()
+        XCTAssertEqual(postCount, 10)
+    }
+
+    func testSyncedPreferencesStoreUpdateRefreshesOpenSpeechControlsAndCleansUpOnDeinit() throws {
+        let tempDir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("devtype-voice-sync-ui-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = SyncedPreferencesStore(defaults: .standard, localDirectory: tempDir)
+        let mock = MockSpeechSynthesizer()
+        var controller: VoicePreferencesViewController? = VoicePreferencesViewController(
+            speechSynthesizer: mock,
+            syncedPreferencesStore: store
+        )
+        _ = controller?.view
+        controller?.reload()
+
+        store.applySnapshot(
+            SyncedPreferencesSnapshot(
+                speechSynthesisEnabled: false,
+                speechVoiceIdentifier: "com.apple.voice.ja-JP.Kyoko",
+                speechAutoDetectLanguage: false,
+                speechRate: 0.75,
+                speechPitch: 1.4,
+                speechVolume: 0.35
+            ),
+            persistToDisk: false
+        )
+
+        XCTAssertEqual(controller?.voiceSpeechEnabledSwitch.state, .off)
+        XCTAssertEqual(controller?.voiceSpeechVoicePopup.indexOfSelectedItem, 2)
+        XCTAssertEqual(controller?.voiceSpeechAutoDetectLanguageSwitch.state, .off)
+        XCTAssertEqual(controller?.voiceSpeechRateValueLabel.stringValue, "1.50x")
+        XCTAssertEqual(controller?.voiceSpeechPitchValueLabel.stringValue, "1.40x")
+        XCTAssertEqual(controller?.voiceSpeechVolumeValueLabel.stringValue, "35%")
+
+        // Releasing the controller removes its listener cleanly.
+        controller = nil
+        store.applySnapshot(SyncedPreferencesSnapshot(speechSynthesisEnabled: true), persistToDisk: false)
+        XCTAssertTrue(VoicePreferences.isSpeechSynthesisEnabled)
     }
 
     func testAutoDetectLanguageTogglePersistsAcrossReloadsAndResetsToDefault() {
@@ -723,5 +1081,476 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
         reopened.voiceSpeechResetButtonTapped()
         XCTAssertTrue(VoicePreferences.isAutoDetectSpeechLanguageEnabled)
         XCTAssertEqual(reopened.voiceSpeechAutoDetectLanguageSwitch.state, .on)
+    }
+
+    func testVoicePopupSeparatesNoveltyVoicesWithDividerAndHeaderAndSelectsByIdentifier() {
+        let albert = SpeechVoiceDescriptor(
+            identifier: "com.apple.speech.synthesis.voice.Albert",
+            name: "Albert",
+            language: "en-US",
+            quality: 1,
+            isNoveltyVoice: true
+        )
+        let badNews = SpeechVoiceDescriptor(
+            identifier: "com.apple.speech.synthesis.voice.BadNews",
+            name: "Bad News",
+            language: "en-US",
+            quality: 1,
+            isNoveltyVoice: true
+        )
+        let samantha = SpeechVoiceDescriptor(
+            identifier: "com.apple.voice.compact.en-US.Samantha",
+            name: "Samantha",
+            language: "en-US",
+            quality: 1,
+            isNoveltyVoice: false
+        )
+        let ava = SpeechVoiceDescriptor(
+            identifier: "com.apple.voice.premium.en-US.Ava",
+            name: "Ava",
+            language: "en-US",
+            quality: 3,
+            isNoveltyVoice: false
+        )
+
+        let mock = MockSpeechSynthesizer(voices: [albert, samantha, badNews, ava])
+        let controller = VoicePreferencesViewController(speechSynthesizer: mock)
+        _ = controller.view
+        controller.reload()
+
+        let items = controller.voiceSpeechVoicePopup.itemArray
+        // [0] System Default, [1] Ava, [2] Samantha, [3] separator, [4] Novelty header, [5] Albert, [6] Bad News
+        XCTAssertEqual(items.count, 7)
+        XCTAssertNil(items[0].representedObject)
+        XCTAssertEqual(items[1].representedObject as? String, ava.identifier)
+        XCTAssertEqual(items[2].representedObject as? String, samantha.identifier)
+        XCTAssertTrue(items[3].isSeparatorItem)
+        XCTAssertEqual(items[4].title, LocalizationManager.shared.s("prefs.voice.speech.section.novelty"))
+        XCTAssertFalse(items[4].isEnabled)
+        XCTAssertNil(items[4].representedObject)
+        XCTAssertEqual(items[5].representedObject as? String, albert.identifier)
+        XCTAssertEqual(items[6].representedObject as? String, badNews.identifier)
+
+        // Pinning a regular voice selects it accurately by representedObject.
+        VoicePreferences.speechVoiceIdentifier = samantha.identifier
+        controller.reload()
+        XCTAssertEqual(
+            controller.voiceSpeechVoicePopup.selectedItem?.representedObject as? String,
+            samantha.identifier
+        )
+        XCTAssertEqual(controller.voiceSpeechVoicePopup.indexOfSelectedItem, 2)
+
+        // Pinning a novelty voice selects it accurately past the divider and section header.
+        VoicePreferences.speechVoiceIdentifier = badNews.identifier
+        controller.reload()
+        XCTAssertEqual(
+            controller.voiceSpeechVoicePopup.selectedItem?.representedObject as? String,
+            badNews.identifier
+        )
+        XCTAssertEqual(controller.voiceSpeechVoicePopup.indexOfSelectedItem, 6)
+        XCTAssertEqual(VoicePreferences.speechVoiceIdentifier, badNews.identifier)
+    }
+
+    func testDisablingReadAloudStopsActiveLiveSpeechAndHidesHUD() async throws {
+        let backend = PreviewTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { VoicePreferences.isSpeechSynthesisEnabled },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+        let liveTask = speechController.speak("Live utterance while Read Aloud turns off")
+        await liveTask.value
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertTrue(speechController.isSpeaking)
+        XCTAssertTrue(hud.isVisible)
+
+        let previewSynth = speechController.makePreviewSynthesizer(
+            availableVoicesProvider: { backend.availableVoices() }
+        )
+        let controller = VoicePreferencesViewController(speechSynthesizer: previewSynth)
+        _ = controller.view
+        controller.reload()
+
+        XCTAssertFalse(previewSynth.isSpeaking, "Live speech does not mark previewSpeaking true")
+
+        final class ObservedFlags: @unchecked Sendable {
+            private let lock = UnfairLock()
+            private var storage: [Bool] = []
+            var values: [Bool] { lock.withLock { storage } }
+            func append(_ value: Bool) {
+                lock.withLock { storage.append(value) }
+            }
+        }
+
+        let observedEnabled = ObservedFlags()
+        let observer = NotificationCenter.default.addObserver(
+            forName: VoicePreferences.speechSynthesisEnabledDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { notification in
+            if let enabled = notification.userInfo?[VoicePreferences.speechSynthesisEnabledUserInfoKey] as? Bool {
+                observedEnabled.append(enabled)
+            }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        controller.voiceSpeechEnabledSwitch.state = .off
+        controller.voiceSpeechEnabledSwitchChanged(controller.voiceSpeechEnabledSwitch)
+
+        let deadline = Date().addingTimeInterval(2)
+        while await coordinator.currentState != .idle && Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        XCTAssertFalse(VoicePreferences.isSpeechSynthesisEnabled)
+        XCTAssertFalse(speechController.isSpeaking)
+        XCTAssertFalse(hud.isVisible)
+        XCTAssertGreaterThanOrEqual(backend.stopCount, 1)
+        let coordinatorState = await coordinator.currentState
+        XCTAssertEqual(coordinatorState, .idle)
+        XCTAssertEqual(observedEnabled.values, [false])
+    }
+
+    func testPreviewObeysTheOwningControllersReadAloudPolicyRatherThanRawPreferences() async throws {
+        VoicePreferences.isSpeechSynthesisEnabled = true
+        let backend = PreviewTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { nil },
+            isEnabledProvider: { false },
+            setEnabledHandler: { _ in },
+            notificationCenter: NotificationCenter()
+        )
+        let previewSynth = speechController.makePreviewSynthesizer(
+            availableVoicesProvider: { backend.availableVoices() }
+        )
+        let controller = VoicePreferencesViewController(speechSynthesizer: previewSynth)
+        _ = controller.view
+        controller.reload()
+
+        controller.voiceSpeechPreviewButtonTapped()
+        try await Task.sleep(nanoseconds: 80_000_000)
+
+        XCTAssertEqual(backend.speakCount, 0, "Read Aloud off in the owning controller must refuse previews")
+        XCTAssertFalse(previewSynth.isSpeaking)
+        XCTAssertEqual(
+            try XCTUnwrap(controller.voiceSpeechPreviewButton).title,
+            LocalizationManager.shared.s("prefs.voice.speech.preview")
+        )
+    }
+
+    func testRestartingACoordinatorBackedPreviewKeepsThePreviewButtonInItsStopState() async throws {
+        VoicePreferences.isSpeechSynthesisEnabled = true
+        let backend = PreviewTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { nil }
+        )
+        let previewSynth = speechController.makePreviewSynthesizer(
+            availableVoicesProvider: { backend.availableVoices() }
+        )
+        let controller = VoicePreferencesViewController(speechSynthesizer: previewSynth)
+        _ = controller.view
+        controller.reload()
+        let stopTitle = LocalizationManager.shared.s("prefs.voice.speech.stopPreview")
+
+        controller.voiceSpeechPreviewButtonTapped()
+        let firstDeadline = Date().addingTimeInterval(3)
+        while backend.speakCount < 1 && Date() < firstDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(backend.speakCount, 1)
+        XCTAssertEqual(try XCTUnwrap(controller.voiceSpeechPreviewButton).title, stopTitle)
+
+        // The restarted preview preempts the earlier preview handle; that preemption must not be
+        // reported as the preview ending.
+        controller.restartSpeechPreviewIfActive(debounced: false)
+        let restartDeadline = Date().addingTimeInterval(3)
+        while backend.speakCount < 2 && Date() < restartDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        // Let the preemption of the first handle and any main-queue observer delivery land.
+        try await Task.sleep(nanoseconds: 100_000_000)
+
+        XCTAssertEqual(backend.speakCount, 2)
+        XCTAssertTrue(previewSynth.isSpeaking)
+        XCTAssertEqual(try XCTUnwrap(controller.voiceSpeechPreviewButton).title, stopTitle)
+
+        controller.stopSpeechPreview()
+        try await Task.sleep(nanoseconds: 80_000_000)
+    }
+
+    func testRemoteReadAloudDisableTearsDownPlaybackUpdatesAllSurfacesWithoutFeedbackWrite() async throws {
+        defer { DevTypeAccessibility.setSpeechPlaybackActive(false, source: "voiceSpeechController") }
+        let tempDir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("devtype-runtime-coord-disable-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        VoicePreferences.isSpeechSynthesisEnabled = true
+        let store = SyncedPreferencesStore(defaults: .standard, localDirectory: tempDir)
+        let backend = PreviewTestSpeechBackend()
+        let synthesisCoordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { VoicePreferences.isSpeechSynthesisEnabled },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: synthesisCoordinator,
+            hudProvider: { hud }
+        )
+        let runtimeCoordinator = SyncedPreferencesRuntimeCoordinator(
+            store: store,
+            speechController: speechController
+        )
+        runtimeCoordinator.start()
+        defer { runtimeCoordinator.stop() }
+
+        // Wire status menu and Snippet Editor surfaces to the same speech controller.
+        let delegate = AppDelegate()
+        delegate.speechController = speechController
+        delegate.rebuildMenuForTesting()
+        delegate.bindSpeechController()
+        defer {
+            if let token = delegate.speechObserverToken {
+                speechController.removeStateObserver(token)
+            }
+            if let observer = delegate.speechEnabledObserver {
+                NotificationCenter.default.removeObserver(observer)
+            }
+        }
+        let speakMenuItem = try XCTUnwrap(delegate.speakSelectionMenuItem)
+        XCTAssertTrue(speakMenuItem.isEnabled)
+
+        let editor = SnippetEditorController(
+            existing: nil,
+            draft: nil,
+            groups: [SnippetGroup(name: "General")],
+            currentGroupID: nil,
+            loc: .shared,
+            speechController: speechController,
+            persist: { _, _ in .refused(.failed("test")) },
+            onDismiss: {}
+        )
+        _ = editor.view
+        let listenButton = try XCTUnwrap(editor.listenButton)
+        editor.replacementView.string = "Snippet audition text"
+        editor.textDidChange(Notification(name: NSText.didChangeNotification, object: editor.replacementView))
+        XCTAssertTrue(listenButton.isEnabled)
+
+        // Start active live playback so VoiceHUDPanel is visible.
+        let liveHandle = speechController.startPlayback("Live utterance before remote disable")
+        await liveHandle.startupTask.value
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertTrue(speechController.isSpeaking)
+        XCTAssertTrue(hud.isVisible)
+
+        final class ObservedCounter: @unchecked Sendable {
+            private let lock = UnfairLock()
+            private var storage = 0
+            var count: Int { lock.withLock { storage } }
+            func increment() {
+                lock.withLock { storage += 1 }
+            }
+        }
+
+        final class ObservedEnabledValues: @unchecked Sendable {
+            private let lock = UnfairLock()
+            private var storage: [Bool] = []
+            var values: [Bool] { lock.withLock { storage } }
+            func append(_ value: Bool) {
+                lock.withLock { storage.append(value) }
+            }
+        }
+
+        let preferencesChangedCounter = ObservedCounter()
+        let prefsObserver = NotificationCenter.default.addObserver(
+            forName: .devTypePreferencesChanged,
+            object: nil,
+            queue: .main
+        ) { _ in
+            preferencesChangedCounter.increment()
+        }
+        defer { NotificationCenter.default.removeObserver(prefsObserver) }
+
+        let enabledNotifications = ObservedEnabledValues()
+        let enabledObserver = NotificationCenter.default.addObserver(
+            forName: VoicePreferences.speechSynthesisEnabledDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { notification in
+            if let enabled = notification.userInfo?[VoicePreferences.speechSynthesisEnabledUserInfoKey] as? Bool {
+                enabledNotifications.append(enabled)
+            }
+        }
+        defer { NotificationCenter.default.removeObserver(enabledObserver) }
+
+        // Apply remote snapshot disabling Read Aloud.
+        store.applySnapshot(SyncedPreferencesSnapshot(speechSynthesisEnabled: false), persistToDisk: false)
+
+        XCTAssertEqual(liveHandle.state, .finished)
+        XCTAssertFalse(speechController.isSpeaking)
+        XCTAssertFalse(hud.isVisible)
+        XCTAssertFalse(speakMenuItem.isEnabled)
+        XCTAssertFalse(listenButton.isEnabled)
+        XCTAssertEqual(enabledNotifications.values, [false])
+        XCTAssertEqual(
+            preferencesChangedCounter.count,
+            0,
+            "Applying a remote snapshot must not post .devTypePreferencesChanged back to preferences.json"
+        )
+
+        let deadline = Date().addingTimeInterval(2)
+        while await synthesisCoordinator.currentState != .idle && Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let coordinatorState = await synthesisCoordinator.currentState
+        XCTAssertEqual(coordinatorState, .idle)
+        XCTAssertGreaterThanOrEqual(backend.stopCount, 1)
+    }
+
+    func testRemoteReadAloudDisableStopsActiveAndDebouncedPreviewBeforeHidingControls() throws {
+        let tempDir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("devtype-prefs-preview-disable-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        VoicePreferences.isSpeechSynthesisEnabled = true
+        let store = SyncedPreferencesStore(defaults: .standard, localDirectory: tempDir)
+        let mock = MockSpeechSynthesizer()
+        let controller = VoicePreferencesViewController(
+            speechSynthesizer: mock,
+            speechPreviewDebounceDelay: 5.0,
+            syncedPreferencesStore: store
+        )
+        _ = controller.view
+        controller.reload()
+
+        controller.voiceSpeechPreviewButtonTapped()
+        XCTAssertTrue(mock.isSpeaking)
+        controller.restartSpeechPreviewIfActive(debounced: true)
+        XCTAssertNotNil(controller.speechPreviewRestartWorkItem)
+        let stopCountBefore = mock.stopCallCount
+
+        store.applySnapshot(SyncedPreferencesSnapshot(speechSynthesisEnabled: false), persistToDisk: false)
+
+        XCTAssertFalse(mock.isSpeaking)
+        XCTAssertGreaterThan(mock.stopCallCount, stopCountBefore)
+        XCTAssertNil(controller.speechPreviewRestartWorkItem)
+        XCTAssertTrue(controller.speechControlsContainer.isHidden)
+        XCTAssertEqual(controller.voiceSpeechEnabledSwitch.state, .off)
+    }
+
+    func testRemoteUnrelatedPreferenceUpdateLeavesActiveSpeechUninterruptedWithoutNotification() async throws {
+        defer { DevTypeAccessibility.setSpeechPlaybackActive(false, source: "voiceSpeechController") }
+        let tempDir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("devtype-runtime-coord-unrelated-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let savedUndo = UserDefaults.standard.object(forKey: TextInjectionPipeline.expansionUndoEnabledDefaultsKey)
+        let savedConflict = UserDefaults.standard.object(forKey: SnippetStore.conflictDetectionDisabledDefaultsKey)
+        defer {
+            if let savedUndo {
+                UserDefaults.standard.set(savedUndo, forKey: TextInjectionPipeline.expansionUndoEnabledDefaultsKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: TextInjectionPipeline.expansionUndoEnabledDefaultsKey)
+            }
+            if let savedConflict {
+                UserDefaults.standard.set(savedConflict, forKey: SnippetStore.conflictDetectionDisabledDefaultsKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: SnippetStore.conflictDetectionDisabledDefaultsKey)
+            }
+        }
+
+        VoicePreferences.isSpeechSynthesisEnabled = true
+        let store = SyncedPreferencesStore(defaults: .standard, localDirectory: tempDir)
+        let backend = PreviewTestSpeechBackend()
+        let synthesisCoordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { VoicePreferences.isSpeechSynthesisEnabled },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: synthesisCoordinator,
+            hudProvider: { hud }
+        )
+        let runtimeCoordinator = SyncedPreferencesRuntimeCoordinator(
+            store: store,
+            speechController: speechController
+        )
+        runtimeCoordinator.start()
+        defer { runtimeCoordinator.stop() }
+
+        let liveHandle = speechController.startPlayback("Active utterance during unrelated sync")
+        await liveHandle.startupTask.value
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertTrue(speechController.isSpeaking)
+        XCTAssertTrue(hud.isVisible)
+
+        final class ObservedCounter: @unchecked Sendable {
+            private let lock = UnfairLock()
+            private var storage = 0
+            var count: Int { lock.withLock { storage } }
+            func increment() {
+                lock.withLock { storage += 1 }
+            }
+        }
+
+        let enabledNotificationCounter = ObservedCounter()
+        let enabledObserver = NotificationCenter.default.addObserver(
+            forName: VoicePreferences.speechSynthesisEnabledDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            enabledNotificationCounter.increment()
+        }
+        defer { NotificationCenter.default.removeObserver(enabledObserver) }
+
+        let stopCountBefore = backend.stopCount
+        store.applySnapshot(
+            SyncedPreferencesSnapshot(
+                expansionUndoEnabled: false,
+                conflictDetectionEnabled: false
+            ),
+            persistToDisk: false
+        )
+
+        XCTAssertEqual(liveHandle.state, .speaking)
+        XCTAssertTrue(speechController.isSpeaking)
+        XCTAssertTrue(hud.isVisible)
+        XCTAssertEqual(backend.stopCount, stopCountBefore)
+        XCTAssertEqual(enabledNotificationCounter.count, 0)
+
+        speechController.stop()
+        try await Task.sleep(nanoseconds: 50_000_000)
     }
 }

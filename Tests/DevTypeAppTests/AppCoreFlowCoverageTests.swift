@@ -206,16 +206,13 @@ final class AppCoreFlowCoverageTests: XCTestCase {
             replacementText: "",
             isSecret: true
         )
-        let secretResult = SecretMenuFlow.resolveForCopy(secretSnippet)
-        // With real Keychain in tests, it might be locked or secret unavailable
-        switch secretResult {
-        case .failure(.secretUnavailable), .failure(.keychainLocked):
-            break // Expected outcomes
-        case .success:
-            break
-        default:
-            XCTFail("Unexpected result: \(secretResult)")
-        }
+        // An isolated vault with no value stored for this snippet. `SecretStore.shared` reads
+        // this Mac's login keychain, whose process-wide authorization state earlier tests in
+        // the bundle change, so the shared store answered `.migrationRequired` or not
+        // depending on test order rather than on what this flow does.
+        let isolatedSecrets = SecretStore(backing: InMemorySecretBackingStore())
+        let secretResult = SecretMenuFlow.resolveForCopy(secretSnippet, secretStore: isolatedSecrets)
+        XCTAssertEqual(secretResult, .failure(.secretUnavailable))
     }
 
     func testSecretMenuFlowResolveWithBiometrics() throws {

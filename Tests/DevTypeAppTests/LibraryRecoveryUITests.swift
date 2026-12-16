@@ -290,6 +290,29 @@ final class LibraryRecoveryUITests: XCTestCase {
         )
     }
 
+    func testRestoreCompletionMessageReportsSecretsOmittedBecauseTheirValuesWereDeleted() {
+        let date = "Dec 1, 2026"
+        let backupURL = URL(fileURLWithPath: "/tmp/pre-restore.json")
+        let clean = SnippetStore.RestoreResult(outcome: .saved, preRestoreBackupURL: nil)
+        XCTAssertEqual(
+            SnippetsPreferencesViewController.restoreCompletionMessage(date: date, result: clean, loc: loc),
+            loc.s("prefs.snippets.restore.done.body", date)
+        )
+
+        let omitted = SnippetStore.RestoreResult(
+            outcome: .saved,
+            preRestoreBackupURL: backupURL,
+            omittedMissingSecretCount: 2
+        )
+        XCTAssertEqual(
+            SnippetsPreferencesViewController.restoreCompletionMessage(date: date, result: omitted, loc: loc),
+            loc.s("prefs.snippets.restore.done.body", date)
+                + "\n\n" + loc.s("prefs.snippets.restore.done.omittedSecrets", 2)
+                + "\n\n" + loc.s("prefs.snippets.library.done.backup", backupURL.path)
+        )
+        XCTAssertTrue(loc.s("prefs.snippets.restore.done.omittedSecrets", 2).contains("2"))
+    }
+
     func testRestoreChooserRowsNameDateCountAndReason() {
         let pane = SnippetsPreferencesViewController()
         let date = Date(timeIntervalSince1970: 1_791_547_200)

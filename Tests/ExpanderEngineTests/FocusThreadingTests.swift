@@ -1,6 +1,7 @@
 import ApplicationServices
 import XCTest
 @testable import ExpanderEngine
+@testable import InjectionTestSupport
 
 /// §2.2: an expansion resolves the focused element once and threads it through.
 ///

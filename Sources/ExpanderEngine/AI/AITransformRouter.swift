@@ -26,10 +26,20 @@ public actor AITransformRouter: AITransformBackend {
         let endpointKey: String
         let generation: UInt64
         let task: Task<AIModelAvailability, Never>
+        /// What the probe's waiters saw, folded into the probe's single diagnostics record
+        /// when it completes (`completeLocalProbe`), so one probe is counted once.
+        var interactiveBudgetMilliseconds: Int?
+        var hitInteractiveBudget = false
+        var coalesced = false
     }
 
     /// Default TTL for cached `.unavailable` local availability snapshots before a fresh probe runs.
     public static let defaultUnavailableCacheTTL: TimeInterval = 5.0
+
+    /// Maximum time an interactive UI entry point (hotkey picker, direct hotkey, snippet,
+    /// or Home sandbox) waits on a cold local availability probe before falling back while
+    /// the coalesced probe finishes asynchronously in the background.
+    public static let defaultInteractiveProbeBudget: TimeInterval = 0.4
 
     public init() {
         #if canImport(FoundationModels)
@@ -146,14 +156,37 @@ public actor AITransformRouter: AITransformBackend {
         await resolveAvailability(honorUnavailableCache: true)
     }
 
-    /// Availability for an explicit user action (a hotkey, a saved AI snippet, a picker, the
-    /// Preferences refresh): always probes the local server (joining any in-flight probe), so a
+    /// Availability for an explicit user action (such as Preferences explicit Refresh): always
+    /// probes the local server (joining any in-flight probe) with the full readiness timeout, so a
     /// server the user just started is seen at once instead of after the `.unavailable` TTL.
     public func refreshedAvailability() async -> AIModelAvailability {
-        await resolveAvailability(honorUnavailableCache: false)
+        await resolveAvailability(honorUnavailableCache: false, interactiveBudget: nil)
     }
 
-    private func resolveAvailability(honorUnavailableCache: Bool) async -> AIModelAvailability {
+    /// Interactive availability check for latency-sensitive UI entry points (hotkey picker,
+    /// direct hotkey, snippet trigger, Home sandbox).
+    ///
+    /// Always starts or joins a live local readiness probe (bypassing any cached `.unavailable`
+    /// TTL), but bounds how long the caller waits to `interactiveBudget`. If the local server
+    /// responds within the budget, its live result is returned and cached. If the budget expires
+    /// first, the coalesced probe keeps running in the background and updates
+    /// `LocalAvailabilityCache` on completion, and this returns at once: `.available` when the
+    /// last completed probe of this endpoint found the server up (a slow server stays usable),
+    /// otherwise `.unavailable(.localServerStillChecking)` — not `.localServerUnreachable`,
+    /// because a probe that has not answered yet has not shown the server is down.
+    public func refreshedAvailability(
+        interactiveBudget: TimeInterval
+    ) async -> AIModelAvailability {
+        await resolveAvailability(
+            honorUnavailableCache: false,
+            interactiveBudget: max(0, interactiveBudget)
+        )
+    }
+
+    private func resolveAvailability(
+        honorUnavailableCache: Bool,
+        interactiveBudget: TimeInterval? = nil
+    ) async -> AIModelAvailability {
         switch providerModeProvider() {
         case .appleIntelligence:
             if let appleBackend {
@@ -161,7 +194,10 @@ public actor AITransformRouter: AITransformBackend {
             }
             return AITextTransformSupport.appleAvailability
         case .localLLM:
-            return await probeLocalAvailability(honorUnavailableCache: honorUnavailableCache)
+            return await probeLocalAvailability(
+                honorUnavailableCache: honorUnavailableCache,
+                interactiveBudget: interactiveBudget
+            )
         case .automatic:
             if let appleBackend {
                 let apple = await appleBackend.availability()
@@ -169,7 +205,10 @@ public actor AITransformRouter: AITransformBackend {
                     return .available
                 }
             }
-            return await probeLocalAvailability(honorUnavailableCache: honorUnavailableCache)
+            return await probeLocalAvailability(
+                honorUnavailableCache: honorUnavailableCache,
+                interactiveBudget: interactiveBudget
+            )
         }
     }
 
@@ -178,8 +217,15 @@ public actor AITransformRouter: AITransformBackend {
     /// so `invalidateLocalAvailabilityCache(warmUp: false)` really leaves the cache cold.
     private func probeLocalAvailability(
         honorUnavailableCache: Bool = true,
-        retryWhenSuperseded: Bool = true
+        retryWhenSuperseded: Bool = true,
+        interactiveBudget: TimeInterval? = nil
     ) async -> AIModelAvailability {
+        let waitStartedAt = DispatchTime.now().uptimeNanoseconds
+        let budgetMilliseconds = interactiveBudget.map { Int((max(0, $0) * 1_000.0).rounded()) }
+        let deadlineNanoseconds: UInt64? = interactiveBudget.map { budget in
+            waitStartedAt &+ UInt64(max(0, budget) * 1_000_000_000.0)
+        }
+
         for _ in 0..<3 {
             let endpoint = endpointProvider()
             let endpointKey = endpoint.absoluteString
@@ -188,44 +234,91 @@ public actor AITransformRouter: AITransformBackend {
             if honorUnavailableCache,
                let cached = availabilityCache.get(for: endpoint),
                case .unavailable = cached {
+                AIDiagnosticsStore.shared.recordAvailabilityProbe(
+                    AIDiagnosticsStore.AvailabilityProbe(
+                        outcome: "cacheHit",
+                        elapsedMilliseconds: Self.elapsedMilliseconds(since: waitStartedAt),
+                        hitInteractiveBudget: false,
+                        coalesced: false,
+                        interactiveBudgetMilliseconds: budgetMilliseconds
+                    )
+                )
                 return cached
             }
 
             let probeTask: Task<AIModelAvailability, Never>
+            let didCoalesce: Bool
             if let existing = inFlightLocalProbe,
                existing.endpointKey == endpointKey,
                existing.generation == generation,
                !existing.task.isCancelled {
                 probeTask = existing.task
+                didCoalesce = true
+                inFlightLocalProbe?.coalesced = true
+                if inFlightLocalProbe?.interactiveBudgetMilliseconds == nil {
+                    inFlightLocalProbe?.interactiveBudgetMilliseconds = budgetMilliseconds
+                }
             } else {
                 inFlightLocalProbe?.task.cancel()
                 let backend = localBackend
-                let created = Task<AIModelAvailability, Never> {
-                    await backend.availability()
+                let created = Task<AIModelAvailability, Never> { [weak self] in
+                    let probeStartedAt = DispatchTime.now().uptimeNanoseconds
+                    let result = await backend.availability()
+                    let elapsedMs = Self.elapsedMilliseconds(since: probeStartedAt)
+                    await self?.completeLocalProbe(
+                        result: result,
+                        endpoint: endpoint,
+                        endpointKey: endpointKey,
+                        generation: generation,
+                        wasCancelled: Task.isCancelled,
+                        elapsedMilliseconds: elapsedMs
+                    )
+                    return result
                 }
                 inFlightLocalProbe = InFlightLocalProbe(
                     endpointKey: endpointKey,
                     generation: generation,
-                    task: created
+                    task: created,
+                    interactiveBudgetMilliseconds: budgetMilliseconds
                 )
                 availabilityCache.registerActiveProbe(created, generation: generation)
                 probeTask = created
+                didCoalesce = false
             }
 
-            let result = await probeTask.value
-
-            if let current = inFlightLocalProbe,
-               current.endpointKey == endpointKey,
-               current.generation == generation {
-                inFlightLocalProbe = nil
+            let result: AIModelAvailability
+            if let deadlineNanoseconds {
+                let now = DispatchTime.now().uptimeNanoseconds
+                let remainingSeconds = now < deadlineNanoseconds
+                    ? Double(deadlineNanoseconds - now) / 1_000_000_000.0
+                    : 0.0
+                switch await Self.awaitProbe(probeTask, budget: remainingSeconds) {
+                case .completed(let resolved):
+                    result = resolved
+                case .budgetExceeded:
+                    let elapsedMs = Self.elapsedMilliseconds(since: waitStartedAt)
+                    // Recorded on the probe's own entry when it completes, not as a second entry.
+                    if let current = inFlightLocalProbe,
+                       current.endpointKey == endpointKey,
+                       current.generation == generation {
+                        inFlightLocalProbe?.hitInteractiveBudget = true
+                    }
+                    DevTypeLog.store.debug(
+                        "[AI] local availability probe hit interactive budget elapsedMs=\(elapsedMs, privacy: .public) budgetMs=\(budgetMilliseconds ?? 0, privacy: .public) coalesced=\(didCoalesce, privacy: .public)"
+                    )
+                    return Self.availabilityAfterInteractiveBudget(
+                        lastCompleted: availabilityCache.get(for: endpoint)
+                    )
+                }
+            } else {
+                result = await probeTask.value
             }
-            availabilityCache.clearActiveProbe(generation: generation)
 
             let superseded = probeTask.isCancelled
                 || availabilityCache.currentGeneration() != generation
                 || endpointProvider().absoluteString != endpointKey
             if !superseded {
-                availabilityCache.set(result, for: endpoint, expectedGeneration: generation)
+                // completeLocalProbe already recorded this probe, once, with what its waiters saw.
                 return result
             }
             if Task.isCancelled || !retryWhenSuperseded {
@@ -233,6 +326,112 @@ public actor AITransformRouter: AITransformBackend {
             }
         }
         return .unavailable(.localServerUnreachable)
+    }
+
+    private func completeLocalProbe(
+        result: AIModelAvailability,
+        endpoint: URL,
+        endpointKey: String,
+        generation: UInt64,
+        wasCancelled: Bool,
+        elapsedMilliseconds: Int
+    ) {
+        var waiters: InFlightLocalProbe?
+        if let current = inFlightLocalProbe,
+           current.endpointKey == endpointKey,
+           current.generation == generation {
+            waiters = current
+            inFlightLocalProbe = nil
+        }
+        availabilityCache.clearActiveProbe(generation: generation)
+
+        let superseded = wasCancelled
+            || availabilityCache.currentGeneration() != generation
+            || endpointProvider().absoluteString != endpointKey
+        if !superseded {
+            availabilityCache.set(result, for: endpoint, expectedGeneration: generation)
+        }
+        let outcome = superseded ? "superseded" : Self.probeOutcomeLabel(for: result)
+        AIDiagnosticsStore.shared.recordAvailabilityProbe(
+            AIDiagnosticsStore.AvailabilityProbe(
+                outcome: outcome,
+                elapsedMilliseconds: elapsedMilliseconds,
+                hitInteractiveBudget: waiters?.hitInteractiveBudget ?? false,
+                coalesced: waiters?.coalesced ?? false,
+                interactiveBudgetMilliseconds: waiters?.interactiveBudgetMilliseconds
+            )
+        )
+        DevTypeLog.store.debug(
+            "[AI] local availability probe completed outcome=\(outcome, privacy: .public) elapsedMs=\(elapsedMilliseconds, privacy: .public)"
+        )
+    }
+
+    /// What an interactive caller gets when its budget runs out before the probe answers.
+    /// The last completed probe's `.available` is kept (the server was up and is only slow);
+    /// anything else is "still checking", never "unreachable", since nothing has failed yet.
+    static func availabilityAfterInteractiveBudget(
+        lastCompleted: AIModelAvailability?
+    ) -> AIModelAvailability {
+        if case .available? = lastCompleted {
+            return .available
+        }
+        return .unavailable(.localServerStillChecking)
+    }
+
+    private static func probeOutcomeLabel(for availability: AIModelAvailability) -> String {
+        switch availability {
+        case .available:
+            return "available"
+        case .unavailable(.localEndpointInvalid):
+            return "invalidEndpoint"
+        case .unavailable:
+            return "unavailable"
+        }
+    }
+
+    private static func elapsedMilliseconds(
+        since startedAtNanoseconds: UInt64,
+        now: UInt64 = DispatchTime.now().uptimeNanoseconds
+    ) -> Int {
+        guard now >= startedAtNanoseconds else { return 0 }
+        return Int((now - startedAtNanoseconds) / 1_000_000)
+    }
+
+    private static func awaitProbe(
+        _ probeTask: Task<AIModelAvailability, Never>,
+        budget: TimeInterval
+    ) async -> ProbeRaceOutcome {
+        guard budget > 0 else {
+            return .budgetExceeded
+        }
+        let budgetNanoseconds = UInt64(budget * 1_000_000_000.0)
+        let gate = ProbeRaceGate()
+
+        let observerTask = Task {
+            let value = await probeTask.value
+            gate.resolve(.completed(value))
+        }
+        let timerTask = Task {
+            do {
+                try await Task.sleep(nanoseconds: budgetNanoseconds)
+                gate.resolve(.budgetExceeded)
+            } catch {
+                // Timer cancelled once the probe resolved or caller cancelled.
+            }
+        }
+
+        let outcome = await withTaskCancellationHandler {
+            await gate.wait()
+        } onCancel: {
+            timerTask.cancel()
+            observerTask.cancel()
+            gate.resolve(.budgetExceeded)
+        }
+
+        timerTask.cancel()
+        // Intentionally do not cancel `probeTask`: it continues in the background so
+        // `completeLocalProbe` updates `LocalAvailabilityCache` once the server answers.
+        return outcome
     }
 
     public func prewarm(
@@ -535,5 +734,48 @@ private final class ChildHandleBox: @unchecked Sendable {
     func settled() async {
         guard let current = lock.withLock({ handle }) else { return }
         await current.settled()
+    }
+}
+
+private enum ProbeRaceOutcome: Sendable {
+    case completed(AIModelAvailability)
+    case budgetExceeded
+}
+
+private final class ProbeRaceGate: @unchecked Sendable {
+    private let lock = UnfairLock()
+    private var continuation: CheckedContinuation<ProbeRaceOutcome, Never>?
+    private var pendingOutcome: ProbeRaceOutcome?
+    private var completed = false
+
+    func wait() async -> ProbeRaceOutcome {
+        await withCheckedContinuation { continuation in
+            let immediate: ProbeRaceOutcome? = lock.withLock {
+                if let pending = pendingOutcome {
+                    completed = true
+                    pendingOutcome = nil
+                    return pending
+                }
+                self.continuation = continuation
+                return nil
+            }
+            if let immediate {
+                continuation.resume(returning: immediate)
+            }
+        }
+    }
+
+    func resolve(_ outcome: ProbeRaceOutcome) {
+        let cont: CheckedContinuation<ProbeRaceOutcome, Never>? = lock.withLock {
+            guard !completed else { return nil }
+            completed = true
+            if let continuation {
+                self.continuation = nil
+                return continuation
+            }
+            pendingOutcome = outcome
+            return nil
+        }
+        cont?.resume(returning: outcome)
     }
 }

@@ -148,6 +148,30 @@ public final class AppMuteStore {
         }
     }
 
+    /// Merges imported muted bundle identifiers into the existing muted-apps list without
+    /// wiping existing local entries. Trims whitespace, filters empty strings and DevType's
+    /// own bundle identifier, and deduplicates case-insensitively.
+    ///
+    /// - Returns: The number of newly added bundle identifiers.
+    @discardableResult
+    public func merge(_ bundleIDs: [String]) -> Int {
+        let sanitized = bundleIDs
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && !isSelfBundleIdentifier($0) }
+        guard !sanitized.isEmpty else { return 0 }
+
+        var addedCount = 0
+        persistSynchronized { locked in
+            for bundleID in sanitized {
+                if !locked.contains(where: { $0.caseInsensitiveCompare(bundleID) == .orderedSame }) {
+                    locked.insert(bundleID)
+                    addedCount += 1
+                }
+            }
+        }
+        return addedCount
+    }
+
     /// Reloads `muted-apps.json` from disk through `NSFileCoordinator` and notifies listeners
     /// if the set changed (for example after another Mac synced changes to the `.devtype` package).
     public func reloadFromDisk() {

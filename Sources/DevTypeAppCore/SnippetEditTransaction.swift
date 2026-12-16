@@ -35,6 +35,8 @@ struct SnippetEditResourceAccess {
     var removeSecret: (UUID) -> Result<Void, SnippetEditResourceError>
     var protectSecretFromOrphanPurge: (UUID) -> SecretStore.OrphanPurgeLease?
     var performSecretTransaction: (_ body: () -> Void) -> Bool = { body in body(); return true }
+    var recordSecretDeletion: (UUID) -> Void = { _ in }
+    var pushSecretSyncIfUnlocked: () -> Void = {}
 
     static let live = using(secretStore: .shared)
 
@@ -51,7 +53,8 @@ struct SnippetEditResourceAccess {
 
     static func using(
         secretStore: SecretStore,
-        imageStore: ImageAttachmentStore = .shared
+        imageStore: ImageAttachmentStore = .shared,
+        snippetStore: SnippetStore = .shared
     ) -> Self {
         SnippetEditResourceAccess(
             importImage: { source in
@@ -88,7 +91,34 @@ struct SnippetEditResourceAccess {
             protectSecretFromOrphanPurge: { id in
                 secretStore.protectFromOrphanPurge(id)
             },
-            performSecretTransaction: secretStore.performExclusiveTransaction
+            performSecretTransaction: secretStore.performExclusiveTransaction,
+            recordSecretDeletion: { id in
+                SecretSyncVault.recordLocalDeletion(
+                    id: id,
+                    packageURL: snippetStore.activePackageURL,
+                    secretStore: secretStore
+                )
+            },
+            pushSecretSyncIfUnlocked: {
+                guard let packageURL = snippetStore.activePackageURL,
+                      SecretSyncVault.isUnlocked(for: packageURL),
+                      SecretSyncVault.hasSyncVault(in: packageURL) else {
+                    return
+                }
+                snippetStore.mutationQueue.async {
+                    do {
+                        _ = try SecretSyncVault.pushLocalChangesIfUnlocked(
+                            in: packageURL,
+                            snippetStore: snippetStore,
+                            secretStore: secretStore
+                        )
+                    } catch {
+                        DevTypeLog.store.error(
+                            "[SecretSyncVault] Auto-push after edit failed \(DevTypeLog.errorMetadata(error), privacy: .public)"
+                        )
+                    }
+                }
+            }
         )
     }
 }
@@ -308,6 +338,9 @@ final class SnippetEditTransaction {
                 outcome = saveExclusively(snippet: originalCandidate, existing: existing,
                     pickedImageURL: pickedImageURL, secretIntent: secretIntent, groupID: groupID, persist: persist)
             }) else { return .failed(.secretWrite) }
+            if outcome.didCommit {
+                resources.pushSecretSyncIfUnlocked()
+            }
             return outcome
         }
         return saveExclusively(snippet: originalCandidate, existing: existing,
@@ -411,13 +444,19 @@ final class SnippetEditTransaction {
                 cleanupFailed = true
             }
         }
-        if existing?.isSecret == true,
-           !candidate.isSecret,
-           case .failure = resources.removeSecret(candidate.id) {
-            cleanupFailed = true
+        var removedSecret = false
+        if existing?.isSecret == true, !candidate.isSecret {
+            if case .failure = resources.removeSecret(candidate.id) {
+                cleanupFailed = true
+            } else {
+                removedSecret = true
+            }
         }
 
         guard cleanupFailed else {
+            if removedSecret {
+                resources.recordSecretDeletion(candidate.id)
+            }
             receipt.finalize()
             return .committed
         }
@@ -496,7 +535,8 @@ enum SnippetTriggerAuthoringValidator {
         excludingID: UUID?,
         groups: [SnippetGroup],
         detectionEnabled: Bool = SnippetStore.isConflictDetectionEnabled,
-        isParameterizedTrigger: Bool = false
+        isParameterizedTrigger: Bool = false,
+        ignoreGroupAffixes: Bool = false
     ) -> SnippetStore.TriggerConflict? {
         let candidate = SnippetModel(
             id: excludingID ?? UUID(),
@@ -508,7 +548,8 @@ enum SnippetTriggerAuthoringValidator {
             delimiterModeOverride: delimiterModeOverride,
             enabled: enabled,
             isRegexTrigger: isRegexTrigger,
-            isParameterizedTrigger: isParameterizedTrigger
+            isParameterizedTrigger: isParameterizedTrigger,
+            ignoreGroupAffixes: ignoreGroupAffixes
         )
         return conflict(
             for: candidate,

@@ -135,6 +135,10 @@ enum AIPreviewPanel {
         )
         panel.keyboardPolicy = .aiPreview
         DevTypeTheme.styleFloatingPanel(panel)
+        let panelTitle = loc.s(kind.localizationKey)
+        panel.title = panelTitle
+        panel.setAccessibilityTitle(panelTitle)
+        panel.setAccessibilityLabel(panelTitle)
         panel.becomesKeyOnlyIfNeeded = false
         if let aboveWindow {
             panel.level = FloatingPanelChrome.elevatedLevel(above: aboveWindow, defaultLevel: panel.level)
@@ -793,7 +797,10 @@ private final class AIPreviewController: NSViewController {
     /// and picking a tone silently discarded whatever the user had typed.
     private var toneInstruction: String?
     private var customInstructions: String? {
-        AIActionSelection.merged([authoredInstructions, toneInstruction])
+        guard kind == .custom else {
+            return AIActionSelection.merged([toneInstruction])
+        }
+        return AIActionSelection.merged([authoredInstructions, toneInstruction])
     }
     private let loc: LocalizationManager
     private let isCurrent: () -> Bool
@@ -1000,9 +1007,8 @@ private final class AIPreviewController: NSViewController {
         headerText.translatesAutoresizingMaskIntoConstraints = false
 
         // Tone popup
-        tonePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+        tonePopup = DevTypeTheme.makePopUpButton(style: .caption2, weight: .medium)
         tonePopup.translatesAutoresizingMaskIntoConstraints = false
-        tonePopup.dtBindFont(style: .caption2, weight: .medium)
         tonePopup.addItem(withTitle: loc.s("ai.preview.tone.default"))
         tonePopup.addItem(withTitle: loc.s("ai.preview.tone.professional"))
         tonePopup.addItem(withTitle: loc.s("ai.preview.tone.casual"))
@@ -1012,9 +1018,8 @@ private final class AIPreviewController: NSViewController {
         tonePopup.setAccessibilityLabel(loc.s("ai.preview.tone.label"))
         syncTonePopupAvailability()
 
-        kindPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+        kindPopup = DevTypeTheme.makePopUpButton(style: .caption2, weight: .medium)
         kindPopup.translatesAutoresizingMaskIntoConstraints = false
-        kindPopup.dtBindFont(style: .caption2, weight: .medium)
         kindPopup.setAccessibilityLabel(loc.s("ai.preview.kind"))
         rebuildKindPopup()
         kindPopup.target = self
@@ -1042,11 +1047,12 @@ private final class AIPreviewController: NSViewController {
         diffToolbar.translatesAutoresizingMaskIntoConstraints = false
         diffToolbar.isHidden = true
 
-        diffModeControl = NSSegmentedControl(
+        diffModeControl = DevTypeTheme.makeSegmentedControl(
             labels: [loc.s("ai.preview.mode.unified"), loc.s("ai.preview.mode.split")],
             trackingMode: .selectOne,
             target: self,
-            action: #selector(diffModeChanged(_:))
+            action: #selector(diffModeChanged(_:)),
+            style: .caption2
         )
         diffModeControl.translatesAutoresizingMaskIntoConstraints = false
         diffModeControl.controlSize = .small
@@ -1060,7 +1066,7 @@ private final class AIPreviewController: NSViewController {
             masksToBounds: true
         )
         removedDot.translatesAutoresizingMaskIntoConstraints = false
-        removedDot.setAccessibilityElement(false)
+        removedDot.dtSetAccessibilityElement(false)
         NSLayoutConstraint.activate([
             removedDot.widthAnchor.constraint(equalToConstant: 6),
             removedDot.heightAnchor.constraint(equalToConstant: 6)
@@ -1072,7 +1078,7 @@ private final class AIPreviewController: NSViewController {
             masksToBounds: true
         )
         addedDot.translatesAutoresizingMaskIntoConstraints = false
-        addedDot.setAccessibilityElement(false)
+        addedDot.dtSetAccessibilityElement(false)
         NSLayoutConstraint.activate([
             addedDot.widthAnchor.constraint(equalToConstant: 6),
             addedDot.heightAnchor.constraint(equalToConstant: 6)
@@ -1438,6 +1444,9 @@ private final class AIPreviewController: NSViewController {
         guard kindPopup != nil else { return }
         kindPopup.removeAllItems()
         var availableKinds = AITransformKind.palette(modelAvailable: modelAvailable)
+        if authoredInstructions != nil, !availableKinds.contains(.custom) {
+            availableKinds.insert(.custom, at: 0)
+        }
         if !availableKinds.contains(kind) {
             availableKinds.insert(kind, at: 0)
         }
@@ -1522,9 +1531,15 @@ private final class AIPreviewController: NSViewController {
         diffButton.isEnabled = false
         diffButton.isHidden = false
         diffButton.title = loc.s("ai.preview.diff")
-        titleLabel.stringValue = loc.s(kind.localizationKey)
+        let panelTitle = loc.s(kind.localizationKey)
+        titleLabel.stringValue = panelTitle
+        if let window = view.window {
+            window.title = panelTitle
+            window.setAccessibilityTitle(panelTitle)
+            window.setAccessibilityLabel(panelTitle)
+        }
         rebuildKeyViewLoop()
-        postAnnouncement(loc.s("ai.preview.announce.started", loc.s(kind.localizationKey)))
+        postAnnouncement(loc.s("ai.preview.announce.started", panelTitle))
 
         if let local = AILocalTransform.run(kind: kind, input: input) {
             applyCompletion(local, generation: generation)
@@ -2031,14 +2046,14 @@ private final class AIPreviewController: NSViewController {
         }
     }
 
-    /// Whether ⌘C should copy a selection rather than the whole result. In side-by-side mode
-    /// that is the selection of the pane that has focus — the one the text system's copy
-    /// would read — not any pane's: a stale selection left in the other pane must not turn
-    /// ⌘C into a copy of nothing. In unified hunk-list mode there is no partial text selection.
+    /// Whether ⌘C should copy a selection rather than the whole result. Only the text view
+    /// that holds focus — the one the text system's copy would read — can block "copy all":
+    /// a stale selection left in an unfocused pane must not turn ⌘C into a copy of nothing.
+    /// In unified hunk-list mode there is no partial text selection.
     private var hasActiveTextSelection: Bool {
+        let responder = view.window?.firstResponder
         if showingDiff {
             guard diffMode == .split else { return false }
-            let responder = view.window?.firstResponder
             if responder === originalTextView {
                 return originalTextView.selectedRange().length > 0
             }
@@ -2047,7 +2062,7 @@ private final class AIPreviewController: NSViewController {
             }
             return false
         }
-        return textView.selectedRange().length > 0
+        return responder === textView && textView.selectedRange().length > 0
     }
 
     private func isResultPane(_ responder: NSResponder?) -> Bool {

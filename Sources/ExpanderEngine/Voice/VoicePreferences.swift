@@ -573,6 +573,11 @@ public enum VoicePreferences {
     public static let defaultSpeechSynthesisPitch: Float = 1.0
     public static let defaultSpeechSynthesisVolume: Float = 1.0
 
+    public static let speechSynthesisEnabledDidChangeNotification = Notification.Name(
+        "devtype.voice.tts.enabledDidChange"
+    )
+    public static let speechSynthesisEnabledUserInfoKey = "isEnabled"
+
     public static var isSpeechSynthesisEnabled: Bool {
         get {
             if UserDefaults.standard.object(forKey: ttsEnabledKey) == nil {
@@ -581,7 +586,25 @@ public enum VoicePreferences {
             return UserDefaults.standard.bool(forKey: ttsEnabledKey)
         }
         set {
+            let previous = isSpeechSynthesisEnabled
             UserDefaults.standard.set(newValue, forKey: ttsEnabledKey)
+            guard previous != newValue else { return }
+            postSpeechSynthesisEnabledDidChange(newValue)
+        }
+    }
+
+    private static func postSpeechSynthesisEnabledDidChange(_ isEnabled: Bool) {
+        let post = {
+            NotificationCenter.default.post(
+                name: speechSynthesisEnabledDidChangeNotification,
+                object: nil,
+                userInfo: [speechSynthesisEnabledUserInfoKey: isEnabled]
+            )
+        }
+        if Thread.isMainThread {
+            post()
+        } else {
+            DispatchQueue.main.async(execute: post)
         }
     }
 

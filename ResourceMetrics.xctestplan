@@ -20,7 +20,8 @@
   "testTargets" : [
     {
       "selectedTests" : [
-        "ResourceMetricBenchmarks"
+        "ResourceMetricBenchmarks",
+        "VoiceStreamingResourceMetricBenchmarks"
       ],
       "target" : {
         "containerPath" : "container:",

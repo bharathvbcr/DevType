@@ -2,7 +2,7 @@
 
 [All documentation](README.md) · [Support](../SUPPORT.md)
 
-Welcome to the comprehensive user manual for **DevType** — the fast, native macOS text expander and on-device AI writing assistant.
+Welcome to the comprehensive user manual for **DevType** — the native macOS text expander and on-device AI writing assistant.
 
 ---
 
@@ -128,7 +128,13 @@ Alex
 ```
 Typing the trigger opens a dialog for the field values before expansion. Multi-line (`%fillarea%`), drop-down (`%fillpopup%`), and optional sections (`%fillpart%…%fillpartend%`) are supported too.
 
-For the full list of tags and modifiers, see the [Macro Reference Guide](MACRO_REFERENCE.md).
+### Parameterized Triggers
+You can embed typed wildcard slots directly in a trigger — such as `:pr{num:digits}` with a body of `https://github.com/org/repo/pull/{{num}}` — so typing `:pr42` followed by a delimiter expands to `https://github.com/org/repo/pull/42`. Parameterized triggers require at least a 2-character literal prefix, support up to 2 slots (`digits`, `word`, `alnum`, `any`) separated by a literal, and are capped at **128** compiled parameterized triggers per library (triggers past 128 do not fire and are reported in diagnostics).
+
+### Trailing Keystroke Macros (`%key:`)
+Keystroke macros such as `%key:enter%` and `%key:tab%` work **only as trailing keys** at the very end of a snippet after all text and other macros. Inline `%key:` tokens placed before text, a caret, or another macro are refused rather than typed out of order.
+
+For the full list of tags, modifiers, and parameterized trigger rules, see the [Macro Reference Guide](MACRO_REFERENCE.md).
 
 ---
 
@@ -278,18 +284,21 @@ Easily migrate your entire snippet library:
 3. DevType automatically translates triggers, macro tags, image attachments (`image_path`), per-app filters, and case propagation. Unsupported constructs are reported cleanly rather than silently dropped.
 
 ### Exporting
-Use **Export…** in **Preferences → Snippets** (or the Snippet Manager / Command Palette) to save your library as:
-- **DevType JSON**: Snippet groups and their metadata; device preferences and secret values are not included.
-- **Espanso YAML**: Standard YAML configuration compatible with Espanso.
-- **Espanso folder**: A `match/`-style directory containing one YAML file per group, written atomically.
+Use **Export…** in **Preferences → Snippets** (or the Snippet Manager / Command Palette) to save your library in any of the 7 supported formats:
+- **DevType Package** (`.devtype`): Lossless macOS package bundle holding `snippets.json`, `Images/`, `muted-apps.json`, portable `preferences.json`, and `injection-policies.json`.
+- **DevType Package Archive** (`.devtype.zip`): Portable ZIP archive of a `.devtype` package bundle.
+- **DevType Archive** (`.devtypelib`): Lossless ZIP archive holding `library.json` and validated image attachments.
+- **DevType JSON**: Snippet groups and their metadata without bundled image files or device preferences.
+- **Espanso YAML**: Standard single-file YAML configuration compatible with Espanso.
+- **Espanso Folder**: A `match/`-style directory containing one YAML file per group plus referenced images, written atomically.
 - **CSV**: Spreadsheet-friendly export with columns for title, trigger, replacement, and group.
 
-Snippet exports omit secret records and values. DevType JSON is a snippet-library export, not a backup of your encrypted secret archive or its device-only Keychain key.
+Snippet exports exclude secret records and values. When secret sync is active, full-library **DevType Package** (`.devtype`) and **DevType Package Archive** (`.devtype.zip`) exports include the encrypted `secrets.syncvault` (still protected by your sync passphrase) by default, with a notice in the save panel and the export summary; untick the save-panel checkbox to omit it. Partial exports and all other formats never embed `secrets.syncvault`.
 
 Preferences → Snippets also shows the active library location. **Move Library…** copies the
 library to a folder such as iCloud Drive or Dropbox, **Link to Existing…** adopts an existing
-JSON library after backing up the local one, and **Stop Syncing** returns to the local store. A
-failed relocation is reported without changing the active library.
+`.devtype` package or JSON library after backing up the local one, and **Stop Syncing** returns to
+the local store. A failed relocation is reported without changing the active library.
 
 ---
 
@@ -298,10 +307,10 @@ failed relocation is reported without changing the active library.
 Open **DevType Preferences** from the menu bar or press **`⌘,`**. The window features 8 dedicated tabs:
 
 1. 🏠 **Home**: First-class getting started dashboard displaying engine status, quick actions (New Snippet, Templates, Import), live scratchpad test field, active shortcuts summary, and top/recent snippets.
-2. ⚙️ **General**: Startup settings (Launch at login), the Backspace expansion-undo switch, application language (System, English, 한국어, 日本語), opt-in update check (at most once a day, zero telemetry), and the **Muted Apps** list (apps where DevType pauses expansion).
+2. ⚙️ **General**: Startup settings (Launch at login), the Backspace expansion-undo switch, application language (System, English, 한국어, 日本語), automatic update checks (on by default, opt-out in Preferences → General, at most once a day with zero telemetry; DevType never installs updates without your confirmation), and the **Muted Apps** list (apps where DevType pauses expansion).
 3. 📚 **Snippets**: Secrets security configuration (Touch ID requirement), library location controls, import/export buttons, and trigger-conflict detection.
 4. 📊 **Stats**: Track expansion counts, keystrokes saved, and snippet usage across your library.
-5. ⌨️ **Hotkeys**: Customizable shortcut recorders for all 5 global hotkeys — Command Palette (`⌘/`), AI Action Palette (`⌘⌥A`), Smart Dictation (`⌘⌥V`), Speak Selection (`⌘⌥S`), and Pause or Resume Speech (unbound by default) — plus hotkey macro actions.
+5. ⌨️ **Hotkeys**: Customizable shortcut recorders for all 7 global hotkeys — Command Palette (`⌘/`), AI Action Palette (`⌘⌥A`), Smart Dictation (`⌘⌥V`), Speak Selection (`⌘⌥S`), and, unbound by default, Pause or Resume Speech, Pause or Resume Expansion, and Mute or Unmute Frontmost App — plus hotkey macro actions.
 6. 🎙️ **Voice**: Speech engine selector (Apple Speech, Local AI, Local Whisper, Gemini) with live readiness indicators, on-device speech output for Speak Selection, prompt tone styles, a "While you speak" mode (type as you speak, show words in the bubble and insert at the end, or show nothing and insert at the end), custom phonetic vocabulary dictionary, voice action triggers, and microphone permissions.
 7. ✨ **AI** (macOS 26+): Enable on-device transforms, configure per-action output delivery (direct replace vs diff preview), manage application allowlists, and toggle optional semantic search routing.
 8. 🔧 **Advanced**: Engine options including dedicated event-tap thread toggle, memory logging, live diagnostic readout, and maintenance actions.

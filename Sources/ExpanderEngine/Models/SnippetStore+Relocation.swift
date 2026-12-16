@@ -12,14 +12,14 @@ extension SnippetStore {
     /// before packages reads this key as a JSON file path, so a downgrade keeps opening the same
     /// library instead of failing on a directory. `resolveLocation` accepts either form.
     static func persistedLocationPath(forLibraryFile libraryFile: URL) -> String {
-        libraryFile.path
+        LibraryLocation.resolve(from: libraryFile).persistedPath
     }
 
-    private static func packageTarget(forDirectory directory: URL) -> (packageURL: URL, snippetsFileURL: URL) {
+    private static func packageLocation(forDirectory directory: URL) -> LibraryLocation {
         let packageURL = LibraryPackage.isPackageURL(directory)
             ? directory
             : LibraryPackage.packageURL(in: directory)
-        return (packageURL, LibraryPackage.snippetsFileURL(in: packageURL))
+        return .package(packageURL: packageURL)
     }
 
     /// Writes the library as a `.devtype` package inside `directory` and switches to it. A library
@@ -31,13 +31,12 @@ extension SnippetStore {
     /// it on the main thread.
     @discardableResult
     func saveSnippetsAs(toDirectory directory: URL) -> RelocationResult {
-        let (packageURL, target) = Self.packageTarget(forDirectory: directory)
+        let targetLocation = Self.packageLocation(forDirectory: directory)
         return performStagedCopyRelocation(
-            to: target,
+            to: targetLocation,
             expectsExistingLibrary: true,
             backupKind: .preSaveAs,
-            persistLocationPath: Self.persistedLocationPath(forLibraryFile: target),
-            ensurePackageDirectory: packageURL,
+            persistLocationPath: targetLocation.persistedPath,
             cancellation: nil,
             materializationTimeout: Self.ubiquitousDownloadTimeout,
             materializationPollInterval: 0.05,
@@ -84,15 +83,14 @@ extension SnippetStore {
         progress: ((RelocationStage) -> Void)? = nil,
         completion: @escaping (RelocationResult) -> Void
     ) {
-        let (packageURL, target) = Self.packageTarget(forDirectory: directory)
+        let targetLocation = Self.packageLocation(forDirectory: directory)
         relocationQueue.async { [weak self] in
             guard let self else { return }
             let result = self.performStagedCopyRelocation(
-                to: target,
+                to: targetLocation,
                 expectsExistingLibrary: true,
                 backupKind: .preSaveAs,
-                persistLocationPath: Self.persistedLocationPath(forLibraryFile: target),
-                ensurePackageDirectory: packageURL,
+                persistLocationPath: targetLocation.persistedPath,
                 cancellation: cancellation,
                 materializationTimeout: materializationTimeout,
                 materializationPollInterval: materializationPollInterval,
@@ -113,14 +111,12 @@ extension SnippetStore {
     /// backup of the legacy file before switching.
     @discardableResult
     func migrateLegacySyncFolderToPackage() -> RelocationResult {
-        let parentDirectory = fileURL.deletingLastPathComponent()
-        let (packageURL, target) = Self.packageTarget(forDirectory: parentDirectory)
+        let targetLocation = Self.packageLocation(forDirectory: libraryLocation.rootDirectory)
         return performStagedCopyRelocation(
-            to: target,
+            to: targetLocation,
             expectsExistingLibrary: true,
             backupKind: .preSaveAs,
-            persistLocationPath: Self.persistedLocationPath(forLibraryFile: target),
-            ensurePackageDirectory: packageURL,
+            persistLocationPath: targetLocation.persistedPath,
             preserveSourcePreSaveAsBackup: true,
             cancellation: nil,
             materializationTimeout: Self.ubiquitousDownloadTimeout,
@@ -140,16 +136,14 @@ extension SnippetStore {
         progress: ((RelocationStage) -> Void)? = nil,
         completion: @escaping (RelocationResult) -> Void
     ) {
-        let parentDirectory = fileURL.deletingLastPathComponent()
-        let (packageURL, target) = Self.packageTarget(forDirectory: parentDirectory)
+        let targetLocation = Self.packageLocation(forDirectory: libraryLocation.rootDirectory)
         relocationQueue.async { [weak self] in
             guard let self else { return }
             let result = self.performStagedCopyRelocation(
-                to: target,
+                to: targetLocation,
                 expectsExistingLibrary: true,
                 backupKind: .preSaveAs,
-                persistLocationPath: Self.persistedLocationPath(forLibraryFile: target),
-                ensurePackageDirectory: packageURL,
+                persistLocationPath: targetLocation.persistedPath,
                 preserveSourcePreSaveAsBackup: true,
                 cancellation: cancellation,
                 materializationTimeout: materializationTimeout,
@@ -243,11 +237,10 @@ extension SnippetStore {
     @discardableResult
     func stopSyncing() -> RelocationResult {
         performStagedCopyRelocation(
-            to: localDefaultURL,
+            to: .monolithicFile(localDefaultURL),
             expectsExistingLibrary: false,
             backupKind: .preStopSync,
             persistLocationPath: nil,
-            ensurePackageDirectory: nil,
             cancellation: nil,
             materializationTimeout: Self.ubiquitousDownloadTimeout,
             materializationPollInterval: 0.05,
@@ -294,11 +287,10 @@ extension SnippetStore {
         relocationQueue.async { [weak self] in
             guard let self else { return }
             let result = self.performStagedCopyRelocation(
-                to: self.localDefaultURL,
+                to: .monolithicFile(self.localDefaultURL),
                 expectsExistingLibrary: false,
                 backupKind: .preStopSync,
                 persistLocationPath: nil,
-                ensurePackageDirectory: nil,
                 cancellation: cancellation,
                 materializationTimeout: materializationTimeout,
                 materializationPollInterval: materializationPollInterval,
@@ -321,8 +313,7 @@ extension SnippetStore {
     }
 
     private struct PreflightSnapshot {
-        let sourceFileURL: URL
-        let sourceDirectory: URL
+        let sourceLocation: LibraryLocation
         let sourceDigest: FileDigest
         let sourceWasEvicted: Bool
     }
@@ -402,11 +393,10 @@ extension SnippetStore {
         if let blocked = preflightHealthLocked() {
             return .blocked(blocked)
         }
-        let source = fileURL
-        let evicted = Self.isPotentiallyMaterializing(source)
+        let sourceLocation = libraryLocation
+        let evicted = Self.isPotentiallyMaterializing(sourceLocation.storageURL)
         return .ready(PreflightSnapshot(
-            sourceFileURL: source,
-            sourceDirectory: source.deletingLastPathComponent(),
+            sourceLocation: sourceLocation,
             sourceDigest: lastKnownDigest(),
             sourceWasEvicted: evicted
         ))
@@ -462,11 +452,10 @@ extension SnippetStore {
     }
 
     private func performStagedCopyRelocation(
-        to target: URL,
+        to targetLocation: LibraryLocation,
         expectsExistingLibrary targetExpectsExisting: Bool,
         backupKind: LibraryBackupStore.Kind,
         persistLocationPath: String?,
-        ensurePackageDirectory: URL?,
         preserveSourcePreSaveAsBackup: Bool = false,
         cancellation: RelocationCancellationToken?,
         materializationTimeout: TimeInterval,
@@ -496,12 +485,13 @@ extension SnippetStore {
             snapshot = preflight
         }
 
-        let sourceImagesDir = snapshot.sourceDirectory.appendingPathComponent("Images", isDirectory: true)
-        let targetImagesDir = target.deletingLastPathComponent().appendingPathComponent("Images", isDirectory: true)
+        let sourceFileURL = snapshot.sourceLocation.storageURL
+        let sourceImagesDir = snapshot.sourceLocation.imagesDirectory
+        let targetImagesDir = targetLocation.imagesDirectory
 
         var evictedItems: [URL] = []
         if snapshot.sourceWasEvicted {
-            evictedItems.append(snapshot.sourceFileURL)
+            evictedItems.append(sourceFileURL)
         }
         evictedItems.append(contentsOf: imageStore.evictedImageURLs(in: sourceImagesDir))
 
@@ -520,7 +510,7 @@ extension SnippetStore {
                 success: false,
                 backupURL: nil,
                 message: "Library relocation was cancelled.",
-                activeLocation: snapshot.sourceFileURL,
+                activeLocation: sourceFileURL,
                 failureKind: .cancelled
             )
         case .timedOut(let pendingFiles):
@@ -529,7 +519,7 @@ extension SnippetStore {
                 success: false,
                 backupURL: nil,
                 message: "Timed out waiting for iCloud to download: \(summary)",
-                activeLocation: snapshot.sourceFileURL,
+                activeLocation: sourceFileURL,
                 failureKind: .materializationTimedOut(pendingFiles: pendingFiles)
             )
         }
@@ -541,7 +531,7 @@ extension SnippetStore {
                 success: false,
                 backupURL: nil,
                 message: "Library relocation was cancelled.",
-                activeLocation: snapshot.sourceFileURL,
+                activeLocation: sourceFileURL,
                 failureKind: .cancelled
             )
         }
@@ -552,7 +542,7 @@ extension SnippetStore {
         var expectedDigest = snapshot.sourceDigest
         if snapshot.sourceWasEvicted {
             let loaded = Self.loadFrom(
-                Location(fileURL: snapshot.sourceFileURL, expectsExistingLibrary: true),
+                Location(libraryLocation: snapshot.sourceLocation, expectsExistingLibrary: true),
                 backups: backups
             )
             if let hard = loaded.hardFailure {
@@ -566,7 +556,7 @@ extension SnippetStore {
                     success: false,
                     backupURL: nil,
                     message: reason,
-                    activeLocation: snapshot.sourceFileURL,
+                    activeLocation: sourceFileURL,
                     failureKind: .healthBlocked
                 )
             }
@@ -575,7 +565,7 @@ extension SnippetStore {
                     success: false,
                     backupURL: nil,
                     message: "The current library was created by a newer version of DevType and cannot be relocated.",
-                    activeLocation: snapshot.sourceFileURL,
+                    activeLocation: sourceFileURL,
                     failureKind: .newerSchema
                 )
             }
@@ -584,7 +574,7 @@ extension SnippetStore {
                     success: false,
                     backupURL: nil,
                     message: "Resolve iCloud library conflicts before moving or stopping sync.",
-                    activeLocation: snapshot.sourceFileURL,
+                    activeLocation: sourceFileURL,
                     failureKind: .unresolvedConflicts
                 )
             }
@@ -593,23 +583,23 @@ extension SnippetStore {
                     success: false,
                     backupURL: nil,
                     message: "The library file did not finish downloading from iCloud.",
-                    activeLocation: snapshot.sourceFileURL,
-                    failureKind: .materializationTimedOut(pendingFiles: [snapshot.sourceFileURL.lastPathComponent])
+                    activeLocation: sourceFileURL,
+                    failureKind: .materializationTimedOut(pendingFiles: [sourceFileURL.lastPathComponent])
                 )
             }
             materializedGroups = loaded.groups
             expectedDigest = loaded.digest
         }
 
-        if let ensurePackageDirectory {
+        if let packageURL = targetLocation.packageURL {
             do {
-                try LibraryPackage.ensurePackageStructure(at: ensurePackageDirectory)
+                try LibraryPackage.ensurePackageStructure(at: packageURL)
             } catch {
                 return RelocationResult(
                     success: false,
                     backupURL: nil,
                     message: "Could not create library package: \(error.localizedDescription)",
-                    activeLocation: snapshot.sourceFileURL,
+                    activeLocation: sourceFileURL,
                     failureKind: .writeFailed
                 )
             }
@@ -637,7 +627,7 @@ extension SnippetStore {
                 success: false,
                 backupURL: nil,
                 message: detail,
-                activeLocation: snapshot.sourceFileURL,
+                activeLocation: sourceFileURL,
                 failureKind: .imageMigrationFailed(imageResult),
                 imageMigration: imageResult
             )
@@ -671,7 +661,7 @@ extension SnippetStore {
             }
 
             // Re-verify location and source digest under rmwLock to catch concurrent edits.
-            guard fileURL == snapshot.sourceFileURL else {
+            guard libraryLocation == snapshot.sourceLocation else {
                 rollbackImages()
                 return (
                     RelocationResult(
@@ -684,7 +674,7 @@ extension SnippetStore {
                     nil
                 )
             }
-            let liveDigest = Self.currentDigest(at: snapshot.sourceFileURL)
+            let liveDigest = Self.currentDigest(at: sourceFileURL)
             if snapshot.sourceWasEvicted {
                 guard liveDigest == expectedDigest else {
                     rollbackImages()
@@ -724,7 +714,7 @@ extension SnippetStore {
                 lock.unlock()
             }
 
-            switch replaceForRelocation(groups: groupsToWrite, at: target, kind: backupKind) {
+            switch replaceForRelocation(groups: groupsToWrite, at: targetLocation.storageURL, kind: backupKind) {
             case .failure(let message):
                 rollbackImages()
                 return (
@@ -763,7 +753,7 @@ extension SnippetStore {
                     deviceDefaults.removeObject(forKey: DeviceStateKey.storeLocationPath)
                 }
                 return commitRelocationUnlocked(
-                    to: Location(fileURL: target, expectsExistingLibrary: targetExpectsExisting),
+                    to: Location(libraryLocation: targetLocation, expectsExistingLibrary: targetExpectsExisting),
                     backupURL: effectiveBackup,
                     message: nil,
                     imageStore: imageStore,
@@ -783,8 +773,9 @@ extension SnippetStore {
         startUbiquitousDownload: (URL) throws -> Void,
         progress: ((RelocationStage) -> Void)?
     ) -> RelocationResult {
-        let target = LibraryPackage.resolveSnippetsFileURL(from: rawTarget)
-        let persistedPath = Self.persistedLocationPath(forLibraryFile: target)
+        let targetLocation = LibraryLocation.resolve(from: rawTarget)
+        let target = targetLocation.storageURL
+        let persistedPath = targetLocation.persistedPath
         reportProgress(.preflight, to: progress)
         if cancellation?.isCancelled == true {
             return RelocationResult(
@@ -839,7 +830,7 @@ extension SnippetStore {
         // Preflight the target library off-lock so an unreadable or corrupted file fails closed
         // before DeviceStateKey.storeLocationPath or active store state is mutated.
         let targetLoaded = Self.loadFrom(
-            Location(fileURL: target, expectsExistingLibrary: true),
+            Location(libraryLocation: targetLocation, expectsExistingLibrary: true),
             backups: backups
         )
         guard targetLoaded.fileWasPresent else {
@@ -901,7 +892,7 @@ extension SnippetStore {
             }
             deviceDefaults.set(persistedPath, forKey: DeviceStateKey.storeLocationPath)
             return commitRelocationUnlocked(
-                to: Location(fileURL: target, expectsExistingLibrary: true),
+                to: Location(libraryLocation: targetLocation, expectsExistingLibrary: true),
                 backupURL: localBackup,
                 message: message,
                 imageStore: imageStore,
@@ -942,7 +933,7 @@ extension SnippetStore {
 
     /// Commits a verified location switch while `rmwLock` is held and returns listener
     /// delivery work to run after `rmwLock` is released.
-    private func commitRelocationUnlocked(
+    internal func commitRelocationUnlocked(
         to location: Location,
         backupURL: URL?,
         message: String?,
@@ -952,12 +943,13 @@ extension SnippetStore {
     ) -> (RelocationResult, (() -> Void)?) {
         watcher?.stop()
         let previousFile = fileURL
-        fileURL = location.fileURL
+        let previousPackageURL = libraryLocation.packageURL
+        libraryLocation = location.libraryLocation
         expectsExistingLibrary = location.expectsExistingLibrary
         // The hold follows the library. The load below then decides it: DevType's own Save As /
         // Stop Syncing write keeps it; linking to a library DevType did not write lifts it.
         moveCleanupHoldRecord(from: previousFile)
-        Self.setActiveLibraryDirectory(fileURL.deletingLastPathComponent())
+        Self.setActiveLibraryDirectory(libraryLocation.rootDirectory)
         lock.lock()
         _cachedGroups = nil
         lock.unlock()
@@ -981,18 +973,31 @@ extension SnippetStore {
 
         // §3.7: images were already staged before commit (or live beside the linked library).
         // Switch the active image directory without duplicating the migration pass.
-        imageStore.adoptLibraryLocation(fileURL, migratingFrom: nil, migrate: false)
-        let activeDir = fileURL.deletingLastPathComponent()
-        // Only a `.devtype` package carries the mute list and preferences. Any other target
-        // (a loose synced `.json`, the local default) leaves them in Application Support.
-        if LibraryPackage.isPackageURL(activeDir) {
-            muteStore.adoptLibraryDirectory(activeDir, migrateExisting: migratePackageSidecars)
-            preferencesStore.adoptLibraryDirectory(activeDir, migrateExisting: migratePackageSidecars)
+        imageStore.adoptLibraryLocation(libraryLocation, migratingFrom: nil, migrate: false)
+        if let previousPackageURL {
+            SecretSyncVault.lock(packageURL: previousPackageURL)
+        }
+        // Only a `.devtype` package carries the mute list, preferences, and delivery rules. Any other
+        // target (a loose synced `.json`, a per-group directory, or the local default) leaves them in
+        // Application Support.
+        if let packageURL = libraryLocation.packageURL {
+            muteStore.adoptLibraryDirectory(packageURL, migrateExisting: migratePackageSidecars)
+            preferencesStore.adoptLibraryDirectory(packageURL, migrateExisting: migratePackageSidecars)
+            injectionPolicyStore.adoptLibraryDirectory(packageURL, migrateExisting: migratePackageSidecars)
         } else {
             muteStore.releaseLibraryPackage()
             preferencesStore.releaseLibraryPackage()
+            injectionPolicyStore.releaseLibraryPackage()
         }
-        if LibraryPackage.isPackageURL(activeDir), trustworthy, hardFailure() == nil {
+        let hasLockedSecretSyncVault: Bool
+        if let newPackageURL = libraryLocation.packageURL,
+           SecretSyncVault.hasSyncVault(in: newPackageURL),
+           !SecretSyncVault.isUnlocked(for: newPackageURL) {
+            hasLockedSecretSyncVault = true
+        } else {
+            hasLockedSecretSyncVault = false
+        }
+        if libraryLocation.packageURL != nil, trustworthy, hardFailure() == nil {
             imageStore.prefetchReferencedImages(in: groups)
         }
 
@@ -1010,7 +1015,8 @@ extension SnippetStore {
             message: message,
             activeLocation: fileURL,
             failureKind: nil,
-            imageMigration: imageMigration
+            imageMigration: imageMigration,
+            hasLockedSecretSyncVault: hasLockedSecretSyncVault
         )
         return (result, notify)
     }
