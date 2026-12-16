@@ -473,7 +473,7 @@ final class OnboardingSandboxHomeChecklistTests: XCTestCase {
 
             // Cancelling clears active transform session and restores focus to editorTextView.
             transformBtn.performClick(nil)
-            XCTAssertFalse(sheet.hasActiveTransformSession)
+            XCTAssertFalse(sheet.hasActiveTransformSessionForTesting)
             XCTAssertTrue(sheet.view.window?.firstResponder === sheet.editorTextView)
 
             // Completing a transform announces the localized transformed status.
