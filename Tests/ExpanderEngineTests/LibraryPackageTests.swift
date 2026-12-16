@@ -1558,7 +1558,7 @@ final class LibraryPackageTests: XCTestCase {
             iterations: SecretSyncVault.minimumIterations,
             now: t1
         )
-        XCTAssertEqual(vaultResult.recordCount, 1)
+        XCTAssertEqual(vaultResult.totalRecords, 1)
         XCTAssertTrue(SecretSyncVault.hasSyncVault(in: pkg))
 
         // Re-opening from persisted defaults resolves back to the per-group package.
