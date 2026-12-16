@@ -1,0 +1,129 @@
+name: Calibrate Hosted Benchmarks
+
+on:
+  workflow_dispatch:
+    inputs:
+      samples:
+        description: Number of clean macos-26 full-suite samples to collect
+        required: false
+        default: '5'
+        type: string
+      open_pr:
+        description: Open a reviewable pull request with the updated baseline (never auto-merged)
+        required: false
+        default: true
+        type: boolean
+  schedule:
+    # Weekly Sunday calibration refresh on hosted macos-26 runners (opens PR for human review).
+    - cron: '0 8 * * 0'
+
+concurrency:
+  group: calibrate-benchmarks-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  calibrate:
+    name: Calibrate macos-26 baseline
+    runs-on: macos-26
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Toolchain and build cache
+        uses: ./.github/actions/swift-build-cache
+        with:
+          runner: macos-26
+
+      - name: Collect clean samples and calibrate baseline
+        env:
+          SAMPLES: ${{ inputs.samples || '5' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          XCODE_VER="$(xcodebuild -version | awk 'NR==1 { print $2 }')"
+          MACOS_VER="$(sw_vers -productVersion)"
+          python3 ./Scripts/calibrate-benchmark-baseline.py \
+            --runs "${SAMPLES}" \
+            --existing-baseline docs/benchmarks/hosted-macos-26-baseline.json \
+            --output docs/benchmarks/hosted-macos-26-baseline.json \
+            --runner macos-26 \
+            --git-sha "${GITHUB_SHA}" \
+            --xcode-version "${XCODE_VER}" \
+            --macos-version "${MACOS_VER}" \
+            --workflow-run-url "${RUN_URL}"
+
+      - name: Verify calibrated baseline and doc parity
+        run: |
+          python3 ./Scripts/test-benchmark-tooling.py
+          python3 ./Scripts/verify-doc-claims.py
+
+      - name: Upload calibrated baseline artifact
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: calibrated-hosted-macos-26-baseline
+          path: docs/benchmarks/hosted-macos-26-baseline.json
+          retention-days: 30
+          if-no-files-found: warn
+
+      - name: Open reviewable calibration pull request
+        # Never push directly to main and never auto-merge: every baseline update must pass
+        # human review so regressions are never silently accepted.
+        if: ${{ github.event_name == 'schedule' || inputs.open_pr }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          SAMPLES: ${{ inputs.samples || '5' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- docs/benchmarks/hosted-macos-26-baseline.json; then
+            echo "No baseline changes to open a PR for."
+            exit 0
+          fi
+
+          PR_BRANCH="chore/calibrate-hosted-benchmarks"
+          COMMIT_MSG="chore(benchmarks): recalibrate hosted macos-26 baseline"
+          ENCODED="$(base64 < docs/benchmarks/hosted-macos-26-baseline.json | tr -d '\n')"
+
+          if ! gh api "repos/${GH_REPO}/git/ref/heads/${PR_BRANCH}" > /dev/null 2>&1; then
+            MAIN_SHA="$(gh api "repos/${GH_REPO}/git/ref/heads/main" --jq '.object.sha')"
+            gh api --method POST "repos/${GH_REPO}/git/refs" \
+              -f ref="refs/heads/${PR_BRANCH}" \
+              -f sha="${MAIN_SHA}" > /dev/null
+          fi
+
+          BRANCH_SHA=""
+          if BRANCH_JSON="$(gh api "repos/${GH_REPO}/contents/docs/benchmarks/hosted-macos-26-baseline.json?ref=${PR_BRANCH}" 2>/dev/null)"; then
+            BRANCH_SHA="$(jq -r '.sha // empty' <<<"${BRANCH_JSON}")"
+          fi
+          PUT_ARGS=(
+            -f message="${COMMIT_MSG}"
+            -f content="${ENCODED}"
+            -f branch="${PR_BRANCH}"
+          )
+          if [[ -n "${BRANCH_SHA}" ]]; then
+            PUT_ARGS+=(-f sha="${BRANCH_SHA}")
+          fi
+          gh api --method PUT "repos/${GH_REPO}/contents/docs/benchmarks/hosted-macos-26-baseline.json" "${PUT_ARGS[@]}" > /dev/null
+
+          EXISTING_PR="$(gh pr list --repo "${GH_REPO}" --head "${PR_BRANCH}" --base main --state open --json url --jq '.[0].url // empty')"
+          if [[ -n "${EXISTING_PR}" ]]; then
+            echo "Updated existing calibration pull request: ${EXISTING_PR}"
+          else
+            gh pr create \
+              --repo "${GH_REPO}" \
+              --base main \
+              --head "${PR_BRANCH}" \
+              --title "${COMMIT_MSG}" \
+              --body "Automated \`macos-26\` baseline calibration from ${SAMPLES} clean pure-release sample(s) ([workflow run](${RUN_URL})). Review all median and noise-floor deltas before merging — calibration PRs are never auto-merged."
+          fi

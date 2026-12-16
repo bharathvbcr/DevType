@@ -151,17 +151,50 @@ jobs:
       - name: Swift lint and format
         run: ./Scripts/ci-swift-lint.sh
 
+  benchmark-pr:
+    name: Release benchmarks (macOS 26, PR fast gate)
+    runs-on: macos-26
+    timeout-minutes: 15
+    # Blocking fast hot-path release gate on every pull request (no label required).
+    # Compiles DevTypeBenchmarkTests in pure release mode without -DDEBUG and applies
+    # a bounded single retry for individual failing metrics to filter runner jitter.
+    if: github.event_name == 'pull_request'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Toolchain and build cache
+        uses: ./.github/actions/swift-build-cache
+        with:
+          runner: macos-26
+
+      - name: Run fast PR release benchmark gate
+        run: >-
+          python3 ./Scripts/run-benchmark-gate.py
+          --tier pr
+          --baseline docs/benchmarks/hosted-macos-26-baseline.json
+          --output .build/benchmark-report-pr.json
+          --strict-new
+          --max-retries 1
+          --markdown-summary "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload PR benchmark report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: benchmark-report-macos-26-pr
+          path: .build/benchmark-report-pr.json
+          retention-days: 30
+          if-no-files-found: warn
+
   benchmark:
-    name: Release benchmarks (macOS 26, advisory)
+    name: Release benchmarks (macOS 26, full gate)
     runs-on: macos-26
     timeout-minutes: 30
-    # Headless benchmark comparison against docs/benchmarks/hosted-macos-26-baseline.json.
-    # Advisory until that baseline holds recorded hosted-runner runs: its numbers (and the
-    # tightened ExpansionHotPathBenchmarkTests ceilings) are not yet backed by measured
-    # macos-26 runs, and hosted runners share cores and throttle. release.yml calls this
-    # workflow, so a blocking job here would also hold releases. The report and step summary
-    # still publish; the blocking gate is DEVTYPE_BENCH=1 ./Scripts/ci-local.sh.
-    continue-on-error: true
+    # Blocking full 10-suite release benchmark gate on main pushes, release workflow_call,
+    # manual dispatch, and pull requests carrying the run-benchmarks label.
     if: >-
       github.event_name == 'workflow_call' ||
       github.event_name == 'workflow_dispatch' ||
@@ -178,15 +211,14 @@ jobs:
         with:
           runner: macos-26
 
-      - name: Run release benchmarks
-        run: ./Scripts/run-benchmarks.sh --output .build/benchmark-report.json
-
-      - name: Compare against committed hosted baseline
+      - name: Run full release benchmark gate
         run: >-
-          python3 ./Scripts/check-benchmark-baseline.py
+          python3 ./Scripts/run-benchmark-gate.py
+          --tier full
           --baseline docs/benchmarks/hosted-macos-26-baseline.json
-          --current .build/benchmark-report.json
+          --output .build/benchmark-report.json
           --strict-new
+          --max-retries 1
           --markdown-summary "${GITHUB_STEP_SUMMARY}"
 
       - name: Upload benchmark report

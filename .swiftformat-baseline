@@ -236,7 +236,7 @@ Tests/ExpanderEngineTests/AppVersionTests.swift
 Tests/ExpanderEngineTests/AppleSpeechAnalyzerAdapterTests.swift
 Tests/ExpanderEngineTests/AudioBufferPoolAdversarialTests.swift
 Tests/ExpanderEngineTests/AudioBufferPoolCaptureTests.swift
-Tests/ExpanderEngineTests/AuditBenchmarkTests.swift
+Tests/DevTypeBenchmarkTests/AuditBenchmarkTests.swift
 Tests/ExpanderEngineTests/BackspaceIntegrityTests.swift
 Tests/ExpanderEngineTests/BenchmarkGate.swift
 Tests/ExpanderEngineTests/BiometricGateTests.swift
@@ -365,7 +365,7 @@ Tests/ExpanderEngineTests/SecretStoreStressTests.swift
 Tests/ExpanderEngineTests/SelectionCacheStressTests.swift
 Tests/ExpanderEngineTests/SelectionGateTests.swift
 Tests/ExpanderEngineTests/SelectionHardeningTests.swift
-Tests/ExpanderEngineTests/SelectionMonitorBenchmarkTests.swift
+Tests/DevTypeBenchmarkTests/SelectionMonitorBenchmarkTests.swift
 Tests/ExpanderEngineTests/SelectionMonitorThreadingTests.swift
 Tests/ExpanderEngineTests/SelectionOwnershipRegressionTests.swift
 Tests/ExpanderEngineTests/SelectionReaderThreadingTests.swift

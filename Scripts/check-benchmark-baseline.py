@@ -14,6 +14,16 @@ import pathlib
 import sys
 from dataclasses import dataclass
 
+PR_TIER_SUITES: frozenset[str] = frozenset(
+    {
+        "AuditBenchmarkTests",
+        "ExpansionHotPathBenchmarkTests",
+        "MarkdownCompilerBenchmarkTests",
+        "SelectionMonitorBenchmarkTests",
+        "TriggerConflictTests",
+    }
+)
+
 
 @dataclass(frozen=True)
 class MetricEvaluation:
@@ -49,6 +59,27 @@ def _as_float(value: object, field: str, metric_id: str) -> float:
     return float(value)
 
 
+def _compute_allowed_ms(
+    *,
+    baseline_ms: float,
+    factor: float,
+    noise_floor: float,
+    has_explicit_noise_floor: bool,
+    max_relative_noise_ratio: float,
+    ceiling_ms: float | None,
+) -> float:
+    if has_explicit_noise_floor:
+        effective_noise_floor = noise_floor
+    else:
+        # Cap flat global defaults proportionally so sub-millisecond hot paths cannot
+        # regress by 7x-101x under a coarse global default noise floor.
+        effective_noise_floor = min(noise_floor, baseline_ms * max_relative_noise_ratio)
+    allowed_ms = max(baseline_ms * factor, baseline_ms + effective_noise_floor)
+    if ceiling_ms is not None:
+        allowed_ms = min(allowed_ms, ceiling_ms)
+    return allowed_ms
+
+
 def evaluate_report(
     baseline_doc: dict,
     current_doc: dict,
@@ -56,6 +87,7 @@ def evaluate_report(
     factor_override: float | None = None,
     noise_floor_override: float | None = None,
     strict_new: bool = False,
+    suites_filter: set[str] | frozenset[str] | None = None,
 ) -> list[MetricEvaluation]:
     default_factor = (
         factor_override
@@ -67,12 +99,25 @@ def evaluate_report(
         if noise_floor_override is not None
         else float(baseline_doc.get("default_noise_floor_ms", 1.0))
     )
+    default_max_noise_ratio = float(
+        baseline_doc.get("default_max_noise_ratio", max(default_factor - 1.0, 1.0))
+    )
     if default_factor <= 0:
         raise ValueError("max regression factor must be positive")
     if default_noise_floor < 0:
         raise ValueError("noise floor must be non-negative")
+    if default_max_noise_ratio < 0:
+        raise ValueError("default_max_noise_ratio must be non-negative")
 
-    baseline_metrics: dict = baseline_doc["metrics"]
+    all_baseline_metrics: dict = baseline_doc["metrics"]
+    if suites_filter is not None:
+        baseline_metrics = {
+            metric_id: entry
+            for metric_id, entry in all_baseline_metrics.items()
+            if isinstance(entry, dict) and str(entry.get("suite", "unknown")) in suites_filter
+        }
+    else:
+        baseline_metrics = all_baseline_metrics
     current_metrics: dict = current_doc["metrics"]
 
     evaluations: list[MetricEvaluation] = []
@@ -98,6 +143,9 @@ def evaluate_report(
                 metric_id,
             )
         )
+        has_explicit_noise_floor = (
+            noise_floor_override is not None or "noise_floor_ms" in base_entry
+        )
         noise_floor = (
             noise_floor_override
             if noise_floor_override is not None
@@ -107,6 +155,7 @@ def evaluate_report(
                 metric_id,
             )
         )
+        metric_max_noise_ratio = max(factor - 1.0, default_max_noise_ratio)
 
         if metric_id not in current_metrics:
             evaluations.append(
@@ -116,7 +165,14 @@ def evaluate_report(
                     baseline_ms=baseline_ms,
                     measured_ms=None,
                     ceiling_ms=ceiling_ms,
-                    allowed_ms=max(baseline_ms * factor, baseline_ms + noise_floor),
+                    allowed_ms=_compute_allowed_ms(
+                        baseline_ms=baseline_ms,
+                        factor=factor,
+                        noise_floor=noise_floor,
+                        has_explicit_noise_floor=has_explicit_noise_floor,
+                        max_relative_noise_ratio=metric_max_noise_ratio,
+                        ceiling_ms=ceiling_ms,
+                    ),
                     ratio=None,
                     status="FAIL",
                     reason="missing from current report",
@@ -133,9 +189,14 @@ def evaluate_report(
             cur_ceiling = _as_float(cur_ceiling_raw, "ceiling_ms", metric_id)
             ceiling_ms = cur_ceiling if ceiling_ms is None else min(ceiling_ms, cur_ceiling)
 
-        allowed_ms = max(baseline_ms * factor, baseline_ms + noise_floor)
-        if ceiling_ms is not None:
-            allowed_ms = min(allowed_ms, ceiling_ms)
+        allowed_ms = _compute_allowed_ms(
+            baseline_ms=baseline_ms,
+            factor=factor,
+            noise_floor=noise_floor,
+            has_explicit_noise_floor=has_explicit_noise_floor,
+            max_relative_noise_ratio=metric_max_noise_ratio,
+            ceiling_ms=ceiling_ms,
+        )
         ratio = measured_ms / baseline_ms if baseline_ms > 0 else None
 
         if ceiling_ms is not None and measured_ms > ceiling_ms:
@@ -278,6 +339,17 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="Fail if current report contains metrics not present in the baseline.",
     )
     parser.add_argument(
+        "--tier",
+        choices=("pr", "full"),
+        default="full",
+        help="Benchmark tier to enforce against the baseline (default: full).",
+    )
+    parser.add_argument(
+        "--suites",
+        default=None,
+        help="Optional comma-separated list of suites to evaluate from the baseline.",
+    )
+    parser.add_argument(
         "--markdown-summary",
         type=pathlib.Path,
         default=None,
@@ -286,17 +358,30 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def resolve_suites_filter(tier: str, suites_csv: str | None) -> frozenset[str] | None:
+    if suites_csv is not None:
+        parsed = {part.strip() for part in suites_csv.split(",") if part.strip()}
+        if not parsed:
+            raise ValueError("--suites must contain at least one suite name")
+        return frozenset(parsed)
+    if tier == "pr":
+        return PR_TIER_SUITES
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
     try:
         baseline_doc = _load_json(args.baseline, "baseline")
         current_doc = _load_json(args.current, "current")
+        suites_filter = resolve_suites_filter(args.tier, args.suites)
         evaluations = evaluate_report(
             baseline_doc,
             current_doc,
             factor_override=args.max_regression_factor,
             noise_floor_override=args.noise_floor_ms,
             strict_new=args.strict_new,
+            suites_filter=suites_filter,
         )
     except (TypeError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)

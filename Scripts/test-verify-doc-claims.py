@@ -284,6 +284,86 @@ class DocClaimsTests(unittest.TestCase):
         self.assertTrue(any("CHANGELOG.md:1" in e for e in errors), errors)
         self.assertTrue(any("docs/BENCHMARKS.md:1" in e for e in errors), errors)
 
+    def _write_benchmark_parity_fixture(
+        self,
+        *,
+        continue_on_error: bool = False,
+        label_gate_pr: bool = False,
+        unmeasured_provenance: bool = False,
+    ) -> None:
+        (self.repo / "docs/benchmarks").mkdir(parents=True, exist_ok=True)
+        (self.repo / ".github/workflows").mkdir(parents=True, exist_ok=True)
+        (self.repo / "docs/benchmarks/README.md").write_text(
+            "# Benchmarks\n\nTier 1 enforces a blocking headless gate on pull_request and push to main.\n",
+            encoding="utf-8",
+        )
+        pr_if = (
+            "(github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-benchmarks'))"
+            if label_gate_pr
+            else "github.event_name == 'pull_request'"
+        )
+        coe_line = "    continue-on-error: true\n" if continue_on_error else ""
+        (self.repo / ".github/workflows/ci.yml").write_text(
+            "name: CI\n"
+            "jobs:\n"
+            "  benchmark-pr:\n"
+            "    runs-on: macos-26\n"
+            f"{coe_line}"
+            f"    if: {pr_if}\n"
+            "    steps:\n"
+            "      - run: python3 ./Scripts/run-benchmark-gate.py --tier pr --baseline docs/benchmarks/hosted-macos-26-baseline.json\n"
+            "  benchmark:\n"
+            "    runs-on: macos-26\n"
+            "    if: >-\n"
+            "      github.event_name == 'workflow_call' ||\n"
+            "      (github.event_name == 'push' && github.ref == 'refs/heads/main')\n"
+            "    steps:\n"
+            "      - run: python3 ./Scripts/run-benchmark-gate.py --tier full --baseline docs/benchmarks/hosted-macos-26-baseline.json\n",
+            encoding="utf-8",
+        )
+        provenance = (
+            "Not measured on a GitHub-hosted runner. Carried from estimate."
+            if unmeasured_provenance
+            else "Measured 2026-12-15 on macos-26 in pure release mode"
+        )
+        baseline = {
+            "schema_version": 1,
+            "environment": "GitHub-hosted macos-26 pure-release baseline",
+            "calibration": {"pure_release": True, "sample_count": 5},
+            "metrics": {
+                "audit.b6_clip_window": {
+                    "suite": "AuditBenchmarkTests",
+                    "baseline_ms": 0.05,
+                    "ceiling_ms": 15.0,
+                    "noise_floor_ms": 0.05,
+                    "provenance": provenance,
+                }
+            },
+        }
+        (self.repo / "docs/benchmarks/hosted-macos-26-baseline.json").write_text(
+            json.dumps(baseline, indent=2) + "\n", encoding="utf-8"
+        )
+
+    def test_benchmark_ci_parity_passes_on_blocking_workflow_and_measured_baseline(self):
+        self.emit_fixture("v1.2.0")
+        self._write_benchmark_parity_fixture()
+        self.assertEqual(VERIFY.verify_repo(self.repo, release_tag="v1.2.0"), [])
+
+    def test_benchmark_ci_parity_rejects_continue_on_error_label_gate_and_unmeasured_baseline(self):
+        self.emit_fixture("v1.2.0")
+
+        self._write_benchmark_parity_fixture(continue_on_error=True)
+        coe_errors = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+        self.assertTrue(any("continue-on-error: true" in e for e in coe_errors), coe_errors)
+
+        self._write_benchmark_parity_fixture(label_gate_pr=True)
+        label_errors = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+        self.assertTrue(any("opt-in label gate" in e for e in label_errors), label_errors)
+
+        self._write_benchmark_parity_fixture(unmeasured_provenance=True)
+        prov_errors = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+        self.assertTrue(any("unmeasured/debug provenance" in e for e in prov_errors), prov_errors)
+
     def test_live_repository_passes_verification(self):
         self.assertEqual(VERIFY.verify_repo(ROOT), [])
 
