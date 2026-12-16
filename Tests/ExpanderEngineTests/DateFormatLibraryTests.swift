@@ -148,4 +148,140 @@ final class DateFormatLibraryTests: XCTestCase {
     func testMacroPreviewRendersPresetName() {
         XCTAssertEqual(MacroPreview.render("%date:us%", now: localNow), "08/02/2026")
     }
+
+    // MARK: - Per-macro tz= and locale= modifiers
+
+    func testParseSpecExtractsTimezoneLocaleAndOffsetModifiers() {
+        XCTAssertEqual(
+            DateFormatLibrary.parseSpec("iso:tz=America/New_York"),
+            ParsedDateSpec(format: "iso", timeZoneIdentifier: "America/New_York")
+        )
+        XCTAssertEqual(
+            DateFormatLibrary.parseSpec("full:locale=fr_FR"),
+            ParsedDateSpec(format: "full", localeIdentifier: "fr_FR")
+        )
+        XCTAssertEqual(
+            DateFormatLibrary.parseSpec("iso:+1d:tz=Asia/Tokyo:locale=ja_JP"),
+            ParsedDateSpec(
+                format: "iso",
+                offset: DateOffset(days: 1),
+                timeZoneIdentifier: "Asia/Tokyo",
+                localeIdentifier: "ja_JP"
+            )
+        )
+        XCTAssertEqual(
+            DateFormatLibrary.parseSpec("full:locale=fr_FR:tz=UTC:+1d"),
+            ParsedDateSpec(
+                format: "full",
+                offset: DateOffset(days: 1),
+                timeZoneIdentifier: "UTC",
+                localeIdentifier: "fr_FR"
+            )
+        )
+        XCTAssertEqual(
+            DateFormatLibrary.parseSpec("HH:mm:ss:tz=UTC+05:30"),
+            ParsedDateSpec(format: "HH:mm:ss", timeZoneIdentifier: "UTC+05:30")
+        )
+        XCTAssertEqual(
+            DateFormatLibrary.parseSpec("HH:mm:ss:tz=GMT-04:00:locale=de_DE"),
+            ParsedDateSpec(format: "HH:mm:ss", timeZoneIdentifier: "GMT-04:00", localeIdentifier: "de_DE")
+        )
+        XCTAssertEqual(
+            DateFormatLibrary.parseSpec("tz=UTC"),
+            ParsedDateSpec(format: "", timeZoneIdentifier: "UTC")
+        )
+        XCTAssertEqual(
+            DateFormatLibrary.parseSpec("tz=UTC+05:30"),
+            ParsedDateSpec(format: "", timeZoneIdentifier: "UTC+05:30")
+        )
+        XCTAssertEqual(
+            DateFormatLibrary.parseSpec("locale=fr_FR"),
+            ParsedDateSpec(format: "", localeIdentifier: "fr_FR")
+        )
+        XCTAssertEqual(
+            DateFormatLibrary.parseSpec("HH:mm:ss"),
+            ParsedDateSpec(format: "HH:mm:ss")
+        )
+    }
+
+    func testTimezoneModifierOverridesEnvironment() {
+        // fixedNow is 2026-08-02 15:04:05 GMT.
+        XCTAssertEqual(format("HH:mm:ss:tz=America/New_York"), "11:04:05")
+        XCTAssertEqual(format("HH:mm:ss:tz=Asia/Tokyo"), "00:04:05")
+        XCTAssertEqual(format("iso:tz=Asia/Tokyo"), "2026-08-03")
+        XCTAssertEqual(format("HH:mm:ss:tz=JST"), "00:04:05")
+        XCTAssertEqual(format("HH:mm:ss:tz=UTC+05:30"), "20:34:05")
+        XCTAssertEqual(format("HH:mm:ss:tz=GMT-04:00"), "11:04:05")
+        XCTAssertEqual(format("HH:mm:ss:tz=+0530"), "20:34:05")
+        XCTAssertEqual(format("HH:mm:ss:tz=Z"), "15:04:05")
+    }
+
+    func testLocaleModifierOverridesEnvironment() {
+        XCTAssertEqual(format("weekday:locale=fr_FR"), "dimanche")
+        XCTAssertEqual(format("weekday:locale=fr-FR"), "dimanche")
+        XCTAssertEqual(format("weekday:locale=de_DE"), "Sonntag")
+        XCTAssertEqual(format("monthyear:locale=fr_FR"), "août 2026")
+    }
+
+    func testModifierOnlySpecsFallBackToMediumPreset() {
+        // 2026-08-02 15:04:05 GMT is 2026-08-03 00:04:05 in Asia/Tokyo.
+        XCTAssertEqual(format("tz=Asia/Tokyo"), "Aug 3, 2026")
+        XCTAssertEqual(format("tz=UTC+05:30"), "Aug 2, 2026")
+        XCTAssertEqual(
+            format("locale=fr_FR"),
+            DateFormatLibrary.format("medium", now: fixedNow, locale: Locale(identifier: "fr_FR"), timeZone: gmt)
+        )
+    }
+
+    func testDSTOffsetArithmeticUsesOverriddenTimeZone() {
+        // 2026-03-07 14:30:00 EST == 2026-03-07 19:30:00 GMT.
+        // US DST spring-forward occurs on 2026-03-08 02:00 in America/New_York (23-hour day).
+        // Applying +1d in America/New_York must preserve the 14:30 wall-clock time on 2026-03-08,
+        // whereas applying +1d in the caller's GMT environment would yield 15:30 EDT.
+        var components = DateComponents()
+        components.calendar = Calendar(identifier: .gregorian)
+        components.timeZone = gmt
+        components.year = 2_026
+        components.month = 3
+        components.day = 7
+        components.hour = 19
+        components.minute = 30
+        components.second = 0
+        let beforeDST = components.date!
+
+        let rendered = DateFormatLibrary.format(
+            "yyyy-MM-dd HH:mm:+1d:tz=America/New_York",
+            now: beforeDST,
+            locale: posix,
+            timeZone: gmt
+        )
+        XCTAssertEqual(rendered, "2026-03-08 14:30")
+    }
+
+    func testInvalidTimezoneAndLocaleFallBackToCallerEnvironment() {
+        XCTAssertEqual(format("HH:mm:ss:tz=Invalid/Zone"), "15:04:05")
+        XCTAssertEqual(format("weekday:locale=xx_INVALID"), "Sunday")
+        XCTAssertEqual(format("tz=Invalid/Zone"), "Aug 2, 2026")
+        XCTAssertEqual(format("locale=xx_INVALID"), "Aug 2, 2026")
+    }
+
+    func testColonPatternsPreservedWithAndWithoutModifiers() {
+        XCTAssertEqual(format("HH:mm:ss"), "15:04:05")
+        XCTAssertEqual(format("HH:mm:ss:+1h:tz=UTC+05:30"), "21:34:05")
+    }
+
+    func testMustacheAndTEMacrosSupportTimezoneAndLocaleModifiers() {
+        let env = MacroEnvironment(locale: posix, timeZone: gmt)
+
+        let mustache = DynamicTemplateEngine.shared.resolve(
+            "{{date:HH:mm:ss:tz=UTC+05:30}} ({{date:weekday:locale=fr_FR}})",
+            currentDate: fixedNow,
+            environment: env
+        )
+        XCTAssertEqual(mustache.text, "20:34:05 (dimanche)")
+
+        let tokens = MacroParser.parse("%date:HH:mm:ss:tz=UTC+05:30% (%date:weekday:locale=de_DE%)")
+        let te = MacroParser.render(tokens: tokens, now: fixedNow, environment: env)
+        XCTAssertEqual(te.text, "20:34:05 (Sonntag)")
+    }
 }

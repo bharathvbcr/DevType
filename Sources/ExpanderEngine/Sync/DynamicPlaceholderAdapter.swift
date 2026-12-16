@@ -545,7 +545,7 @@ public enum DynamicPlaceholderAdapter {
                 kind: kind,
                 format: nil,
                 offset: nil,
-                hasTimezone: false,
+                timezone: nil,
                 rawToken: rawToken,
                 span: span
             )
@@ -571,12 +571,15 @@ public enum DynamicPlaceholderAdapter {
                 }
                 normalizedOffset = parsed
             }
-            let hasTimezone = attrs["timezone"] != nil
+            let rawTimezone = attrs["timezone"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let hasInvalidTimezone = attrs["timezone"] != nil && (rawTimezone?.isEmpty ?? true)
+            let timezone = (rawTimezone?.isEmpty == false) ? rawTimezone : nil
             return buildTemporalNode(
                 kind: kind,
                 format: formatSpec?.isEmpty == true ? nil : formatSpec,
                 offset: normalizedOffset,
-                hasTimezone: hasTimezone,
+                timezone: timezone,
+                hasInvalidTimezone: hasInvalidTimezone,
                 rawToken: rawToken,
                 span: span
             )
@@ -601,7 +604,7 @@ public enum DynamicPlaceholderAdapter {
             kind: kind,
             format: formatPart?.isEmpty == true ? nil : formatPart,
             offset: normalizedOffset,
-            hasTimezone: false,
+            timezone: nil,
             rawToken: rawToken,
             span: span
         )
@@ -631,11 +634,13 @@ public enum DynamicPlaceholderAdapter {
         kind: TemporalKind,
         format: String?,
         offset: String?,
-        hasTimezone: Bool,
+        timezone: String?,
+        hasInvalidTimezone: Bool = false,
         rawToken: String,
         span: SourceSpan
     ) -> PlaceholderNode {
-        var confidence: TranslationConfidence = hasTimezone ? .approximate : .exact
+        let isValidTimezone = timezone.map { DateFormatLibrary.resolveTimeZone($0) != nil } ?? true
+        var confidence: TranslationConfidence = (hasInvalidTimezone || !isValidTimezone) ? .approximate : .exact
 
         let mappedFormat: String?
         switch kind {
@@ -669,7 +674,7 @@ public enum DynamicPlaceholderAdapter {
                     mappedFormat = format
                 }
             } else {
-                mappedFormat = offset != nil ? "time" : nil
+                mappedFormat = (offset != nil || timezone != nil) ? "time" : nil
             }
 
         case .datetime:
@@ -698,16 +703,24 @@ public enum DynamicPlaceholderAdapter {
         }
 
         let replacement: String
-        if kind == .time && mappedFormat == nil && offset == nil {
+        if kind == .time && mappedFormat == nil && offset == nil && timezone == nil {
             replacement = "{{time}}"
-        } else if let fmt = mappedFormat, let off = offset {
-            replacement = "{{date:\(fmt):\(off)}}"
-        } else if let fmt = mappedFormat {
-            replacement = "{{date:\(fmt)}}"
-        } else if let off = offset {
-            replacement = "{{date:\(off)}}"
         } else {
-            replacement = "{{date}}"
+            var specParts: [String] = []
+            if let fmt = mappedFormat {
+                specParts.append(fmt)
+            }
+            if let off = offset {
+                specParts.append(off)
+            }
+            if let tz = timezone {
+                specParts.append("tz=\(tz)")
+            }
+            if specParts.isEmpty {
+                replacement = "{{date}}"
+            } else {
+                replacement = "{{date:\(specParts.joined(separator: ":"))}}"
+            }
         }
 
         let nodeKind: PlaceholderNodeKind
