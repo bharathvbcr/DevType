@@ -22,47 +22,72 @@ final class AITransformBenchmarkTests: XCTestCase {
         let baselineMs: Double
         let maxRegressionPercent: Double
         let ceilingMs: Double?
+        /// False for a provisional (unmeasured) baseline: only `ceilingMs` is enforced.
+        var enforcesRegression = true
+
+        private enum CodingKeys: String, CodingKey {
+            case baselineMs, maxRegressionPercent, ceilingMs
+        }
+
+        init(baselineMs: Double, maxRegressionPercent: Double, ceilingMs: Double?, enforcesRegression: Bool = true) {
+            self.baselineMs = baselineMs
+            self.maxRegressionPercent = maxRegressionPercent
+            self.ceilingMs = ceilingMs
+            self.enforcesRegression = enforcesRegression
+        }
 
         var maxAllowedMs: Double {
             let regressionCeiling = baselineMs * (1.0 + max(0.0, maxRegressionPercent) / 100.0)
             if let ceilingMs {
-                return min(regressionCeiling, ceilingMs)
+                return enforcesRegression ? min(regressionCeiling, ceilingMs) : ceilingMs
             }
             return regressionCeiling
         }
     }
 
+    private struct BaselineProvenanceDocument: Decodable {
+        let provisional: Bool?
+    }
+
     private struct BaselineDocument: Decodable {
+        let provenance: BaselineProvenanceDocument?
         let latencyBenchmarks: [String: LatencyBaselineEntry]?
     }
 
     private static let suiteName = "AITransformBenchmarkTests"
 
+    /// Used only when Eval/baseline.json is missing or unreadable: no measured numbers back
+    /// these, so they gate on main's previous absolute ceilings (15 s / 30 s / 60 s) only.
     private static let fallbackBaselines: [String: LatencyBaselineEntry] = [
         "ai_transform.single_shot_cold_ttft": LatencyBaselineEntry(
             baselineMs: 1_200.0,
             maxRegressionPercent: 35.0,
-            ceilingMs: 2_500.0
+            ceilingMs: 15_000.0,
+            enforcesRegression: false
         ),
         "ai_transform.single_shot_cold_total": LatencyBaselineEntry(
             baselineMs: 2_400.0,
             maxRegressionPercent: 35.0,
-            ceilingMs: 4_500.0
+            ceilingMs: 30_000.0,
+            enforcesRegression: false
         ),
         "ai_transform.single_shot_prewarmed_ttft": LatencyBaselineEntry(
             baselineMs: 800.0,
             maxRegressionPercent: 35.0,
-            ceilingMs: 1_800.0
+            ceilingMs: 15_000.0,
+            enforcesRegression: false
         ),
         "ai_transform.single_shot_prewarmed_total": LatencyBaselineEntry(
             baselineMs: 1_800.0,
             maxRegressionPercent: 35.0,
-            ceilingMs: 3_500.0
+            ceilingMs: 30_000.0,
+            enforcesRegression: false
         ),
         "ai_transform.multiline_proofread_total": LatencyBaselineEntry(
             baselineMs: 4_500.0,
             maxRegressionPercent: 40.0,
-            ceilingMs: 9_000.0
+            ceilingMs: 60_000.0,
+            enforcesRegression: false
         )
     ]
 
@@ -78,7 +103,15 @@ final class AITransformBenchmarkTests: XCTestCase {
               !configured.isEmpty else {
             return fallbackBaselines
         }
-        return configured
+        guard doc.provenance?.provisional == true else { return configured }
+        return configured.mapValues { entry in
+            LatencyBaselineEntry(
+                baselineMs: entry.baselineMs,
+                maxRegressionPercent: entry.maxRegressionPercent,
+                ceilingMs: entry.ceilingMs,
+                enforcesRegression: false
+            )
+        }
     }
 
     private static func baselineEntry(
@@ -88,7 +121,8 @@ final class AITransformBenchmarkTests: XCTestCase {
         baselines[metricID] ?? fallbackBaselines[metricID] ?? LatencyBaselineEntry(
             baselineMs: 1_500.0,
             maxRegressionPercent: 35.0,
-            ceilingMs: 5_000.0
+            ceilingMs: 60_000.0,
+            enforcesRegression: false
         )
     }
 

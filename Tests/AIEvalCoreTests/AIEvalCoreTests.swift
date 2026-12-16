@@ -435,6 +435,64 @@ final class AIEvalCoreTests: XCTestCase {
         XCTAssertThrowsError(try invalidBaseline.validate())
     }
 
+    func testProvisionalBaselineGatesLatencyOnTheCeilingOnly() throws {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let baseline = try EvalBaseline.load(from: repoRoot.appendingPathComponent("Eval/baseline.json"))
+        // No self-hosted run backs the committed latency numbers yet, so the committed
+        // baseline must say so and keep main's previous absolute ceilings.
+        let provenance = try XCTUnwrap(baseline.provenance)
+        XCTAssertTrue(provenance.provisional)
+        XCTAssertFalse(baseline.enforcesLatencyRegression)
+        let expectedCeilings: [String: Double] = [
+            StreamingLatencyMetricID.singleShotColdTTFT: 15_000,
+            StreamingLatencyMetricID.singleShotColdTotal: 30_000,
+            StreamingLatencyMetricID.singleShotPrewarmedTTFT: 15_000,
+            StreamingLatencyMetricID.singleShotPrewarmedTotal: 30_000,
+            StreamingLatencyMetricID.multiLineProofreadTotal: 60_000
+        ]
+        for (metricID, ceiling) in expectedCeilings {
+            XCTAssertEqual(baseline.latencyThreshold(for: metricID).ceilingMs, ceiling, metricID)
+        }
+
+        let rule = baseline.latencyThreshold(for: StreamingLatencyMetricID.singleShotColdTTFT)
+        let measured = rule.baselineMs * 3
+        let provisional = StreamingLatencyBenchmarkRunner.evaluateMetric(
+            id: StreamingLatencyMetricID.singleShotColdTTFT,
+            label: "cold ttft",
+            measuredMs: measured,
+            rule: rule,
+            enforceRegression: false
+        )
+        XCTAssertTrue(provisional.passed, provisional.failureReason ?? "")
+        XCTAssertEqual(provisional.allowedMs, rule.ceilingMs)
+        let measuredGate = StreamingLatencyBenchmarkRunner.evaluateMetric(
+            id: StreamingLatencyMetricID.singleShotColdTTFT,
+            label: "cold ttft",
+            measuredMs: measured,
+            rule: rule,
+            enforceRegression: true
+        )
+        XCTAssertFalse(measuredGate.passed)
+        let overCeiling = StreamingLatencyBenchmarkRunner.evaluateMetric(
+            id: StreamingLatencyMetricID.singleShotColdTTFT,
+            label: "cold ttft",
+            measuredMs: (rule.ceilingMs ?? 0) + 1,
+            rule: rule,
+            enforceRegression: false
+        )
+        XCTAssertFalse(overCeiling.passed)
+
+        // A measured baseline (no `provisional` key) enforces the regression bound.
+        let measuredProvenance = try JSONDecoder().decode(
+            BaselineProvenance.self,
+            from: Data(#"{"gitSHA":"abc","measuredAtISO8601":"2026-12-15T00:00:00Z","osVersion":"macOS 26.0","hardwareModel":"Mac16,1","trialsPerCase":3}"#.utf8)
+        )
+        XCTAssertFalse(measuredProvenance.provisional)
+    }
+
     func testNonTransformEvalRunnerRetriesDeferralsAndComputesSummaries() async throws {
         let paletteCorpus = try PaletteRoutingCorpus.loadBundledDefault()
         let voiceCorpus = try VoiceCorrectionCorpus.loadBundledDefault()

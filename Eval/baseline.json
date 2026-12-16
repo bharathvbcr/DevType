@@ -6,7 +6,9 @@
   "maxDeferralRetries": 3,
   "defaultMaxRegression": 0.1,
   "provenance": {
-    "gitSHA": "2a8ab765df63ff27c00e65b5e2abcc8ec10dceab",
+    "provisional": true,
+    "note": "Not a recorded measurement: no self-hosted macos-26 run backs these numbers yet. While provisional, latency gates enforce only ceilingMs (main's previous 15 s / 30 s / 60 s ceilings); replace with a measured run's gitSHA, timestamp and baselines, then drop provisional.",
+    "gitSHA": "unmeasured",
     "measuredAtISO8601": "2026-04-15T00:00:00Z",
     "osVersion": "macOS 26.0",
     "hardwareModel": "Mac16,1",
@@ -171,27 +173,27 @@
     "ai_transform.single_shot_cold_ttft": {
       "baselineMs": 1200.0,
       "maxRegressionPercent": 35.0,
-      "ceilingMs": 2500.0
+      "ceilingMs": 15000.0
     },
     "ai_transform.single_shot_cold_total": {
       "baselineMs": 2400.0,
       "maxRegressionPercent": 35.0,
-      "ceilingMs": 4500.0
+      "ceilingMs": 30000.0
     },
     "ai_transform.single_shot_prewarmed_ttft": {
       "baselineMs": 800.0,
       "maxRegressionPercent": 35.0,
-      "ceilingMs": 1800.0
+      "ceilingMs": 15000.0
     },
     "ai_transform.single_shot_prewarmed_total": {
       "baselineMs": 1800.0,
       "maxRegressionPercent": 35.0,
-      "ceilingMs": 3500.0
+      "ceilingMs": 30000.0
     },
     "ai_transform.multiline_proofread_total": {
       "baselineMs": 4500.0,
       "maxRegressionPercent": 40.0,
-      "ceilingMs": 9000.0
+      "ceilingMs": 60000.0
     }
   }
 }

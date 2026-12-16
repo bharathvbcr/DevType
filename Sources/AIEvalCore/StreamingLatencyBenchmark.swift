@@ -275,6 +275,7 @@ public struct StreamingLatencyBenchmarkRunner {
             label: "AI single-shot cold streaming TTFT",
             measuredMs: bestColdTTFTMs.isFinite ? bestColdTTFTMs : 0,
             rule: baseline.latencyThreshold(for: StreamingLatencyMetricID.singleShotColdTTFT),
+            enforceRegression: baseline.enforcesLatencyRegression,
             deferralRetries: coldDeferrals,
             executionFailure: coldFailure ?? (bestColdTTFTMs.isFinite ? nil : "No cold TTFT sample recorded")
         ))
@@ -283,6 +284,7 @@ public struct StreamingLatencyBenchmarkRunner {
             label: "AI single-shot cold streaming total",
             measuredMs: bestColdTotalMs.isFinite ? bestColdTotalMs : 0,
             rule: baseline.latencyThreshold(for: StreamingLatencyMetricID.singleShotColdTotal),
+            enforceRegression: baseline.enforcesLatencyRegression,
             deferralRetries: coldDeferrals,
             executionFailure: coldFailure ?? (bestColdTotalMs.isFinite ? nil : "No cold total sample recorded")
         ))
@@ -291,6 +293,7 @@ public struct StreamingLatencyBenchmarkRunner {
             label: "AI single-shot prewarmed streaming TTFT",
             measuredMs: bestWarmTTFTMs.isFinite ? bestWarmTTFTMs : 0,
             rule: baseline.latencyThreshold(for: StreamingLatencyMetricID.singleShotPrewarmedTTFT),
+            enforceRegression: baseline.enforcesLatencyRegression,
             deferralRetries: warmDeferrals,
             executionFailure: warmFailure ?? (bestWarmTTFTMs.isFinite ? nil : "No prewarmed TTFT sample recorded")
         ))
@@ -299,6 +302,7 @@ public struct StreamingLatencyBenchmarkRunner {
             label: "AI single-shot prewarmed streaming total",
             measuredMs: bestWarmTotalMs.isFinite ? bestWarmTotalMs : 0,
             rule: baseline.latencyThreshold(for: StreamingLatencyMetricID.singleShotPrewarmedTotal),
+            enforceRegression: baseline.enforcesLatencyRegression,
             deferralRetries: warmDeferrals,
             executionFailure: warmFailure ?? (bestWarmTotalMs.isFinite ? nil : "No prewarmed total sample recorded")
         ))
@@ -349,6 +353,7 @@ public struct StreamingLatencyBenchmarkRunner {
             label: "AI multi-line proofread total & amplification",
             measuredMs: bestMultiMs.isFinite ? bestMultiMs : 0,
             rule: multiRule,
+            enforceRegression: baseline.enforcesLatencyRegression,
             deferralRetries: multiDeferrals,
             generationCalls: observedMulti?.generationCalls,
             policyRetries: observedMulti?.policyRetries,
@@ -366,6 +371,7 @@ public struct StreamingLatencyBenchmarkRunner {
         label: String,
         measuredMs: Double,
         rule: LatencyBenchmarkBaseline,
+        enforceRegression: Bool = true,
         deferralRetries: Int = 0,
         generationCalls: Int? = nil,
         policyRetries: Int? = nil,
@@ -377,7 +383,8 @@ public struct StreamingLatencyBenchmarkRunner {
         let allowedFromRegression = rule.baselineMs * (1.0 + rule.maxRegressionPercent / 100.0)
         let allowedMs: Double
         if let ceiling = rule.ceilingMs {
-            allowedMs = min(allowedFromRegression, ceiling)
+            // A provisional (unmeasured) baseline gates on the absolute ceiling only.
+            allowedMs = enforceRegression ? min(allowedFromRegression, ceiling) : ceiling
         } else {
             allowedMs = allowedFromRegression
         }

@@ -28,25 +28,46 @@ public struct KindBaseline: Codable, Equatable, Sendable {
 }
 
 /// Required measurement provenance stamped onto `Eval/baseline.json`.
+///
+/// `provisional` marks numbers that were not measured on the self-hosted runner. While it is
+/// set, latency gates enforce only each metric's absolute `ceilingMs`; the regression bound
+/// derived from `baselineMs` applies once a measured run replaces the provisional baseline.
 public struct BaselineProvenance: Codable, Equatable, Sendable {
     public let gitSHA: String
     public let measuredAtISO8601: String
     public let osVersion: String
     public let hardwareModel: String
     public let trialsPerCase: Int
+    public let provisional: Bool
 
     public init(
         gitSHA: String,
         measuredAtISO8601: String,
         osVersion: String,
         hardwareModel: String,
-        trialsPerCase: Int
+        trialsPerCase: Int,
+        provisional: Bool = false
     ) {
         self.gitSHA = gitSHA
         self.measuredAtISO8601 = measuredAtISO8601
         self.osVersion = osVersion
         self.hardwareModel = hardwareModel
         self.trialsPerCase = trialsPerCase
+        self.provisional = provisional
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case gitSHA, measuredAtISO8601, osVersion, hardwareModel, trialsPerCase, provisional
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        gitSHA = try container.decode(String.self, forKey: .gitSHA)
+        measuredAtISO8601 = try container.decode(String.self, forKey: .measuredAtISO8601)
+        osVersion = try container.decode(String.self, forKey: .osVersion)
+        hardwareModel = try container.decode(String.self, forKey: .hardwareModel)
+        trialsPerCase = try container.decode(Int.self, forKey: .trialsPerCase)
+        provisional = try container.decodeIfPresent(Bool.self, forKey: .provisional) ?? false
     }
 }
 
@@ -274,6 +295,12 @@ public struct EvalBaseline: Codable, Equatable, Sendable {
             baselinePassRate: fallbackMinPassRate,
             maxRegression: defaultMaxRegression
         )
+    }
+
+    /// False while `provenance.provisional` is set: unmeasured baselines gate latency on
+    /// `ceilingMs` only, never on a regression bound computed from an unmeasured `baselineMs`.
+    public var enforcesLatencyRegression: Bool {
+        !(provenance?.provisional ?? false)
     }
 
     public func latencyThreshold(for metricID: String) -> LatencyBenchmarkBaseline {
