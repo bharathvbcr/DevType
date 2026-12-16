@@ -123,17 +123,20 @@
     "markdown.docs_corpus_preview_41": {
       "suite": "MarkdownCompilerBenchmarkTests",
       "baseline_ms": 300.0,
-      "ceiling_ms": 2000.0
+      "ceiling_ms": 2000.0,
+      "provenance": "Not measured on a GitHub-hosted runner. Carried from #328's estimate; the local release measurement against #355's compiler (see release-baseline.json) is well under it (59 ms)."
     },
     "markdown.large_doc_preview": {
       "suite": "MarkdownCompilerBenchmarkTests",
       "baseline_ms": 40.0,
-      "ceiling_ms": 250.0
+      "ceiling_ms": 250.0,
+      "provenance": "Not measured on a GitHub-hosted runner. Carried from #328's estimate; the local release measurement against #355's compiler (see release-baseline.json) is well under it (12.2 ms)."
     },
     "markdown.single_doc_compile": {
       "suite": "MarkdownCompilerBenchmarkTests",
       "baseline_ms": 3.5,
-      "ceiling_ms": 25.0
+      "ceiling_ms": 25.0,
+      "provenance": "Not measured on a GitHub-hosted runner. Carried from #328's estimate; the local release measurement against #355's compiler (see release-baseline.json) is well under it (0.52 ms)."
     },
     "palette.q1_narrowing_2000": {
       "suite": "PaletteSearchBenchmarkTests",
