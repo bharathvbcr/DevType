@@ -329,11 +329,17 @@ PUBLIC_DOC_PATHS: tuple[str, ...] = (
 
 
 def parse_expected_benchmark_suites(run_benchmarks_path: Path) -> set[str]:
-    """Parse expected_suites from Scripts/run-benchmarks.sh."""
+    """Parse the full-tier required suites from Scripts/run-benchmarks.sh.
+
+    The tiered runner names them in `full_suites = {...}` (the published claims come from a
+    full-tier run); a runner without tiers names them in `expected_suites = {...}`.
+    """
     text = run_benchmarks_path.read_text(encoding="utf-8")
-    match = re.search(r"expected_suites\s*=\s*\{(?P<body>[^}]*)\}", text, flags=re.DOTALL)
+    match = re.search(r"^full_suites\s*=\s*\{(?P<body>[^}]*)\}", text, flags=re.DOTALL | re.MULTILINE)
+    if match is None:
+        match = re.search(r"expected_suites\s*=\s*\{(?P<body>[^}]*)\}", text, flags=re.DOTALL)
     if not match:
-        raise ValueError(f"Could not locate expected_suites in {run_benchmarks_path}")
+        raise ValueError(f"Could not locate full_suites or expected_suites in {run_benchmarks_path}")
     suites = set(re.findall(r'"([A-Za-z0-9_]+)"', match.group("body")))
     if not suites:
         raise ValueError(f"Parsed empty expected_suites from {run_benchmarks_path}")

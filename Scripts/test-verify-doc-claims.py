@@ -350,6 +350,37 @@ class DocClaimsTests(unittest.TestCase):
         self.assertTrue(any("MissingSuiteTests" in e for e in errors), errors)
         self.assertTrue(any("missing.metric_key" in e for e in errors), errors)
 
+    def test_benchmark_suite_parity_reads_the_full_tier_of_a_tiered_runner(self):
+        scripts_dir = self.repo / "Scripts"
+        scripts_dir.mkdir(parents=True, exist_ok=True)
+        runner = scripts_dir / "run-benchmarks.sh"
+        runner.write_text(
+            'pr_suites = {\n    "AuditBenchmarkTests",\n}\n'
+            'full_suites = {\n    "AuditBenchmarkTests",\n    "FullOnlySuiteTests",\n}\n'
+            'expected_suites = set(pr_suites if tier == "pr" else full_suites)\n',
+            encoding="utf-8",
+        )
+        self.assertEqual(
+            VERIFY.parse_expected_benchmark_suites(runner),
+            {"AuditBenchmarkTests", "FullOnlySuiteTests"},
+        )
+        self.assertEqual(
+            VERIFY.parse_expected_benchmark_suites(ROOT / "Scripts/run-benchmarks.sh"),
+            {
+                "AuditBenchmarkTests",
+                "ExpansionHotPathBenchmarkTests",
+                "FollowThroughBenchmarkTests",
+                "LocalAITransformBenchmarkTests",
+                "MarkdownCompilerBenchmarkTests",
+                "PaletteSearchBenchmarkTests",
+                "PostPasteActionCoordinatorTests",
+                "SelectionMonitorBenchmarkTests",
+                "SnippetStoreAsyncMutationTests",
+                "TriggerConflictTests",
+                "VoiceStreamingBenchmarkTests",
+            },
+        )
+
     def test_new_retired_claim_patterns_are_rejected(self):
         self.emit_fixture("v1.2.0")
         (self.repo / "README.md").write_text(
