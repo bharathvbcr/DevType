@@ -93,6 +93,8 @@ enum ShortcutReferenceCatalog {
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.manager"), title: loc.s("edit.undo"), keyCaps: ["⌘", "Z"], note: nil),
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.manager"), title: loc.s("edit.redo"), keyCaps: ["⇧", "⌘", "Z"], note: nil),
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.manager"), title: loc.s("manager.bulk.selectAll"), keyCaps: ["⌘", "A"], note: nil),
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.manager"), title: loc.s("manager.group.addSubgroup"), keyCaps: ["⇧", "⌘", "N"], note: nil),
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.manager"), title: loc.s("manager.moveToGroup"), keyCaps: ["⌃", "⌘", "M"], note: nil),
 
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.palette"), title: loc.s("search.hint.navigate"), keyCaps: ["↑", "↓"], note: nil),
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.palette"), title: loc.s("search.hint.expand"), keyCaps: ["↩"], note: nil),

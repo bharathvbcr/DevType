@@ -161,6 +161,8 @@ final class P1UICompletionTests: XCTestCase {
             (loc.s("edit.undo"), ["⌘", "Z"]),
             (loc.s("edit.redo"), ["⇧", "⌘", "Z"]),
             (loc.s("manager.bulk.selectAll"), ["⌘", "A"]),
+            (loc.s("manager.group.addSubgroup"), ["⇧", "⌘", "N"]),
+            (loc.s("manager.moveToGroup"), ["⌃", "⌘", "M"]),
 
             (loc.s("search.hint.navigate"), ["↑", "↓"]),
             (loc.s("search.hint.expand"), ["↩"]),

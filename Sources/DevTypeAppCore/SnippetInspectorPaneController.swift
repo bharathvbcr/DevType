@@ -2,6 +2,68 @@ import AppKit
 import Carbon.HIToolbox
 import ExpanderEngine
 
+/// Non-modal alert banner shown inside `SnippetInspectorPaneController` when the inspected
+/// snippet changes externally while the user has unsaved inline edits.
+final class InspectorConflictBannerView: ThemedSurfaceView, AccessibleAlertBanner {
+    private let messageLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .micro,
+        weight: .medium,
+        color: DevTypeTheme.textPrimary,
+        wrapping: true
+    )
+    let reloadButton = CapsuleButton(title: "", style: .secondary, target: nil, action: nil)
+
+    var focusableBannerControls: [NSView] {
+        isHidden ? [] : [reloadButton]
+    }
+
+    var bannerAnnouncementText: String? {
+        guard !isHidden else { return nil }
+        let text = messageLabel.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? nil : text
+    }
+
+    init(loc: LocalizationManager) {
+        super.init(
+            background: { DevTypeTheme.statusOrange.withAlphaComponent(0.12) },
+            border: { DevTypeTheme.statusOrange.withAlphaComponent(0.38) },
+            borderWidth: 1,
+            cornerRadius: 8
+        )
+        translatesAutoresizingMaskIntoConstraints = false
+        isHidden = true
+
+        let message = loc.s("inspector.externalConflict")
+        messageLabel.stringValue = message
+        messageLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let reloadTitle = loc.s("inspector.reload")
+        reloadButton.title = reloadTitle
+        reloadButton.controlSize = .small
+        reloadButton.setAccessibilityLabel(reloadTitle)
+
+        let conflictStack = NSStackView(views: [messageLabel, reloadButton])
+        conflictStack.orientation = .vertical
+        conflictStack.alignment = .leading
+        conflictStack.spacing = 6
+        conflictStack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(conflictStack)
+
+        NSLayoutConstraint.activate([
+            conflictStack.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+            conflictStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            conflictStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            conflictStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8)
+        ])
+
+        dtApplyAccessibility(role: .group, label: message, isElement: false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+}
+
 /// Third-column inspector for `SnippetManagerViewController`.
 ///
 /// Displays full multi-line snippet bodies, metadata (group, tags, app scope), and a live
@@ -30,6 +92,7 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
     var groupsProvider: (() -> [SnippetGroup])?
 
     private let loc: LocalizationManager
+    private let accessibilityCoordinator: SnippetManagerAccessibilityCoordinator
     private(set) var baselineContext: Context?
     private(set) var editability: SnippetInspectorEditability = .editable
     private(set) var hasExternalConflict = false
@@ -54,14 +117,7 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
     let advancedEditorButton = CapsuleButton(title: "", symbol: "slider.horizontal.3", style: .secondary, target: nil, action: nil)
 
     // External change banner
-    private let externalConflictBanner = ThemedSurfaceView(
-        background: { DevTypeTheme.statusOrange.withAlphaComponent(0.12) },
-        border: { DevTypeTheme.statusOrange.withAlphaComponent(0.38) },
-        borderWidth: 1,
-        cornerRadius: 8
-    )
-    private let externalConflictLabel = DevTypeTheme.makeLabel("", style: .micro, weight: .medium, color: DevTypeTheme.textPrimary, wrapping: true)
-    private let reloadExternalButton = CapsuleButton(title: "", style: .secondary, target: nil, action: nil)
+    let externalConflictBanner: InspectorConflictBannerView
 
     // Read-only notice banner
     private let readOnlyBanner = ThemedSurfaceView(
@@ -84,6 +140,10 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
     private let triggerCaption = DevTypeTheme.makeLabel("", style: .tiny, weight: .bold, color: DevTypeTheme.textTertiary)
     let triggerField = GlassTextField(style: .callout, weight: .semibold, family: .monospaced)
     let triggerErrorLabel = DevTypeTheme.makeLabel("", style: .micro, weight: .medium, color: DevTypeTheme.accentBright, wrapping: true)
+    private lazy var triggerValidationFeedback = InlineValidationFeedback(
+        label: triggerErrorLabel,
+        coordinator: accessibilityCoordinator.announcementCoordinator
+    )
 
     private let bodyCaption = DevTypeTheme.makeLabel("", style: .tiny, weight: .bold, color: DevTypeTheme.textTertiary)
     private let bodyContainer = ThemedSurfaceView(
@@ -99,6 +159,10 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
     /// `undoManager`, and clearing typing history on every load wiped committed snippet edits.
     private let bodyUndoManager = UndoManager()
     let bodyErrorLabel = DevTypeTheme.makeLabel("", style: .micro, weight: .medium, color: DevTypeTheme.accentBright, wrapping: true)
+    private lazy var bodyValidationFeedback = InlineValidationFeedback(
+        label: bodyErrorLabel,
+        coordinator: accessibilityCoordinator.announcementCoordinator
+    )
 
     // Secret masked placeholder
     private let secretCard = ThemedSurfaceView(
@@ -154,7 +218,7 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
 
     var keyLoopControls: [NSView] {
         guard let baseline = baselineContext else { return [] }
-        var views: [NSView] = []
+        var views: [NSView] = externalConflictBanner.focusableBannerControls
         if editability.isEditable {
             views.append(titleField)
             views.append(triggerField)
@@ -168,8 +232,13 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         return views
     }
 
-    init(loc: LocalizationManager = .shared) {
+    init(
+        loc: LocalizationManager = .shared,
+        accessibilityCoordinator: SnippetManagerAccessibilityCoordinator = SnippetManagerAccessibilityCoordinator()
+    ) {
         self.loc = loc
+        self.accessibilityCoordinator = accessibilityCoordinator
+        self.externalConflictBanner = InspectorConflictBannerView(loc: loc)
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -267,26 +336,8 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         actionRow.translatesAutoresizingMaskIntoConstraints = false
 
         // External conflict banner
-        externalConflictBanner.translatesAutoresizingMaskIntoConstraints = false
-        externalConflictBanner.isHidden = true
-        externalConflictLabel.stringValue = loc.s("inspector.externalConflict")
-        externalConflictLabel.translatesAutoresizingMaskIntoConstraints = false
-        reloadExternalButton.title = loc.s("inspector.reload")
-        reloadExternalButton.controlSize = .small
-        reloadExternalButton.target = self
-        reloadExternalButton.action = #selector(reloadExternalTapped)
-        let conflictStack = NSStackView(views: [externalConflictLabel, reloadExternalButton])
-        conflictStack.orientation = .vertical
-        conflictStack.alignment = .leading
-        conflictStack.spacing = 6
-        conflictStack.translatesAutoresizingMaskIntoConstraints = false
-        externalConflictBanner.addSubview(conflictStack)
-        NSLayoutConstraint.activate([
-            conflictStack.topAnchor.constraint(equalTo: externalConflictBanner.topAnchor, constant: 8),
-            conflictStack.leadingAnchor.constraint(equalTo: externalConflictBanner.leadingAnchor, constant: 10),
-            conflictStack.trailingAnchor.constraint(equalTo: externalConflictBanner.trailingAnchor, constant: -10),
-            conflictStack.bottomAnchor.constraint(equalTo: externalConflictBanner.bottomAnchor, constant: -8)
-        ])
+        externalConflictBanner.reloadButton.target = self
+        externalConflictBanner.reloadButton.action = #selector(reloadExternalTapped)
 
         // Read-only notice banner
         readOnlyBanner.translatesAutoresizingMaskIntoConstraints = false
@@ -519,6 +570,7 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         case .empty:
             baselineContext = nil
             hasExternalConflict = false
+            setExternalConflictBannerVisible(false)
             currentImagePath = ""
             contentScroll.isHidden = true
             emptyContainer.isHidden = false
@@ -527,6 +579,7 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         case .multiple(let count):
             baselineContext = nil
             hasExternalConflict = false
+            setExternalConflictBannerVisible(false)
             currentImagePath = ""
             contentScroll.isHidden = true
             emptyContainer.isHidden = false
@@ -551,7 +604,7 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         if hasUnsavedChanges {
             if existing.snippet != context.snippet {
                 hasExternalConflict = true
-                externalConflictBanner.isHidden = false
+                setExternalConflictBannerVisible(true)
             }
             groupBadge.update(text: context.groupName, tint: DevTypeTheme.accent)
             return
@@ -587,7 +640,7 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         guard let existing = baselineContext, existing.snippet.id == updated.id else { return }
         baselineContext = Context(snippet: updated, groupName: existing.groupName, groupID: existing.groupID)
         hasExternalConflict = false
-        externalConflictBanner.isHidden = true
+        setExternalConflictBannerVisible(false)
         updateDirtyAndValidationUI()
     }
 
@@ -604,7 +657,7 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
 
         baselineContext = context
         hasExternalConflict = false
-        externalConflictBanner.isHidden = true
+        setExternalConflictBannerVisible(false)
 
         let snippet = context.snippet
         editability = SnippetInspectorPolicy.editability(for: snippet)
@@ -720,6 +773,16 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         macroPreviewLabel.stringValue = rendered.isEmpty ? loc.s("inspector.preview.empty") : rendered
     }
 
+    private func setExternalConflictBannerVisible(_ visible: Bool) {
+        let wasHidden = externalConflictBanner.isHidden
+        externalConflictBanner.isHidden = !visible
+        externalConflictBanner.dtSetAccessibilityElement(visible)
+        accessibilityCoordinator.syncAlertBanner(externalConflictBanner)
+        if wasHidden != externalConflictBanner.isHidden {
+            onDraftStateChanged?()
+        }
+    }
+
     private func updateDirtyAndValidationUI() {
         let dirty = hasUnsavedChanges
         dirtyBadge.isHidden = !dirty
@@ -727,26 +790,32 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         revertButton.isHidden = !dirty
 
         guard editability.isEditable, dirty, let validation = validateCurrentDraft() else {
-            triggerErrorLabel.isHidden = true
-            bodyErrorLabel.isHidden = true
+            triggerValidationFeedback.clear()
+            bodyValidationFeedback.clear()
             bodyContainer.borderColorProvider = { DevTypeTheme.hairline }
             saveButton.isEnabled = false
             return
         }
 
         if let triggerError = validation.triggerErrorMessage(loc: loc) {
-            triggerErrorLabel.stringValue = triggerError
-            triggerErrorLabel.isHidden = false
+            triggerValidationFeedback.showError(
+                triggerError,
+                textColor: DevTypeTheme.accentBright,
+                announce: false
+            )
         } else {
-            triggerErrorLabel.isHidden = true
+            triggerValidationFeedback.clear()
         }
 
         if let bodyError = validation.bodyErrorMessage(loc: loc) {
-            bodyErrorLabel.stringValue = bodyError
-            bodyErrorLabel.isHidden = false
+            bodyValidationFeedback.showError(
+                bodyError,
+                textColor: DevTypeTheme.accentBright,
+                announce: false
+            )
             bodyContainer.borderColorProvider = { DevTypeTheme.accentBright.withAlphaComponent(0.70) }
         } else {
-            bodyErrorLabel.isHidden = true
+            bodyValidationFeedback.clear()
             bodyContainer.borderColorProvider = { DevTypeTheme.hairline }
         }
 
@@ -758,9 +827,25 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
     @objc func saveTapped() {
         guard let (original, updated) = pendingValidCommit() else {
             updateDirtyAndValidationUI()
+            announceAndFocusFirstValidationFailure()
             return
         }
         onRequestSave?(original, updated, nil)
+    }
+
+    private func announceAndFocusFirstValidationFailure() {
+        guard editability.isEditable, hasUnsavedChanges, let validation = validateCurrentDraft() else {
+            return
+        }
+        if let triggerError = validation.triggerErrorMessage(loc: loc) {
+            accessibilityCoordinator.announceValidationError(triggerError)
+            view.window?.makeFirstResponder(triggerField)
+            return
+        }
+        if let bodyError = validation.bodyErrorMessage(loc: loc) {
+            accessibilityCoordinator.announceValidationError(bodyError)
+            view.window?.makeFirstResponder(bodyTextView)
+        }
     }
 
     @objc private func revertTapped() {

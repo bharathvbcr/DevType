@@ -407,3 +407,12 @@
 "ax.editor.script.approve" = "Approve script command";
 "ax.editor.script.revoke" = "Revoke script approval";
 "ax.editor.script.testRun" = "Test run approved script macro";
+
+/* Snippet Manager Accessibility Coordinator */
+"ax.sidebar.smartView" = "%@ smart view";
+"ax.sidebar.tag" = "Tag %@";
+"ax.announce.inspector.shown" = "Inspector shown";
+"ax.announce.inspector.hidden" = "Inspector hidden";
+"ax.announce.manager.mutationCommitted" = "%@ completed";
+"ax.announce.manager.undone" = "Undid %@";
+"ax.announce.manager.redone" = "Redid %@";

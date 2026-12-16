@@ -71,6 +71,10 @@ final class SnippetManagerViewController:
     /// duplication is rejected, refused or fails. Without it, compensation would look for the
     /// staged name in the process-global attachment directory the override deliberately avoids.
     var deleteStagedImageOverride: ((String) -> Bool)?
+    /// Test seam for intercepting `Add Subgroup` (`⇧⌘N`) without presenting a modal sheet.
+    var presentAddSubgroupOverrideForTesting: ((UUID) -> Void)?
+    /// Test seam for intercepting `Move to Group` (`⌃⌘M`) menu pop-up without blocking the run loop.
+    var presentMoveToGroupMenuOverrideForTesting: ((NSMenu, NSPoint, NSView) -> Void)?
 
     var groupOutline = KeyCommandOutlineView()
     var groupScroll = NSScrollView()
@@ -80,6 +84,10 @@ final class SnippetManagerViewController:
     var searchFieldHandoff: SearchFieldTableHandoffDelegate?
     let listErgonomics = ManagerListErgonomics()
     let focusManager = WindowFocusManager()
+    lazy var accessibilityCoordinator = SnippetManagerAccessibilityCoordinator(
+        announcementCoordinator: listErgonomics.announcementCoordinator,
+        localization: loc
+    )
     var announcementCoordinator: VoiceOverAnnouncementCoordinator { listErgonomics.announcementCoordinator }
     var hasCompletedInitialLoad = false
     var pendingMutationSelectionClamp = false
@@ -162,7 +170,10 @@ final class SnippetManagerViewController:
 
     // Inline Inspector (third column)
     let inspectorCard = GlassCardView(tint: DevTypeTheme.accent.withAlphaComponent(0.05))
-    lazy var inspectorController = SnippetInspectorPaneController(loc: loc)
+    lazy var inspectorController = SnippetInspectorPaneController(
+        loc: loc,
+        accessibilityCoordinator: accessibilityCoordinator
+    )
     var userWantsInspectorVisible: Bool
     private(set) var isInspectorCurrentlyVisible = false
     var inspectorToggleButton: GlassIconButton?
@@ -263,6 +274,12 @@ final class SnippetManagerViewController:
             if KeyboardNavigation.isNewItemShortcut(event) {
                 self.addSnippet()
                 return true
+            }
+            if KeyboardNavigation.isAddSubgroupShortcut(event) {
+                return self.performAddSubgroupCommand()
+            }
+            if KeyboardNavigation.isMoveToGroupShortcut(event) {
+                return self.presentMoveToGroupMenuForSelection()
             }
             let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
             if flags == [.option, .command],

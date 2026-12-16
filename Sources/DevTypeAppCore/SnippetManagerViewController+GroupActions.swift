@@ -17,9 +17,19 @@ extension SnippetManagerViewController {
     }
 
     @objc private func addSubgroup() {
+        _ = performAddSubgroupCommand()
+    }
+
+    @discardableResult
+    func performAddSubgroupCommand() -> Bool {
         guard let parent = group(atOutlineRow: groupOutline.selectedRow),
-              groupTree.canAddChild(to: parent.id) else { return }
+              groupTree.canAddChild(to: parent.id) else { return false }
+        if let override = presentAddSubgroupOverrideForTesting {
+            override(parent.id)
+            return true
+        }
         presentAddGroup(parentID: parent.id)
+        return true
     }
 
     private func presentAddGroup(parentID: UUID?) {
@@ -325,9 +335,11 @@ extension SnippetManagerViewController {
     }
 
     private func buildGroupContextMenu(_ menu: NSMenu) {
-        let row = groupOutline.clickedRow
+        let row = groupOutline.clickedRow >= 0 ? groupOutline.clickedRow : groupOutline.selectedRow
         guard let group = group(atOutlineRow: row) else { return }
-        groupOutline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        if groupOutline.selectedRow != row {
+            groupOutline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        }
 
         // §5.4: every item used to carry `keyEquivalent: ""`, so these were
         // right-click only. The equivalents shown here double as discoverability
@@ -351,8 +363,9 @@ extension SnippetManagerViewController {
             let addSub = NSMenuItem(
                 title: loc.s("manager.group.addSubgroup"),
                 action: #selector(addSubgroup),
-                keyEquivalent: ""
+                keyEquivalent: "n"
             )
+            addSub.keyEquivalentModifierMask = [.shift, .command]
             addSub.target = self
             addSub.image = DevTypeTheme.menuIcon("folder.badge.plus")
             items.append(addSub)
@@ -374,7 +387,7 @@ extension SnippetManagerViewController {
 
     // MARK: - §5.4 Keyboard handling
 
-    /// Delete removes, Return edits, ⌘D duplicates, Space toggles enabled.
+    /// Delete removes, Return edits, ⌘D duplicates, ⌃⌘M moves to group, Space toggles enabled.
     /// Returns true when the event was consumed.
     func handleSnippetKeyDown(_ event: NSEvent) -> Bool {
         let hasSelection = tableView.selectedRow >= 0 && tableView.selectedRow < snippets.count
@@ -382,6 +395,9 @@ extension SnippetManagerViewController {
         if KeyboardNavigation.isSelectAllShortcut(event) {
             selectAllSnippets()
             return true
+        }
+        if KeyboardNavigation.isMoveToGroupShortcut(event) {
+            return presentMoveToGroupMenuForSelection()
         }
         if KeyboardNavigation.isDuplicateShortcut(event) {
             guard hasSelection else { return true }
@@ -419,8 +435,11 @@ extension SnippetManagerViewController {
         return false
     }
 
-    /// Return edits the group, Delete removes it, Space toggles it.
+    /// ⇧⌘N adds a subgroup, Return edits the group, Delete removes it, Space toggles it.
     func handleGroupKeyDown(_ event: NSEvent) -> Bool {
+        if KeyboardNavigation.isAddSubgroupShortcut(event) {
+            return performAddSubgroupCommand()
+        }
         guard KeyboardNavigation.hasNoChordModifiers(event) else { return false }
         guard group(atOutlineRow: groupOutline.selectedRow) != nil else { return false }
         if KeyboardNavigation.isDeleteKey(event) {
@@ -468,10 +487,64 @@ extension SnippetManagerViewController {
         }
     }
 
+    func buildMoveToGroupMenu(for selectedRows: IndexSet) -> NSMenu? {
+        let validRows = selectedRows.filter { $0 >= 0 && $0 < snippets.count }
+        guard !validRows.isEmpty else { return nil }
+        let isMultiSelection = validRows.count > 1
+        let currentGroupID: UUID? = isMultiSelection
+            ? nil
+            : groupIndex(for: snippets[validRows[0]].id).map { groups[$0.0].id }
+        let destinations = groupTree.flattenedGroupsWithDepth().filter { $0.group.id != currentGroupID }
+        guard !destinations.isEmpty else { return nil }
+
+        let menu = NSMenu()
+        for entry in destinations {
+            let prefix = entry.depth > 1 ? String(repeating: "  ", count: entry.depth - 1) + "↳ " : ""
+            let item: NSMenuItem
+            if isMultiSelection {
+                item = NSMenuItem(
+                    title: prefix + entry.group.name,
+                    action: #selector(confirmBulkMove(_:)),
+                    keyEquivalent: ""
+                )
+                item.representedObject = entry.group.id
+            } else {
+                item = NSMenuItem(
+                    title: prefix + entry.group.name,
+                    action: #selector(moveSelectedSnippetToGroup(_:)),
+                    keyEquivalent: ""
+                )
+                item.representedObject = entry.group.id.uuidString
+            }
+            item.target = self
+            item.image = DevTypeTheme.menuIcon(entry.group.symbol)
+            menu.addItem(item)
+        }
+        return menu
+    }
+
+    @discardableResult
+    func presentMoveToGroupMenuForSelection() -> Bool {
+        flushPendingFilter()
+        let selectedRows = tableView.selectedRowIndexes
+        guard let menu = buildMoveToGroupMenu(for: selectedRows),
+              let anchorRow = selectedRows.first else { return false }
+        let rowRect = tableView.rect(ofRow: anchorRow)
+        let anchorPoint = NSPoint(x: max(12, rowRect.minX + 12), y: rowRect.maxY)
+        if let override = presentMoveToGroupMenuOverrideForTesting {
+            override(menu, anchorPoint, tableView)
+            return true
+        }
+        menu.popUp(positioning: nil, at: anchorPoint, in: tableView)
+        return true
+    }
+
     private func buildSnippetContextMenu(_ menu: NSMenu) {
-        let row = tableView.clickedRow
+        let row = tableView.clickedRow >= 0 ? tableView.clickedRow : tableView.selectedRow
         guard row >= 0, row < snippets.count else { return }
-        tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        if !tableView.selectedRowIndexes.contains(row) {
+            tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        }
         let snippet = snippets[row]
 
         // §5.4: real key equivalents. Delete deletes, Return edits, ⌘D duplicates
@@ -510,24 +583,10 @@ extension SnippetManagerViewController {
         var items: [NSMenuItem] = [edit, pin, duplicate]
 
         // "Move to Group" submenu listing every other group in tree order.
-        let currentGroupID = groupIndex(for: snippet.id).map { groups[$0.0].id }
-        let destinations = groupTree.flattenedGroupsWithDepth().filter { $0.group.id != currentGroupID }
-        if !destinations.isEmpty {
-            let move = NSMenuItem(title: loc.s("manager.moveToGroup"), action: nil, keyEquivalent: "")
+        if let submenu = buildMoveToGroupMenu(for: IndexSet(integer: row)) {
+            let move = NSMenuItem(title: loc.s("manager.moveToGroup"), action: nil, keyEquivalent: "m")
+            move.keyEquivalentModifierMask = [.control, .command]
             move.image = DevTypeTheme.menuIcon("folder")
-            let submenu = NSMenu()
-            for entry in destinations {
-                let prefix = entry.depth > 1 ? String(repeating: "  ", count: entry.depth - 1) + "↳ " : ""
-                let item = NSMenuItem(
-                    title: prefix + entry.group.name,
-                    action: #selector(moveSelectedSnippetToGroup(_:)),
-                    keyEquivalent: ""
-                )
-                item.target = self
-                item.representedObject = entry.group.id.uuidString
-                item.image = DevTypeTheme.menuIcon(entry.group.symbol)
-                submenu.addItem(item)
-            }
             move.submenu = submenu
             items.append(move)
         }

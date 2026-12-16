@@ -398,3 +398,12 @@
 "ax.editor.script.approve" = "スクリプトコマンドを承認";
 "ax.editor.script.revoke" = "スクリプトの承認を取り消す";
 "ax.editor.script.testRun" = "承認済みスクリプトマクロをテスト実行";
+
+/* Snippet Manager Accessibility Coordinator */
+"ax.sidebar.smartView" = "スマートビュー: %@";
+"ax.sidebar.tag" = "タグ %@";
+"ax.announce.inspector.shown" = "インスペクタを表示しました";
+"ax.announce.inspector.hidden" = "インスペクタを非表示にしました";
+"ax.announce.manager.mutationCommitted" = "%@を完了しました";
+"ax.announce.manager.undone" = "%@を取り消しました";
+"ax.announce.manager.redone" = "%@をやり直しました";
