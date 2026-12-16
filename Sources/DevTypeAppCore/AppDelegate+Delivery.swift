@@ -286,6 +286,25 @@ extension AppDelegate {
         }
     }
 
+    /// A concealed selection (a password field, a password manager's copy picked up by the
+    /// brokered-copy fallback) is never substituted into a selection variable: the expansion is
+    /// refused with the message the New Snippet from Selection hotkey shows. `nil` lets the
+    /// expansion proceed. Pure for tests.
+    static func searchSelectionRefusal(
+        referencesSelection: Bool,
+        selection: SelectionReader.Outcome?
+    ) -> SelectionReader.Failure? {
+        guard referencesSelection, let selection else { return nil }
+        switch selection {
+        case .selection(let result):
+            return result.clipboardPrivacyMarkers.isConcealed ? .concealedSelection : nil
+        case .failure(.concealedSelection):
+            return .concealedSelection
+        case .failure:
+            return nil
+        }
+    }
+
     private func finishSearchExpansion(
         snippet: SnippetModel,
         sourceApp: NSRunningApplication?,
@@ -294,6 +313,10 @@ extension AppDelegate {
         referencesSelection: Bool,
         selection: SelectionReader.Outcome?
     ) {
+        if let refusal = Self.searchSelectionRefusal(referencesSelection: referencesSelection, selection: selection) {
+            feedbackCoordinator.presentErrorToast(refusal.message(loc: loc))
+            return
+        }
         let capturedSelection: SelectionReader.Result?
         if case .selection(let result) = selection {
             capturedSelection = result

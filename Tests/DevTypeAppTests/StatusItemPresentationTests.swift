@@ -638,6 +638,29 @@ final class StatusItemPresentationTests: XCTestCase {
         XCTAssertEqual(drafts.last?.replacementText, "hunter2")
     }
 
+    /// Inline Search must not substitute a concealed selection into %selection / {{selection}}.
+    @MainActor
+    func testSearchExpansionRefusesAConcealedSelection() {
+        let concealed = SelectionReader.Result(
+            text: "s3cr3t", bundleID: "com.apple.Notes", isWeakAX: true,
+            clipboardPrivacyMarkers: [.concealed]
+        )
+        let plain = SelectionReader.Result(text: "hello", bundleID: "com.apple.Notes", isWeakAX: false)
+
+        XCTAssertEqual(
+            AppDelegate.searchSelectionRefusal(referencesSelection: true, selection: .selection(concealed)),
+            .concealedSelection
+        )
+        XCTAssertEqual(
+            AppDelegate.searchSelectionRefusal(referencesSelection: true, selection: .failure(.concealedSelection)),
+            .concealedSelection
+        )
+        XCTAssertNil(AppDelegate.searchSelectionRefusal(referencesSelection: true, selection: .selection(plain)))
+        XCTAssertNil(AppDelegate.searchSelectionRefusal(referencesSelection: true, selection: .failure(.emptySelection)))
+        // A snippet that never names the selection is unaffected by what was selected.
+        XCTAssertNil(AppDelegate.searchSelectionRefusal(referencesSelection: false, selection: .selection(concealed)))
+    }
+
     @MainActor
     func testSnippetCaptureAndEditLastHandlersHandleEmptyConcealedDeletedAndValidInputs() {
         _ = NSApplication.shared
