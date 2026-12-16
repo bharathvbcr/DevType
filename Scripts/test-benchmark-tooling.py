@@ -375,14 +375,17 @@ class BenchmarkBaselineCheckerTests(unittest.TestCase):
 
 
 class HostedBenchmarkJobTests(unittest.TestCase):
-    def test_hosted_jobs_enforce_blocking_two_tier_pr_and_full_gates(self) -> None:
+    def test_hosted_jobs_run_two_tier_pr_and_full_gates_advisory_until_calibrated(self) -> None:
+        # Both hosted jobs stay advisory (continue-on-error: true) until
+        # calibrate-benchmarks.yml lands recorded hosted measurements; docs/benchmarks/README.md
+        # says so, and verify-doc-claims.py holds the two in step.
         ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
 
         pr_body = ci.split("\n  benchmark-pr:\n", 1)[1].split("\n  benchmark:\n", 1)[0]
         pr_header = pr_body.split("\n    steps:\n", 1)[0]
         self.assertIn("runs-on: macos-26", pr_header)
         self.assertIn("timeout-minutes: 15", pr_header)
-        self.assertNotIn("continue-on-error: true", pr_body)
+        self.assertIn("continue-on-error: true", pr_header)
         self.assertIn("if: github.event_name == 'pull_request'", pr_header)
         self.assertNotIn("run-benchmarks", pr_header)
         self.assertIn("uses: ./.github/actions/swift-build-cache", pr_body)
@@ -394,7 +397,7 @@ class HostedBenchmarkJobTests(unittest.TestCase):
         full_body = ci.split("\n  benchmark:\n", 1)[1].split("\n  markdown-eval:\n", 1)[0]
         full_header = full_body.split("\n    steps:\n", 1)[0]
         self.assertIn("runs-on: macos-26", full_header)
-        self.assertNotIn("continue-on-error: true", full_body)
+        self.assertIn("continue-on-error: true", full_header)
         self.assertIn("github.event_name == 'workflow_call'", full_header)
         self.assertIn("github.event_name == 'workflow_dispatch'", full_header)
         self.assertIn("(github.event_name == 'push' && github.ref == 'refs/heads/main')", full_header)

@@ -155,9 +155,13 @@ jobs:
     name: Release benchmarks (macOS 26, PR fast gate)
     runs-on: macos-26
     timeout-minutes: 15
-    # Blocking fast hot-path release gate on every pull request (no label required).
-    # Compiles DevTypeBenchmarkTests in pure release mode without -DDEBUG and applies
-    # a bounded single retry for individual failing metrics to filter runner jitter.
+    # Fast hot-path release gate on every pull request (no label required). Compiles
+    # DevTypeBenchmarkTests in pure release mode without -DDEBUG and applies a bounded single
+    # retry for individual failing metrics to filter runner jitter.
+    # Advisory until .github/workflows/calibrate-benchmarks.yml has landed recorded hosted
+    # macos-26 measurements in docs/benchmarks/hosted-macos-26-baseline.json: the report and
+    # step summary publish, but a failure does not fail the workflow.
+    continue-on-error: true
     if: github.event_name == 'pull_request'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -193,8 +197,12 @@ jobs:
     name: Release benchmarks (macOS 26, full gate)
     runs-on: macos-26
     timeout-minutes: 30
-    # Blocking full 10-suite release benchmark gate on main pushes, release workflow_call,
-    # manual dispatch, and pull requests carrying the run-benchmarks label.
+    # Full 11-suite release benchmark gate on main pushes, release workflow_call, manual
+    # dispatch, and pull requests carrying the run-benchmarks label. Advisory (like
+    # benchmark-pr) until calibrate-benchmarks.yml has landed recorded hosted measurements;
+    # release.yml calls this workflow, so failing here would also hold releases. The blocking
+    # gate meanwhile is DEVTYPE_BENCH=1 ./Scripts/ci-local.sh against release-baseline.json.
+    continue-on-error: true
     if: >-
       github.event_name == 'workflow_call' ||
       github.event_name == 'workflow_dispatch' ||

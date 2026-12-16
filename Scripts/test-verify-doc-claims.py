@@ -440,13 +440,16 @@ class DocClaimsTests(unittest.TestCase):
         continue_on_error: bool = False,
         label_gate_pr: bool = False,
         unmeasured_provenance: bool = False,
+        advisory_readme: bool = False,
     ) -> None:
         (self.repo / "docs/benchmarks").mkdir(parents=True, exist_ok=True)
         (self.repo / ".github/workflows").mkdir(parents=True, exist_ok=True)
-        (self.repo / "docs/benchmarks/README.md").write_text(
-            "# Benchmarks\n\nTier 1 enforces a blocking headless gate on pull_request and push to main.\n",
-            encoding="utf-8",
+        readme = (
+            "# Benchmarks\n\nThe hosted Tier 1 jobs are advisory until calibration lands.\n"
+            if advisory_readme
+            else "# Benchmarks\n\nTier 1 enforces a blocking headless gate on pull_request and push to main.\n"
         )
+        (self.repo / "docs/benchmarks/README.md").write_text(readme, encoding="utf-8")
         pr_if = (
             "(github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-benchmarks'))"
             if label_gate_pr
@@ -498,6 +501,33 @@ class DocClaimsTests(unittest.TestCase):
         self.emit_fixture("v1.2.0")
         self._write_benchmark_parity_fixture()
         self.assertEqual(VERIFY.verify_repo(self.repo, release_tag="v1.2.0"), [])
+
+    def test_advisory_benchmark_docs_require_continue_on_error_on_every_benchmark_job(self):
+        self.emit_fixture("v1.2.0")
+
+        self._write_benchmark_parity_fixture(advisory_readme=True, continue_on_error=True)
+        ci_path = self.repo / ".github/workflows/ci.yml"
+        ci_path.write_text(
+            ci_path.read_text(encoding="utf-8").replace(
+                "  benchmark:\n    runs-on: macos-26\n",
+                "  benchmark:\n    runs-on: macos-26\n    continue-on-error: true\n",
+            ),
+            encoding="utf-8",
+        )
+        self.assertEqual(VERIFY.verify_repo(self.repo, release_tag="v1.2.0"), [])
+
+        self._write_benchmark_parity_fixture(advisory_readme=True, continue_on_error=True)
+        errors = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+        self.assertTrue(
+            any("'benchmark' lacks continue-on-error: true" in e for e in errors), errors
+        )
+        self.assertFalse(any("'benchmark-pr'" in e for e in errors), errors)
+
+        self._write_benchmark_parity_fixture(
+            advisory_readme=True, continue_on_error=True, unmeasured_provenance=True
+        )
+        errors = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+        self.assertTrue(any("unmeasured/debug provenance" in e for e in errors), errors)
 
     def test_benchmark_ci_parity_rejects_continue_on_error_label_gate_and_unmeasured_baseline(self):
         self.emit_fixture("v1.2.0")

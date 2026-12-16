@@ -587,7 +587,12 @@ def verify_benchmark_ci_parity(repo_root: Path) -> list[str]:
 
     readme_text = readme_path.read_text(encoding="utf-8")
     claims_blocking = bool(re.search(r"\bblocking\b", readme_text, re.IGNORECASE))
-    if not claims_blocking:
+    # Until hosted calibration lands, the page documents the hosted jobs as advisory; CI must
+    # then say the same thing (continue-on-error: true on every benchmark job).
+    claims_advisory = not claims_blocking and bool(
+        re.search(r"\badvisory\b", readme_text, re.IGNORECASE)
+    )
+    if not claims_blocking and not claims_advisory:
         return []
 
     ci_text = ci_path.read_text(encoding="utf-8")
@@ -597,10 +602,28 @@ def verify_benchmark_ci_parity(repo_root: Path) -> list[str]:
     }
     errors: list[str] = []
     if not benchmark_jobs:
+        mode = "blocking" if claims_blocking else "advisory"
         errors.append(
-            f"{BENCHMARK_README_REL} claims blocking benchmark enforcement, "
+            f"{BENCHMARK_README_REL} claims {mode} benchmark enforcement, "
             f"but {CI_WORKFLOW_REL} defines no benchmark job"
         )
+        return errors
+
+    if claims_advisory:
+        referenced_advisory: set[str] = set()
+        for job_name, info in sorted(benchmark_jobs.items()):
+            if not re.search(r"^\s*continue-on-error:\s*true\b", info["header"], re.MULTILINE):
+                errors.append(
+                    f"{CI_WORKFLOW_REL} job '{job_name}' lacks continue-on-error: true, "
+                    f"contradicting the advisory status documented in {BENCHMARK_README_REL}"
+                )
+            for match in re.finditer(r"--baseline\s+([^\s'\"\\]+)", info["body"]):
+                referenced_advisory.add(match.group(1))
+        for baseline_rel in sorted(referenced_advisory):
+            errors.extend(_verify_baseline_provenance(repo_root, baseline_rel))
+        release_baseline_rel = "docs/benchmarks/release-baseline.json"
+        if (repo_root / release_baseline_rel).is_file():
+            errors.extend(_verify_baseline_provenance(repo_root, release_baseline_rel))
         return errors
 
     has_unlabeled_pr_job = False
