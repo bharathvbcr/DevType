@@ -214,7 +214,7 @@ final class SecretProtectionPopoverController: NSViewController {
     }
 
     @objc private func lockNowTapped() {
-        biometricGate.invalidate()
+        SecretVaultOperationCoordinator.lockSecretsNow(gate: biometricGate)
         onDismiss(false)
     }
 

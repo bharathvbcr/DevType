@@ -144,7 +144,7 @@ extension AppDelegate {
     }
 
     @objc func lockSecretsNow(_ sender: Any?) {
-        secretVaultOperationCoordinator.biometricGate.invalidate()
+        SecretVaultOperationCoordinator.lockSecretsNow(gate: secretVaultOperationCoordinator.biometricGate)
         rebuildSecretsMenu()
     }
 

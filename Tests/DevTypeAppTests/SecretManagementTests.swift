@@ -32,6 +32,32 @@ final class SecretManagementTests: XCTestCase {
         _ = NSApplication.shared
     }
 
+    /// A temporary `.devtype` package whose `secrets.syncvault` is unlocked in this session, for
+    /// asserting that Lock Now also forgets cached sync-vault passphrases.
+    private func unlockedSyncVaultPackage(defaults: UserDefaults) throws -> URL {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let pkg = LibraryPackage.packageURL(in: directory)
+        try LibraryPackage.ensurePackageStructure(at: pkg)
+        let secretStore = SecretStore(backing: InMemorySecretBackingStore())
+        let snippetStore = SnippetStore(
+            location: .init(fileURL: LibraryPackage.snippetsFileURL(in: pkg), expectsExistingLibrary: false),
+            deviceDefaults: defaults,
+            localSupportDirectory: directory,
+            watcherFactory: { _ in nil },
+            secretStore: secretStore
+        )
+        _ = try SecretSyncVault.enableSync(
+            in: pkg,
+            passphrase: "lock-now-sync-passphrase",
+            snippetStore: snippetStore,
+            secretStore: secretStore,
+            iterations: SecretSyncVault.minimumIterations
+        )
+        XCTAssertTrue(SecretSyncVault.isUnlocked(for: pkg))
+        return pkg
+    }
+
     private func store(secrets: [SecretModel] = [], snippets: [SnippetModel] = []) throws -> SnippetStore {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -1882,8 +1908,11 @@ final class SecretManagementTests: XCTestCase {
             ]
         )
 
+        let syncPackage = try unlockedSyncVaultPackage(defaults: defaults)
+        defer { SecretSyncVault.lock(packageURL: syncPackage) }
         unlockedPopover.lockNowButtonForTesting.performClick(nil)
         XCTAssertEqual(gate.lockState(defaults: defaults), .locked)
+        XCTAssertFalse(SecretSyncVault.isUnlocked(for: syncPackage), "Lock Now must also lock secrets.syncvault")
         XCTAssertNil(manager.protectionPopoverControllerForTesting)
         XCTAssertEqual(manager.lockStatusTextForTesting, loc.s("secrets.lockStatus.required", "Touch ID"))
         XCTAssertTrue(announced.contains(loc.s("secrets.ax.vaultLocked")))
@@ -1962,9 +1991,12 @@ final class SecretManagementTests: XCTestCase {
         gate.authorize(reason: "copy") { _ in }
         XCTAssertTrue(submenu.items.contains { $0.title == lockTitle })
 
-        // Selecting Lock Secrets Now invalidates immediately and removes the item.
+        // Selecting Lock Secrets Now invalidates immediately, locks the sync vault, and removes the item.
+        let syncPackage = try unlockedSyncVaultPackage(defaults: defaults)
+        defer { SecretSyncVault.lock(packageURL: syncPackage) }
         delegate.lockSecretsNow(nil)
         XCTAssertEqual(gate.lockState(defaults: defaults), .locked)
+        XCTAssertFalse(SecretSyncVault.isUnlocked(for: syncPackage), "Lock Secrets Now must also lock secrets.syncvault")
         XCTAssertFalse(submenu.items.contains { $0.title == lockTitle })
 
         // Reuse-window expiry also refreshes the submenu automatically.

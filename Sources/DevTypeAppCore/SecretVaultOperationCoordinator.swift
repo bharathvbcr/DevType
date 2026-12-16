@@ -549,6 +549,15 @@ final class SecretVaultOperationCoordinator {
         return true
     }
 
+    /// The one "Lock Now" action behind the Secrets window's protection popover and the status
+    /// menu's Lock Secrets Now: retires the biometric reuse window and forgets every cached
+    /// `secrets.syncvault` passphrase, so the next secret read and the next vault sync both
+    /// have to authenticate again.
+    static func lockSecretsNow(gate: BiometricGate) {
+        gate.invalidate()
+        SecretSyncVault.lock()
+    }
+
     private func synchronizeAfterVaultMutation() {
         vaultMonitor.refresh()
         onReload?()
