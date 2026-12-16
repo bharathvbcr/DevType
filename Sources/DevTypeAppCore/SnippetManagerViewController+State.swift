@@ -576,6 +576,7 @@ extension SnippetManagerViewController {
 
     private func applyInspectorUserPreference(_ visible: Bool) {
         let wasVisible = isInspectorCurrentlyVisible
+        isInspectorPopoverDismissedTransiently = false
         userWantsInspectorVisible = visible
         SnippetInspectorLayoutPolicy.savePersistedVisibility(visible)
         updateInspectorLayoutForCurrentWidth()
@@ -599,10 +600,15 @@ extension SnippetManagerViewController {
     func updateInspectorLayoutForCurrentWidth() {
         guard !isTransitioningInspectorHost else { return }
         let width = currentLayoutWidth()
-        let targetMode = SnippetInspectorLayoutPolicy.presentationMode(
+        var targetMode = SnippetInspectorLayoutPolicy.presentationMode(
             userWantsVisible: userWantsInspectorVisible,
             windowWidth: width
         )
+        if targetMode != .popover {
+            isInspectorPopoverDismissedTransiently = false
+        } else if isInspectorPopoverDismissedTransiently {
+            targetMode = .hidden
+        }
         let previousDocked = isInspectorDocked
         let previousPopover = isInspectorPopoverShown
         let wasVisible = isInspectorCurrentlyVisible
@@ -795,11 +801,17 @@ extension SnippetManagerViewController {
         }
         attachInspectorToCard()
         inspectorController.stopSpeechPlayback()
+        let wasVisible = isInspectorCurrentlyVisible
         setInspectorHostingState(docked: false, popoverShown: false)
-        userWantsInspectorVisible = false
-        SnippetInspectorLayoutPolicy.savePersistedVisibility(false)
+        // Explicit dismissals (toggle, Escape) go through applyInspectorUserPreference, which
+        // persists the choice and closes the popover as a transition that returns above. Reaching
+        // here means AppKit closed the popover on its own, so the saved preference stays as is.
+        isInspectorPopoverDismissedTransiently = true
         updateInspectorToggleAppearance()
         rebuildKeyViewLoop()
+        if wasVisible {
+            accessibilityCoordinator.announceInspectorVisibilityChanged(isVisible: false)
+        }
     }
 
     func inspectorContext(for snippet: SnippetModel) -> SnippetInspectorPaneController.Context {

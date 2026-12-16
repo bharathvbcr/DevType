@@ -182,6 +182,10 @@ final class SnippetManagerViewController:
     private(set) var isInspectorPopoverShown = false
     var isTransitioningInspectorHost = false
     var isConfirmingInspectorDiscard = false
+    /// Set when AppKit dismisses the compact-width popover on its own (an outside click on a
+    /// semitransient popover). The user's docked preference is left alone, so widening past
+    /// 940pt re-docks the inspector; only the compact popover stays down until asked for again.
+    var isInspectorPopoverDismissedTransiently = false
     var inspectorToggleButton: GlassIconButton?
     var inspectorDockedConstraints: [NSLayoutConstraint] = []
     var listCardTrailingToMainConstraint: NSLayoutConstraint?

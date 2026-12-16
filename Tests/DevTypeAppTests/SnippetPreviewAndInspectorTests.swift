@@ -943,6 +943,38 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
         XCTAssertFalse(controller.isInspectorCurrentlyVisible)
     }
 
+    func testOutsideClickPopoverDismissalKeepsTheDockedPreferenceAndRedocksWhenWidened() throws {
+        let first = SnippetModel(title: "Alpha", triggerKeyword: ":alpha", replacementText: "Alpha body")
+        let store = try makeStore(snippets: [first])
+        let (window, controller) = makeHostedManager(store: store, width: 920, initiallyVisible: true)
+        defer {
+            controller.inspectorPopover.close()
+            window.orderOut(nil)
+        }
+        XCTAssertTrue(controller.isInspectorPopoverShown)
+
+        // AppKit closing the semitransient popover on its own (an outside click) is not the
+        // user turning the inspector off.
+        controller.inspectorPopover.close()
+        spinMainLoop(until: { !controller.isInspectorPopoverShown })
+        XCTAssertFalse(controller.isInspectorPopoverShown)
+        XCTAssertFalse(controller.isInspectorCurrentlyVisible)
+        XCTAssertTrue(controller.userWantsInspectorVisible)
+        XCTAssertTrue(SnippetInspectorLayoutPolicy.loadPersistedVisibility())
+
+        // A relayout at the same compact width does not pop it straight back open.
+        controller.updateInspectorLayoutForCurrentWidth()
+        XCTAssertFalse(controller.isInspectorPopoverShown)
+
+        // Widening past 940pt re-docks it.
+        window.setContentSize(NSSize(width: 1080, height: 600))
+        controller.view.frame = NSRect(x: 0, y: 0, width: 1080, height: 600)
+        controller.view.layoutSubtreeIfNeeded()
+        controller.updateInspectorLayoutForCurrentWidth()
+        XCTAssertTrue(controller.isInspectorDocked)
+        XCTAssertFalse(controller.inspectorCard.isHidden)
+    }
+
     func testAdaptiveInspectorLocalizationKeysExistInAllLanguages() {
         let keys = [
             "inspector.save.tooltip",
