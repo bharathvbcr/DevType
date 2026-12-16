@@ -386,11 +386,17 @@
 "permission.dragCompanion.relocated.instruction" = "DevType이 /Applications 또는 ~/Applications 외부에서 실행 중입니다. macOS 권한이 유지되도록 드래그하기 전에 DevType.app을 /Applications 또는 ~/Applications로 이동한 뒤 다시 실행하세요.";
 "permission.dragCompanion.status.waiting.accessibility" = "손쉬운 사용 대기 중…";
 "permission.dragCompanion.status.waiting.inputMonitoring" = "입력 모니터링 대기 중…";
+"permission.dragCompanion.status.dragging" = "DevType.app 드래그 중…";
+"permission.dragCompanion.status.dropped" = "드롭됨 — 권한 확인 중…";
+"permission.dragCompanion.status.dragCancelled" = "드래그가 취소되었습니다 — 목록으로 다시 드래그해 보세요";
 "permission.dragCompanion.status.granted.accessibility" = "손쉬운 사용 허용됨";
 "permission.dragCompanion.status.granted.inputMonitoring" = "입력 모니터링 허용됨";
 "permission.dragCompanion.status.unpackaged" = "/Applications에 설치";
 "permission.dragCompanion.status.relocated" = "/Applications에 설치";
+"permission.dragCompanion.status.relocateFailed" = "앱을 이동할 수 없습니다";
 "permission.dragCompanion.granted.instruction" = "권한이 활성화되었습니다. 도우미를 닫는 중…";
+"permission.dragCompanion.moveToApplications" = "응용 프로그램으로 이동 후 다시 실행";
+"permission.dragCompanion.movingToApplications" = "응용 프로그램으로 이동 중…";
 "permission.dragCompanion.revealInFinder" = "Finder에서 보기";
 "permission.dragCompanion.copyAppPath" = "앱 경로 복사";
 "permission.dragCompanion.copiedAppPath" = "앱 경로를 복사했습니다";

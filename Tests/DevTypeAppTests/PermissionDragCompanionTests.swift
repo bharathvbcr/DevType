@@ -758,11 +758,17 @@ final class PermissionDragCompanionTests: XCTestCase {
             "permission.dragCompanion.relocated.instruction",
             "permission.dragCompanion.status.waiting.accessibility",
             "permission.dragCompanion.status.waiting.inputMonitoring",
+            "permission.dragCompanion.status.dragging",
+            "permission.dragCompanion.status.dropped",
+            "permission.dragCompanion.status.dragCancelled",
             "permission.dragCompanion.status.granted.accessibility",
             "permission.dragCompanion.status.granted.inputMonitoring",
             "permission.dragCompanion.status.unpackaged",
             "permission.dragCompanion.status.relocated",
+            "permission.dragCompanion.status.relocateFailed",
             "permission.dragCompanion.granted.instruction",
+            "permission.dragCompanion.moveToApplications",
+            "permission.dragCompanion.movingToApplications",
             "permission.dragCompanion.revealInFinder",
             "permission.dragCompanion.copyAppPath",
             "permission.dragCompanion.close",
@@ -897,10 +903,10 @@ final class PermissionDragCompanionTests: XCTestCase {
         XCTAssertTrue(controller.isObservingSystemSettingsActivationForTesting)
         XCTAssertEqual(controller.presentationCoordinatorForTesting.state, .awaitingSettings(.inputMonitoring))
 
-        // Activating System Settings opens the companion once and transitions to .presentingCompanion.
+        // Activating System Settings opens the companion and keeps observing for suspend/resume.
         controller.handleActivatedApplication(bundleIdentifier: "com.apple.systempreferences")
         XCTAssertTrue(companion.isVisible)
-        XCTAssertFalse(controller.isObservingSystemSettingsActivationForTesting)
+        XCTAssertTrue(controller.isObservingSystemSettingsActivationForTesting)
         XCTAssertEqual(controller.presentationCoordinatorForTesting.state, .presentingCompanion(.inputMonitoring))
 
         // Step change calls dismissImmediately(), stopping observation and hiding immediately.
@@ -975,10 +981,10 @@ final class PermissionDragCompanionTests: XCTestCase {
         XCTAssertFalse(companion.isVisible)
         XCTAssertEqual(controller.presentationCoordinatorForTesting.state, .awaitingSettings(.accessibility))
 
-        // Activating System Settings opens companion once and transitions to .presentingCompanion.
+        // Activating System Settings opens companion and keeps observing for suspend/resume.
         controller.handleActivatedApplication(bundleIdentifier: "com.apple.systempreferences")
         XCTAssertTrue(companion.isVisible)
-        XCTAssertFalse(controller.isObservingSystemSettingsActivationForTesting)
+        XCTAssertTrue(controller.isObservingSystemSettingsActivationForTesting)
         XCTAssertEqual(controller.presentationCoordinatorForTesting.state, .presentingCompanion(.accessibility))
 
         // Granting Accessibility enters .confirmingGrant and keeps companion visible until autoDismissDelay.
@@ -1063,10 +1069,10 @@ final class PermissionDragCompanionTests: XCTestCase {
         XCTAssertEqual(coordinator.state, .awaitingSettings(.accessibility))
         XCTAssertFalse(companion.isVisible)
 
-        // System Settings activation opens companion once and stops observing.
+        // System Settings activation opens companion and keeps observing workspace focus.
         coordinator.handleActivatedApplication(bundleIdentifier: "com.apple.systempreferences")
         XCTAssertEqual(coordinator.state, .presentingCompanion(.accessibility))
-        XCTAssertFalse(coordinator.isObservingSystemSettingsActivation)
+        XCTAssertTrue(coordinator.isObservingSystemSettingsActivation)
         XCTAssertTrue(companion.isVisible)
 
         // User dismissing companion returns coordinator to .idle; later Settings activation stays idle.
@@ -1252,5 +1258,443 @@ final class PermissionDragCompanionTests: XCTestCase {
                 companion.dismiss()
             }
         }
+    }
+
+    func testSuspendAndResumeTracksSystemSettingsFocusAndPausesPolling() throws {
+        let displayA = NSRect(x: 0, y: 0, width: 1_440, height: 900)
+        let displayB = NSRect(x: 1_440, y: 0, width: 1_920, height: 1_080)
+        var settingsFrame = NSRect(x: 200, y: 200, width: 700, height: 540)
+
+        let companion = PermissionDragCompanionController(
+            probe: { PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false) },
+            isPackagedProvider: { true },
+            bundleURLProvider: { URL(fileURLWithPath: "/Applications/DevType.app") },
+            revealInFinder: { _ in },
+            pollInterval: 60,
+            autoDismissDelay: 0.08,
+            visibleFrameProvider: { displayA },
+            screenVisibleFramesProvider: { [displayA, displayB] },
+            systemSettingsWindowFrameProvider: { settingsFrame }
+        )
+        let coordinator = PermissionRequestPresentationCoordinator(
+            dragCompanion: companion,
+            workspaceNotificationCenter: NotificationCenter(),
+            suspensionTimeout: 30
+        )
+        defer { coordinator.dismissImmediately() }
+
+        coordinator.openSettingsSucceeded(for: .accessibility)
+        XCTAssertEqual(coordinator.state, .presentingCompanion(.accessibility))
+        XCTAssertTrue(companion.isVisible)
+        XCTAssertFalse(companion.isSuspendedForTesting)
+        XCTAssertTrue(companion.isPollingForTesting)
+        let initialPanel = try XCTUnwrap(companion.panelForTesting)
+        XCTAssertTrue(displayA.contains(initialPanel.frame))
+
+        // Switching to an unrelated app suspends the companion, hides the panel, and stops pollTimer.
+        coordinator.handleActivatedApplication(bundleIdentifier: "com.apple.Safari")
+        XCTAssertEqual(coordinator.state, .suspended(.accessibility))
+        XCTAssertFalse(companion.isVisible)
+        XCTAssertTrue(companion.isSuspendedForTesting)
+        XCTAssertFalse(companion.isPollingForTesting)
+        XCTAssertTrue(coordinator.hasActiveSuspensionTimeoutForTesting)
+        XCTAssertTrue(coordinator.isObservingSystemSettingsActivation)
+        XCTAssertNotNil(companion.panelForTesting, "Suspend must keep session panel intact")
+
+        // Moving System Settings to monitor B and reactivating resumes, repositions, and restarts polling.
+        settingsFrame = NSRect(x: 1_640, y: 240, width: 700, height: 540)
+        coordinator.handleActivatedApplication(bundleIdentifier: "com.apple.systempreferences")
+        XCTAssertEqual(coordinator.state, .presentingCompanion(.accessibility))
+        XCTAssertTrue(companion.isVisible)
+        XCTAssertFalse(companion.isSuspendedForTesting)
+        XCTAssertTrue(companion.isPollingForTesting)
+        XCTAssertFalse(coordinator.hasActiveSuspensionTimeoutForTesting)
+        XCTAssertTrue(companion.panelForTesting === initialPanel)
+        XCTAssertTrue(displayB.contains(initialPanel.frame))
+    }
+
+    func testSuspensionTimeoutExpiresCleanlyToIdleAndIgnoresLaterSettingsActivation() {
+        let companion = PermissionDragCompanionController(
+            probe: { PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false) },
+            isPackagedProvider: { true },
+            bundleURLProvider: { URL(fileURLWithPath: "/Applications/DevType.app") },
+            revealInFinder: { _ in },
+            pollInterval: 0,
+            autoDismissDelay: 0.08
+        )
+        let coordinator = PermissionRequestPresentationCoordinator(
+            dragCompanion: companion,
+            workspaceNotificationCenter: NotificationCenter(),
+            suspensionTimeout: 0.05
+        )
+        defer { coordinator.dismissImmediately() }
+
+        coordinator.openSettingsSucceeded(for: .inputMonitoring)
+        XCTAssertEqual(coordinator.state, .presentingCompanion(.inputMonitoring))
+
+        coordinator.handleActivatedApplication(bundleIdentifier: "com.apple.Notes")
+        XCTAssertEqual(coordinator.state, .suspended(.inputMonitoring))
+        XCTAssertFalse(companion.isVisible)
+
+        let expired = expectation(description: "Suspension timeout expires coordinator to idle")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+            expired.fulfill()
+        }
+        wait(for: [expired], timeout: 1.0)
+
+        XCTAssertEqual(coordinator.state, .idle)
+        XCTAssertFalse(companion.isVisible)
+        XCTAssertNil(companion.panelForTesting)
+        XCTAssertFalse(coordinator.isObservingSystemSettingsActivation)
+
+        // Later System Settings activations must not reopen the expired helper.
+        coordinator.handleActivatedApplication(bundleIdentifier: "com.apple.systempreferences")
+        XCTAssertEqual(coordinator.state, .idle)
+        XCTAssertFalse(companion.isVisible)
+    }
+
+    func testSystemSettingsTerminationDismissesPermanentlyFromPresentingAndSuspended() {
+        let companion = PermissionDragCompanionController(
+            probe: { PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false) },
+            isPackagedProvider: { true },
+            bundleURLProvider: { URL(fileURLWithPath: "/Applications/DevType.app") },
+            revealInFinder: { _ in },
+            pollInterval: 0,
+            autoDismissDelay: 0.08
+        )
+        let coordinator = PermissionRequestPresentationCoordinator(
+            dragCompanion: companion,
+            workspaceNotificationCenter: NotificationCenter(),
+            suspensionTimeout: 30
+        )
+        defer { coordinator.dismissImmediately() }
+
+        // Terminating while presenting dismisses permanently.
+        coordinator.openSettingsSucceeded(for: .accessibility)
+        XCTAssertEqual(coordinator.state, .presentingCompanion(.accessibility))
+        coordinator.handleTerminatedApplication(bundleIdentifier: "com.apple.TextEdit")
+        XCTAssertEqual(coordinator.state, .presentingCompanion(.accessibility))
+
+        coordinator.handleTerminatedApplication(bundleIdentifier: "com.apple.systempreferences")
+        XCTAssertEqual(coordinator.state, .idle)
+        XCTAssertFalse(companion.isVisible)
+        XCTAssertFalse(coordinator.isObservingSystemSettingsActivation)
+
+        coordinator.handleActivatedApplication(bundleIdentifier: "com.apple.systempreferences")
+        XCTAssertEqual(coordinator.state, .idle)
+        XCTAssertFalse(companion.isVisible)
+
+        // Terminating while suspended also dismisses permanently.
+        coordinator.openSettingsSucceeded(for: .inputMonitoring)
+        coordinator.handleActivatedApplication(bundleIdentifier: "com.apple.Safari")
+        XCTAssertEqual(coordinator.state, .suspended(.inputMonitoring))
+        coordinator.handleTerminatedApplication(bundleIdentifier: "com.apple.systempreferences")
+        XCTAssertEqual(coordinator.state, .idle)
+        XCTAssertNil(companion.panelForTesting)
+        XCTAssertFalse(coordinator.hasActiveSuspensionTimeoutForTesting)
+    }
+
+    func testGrantWhileSuspendedDismissesCleanlyToIdle() {
+        var snapshot = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        let companion = PermissionDragCompanionController(
+            probe: { snapshot },
+            isPackagedProvider: { true },
+            bundleURLProvider: { URL(fileURLWithPath: "/Applications/DevType.app") },
+            revealInFinder: { _ in },
+            pollInterval: 0,
+            autoDismissDelay: 0.08
+        )
+        let coordinator = PermissionRequestPresentationCoordinator(
+            dragCompanion: companion,
+            workspaceNotificationCenter: NotificationCenter(),
+            suspensionTimeout: 30
+        )
+        defer { coordinator.dismissImmediately() }
+
+        coordinator.openSettingsSucceeded(for: .accessibility)
+        coordinator.handleActivatedApplication(bundleIdentifier: "com.apple.Safari")
+        XCTAssertEqual(coordinator.state, .suspended(.accessibility))
+
+        snapshot = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: false)
+        coordinator.handlePermissionSnapshot(snapshot)
+        XCTAssertEqual(coordinator.state, .idle)
+        XCTAssertNil(companion.panelForTesting)
+        XCTAssertFalse(coordinator.isObservingSystemSettingsActivation)
+        XCTAssertFalse(coordinator.hasActiveSuspensionTimeoutForTesting)
+    }
+
+    func testDockedFrameOriginPlacesBesideSystemSettingsAndClampsSafely() {
+        let panelSize = NSSize(width: 300, height: 320)
+        let visibleFrame = NSRect(x: 0, y: 0, width: 1_440, height: 900)
+
+        // Room on the right: dock 12pt to the right of System Settings, top-aligned.
+        let centeredSettings = NSRect(x: 200, y: 200, width: 700, height: 560)
+        let rightDocked = PermissionDragCompanionController.dockedFrameOrigin(
+            panelSize: panelSize,
+            settingsFrame: centeredSettings,
+            visibleFrame: visibleFrame
+        )
+        XCTAssertEqual(rightDocked.x, centeredSettings.maxX + 12)
+        XCTAssertEqual(rightDocked.y, centeredSettings.maxY - panelSize.height)
+        XCTAssertTrue(visibleFrame.contains(NSRect(origin: rightDocked, size: panelSize)))
+
+        // Right edge tight, room on the left: fall back to left side of System Settings.
+        let rightEdgeSettings = NSRect(x: 680, y: 200, width: 720, height: 560)
+        let leftDocked = PermissionDragCompanionController.dockedFrameOrigin(
+            panelSize: panelSize,
+            settingsFrame: rightEdgeSettings,
+            visibleFrame: visibleFrame
+        )
+        XCTAssertEqual(leftDocked.x, rightEdgeSettings.minX - 12 - panelSize.width)
+        XCTAssertTrue(visibleFrame.contains(NSRect(origin: leftDocked, size: panelSize)))
+
+        // Compact display where neither side fits: clamp cleanly inside visibleFrame.
+        let compactVisible = NSRect(x: 0, y: 0, width: 800, height: 500)
+        let wideSettings = NSRect(x: 50, y: 40, width: 700, height: 440)
+        let clampedOrigin = PermissionDragCompanionController.dockedFrameOrigin(
+            panelSize: panelSize,
+            settingsFrame: wideSettings,
+            visibleFrame: compactVisible
+        )
+        XCTAssertTrue(compactVisible.contains(NSRect(origin: clampedOrigin, size: panelSize)))
+
+        // Quartz-to-AppKit conversion flips Y relative to primary display height.
+        let quartzBounds = CGRect(x: 1_500, y: 120, width: 700, height: 500)
+        let appKitRect = PermissionDragCompanionController.appKitFrame(
+            fromQuartzBounds: quartzBounds,
+            primaryScreenHeight: 900
+        )
+        XCTAssertEqual(appKitRect, NSRect(x: 1_500, y: 280, width: 700, height: 500))
+    }
+
+    func testCompanionDocksBesideSystemSettingsAndFallsBackWithoutBounds() throws {
+        let displayA = NSRect(x: 0, y: 0, width: 1_440, height: 900)
+        let displayB = NSRect(x: 1_440, y: 0, width: 1_920, height: 1_080)
+        var settingsBounds: NSRect? = NSRect(x: 1_640, y: 260, width: 720, height: 560)
+
+        let controller = PermissionDragCompanionController(
+            probe: { PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false) },
+            isPackagedProvider: { true },
+            bundleURLProvider: { URL(fileURLWithPath: "/Applications/DevType.app") },
+            revealInFinder: { _ in },
+            pollInterval: 0,
+            autoDismissDelay: 10,
+            visibleFrameProvider: { displayA },
+            screenVisibleFramesProvider: { [displayA, displayB] },
+            systemSettingsWindowFrameProvider: { settingsBounds }
+        )
+        defer { controller.dismiss() }
+
+        controller.show(for: .accessibility)
+        let panel = try XCTUnwrap(controller.panelForTesting)
+        XCTAssertTrue(displayB.contains(panel.frame), "Companion should dock on monitor B beside System Settings")
+        XCTAssertEqual(panel.frame.origin.x, (settingsBounds?.maxX ?? 0) + 12)
+
+        // When System Settings bounds are unavailable, fall back to screen-edge anchoring on visibleFrame.
+        settingsBounds = nil
+        controller.dismiss()
+        controller.show(for: .accessibility)
+        let fallbackPanel = try XCTUnwrap(controller.panelForTesting)
+        let expectedFallback = PermissionDragCompanionController.frameOrigin(
+            panelSize: fallbackPanel.frame.size,
+            visibleFrame: displayA
+        )
+        XCTAssertEqual(fallbackPanel.frame.origin, expectedFallback)
+    }
+
+    func testPanelOmitsCanJoinAllSpacesAndWindowQueryAvoidsScreenRecordingTitles() throws {
+        let controller = PermissionDragCompanionController(
+            probe: { PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false) },
+            isPackagedProvider: { true },
+            bundleURLProvider: { URL(fileURLWithPath: "/Applications/DevType.app") },
+            pollInterval: 0,
+            autoDismissDelay: 0
+        )
+        defer { controller.dismiss() }
+
+        controller.show(for: .accessibility)
+        let panel = try XCTUnwrap(controller.panelForTesting)
+        XCTAssertFalse(panel.collectionBehavior.contains(.canJoinAllSpaces))
+        XCTAssertTrue(panel.collectionBehavior.contains(.fullScreenAuxiliary))
+
+        let source = try SourceTree.text("Sources/DevTypeAppCore/PermissionDragCompanionController.swift")
+        XCTAssertTrue(source.contains("CGWindowListCopyWindowInfo"))
+        XCTAssertTrue(source.contains(".optionOnScreenOnly"))
+        XCTAssertFalse(
+            source.contains("kCGWindowName"),
+            "Querying kCGWindowName would trigger macOS Screen Recording permission prompts"
+        )
+    }
+
+    func testDraggableAppBundleViewInvokesOnDragEndedCallback() {
+        let bundleURL = URL(fileURLWithPath: "/Applications/DevType.app")
+        let view = DraggableAppBundleView(bundleURL: bundleURL, isDraggingEnabled: true)
+        var endedEvents: [(URL, NSDragOperation)] = []
+        view.onDragEnded = { url, op in
+            endedEvents.append((url, op))
+        }
+
+        view.finishDragSession(operation: .copy)
+        view.finishDragSession(operation: [])
+
+        XCTAssertEqual(endedEvents.count, 2)
+        XCTAssertEqual(endedEvents[0].0, bundleURL)
+        XCTAssertEqual(endedEvents[0].1, .copy)
+        XCTAssertEqual(endedEvents[1].0, bundleURL)
+        XCTAssertTrue(endedEvents[1].1.isEmpty)
+    }
+
+    func testDragStartedAndEndedUpdateStatusPillAnnounceAndPollImmediately() throws {
+        LocalizationManager.shared.language = .en
+        var snapshot = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        var probeCount = 0
+        var announced: [String] = []
+        let bundleURL = URL(fileURLWithPath: "/Applications/DevType.app")
+
+        let controller = PermissionDragCompanionController(
+            probe: {
+                probeCount += 1
+                return snapshot
+            },
+            isPackagedProvider: { true },
+            bundleURLProvider: { bundleURL },
+            revealInFinder: { _ in },
+            pollInterval: 0,
+            autoDismissDelay: 10,
+            announcementCoordinator: VoiceOverAnnouncementCoordinator(
+                coalesceInterval: 0,
+                post: { message, _, _ in announced.append(message) }
+            )
+        )
+        defer { controller.dismiss() }
+
+        controller.show(for: .accessibility)
+        let tile = try XCTUnwrap(controller.draggableViewForTesting)
+        let initialProbes = probeCount
+
+        // Drag start updates statusPill and announces dragging.
+        tile.onDragStarted?(bundleURL)
+        XCTAssertEqual(
+            controller.statusTextForTesting,
+            LocalizationManager.shared.s("permission.dragCompanion.status.dragging")
+        )
+        XCTAssertEqual(announced.last, LocalizationManager.shared.s("permission.dragCompanion.status.dragging"))
+
+        // Cancelled drag polls immediately, updates statusPill to cancelled, and announces it.
+        tile.finishDragSession(operation: [])
+        XCTAssertEqual(probeCount, initialProbes + 1)
+        XCTAssertEqual(
+            controller.statusTextForTesting,
+            LocalizationManager.shared.s("permission.dragCompanion.status.dragCancelled")
+        )
+        XCTAssertEqual(announced.last, LocalizationManager.shared.s("permission.dragCompanion.status.dragCancelled"))
+
+        // Completed drop without immediate grant polls immediately, updates statusPill to dropped, and announces it.
+        tile.finishDragSession(operation: .copy)
+        XCTAssertEqual(probeCount, initialProbes + 2)
+        XCTAssertEqual(
+            controller.statusTextForTesting,
+            LocalizationManager.shared.s("permission.dragCompanion.status.dropped")
+        )
+        XCTAssertEqual(announced.last, LocalizationManager.shared.s("permission.dragCompanion.status.dropped"))
+
+        // Completed drop when permission is now granted transitions immediately to granted confirmation.
+        snapshot = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: false)
+        tile.finishDragSession(operation: .copy)
+        XCTAssertEqual(probeCount, initialProbes + 3)
+        XCTAssertTrue(controller.isGrantedForTesting)
+        XCTAssertEqual(
+            controller.statusTextForTesting,
+            LocalizationManager.shared.s("permission.dragCompanion.status.granted.accessibility")
+        )
+        XCTAssertEqual(
+            announced.last,
+            LocalizationManager.shared.s("permission.dragCompanion.status.granted.accessibility")
+        )
+    }
+
+    func testRelocatedBundleExposesMoveToApplicationsHidesCopyPathAndSkipsDevBundle() throws {
+        LocalizationManager.shared.language = .en
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-companion-reloc-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let fakeHome = tempRoot.appendingPathComponent("Home", isDirectory: true)
+        let systemApps = tempRoot.appendingPathComponent("Applications", isDirectory: true)
+        try FileManager.default.createDirectory(at: systemApps, withIntermediateDirectories: true)
+
+        let downloadsBundle = fakeHome.appendingPathComponent("Downloads/DevType.app", isDirectory: true)
+        let contents = downloadsBundle.appendingPathComponent("Contents", isDirectory: true)
+        try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+        try "<plist/>".write(
+            to: contents.appendingPathComponent("Info.plist"),
+            atomically: true,
+            encoding: .utf8
+        )
+
+        let relocator = AppBundleRelocator(
+            homeDirectory: fakeHome.path,
+            systemApplicationsDirectory: systemApps,
+            runningBundlePathsProvider: { [] },
+            isVolumeReadOnlyProvider: { _ in false },
+            volumeIdentifierProvider: { _ in "VOL-MAIN" }
+        )
+
+        var relaunchedURLs: [URL] = []
+        let relocationCoordinator = AppBundleRelocationCoordinator(
+            bundleRelocator: relocator,
+            relocateExecutor: { plan, replaceExisting, completion in
+                completion(relocator.relocate(plan: plan, replaceExisting: replaceExisting))
+            },
+            relaunchURLHandler: { url in
+                relaunchedURLs.append(url)
+                return true
+            }
+        )
+
+        let controller = PermissionDragCompanionController(
+            probe: { PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false) },
+            isPackagedProvider: { true },
+            bundleURLProvider: { downloadsBundle },
+            revealInFinder: { _ in },
+            pollInterval: 0,
+            autoDismissDelay: 0,
+            relocationCoordinator: relocationCoordinator
+        )
+        defer { controller.dismiss() }
+
+        controller.show(for: .accessibility)
+        let moveButton = try XCTUnwrap(controller.moveToApplicationsButtonForTesting)
+        let copyButton = try XCTUnwrap(controller.copyPathButtonForTesting)
+        XCTAssertFalse(moveButton.isHidden, "Eligible relocated bundle should expose Move to Applications & Relaunch")
+        XCTAssertTrue(copyButton.isHidden, "Eligible relocated bundle should hide Copy App Path")
+        XCTAssertEqual(
+            moveButton.title,
+            LocalizationManager.shared.s("permission.dragCompanion.moveToApplications")
+        )
+        XCTAssertTrue(controller.keyViewLoopForTesting.first === moveButton)
+        XCTAssertFalse(controller.keyViewLoopForTesting.contains { $0 === copyButton })
+
+        moveButton.performClick(nil)
+        XCTAssertEqual(relaunchedURLs.count, 1)
+        XCTAssertEqual(relaunchedURLs.first?.path, systemApps.appendingPathComponent("DevType.app").path)
+
+        // Development bundles (.build/DevType.app) must never offer Move to Applications and keep Copy App Path visible.
+        let devBundle = tempRoot.appendingPathComponent("Repo/.build/DevType.app", isDirectory: true)
+        let devController = PermissionDragCompanionController(
+            probe: { PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false) },
+            isPackagedProvider: { true },
+            bundleURLProvider: { devBundle },
+            revealInFinder: { _ in },
+            pollInterval: 0,
+            autoDismissDelay: 0
+        )
+        defer { devController.dismiss() }
+
+        devController.show(for: .accessibility)
+        XCTAssertEqual(devController.bundleStateForTesting, .relocatedAppBundle)
+        XCTAssertEqual(devController.moveToApplicationsButtonForTesting?.isHidden, true)
+        XCTAssertEqual(devController.copyPathButtonForTesting?.isHidden, false)
     }
 }
