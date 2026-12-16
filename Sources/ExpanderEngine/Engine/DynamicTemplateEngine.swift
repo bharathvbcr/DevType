@@ -200,18 +200,37 @@ public final class DynamicTemplateEngine {
 
     public static func templateNeedsClipboard(_ text: String) -> Bool { text.contains("{{clipboard}}") }
 
-    public func resolve(_ template: String, currentDate: Date = Date(), clipboardText: String? = nil) -> ExpansionResult {
-        resolve(template, currentDate: currentDate, clipboardText: clipboardText, environment: .default)
+    public func resolve(
+        _ template: String,
+        currentDate: Date = Date(),
+        clipboardText: String? = nil,
+        selectedText: String = ""
+    ) -> ExpansionResult {
+        resolve(
+            template,
+            currentDate: currentDate,
+            clipboardText: clipboardText,
+            selectedText: selectedText,
+            environment: .default
+        )
     }
 
     public func resolve(
-        _ template: String, currentDate: Date = Date(), clipboardText: String? = nil,
+        _ template: String,
+        currentDate: Date = Date(),
+        clipboardText: String? = nil,
+        selectedText: String = "",
         environment: MacroEnvironment
     ) -> ExpansionResult {
         let clipboard = clipboardText ?? (Self.templateNeedsClipboard(template)
             ? NSPasteboard.general.string(forType: .string) ?? "" : "")
-        let document = render(MacroDocument(template), currentDate: currentDate, clipboardText: clipboard,
-                              environment: environment)
+        let document = render(
+            MacroDocument(template),
+            currentDate: currentDate,
+            clipboardText: clipboard,
+            selectedText: selectedText,
+            environment: environment
+        )
         return result(document)
     }
 
@@ -224,99 +243,123 @@ public final class DynamicTemplateEngine {
     /// Compile template syntax once, then process inner nodes before their containing nodes.
     /// Replacements retain literal provenance and anchors; generated text is never reparsed.
     func render(
-        _ input: MacroDocument, currentDate: Date, clipboardText: String,
-        environment: MacroEnvironment, resolveMustache: Bool = true
+        _ input: MacroDocument,
+        currentDate: Date,
+        clipboardText: String,
+        selectedText: String = "",
+        environment: MacroEnvironment,
+        resolveMustache: Bool = true
     ) -> MacroDocument {
         var document = input
-        if resolveMustache, document.failure == nil { document.compileMustacheTags() }
-        var work = 0
-        while document.failure == nil, !document.operations.isEmpty {
-            guard document.length <= MacroDocument.maximumWork - work else { document.failure = .workLimit; break }
-            work += document.length
-            guard let index = document.operations.indices.min(by: { left, right in
-                let a = document.operations[left], b = document.operations[right]
-                if a.range.length != b.range.length { return a.range.length < b.range.length }
-                if a.range.location != b.range.location { return a.range.location > b.range.location }
-                if case .tag = a.kind, case .transform = b.kind { return true }
-                return false
-            }) else { break }
-            let operation = document.operations.remove(at: index)
-            switch operation.kind {
-            case .transform(let transform):
-                let body = document.slice(operation.range).transformed(transform, locale: environment.locale)
-                document.replace(operation.range, with: body, mapsInteriorCursors: true)
-            case .tag:
-                let bodyRange = NSRange(location: operation.range.location + 2, length: operation.range.length - 4)
-                let body = (document.text as NSString).substring(with: bodyRange)
-                let colon = body.firstIndex(of: ":")
-                let name = colon.map { String(body[..<$0]) } ?? body
-                guard document.isSource(NSRange(location: bodyRange.location, length: name.utf16.count)) else { continue }
-                let spec = colon.map { String(body[body.index(after: $0)...]) }
-                var replacement: MacroDocument?
-                if let transform = TextCaseTransform(rawValue: name), spec != nil {
-                    let offset = name.utf16.count + 1
-                    let range = NSRange(location: bodyRange.location + offset, length: bodyRange.length - offset)
-                    replacement = document.slice(range).transformed(transform, locale: environment.locale)
-                } else if spec == nil, name != "cursor", let captured = environment.regexCaptures[name] {
-                    replacement = MacroDocument(captured, literal: true)
-                } else {
-                    switch name {
-                    case "cursor" where spec == nil:
-                        var anchor = MacroDocument()
-                        anchor.cursor()
-                        replacement = anchor
-                    case "clipboard" where spec == nil:
-                        replacement = MacroDocument(clipboardText, literal: true)
-                    case "date":
-                        let value = spec.map { DateFormatLibrary.format($0, now: currentDate, locale: environment.locale, timeZone: environment.timeZone) }
-                            ?? DateFormatLibrary.formatter(dateStyle: .medium, timeStyle: .none, locale: environment.locale, timeZone: environment.timeZone).string(from: currentDate)
-                        replacement = MacroDocument(value, literal: true)
-                    case "time" where spec == nil:
-                        let formatter = DateFormatLibrary.formatter(dateStyle: .none, timeStyle: .medium,
-                                                                   locale: environment.locale, timeZone: environment.timeZone)
-                        replacement = MacroDocument(formatter.string(from: currentDate), literal: true)
-                    case "calc":
-                        if let spec, let value = SafeMathParser.evaluate(spec) {
-                            replacement = MacroDocument(SafeMathParser.format(value), literal: true)
-                        }
-                    case "uuid":
-                        replacement = MacroDocument(environment.uuidValue(spec: spec ?? "", syntax: "mustache", occurrence: operation.occurrence), literal: true)
-                    case "random":
-                        replacement = MacroDocument(environment.randomValue(spec: spec ?? "", syntax: "mustache", occurrence: operation.occurrence), literal: true)
-                    case "counter":
-                        let parsed = MacroCounterSpec.parse(spec ?? "")
-                        replacement = MacroDocument(environment.counterValue(name: parsed.name, step: parsed.step), literal: true)
-                    case "shell":
-                        if let spec, let resolver = environment.scriptResolver {
-                            switch resolver(.shell, spec) {
-                            case .success(let output):
-                                replacement = MacroDocument(output, literal: true)
-                            case .failure:
-                                document.failure = .scriptExecutionFailed
-                            }
-                        } else if !environment.rendersScriptPlaceholders {
-                            document.failure = .scriptExecutionFailed
-                        }
-                    case "script":
-                        if let spec, let resolver = environment.scriptResolver {
-                            switch resolver(.script, spec) {
-                            case .success(let output):
-                                replacement = MacroDocument(output, literal: true)
-                            case .failure:
-                                document.failure = .scriptExecutionFailed
-                            }
-                        } else if !environment.rendersScriptPlaceholders {
-                            document.failure = .scriptExecutionFailed
-                        }
-                    default: break
-                    }
+        let evaluator = ExpansionEvaluator(
+            currentDate: currentDate,
+            clipboardText: clipboardText,
+            selectedText: selectedText,
+            environment: environment
+        )
+        document.evaluate(using: evaluator, resolveMustache: resolveMustache)
+        return document
+    }
+
+    private struct ExpansionEvaluator: MustacheTagEvaluator {
+        let currentDate: Date
+        let clipboardText: String
+        let selectedText: String
+        let environment: MacroEnvironment
+        let captureNames: Set<String>
+
+        init(
+            currentDate: Date,
+            clipboardText: String,
+            selectedText: String = "",
+            environment: MacroEnvironment
+        ) {
+            self.currentDate = currentDate
+            self.clipboardText = clipboardText
+            self.selectedText = selectedText
+            self.environment = environment
+            captureNames = environment.regexCaptures.isEmpty ? [] : Set(environment.regexCaptures.keys)
+        }
+
+        var locale: Locale { environment.locale }
+
+        func evaluate(
+            _ tag: MustacheTag,
+            in document: MacroDocument,
+            occurrence: Int
+        ) -> MustacheTagEvaluation {
+            switch tag {
+            case .cursor:
+                var anchor = MacroDocument()
+                anchor.cursor()
+                return .replace(anchor, mapsInteriorCursors: true)
+            case .clipboard:
+                return .replace(MacroDocument(clipboardText, literal: true))
+            case .selection:
+                return .replace(MacroDocument(selectedText, literal: true))
+            case .date(let spec):
+                let value = spec.map {
+                    DateFormatLibrary.format($0, now: currentDate, locale: environment.locale, timeZone: environment.timeZone)
+                } ?? DateFormatLibrary.formatter(
+                    dateStyle: .medium,
+                    timeStyle: .none,
+                    locale: environment.locale,
+                    timeZone: environment.timeZone
+                ).string(from: currentDate)
+                return .replace(MacroDocument(value, literal: true))
+            case .time:
+                let formatter = DateFormatLibrary.formatter(
+                    dateStyle: .none,
+                    timeStyle: .medium,
+                    locale: environment.locale,
+                    timeZone: environment.timeZone
+                )
+                return .replace(MacroDocument(formatter.string(from: currentDate), literal: true))
+            case .calc(let expression):
+                guard let expression, let value = SafeMathParser.evaluate(expression) else {
+                    return .unchanged
                 }
-                if let replacement {
-                    let mapsAnchors = TextCaseTransform(rawValue: name) != nil || name == "cursor"
-                    document.replace(operation.range, with: replacement, mapsInteriorCursors: mapsAnchors)
+                return .replace(MacroDocument(SafeMathParser.format(value), literal: true))
+            case .uuid(let spec):
+                let value = environment.uuidValue(spec: spec ?? "", syntax: "mustache", occurrence: occurrence)
+                return .replace(MacroDocument(value, literal: true))
+            case .random(let spec):
+                let value = environment.randomValue(spec: spec ?? "", syntax: "mustache", occurrence: occurrence)
+                return .replace(MacroDocument(value, literal: true))
+            case .counter(let name, let step):
+                let value = environment.counterValue(name: name, step: step)
+                return .replace(MacroDocument(value, literal: true))
+            case .transform(let transform, let innerRange):
+                let replacement = document.slice(innerRange).transformed(transform, locale: environment.locale)
+                return .replace(replacement, mapsInteriorCursors: true)
+            case .shell(let command):
+                return evaluateScript(kind: .shell, command: command)
+            case .script(let command):
+                return evaluateScript(kind: .script, command: command)
+            case .snippet:
+                return .unchanged
+            case .capture(let name):
+                guard let captured = environment.regexCaptures[name] else {
+                    return .unchanged
                 }
+                return .replace(MacroDocument(captured, literal: true))
+            case .unknown:
+                return .unchanged
             }
         }
-        return document
+
+        private func evaluateScript(kind: ScriptMacroKind, command: String?) -> MustacheTagEvaluation {
+            if let command, let resolver = environment.scriptResolver {
+                switch resolver(kind, command) {
+                case .success(let output):
+                    return .replace(MacroDocument(output, literal: true))
+                case .failure:
+                    return .fail(.scriptExecutionFailed)
+                }
+            } else if !environment.rendersScriptPlaceholders {
+                return .fail(.scriptExecutionFailed)
+            }
+            return .unchanged
+        }
     }
 }

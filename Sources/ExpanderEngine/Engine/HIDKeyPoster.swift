@@ -816,13 +816,15 @@ public final class HIDKeyPoster: BackspacePosting {
 
     // MARK: - Left arrows
 
-    public func sendLeftArrows(count: Int, shouldContinue: () -> Bool = { true }) {
-        guard count > 0 else { return }
+    /// Posts up to `count` left-arrow pairs and returns how many were handed to the HID tap.
+    @discardableResult
+    public func sendLeftArrows(count: Int, shouldContinue: () -> Bool = { true }) -> Int {
+        guard count > 0 else { return 0 }
         guard commandEventIO.canPost() else {
             DevTypeLog.inject.error(
                 "[Inject] left-arrow refused — CGPreflightPostEventAccess false at post time count=\(count, privacy: .public)"
             )
-            return
+            return 0
         }
         // §1.2: was a bare `CGEventSource(stateID:)`. Untagged arrows are visible to our own tap.
         let source = makeTaggedEventSource()
@@ -846,14 +848,71 @@ public final class HIDKeyPoster: BackspacePosting {
                 "[Inject] left-arrow CGEvent partial posted=\(posted, privacy: .public)/\(count, privacy: .public)"
             )
         }
+        return posted
     }
 
-    public func sendLeftArrowsAsync(count: Int, shouldContinue: @escaping () -> Bool = { true }, completion: @escaping () -> Void) {
+    /// Posts the arrows, waits for them to settle, then reports how many pairs went out. A
+    /// `shouldContinue` that turned false mid-burst leaves the caret short of where the caller
+    /// asked; only a full count proves the caret moved by `count` clusters.
+    public func sendLeftArrowsAsync(
+        count: Int,
+        shouldContinue: @escaping () -> Bool = { true },
+        completion: @escaping (_ posted: Int) -> Void
+    ) {
         guard count > 0, count <= 4096 else {
+            completion(0)
+            return
+        }
+        let posted = sendLeftArrows(count: count, shouldContinue: shouldContinue)
+        let settle = Double(posted) * InjectTiming.arrowPerKeyDelay + InjectTiming.arrowTrailingDelay
+        DispatchQueue.main.asyncAfter(deadline: .now() + settle) {
+            completion(posted)
+        }
+    }
+
+    // MARK: - Right arrows
+
+    public func sendRightArrows(count: Int, shouldContinue: () -> Bool = { true }) {
+        guard count > 0 else { return }
+        guard commandEventIO.canPost() else {
+            DevTypeLog.inject.error(
+                "[Inject] right-arrow refused — CGPreflightPostEventAccess false at post time count=\(count, privacy: .public)"
+            )
+            return
+        }
+        let source = makeTaggedEventSource()
+        let posted = Self.postKeyPairs(
+            count: count,
+            shouldContinue: {
+                commandEventIO.canPost() && shouldContinue()
+            },
+            postPair: { _ in
+                if let aDown = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_RightArrow), keyDown: true),
+                   let aUp = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_RightArrow), keyDown: false) {
+                    commandEventIO.post(aDown)
+                    commandEventIO.post(aUp)
+                    return true
+                }
+                return false
+            }
+        )
+        if posted == 0 {
+            DevTypeLog.inject.error(
+                "[Inject] right-arrow CGEvent create failed count=\(count, privacy: .public) — Post Events may be revoked"
+            )
+        } else if posted < count {
+            DevTypeLog.inject.notice(
+                "[Inject] right-arrow CGEvent partial posted=\(posted, privacy: .public)/\(count, privacy: .public)"
+            )
+        }
+    }
+
+    public func sendRightArrowsAsync(count: Int, shouldContinue: @escaping () -> Bool = { true }, completion: @escaping () -> Void) {
+        guard count > 0, count <= 4_096 else {
             completion()
             return
         }
-        sendLeftArrows(count: count, shouldContinue: shouldContinue)
+        sendRightArrows(count: count, shouldContinue: shouldContinue)
         let settle = Double(count) * InjectTiming.arrowPerKeyDelay + InjectTiming.arrowTrailingDelay
         DispatchQueue.main.asyncAfter(deadline: .now() + settle, execute: completion)
     }
@@ -882,5 +941,14 @@ public final class HIDKeyPoster: BackspacePosting {
         // clusters from a torn sequence and overshoot `text.count`.
         let splitIndex = text.rangeOfComposedCharacterSequence(at: rawIndex).lowerBound
         return text[splitIndex...].count
+    }
+
+    /// How many `kVK_RightArrow` presses advance the caret from a mid-text `cursorOffset`
+    /// (UTF-16 offset from the start of `text`) to the end of `text`. Mirrors `leftArrowCount`
+    /// so mid-text cursor undo moves forward by the exact grapheme count moved left at expansion.
+    public static func rightArrowCount(text: String, cursorOffset: Int) -> Int {
+        let total = text.utf16.count
+        guard cursorOffset >= 0, cursorOffset < total else { return 0 }
+        return leftArrowCount(text: text, utf16OffsetFromEnd: total - cursorOffset)
     }
 }

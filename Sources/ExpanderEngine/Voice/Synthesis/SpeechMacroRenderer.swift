@@ -13,29 +13,29 @@ public struct SpeechMacroRenderer: Sendable {
         public let clipboard: String
         public let uuid: String
         public let random: String
+        public let selection: String
 
         public init(
             clipboard: String = "clipboard",
             uuid: String = "UUID",
-            random: String = "random value"
+            random: String = "random value",
+            selection: String = "selection"
         ) {
             self.clipboard = clipboard
             self.uuid = uuid
             self.random = random
+            self.selection = selection
         }
 
         public static func localized(using localization: LocalizationManager = .shared) -> Labels {
             Labels(
                 clipboard: localization.s("voice.speech.macro.clipboard"),
                 uuid: localization.s("voice.speech.macro.uuid"),
-                random: localization.s("voice.speech.macro.random")
+                random: localization.s("voice.speech.macro.random"),
+                selection: localization.s("voice.speech.macro.selection")
             )
         }
     }
-
-    /// Character budget across `%case:...%` transforms per render pass so pathological
-    /// nested/unterminated case blocks stay linear.
-    static let maximumCaseTransformCharacters = 200_000
 
     private let labelsProvider: @Sendable () -> Labels
     private let counterStore: MacroCounterStore
@@ -68,9 +68,26 @@ public struct SpeechMacroRenderer: Sendable {
         )
     }
 
-    /// Walks tokens from `MacroParser.parse` and renders them into spoken text without side effects.
+    /// Walks tokens from `MacroParser.parse`, builds a `MacroDocument` preserving literal
+    /// provenance, and evaluates Mustache tags and case transforms without side effects.
+    /// Returns `""` when the content is past the template size or work limit; callers that
+    /// must tell that apart from content with nothing speakable use `renderWithinLimits`.
     public func render(_ content: String, now: Date = Date()) -> String {
+        renderWithinLimits(content, now: now) ?? ""
+    }
+
+    /// `render`, but `nil` when the content exceeds `MacroDocument`'s size or work limit
+    /// (more than `maximumUTF16` UTF-16 units, more than `maximumOperations` tokens, or a
+    /// document failure while evaluating), so the speech gate can report it instead of
+    /// treating it as empty text.
+    public func renderWithinLimits(_ content: String, now: Date = Date()) -> String? {
+        guard content.utf16.prefix(MacroDocument.maximumUTF16 + 1).count <= MacroDocument.maximumUTF16 else {
+            return nil
+        }
         let tokens = MacroParser.parse(content)
+        guard tokens.count <= MacroDocument.maximumOperations else {
+            return nil
+        }
         let labels = labelsProvider()
 
         // Bracket-match `%fillpart...%` ... `%fillpartend%` and `%fillcond...%` ... `%fillcondend%`
@@ -98,37 +115,19 @@ public struct SpeechMacroRenderer: Sendable {
                 if let start = openCondStarts.popLast() {
                     condEndsByStart[start] = index
                 }
-            case .text, .fillText, .fillArea, .fillPopup, .snippet, .clipboard,
+            case .text, .fillText, .fillArea, .fillPopup, .snippet, .clipboard, .selection,
                  .key, .cursor, .date, .uuid, .random, .counter, .caseStart, .caseEnd,
                  .shell, .script:
                 break
             }
         }
 
-        var out = ""
-        var outCount = 0
+        var document = MacroDocument()
         var i = 0
         var caseStack: [(transform: TextCaseTransform, start: Int)] = []
-        var caseBudget = Self.maximumCaseTransformCharacters
         var condStack: [(selectedBranch: String, branchActive: Bool)] = []
 
-        func emit(_ text: String) {
-            guard !text.isEmpty else { return }
-            out += text
-            outCount += text.count
-        }
-
-        func applyCase(_ open: (transform: TextCaseTransform, start: Int)) {
-            guard open.start <= outCount else { return }
-            guard caseBudget > 0 else { return }
-            caseBudget -= outCount - open.start
-            let head = String(out.prefix(open.start))
-            let body = String(out.dropFirst(open.start))
-            out = head + open.transform.apply(to: body)
-            outCount = out.count
-        }
-
-        while i < tokens.count {
+        while i < tokens.count, document.failure == nil {
             let token = tokens[i]
             switch token {
             case .fillCondStart(_, let options, let defaultValue):
@@ -190,28 +189,31 @@ public struct SpeechMacroRenderer: Sendable {
 
             switch token {
             case .text(let s):
-                emit(s)
+                document.append(s)
 
             case .fillText(let name, let defaultValue), .fillArea(let name, let defaultValue):
-                emit(defaultValue.isEmpty ? name : defaultValue)
+                document.append(defaultValue.isEmpty ? name : defaultValue, literal: true)
 
             case .fillPopup(let name, let options, let defaultValue):
                 if !defaultValue.isEmpty {
-                    emit(defaultValue)
+                    document.append(defaultValue, literal: true)
                 } else if let first = options.first, !first.isEmpty {
-                    emit(first)
+                    document.append(first, literal: true)
                 } else {
-                    emit(name)
+                    document.append(name, literal: true)
                 }
 
             case .fillPartStart, .fillPartEnd, .fillCondStart, .fillBranch, .fillCondEnd:
                 break
 
             case .snippet(let abbreviation):
-                emit(abbreviation)
+                document.append(abbreviation, literal: true)
 
             case .clipboard:
-                emit(labels.clipboard)
+                document.append(labels.clipboard, literal: true)
+
+            case .selection:
+                document.append(labels.selection, literal: true)
 
             case .key:
                 break
@@ -225,33 +227,42 @@ public struct SpeechMacroRenderer: Sendable {
                 break
 
             case .date(let format):
-                emit(formattedDate(format, now: now))
+                document.append(formattedDate(format, now: now), literal: true)
 
             case .uuid:
-                emit(labels.uuid)
+                document.append(labels.uuid, literal: true)
 
             case .random:
-                emit(labels.random)
+                document.append(labels.random, literal: true)
 
             case .counter(let name, _):
                 // Peek only — auditioning or speaking a snippet must never advance a live counter.
-                emit(String(counterStore.value(for: name)))
+                document.append(String(counterStore.value(for: name)), literal: true)
 
             case .caseStart(let transform):
-                caseStack.append((transform: transform, start: outCount))
+                caseStack.append((transform: transform, start: document.length))
 
             case .caseEnd:
                 if let open = caseStack.popLast() {
-                    applyCase(open)
+                    document.addCase(open.transform, from: open.start)
                 }
             }
             i += 1
         }
 
-        while let open = caseStack.popLast() {
-            applyCase(open)
+        while document.failure == nil, let open = caseStack.popLast() {
+            document.addCase(open.transform, from: open.start)
         }
-        return out
+
+        let evaluator = SpeechMustacheEvaluator(
+            labels: labels,
+            counterStore: counterStore,
+            locale: locale,
+            timeZone: timeZone,
+            now: now
+        )
+        document.evaluate(using: evaluator)
+        return document.failure == nil ? document.text : nil
     }
 
     private func formattedDate(_ format: String, now: Date) -> String {
@@ -263,5 +274,65 @@ public struct SpeechMacroRenderer: Sendable {
             timeZone: timeZone
         )
         return result.isEmpty ? format : result
+    }
+
+    private struct SpeechMustacheEvaluator: MustacheTagEvaluator {
+        let labels: Labels
+        let counterStore: MacroCounterStore
+        let locale: Locale
+        let timeZone: TimeZone
+        let now: Date
+
+        func evaluate(
+            _ tag: MustacheTag,
+            in document: MacroDocument,
+            occurrence: Int
+        ) -> MustacheTagEvaluation {
+            switch tag {
+            case .cursor, .shell, .script:
+                return .replace(MacroDocument())
+            case .clipboard:
+                return .replace(MacroDocument(labels.clipboard, literal: true))
+            case .selection:
+                return .replace(MacroDocument(labels.selection, literal: true))
+            case .uuid:
+                return .replace(MacroDocument(labels.uuid, literal: true))
+            case .random:
+                return .replace(MacroDocument(labels.random, literal: true))
+            case .date(let spec):
+                let value = spec.map {
+                    DateFormatLibrary.format($0, now: now, locale: locale, timeZone: timeZone)
+                } ?? DateFormatLibrary.formatter(
+                    dateStyle: .medium,
+                    timeStyle: .none,
+                    locale: locale,
+                    timeZone: timeZone
+                ).string(from: now)
+                return .replace(MacroDocument(value, literal: true))
+            case .time:
+                let value = DateFormatLibrary.formatter(
+                    dateStyle: .none,
+                    timeStyle: .medium,
+                    locale: locale,
+                    timeZone: timeZone
+                ).string(from: now)
+                return .replace(MacroDocument(value, literal: true))
+            case .calc(let expression):
+                guard let expression, let value = SafeMathParser.evaluate(expression) else {
+                    return .unchanged
+                }
+                return .replace(MacroDocument(SafeMathParser.format(value), literal: true))
+            case .counter(let name, _):
+                // Peek only — auditioning or speaking a snippet must never advance a live counter.
+                return .replace(MacroDocument(String(counterStore.value(for: name)), literal: true))
+            case .transform(let transform, let innerRange):
+                let replacement = document.slice(innerRange).transformed(transform, locale: locale)
+                return .replace(replacement, mapsInteriorCursors: true)
+            case .snippet(let abbreviation):
+                return .replace(MacroDocument(abbreviation, literal: true))
+            case .capture, .unknown:
+                return .unchanged
+            }
+        }
     }
 }

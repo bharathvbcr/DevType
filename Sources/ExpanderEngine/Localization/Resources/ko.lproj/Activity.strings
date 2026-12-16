@@ -8,6 +8,7 @@
 "menu.stopSpeaking" = "말하기 중지";
 "menu.requireTouchID" = "%@ 요구";
 "menu.requireTouchID.generic" = "인증 요구";
+"menu.lockSecretsNow" = "비밀 지금 잠그기";
 "menu.searchSecrets" = "비밀 검색…";
 "menu.searchSecrets.placeholder" = "복사할 비밀 검색…";
 "menu.copySecret.empty" = "비밀이 없습니다";
@@ -197,6 +198,7 @@
 "home.aiSandbox.action.resetSample" = "샘플 복원";
 "home.aiSandbox.action.copy" = "복사";
 "home.aiSandbox.action.done" = "완료";
+"home.aiSandbox.action.openPreferences" = "AI 설정 열기";
 "home.aiSandbox.status.transformed" = "샌드박스에서 로컬로 변환됨";
 "home.aiSandbox.status.copied" = "클립보드에 복사됨";
 "home.aiSandbox.editor.axLabel" = "AI 변환 샌드박스 텍스트 편집기";
@@ -207,6 +209,7 @@
 "home.checklist.completedInSetup" = "(설정에서 완료됨)";
 "home.checklist.action.tryNow" = "지금 해보기";
 "home.checklist.action.setUp" = "설정하기";
+"home.checklist.action.openAIPreferences" = "AI 설정";
 "home.checklist.step.createSnippet" = "첫 번째 사용자 스니펫 만들기";
 "home.checklist.step.searchPalette" = "검색 팔레트 열기";
 "home.checklist.step.aiTransform" = "온디바이스 AI 변환 체험하기";
@@ -214,6 +217,7 @@
 "home.checklist.ai.status.ready" = "이 Mac에서 Apple Intelligence 사용 가능";
 "home.checklist.ai.status.requiresMacOS26" = "Apple Intelligence는 macOS 26 이상 필요 · 로컬 작업은 지금 바로 사용 가능";
 "home.checklist.ai.status.localOnly" = "%@ · 로컬 작업은 지금 바로 사용 가능";
+"home.checklist.ai.status.disabled" = "환경설정에서 온디바이스 AI가 꺼져 있습니다";
 "home.checklist.vault.status.biometryEnabled" = "%@ 보호 활성화됨";
 "home.checklist.vault.status.biometryDisabled" = "%@ 사용 가능 (보호 꺼짐)";
 "home.checklist.vault.status.passwordEnabled" = "로그인 암호 보호 활성화됨";
@@ -360,6 +364,12 @@
 "home.hotkeys.pauseResumeSpeech" = "말하기 일시정지 또는 재개";
 "home.hotkeys.toggleExpansion" = "확장 일시정지 또는 재개";
 "home.hotkeys.toggleMuteFrontmostApp" = "최상위 앱 음소거 전환";
+"home.hotkeys.newSnippetFromSelection" = "선택 항목에서 새 스니펫 만들기";
+"home.hotkeys.newSnippetFromClipboard" = "클립보드에서 새 스니펫 만들기";
+"home.hotkeys.editLastExpandedSnippet" = "마지막으로 확장한 스니펫 편집";
+"toast.recentSnippet.none" = "아직 편집할 최근 확장 스니펫이 없습니다.";
+"toast.clipboard.private" = "클립보드에 암호 등 비공개 항목이 있어 스니펫으로 저장하지 않습니다.";
+"home.hotkeys.cancelActiveTask" = "실행 중인 작업 취소";
 
 /* Async Activity Coordinator */
 "activity.ops.header" = "실행 중인 작업";
@@ -389,6 +399,7 @@
 "prefs.general.updates.checking" = "확인 중…";
 "ax.activity.hud.title" = "실행 중인 작업";
 "ax.activity.cancel" = "%@ 취소";
+"ax.toast.panel.title" = "알림";
 "menu.transcriptionStudio" = "전사 스튜디오…";
 
 /* Crash Reporter & Local Crash History */

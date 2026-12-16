@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""Unit tests for Scripts/sync-portfolio-contracts.py and release.yml sync job."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def load_module(name: str, filename: str):
+    path = ROOT / "Scripts" / filename
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+SYNC = load_module("sync_portfolio_contracts_test", "sync-portfolio-contracts.py")
+
+
+class SyncPortfolioContractsTests(unittest.TestCase):
+    def test_dry_run_payload_from_live_repo(self):
+        with tempfile.TemporaryDirectory(prefix="devtype-sync-test-") as tmp:
+            out_path = Path(tmp) / "sync-payload.json"
+            rc = SYNC.main(["--repo-root", str(ROOT), "--dry-run", "--payload-out", str(out_path)])
+            self.assertEqual(rc, 0)
+            payload = json.loads(out_path.read_text(encoding="utf-8"))
+            self.assertEqual(payload["targetRepo"], "bharathvbcr/Portfolio-VBCR")
+            self.assertEqual(payload["baseBranch"], "main")
+            self.assertFalse(payload["autoMerge"])
+            targets = [f["target"] for f in payload["files"]]
+            self.assertEqual(targets, ["src/data/devtypeClaims.json", "src/data/devtypeCapabilities.json"])
+            claims = json.loads(payload["files"][0]["content"])
+            caps = json.loads(payload["files"][1]["content"])
+            self.assertEqual(claims["schemaVersion"], 2)
+            self.assertEqual(claims["version"], caps["version"])
+
+    def test_mismatched_release_tag_is_rejected(self):
+        with self.assertRaises(ValueError):
+            SYNC.build_sync_payload(ROOT, release_tag="v9.9.9")
+
+    def test_open_or_update_sync_pr_uses_rest_api_without_auto_merge(self):
+        payload = SYNC.build_sync_payload(ROOT)
+        calls: list[tuple[str, str]] = []
+
+        def fake_request(method: str, path: str, token: str, body=None, api_base: str = ""):
+            calls.append((method, path))
+            if method == "GET" and path.endswith("/git/ref/heads/main"):
+                return 200, {"object": {"sha": "a" * 40}}
+            if method == "GET" and "/git/ref/heads/chore/sync-devtype-contracts-" in path:
+                return 404, {"message": "Not Found"}
+            if method == "POST" and path.endswith("/git/refs"):
+                return 201, {"ref": body["ref"]}
+            if method == "GET" and "/contents/" in path:
+                return 200, {"sha": "b" * 40}
+            if method == "PUT" and "/contents/" in path:
+                return 200, {"commit": {"sha": "c" * 40}}
+            if method == "GET" and "/pulls?" in path:
+                return 200, []
+            if method == "POST" and path.endswith("/pulls"):
+                return 201, {"html_url": "https://github.com/bharathvbcr/Portfolio-VBCR/pull/999", "number": 999}
+            raise AssertionError(f"Unexpected call: {method} {path}")
+
+        with mock.patch.object(SYNC, "github_request", side_effect=fake_request):
+            result = SYNC.open_or_update_sync_pr(payload, token="test-token")
+
+        self.assertEqual(result["action"], "created")
+        self.assertEqual(result["number"], 999)
+        put_paths = [p for m, p in calls if m == "PUT"]
+        self.assertEqual(len(put_paths), 2)
+        self.assertTrue(any("src/data/devtypeClaims.json" in p for p in put_paths))
+        self.assertTrue(any("src/data/devtypeCapabilities.json" in p for p in put_paths))
+
+    def test_release_workflow_declares_post_release_sync_job(self):
+        workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        self.assertIn("\n  sync-portfolio-contracts:\n", workflow)
+        sync_job = workflow.split("\n  sync-portfolio-contracts:\n", 1)[1]
+        self.assertIn("needs: [release]", sync_job)
+        self.assertIn("contents: read", sync_job)
+        self.assertIn("PORTFOLIO_SYNC_TOKEN", sync_job)
+        self.assertIn("Scripts/sync-portfolio-contracts.py", sync_job)
+        self.assertIn("--dry-run", sync_job)
+        self.assertNotIn("git push", sync_job)
+
+
+if __name__ == "__main__":
+    unittest.main()

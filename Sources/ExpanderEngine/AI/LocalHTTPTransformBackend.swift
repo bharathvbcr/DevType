@@ -183,11 +183,13 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
     }
 
     public func availability() async -> AIModelAvailability {
+        let probeStartedAt = DispatchTime.now().uptimeNanoseconds
         let endpoint = endpointProvider()
         let route: LocalLLMEndpointRoute
         do {
             route = try LocalLLMEndpointRoute.resolve(endpoint)
         } catch {
+            logAvailabilityProbe(outcome: "invalidEndpoint", startedAtNanoseconds: probeStartedAt)
             return .unavailable(.localEndpointInvalid)
         }
 
@@ -202,19 +204,32 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
             )
             guard let http = response as? HTTPURLResponse,
                   (200...299).contains(http.statusCode) else {
+                logAvailabilityProbe(outcome: "unavailable", startedAtNanoseconds: probeStartedAt)
                 return .unavailable(.localServerUnreachable)
             }
+            logAvailabilityProbe(outcome: "available", startedAtNanoseconds: probeStartedAt)
             return .available
         } catch let violation as LocalEndpointSecurity.Violation {
             switch violation {
             case .unsupportedScheme, .credentialsNotAllowed, .nonLoopbackHost, .invalidPort, .missingURL:
+                logAvailabilityProbe(outcome: "invalidEndpoint", startedAtNanoseconds: probeStartedAt)
                 return .unavailable(.localEndpointInvalid)
             case .invalidResponseURL, .invalidResponseLimit, .responseTooLarge:
+                logAvailabilityProbe(outcome: "unavailable", startedAtNanoseconds: probeStartedAt)
                 return .unavailable(.localServerUnreachable)
             }
         } catch {
+            logAvailabilityProbe(outcome: "unavailable", startedAtNanoseconds: probeStartedAt)
             return .unavailable(.localServerUnreachable)
         }
+    }
+
+    private func logAvailabilityProbe(outcome: String, startedAtNanoseconds: UInt64) {
+        let now = DispatchTime.now().uptimeNanoseconds
+        let elapsedMs = now >= startedAtNanoseconds ? Int((now - startedAtNanoseconds) / 1_000_000) : 0
+        DevTypeLog.store.debug(
+            "[AI] local readiness probe outcome=\(outcome, privacy: .public) elapsedMs=\(elapsedMs, privacy: .public)"
+        )
     }
 
     public nonisolated func transform(
@@ -294,6 +309,78 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
 
     // MARK: - Execution
 
+    private struct TransformMetrics {
+        let startedAtNanoseconds: UInt64 = DispatchTime.now().uptimeNanoseconds
+        let inputCharacters: Int
+        var timeToFirstTokenMilliseconds: Int?
+        var generationCalls = 0
+        var chunkCount = 0
+
+        func elapsedMilliseconds(
+            now: UInt64 = DispatchTime.now().uptimeNanoseconds
+        ) -> Int {
+            guard now >= startedAtNanoseconds else { return 0 }
+            return Int((now - startedAtNanoseconds) / 1_000_000)
+        }
+    }
+
+    private final class FirstTokenTracker: @unchecked Sendable {
+        private let lock = UnfairLock()
+        private var timestampNanoseconds: UInt64?
+
+        func recordIfNeeded(now: UInt64 = DispatchTime.now().uptimeNanoseconds) {
+            lock.withLock {
+                if timestampNanoseconds == nil {
+                    timestampNanoseconds = now
+                }
+            }
+        }
+
+        func elapsedMilliseconds(since startedAtNanoseconds: UInt64) -> Int? {
+            let recorded = lock.withLock { timestampNanoseconds }
+            guard let recorded, recorded >= startedAtNanoseconds else { return nil }
+            return Int((recorded - startedAtNanoseconds) / 1_000_000)
+        }
+    }
+
+    private func finishTransform(
+        kind: AITransformKind,
+        result: Result<String, AITransformError>,
+        metrics: TransformMetrics,
+        once: AITransformOnceCompletion
+    ) {
+        let elapsedMs = metrics.elapsedMilliseconds()
+        let outcome: String
+        let outputCharacters: Int
+        switch result {
+        case .success(let text):
+            outcome = "success"
+            outputCharacters = text.count
+        case .failure(let error):
+            outcome = Self.outcomeLabel(for: error)
+            outputCharacters = 0
+        }
+        let run = AIDiagnosticsStore.TransformRun(
+            kind: kind.rawValue,
+            outcome: outcome,
+            elapsedMilliseconds: elapsedMs,
+            timeToFirstTokenMilliseconds: metrics.timeToFirstTokenMilliseconds,
+            generationCalls: metrics.generationCalls,
+            policyRetries: 0,
+            chunkCount: metrics.chunkCount,
+            usedLineRepair: false,
+            wasPrewarmed: false,
+            inputCharacters: metrics.inputCharacters,
+            outputCharacters: outputCharacters
+        )
+        AIDiagnosticsStore.shared.recordTransformRun(run)
+        let ttftLabel = metrics.timeToFirstTokenMilliseconds.map(String.init) ?? "none"
+        DevTypeLog.store.debug(
+            "[AI] local transform run kind=\(kind.rawValue, privacy: .public) outcome=\(outcome, privacy: .public) elapsedMs=\(elapsedMs, privacy: .public) ttftMs=\(ttftLabel, privacy: .public) calls=\(metrics.generationCalls, privacy: .public) chunks=\(metrics.chunkCount, privacy: .public) inChars=\(metrics.inputCharacters, privacy: .public) outChars=\(outputCharacters, privacy: .public)"
+        )
+        once.complete(result)
+    }
+
     private func runTransform(
         kind: AITransformKind,
         input: String,
@@ -302,14 +389,16 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
         onPartial: @escaping @Sendable (String?) -> Void,
         once: AITransformOnceCompletion
     ) async {
+        var metrics = TransformMetrics(inputCharacters: input.count)
+
         guard !Task.isCancelled else {
-            once.complete(.failure(.discarded))
+            finishTransform(kind: kind, result: .failure(.discarded), metrics: metrics, once: once)
             return
         }
 
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            once.complete(.failure(.emptyInput))
+            finishTransform(kind: kind, result: .failure(.emptyInput), metrics: metrics, once: once)
             return
         }
 
@@ -318,17 +407,17 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
                 AIDiagnosticsStore.shared.recordSuccess(kind: kind.rawValue)
                 onPartial(text)
             }
-            once.complete(local)
+            finishTransform(kind: kind, result: local, metrics: metrics, once: once)
             return
         }
 
         if kind == .custom, AIActionSelection.normalized(customInstructions ?? "") == nil {
-            once.complete(.failure(.missingInstructions))
+            finishTransform(kind: kind, result: .failure(.missingInstructions), metrics: metrics, once: once)
             return
         }
 
         guard !inFlight else {
-            once.complete(.failure(.busy))
+            finishTransform(kind: kind, result: .failure(.busy), metrics: metrics, once: once)
             return
         }
 
@@ -344,7 +433,7 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
             route = try LocalLLMEndpointRoute.resolve(endpoint)
         } catch {
             recordFailure(kind: kind, error: "localEndpointInvalid", detail: "invalid loopback endpoint or path")
-            once.complete(.failure(.localEndpointInvalid))
+            finishTransform(kind: kind, result: .failure(.localEndpointInvalid), metrics: metrics, once: once)
             return
         }
 
@@ -366,6 +455,7 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
         )
         let temperature = Self.resolvedTemperature(kind: kind, attempt: attempt)
         let userPrompt = "\(kind.framing)\(trimmed)"
+        let firstTokenTracker = FirstTokenTracker()
 
         do {
             try Task.checkCancellation()
@@ -379,6 +469,9 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
                 timeout: timeoutInterval
             )
 
+            metrics.generationCalls = 1
+            metrics.chunkCount = 1
+
             let raw: String
             if streamPartials {
                 raw = try await executeStreaming(
@@ -387,6 +480,7 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
                     input: trimmed,
                     markdownPolicy: markdownPolicy,
                     preservedConstructs: preservedConstructs,
+                    firstTokenTracker: firstTokenTracker,
                     onPartial: onPartial
                 )
             } else {
@@ -395,6 +489,10 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
                     route: route
                 )
             }
+
+            metrics.timeToFirstTokenMilliseconds = firstTokenTracker.elapsedMilliseconds(
+                since: metrics.startedAtNanoseconds
+            )
 
             try Task.checkCancellation()
 
@@ -406,13 +504,20 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
                 preservedConstructs: preservedConstructs
             )
             AIDiagnosticsStore.shared.recordSuccess(kind: kind.rawValue)
-            once.complete(.success(AITransformText.restoringAffixes(of: input, to: cleaned)))
+            let restored = AITransformText.restoringAffixes(of: input, to: cleaned)
+            finishTransform(kind: kind, result: .success(restored), metrics: metrics, once: once)
         } catch let aiError as AITransformError {
+            metrics.timeToFirstTokenMilliseconds = firstTokenTracker.elapsedMilliseconds(
+                since: metrics.startedAtNanoseconds
+            )
             if aiError != .discarded {
                 recordFailure(kind: kind, error: Self.diagnosticLabel(for: aiError), detail: "")
             }
-            once.complete(.failure(aiError))
+            finishTransform(kind: kind, result: .failure(aiError), metrics: metrics, once: once)
         } catch {
+            metrics.timeToFirstTokenMilliseconds = firstTokenTracker.elapsedMilliseconds(
+                since: metrics.startedAtNanoseconds
+            )
             let mapped = Self.mapError(error)
             if mapped != .discarded {
                 let redacted = AIPromptLeakGuard.redact(
@@ -421,7 +526,7 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
                 )
                 recordFailure(kind: kind, error: Self.diagnosticLabel(for: mapped), detail: redacted)
             }
-            once.complete(.failure(mapped))
+            finishTransform(kind: kind, result: .failure(mapped), metrics: metrics, once: once)
         }
     }
 
@@ -431,6 +536,7 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
         input: String,
         markdownPolicy: AIMarkdownPolicy,
         preservedConstructs: AIMarkdownConstruct,
+        firstTokenTracker: FirstTokenTracker,
         onPartial: @escaping @Sendable (String?) -> Void
     ) async throws -> String {
         let (chunks, response) = try await openStream(
@@ -454,7 +560,12 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
                 policy: markdownPolicy,
                 preservedConstructs: preservedConstructs
             )
-            onPartial(AIStreamedPartial.isPublishable(shown, input: input) ? shown : nil)
+            if AIStreamedPartial.isPublishable(shown, input: input) {
+                firstTokenTracker.recordIfNeeded()
+                onPartial(shown)
+            } else {
+                onPartial(nil)
+            }
             if parser.isDone {
                 break
             }
@@ -470,7 +581,12 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
                 policy: markdownPolicy,
                 preservedConstructs: preservedConstructs
             )
-            onPartial(AIStreamedPartial.isPublishable(shown, input: input) ? shown : nil)
+            if AIStreamedPartial.isPublishable(shown, input: input) {
+                firstTokenTracker.recordIfNeeded()
+                onPartial(shown)
+            } else {
+                onPartial(nil)
+            }
         }
 
         return accumulated
@@ -786,6 +902,34 @@ public actor LocalHTTPTransformBackend: AITransformBackend {
             return .localEndpointInvalid
         }
         return .localServerUnreachable
+    }
+
+    private static func outcomeLabel(for error: AITransformError) -> String {
+        switch error {
+        case .unavailable: return "unavailable"
+        case .busy: return "busy"
+        case .emptyInput: return "emptyInput"
+        case .missingInstructions: return "missingInstructions"
+        case .inputTooLarge: return "inputTooLarge"
+        case .guardrailViolation: return "guardrailViolation"
+        case .exceededContextWindowSize: return "exceededContextWindowSize"
+        case .rateLimited: return "rateLimited"
+        case .unsupportedLanguageOrLocale: return "unsupportedLanguageOrLocale"
+        case .assetsUnavailable: return "assetsUnavailable"
+        case .decodingFailure: return "decodingFailure"
+        case .refusal: return "refusal"
+        case .concurrentRequests: return "concurrentRequests"
+        case .unsupportedGuide: return "unsupportedGuide"
+        case .languageDrift: return "languageDrift"
+        case .unexpectedRewrite: return "unexpectedRewrite"
+        case .promptEcho: return "promptEcho"
+        case .discarded: return "discarded"
+        case .deferredBySystem: return "deferredBySystem"
+        case .localServerUnreachable: return "localServerUnreachable"
+        case .localEndpointInvalid: return "localEndpointInvalid"
+        case .localResponseTooLarge: return "localResponseTooLarge"
+        case .unknown: return "unknown"
+        }
     }
 
     private static func diagnosticLabel(for error: AITransformError) -> String {

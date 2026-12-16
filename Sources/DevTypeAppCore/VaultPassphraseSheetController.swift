@@ -6,14 +6,41 @@ final class VaultPassphraseKeyablePanel: FormKeyablePanel {
 }
 
 /// Native `FormKeyablePanel` sheet for creating or unlocking an encrypted `.devtypevault`
-/// passphrase. Validates length and confirmation match inline, connects Tab focus via
-/// `KeyViewLoopCoordinator`, displays an inline KDF busy spinner, announces validation and
-/// status changes via `VoiceOverAnnouncementCoordinator`, and zeroes passphrase text buffers
-/// on submit, cancel, and `deinit`.
+/// or `secrets.syncvault` passphrase. Validates length and confirmation match inline, connects
+/// Tab focus via `KeyViewLoopCoordinator`, displays an inline KDF busy spinner, announces
+/// validation and status changes via `VoiceOverAnnouncementCoordinator`, and zeroes passphrase
+/// text buffers on submit, cancel, and `deinit`.
 final class VaultPassphraseSheetController: NSViewController, NSTextFieldDelegate {
     enum Mode: Equatable {
         case createNew(minimumLength: Int)
         case unlockExisting
+    }
+
+    struct Copy: Equatable {
+        let createTitleKey: String
+        let createMessageKey: String
+        let createSubmitKey: String
+        let unlockTitleKey: String
+        let unlockMessageKey: String
+        let unlockSubmitKey: String
+
+        static let backupVault = Copy(
+            createTitleKey: "secrets.vault.passphrase.new.title",
+            createMessageKey: "secrets.vault.passphrase.new.message",
+            createSubmitKey: "secrets.vault.passphrase.continue",
+            unlockTitleKey: "secrets.vault.passphrase.enter.title",
+            unlockMessageKey: "secrets.vault.passphrase.enter.message",
+            unlockSubmitKey: "secrets.vault.passphrase.unlock"
+        )
+
+        static let syncVault = Copy(
+            createTitleKey: "secrets.syncVault.passphrase.new.title",
+            createMessageKey: "secrets.syncVault.passphrase.new.message",
+            createSubmitKey: "secrets.vault.passphrase.continue",
+            unlockTitleKey: "secrets.syncVault.passphrase.unlock.title",
+            unlockMessageKey: "secrets.syncVault.passphrase.unlock.message",
+            unlockSubmitKey: "secrets.vault.passphrase.unlock"
+        )
     }
 
     struct ValidationState: Equatable {
@@ -22,6 +49,7 @@ final class VaultPassphraseSheetController: NSViewController, NSTextFieldDelegat
     }
 
     private let mode: Mode
+    private let copy: Copy
     private let loc: LocalizationManager
     let keyViewLoopCoordinator = KeyViewLoopCoordinator()
     let announcementCoordinator: VoiceOverAnnouncementCoordinator
@@ -52,22 +80,29 @@ final class VaultPassphraseSheetController: NSViewController, NSTextFieldDelegat
     private var hasAttemptedSubmit = false
     private var externalErrorMessage: String?
 
+    private var titleLabelForTestingStorage: NSTextField?
+    private var subtitleLabelForTestingStorage: NSTextField?
+
     var passphraseFieldForTesting: NSSecureTextField { passphraseField }
     var confirmPassphraseFieldForTesting: NSSecureTextField { confirmPassphraseField }
     var submitButtonForTesting: NSButton? { submitButton }
     var cancelButtonForTesting: NSButton? { cancelButton }
     var busySpinnerForTesting: NSProgressIndicator { busySpinner }
     var validationTextForTesting: String { validationLabel.stringValue }
+    var titleTextForTesting: String { titleLabelForTestingStorage?.stringValue ?? "" }
+    var subtitleTextForTesting: String { subtitleLabelForTestingStorage?.stringValue ?? "" }
     var isBusyForTesting: Bool { isBusy }
 
     init(
         mode: Mode,
+        copy: Copy = .backupVault,
         loc: LocalizationManager = .shared,
         announcementCoordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator(),
         onSubmit: @escaping (String, VaultPassphraseSheetController) -> Void,
         onCancel: @escaping () -> Void
     ) {
         self.mode = mode
+        self.copy = copy
         self.loc = loc
         self.announcementCoordinator = announcementCoordinator
         self.onSubmit = onSubmit
@@ -129,12 +164,12 @@ final class VaultPassphraseSheetController: NSViewController, NSTextFieldDelegat
         }
     }
 
-    static func titleKey(for mode: Mode) -> String {
+    static func titleKey(for mode: Mode, copy: Copy = .backupVault) -> String {
         switch mode {
         case .createNew:
-            return "secrets.vault.passphrase.new.title"
+            return copy.createTitleKey
         case .unlockExisting:
-            return "secrets.vault.passphrase.enter.title"
+            return copy.unlockTitleKey
         }
     }
 
@@ -146,16 +181,16 @@ final class VaultPassphraseSheetController: NSViewController, NSTextFieldDelegat
         )
         view = root
 
-        let titleKey = Self.titleKey(for: mode)
+        let titleKey = Self.titleKey(for: mode, copy: copy)
         let messageText: String
         let submitKey: String
         switch mode {
         case .createNew(let minimumLength):
-            messageText = loc.s("secrets.vault.passphrase.new.message", "\(minimumLength)")
-            submitKey = "secrets.vault.passphrase.continue"
+            messageText = loc.s(copy.createMessageKey, "\(minimumLength)")
+            submitKey = copy.createSubmitKey
         case .unlockExisting:
-            messageText = loc.s("secrets.vault.passphrase.enter.message")
-            submitKey = "secrets.vault.passphrase.unlock"
+            messageText = loc.s(copy.unlockMessageKey)
+            submitKey = copy.unlockSubmitKey
         }
 
         let badge = IconBadgeView(
@@ -177,6 +212,8 @@ final class VaultPassphraseSheetController: NSViewController, NSTextFieldDelegat
             color: DevTypeTheme.textTertiary,
             wrapping: true
         )
+        titleLabelForTestingStorage = titleLabel
+        subtitleLabelForTestingStorage = subtitleLabel
         let headingStack = NSStackView(views: [titleLabel, subtitleLabel])
         headingStack.orientation = .vertical
         headingStack.alignment = .leading
@@ -468,13 +505,18 @@ final class VaultPassphraseSheetController: NSViewController, NSTextFieldDelegat
 
 enum VaultPassphraseSheet {
     private static let presenter = ModalSheetPresenter(context: "VaultPassphrase")
+    private weak static var activeController: VaultPassphraseSheetController?
 
     static var isOpen: Bool { presenter.isOpen }
+    static var activeControllerForTesting: VaultPassphraseSheetController? {
+        presenter.isOpen ? activeController : nil
+    }
 
     @discardableResult
     static func present(
         from host: NSWindow?,
         mode: VaultPassphraseSheetController.Mode,
+        copy: VaultPassphraseSheetController.Copy = .backupVault,
         loc: LocalizationManager = .shared,
         onSubmit: @escaping (String, VaultPassphraseSheetController) -> Void,
         onCancel: @escaping () -> Void
@@ -487,11 +529,12 @@ enum VaultPassphraseSheet {
             backing: .buffered,
             defer: false
         )
-        panel.configureTitle(loc.s(VaultPassphraseSheetController.titleKey(for: mode)))
+        panel.configureTitle(loc.s(VaultPassphraseSheetController.titleKey(for: mode, copy: copy)))
         panel.keyboardPolicy = .form
 
         let controller = VaultPassphraseSheetController(
             mode: mode,
+            copy: copy,
             loc: loc,
             onSubmit: onSubmit,
             onCancel: {
@@ -522,6 +565,7 @@ enum VaultPassphraseSheet {
                 }
             }
         )
+        activeController = controller
         return controller
     }
 

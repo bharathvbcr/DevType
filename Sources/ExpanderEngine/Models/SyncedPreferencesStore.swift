@@ -5,7 +5,7 @@ import Foundation
 /// Strictly allowlisted: device-local state (`storeLocationPath`, Accessibility/Input Monitoring
 /// permission hashes, onboarding checklist state, biometric/secret flags, cloud consents, local
 /// server URLs, and login-item registration) MUST NEVER enter this payload.
-public struct SyncedPreferencesSnapshot: Codable, Equatable {
+public struct SyncedPreferencesSnapshot: Codable, Equatable, Sendable {
     public static let currentSchemaVersion = 1
 
     public var schemaVersion: Int
@@ -20,6 +20,12 @@ public struct SyncedPreferencesSnapshot: Codable, Equatable {
     public var voiceSoundFeedback: Bool?
     public var voiceVerbatimMode: Bool?
     public var voiceActivationModeRawValue: String?
+    public var speechSynthesisEnabled: Bool?
+    public var speechVoiceIdentifier: String?
+    public var speechAutoDetectLanguage: Bool?
+    public var speechRate: Float?
+    public var speechPitch: Float?
+    public var speechVolume: Float?
     public var macroCounters: [String: Int]?
 
     public init(
@@ -35,6 +41,12 @@ public struct SyncedPreferencesSnapshot: Codable, Equatable {
         voiceSoundFeedback: Bool? = nil,
         voiceVerbatimMode: Bool? = nil,
         voiceActivationModeRawValue: String? = nil,
+        speechSynthesisEnabled: Bool? = nil,
+        speechVoiceIdentifier: String? = nil,
+        speechAutoDetectLanguage: Bool? = nil,
+        speechRate: Float? = nil,
+        speechPitch: Float? = nil,
+        speechVolume: Float? = nil,
         macroCounters: [String: Int]? = nil
     ) {
         self.schemaVersion = schemaVersion
@@ -49,7 +61,24 @@ public struct SyncedPreferencesSnapshot: Codable, Equatable {
         self.voiceSoundFeedback = voiceSoundFeedback
         self.voiceVerbatimMode = voiceVerbatimMode
         self.voiceActivationModeRawValue = voiceActivationModeRawValue
+        self.speechSynthesisEnabled = speechSynthesisEnabled
+        self.speechVoiceIdentifier = speechVoiceIdentifier
+        self.speechAutoDetectLanguage = speechAutoDetectLanguage
+        self.speechRate = speechRate
+        self.speechPitch = speechPitch
+        self.speechVolume = speechVolume
         self.macroCounters = macroCounters
+    }
+}
+
+/// Typed diff emitted by `SyncedPreferencesStore` when `applySnapshot(_:persistToDisk:)` completes.
+public struct SyncedPreferencesChange: Equatable, Sendable {
+    public let snapshot: SyncedPreferencesSnapshot
+    public let changedKeys: Set<String>
+
+    public init(snapshot: SyncedPreferencesSnapshot, changedKeys: Set<String>) {
+        self.snapshot = snapshot
+        self.changedKeys = changedKeys
     }
 }
 
@@ -71,6 +100,12 @@ public final class SyncedPreferencesStore {
         VoicePreferences.soundFeedbackKey,
         VoicePreferences.verbatimModeKey,
         VoicePreferences.activationModeKey,
+        VoicePreferences.ttsEnabledKey,
+        VoicePreferences.ttsVoiceIdentifierKey,
+        VoicePreferences.ttsAutoDetectLanguageKey,
+        VoicePreferences.ttsRateKey,
+        VoicePreferences.ttsPitchKey,
+        VoicePreferences.ttsVolumeKey,
         MacroCounterStore.defaultDefaultsKey
     ]
 
@@ -84,6 +119,7 @@ public final class SyncedPreferencesStore {
         VoicePreferences.cloudAudioConsentKey,
         VoicePreferences.localLLMEndpointKey,
         VoicePreferences.whisperEndpointKey,
+        VoicePreferences.ttsLocalVoiceOverrideKey,
         TypedRepetitionPreferences.consentKey,
         ScriptMacroPreferences.enabledKey,
         ScriptMacroPreferences.requireBiometryKey
@@ -101,7 +137,7 @@ public final class SyncedPreferencesStore {
     private var adoptedDirectory: URL?
     private var lastAppliedSnapshot: SyncedPreferencesSnapshot?
     private var watcher: StoreWatching?
-    private var listeners: [() -> Void] = []
+    private var listeners: [(token: UUID, handler: (SyncedPreferencesChange) -> Void)] = []
     private var preferencesObserver: NSObjectProtocol?
     private var countersObserver: NSObjectProtocol?
 
@@ -156,9 +192,23 @@ public final class SyncedPreferencesStore {
         resolvedFileURL()
     }
 
-    public func addListener(_ listener: @escaping () -> Void) {
+    @discardableResult
+    public func addListener(_ listener: @escaping () -> Void) -> UUID {
+        addChangeListener { _ in listener() }
+    }
+
+    @discardableResult
+    public func addChangeListener(_ listener: @escaping (SyncedPreferencesChange) -> Void) -> UUID {
+        let token = UUID()
         lock.lock()
-        listeners.append(listener)
+        listeners.append((token: token, handler: listener))
+        lock.unlock()
+        return token
+    }
+
+    public func removeListener(_ token: UUID) {
+        lock.lock()
+        listeners.removeAll { $0.token == token }
         lock.unlock()
     }
 
@@ -236,6 +286,32 @@ public final class SyncedPreferencesStore {
             macroCounters = nil
         }
 
+        let speechEnabled: Bool = defaults.object(forKey: VoicePreferences.ttsEnabledKey) != nil
+            ? defaults.bool(forKey: VoicePreferences.ttsEnabledKey) : true
+        let speechVoiceIdentifier: String
+        if let rawVoiceID = defaults.string(forKey: VoicePreferences.ttsVoiceIdentifierKey) {
+            let trimmed = rawVoiceID.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty,
+               OnDeviceVoiceFilter.isPermittedIdentifier(trimmed, privacyRoute: .onDeviceOnly) {
+                speechVoiceIdentifier = trimmed
+            } else {
+                speechVoiceIdentifier = ""
+            }
+        } else {
+            speechVoiceIdentifier = ""
+        }
+        let speechAutoDetect: Bool = defaults.object(forKey: VoicePreferences.ttsAutoDetectLanguageKey) != nil
+            ? defaults.bool(forKey: VoicePreferences.ttsAutoDetectLanguageKey) : true
+        let speechRate: Float = defaults.object(forKey: VoicePreferences.ttsRateKey) != nil
+            ? VoicePreferences.clampSpeechRate(defaults.float(forKey: VoicePreferences.ttsRateKey))
+            : VoicePreferences.defaultSpeechRate
+        let speechPitch: Float = defaults.object(forKey: VoicePreferences.ttsPitchKey) != nil
+            ? VoicePreferences.clampSpeechPitch(defaults.float(forKey: VoicePreferences.ttsPitchKey))
+            : VoicePreferences.defaultSpeechPitch
+        let speechVolume: Float = defaults.object(forKey: VoicePreferences.ttsVolumeKey) != nil
+            ? VoicePreferences.clampSpeechVolume(defaults.float(forKey: VoicePreferences.ttsVolumeKey))
+            : VoicePreferences.defaultSpeechVolume
+
         return SyncedPreferencesSnapshot(
             schemaVersion: SyncedPreferencesSnapshot.currentSchemaVersion,
             updatedAt: now,
@@ -249,12 +325,20 @@ public final class SyncedPreferencesStore {
             voiceSoundFeedback: soundFeedback,
             voiceVerbatimMode: verbatimMode,
             voiceActivationModeRawValue: defaults.string(forKey: VoicePreferences.activationModeKey),
+            speechSynthesisEnabled: speechEnabled,
+            speechVoiceIdentifier: speechVoiceIdentifier,
+            speechAutoDetectLanguage: speechAutoDetect,
+            speechRate: speechRate,
+            speechPitch: speechPitch,
+            speechVolume: speechVolume,
             macroCounters: macroCounters
         )
     }
 
     /// Applies an allowlisted portable snapshot to `defaults`, leaving all device-local keys untouched.
     public func applySnapshot(_ snapshot: SyncedPreferencesSnapshot, persistToDisk: Bool = false) {
+        let beforeState = effectivePortableState()
+
         if let expansionUndo = snapshot.expansionUndoEnabled {
             defaults.set(expansionUndo, forKey: TextInjectionPipeline.expansionUndoEnabledDefaultsKey)
         }
@@ -285,6 +369,28 @@ public final class SyncedPreferencesStore {
         if let mode = snapshot.voiceActivationModeRawValue, VoicePreferences.ActivationMode(rawValue: mode) != nil {
             defaults.set(mode, forKey: VoicePreferences.activationModeKey)
         }
+        if let speechEnabled = snapshot.speechSynthesisEnabled {
+            defaults.set(speechEnabled, forKey: VoicePreferences.ttsEnabledKey)
+        }
+        if let voiceID = snapshot.speechVoiceIdentifier {
+            if voiceID.isEmpty {
+                defaults.removeObject(forKey: VoicePreferences.ttsVoiceIdentifierKey)
+            } else if OnDeviceVoiceFilter.isPermittedIdentifier(voiceID, privacyRoute: .onDeviceOnly) {
+                defaults.set(voiceID, forKey: VoicePreferences.ttsVoiceIdentifierKey)
+            }
+        }
+        if let autoDetect = snapshot.speechAutoDetectLanguage {
+            defaults.set(autoDetect, forKey: VoicePreferences.ttsAutoDetectLanguageKey)
+        }
+        if let rate = snapshot.speechRate {
+            defaults.set(VoicePreferences.clampSpeechRate(rate), forKey: VoicePreferences.ttsRateKey)
+        }
+        if let pitch = snapshot.speechPitch {
+            defaults.set(VoicePreferences.clampSpeechPitch(pitch), forKey: VoicePreferences.ttsPitchKey)
+        }
+        if let volume = snapshot.speechVolume {
+            defaults.set(VoicePreferences.clampSpeechVolume(volume), forKey: VoicePreferences.ttsVolumeKey)
+        }
         if let counters = snapshot.macroCounters {
             let normalized = MacroCounterStore.normalizeCounters(counters)
             if normalized.isEmpty {
@@ -295,9 +401,15 @@ public final class SyncedPreferencesStore {
             counterStore.reloadFromDefaults()
         }
 
+        let afterState = effectivePortableState()
+        let change = SyncedPreferencesChange(
+            snapshot: snapshot,
+            changedKeys: beforeState.changedKeys(comparedTo: afterState)
+        )
+
         lock.lock()
         lastAppliedSnapshot = snapshot
-        let currentListeners = listeners
+        let currentListeners = listeners.map(\.handler)
         lock.unlock()
 
         if persistToDisk {
@@ -305,12 +417,165 @@ public final class SyncedPreferencesStore {
         }
 
         if Thread.isMainThread {
-            currentListeners.forEach { $0() }
+            currentListeners.forEach { $0(change) }
         } else {
             DispatchQueue.main.async {
-                currentListeners.forEach { $0() }
+                currentListeners.forEach { $0(change) }
             }
         }
+    }
+
+    private struct EffectivePortableState {
+        let expansionUndoEnabled: Bool
+        let appLanguageRawValue: String
+        let conflictDetectionDisabled: Bool
+        let scriptMacrosTimeout: TimeInterval
+        let voiceToneRawValue: String
+        let voiceAutoPunctuate: Bool
+        let voiceRemoveDisfluencies: Bool
+        let voiceSoundFeedback: Bool
+        let voiceVerbatimMode: Bool
+        let voiceActivationModeRawValue: String
+        let speechSynthesisEnabled: Bool
+        let speechVoiceIdentifier: String
+        let speechAutoDetectLanguage: Bool
+        let speechRate: Float
+        let speechPitch: Float
+        let speechVolume: Float
+        let macroCounters: [String: Int]
+
+        func changedKeys(comparedTo after: EffectivePortableState) -> Set<String> {
+            var changed: Set<String> = []
+            if expansionUndoEnabled != after.expansionUndoEnabled {
+                changed.insert(TextInjectionPipeline.expansionUndoEnabledDefaultsKey)
+            }
+            if appLanguageRawValue != after.appLanguageRawValue {
+                changed.insert(LocalizationManager.deviceKey)
+            }
+            if conflictDetectionDisabled != after.conflictDetectionDisabled {
+                changed.insert(SnippetStore.conflictDetectionDisabledDefaultsKey)
+            }
+            if scriptMacrosTimeout != after.scriptMacrosTimeout {
+                changed.insert(ScriptMacroPreferences.timeoutKey)
+            }
+            if voiceToneRawValue != after.voiceToneRawValue {
+                changed.insert(VoicePreferences.toneKey)
+            }
+            if voiceAutoPunctuate != after.voiceAutoPunctuate {
+                changed.insert(VoicePreferences.autoPunctuateKey)
+            }
+            if voiceRemoveDisfluencies != after.voiceRemoveDisfluencies {
+                changed.insert(VoicePreferences.removeDisfluenciesKey)
+            }
+            if voiceSoundFeedback != after.voiceSoundFeedback {
+                changed.insert(VoicePreferences.soundFeedbackKey)
+            }
+            if voiceVerbatimMode != after.voiceVerbatimMode {
+                changed.insert(VoicePreferences.verbatimModeKey)
+            }
+            if voiceActivationModeRawValue != after.voiceActivationModeRawValue {
+                changed.insert(VoicePreferences.activationModeKey)
+            }
+            if speechSynthesisEnabled != after.speechSynthesisEnabled {
+                changed.insert(VoicePreferences.ttsEnabledKey)
+            }
+            if speechVoiceIdentifier != after.speechVoiceIdentifier {
+                changed.insert(VoicePreferences.ttsVoiceIdentifierKey)
+            }
+            if speechAutoDetectLanguage != after.speechAutoDetectLanguage {
+                changed.insert(VoicePreferences.ttsAutoDetectLanguageKey)
+            }
+            if speechRate != after.speechRate {
+                changed.insert(VoicePreferences.ttsRateKey)
+            }
+            if speechPitch != after.speechPitch {
+                changed.insert(VoicePreferences.ttsPitchKey)
+            }
+            if speechVolume != after.speechVolume {
+                changed.insert(VoicePreferences.ttsVolumeKey)
+            }
+            if macroCounters != after.macroCounters {
+                changed.insert(MacroCounterStore.defaultDefaultsKey)
+            }
+            return changed
+        }
+    }
+
+    private func effectivePortableState() -> EffectivePortableState {
+        let expansionUndoEnabled = defaults.object(forKey: TextInjectionPipeline.expansionUndoEnabledDefaultsKey) == nil
+            || defaults.bool(forKey: TextInjectionPipeline.expansionUndoEnabledDefaultsKey)
+        let appLanguageRawValue = defaults.string(forKey: LocalizationManager.deviceKey)
+            .flatMap(AppLanguage.init(rawValue:))?.rawValue
+            ?? AppLanguage.system.rawValue
+        let conflictDetectionDisabled = defaults.bool(forKey: SnippetStore.conflictDetectionDisabledDefaultsKey)
+        let scriptMacrosTimeout = ScriptMacroPreferences.timeout(defaults: defaults)
+        let voiceToneRawValue = defaults.string(forKey: VoicePreferences.toneKey)
+            .flatMap(DictationTone.init(rawValue:))?.rawValue
+            ?? DictationTone.natural.rawValue
+        let voiceAutoPunctuate = defaults.object(forKey: VoicePreferences.autoPunctuateKey) == nil
+            || defaults.bool(forKey: VoicePreferences.autoPunctuateKey)
+        let voiceRemoveDisfluencies = defaults.object(forKey: VoicePreferences.removeDisfluenciesKey) == nil
+            || defaults.bool(forKey: VoicePreferences.removeDisfluenciesKey)
+        let voiceSoundFeedback = defaults.object(forKey: VoicePreferences.soundFeedbackKey) == nil
+            || defaults.bool(forKey: VoicePreferences.soundFeedbackKey)
+        let voiceVerbatimMode = defaults.bool(forKey: VoicePreferences.verbatimModeKey)
+        let voiceActivationModeRawValue = defaults.string(forKey: VoicePreferences.activationModeKey)
+            .flatMap(VoicePreferences.ActivationMode.init(rawValue:))?.rawValue
+            ?? VoicePreferences.ActivationMode.hybrid.rawValue
+        let speechSynthesisEnabled = defaults.object(forKey: VoicePreferences.ttsEnabledKey) == nil
+            || defaults.bool(forKey: VoicePreferences.ttsEnabledKey)
+
+        let speechVoiceIdentifier: String
+        if let rawVoiceID = defaults.string(forKey: VoicePreferences.ttsVoiceIdentifierKey) {
+            let trimmed = rawVoiceID.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty,
+               OnDeviceVoiceFilter.isPermittedIdentifier(trimmed, privacyRoute: .onDeviceOnly) {
+                speechVoiceIdentifier = trimmed
+            } else {
+                speechVoiceIdentifier = ""
+            }
+        } else {
+            speechVoiceIdentifier = ""
+        }
+
+        let speechAutoDetectLanguage = defaults.object(forKey: VoicePreferences.ttsAutoDetectLanguageKey) == nil
+            || defaults.bool(forKey: VoicePreferences.ttsAutoDetectLanguageKey)
+        let speechRate: Float = defaults.object(forKey: VoicePreferences.ttsRateKey) != nil
+            ? VoicePreferences.clampSpeechRate(defaults.float(forKey: VoicePreferences.ttsRateKey))
+            : VoicePreferences.defaultSpeechRate
+        let speechPitch: Float = defaults.object(forKey: VoicePreferences.ttsPitchKey) != nil
+            ? VoicePreferences.clampSpeechPitch(defaults.float(forKey: VoicePreferences.ttsPitchKey))
+            : VoicePreferences.defaultSpeechPitch
+        let speechVolume: Float = defaults.object(forKey: VoicePreferences.ttsVolumeKey) != nil
+            ? VoicePreferences.clampSpeechVolume(defaults.float(forKey: VoicePreferences.ttsVolumeKey))
+            : VoicePreferences.defaultSpeechVolume
+
+        let macroCounters: [String: Int]
+        if let rawCounters = defaults.dictionary(forKey: MacroCounterStore.defaultDefaultsKey) as? [String: Int] {
+            macroCounters = MacroCounterStore.normalizeCounters(rawCounters)
+        } else {
+            macroCounters = [:]
+        }
+
+        return EffectivePortableState(
+            expansionUndoEnabled: expansionUndoEnabled,
+            appLanguageRawValue: appLanguageRawValue,
+            conflictDetectionDisabled: conflictDetectionDisabled,
+            scriptMacrosTimeout: scriptMacrosTimeout,
+            voiceToneRawValue: voiceToneRawValue,
+            voiceAutoPunctuate: voiceAutoPunctuate,
+            voiceRemoveDisfluencies: voiceRemoveDisfluencies,
+            voiceSoundFeedback: voiceSoundFeedback,
+            voiceVerbatimMode: voiceVerbatimMode,
+            voiceActivationModeRawValue: voiceActivationModeRawValue,
+            speechSynthesisEnabled: speechSynthesisEnabled,
+            speechVoiceIdentifier: speechVoiceIdentifier,
+            speechAutoDetectLanguage: speechAutoDetectLanguage,
+            speechRate: speechRate,
+            speechPitch: speechPitch,
+            speechVolume: speechVolume,
+            macroCounters: macroCounters
+        )
     }
 
     /// Writes `snapshot` to the active `preferences.json` via `NSFileCoordinator`.
@@ -395,6 +660,12 @@ public final class SyncedPreferencesStore {
             && lhs.voiceSoundFeedback == rhs.voiceSoundFeedback
             && lhs.voiceVerbatimMode == rhs.voiceVerbatimMode
             && lhs.voiceActivationModeRawValue == rhs.voiceActivationModeRawValue
+            && lhs.speechSynthesisEnabled == rhs.speechSynthesisEnabled
+            && lhs.speechVoiceIdentifier == rhs.speechVoiceIdentifier
+            && lhs.speechAutoDetectLanguage == rhs.speechAutoDetectLanguage
+            && lhs.speechRate == rhs.speechRate
+            && lhs.speechPitch == rhs.speechPitch
+            && lhs.speechVolume == rhs.speechVolume
             && lhs.macroCounters == rhs.macroCounters
     }
 

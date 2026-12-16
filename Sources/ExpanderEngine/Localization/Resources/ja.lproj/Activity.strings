@@ -8,6 +8,7 @@
 "menu.stopSpeaking" = "読み上げを停止";
 "menu.requireTouchID" = "%@ を要求";
 "menu.requireTouchID.generic" = "認証を要求";
+"menu.lockSecretsNow" = "シークレットを今すぐロック";
 "menu.searchSecrets" = "シークレットを検索…";
 "menu.searchSecrets.placeholder" = "コピーするシークレットを検索…";
 "menu.copySecret.empty" = "シークレットはありません";
@@ -197,6 +198,7 @@
 "home.aiSandbox.action.resetSample" = "サンプルを戻す";
 "home.aiSandbox.action.copy" = "コピー";
 "home.aiSandbox.action.done" = "完了";
+"home.aiSandbox.action.openPreferences" = "AI 設定を開く";
 "home.aiSandbox.status.transformed" = "サンドボックス内でローカル変換しました";
 "home.aiSandbox.status.copied" = "クリップボードにコピーしました";
 "home.aiSandbox.editor.axLabel" = "AI 変換サンドボックスのテキストエディタ";
@@ -207,6 +209,7 @@
 "home.checklist.completedInSetup" = "（セットアップで完了）";
 "home.checklist.action.tryNow" = "今すぐ試す";
 "home.checklist.action.setUp" = "設定";
+"home.checklist.action.openAIPreferences" = "AI 設定";
 "home.checklist.step.createSnippet" = "最初のカスタムスニペットを作成";
 "home.checklist.step.searchPalette" = "検索パレットを開く";
 "home.checklist.step.aiTransform" = "オンデバイス AI 変換を試す";
@@ -214,6 +217,7 @@
 "home.checklist.ai.status.ready" = "この Mac で Apple Intelligence を利用できます";
 "home.checklist.ai.status.requiresMacOS26" = "Apple Intelligence には macOS 26 が必要です・ローカルアクションは今すぐ利用可能";
 "home.checklist.ai.status.localOnly" = "%@・ローカルアクションは今すぐ利用可能";
+"home.checklist.ai.status.disabled" = "オンデバイス AI は環境設定でオフになっています";
 "home.checklist.vault.status.biometryEnabled" = "%@ 保護が有効";
 "home.checklist.vault.status.biometryDisabled" = "%@ 利用可能（保護オフ）";
 "home.checklist.vault.status.passwordEnabled" = "ログインパスワード保護が有効";
@@ -360,6 +364,12 @@
 "home.hotkeys.pauseResumeSpeech" = "読み上げを一時停止／再開";
 "home.hotkeys.toggleExpansion" = "展開を一時停止／再開";
 "home.hotkeys.toggleMuteFrontmostApp" = "最前面アプリのミュートを切り替え";
+"home.hotkeys.newSnippetFromSelection" = "選択テキストから新規スニペットを作成";
+"home.hotkeys.newSnippetFromClipboard" = "クリップボードから新規スニペットを作成";
+"home.hotkeys.editLastExpandedSnippet" = "最後に展開したスニペットを編集";
+"toast.recentSnippet.none" = "編集できる最近展開したスニペットはまだありません。";
+"toast.clipboard.private" = "クリップボードにパスワードなどの非公開項目が含まれているため、スニペットとして保存しません。";
+"home.hotkeys.cancelActiveTask" = "実行中のタスクをキャンセル";
 
 /* Async Activity Coordinator */
 "activity.ops.header" = "実行中のタスク";
@@ -389,6 +399,7 @@
 "prefs.general.updates.checking" = "確認中…";
 "ax.activity.hud.title" = "実行中のタスク";
 "ax.activity.cancel" = "%@をキャンセル";
+"ax.toast.panel.title" = "通知";
 "menu.transcriptionStudio" = "文字起こしスタジオ…";
 
 /* Crash Reporter & Local Crash History */

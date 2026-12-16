@@ -280,6 +280,8 @@ final class InjectionHarness {
     // MARK: - The wired system
 
     let board = NSPasteboard.withUniqueName()
+    let imageStoreDirectory: URL
+    let imageStore: ImageAttachmentStore
     let broker: PasteboardBroker
     let poster: HIDKeyPoster
     let eraser: EraseExecutor
@@ -302,13 +304,18 @@ final class InjectionHarness {
         selectionConfirmer: SelectionReplacementGuard.Confirmer = SelectionReplacementGuard.Confirmer(),
         trusted: Bool = true,
         secureInput: Bool = false,
-        telemetry: InjectTelemetryLog = InjectTelemetryLog()
+        telemetry: InjectTelemetryLog = InjectTelemetryLog(),
+        policyStore: AppInjectionPolicyStore = .shared
     ) throws {
         self.trusted = trusted
         self.secureInput = secureInput
         self.telemetry = telemetry
         suite = "InjectionHarness.\(UUID().uuidString)"
         defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        imageStoreDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("InjectionHarness-images-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: imageStoreDirectory, withIntermediateDirectories: true)
+        imageStore = ImageAttachmentStore(directory: imageStoreDirectory)
         let box = Box()
 
         for element in [field, replacementNode, elsewhere] {
@@ -356,7 +363,11 @@ final class InjectionHarness {
             ) == nil
         }
         broker = PasteboardBroker(
-            hid: poster, verifier: verifier, timing: InjectTimingStore(), environment: brokerEnvironment
+            hid: poster,
+            verifier: verifier,
+            timing: InjectTimingStore(),
+            policyStore: policyStore,
+            environment: brokerEnvironment
         )
         eraser = EraseExecutor(
             hid: poster, textAccess: page.eraseAccess(),
@@ -413,7 +424,9 @@ final class InjectionHarness {
             environment: environment,
             hid: poster,
             eraser: eraser,
-            telemetry: telemetry
+            telemetry: telemetry,
+            policyStore: policyStore,
+            imageStore: imageStore
         )
         keeper = { [weak self] text in
             guard let self else { return false }
@@ -444,6 +457,7 @@ final class InjectionHarness {
     deinit {
         board.releaseGlobally()
         defaults.removePersistentDomain(forName: suite)
+        try? FileManager.default.removeItem(at: imageStoreDirectory)
     }
 
     // MARK: - The host

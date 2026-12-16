@@ -1,14 +1,47 @@
 import AppKit
 import Carbon
+import CoreAudio
 import ExpanderEngine
 import XCTest
 @testable import DevTypeAppCore
+
+private final class TriggerStaticOutputInspector: OutputDeviceInspecting, @unchecked Sendable {
+    func defaultOutputDevice() -> AudioObjectID? { 10 }
+    func transportType(of device: AudioObjectID) -> UInt32? {
+        _ = device
+        return kAudioDeviceTransportTypeBuiltIn
+    }
+    func currentOutputRoute() -> AudioDeviceRoute {
+        AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+    }
+    func startObservingDefaultOutputChanges(_ onChange: @escaping @Sendable (AudioDeviceRoute) -> Void) {
+        _ = onChange
+    }
+    func stopObservingDefaultOutputChanges() {}
+}
+
+private struct TriggerNoOpCuePlayer: VoiceSoundCuePlaying {
+    func play(_ cue: VoiceSoundCue) async {
+        _ = cue
+    }
+}
+
+private func makeTriggerTestingArbitrator() -> VoiceAudioArbitrator {
+    VoiceAudioArbitrator(
+        outputInspector: TriggerStaticOutputInspector(),
+        readInputRoute: {
+            AudioDeviceRoute(deviceID: 11, transportType: kAudioDeviceTransportTypeBuiltIn)
+        },
+        soundPlayer: TriggerNoOpCuePlayer(),
+        startCueSettlingNanoseconds: 0
+    )
+}
 
 private final class TriggerTestSpeechBackend: SpeechSynthesizingBackend, @unchecked Sendable {
     private let lock = UnfairLock()
     private var count = 0
     var speakCount: Int { lock.withLock { count } }
-    func setEventHandler(_ handler: (@Sendable (SessionGeneration, SpeechSynthesisDelegateEvent) -> Void)?) {}
+    func setEventHandler(_ handler: (@Sendable (SessionGeneration, UInt64, SpeechSynthesisDelegateEvent) -> Void)?) {}
     func availableVoices() -> [SynthesisVoiceCandidate] {
         [SynthesisVoiceCandidate(identifier: "com.apple.voice.compact.en-US.Samantha", name: "Samantha", language: "en-US")]
     }
@@ -109,10 +142,12 @@ final class SpeechTriggersAppTests: XCTestCase {
         }
 
         private(set) var spokenSelections: [SelectionReader.Result] = []
+        var onSpeakSelection: ((SelectionReader.Result) -> Void)?
 
         func speak(selection: SelectionReader.Result) {
             spokenSelections.append(selection)
             speak(selection.text)
+            onSpeakSelection?(selection)
         }
 
         func togglePause() {
@@ -289,6 +324,7 @@ final class SpeechTriggersAppTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { true }),
+            audioArbitrator: makeTriggerTestingArbitrator(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
         )
@@ -397,7 +433,7 @@ final class SpeechTriggersAppTests: XCTestCase {
             private var spokenStorage: [String] = []
             var spokenTexts: [String] { lock.withLock { spokenStorage } }
 
-            func setEventHandler(_ handler: (@Sendable (SessionGeneration, SpeechSynthesisDelegateEvent) -> Void)?) {
+            func setEventHandler(_ handler: (@Sendable (SessionGeneration, UInt64, SpeechSynthesisDelegateEvent) -> Void)?) {
                 _ = handler
             }
 
@@ -433,6 +469,7 @@ final class SpeechTriggersAppTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makeTriggerTestingArbitrator(),
             speechRenderer: SnippetSpeechRenderer(
                 macroRenderer: SpeechMacroRenderer(
                     labels: SpeechMacroRenderer.Labels(clipboard: "clipboard", uuid: "UUID", random: "random value")
@@ -474,12 +511,14 @@ final class SpeechTriggersAppTests: XCTestCase {
     func testToggleSpeakSelectionRefusesConcealedSelectionAndShowsErrorToast() {
         let speech = MockSpeechPlaybackController()
         var shownToasts: [(message: String, symbol: String)] = []
+        let toastShown = expectation(description: "Concealed selection toast shown")
 
         let delegate = AppDelegate()
         delegate.speechController = speech
         delegate.speechAdmissionGate = SpeechSynthesisAdmissionGate(isSecureContext: { false })
         delegate.speakSelectionToastPresenter = { message, symbol in
             shownToasts.append((message: message, symbol: symbol))
+            toastShown.fulfill()
         }
         delegate.speakSelectionReader = { completion in
             completion(.selection(SelectionReader.Result(
@@ -493,6 +532,7 @@ final class SpeechTriggersAppTests: XCTestCase {
         }
 
         delegate.toggleSpeakSelection(nil)
+        wait(for: [toastShown], timeout: 2.0)
 
         XCTAssertTrue(speech.spokenTexts.isEmpty, "Concealed selection must never reach speechController.speak")
         XCTAssertEqual(shownToasts.count, 1)
@@ -506,6 +546,7 @@ final class SpeechTriggersAppTests: XCTestCase {
     func testRetryPaletteSpeechSelectionAfterFocusRefusesConcealedSelectionAndShowsErrorToast() {
         let speech = MockSpeechPlaybackController()
         var shownToasts: [(message: String, symbol: String)] = []
+        let toastShown = expectation(description: "Palette retry concealed selection toast shown")
         let sourceApp = NSRunningApplication.current
 
         let delegate = AppDelegate()
@@ -514,6 +555,7 @@ final class SpeechTriggersAppTests: XCTestCase {
         delegate.frontmostPIDProvider = { sourceApp.processIdentifier }
         delegate.speakSelectionToastPresenter = { message, symbol in
             shownToasts.append((message: message, symbol: symbol))
+            toastShown.fulfill()
         }
         delegate.speakSelectionReader = { completion in
             completion(.selection(SelectionReader.Result(
@@ -527,6 +569,7 @@ final class SpeechTriggersAppTests: XCTestCase {
         }
 
         delegate.retryPaletteSpeechSelectionAfterFocus(sourceApp: sourceApp)
+        wait(for: [toastShown], timeout: 2.0)
 
         XCTAssertTrue(speech.spokenTexts.isEmpty, "Concealed selection must never reach speechController.speak")
         XCTAssertEqual(shownToasts.count, 1)
@@ -540,12 +583,18 @@ final class SpeechTriggersAppTests: XCTestCase {
     func testRunPaletteSpeakSelectionRefusesConcealedAndAdmitsNonConcealedSelection() {
         let speech = MockSpeechPlaybackController()
         var shownToasts: [(message: String, symbol: String)] = []
+        let toastShown = expectation(description: "Concealed palette selection toast shown")
+        let spokeAllowed = expectation(description: "Allowed palette selection spoken")
 
         let delegate = AppDelegate()
         delegate.speechController = speech
         delegate.speechAdmissionGate = SpeechSynthesisAdmissionGate(isSecureContext: { false })
         delegate.speakSelectionToastPresenter = { message, symbol in
             shownToasts.append((message: message, symbol: symbol))
+            toastShown.fulfill()
+        }
+        speech.onSpeakSelection = { _ in
+            spokeAllowed.fulfill()
         }
 
         let concealed = SelectionReader.Result(
@@ -557,6 +606,7 @@ final class SpeechTriggersAppTests: XCTestCase {
             clipboardPrivacyMarkers: [.concealed]
         )
         delegate.runPaletteSpeakSelection(sourceApp: nil, selection: .selection(concealed))
+        wait(for: [toastShown], timeout: 2.0)
         XCTAssertTrue(speech.spokenTexts.isEmpty)
         XCTAssertEqual(shownToasts.count, 1)
         XCTAssertEqual(
@@ -573,6 +623,7 @@ final class SpeechTriggersAppTests: XCTestCase {
             clipboardPrivacyMarkers: [.transient]
         )
         delegate.runPaletteSpeakSelection(sourceApp: nil, selection: .selection(allowed))
+        wait(for: [spokeAllowed], timeout: 2.0)
         XCTAssertEqual(speech.spokenTexts, ["Normal selection text"])
         XCTAssertEqual(shownToasts.count, 1)
     }
@@ -757,14 +808,140 @@ final class SpeechTriggersAppTests: XCTestCase {
             clipboardPrivacyMarkers: [.transient]
         )
         delegate.speakSelectionReader = { completion in completion(.selection(allowed)) }
+
+        let firstSpoken = expectation(description: "Hotkey selection spoken")
+        speech.onSpeakSelection = { _ in firstSpoken.fulfill() }
         delegate.toggleSpeakSelection(nil)
+        wait(for: [firstSpoken], timeout: 2.0)
+
+        let secondSpoken = expectation(description: "Palette selection spoken")
+        speech.onSpeakSelection = { _ in secondSpoken.fulfill() }
         delegate.runPaletteSpeakSelection(sourceApp: nil, selection: .selection(allowed))
+        wait(for: [secondSpoken], timeout: 2.0)
 
         XCTAssertEqual(
             speech.spokenSelections,
             [allowed, allowed],
             "Hotkey and palette Speak Selection must pass the selection itself, so the coordinator's speak(selection:) re-checks its privacy markers"
         )
+    }
+
+    func testToggleSpeakSelectionAllowsClipboardFallbackAndCancelsStaleAsyncValidation() {
+        final class ValidationProbeState: @unchecked Sendable {
+            private let lock = UnfairLock()
+            private var invocationCount = 0
+            private var offMainFlags: [Bool] = []
+            let firstEntered = DispatchSemaphore(value: 0)
+            let releaseFirst = DispatchSemaphore(value: 0)
+            let firstFinished = DispatchSemaphore(value: 0)
+
+            func recordAndGetInvocation(isOffMain: Bool) -> Int {
+                lock.withLock {
+                    invocationCount += 1
+                    offMainFlags.append(isOffMain)
+                    return invocationCount
+                }
+            }
+
+            var allInvocationsOffMain: Bool {
+                lock.withLock { !offMainFlags.isEmpty && offMainFlags.allSatisfy { $0 } }
+            }
+        }
+
+        let probe = ValidationProbeState()
+        let speech = MockSpeechPlaybackController()
+        var shownToasts: [(message: String, symbol: String)] = []
+
+        let delegate = AppDelegate()
+        delegate.speechController = speech
+        delegate.speakSelectionToastPresenter = { message, symbol in
+            shownToasts.append((message: message, symbol: symbol))
+        }
+        delegate.speechAdmissionGate = SpeechSynthesisAdmissionGate(
+            isSecureContext: {
+                let invocation = probe.recordAndGetInvocation(isOffMain: !Thread.isMainThread)
+                if invocation == 1 {
+                    probe.firstEntered.signal()
+                    _ = probe.releaseFirst.wait(timeout: .now() + 2.0)
+                    probe.firstFinished.signal()
+                }
+                return SpeechSynthesisAdmissionGate.isLiveSecureContext(
+                    secureEventInputEnabled: { false },
+                    focusedElementSecure: {
+                        AXContextChecker.isFocusedElementSecureForSpeechPolicy(
+                            axTrusted: true,
+                            focusedElementAvailable: true,
+                            role: "AXTextArea",
+                            subrole: nil
+                        )
+                    }
+                )
+            }
+        )
+
+        let staleSelection = SelectionReader.Result(
+            text: "Stale clipboard fallback",
+            bundleID: "com.example.custom",
+            isWeakAX: true,
+            source: .clipboard,
+            via: .clipboardCopy,
+            clipboardPrivacyMarkers: [.transient]
+        )
+        let latestSelection = SelectionReader.Result(
+            text: "Latest clipboard fallback",
+            bundleID: "com.example.custom",
+            isWeakAX: true,
+            source: .clipboard,
+            via: .clipboardCopy,
+            clipboardPrivacyMarkers: [.transient]
+        )
+
+        var currentSelection = staleSelection
+        delegate.speakSelectionReader = { completion in
+            completion(.selection(currentSelection))
+        }
+
+        // First trigger enters off-main gate validation and pauses there.
+        delegate.toggleSpeakSelection(nil)
+        XCTAssertEqual(
+            probe.firstEntered.wait(timeout: .now() + 2.0),
+            .success,
+            "First gate validation should run asynchronously off the main thread"
+        )
+
+        // Second trigger advances speechSelectionGeneration while the first validation is still in flight.
+        let latestSpoken = expectation(description: "Latest clipboard fallback selection spoken")
+        speech.onSpeakSelection = { selection in
+            if selection == latestSelection {
+                latestSpoken.fulfill()
+            }
+        }
+        currentSelection = latestSelection
+        delegate.toggleSpeakSelection(nil)
+        wait(for: [latestSpoken], timeout: 2.0)
+
+        // Release the stale validation and drain the main queue so its completion block executes.
+        probe.releaseFirst.signal()
+        XCTAssertEqual(probe.firstFinished.wait(timeout: .now() + 2.0), .success)
+
+        let mainDrained = expectation(description: "Main queue drained after stale validation")
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.05) {
+            DispatchQueue.main.async {
+                mainDrained.fulfill()
+            }
+        }
+        wait(for: [mainDrained], timeout: 2.0)
+
+        XCTAssertTrue(
+            probe.allInvocationsOffMain,
+            "Speech selection gate validation must execute off the main thread"
+        )
+        XCTAssertEqual(
+            speech.spokenSelections,
+            [latestSelection],
+            "Stale validation result must be discarded while the latest clipboard fallback selection plays"
+        )
+        XCTAssertTrue(shownToasts.isEmpty)
     }
 
     // MARK: - Pause / Resume Speech Hotkey, Menu, Catalog, and Preferences
@@ -1126,6 +1303,7 @@ final class SpeechTriggersAppTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makeTriggerTestingArbitrator(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
         )
@@ -1187,5 +1365,107 @@ final class SpeechTriggersAppTests: XCTestCase {
         XCTAssertTrue(coordState.isActive)
 
         await speechController.stopForDictationHandoff()
+    }
+
+    func testInlineSearchControllerRefreshesLiveSpeechStateAndTearsDownObservers() throws {
+        LocalizationManager.shared.language = .en
+        CommandPaletteCatalog.invalidateCache()
+        CommandUsageStatsStore.shared.resetAll()
+        defer {
+            CommandPaletteCatalog.invalidateCache()
+            CommandUsageStatsStore.shared.resetAll()
+        }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-palette-speech-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = SnippetStore(fileURL: tempDir.appendingPathComponent("snippets.json"))
+        let speech = MockSpeechPlaybackController()
+        let controller = InlineSearchController(
+            store: store,
+            loc: .shared,
+            mode: .insert,
+            context: .selection,
+            speechController: speech,
+            onPick: { _ in },
+            onCancel: {}
+        )
+        _ = controller.view
+        controller.viewDidAppear()
+
+        XCTAssertEqual(speech.observerCount, 1)
+
+        func commandHits() -> [PaletteCommandHit] {
+            controller.displayedRowsForTesting.compactMap { row in
+                if case .command(let hit) = row { return hit }
+                return nil
+            }
+        }
+
+        // Idle playback hides pause/stop controls.
+        XCTAssertFalse(commandHits().contains { $0.command.id == "speech.togglePause" || $0.command.id == "speech.stop" })
+
+        // Active playback promotes pause/stop to the top of empty-query suggestions.
+        speech.speak("Live palette refresh test")
+        XCTAssertEqual(commandHits().first?.command.id, "speech.togglePause")
+        XCTAssertEqual(commandHits().dropFirst().first?.command.id, "speech.stop")
+
+        // Finishing playback while open removes pause/stop automatically.
+        speech.simulateFinishedSpeaking()
+        XCTAssertFalse(commandHits().contains { $0.command.id == "speech.togglePause" || $0.command.id == "speech.stop" })
+
+        // Searching "speak" while Read Aloud toggles off shows disabled state with localized reason.
+        controller.searchField.stringValue = "speak"
+        controller.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: controller.searchField))
+        XCTAssertNil(commandHits().first { $0.command.id == "speech.speak" }?.disabledReason)
+
+        VoicePreferences.isSpeechSynthesisEnabled = false
+        let disabledSpeak = try XCTUnwrap(commandHits().first { $0.command.id == "speech.speak" })
+        XCTAssertEqual(disabledSpeak.disabledReason, LocalizationManager.shared.s("palette.speech.disabled"))
+
+        // Tearing down the view unsubscribes from speechController observers.
+        controller.viewWillDisappear()
+        XCTAssertEqual(speech.observerCount, 0)
+    }
+
+    func testPaletteSpeechControlsGuardIdlePlaybackFromRecordingUsage() throws {
+        CommandUsageStatsStore.shared.resetAll()
+        defer { CommandUsageStatsStore.shared.resetAll() }
+
+        let speech = MockSpeechPlaybackController()
+        let delegate = AppDelegate()
+        delegate.speechController = speech
+        delegate.rebuildMenuForTesting()
+        delegate.bindSpeechController()
+
+        let pauseCommand = try XCTUnwrap(
+            CommandPaletteCatalog.commands.first { $0.id == "speech.togglePause" }
+        )
+        let stopCommand = try XCTUnwrap(
+            CommandPaletteCatalog.commands.first { $0.id == "speech.stop" }
+        )
+
+        // Dispatching while idle in insert or copy mode must not invoke controller or record usage.
+        delegate.handlePaletteCommand(pauseCommand, insertText: "", sourceApp: nil, selection: .failure(.noFocusedElement))
+        delegate.handlePaletteCommand(stopCommand, insertText: "", sourceApp: nil, selection: .failure(.noFocusedElement))
+        delegate.handleCopyPaletteCommand(pauseCommand, insertText: "", sourceApp: nil, selection: .failure(.noFocusedElement))
+        delegate.handleCopyPaletteCommand(stopCommand, insertText: "", sourceApp: nil, selection: .failure(.noFocusedElement))
+
+        XCTAssertEqual(speech.togglePauseCount, 0)
+        XCTAssertEqual(speech.stopCount, 0)
+        XCTAssertEqual(CommandUsageStatsStore.shared.rankBoost(for: "speech.togglePause"), 0)
+        XCTAssertEqual(CommandUsageStatsStore.shared.rankBoost(for: "speech.stop"), 0)
+
+        // When playback is active, dispatching controls playback and records usage.
+        speech.speak("Active playback for usage guard test")
+        delegate.handlePaletteCommand(pauseCommand, insertText: "", sourceApp: nil, selection: .failure(.noFocusedElement))
+        XCTAssertEqual(speech.togglePauseCount, 1)
+        XCTAssertGreaterThan(CommandUsageStatsStore.shared.rankBoost(for: "speech.togglePause"), 0)
+
+        delegate.handleCopyPaletteCommand(stopCommand, insertText: "", sourceApp: nil, selection: .failure(.noFocusedElement))
+        XCTAssertEqual(speech.stopCount, 1)
+        XCTAssertGreaterThan(CommandUsageStatsStore.shared.rankBoost(for: "speech.stop"), 0)
     }
 }

@@ -3,6 +3,7 @@ import Carbon.HIToolbox
 import CoreGraphics
 import XCTest
 @testable import ExpanderEngine
+@testable import InjectionTestSupport
 
 final class OrderedSegmentPipelineTests: XCTestCase {
 

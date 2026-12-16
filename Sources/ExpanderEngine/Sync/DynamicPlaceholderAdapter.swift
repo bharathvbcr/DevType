@@ -50,6 +50,7 @@ public enum DynamicPlaceholderAdapter {
     public enum PlaceholderNodeKind: Equatable, Sendable {
         case cursor
         case clipboard(modifier: ClipboardModifier?)
+        case selection(modifier: ClipboardModifier?)
         case date(format: String?, offset: String?)
         case time(format: String?, offset: String?)
         case datetime(format: String?, offset: String?)
@@ -267,6 +268,14 @@ public enum DynamicPlaceholderAdapter {
 
         case "clipboard":
             return parseClipboard(
+                remainder: remainder,
+                rawToken: rawToken,
+                span: span,
+                dialect: dialect
+            )
+
+        case "selection":
+            return parseSelection(
                 remainder: remainder,
                 rawToken: rawToken,
                 span: span,
@@ -523,6 +532,84 @@ public enum DynamicPlaceholderAdapter {
         }
     }
 
+    // MARK: - Selection
+
+    private static func parseSelection(
+        remainder: String,
+        rawToken: String,
+        span: SourceSpan,
+        dialect: PlaceholderDialect
+    ) -> PlaceholderNode {
+        let trimmed = remainder.trimmingCharacters(in: .whitespaces)
+        if trimmed.isEmpty {
+            return PlaceholderNode(
+                rawToken: rawToken,
+                span: span,
+                kind: .selection(modifier: nil),
+                replacement: "{{selection}}",
+                confidence: .exact
+            )
+        }
+
+        // Colon modifier syntax (e.g. `{selection:uppercase}`, `{selection:raw}`)
+        if trimmed.hasPrefix(":") {
+            let spec = String(trimmed.dropFirst()).trimmingCharacters(in: .whitespaces).lowercased()
+            if let modifier = clipboardModifier(named: spec) {
+                return PlaceholderNode(
+                    rawToken: rawToken,
+                    span: span,
+                    kind: .selection(modifier: modifier),
+                    replacement: selectionReplacement(for: modifier),
+                    confidence: .exact
+                )
+            }
+            return unsupportedNode(keyword: "selection", rawToken: rawToken, span: span)
+        }
+
+        // Raycast pipe modifiers (`{selection | uppercase}`); reject unknown attributes or chained modifiers.
+        let (attrPart, pipeModifiers) = splitPipeModifiers(trimmed)
+        guard attrPart.isEmpty else {
+            return unsupportedNode(keyword: "selection", rawToken: rawToken, span: span)
+        }
+
+        if pipeModifiers.isEmpty {
+            return PlaceholderNode(
+                rawToken: rawToken,
+                span: span,
+                kind: .selection(modifier: nil),
+                replacement: "{{selection}}",
+                confidence: .exact
+            )
+        }
+
+        if pipeModifiers.count == 1, let modifier = clipboardModifier(named: pipeModifiers[0]) {
+            return PlaceholderNode(
+                rawToken: rawToken,
+                span: span,
+                kind: .selection(modifier: modifier),
+                replacement: selectionReplacement(for: modifier),
+                confidence: .exact
+            )
+        }
+
+        _ = dialect
+        return unsupportedNode(keyword: "selection", rawToken: rawToken, span: span)
+    }
+
+    private static func selectionReplacement(for modifier: ClipboardModifier) -> String {
+        switch modifier {
+        case .uppercase: return "{{upper:{{selection}}}}"
+        case .lowercase: return "{{lower:{{selection}}}}"
+        case .titlecase: return "{{title:{{selection}}}}"
+        case .sentencecase: return "{{sentence:{{selection}}}}"
+        case .camelcase: return "{{camel:{{selection}}}}"
+        case .snakecase: return "{{snake:{{selection}}}}"
+        case .kebabcase: return "{{kebab:{{selection}}}}"
+        case .pascalcase: return "{{pascal:{{selection}}}}"
+        case .raw: return "{{selection}}"
+        }
+    }
+
     // MARK: - Date / Time / Datetime / Relative Offsets
 
     private enum TemporalKind {
@@ -545,7 +632,7 @@ public enum DynamicPlaceholderAdapter {
                 kind: kind,
                 format: nil,
                 offset: nil,
-                hasTimezone: false,
+                timezone: nil,
                 rawToken: rawToken,
                 span: span
             )
@@ -571,12 +658,16 @@ public enum DynamicPlaceholderAdapter {
                 }
                 normalizedOffset = parsed
             }
-            let hasTimezone = attrs["timezone"] != nil
+            // An unresolvable or unsafe timezone is dropped, never interpolated into the macro,
+            // and the node is marked approximate (it will expand in the local zone).
+            let timezone = attrs["timezone"].flatMap(DateFormatLibrary.importableTimeZoneModifier)
+            let hasInvalidTimezone = attrs["timezone"] != nil && timezone == nil
             return buildTemporalNode(
                 kind: kind,
                 format: formatSpec?.isEmpty == true ? nil : formatSpec,
                 offset: normalizedOffset,
-                hasTimezone: hasTimezone,
+                timezone: timezone,
+                hasInvalidTimezone: hasInvalidTimezone,
                 rawToken: rawToken,
                 span: span
             )
@@ -601,7 +692,7 @@ public enum DynamicPlaceholderAdapter {
             kind: kind,
             format: formatPart?.isEmpty == true ? nil : formatPart,
             offset: normalizedOffset,
-            hasTimezone: false,
+            timezone: nil,
             rawToken: rawToken,
             span: span
         )
@@ -631,11 +722,15 @@ public enum DynamicPlaceholderAdapter {
         kind: TemporalKind,
         format: String?,
         offset: String?,
-        hasTimezone: Bool,
+        timezone rawTimezone: String?,
+        hasInvalidTimezone: Bool = false,
         rawToken: String,
         span: SourceSpan
     ) -> PlaceholderNode {
-        var confidence: TranslationConfidence = hasTimezone ? .approximate : .exact
+        // Validated again here so no caller can interpolate an unchecked value into the macro.
+        let timezone = rawTimezone.flatMap(DateFormatLibrary.importableTimeZoneModifier)
+        let droppedTimezone = hasInvalidTimezone || (rawTimezone != nil && timezone == nil)
+        var confidence: TranslationConfidence = droppedTimezone ? .approximate : .exact
 
         let mappedFormat: String?
         switch kind {
@@ -669,7 +764,7 @@ public enum DynamicPlaceholderAdapter {
                     mappedFormat = format
                 }
             } else {
-                mappedFormat = offset != nil ? "time" : nil
+                mappedFormat = (offset != nil || timezone != nil) ? "time" : nil
             }
 
         case .datetime:
@@ -698,16 +793,24 @@ public enum DynamicPlaceholderAdapter {
         }
 
         let replacement: String
-        if kind == .time && mappedFormat == nil && offset == nil {
+        if kind == .time && mappedFormat == nil && offset == nil && timezone == nil {
             replacement = "{{time}}"
-        } else if let fmt = mappedFormat, let off = offset {
-            replacement = "{{date:\(fmt):\(off)}}"
-        } else if let fmt = mappedFormat {
-            replacement = "{{date:\(fmt)}}"
-        } else if let off = offset {
-            replacement = "{{date:\(off)}}"
         } else {
-            replacement = "{{date}}"
+            var specParts: [String] = []
+            if let fmt = mappedFormat {
+                specParts.append(fmt)
+            }
+            if let off = offset {
+                specParts.append(off)
+            }
+            if let tz = timezone {
+                specParts.append("tz=\(tz)")
+            }
+            if specParts.isEmpty {
+                replacement = "{{date}}"
+            } else {
+                replacement = "{{date:\(specParts.joined(separator: ":"))}}"
+            }
         }
 
         let nodeKind: PlaceholderNodeKind

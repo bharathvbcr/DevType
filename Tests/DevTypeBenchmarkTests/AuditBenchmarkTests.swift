@@ -1,4 +1,5 @@
 import BenchmarkTestSupport
+import CoreGraphics
 import XCTest
 @testable import ExpanderEngine
 
@@ -26,8 +27,12 @@ final class AuditBenchmarkTests: XCTestCase {
         static let p3Matcher20kKeystrokes: Double = 40
         static let p4CachedSearch1kKeystrokes2000: Double = 60
         static let p6Localization200k: Double = 1_500
-        static let r1RegexBound1kKeystrokes: Double = 5_000        // 2026-12-14 debug 1,492 ms (min of 5, loaded host) at 32 regexes; 64 measured 3,476 ms; release not measured
-        static let r2ParameterizedBound1kKeystrokes: Double = 250  // provisional ceiling at 128 parameterized triggers; release not measured (recalibrate to ~10x release min-of-5, 15 ms floor)
+        static let r1RegexBound1kKeystrokes: Double = 1_500        // calibrated release ceiling (~10x release min-of-5, 15 ms floor) at 32 regexes
+        static let r2ParameterizedBound1kKeystrokes: Double = 50   // calibrated release ceiling (~10x release min-of-5, 15 ms floor) at 128 parameterized triggers
+        static let preDeliveryURLCacheHit10k: Double = 15          // 10,000 BrowserURLBridge.cachedURL lock+dictionary lookups (15 ms floor)
+        static let preDeliveryURLResolveStub100: Double = 50       // 100 BrowserURLBridge.resolveBlocking cold misses with injected queryExecutor
+        static let preDeliveryScriptSpawn10: Double = 500          // 10 ScriptMacroRunner.runSync /bin/sh -c "printf ok" spawns
+        static let tapCallbackScoped1000: Double = 50              // 1,000 synthetic CGEvent keystrokes through handleTapEvent with scope/window/exec rules
         static let b1SaveToSnapshot2000: Double = 3_000
     }
 
@@ -189,6 +194,14 @@ final class AuditBenchmarkTests: XCTestCase {
                 format: "  P2 hasViableExtension x2k @ %4d: binary %8.2f ms vs linear %8.2f ms",
                 size, pair.a, pair.b
             ))
+            BenchmarkGate.recordMetric(
+                id: "audit.p2_viable_extension_\(size)",
+                suite: "AuditBenchmarkTests",
+                measuredMs: pair.a,
+                ceilingMs: Ceiling.p2ViableExtension8000,
+                label: "P2 hasViableExtension x2k @ \(size)",
+                comparisonMs: pair.b
+            )
             XCTAssertLessThan(
                 pair.a, pair.b,
                 "binary search should beat linear scan at \(size) triggers"
@@ -248,6 +261,7 @@ final class AuditBenchmarkTests: XCTestCase {
         XCTAssertNil(matcher.match(characters: chars))
         BenchmarkGate.assertWithin(
             "R1 matcher x1k keystrokes, \(AbbreviationMatcher.maxCompiledRegexTriggers) regex triggers, 64-char buffer",
+            metricID: "audit.r1_regex_bound_1k",
             ceilingMs: Ceiling.r1RegexBound1kKeystrokes
         ) {
             for _ in 0..<1_000 { _ = matcher.match(characters: chars) }
@@ -281,9 +295,73 @@ final class AuditBenchmarkTests: XCTestCase {
         XCTAssertNil(matcher.match(characters: chars))
         BenchmarkGate.assertWithin(
             "R2 matcher x1k keystrokes, \(bound) param triggers, 64-char buffer",
+            metricID: "audit.r2_param_bound_1k",
             ceilingMs: Ceiling.r2ParameterizedBound1kKeystrokes
         ) {
             for _ in 0..<1_000 { _ = matcher.match(characters: chars) }
+        }
+    }
+
+    /// Pre-delivery URL verification: measures O(1) `BrowserURLBridge.cachedURL` hits on the tap
+    /// thread and cold-miss `BrowserURLBridge.resolveBlocking` dispatch overhead on `processingQueue`
+    /// using injected closures so CI never invokes live browsers or Automation TCC.
+    func testPreDeliveryBrowserURLBridgeBenchmark() throws {
+        try BenchmarkGate.requireBenchMode()
+        let stubURL = "https://github.com/bharathvbcr/DevType/pull/1"
+        let bridge = BrowserURLBridge(
+            queryExecutor: { _ in .url(stubURL) },
+            permissionProbe: { _ in .authorized }
+        )
+        let hitKey = BrowserURLCacheKey(processID: 4_201, windowTitle: "Pull Request #1 - GitHub")
+        bridge.storeURL(stubURL, for: hitKey)
+        XCTAssertEqual(bridge.cachedURL(for: hitKey), stubURL)
+
+        BenchmarkGate.assertWithin(
+            "Pre-delivery URL cache hit x10k",
+            metricID: "audit.pre_delivery_url_cache_hit_10k",
+            ceilingMs: Ceiling.preDeliveryURLCacheHit10k
+        ) {
+            for _ in 0..<10_000 {
+                _ = bridge.cachedURL(for: hitKey)
+            }
+        }
+
+        let coldKeys = (0..<100).map { index in
+            BrowserURLCacheKey(processID: 4_202, windowTitle: "Tab \(index)")
+        }
+        let chromeBundleID = BrowserURLBridge.SupportedBrowser.chrome.bundleID
+        XCTAssertEqual(
+            bridge.resolveBlocking(key: nil, bundleID: chromeBundleID),
+            .url(stubURL)
+        )
+
+        BenchmarkGate.assertWithin(
+            "Pre-delivery URL resolveBlocking stub x100",
+            metricID: "audit.pre_delivery_url_resolve_stub_100",
+            ceilingMs: Ceiling.preDeliveryURLResolveStub100
+        ) {
+            bridge.invalidate(processID: 4_202)
+            for key in coldKeys {
+                _ = bridge.resolveBlocking(key: key, bundleID: chromeBundleID)
+            }
+        }
+    }
+
+    /// Pre-delivery script macro spawn: measures `ScriptMacroRunner.runSync` process spawn,
+    /// scrubbed environment setup, pipe drain, and waitpid reaping for a fast `/bin/sh` command.
+    func testPreDeliveryScriptMacroSpawnBenchmark() throws {
+        try BenchmarkGate.requireBenchMode()
+        let descriptor = ScriptCommandDescriptor(kind: .shell, command: "printf ok", syntax: .mustache)
+        XCTAssertEqual(ScriptMacroRunner.runSync(descriptor, timeout: 2.0), .success("ok"))
+
+        BenchmarkGate.assertWithin(
+            "Pre-delivery script spawn x10",
+            metricID: "audit.pre_delivery_script_spawn_10",
+            ceilingMs: Ceiling.preDeliveryScriptSpawn10
+        ) {
+            for _ in 0..<10 {
+                _ = ScriptMacroRunner.runSync(descriptor, timeout: 2.0)
+            }
         }
     }
 
@@ -450,6 +528,109 @@ final class AuditBenchmarkTests: XCTestCase {
                     lock.unlock()
                 }
                 _ = ring.makeArray()
+            }
+        }
+    }
+
+    /// Real `EventTapEngine.handleTapEvent` hot path with cached `FrontmostContext`
+    /// (`bundleID`, `windowTitle`, `executablePath`) and `ScopePatternMatcher` rules.
+    /// Synthetic `CGEvent` keystrokes cycle through scoped candidate triggers excluded by
+    /// window-title and executable-path rules so every iteration exercises the full tap
+    /// callback + scope evaluation path without launching async expansion.
+    func testTapCallbackScoped1000() throws {
+        try BenchmarkGate.requireBenchMode()
+        let engine = EventTapEngine()
+        engine.typeAheadReplayPoster = { _ in }
+        engine.swallowedKeyPoster = { _ in }
+        engine.liveSecureInputProbe = { false }
+
+        let targetBundle = "com.example.scoped"
+        let scopedSnippets: [SnippetModel] = [
+            SnippetModel(
+                title: "Scoped title mismatch",
+                triggerKeyword: "ab",
+                replacementText: "Should not expand",
+                isCaseSensitive: false,
+                requireWordBoundary: false,
+                includeApps: [targetBundle],
+                includeWindowTitles: ["*Production Console*"]
+            ),
+            SnippetModel(
+                title: "Scoped title regex exclude",
+                triggerKeyword: "cd",
+                replacementText: "Should not expand",
+                isCaseSensitive: false,
+                requireWordBoundary: false,
+                includeApps: [targetBundle],
+                excludeWindowTitleRegexes: [#"PR #\d+ \[main\]"#]
+            ),
+            SnippetModel(
+                title: "Scoped exec exclude",
+                triggerKeyword: "ef",
+                replacementText: "Should not expand",
+                isCaseSensitive: false,
+                requireWordBoundary: false,
+                includeApps: [targetBundle],
+                // Executable-path scopes are regular expressions (ScopePatternMatcher compiles
+                // them with LinearRegex), not globs: a glob-style "*/MacOS/ScopedApp" fails to
+                // compile, is dropped, and leaves this snippet unexcluded.
+                includeExecPatterns: [#"^/Applications/ScopedApp\.app/"#],
+                excludeExecPatterns: [#"/MacOS/ScopedApp$"#]
+            ),
+            SnippetModel(
+                title: "Scoped active non-matching trigger",
+                triggerKeyword: ";active",
+                replacementText: "Matches context but not keystroke stream",
+                isCaseSensitive: false,
+                requireWordBoundary: false,
+                includeApps: [targetBundle],
+                includeWindowTitles: ["*DevType*"],
+                includeWindowTitleRegexes: [#"PR #\d+"#],
+                includeExecPatterns: [#"^/Applications/ScopedApp\.app/Contents/MacOS/"#]
+            )
+        ]
+        engine.snippets = scopedSnippets
+
+        // Drain any async startup observers on main before staging cached frontmost context.
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        engine.contextLock.lock()
+        engine._frontmostContext = EventTapEngine.FrontmostContext(
+            bundleID: targetBundle,
+            processID: 4_242,
+            executablePath: "/Applications/ScopedApp.app/Contents/MacOS/ScopedApp",
+            windowTitle: "DevType — PR #42 [main]",
+            isMuted: false,
+            isTerminal: false
+        )
+        engine.contextLock.unlock()
+
+        let pattern = Array("abcdefgh")
+        let source = CGEventSource(stateID: .privateState)
+        var events: [CGEvent] = []
+        events.reserveCapacity(1_000)
+        for index in 0..<1_000 {
+            let text = String(pattern[index % pattern.count])
+            let event = try XCTUnwrap(
+                CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true)
+            )
+            let units = Array(text.utf16)
+            units.withUnsafeBufferPointer {
+                event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: $0.baseAddress)
+            }
+            events.append(event)
+        }
+
+        BenchmarkGate.assertWithin(
+            "Tap callback handleTapEvent scoped x1000",
+            metricID: "audit.tap_callback_scoped_1000",
+            ceilingMs: Ceiling.tapCallbackScoped1000
+        ) {
+            engine.resetBuffer()
+            let baseTimestamp = DispatchTime.now().uptimeNanoseconds
+            for (index, event) in events.enumerated() {
+                event.timestamp = CGEventTimestamp(baseTimestamp &+ UInt64(index) &* 1_000)
+                let result = engine.handleTapEvent(type: .keyDown, event: event)
+                XCTAssertNotNil(result)
             }
         }
     }

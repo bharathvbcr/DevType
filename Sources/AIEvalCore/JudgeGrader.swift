@@ -72,11 +72,19 @@ public enum JudgePrompt {
         kind: AITransformKind,
         input: String,
         output: String,
-        criteria: JudgeExpectations
+        criteria: JudgeExpectations,
+        customInstructions: String? = nil
     ) -> String {
-        """
-        Transform kind: \(kind.rawValue)
-        Objective: \(criteria.objective)
+        var headerLines = [
+            "Transform kind: \(kind.rawValue)"
+        ]
+        if let instructions = customInstructions.flatMap(AIActionSelection.normalized) {
+            headerLines.append("Custom instructions: \(instructions)")
+        }
+        headerLines.append("Objective: \(criteria.objective)")
+        let header = headerLines.joined(separator: "\n")
+        return """
+        \(header)
 
         Original input:
         \(input)
@@ -95,8 +103,26 @@ public protocol AISubjectiveJudge: Sendable {
         kind: AITransformKind,
         input: String,
         output: String,
-        criteria: JudgeExpectations
+        criteria: JudgeExpectations,
+        customInstructions: String?
     ) async -> Result<JudgeVerdict, AITransformError>
+}
+
+public extension AISubjectiveJudge {
+    func grade(
+        kind: AITransformKind,
+        input: String,
+        output: String,
+        criteria: JudgeExpectations
+    ) async -> Result<JudgeVerdict, AITransformError> {
+        await grade(
+            kind: kind,
+            input: input,
+            output: output,
+            criteria: criteria,
+            customInstructions: nil
+        )
+    }
 }
 
 /// Pure parsing and validation helpers for structured judge responses.
@@ -112,7 +138,7 @@ public enum JudgeGrader {
     /// Strict objective formats (`toJson`, `toTable`, `proofread`, `gitCommitMessage`) are never judged.
     public static func shouldJudge(kind: AITransformKind, criteria: JudgeExpectations?) -> Bool {
         guard !EvalCorpus.strictObjectiveKinds.contains(kind) else { return false }
-        guard EvalCorpus.subjectiveKinds.contains(kind) else { return false }
+        guard EvalCorpus.subjectiveKinds.contains(kind) || kind == .custom else { return false }
         return criteria != nil
     }
 
@@ -216,7 +242,8 @@ public actor OnDeviceJudge: AISubjectiveJudge {
         kind: AITransformKind,
         input: String,
         output: String,
-        criteria: JudgeExpectations
+        criteria: JudgeExpectations,
+        customInstructions: String? = nil
     ) async -> Result<JudgeVerdict, AITransformError> {
         guard JudgeGrader.shouldJudge(kind: kind, criteria: criteria) else {
             return .failure(.unsupportedGuide)
@@ -236,7 +263,8 @@ public actor OnDeviceJudge: AISubjectiveJudge {
             kind: kind,
             input: input,
             output: output,
-            criteria: criteria
+            criteria: criteria,
+            customInstructions: customInstructions
         ))
         // Greedy sampling ensures deterministic judge scoring with zero temperature variance.
         let options = GenerationOptions(

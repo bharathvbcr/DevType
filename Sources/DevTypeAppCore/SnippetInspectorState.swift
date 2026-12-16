@@ -167,41 +167,37 @@ enum SnippetInspectorValidator {
         draft: SnippetInspectorDraft,
         baseline: SnippetModel,
         groupID: UUID?,
-        groups: [SnippetGroup]
+        groups: [SnippetGroup],
+        detectionEnabled: Bool = SnippetStore.isConflictDetectionEnabled
     ) -> SnippetInspectorValidationResult {
-        let trigger = draft.trimmedTrigger()
+        let group = groupID.flatMap { id in groups.first { $0.id == id } }
+        let effectiveMode = baseline.resolvedDelimiterMode(in: group)
+        let evaluation = SnippetTriggerAuthoringEvaluator.evaluate(
+            rawTrigger: draft.triggerKeyword,
+            isCaseSensitive: baseline.isCaseSensitive,
+            requireWordBoundary: effectiveMode.requiresDelimiter,
+            delimiterModeOverride: baseline.delimiterModeOverride,
+            isRegexTrigger: false,
+            enabled: baseline.enabled,
+            excludingID: baseline.id,
+            groupID: groupID,
+            ignoreGroupAffixes: baseline.ignoreGroupAffixes,
+            groups: groups,
+            detectionEnabled: detectionEnabled
+        )
+
         let triggerValidation: SnippetEditorTriggerValidation
         var bodyIssue: SnippetInspectorValidationResult.InlineBodyIssue?
 
-        if trigger.isEmpty {
+        if evaluation.validation == .empty {
             triggerValidation = .emptySubmitted
-        } else if trigger.count > AbbreviationMatcher.matchableTriggerLimit {
-            triggerValidation = .tooLong(limit: AbbreviationMatcher.matchableTriggerLimit)
-        } else if ParameterizedTriggerParser.containsPlaceholderSyntax(trigger) {
+        } else if case .tooLong = evaluation.validation {
+            triggerValidation = evaluation.validation
+        } else if ParameterizedTriggerParser.containsPlaceholderSyntax(evaluation.effectiveTrigger) {
             triggerValidation = .valid
             bodyIssue = .requiresAdvancedEditorForParameterizedTrigger
         } else {
-            let group = groupID.flatMap { id in groups.first { $0.id == id } }
-            let effectiveMode = baseline.resolvedDelimiterMode(in: group)
-            if let conflict = SnippetTriggerAuthoringValidator.conflict(
-                trigger: trigger,
-                caseSensitive: baseline.isCaseSensitive,
-                requireWordBoundary: effectiveMode.requiresDelimiter,
-                isRegexTrigger: false,
-                delimiterModeOverride: baseline.delimiterModeOverride,
-                groupID: groupID,
-                enabled: baseline.enabled,
-                excludingID: baseline.id,
-                groups: groups,
-                isParameterizedTrigger: false
-            ) {
-                triggerValidation = SnippetEditorTriggerValidation.fromConflict(
-                    conflict,
-                    fallbackTrigger: draft.triggerKeyword
-                )
-            } else {
-                triggerValidation = .valid
-            }
+            triggerValidation = evaluation.validation
         }
 
         if bodyIssue == nil {

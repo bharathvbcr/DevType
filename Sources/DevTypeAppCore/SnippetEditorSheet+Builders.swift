@@ -131,18 +131,13 @@ extension SnippetEditorController {
     }
 
     func effectiveTriggerForDraft(rawTrigger: String) -> String {
-        let trimmed = rawTrigger.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty,
-              !(regexChip?.isOn ?? false),
-              !(ignoreGroupAffixesChip?.isOn ?? false),
-              let groupID = selectedGroup?.id else {
-            return trimmed
-        }
-        let affixes = SnippetGroupTree(groups: groups).resolvedAffixes(for: groupID)
-        guard !affixes.prefix.isEmpty || !affixes.suffix.isEmpty else {
-            return trimmed
-        }
-        return affixes.prefix + trimmed + affixes.suffix
+        SnippetTriggerAuthoringEvaluator.effectiveTrigger(
+            rawTrigger: rawTrigger,
+            isRegexTrigger: regexChip?.isOn ?? false,
+            ignoreGroupAffixes: ignoreGroupAffixesChip?.isOn ?? false,
+            groupID: selectedGroup?.id,
+            groups: groups
+        )
     }
 
     func inheritedGroupDelimiterMode() -> ExpansionDelimiterMode {
@@ -523,13 +518,12 @@ extension SnippetEditorController {
         let mdHeight = mdBar.heightAnchor.constraint(equalToConstant: 0)
         markdownBarHeightConstraint = mdHeight
 
-        let previewScroll = makeMarkdownPreviewScroll()
-        markdownPreviewScroll = previewScroll
+        configureMarkdownPreview()
 
         container.addSubview(mdBar)
         container.addSubview(mdRule)
         container.addSubview(scroll)
-        container.addSubview(previewScroll)
+        container.addSubview(markdownPreviewView)
         container.addSubview(toolbarRule)
         container.addSubview(macro)
         container.addSubview(fillIn)
@@ -552,10 +546,10 @@ extension SnippetEditorController {
             scroll.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -4),
             scroll.bottomAnchor.constraint(equalTo: toolbarRule.topAnchor, constant: -2),
 
-            previewScroll.topAnchor.constraint(equalTo: scroll.topAnchor),
-            previewScroll.leadingAnchor.constraint(equalTo: scroll.leadingAnchor),
-            previewScroll.trailingAnchor.constraint(equalTo: scroll.trailingAnchor),
-            previewScroll.bottomAnchor.constraint(equalTo: scroll.bottomAnchor),
+            markdownPreviewView.topAnchor.constraint(equalTo: scroll.topAnchor),
+            markdownPreviewView.leadingAnchor.constraint(equalTo: scroll.leadingAnchor),
+            markdownPreviewView.trailingAnchor.constraint(equalTo: scroll.trailingAnchor),
+            markdownPreviewView.bottomAnchor.constraint(equalTo: scroll.bottomAnchor),
 
             toolbarRule.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 8),
             toolbarRule.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -8),

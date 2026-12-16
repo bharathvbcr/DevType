@@ -1,6 +1,7 @@
 import Carbon
 import XCTest
 @testable import ExpanderEngine
+@testable import InjectionTestSupport
 
 final class InlineKeyGuardrailsTests: XCTestCase {
 

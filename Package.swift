@@ -1,5 +1,63 @@
 // swift-tools-version: 5.9
+import Foundation
 import PackageDescription
+
+// When `DEVTYPE_BENCH_ONLY=1` is set by `Scripts/run-benchmarks.sh`, omit unit test targets
+// that depend on `#if DEBUG` hooks so release benchmarks compile pure release binaries
+// without `-Xswiftc -DDEBUG`.
+let benchmarkOnly = ProcessInfo.processInfo.environment["DEVTYPE_BENCH_ONLY"] == "1"
+
+let nonBenchmarkTestTargets: [Target] = benchmarkOnly ? [] : [
+    .testTarget(
+        name: "ExpanderEngineTests",
+        dependencies: [
+            "ExpanderEngine",
+            "BenchmarkTestSupport",
+            "InjectionTestSupport",
+            "SourceTreeTestSupport",
+            "TestWindowShield"
+        ],
+        resources: [
+            .copy("Fixtures")
+        ]
+    ),
+    // ObjC-only: SwiftPM rejects mixed-language targets, and a Swift
+    // NSWindow subclass that raises aborts before `@catch` can run.
+    // The class name stays `DevTypeSafetyTestsRaisingWindow` so the
+    // DevTypeSafetyTests filter selects it.
+    .testTarget(
+        name: "DevTypeSafetyOrderFrontTests",
+        dependencies: ["DevTypeSafety", "TestWindowShield"]
+    ),
+    .testTarget(
+        name: "DevTypeAppTests",
+        dependencies: ["DevTypeAppCore", "SourceTreeTestSupport", "TestWindowShield"]
+    ),
+    .testTarget(
+        name: "SafariHarnessCoreTests",
+        dependencies: ["SafariHarnessCore", "SourceTreeTestSupport", "TestWindowShield"]
+    ),
+    .testTarget(
+        name: "BaselineBenchCoreTests",
+        dependencies: ["BaselineBenchCore", "TestWindowShield"]
+    ),
+    .testTarget(
+        name: "DevTypeCLITests",
+        dependencies: ["DevTypeCLI", "TestWindowShield"]
+    ),
+    .testTarget(
+        name: "AIEvalCoreTests",
+        dependencies: ["AIEvalCore", "ExpanderEngine", "TestWindowShield"]
+    ),
+    .testTarget(
+        name: "MarkdownEvalCoreTests",
+        dependencies: ["MarkdownEvalCore", "ExpanderEngine", "TestWindowShield"]
+    ),
+    .testTarget(
+        name: "ResourceSoakCoreTests",
+        dependencies: ["ResourceSoakCore", "ExpanderEngine", "TestWindowShield"]
+    )
+]
 
 let package = Package(
     name: "DevType",
@@ -26,7 +84,8 @@ let package = Package(
         )
     ],
     dependencies: [
-        .package(url: "https://github.com/jpsim/Yams.git", from: "5.1.0")
+        .package(url: "https://github.com/jpsim/Yams.git", from: "5.1.0"),
+        .package(url: "https://github.com/apple/swift-markdown.git", "0.6.0"..<"0.7.0")
     ],
     targets: [
         .binaryTarget(
@@ -38,6 +97,7 @@ let package = Package(
             name: "ExpanderEngine",
             dependencies: [
                 .product(name: "Yams", package: "Yams"),
+                .product(name: "Markdown", package: "swift-markdown"),
                 // Only for the legacy-keychain trampolines: Swift cannot suppress a
                 // per-call deprecation warning and ObjC can. See DevTypeSafety.h.
                 "DevTypeSafety",
@@ -76,12 +136,14 @@ let package = Package(
             name: "DevTypeAppCore",
             dependencies: ["ExpanderEngine", "DevTypeSafety"],
             resources: [
-                .process("Resources")
+                .process("Resources/Colors.xcassets"),
+                .copy("Resources/MarkdownPreview")
             ],
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("AVFoundation"),
-                .linkedFramework("ServiceManagement")
+                .linkedFramework("ServiceManagement"),
+                .linkedFramework("WebKit")
             ]
         ),
         // Entry point only (main.swift). Keeping the target name `DevTypeApp` and
@@ -169,6 +231,22 @@ let package = Package(
             name: "AIEvalHarness",
             dependencies: ["AIEvalCore", "ExpanderEngine"]
         ),
+        // Developer and CI evaluation tooling, not shipped in DevType.app: bundled CommonMark
+        // 0.31.2 spec corpus, GFM extensions, Mermaid fixtures, docs/*.md corpus runner,
+        // baseline regression gate, and JSON/Markdown scorecard renderers.
+        .target(
+            name: "MarkdownEvalCore",
+            dependencies: ["ExpanderEngine"],
+            resources: [
+                .copy("Resources")
+            ]
+        ),
+        // Headless CLI harness for Markdown spec conformance and docs corpus evaluation in CI.
+        // Not part of the shipped DevType.app bundle.
+        .executableTarget(
+            name: "MarkdownEvalHarness",
+            dependencies: ["MarkdownEvalCore", "ExpanderEngine"]
+        ),
         // Developer and release-gate tooling, not shipped in DevType.app: pure models, CLI
         // parsing, linear leak-slope math, and proc_pid_rusage child sampling for the multi-minute
         // release-mode resource soak harness.
@@ -195,10 +273,20 @@ let package = Package(
             path: "Tests/SourceTreeTestSupport"
         ),
         // Test support, not product code: shared benchmark timing, thread-CPU growth curves, and
-        // structured JSON metric emission used by both `ExpanderEngineTests` and `DevTypeAppTests`.
+        // structured JSON metric emission used by `DevTypeBenchmarkTests` and `ExpanderEngineTests`.
         .target(
             name: "BenchmarkTestSupport",
             path: "Tests/BenchmarkTestSupport"
+        ),
+        // Test support, not product code: the headless injection harness (fake AX tree, real
+        // PasteboardBroker / HIDKeyPoster / EraseExecutor / TextInjectionPipeline wiring) shared by
+        // `ExpanderEngineTests` and the release-clean `DevTypeBenchmarkTests`. It relies on no
+        // `#if DEBUG` hook, so it builds under `DEVTYPE_BENCH_ONLY=1` without `-DDEBUG`; consumers
+        // `@testable import` it (the benchmark build passes `-enable-testing`).
+        .target(
+            name: "InjectionTestSupport",
+            dependencies: ["ExpanderEngine"],
+            path: "Tests/InjectionTestSupport"
         ),
         // Test support, not product code: keeps every window a test creates transparent at the
         // WindowServer so a test run never shows windows over the person's work. ObjC because it
@@ -211,44 +299,18 @@ let package = Package(
                 .linkedFramework("AppKit")
             ]
         ),
+        // Dedicated release-clean benchmark target containing all `DEVTYPE_BENCH`-gated suites
+        // so `Scripts/run-benchmarks.sh` builds pure release binaries without `-Xswiftc -DDEBUG`.
         .testTarget(
-            name: "ExpanderEngineTests",
-            dependencies: ["ExpanderEngine", "BenchmarkTestSupport", "SourceTreeTestSupport", "TestWindowShield"],
-            resources: [
-                .copy("Fixtures")
+            name: "DevTypeBenchmarkTests",
+            dependencies: [
+                "ExpanderEngine",
+                "DevTypeAppCore",
+                "BenchmarkTestSupport",
+                "InjectionTestSupport",
+                "SourceTreeTestSupport",
+                "TestWindowShield"
             ]
-        ),
-        // ObjC-only: SwiftPM rejects mixed-language targets, and a Swift
-        // NSWindow subclass that raises aborts before `@catch` can run.
-        // The class name stays `DevTypeSafetyTestsRaisingWindow` so the
-        // DevTypeSafetyTests filter selects it.
-        .testTarget(
-            name: "DevTypeSafetyOrderFrontTests",
-            dependencies: ["DevTypeSafety", "TestWindowShield"]
-        ),
-        .testTarget(
-            name: "DevTypeAppTests",
-            dependencies: ["DevTypeAppCore", "BenchmarkTestSupport", "SourceTreeTestSupport", "TestWindowShield"]
-        ),
-        .testTarget(
-            name: "SafariHarnessCoreTests",
-            dependencies: ["SafariHarnessCore", "SourceTreeTestSupport", "TestWindowShield"]
-        ),
-        .testTarget(
-            name: "BaselineBenchCoreTests",
-            dependencies: ["BaselineBenchCore", "TestWindowShield"]
-        ),
-        .testTarget(
-            name: "DevTypeCLITests",
-            dependencies: ["DevTypeCLI", "TestWindowShield"]
-        ),
-        .testTarget(
-            name: "AIEvalCoreTests",
-            dependencies: ["AIEvalCore", "ExpanderEngine", "TestWindowShield"]
-        ),
-        .testTarget(
-            name: "ResourceSoakCoreTests",
-            dependencies: ["ResourceSoakCore", "ExpanderEngine", "TestWindowShield"]
         )
-    ]
+    ] + nonBenchmarkTestTargets
 )

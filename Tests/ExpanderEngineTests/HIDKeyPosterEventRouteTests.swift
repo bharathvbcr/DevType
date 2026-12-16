@@ -2,6 +2,7 @@ import Carbon.HIToolbox
 import CoreGraphics
 import XCTest
 @testable import ExpanderEngine
+@testable import InjectionTestSupport
 
 /// Every key the poster emits — backspaces, arrows, unicode, inserts, trailing keys and the ⌘V
 /// chord — goes through the one `CommandEventIO`. That is what lets a test drive the destructive
@@ -34,6 +35,37 @@ final class HIDKeyPosterEventRouteTests: XCTestCase {
     func testArrowsAreSentThroughTheInjectedIO() {
         let recorder = Recorder()
         poster(recorder).sendLeftArrows(count: 2)
+        XCTAssertEqual(recorder.keyCodes, Array(repeating: kVK_LeftArrow, count: 4))
+    }
+
+    /// The async arrow burst reports how many pairs actually went out, so cursor placement can
+    /// tell a caret that moved the whole way from one stopped partway.
+    func testLeftArrowsAsyncReportsThePairsPosted() {
+        let recorder = Recorder()
+        let hid = poster(recorder)
+
+        let full = expectation(description: "full burst")
+        var fullPosted = -1
+        hid.sendLeftArrowsAsync(count: 3) { posted in
+            fullPosted = posted
+            full.fulfill()
+        }
+        wait(for: [full], timeout: 5)
+        XCTAssertEqual(fullPosted, 3)
+
+        recorder.events.removeAll()
+        var allowed = 2
+        let partial = expectation(description: "stopped burst")
+        var partialPosted = -1
+        hid.sendLeftArrowsAsync(count: 5, shouldContinue: {
+            defer { allowed -= 1 }
+            return allowed > 0
+        }) { posted in
+            partialPosted = posted
+            partial.fulfill()
+        }
+        wait(for: [partial], timeout: 5)
+        XCTAssertEqual(partialPosted, 2)
         XCTAssertEqual(recorder.keyCodes, Array(repeating: kVK_LeftArrow, count: 4))
     }
 

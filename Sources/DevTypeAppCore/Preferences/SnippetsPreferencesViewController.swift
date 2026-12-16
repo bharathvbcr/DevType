@@ -9,11 +9,29 @@ import UniformTypeIdentifiers
 final class SnippetsPreferencesViewController: PreferencesPaneViewController {
 
     private let operationCenter: AsyncOperationCenter
+    private let vaultCoordinator: SecretVaultOperationCoordinator
+    private let biometricGate: BiometricGate
+    private let defaults: UserDefaults
+    private let notificationCenter: NotificationCenter
     private var operationObserverToken: UUID?
+    private var vaultStateObserverToken: UUID?
     let restoreProgressRow: AsyncProgressRowView
 
     private let requireBiometrySwitch = NSSwitch()
+    var requireBiometrySwitchForTesting: NSSwitch { requireBiometrySwitch }
+    var secretSyncVaultSwitchForTesting: NSSwitch { secretSyncVaultSwitch }
+    var vaultCoordinatorForTesting: SecretVaultOperationCoordinator { vaultCoordinator }
+    var vaultOperationSpinnerForTesting: NSProgressIndicator { vaultOperationSpinner }
+    var isVaultOperationSpinnerActiveForTesting: Bool { !vaultOperationSpinner.isHidden }
     private let secretSyncVaultSwitch = NSSwitch()
+    private let vaultOperationSpinner = NSProgressIndicator()
+    private let vaultOperationStatusLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .micro,
+        color: DevTypeTheme.textSecondary,
+        wrapping: true
+    )
+    private let vaultBusyRow = NSStackView()
     private let scriptMacrosEnabledSwitch = NSSwitch()
     private let scriptMacrosBiometrySwitch = NSSwitch()
     private let scriptMacrosTimeoutPopup = DevTypeTheme.makePopUpButton()
@@ -33,6 +51,9 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     private var resolveConflictsButton: CapsuleButton?
     private var activeRelocationToken: SnippetStore.RelocationCancellationToken?
     private var relocationProgressSheet: RelocationProgressSheet?
+    #if DEBUG
+    var relocationSecretSyncUnlockHandlerForTesting: ((URL) -> Void)?
+    #endif
     private let libraryPathLabel = DevTypeTheme.makeLabel(
         "",
         style: .micro, family: .monospaced,
@@ -46,8 +67,23 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         wrapping: true
     )
 
-    init(operationCenter: AsyncOperationCenter = .shared, store: SnippetStore = .shared) {
+    init(
+        operationCenter: AsyncOperationCenter = .shared,
+        store: SnippetStore = .shared,
+        vaultCoordinator: SecretVaultOperationCoordinator? = nil,
+        biometricGate: BiometricGate = .shared,
+        defaults: UserDefaults = .standard,
+        notificationCenter: NotificationCenter = .default
+    ) {
         self.operationCenter = operationCenter
+        self.biometricGate = biometricGate
+        self.defaults = defaults
+        self.notificationCenter = notificationCenter
+        self.vaultCoordinator = vaultCoordinator ?? SecretVaultOperationCoordinator(
+            store: store,
+            biometricGate: biometricGate,
+            defaults: defaults
+        )
         self.restoreProgressRow = AsyncProgressRowView(
             operationCenter: operationCenter,
             kind: .libraryBackupRestore,
@@ -57,12 +93,22 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         operationObserverToken = operationCenter.addObserver(deliverInitial: false) { [weak self] _ in
             self?.refreshRestoreButtonState()
         }
+        // The coordinator is shared with the status menu and the Secrets window: while any of
+        // them has a vault operation or authentication prompt in flight, Preferences disables
+        // all secret vault controls and animates its inline busy indicator.
+        vaultStateObserverToken = self.vaultCoordinator.addStateObserver { [weak self] state in
+            guard let self, self.isViewLoaded else { return }
+            self.applyVaultOperationState(state)
+        }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     deinit {
+        if let vaultStateObserverToken {
+            vaultCoordinator.removeStateObserver(vaultStateObserverToken)
+        }
         if let operationObserverToken {
             operationCenter.removeObserver(operationObserverToken)
         }
@@ -225,11 +271,11 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     /// The note under the switch says what the check is *worth*, not just what it does. A security
     /// control whose limits are not stated invites the user to rely on it for more than it covers.
     private func buildSecretsCard(into stack: NSStackView) {
-        let availability = BiometricGate.shared.availability()
+        let availability = biometricGate.availability()
         let card = makeCard(title: loc.s("prefs.secrets.card"), symbol: "key.fill")
 
         requireBiometrySwitch.state =
-            SecretPreferences.requireBiometry(availability: availability) ? .on : .off
+            SecretPreferences.requireBiometry(defaults: defaults, availability: availability) ? .on : .off
         requireBiometrySwitch.isEnabled = availability.canGate
 
         let row = makeToggleRow(
@@ -276,34 +322,87 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         unlockButton.isHidden = true
         secretSyncVaultUnlockButton = unlockButton
 
-        stackInCard(card, views: [row, note, scope, syncRow, secretSyncVaultNoteLabel, unlockButton])
+        vaultOperationSpinner.style = .spinning
+        vaultOperationSpinner.controlSize = .small
+        vaultOperationSpinner.isDisplayedWhenStopped = false
+        vaultOperationSpinner.translatesAutoresizingMaskIntoConstraints = false
+        vaultOperationSpinner.isHidden = true
+        vaultOperationSpinner.setAccessibilityLabel(
+            SecretVaultOperationCoordinator.State.idle.accessibilityStatus.spinnerLabel(loc: loc)
+        )
+
+        vaultOperationStatusLabel.translatesAutoresizingMaskIntoConstraints = false
+        vaultBusyRow.orientation = .horizontal
+        vaultBusyRow.alignment = .centerY
+        vaultBusyRow.spacing = 6
+        vaultBusyRow.translatesAutoresizingMaskIntoConstraints = false
+        vaultBusyRow.addArrangedSubview(vaultOperationSpinner)
+        vaultBusyRow.addArrangedSubview(vaultOperationStatusLabel)
+        vaultBusyRow.isHidden = true
+
+        stackInCard(
+            card,
+            views: [row, note, scope, syncRow, secretSyncVaultNoteLabel, unlockButton, vaultBusyRow]
+        )
         stack.addArrangedSubview(card)
         pinWidth(of: [card], to: stack)
         refreshSecretSyncControls()
+        applyVaultOperationState(vaultCoordinator.state)
     }
 
     func refreshSecretsCard() {
-        let availability = BiometricGate.shared.availability()
+        let availability = biometricGate.availability()
         requireBiometrySwitch.state =
-            SecretPreferences.requireBiometry(availability: availability) ? .on : .off
-        requireBiometrySwitch.isEnabled = availability.canGate
+            SecretPreferences.requireBiometry(defaults: defaults, availability: availability) ? .on : .off
+        requireBiometrySwitch.isEnabled = availability.canGate && !vaultCoordinator.isBusy
         refreshSecretSyncControls()
     }
 
+    private func applyVaultOperationState(_ state: SecretVaultOperationCoordinator.State) {
+        let busy = state != .idle
+        let spinnerLabel = state.accessibilityStatus.spinnerLabel(loc: loc)
+        vaultOperationSpinner.setAccessibilityLabel(spinnerLabel)
+        vaultOperationSpinner.isHidden = !busy
+        vaultOperationSpinner.dtBindIndeterminateProgress(isRunning: busy)
+        vaultOperationStatusLabel.stringValue = busy ? spinnerLabel : ""
+        vaultBusyRow.isHidden = !busy
+
+        if busy, let window = view.window {
+            let disablingControls: [NSView] = [
+                requireBiometrySwitch,
+                secretSyncVaultSwitch,
+                secretSyncVaultUnlockButton
+            ].compactMap { $0 }
+            if let responder = window.firstResponder as? NSView,
+               disablingControls.contains(where: { responder === $0 || responder.isDescendant(of: $0) }) {
+                _ = window.makeFirstResponder(nil)
+            }
+        }
+
+        let availability = biometricGate.availability()
+        requireBiometrySwitch.isEnabled = availability.canGate && !busy
+        let hasPackage = store.activePackageURL != nil
+        secretSyncVaultSwitch.isEnabled = hasPackage && availability.canGate && !busy
+        secretSyncVaultUnlockButton?.isEnabled = !busy
+    }
+
     private func refreshSecretSyncControls() {
-        let availability = BiometricGate.shared.availability()
+        let availability = biometricGate.availability()
+        let busy = vaultCoordinator.isBusy
         guard let packageURL = store.activePackageURL else {
             secretSyncVaultSwitch.state = .off
             secretSyncVaultSwitch.isEnabled = false
             secretSyncVaultUnlockButton?.isHidden = true
+            secretSyncVaultUnlockButton?.isEnabled = false
             secretSyncVaultNoteLabel.stringValue = loc.s("secrets.syncVault.note.requiresPackage")
             return
         }
         let hasVault = SecretSyncVault.hasSyncVault(in: packageURL)
         let isUnlocked = SecretSyncVault.isUnlocked(for: packageURL)
         secretSyncVaultSwitch.state = hasVault ? .on : .off
-        secretSyncVaultSwitch.isEnabled = availability.canGate
+        secretSyncVaultSwitch.isEnabled = availability.canGate && !busy
         secretSyncVaultUnlockButton?.isHidden = !hasVault
+        secretSyncVaultUnlockButton?.isEnabled = !busy
         if !hasVault {
             secretSyncVaultNoteLabel.stringValue = loc.s("secrets.syncVault.note.off")
         } else if isUnlocked {
@@ -318,63 +417,72 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     }
 
     @objc private func secretSyncVaultToggled() {
-        guard let packageURL = store.activePackageURL else {
+        guard !vaultCoordinator.isBusy, let packageURL = store.activePackageURL else {
             refreshSecretSyncControls()
             return
         }
+        let started: Bool
         if secretSyncVaultSwitch.state == .on {
-            SecretSyncVaultFlow.beginEnableOrUnlock(
+            started = vaultCoordinator.beginSyncEnableOrUnlock(
                 in: packageURL,
-                from: view.window,
-                store: store,
-                loc: loc
+                from: view.window
             ) { [weak self] in
                 self?.refreshSecretSyncControls()
             }
         } else {
-            SecretSyncVaultFlow.beginDisable(
+            started = vaultCoordinator.beginSyncDisable(
                 in: packageURL,
-                from: view.window,
-                loc: loc
+                from: view.window
             ) { [weak self] in
                 self?.refreshSecretSyncControls()
             }
+        }
+        if !started {
+            refreshSecretSyncControls()
         }
     }
 
     @objc private func secretSyncVaultUnlockClicked() {
-        guard let packageURL = store.activePackageURL else { return }
-        if SecretSyncVault.isUnlocked(for: packageURL) {
-            secretSyncVaultUnlockButton?.isEnabled = false
-            SecretSyncVaultFlow.beginSyncNow(
-                in: packageURL,
-                from: view.window,
-                store: store,
-                loc: loc
-            ) { [weak self] in
-                self?.secretSyncVaultUnlockButton?.isEnabled = true
-                self?.refreshSecretSyncControls()
-            }
+        guard !vaultCoordinator.isBusy, let packageURL = store.activePackageURL else {
+            refreshSecretSyncControls()
             return
         }
-        SecretSyncVaultFlow.beginEnableOrUnlock(
-            in: packageURL,
-            from: view.window,
-            store: store,
-            loc: loc
-        ) { [weak self] in
-            self?.refreshSecretSyncControls()
+        let started: Bool
+        if SecretSyncVault.isUnlocked(for: packageURL) {
+            started = vaultCoordinator.beginSyncNow(
+                in: packageURL,
+                from: view.window
+            ) { [weak self] in
+                self?.refreshSecretSyncControls()
+            }
+        } else {
+            started = vaultCoordinator.beginSyncEnableOrUnlock(
+                in: packageURL,
+                from: view.window
+            ) { [weak self] in
+                self?.refreshSecretSyncControls()
+            }
+        }
+        if !started {
+            refreshSecretSyncControls()
         }
     }
 
     @objc private func requireBiometryChanged() {
-        SecretPreferences.requestRequireBiometry(requireBiometrySwitch.state == .on) { [weak self] inForce in
+        guard !vaultCoordinator.isBusy else {
+            refreshSecretsCard()
+            return
+        }
+        let requested = requireBiometrySwitch.state == .on
+        requireBiometrySwitch.isEnabled = false
+        vaultCoordinator.requestRequireBiometry(requested) { [weak self] result in
             guard let self else { return }
             // The switch shows what is in force, not what was clicked: a downgrade the user
             // failed or declined has to spring back rather than sit there claiming the gate is
             // off while every read still prompts.
-            self.requireBiometrySwitch.state = inForce ? .on : .off
-            NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+            self.requireBiometrySwitch.state = result.inForce ? .on : .off
+            self.requireBiometrySwitch.isEnabled = self.biometricGate.availability().canGate && !self.vaultCoordinator.isBusy
+            self.notificationCenter.post(name: .devTypePreferencesChanged, object: nil)
         }
     }
 
@@ -651,7 +759,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
 
     /// Always names the backup on success: a relocation the user cannot undo by hand is one
     /// they have to trust blindly, and the store already wrote the copy that makes it undoable.
-    private func reportRelocation(_ result: SnippetStore.RelocationResult) {
+    internal func reportRelocation(_ result: SnippetStore.RelocationResult) {
         refreshLibraryLocation()
         LibraryHealthMonitor.shared.refresh()
         NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
@@ -669,6 +777,25 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
             // with no local backup, for one.
             if let note = result.message {
                 message += "\n\n" + note
+            }
+            if result.hasLockedSecretSyncVault,
+               let packageURL = LibraryPackage.packageURL(forLibraryFile: result.activeLocation)
+                ?? store.activePackageURL {
+                message += "\n\n" + loc.s("prefs.snippets.library.done.secretSyncVaultLocked")
+                DevTypeAlert.present(
+                    title: loc.s("prefs.snippets.library.done.title"),
+                    message: message,
+                    style: .informational,
+                    buttons: [
+                        loc.s("secrets.syncVault.unlockButton"),
+                        loc.s("common.notNow")
+                    ],
+                    window: view.window
+                ) { [weak self] index in
+                    guard index == 0, let self else { return }
+                    self.launchRelocationSecretSyncUnlock(in: packageURL)
+                }
+                return
             }
             DevTypeAlert.info(
                 title: loc.s("prefs.snippets.library.done.title"),
@@ -692,6 +819,43 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
             message: localizedFailureMessage(for: result),
             window: view.window
         )
+    }
+
+    /// The "Library Restored" alert body: when, how many secrets were left out because their
+    /// values are gone, and where the pre-restore copy of the replaced library went.
+    static func restoreCompletionMessage(
+        date: String,
+        result: SnippetStore.RestoreResult,
+        loc: LocalizationManager = .shared
+    ) -> String {
+        var message = loc.s("prefs.snippets.restore.done.body", date)
+        if result.omittedMissingSecretCount > 0 {
+            message += "\n\n" + loc.s("prefs.snippets.restore.done.omittedSecrets", result.omittedMissingSecretCount)
+        }
+        if let preRestore = result.preRestoreBackupURL {
+            message += "\n\n" + loc.s("prefs.snippets.library.done.backup", preRestore.path)
+        }
+        return message
+    }
+
+    private func launchRelocationSecretSyncUnlock(in packageURL: URL) {
+        #if DEBUG
+        if let handler = relocationSecretSyncUnlockHandlerForTesting {
+            handler(packageURL)
+            return
+        }
+        #endif
+        // Route through the shared coordinator so the relocation prompt obeys the same
+        // single-flight as the Preferences toggle, the status menu and the Secrets window.
+        let started = vaultCoordinator.beginSyncEnableOrUnlock(
+            in: packageURL,
+            from: view.window
+        ) { [weak self] in
+            self?.refreshSecretSyncControls()
+        }
+        if !started {
+            refreshSecretSyncControls()
+        }
     }
 
     private func localizedFailureMessage(for result: SnippetStore.RelocationResult) -> String {
@@ -902,13 +1066,9 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
                         return
                     }
                     let date = DateFormatter.localizedString(from: backup.createdAt, dateStyle: .medium, timeStyle: .medium)
-                    var message = self.loc.s("prefs.snippets.restore.done.body", date)
-                    if let preRestore = result.preRestoreBackupURL {
-                        message += "\n\n" + self.loc.s("prefs.snippets.library.done.backup", preRestore.path)
-                    }
                     DevTypeAlert.info(
                         title: self.loc.s("prefs.snippets.restore.done.title"),
-                        message: message,
+                        message: Self.restoreCompletionMessage(date: date, result: result, loc: self.loc),
                         window: self.view.window
                     )
                 }

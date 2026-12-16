@@ -1,7 +1,40 @@
 import AppKit
+import CoreAudio
 import ExpanderEngine
 import XCTest
 @testable import DevTypeAppCore
+
+private final class PreviewStaticOutputInspector: OutputDeviceInspecting, @unchecked Sendable {
+    func defaultOutputDevice() -> AudioObjectID? { 10 }
+    func transportType(of device: AudioObjectID) -> UInt32? {
+        _ = device
+        return kAudioDeviceTransportTypeBuiltIn
+    }
+    func currentOutputRoute() -> AudioDeviceRoute {
+        AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+    }
+    func startObservingDefaultOutputChanges(_ onChange: @escaping @Sendable (AudioDeviceRoute) -> Void) {
+        _ = onChange
+    }
+    func stopObservingDefaultOutputChanges() {}
+}
+
+private struct PreviewNoOpCuePlayer: VoiceSoundCuePlaying {
+    func play(_ cue: VoiceSoundCue) async {
+        _ = cue
+    }
+}
+
+private func makePreviewTestingArbitrator() -> VoiceAudioArbitrator {
+    VoiceAudioArbitrator(
+        outputInspector: PreviewStaticOutputInspector(),
+        readInputRoute: {
+            AudioDeviceRoute(deviceID: 11, transportType: kAudioDeviceTransportTypeBuiltIn)
+        },
+        soundPlayer: PreviewNoOpCuePlayer(),
+        startCueSettlingNanoseconds: 0
+    )
+}
 
 private final class PreviewTestSpeechBackend: SpeechSynthesizingBackend, @unchecked Sendable {
     private let lock = UnfairLock()
@@ -9,7 +42,7 @@ private final class PreviewTestSpeechBackend: SpeechSynthesizingBackend, @unchec
     private var stopCountStorage = 0
     var speakCount: Int { lock.withLock { speakCountStorage } }
     var stopCount: Int { lock.withLock { stopCountStorage } }
-    func setEventHandler(_ handler: (@Sendable (SessionGeneration, SpeechSynthesisDelegateEvent) -> Void)?) {}
+    func setEventHandler(_ handler: (@Sendable (SessionGeneration, UInt64, SpeechSynthesisDelegateEvent) -> Void)?) {}
     func availableVoices() -> [SynthesisVoiceCandidate] {
         [
             SynthesisVoiceCandidate(identifier: "com.apple.voice.compact.en-US.Samantha", name: "Samantha", language: "en-US")
@@ -38,6 +71,7 @@ private final class MockSpeechSynthesizer: SpeechSynthesizing {
     var voices: [SpeechVoiceDescriptor]
     private(set) var isSpeaking: Bool = false
     var onSpeakingStateChanged: ((Bool) -> Void)?
+    var onLifecycleStateChanged: ((SpeechUtteranceLifecycleState) -> Void)?
 
     private(set) var spokenUtterances: [(text: String, configuration: SpeechOutputConfiguration)] = []
     private(set) var stopCallCount = 0
@@ -59,6 +93,7 @@ private final class MockSpeechSynthesizer: SpeechSynthesizing {
         spokenUtterances.append((text: text, configuration: configuration))
         isSpeaking = true
         onSpeakingStateChanged?(true)
+        onLifecycleStateChanged?(.speaking)
         return true
     }
 
@@ -68,6 +103,7 @@ private final class MockSpeechSynthesizer: SpeechSynthesizing {
         isSpeaking = false
         if wasSpeaking {
             onSpeakingStateChanged?(false)
+            onLifecycleStateChanged?(.finished)
         }
     }
 
@@ -75,6 +111,13 @@ private final class MockSpeechSynthesizer: SpeechSynthesizing {
         guard isSpeaking else { return }
         isSpeaking = false
         onSpeakingStateChanged?(false)
+        onLifecycleStateChanged?(.finished)
+    }
+
+    func simulateLifecycleState(_ state: SpeechUtteranceLifecycleState) {
+        isSpeaking = state.isActive
+        onSpeakingStateChanged?(state.isActive)
+        onLifecycleStateChanged?(state)
     }
 }
 
@@ -96,15 +139,19 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
         super.tearDown()
     }
 
-    func testVoicePopupFallsBackToSystemDefaultWhenStoredVoiceIsMissing() {
+    func testVoicePopupDisplaysMissingSyncedVoiceAndFallsBackToSystemDefaultOnPreview() {
         VoicePreferences.speechVoiceIdentifier = "com.apple.voice.removed.Ghost"
         let mock = MockSpeechSynthesizer()
         let controller = VoicePreferencesViewController(speechSynthesizer: mock)
         _ = controller.view
         controller.reload()
 
-        XCTAssertEqual(controller.voiceSpeechVoicePopup.indexOfSelectedItem, 0)
-        XCTAssertNil(controller.voiceSpeechVoicePopup.selectedItem?.representedObject)
+        XCTAssertEqual(
+            controller.voiceSpeechVoicePopup.selectedItem?.representedObject as? UnavailableSpeechVoiceMarker,
+            UnavailableSpeechVoiceMarker(identifier: "com.apple.voice.removed.Ghost")
+        )
+        XCTAssertFalse(controller.voiceSpeechUnavailableContainer.isHidden)
+        XCTAssertTrue(controller.voiceSpeechLocalOverrideContainer.isHidden)
 
         controller.voiceSpeechPreviewButtonTapped()
 
@@ -715,6 +762,13 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
             "prefs.voice.speech.hint",
             "prefs.voice.speech.voice",
             "prefs.voice.speech.voice.systemDefault",
+            "prefs.voice.speech.voice.unavailableItem",
+            "prefs.voice.speech.unavailable.notice",
+            "prefs.voice.speech.unavailable.useLocalDefault",
+            "prefs.voice.speech.unavailable.switchAllMacs",
+            "prefs.voice.speech.localOverride.notice",
+            "prefs.voice.speech.localOverride.noticeWithSynced",
+            "prefs.voice.speech.localOverride.clear",
             "prefs.voice.speech.section.novelty",
             "prefs.voice.speech.quality.enhanced",
             "prefs.voice.speech.quality.premium",
@@ -765,6 +819,7 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makePreviewTestingArbitrator(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
         )
@@ -916,16 +971,40 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
         )
     }
 
-    func testReloadClearsRemovedAppleVoicePreferenceButPreservesThirdPartyPolicyViolation() {
+    func testReloadPreservesUninstalledAppleVoicePreferenceButRejectsThirdPartyVoice() {
         let mock = MockSpeechSynthesizer()
         let controller = VoicePreferencesViewController(speechSynthesizer: mock)
         _ = controller.view
 
-        // Stale removed Apple voice self-heals to System Default (nil).
+        var notificationCount = 0
+        let observer = NotificationCenter.default.addObserver(
+            forName: .devTypePreferencesChanged,
+            object: nil,
+            queue: nil
+        ) { _ in
+            notificationCount += 1
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        // An uninstalled synced Apple voice displays the missing-voice state in the UI and falls
+        // back to System Default on preview without clearing UserDefaults or triggering a sync write-back.
         VoicePreferences.speechVoiceIdentifier = "com.apple.voice.enhanced.en-US.Removed"
         controller.reload()
-        XCTAssertNil(VoicePreferences.speechVoiceIdentifier)
-        XCTAssertEqual(controller.voiceSpeechVoicePopup.indexOfSelectedItem, 0)
+        XCTAssertEqual(VoicePreferences.speechVoiceIdentifier, "com.apple.voice.enhanced.en-US.Removed")
+        XCTAssertEqual(
+            controller.voiceSpeechVoicePopup.selectedItem?.representedObject as? UnavailableSpeechVoiceMarker,
+            UnavailableSpeechVoiceMarker(identifier: "com.apple.voice.enhanced.en-US.Removed")
+        )
+        XCTAssertFalse(controller.voiceSpeechUnavailableContainer.isHidden)
+        XCTAssertTrue(controller.voiceSpeechLocalOverrideContainer.isHidden)
+        XCTAssertEqual(notificationCount, 0)
+
+        controller.voiceSpeechPreviewButtonTapped()
+        XCTAssertEqual(mock.spokenUtterances.count, 1)
+        XCTAssertNil(mock.spokenUtterances.first?.configuration.voiceIdentifier)
+        XCTAssertEqual(VoicePreferences.speechVoiceIdentifier, "com.apple.voice.enhanced.en-US.Removed")
+        XCTAssertEqual(notificationCount, 0)
+        controller.stopSpeechPreview()
 
         // A third-party identifier never reaches the store: #155's sanitizing setter refuses it
         // (and its getter drops a legacy one), so the preview speaks System Default rather than
@@ -935,10 +1014,111 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
         controller.reload()
         XCTAssertNil(VoicePreferences.speechVoiceIdentifier)
         XCTAssertEqual(controller.voiceSpeechVoicePopup.indexOfSelectedItem, 0)
+        XCTAssertTrue(controller.voiceSpeechUnavailableContainer.isHidden)
 
         controller.voiceSpeechPreviewButtonTapped()
-        XCTAssertEqual(mock.spokenUtterances.count, 1)
-        XCTAssertNil(mock.spokenUtterances.first?.configuration.voiceIdentifier)
+        XCTAssertEqual(mock.spokenUtterances.count, 2)
+        XCTAssertNil(mock.spokenUtterances.last?.configuration.voiceIdentifier)
+    }
+
+    func testSpeechOutputHandlersAndResetPostPreferencesChangedAndDeferContinuousSliderDrags() {
+        let mock = MockSpeechSynthesizer()
+        let controller = VoicePreferencesViewController(speechSynthesizer: mock)
+        _ = controller.view
+        controller.reload()
+
+        var postCount = 0
+        let observer = NotificationCenter.default.addObserver(
+            forName: .devTypePreferencesChanged,
+            object: nil,
+            queue: nil
+        ) { _ in
+            postCount += 1
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        controller.voiceSpeechEnabledSwitch.state = .off
+        controller.voiceSpeechEnabledSwitchChanged(controller.voiceSpeechEnabledSwitch)
+        XCTAssertEqual(postCount, 1)
+
+        controller.voiceSpeechEnabledSwitch.state = .on
+        controller.voiceSpeechEnabledSwitchChanged(controller.voiceSpeechEnabledSwitch)
+        XCTAssertEqual(postCount, 2)
+
+        controller.voiceSpeechVoicePopup.selectItem(at: 1)
+        controller.voiceSpeechVoicePopupChanged(controller.voiceSpeechVoicePopup)
+        XCTAssertEqual(postCount, 3)
+
+        controller.voiceSpeechAutoDetectLanguageSwitch.state = .off
+        controller.voiceSpeechAutoDetectLanguageChanged()
+        XCTAssertEqual(postCount, 4)
+
+        controller.voiceSpeechRatePresetsControl.selectedSegment = 2
+        controller.voiceSpeechRatePresetChanged(controller.voiceSpeechRatePresetsControl)
+        XCTAssertEqual(postCount, 5)
+
+        // Programmatic / non-drag slider events post immediately.
+        controller.voiceSpeechRateSlider.doubleValue = 0.65
+        controller.voiceSpeechRateSliderChanged(controller.voiceSpeechRateSlider)
+        XCTAssertEqual(postCount, 6)
+
+        controller.voiceSpeechPitchSlider.doubleValue = 1.25
+        controller.voiceSpeechPitchSliderChanged(controller.voiceSpeechPitchSlider)
+        XCTAssertEqual(postCount, 7)
+
+        controller.voiceSpeechVolumeSlider.doubleValue = 0.5
+        controller.voiceSpeechVolumeSliderChanged(controller.voiceSpeechVolumeSlider)
+        XCTAssertEqual(postCount, 8)
+
+        // Continuous mouse drag events must not post until drag completion (.leftMouseUp).
+        controller.notifySpeechSliderPreferenceChanged(eventType: .leftMouseDown)
+        controller.notifySpeechSliderPreferenceChanged(eventType: .leftMouseDragged)
+        XCTAssertEqual(postCount, 8)
+        controller.notifySpeechSliderPreferenceChanged(eventType: .leftMouseUp)
+        XCTAssertEqual(postCount, 9)
+
+        controller.voiceSpeechResetButtonTapped()
+        XCTAssertEqual(postCount, 10)
+    }
+
+    func testSyncedPreferencesStoreUpdateRefreshesOpenSpeechControlsAndCleansUpOnDeinit() throws {
+        let tempDir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("devtype-voice-sync-ui-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = SyncedPreferencesStore(defaults: .standard, localDirectory: tempDir)
+        let mock = MockSpeechSynthesizer()
+        var controller: VoicePreferencesViewController? = VoicePreferencesViewController(
+            speechSynthesizer: mock,
+            syncedPreferencesStore: store
+        )
+        _ = controller?.view
+        controller?.reload()
+
+        store.applySnapshot(
+            SyncedPreferencesSnapshot(
+                speechSynthesisEnabled: false,
+                speechVoiceIdentifier: "com.apple.voice.ja-JP.Kyoko",
+                speechAutoDetectLanguage: false,
+                speechRate: 0.75,
+                speechPitch: 1.4,
+                speechVolume: 0.35
+            ),
+            persistToDisk: false
+        )
+
+        XCTAssertEqual(controller?.voiceSpeechEnabledSwitch.state, .off)
+        XCTAssertEqual(controller?.voiceSpeechVoicePopup.indexOfSelectedItem, 2)
+        XCTAssertEqual(controller?.voiceSpeechAutoDetectLanguageSwitch.state, .off)
+        XCTAssertEqual(controller?.voiceSpeechRateValueLabel.stringValue, "1.50x")
+        XCTAssertEqual(controller?.voiceSpeechPitchValueLabel.stringValue, "1.40x")
+        XCTAssertEqual(controller?.voiceSpeechVolumeValueLabel.stringValue, "35%")
+
+        // Releasing the controller removes its listener cleanly.
+        controller = nil
+        store.applySnapshot(SyncedPreferencesSnapshot(speechSynthesisEnabled: true), persistToDisk: false)
+        XCTAssertTrue(VoicePreferences.isSpeechSynthesisEnabled)
     }
 
     func testAutoDetectLanguageTogglePersistsAcrossReloadsAndResetsToDefault() {
@@ -1032,11 +1212,81 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
         XCTAssertEqual(VoicePreferences.speechVoiceIdentifier, badNews.identifier)
     }
 
+    func testVoicePopupRetainsCollidingTitlesAndRestoresPersistedFirstCollidingVoice() {
+        let eloquenceEddy = SpeechVoiceDescriptor(
+            identifier: "com.apple.eloquence.en-US.Eddy",
+            name: "Eddy",
+            language: "en-US",
+            quality: 1,
+            isNoveltyVoice: false
+        )
+        let voiceEddy = SpeechVoiceDescriptor(
+            identifier: "com.apple.voice.compact.en-US.Eddy",
+            name: "Eddy",
+            language: "en-US",
+            quality: 1,
+            isNoveltyVoice: false
+        )
+        let noveltyEddy = SpeechVoiceDescriptor(
+            identifier: "com.apple.speech.synthesis.voice.Eddy",
+            name: "Eddy",
+            language: "en-US",
+            quality: 1,
+            isNoveltyVoice: true
+        )
+
+        VoicePreferences.speechVoiceIdentifier = eloquenceEddy.identifier
+
+        let mock = MockSpeechSynthesizer(voices: [eloquenceEddy, voiceEddy, noveltyEddy])
+        let controller = VoicePreferencesViewController(speechSynthesizer: mock)
+        _ = controller.view
+        controller.reload()
+
+        let items = controller.voiceSpeechVoicePopup.itemArray
+        // [0] System Default, [1] eloquenceEddy, [2] voiceEddy, [3] separator, [4] Novelty header, [5] noveltyEddy
+        XCTAssertEqual(items.count, 6)
+        XCTAssertNil(items[0].representedObject)
+        XCTAssertEqual(items[1].representedObject as? String, eloquenceEddy.identifier)
+        XCTAssertEqual(items[2].representedObject as? String, voiceEddy.identifier)
+        XCTAssertTrue(items[3].isSeparatorItem)
+        XCTAssertFalse(items[4].isEnabled)
+        XCTAssertEqual(items[5].representedObject as? String, noveltyEddy.identifier)
+
+        // All colliding voice items remain present with distinct disambiguated titles.
+        let voiceTitles = [items[1].title, items[2].title, items[5].title]
+        XCTAssertEqual(Set(voiceTitles).count, 3)
+
+        // Persisted selection of the first colliding voice restores accurately rather than reverting to index 0.
+        XCTAssertEqual(controller.voiceSpeechVoicePopup.indexOfSelectedItem, 1)
+        XCTAssertEqual(
+            controller.voiceSpeechVoicePopup.selectedItem?.representedObject as? String,
+            eloquenceEddy.identifier
+        )
+
+        // Persisted selection of the second colliding voice and the colliding novelty voice also restore accurately.
+        VoicePreferences.speechVoiceIdentifier = voiceEddy.identifier
+        controller.reload()
+        XCTAssertEqual(controller.voiceSpeechVoicePopup.indexOfSelectedItem, 2)
+        XCTAssertEqual(
+            controller.voiceSpeechVoicePopup.selectedItem?.representedObject as? String,
+            voiceEddy.identifier
+        )
+
+        VoicePreferences.speechVoiceIdentifier = noveltyEddy.identifier
+        controller.reload()
+        XCTAssertEqual(controller.voiceSpeechVoicePopup.indexOfSelectedItem, 5)
+        XCTAssertEqual(
+            controller.voiceSpeechVoicePopup.selectedItem?.representedObject as? String,
+            noveltyEddy.identifier
+        )
+    }
+
     func testDisablingReadAloudStopsActiveLiveSpeechAndHidesHUD() async throws {
         let backend = PreviewTestSpeechBackend()
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makePreviewTestingArbitrator(),
             isEnabledProvider: { VoicePreferences.isSpeechSynthesisEnabled },
             preferredLanguageProvider: { "en-US" }
         )
@@ -1106,6 +1356,7 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makePreviewTestingArbitrator(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
         )
@@ -1140,6 +1391,7 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makePreviewTestingArbitrator(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
         )
@@ -1179,5 +1431,756 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
 
         controller.stopSpeechPreview()
         try await Task.sleep(nanoseconds: 80_000_000)
+    }
+
+    func testRemoteReadAloudDisableTearsDownPlaybackUpdatesAllSurfacesWithoutFeedbackWrite() async throws {
+        defer { DevTypeAccessibility.setSpeechPlaybackActive(false, source: "voiceSpeechController") }
+        let tempDir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("devtype-runtime-coord-disable-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        VoicePreferences.isSpeechSynthesisEnabled = true
+        let store = SyncedPreferencesStore(defaults: .standard, localDirectory: tempDir)
+        let backend = PreviewTestSpeechBackend()
+        let synthesisCoordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { VoicePreferences.isSpeechSynthesisEnabled },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: synthesisCoordinator,
+            hudProvider: { hud }
+        )
+        let runtimeCoordinator = SyncedPreferencesRuntimeCoordinator(
+            store: store,
+            speechController: speechController
+        )
+        runtimeCoordinator.start()
+        defer { runtimeCoordinator.stop() }
+
+        // Wire status menu and Snippet Editor surfaces to the same speech controller.
+        let delegate = AppDelegate()
+        delegate.speechController = speechController
+        delegate.rebuildMenuForTesting()
+        delegate.bindSpeechController()
+        defer {
+            if let token = delegate.speechObserverToken {
+                speechController.removeStateObserver(token)
+            }
+            if let observer = delegate.speechEnabledObserver {
+                NotificationCenter.default.removeObserver(observer)
+            }
+        }
+        let speakMenuItem = try XCTUnwrap(delegate.speakSelectionMenuItem)
+        XCTAssertTrue(speakMenuItem.isEnabled)
+
+        let editor = SnippetEditorController(
+            existing: nil,
+            draft: nil,
+            groups: [SnippetGroup(name: "General")],
+            currentGroupID: nil,
+            loc: .shared,
+            speechController: speechController,
+            persist: { _, _ in .refused(.failed("test")) },
+            onDismiss: {}
+        )
+        _ = editor.view
+        let listenButton = try XCTUnwrap(editor.listenButton)
+        editor.replacementView.string = "Snippet audition text"
+        editor.textDidChange(Notification(name: NSText.didChangeNotification, object: editor.replacementView))
+        XCTAssertTrue(listenButton.isEnabled)
+
+        // Start active live playback so VoiceHUDPanel is visible.
+        let liveHandle = speechController.startPlayback("Live utterance before remote disable")
+        await liveHandle.startupTask.value
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertTrue(speechController.isSpeaking)
+        XCTAssertTrue(hud.isVisible)
+
+        final class ObservedCounter: @unchecked Sendable {
+            private let lock = UnfairLock()
+            private var storage = 0
+            var count: Int { lock.withLock { storage } }
+            func increment() {
+                lock.withLock { storage += 1 }
+            }
+        }
+
+        final class ObservedEnabledValues: @unchecked Sendable {
+            private let lock = UnfairLock()
+            private var storage: [Bool] = []
+            var values: [Bool] { lock.withLock { storage } }
+            func append(_ value: Bool) {
+                lock.withLock { storage.append(value) }
+            }
+        }
+
+        let preferencesChangedCounter = ObservedCounter()
+        let prefsObserver = NotificationCenter.default.addObserver(
+            forName: .devTypePreferencesChanged,
+            object: nil,
+            queue: .main
+        ) { _ in
+            preferencesChangedCounter.increment()
+        }
+        defer { NotificationCenter.default.removeObserver(prefsObserver) }
+
+        let enabledNotifications = ObservedEnabledValues()
+        let enabledObserver = NotificationCenter.default.addObserver(
+            forName: VoicePreferences.speechSynthesisEnabledDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { notification in
+            if let enabled = notification.userInfo?[VoicePreferences.speechSynthesisEnabledUserInfoKey] as? Bool {
+                enabledNotifications.append(enabled)
+            }
+        }
+        defer { NotificationCenter.default.removeObserver(enabledObserver) }
+
+        // Apply remote snapshot disabling Read Aloud.
+        store.applySnapshot(SyncedPreferencesSnapshot(speechSynthesisEnabled: false), persistToDisk: false)
+
+        XCTAssertEqual(liveHandle.state, .finished)
+        XCTAssertFalse(speechController.isSpeaking)
+        XCTAssertFalse(hud.isVisible)
+        XCTAssertFalse(speakMenuItem.isEnabled)
+        XCTAssertFalse(listenButton.isEnabled)
+        XCTAssertEqual(enabledNotifications.values, [false])
+        XCTAssertEqual(
+            preferencesChangedCounter.count,
+            0,
+            "Applying a remote snapshot must not post .devTypePreferencesChanged back to preferences.json"
+        )
+
+        let deadline = Date().addingTimeInterval(2)
+        while await synthesisCoordinator.currentState != .idle && Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let coordinatorState = await synthesisCoordinator.currentState
+        XCTAssertEqual(coordinatorState, .idle)
+        XCTAssertGreaterThanOrEqual(backend.stopCount, 1)
+    }
+
+    func testRemoteReadAloudDisableStopsActiveAndDebouncedPreviewBeforeHidingControls() throws {
+        let tempDir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("devtype-prefs-preview-disable-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        VoicePreferences.isSpeechSynthesisEnabled = true
+        let store = SyncedPreferencesStore(defaults: .standard, localDirectory: tempDir)
+        let mock = MockSpeechSynthesizer()
+        let controller = VoicePreferencesViewController(
+            speechSynthesizer: mock,
+            speechPreviewDebounceDelay: 5.0,
+            syncedPreferencesStore: store
+        )
+        _ = controller.view
+        controller.reload()
+
+        controller.voiceSpeechPreviewButtonTapped()
+        XCTAssertTrue(mock.isSpeaking)
+        controller.restartSpeechPreviewIfActive(debounced: true)
+        XCTAssertNotNil(controller.speechPreviewRestartWorkItem)
+        let stopCountBefore = mock.stopCallCount
+
+        store.applySnapshot(SyncedPreferencesSnapshot(speechSynthesisEnabled: false), persistToDisk: false)
+
+        XCTAssertFalse(mock.isSpeaking)
+        XCTAssertGreaterThan(mock.stopCallCount, stopCountBefore)
+        XCTAssertNil(controller.speechPreviewRestartWorkItem)
+        XCTAssertTrue(controller.speechControlsContainer.isHidden)
+        XCTAssertEqual(controller.voiceSpeechEnabledSwitch.state, .off)
+    }
+
+    func testRemoteUnrelatedPreferenceUpdateLeavesActiveSpeechUninterruptedWithoutNotification() async throws {
+        defer { DevTypeAccessibility.setSpeechPlaybackActive(false, source: "voiceSpeechController") }
+        let tempDir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("devtype-runtime-coord-unrelated-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let savedUndo = UserDefaults.standard.object(forKey: TextInjectionPipeline.expansionUndoEnabledDefaultsKey)
+        let savedConflict = UserDefaults.standard.object(forKey: SnippetStore.conflictDetectionDisabledDefaultsKey)
+        defer {
+            if let savedUndo {
+                UserDefaults.standard.set(savedUndo, forKey: TextInjectionPipeline.expansionUndoEnabledDefaultsKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: TextInjectionPipeline.expansionUndoEnabledDefaultsKey)
+            }
+            if let savedConflict {
+                UserDefaults.standard.set(savedConflict, forKey: SnippetStore.conflictDetectionDisabledDefaultsKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: SnippetStore.conflictDetectionDisabledDefaultsKey)
+            }
+        }
+
+        VoicePreferences.isSpeechSynthesisEnabled = true
+        let store = SyncedPreferencesStore(defaults: .standard, localDirectory: tempDir)
+        let backend = PreviewTestSpeechBackend()
+        let synthesisCoordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { VoicePreferences.isSpeechSynthesisEnabled },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: synthesisCoordinator,
+            hudProvider: { hud }
+        )
+        let runtimeCoordinator = SyncedPreferencesRuntimeCoordinator(
+            store: store,
+            speechController: speechController
+        )
+        runtimeCoordinator.start()
+        defer { runtimeCoordinator.stop() }
+
+        let liveHandle = speechController.startPlayback("Active utterance during unrelated sync")
+        await liveHandle.startupTask.value
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertTrue(speechController.isSpeaking)
+        XCTAssertTrue(hud.isVisible)
+
+        final class ObservedCounter: @unchecked Sendable {
+            private let lock = UnfairLock()
+            private var storage = 0
+            var count: Int { lock.withLock { storage } }
+            func increment() {
+                lock.withLock { storage += 1 }
+            }
+        }
+
+        let enabledNotificationCounter = ObservedCounter()
+        let enabledObserver = NotificationCenter.default.addObserver(
+            forName: VoicePreferences.speechSynthesisEnabledDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            enabledNotificationCounter.increment()
+        }
+        defer { NotificationCenter.default.removeObserver(enabledObserver) }
+
+        let stopCountBefore = backend.stopCount
+        store.applySnapshot(
+            SyncedPreferencesSnapshot(
+                expansionUndoEnabled: false,
+                conflictDetectionEnabled: false
+            ),
+            persistToDisk: false
+        )
+
+        XCTAssertEqual(liveHandle.state, .speaking)
+        XCTAssertTrue(speechController.isSpeaking)
+        XCTAssertTrue(hud.isVisible)
+        XCTAssertEqual(backend.stopCount, stopCountBefore)
+        XCTAssertEqual(enabledNotificationCounter.count, 0)
+
+        speechController.stop()
+        try await Task.sleep(nanoseconds: 50_000_000)
+    }
+
+    func testUseSystemDefaultOnThisMacWritesOnlyLocalOverridePreservesSyncedSnapshotAndPreviewsDefault() throws {
+        let tempDir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("devtype-local-voice-ui-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = SyncedPreferencesStore(defaults: .standard, localDirectory: tempDir)
+        let mock = MockSpeechSynthesizer()
+        let controller = VoicePreferencesViewController(
+            speechSynthesizer: mock,
+            syncedPreferencesStore: store
+        )
+        _ = controller.view
+
+        var notificationCount = 0
+        let observer = NotificationCenter.default.addObserver(
+            forName: .devTypePreferencesChanged,
+            object: nil,
+            queue: nil
+        ) { _ in
+            notificationCount += 1
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        VoicePreferences.speechVoiceIdentifier = "com.apple.voice.premium.en-US.Ava"
+        controller.reload()
+
+        XCTAssertFalse(controller.voiceSpeechUnavailableContainer.isHidden)
+        XCTAssertTrue(controller.voiceSpeechLocalOverrideContainer.isHidden)
+        XCTAssertEqual(notificationCount, 0)
+
+        controller.voiceSpeechUseLocalDefaultButtonTapped()
+
+        XCTAssertEqual(VoicePreferences.localSpeechVoiceOverride, .systemDefault)
+        XCTAssertEqual(VoicePreferences.speechVoiceIdentifier, "com.apple.voice.premium.en-US.Ava")
+        XCTAssertEqual(store.currentSnapshot().speechVoiceIdentifier, "com.apple.voice.premium.en-US.Ava")
+        XCTAssertEqual(notificationCount, 0)
+        XCTAssertEqual(controller.voiceSpeechVoicePopup.indexOfSelectedItem, 0)
+        XCTAssertTrue(controller.voiceSpeechUnavailableContainer.isHidden)
+        XCTAssertFalse(controller.voiceSpeechLocalOverrideContainer.isHidden)
+        XCTAssertTrue(controller.voiceSpeechLocalOverrideLabel.stringValue.contains("Ava"))
+
+        controller.voiceSpeechPreviewButtonTapped()
+        XCTAssertEqual(mock.spokenUtterances.count, 1)
+        XCTAssertNil(mock.spokenUtterances.first?.configuration.voiceIdentifier)
+        controller.stopSpeechPreview()
+    }
+
+    func testPopupPickWhileSyncedVoiceIsMissingWritesLocalOverrideAndKeepsSyncedVoice() throws {
+        VoicePreferences.speechVoiceIdentifier = "com.apple.voice.removed.Ghost"
+        let mock = MockSpeechSynthesizer()
+        let controller = VoicePreferencesViewController(speechSynthesizer: mock)
+        _ = controller.view
+        controller.reload()
+        XCTAssertNil(VoicePreferences.localSpeechVoiceOverride)
+        XCTAssertFalse(controller.voiceSpeechUnavailableContainer.isHidden)
+
+        var notificationCount = 0
+        let observer = NotificationCenter.default.addObserver(
+            forName: .devTypePreferencesChanged,
+            object: nil,
+            queue: nil
+        ) { _ in
+            notificationCount += 1
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        // Picking System Default on a Mac that lacks the synced voice must not clear it for every Mac.
+        controller.voiceSpeechVoicePopup.selectItem(at: 0)
+        controller.voiceSpeechVoicePopupChanged(controller.voiceSpeechVoicePopup)
+        XCTAssertEqual(VoicePreferences.speechVoiceIdentifier, "com.apple.voice.removed.Ghost")
+        XCTAssertEqual(VoicePreferences.localSpeechVoiceOverride, .systemDefault)
+        XCTAssertEqual(notificationCount, 0)
+
+        // Back to the missing-voice state: picking an installed voice is a per-Mac override too.
+        VoicePreferences.localSpeechVoiceOverride = nil
+        controller.reload()
+        let installedItem = try XCTUnwrap(
+            controller.voiceSpeechVoicePopup.itemArray.first { $0.representedObject is String }
+        )
+        let installedID = try XCTUnwrap(installedItem.representedObject as? String)
+        controller.voiceSpeechVoicePopup.select(installedItem)
+        controller.voiceSpeechVoicePopupChanged(controller.voiceSpeechVoicePopup)
+        XCTAssertEqual(VoicePreferences.speechVoiceIdentifier, "com.apple.voice.removed.Ghost")
+        XCTAssertEqual(VoicePreferences.localSpeechVoiceOverride, .voice(installedID))
+        XCTAssertEqual(notificationCount, 0)
+    }
+
+    func testLocalOverrideNoticeNamesCollidingSyncedVoiceWithItsDisambiguatedPopupTitle() throws {
+        let eloquenceEddy = SpeechVoiceDescriptor(
+            identifier: "com.apple.eloquence.en-US.Eddy",
+            name: "Eddy",
+            language: "en-US",
+            quality: 1,
+            isNoveltyVoice: false
+        )
+        let voiceEddy = SpeechVoiceDescriptor(
+            identifier: "com.apple.voice.compact.en-US.Eddy",
+            name: "Eddy",
+            language: "en-US",
+            quality: 1,
+            isNoveltyVoice: false
+        )
+        let loc = LocalizationManager.shared
+        let titles = SpeechVoiceDescriptor.disambiguatedDisplayNames(
+            for: [eloquenceEddy, voiceEddy],
+            localization: loc
+        )
+        let synced = try XCTUnwrap(
+            [eloquenceEddy, voiceEddy].first { titles[$0.identifier] != $0.displayName(localization: loc) },
+            "One of two colliding voices must carry a disambiguated title"
+        )
+
+        VoicePreferences.speechVoiceIdentifier = synced.identifier
+        VoicePreferences.localSpeechVoiceOverride = .systemDefault
+        let mock = MockSpeechSynthesizer(voices: [eloquenceEddy, voiceEddy])
+        let controller = VoicePreferencesViewController(speechSynthesizer: mock)
+        _ = controller.view
+        controller.reload()
+
+        let popupTitle = try XCTUnwrap(
+            controller.voiceSpeechVoicePopup.itemArray.first {
+                ($0.representedObject as? String) == synced.identifier
+            }?.title
+        )
+        XCTAssertFalse(controller.voiceSpeechLocalOverrideContainer.isHidden)
+        XCTAssertEqual(
+            controller.voiceSpeechLocalOverrideLabel.stringValue,
+            loc.s("prefs.voice.speech.localOverride.noticeWithSynced", popupTitle)
+        )
+    }
+
+    func testSwitchAllMacsToSystemDefaultClearsOverrideAndSyncedVoiceWhilePreservingCadence() {
+        VoicePreferences.speechVoiceIdentifier = "com.apple.voice.premium.en-US.Ava"
+        VoicePreferences.localSpeechVoiceOverride = .systemDefault
+        VoicePreferences.speechRate = 0.72
+        VoicePreferences.speechPitch = 1.35
+        VoicePreferences.speechVolume = 0.45
+        VoicePreferences.isAutoDetectSpeechLanguageEnabled = false
+
+        let mock = MockSpeechSynthesizer()
+        let controller = VoicePreferencesViewController(speechSynthesizer: mock)
+        _ = controller.view
+        controller.reload()
+
+        var notificationCount = 0
+        let observer = NotificationCenter.default.addObserver(
+            forName: .devTypePreferencesChanged,
+            object: nil,
+            queue: nil
+        ) { _ in
+            notificationCount += 1
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        controller.voiceSpeechSwitchAllMacsDefaultButtonTapped()
+
+        XCTAssertNil(VoicePreferences.localSpeechVoiceOverride)
+        XCTAssertNil(VoicePreferences.speechVoiceIdentifier)
+        XCTAssertEqual(notificationCount, 1)
+        XCTAssertEqual(VoicePreferences.speechRate, 0.72, accuracy: 0.001)
+        XCTAssertEqual(VoicePreferences.speechPitch, 1.35, accuracy: 0.001)
+        XCTAssertEqual(VoicePreferences.speechVolume, 0.45, accuracy: 0.001)
+        XCTAssertFalse(VoicePreferences.isAutoDetectSpeechLanguageEnabled)
+        XCTAssertEqual(controller.voiceSpeechVoicePopup.indexOfSelectedItem, 0)
+        XCTAssertTrue(controller.voiceSpeechUnavailableContainer.isHidden)
+        XCTAssertTrue(controller.voiceSpeechLocalOverrideContainer.isHidden)
+    }
+
+    func testSpeechPreviewErrorLabelIsHiddenByDefaultAndPlacedBelowActionsRow() {
+        let mock = MockSpeechSynthesizer()
+        let controller = VoicePreferencesViewController(speechSynthesizer: mock)
+        _ = controller.view
+        controller.reload()
+
+        XCTAssertTrue(controller.speechPreviewErrorLabel.isHidden)
+        XCTAssertTrue(controller.speechPreviewErrorLabel.stringValue.isEmpty)
+        XCTAssertTrue(controller.speechControlsContainer.detachesHiddenViews)
+        XCTAssertTrue(
+            controller.speechControlsContainer.arrangedSubviews.last === controller.speechPreviewErrorLabel,
+            "Inline error label must be placed below actionsRow inside speechControlsContainer"
+        )
+    }
+
+    func testSpeechPreviewLifecycleFailureShowsLocalizedErrorAndAnnouncesAtHighPriority() throws {
+        let previousObserver = DevTypeAccessibility.announcementObserverForTesting
+        defer { DevTypeAccessibility.announcementObserverForTesting = previousObserver }
+
+        var announcements: [(message: String, priority: NSAccessibilityPriorityLevel)] = []
+        DevTypeAccessibility.announcementObserverForTesting = { message, priority in
+            announcements.append((message, priority))
+        }
+
+        let mock = MockSpeechSynthesizer()
+        let controller = VoicePreferencesViewController(speechSynthesizer: mock)
+        _ = controller.view
+        controller.reload()
+
+        let previewButton = try XCTUnwrap(controller.voiceSpeechPreviewButton)
+        let loc = LocalizationManager.shared
+
+        controller.voiceSpeechPreviewButtonTapped()
+        XCTAssertEqual(previewButton.title, loc.s("prefs.voice.speech.stopPreview"))
+        XCTAssertTrue(controller.speechPreviewErrorLabel.isHidden)
+
+        mock.simulateLifecycleState(.failed(.outputDeviceUnavailable))
+
+        let expectedMessage = loc.s(SpeechSynthesisFailure.outputDeviceUnavailable.localizationKey)
+        XCTAssertEqual(previewButton.title, loc.s("prefs.voice.speech.preview"))
+        XCTAssertFalse(controller.speechPreviewErrorLabel.isHidden)
+        XCTAssertEqual(controller.speechPreviewErrorLabel.stringValue, expectedMessage)
+        XCTAssertEqual(announcements.count, 1)
+        XCTAssertEqual(announcements.first?.message, expectedMessage)
+        XCTAssertEqual(announcements.first?.priority, .high)
+    }
+
+    func testSpeechPreviewFinishedAndPreemptedResetButtonWithoutShowingError() throws {
+        let previousObserver = DevTypeAccessibility.announcementObserverForTesting
+        defer { DevTypeAccessibility.announcementObserverForTesting = previousObserver }
+
+        var announcements: [(message: String, priority: NSAccessibilityPriorityLevel)] = []
+        DevTypeAccessibility.announcementObserverForTesting = { message, priority in
+            announcements.append((message, priority))
+        }
+
+        let mock = MockSpeechSynthesizer()
+        let controller = VoicePreferencesViewController(speechSynthesizer: mock)
+        _ = controller.view
+        controller.reload()
+
+        let previewButton = try XCTUnwrap(controller.voiceSpeechPreviewButton)
+        let loc = LocalizationManager.shared
+
+        controller.voiceSpeechPreviewButtonTapped()
+        mock.simulateLifecycleState(.preempted)
+        XCTAssertEqual(previewButton.title, loc.s("prefs.voice.speech.preview"))
+        XCTAssertTrue(controller.speechPreviewErrorLabel.isHidden)
+        XCTAssertTrue(announcements.isEmpty)
+
+        controller.voiceSpeechPreviewButtonTapped()
+        mock.simulateLifecycleState(.finished)
+        XCTAssertEqual(previewButton.title, loc.s("prefs.voice.speech.preview"))
+        XCTAssertTrue(controller.speechPreviewErrorLabel.isHidden)
+        XCTAssertTrue(announcements.isEmpty)
+    }
+
+    func testSpeechPreviewErrorClearsOnLifecycleTransitionsEditsResetDisableAndRetire() {
+        let mock = MockSpeechSynthesizer()
+        let controller = VoicePreferencesViewController(speechSynthesizer: mock)
+        _ = controller.view
+        controller.reload()
+
+        func triggerError() {
+            mock.simulateLifecycleState(.failed(.synthesizerUnavailable))
+            XCTAssertFalse(controller.speechPreviewErrorLabel.isHidden)
+        }
+
+        triggerError()
+        mock.simulateLifecycleState(.pending)
+        XCTAssertTrue(controller.speechPreviewErrorLabel.isHidden)
+
+        triggerError()
+        mock.simulateLifecycleState(.speaking)
+        XCTAssertTrue(controller.speechPreviewErrorLabel.isHidden)
+
+        triggerError()
+        controller.voiceSpeechVoicePopup.selectItem(at: 1)
+        controller.voiceSpeechVoicePopupChanged(controller.voiceSpeechVoicePopup)
+        XCTAssertTrue(controller.speechPreviewErrorLabel.isHidden)
+
+        triggerError()
+        controller.voiceSpeechAutoDetectLanguageSwitch.state = .off
+        controller.voiceSpeechAutoDetectLanguageChanged()
+        XCTAssertTrue(controller.speechPreviewErrorLabel.isHidden)
+
+        triggerError()
+        controller.voiceSpeechRatePresetsControl.selectedSegment = 2
+        controller.voiceSpeechRatePresetChanged(controller.voiceSpeechRatePresetsControl)
+        XCTAssertTrue(controller.speechPreviewErrorLabel.isHidden)
+
+        triggerError()
+        controller.voiceSpeechRateSlider.doubleValue = 0.6
+        controller.voiceSpeechRateSliderChanged(controller.voiceSpeechRateSlider)
+        XCTAssertTrue(controller.speechPreviewErrorLabel.isHidden)
+
+        triggerError()
+        controller.voiceSpeechPitchSlider.doubleValue = 1.2
+        controller.voiceSpeechPitchSliderChanged(controller.voiceSpeechPitchSlider)
+        XCTAssertTrue(controller.speechPreviewErrorLabel.isHidden)
+
+        triggerError()
+        controller.voiceSpeechVolumeSlider.doubleValue = 0.8
+        controller.voiceSpeechVolumeSliderChanged(controller.voiceSpeechVolumeSlider)
+        XCTAssertTrue(controller.speechPreviewErrorLabel.isHidden)
+
+        triggerError()
+        controller.voiceSpeechResetButtonTapped()
+        XCTAssertTrue(controller.speechPreviewErrorLabel.isHidden)
+
+        triggerError()
+        controller.retireLiveOperations()
+        XCTAssertTrue(controller.speechPreviewErrorLabel.isHidden)
+
+        triggerError()
+        controller.voiceSpeechEnabledSwitch.state = .off
+        controller.voiceSpeechEnabledSwitchChanged(controller.voiceSpeechEnabledSwitch)
+        XCTAssertTrue(controller.speechPreviewErrorLabel.isHidden)
+    }
+
+    func testStartSpeechPreviewSynchronousVoiceNotPermittedShowsInlineErrorAndAnnounces() throws {
+        let previousObserver = DevTypeAccessibility.announcementObserverForTesting
+        defer { DevTypeAccessibility.announcementObserverForTesting = previousObserver }
+
+        var announcements: [(message: String, priority: NSAccessibilityPriorityLevel)] = []
+        DevTypeAccessibility.announcementObserverForTesting = { message, priority in
+            announcements.append((message, priority))
+        }
+
+        let mock = MockSpeechSynthesizer()
+        let controller = VoicePreferencesViewController(speechSynthesizer: mock)
+        _ = controller.view
+        controller.reload()
+
+        controller.handleSpeechPreviewLifecycleState(.failed(.voiceNotPermitted))
+
+        let loc = LocalizationManager.shared
+        let expectedMessage = loc.s(SpeechSynthesisFailure.voiceNotPermitted.localizationKey)
+        XCTAssertEqual(
+            try XCTUnwrap(controller.voiceSpeechPreviewButton).title,
+            loc.s("prefs.voice.speech.preview")
+        )
+        XCTAssertFalse(controller.speechPreviewErrorLabel.isHidden)
+        XCTAssertEqual(controller.speechPreviewErrorLabel.stringValue, expectedMessage)
+        XCTAssertEqual(announcements.last?.message, expectedMessage)
+        XCTAssertEqual(announcements.last?.priority, .high)
+
+        controller.handleSpeechPreviewLifecycleState(.failed(.privacyRouteDenied))
+        let privacyMessage = loc.s(SpeechSynthesisFailure.privacyRouteDenied.localizationKey)
+        XCTAssertFalse(controller.speechPreviewErrorLabel.isHidden)
+        XCTAssertEqual(controller.speechPreviewErrorLabel.stringValue, privacyMessage)
+        XCTAssertEqual(announcements.last?.message, privacyMessage)
+        XCTAssertEqual(announcements.last?.priority, .high)
+    }
+
+    func testCoordinatorBackedPreviewFailureDisplaysInlineErrorWithoutShowingHUD() async throws {
+        let previousObserver = DevTypeAccessibility.announcementObserverForTesting
+        defer { DevTypeAccessibility.announcementObserverForTesting = previousObserver }
+
+        var announcements: [(message: String, priority: NSAccessibilityPriorityLevel)] = []
+        DevTypeAccessibility.announcementObserverForTesting = { message, priority in
+            announcements.append((message, priority))
+        }
+
+        let backend = PreviewTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { true }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+        let previewSynth = speechController.makePreviewSynthesizer(
+            availableVoicesProvider: { backend.availableVoices() }
+        )
+        let controller = VoicePreferencesViewController(speechSynthesizer: previewSynth)
+        _ = controller.view
+        controller.reload()
+
+        controller.voiceSpeechPreviewButtonTapped()
+
+        let deadline = Date().addingTimeInterval(2)
+        while controller.speechPreviewErrorLabel.isHidden && Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        let loc = LocalizationManager.shared
+        let expectedMessage = loc.s(SpeechSynthesisFailure.secureInputActive.localizationKey)
+        XCTAssertFalse(controller.speechPreviewErrorLabel.isHidden)
+        XCTAssertEqual(controller.speechPreviewErrorLabel.stringValue, expectedMessage)
+        XCTAssertEqual(
+            try XCTUnwrap(controller.voiceSpeechPreviewButton).title,
+            loc.s("prefs.voice.speech.preview")
+        )
+        XCTAssertFalse(hud.isVisible, "VoiceHUDPanel must stay suppressed during Preferences preview failures")
+        XCTAssertTrue(announcements.contains { $0.message == expectedMessage && $0.priority == .high })
+    }
+
+    func testLocalOverrideScopePopupSelectionIncomingSyncUpdateAndClearRestore() throws {
+        let tempDir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("devtype-local-voice-scope-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = SyncedPreferencesStore(defaults: .standard, localDirectory: tempDir)
+        let mock = MockSpeechSynthesizer()
+        let controller = VoicePreferencesViewController(
+            speechSynthesizer: mock,
+            syncedPreferencesStore: store
+        )
+        _ = controller.view
+
+        VoicePreferences.speechVoiceIdentifier = "com.apple.voice.premium.en-US.Ava"
+        VoicePreferences.localSpeechVoiceOverride = .systemDefault
+        controller.reload()
+
+        var notificationCount = 0
+        let observer = NotificationCenter.default.addObserver(
+            forName: .devTypePreferencesChanged,
+            object: nil,
+            queue: nil
+        ) { _ in
+            notificationCount += 1
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        // Picking an installed voice while a local override is active updates the local override
+        // without overwriting the synced voice or emitting a sync write-back.
+        controller.voiceSpeechVoicePopup.selectItem(at: 1) // Samantha
+        controller.voiceSpeechVoicePopupChanged(controller.voiceSpeechVoicePopup)
+        XCTAssertEqual(VoicePreferences.localSpeechVoiceOverride, .voice("com.apple.voice.en-US.Samantha"))
+        XCTAssertEqual(VoicePreferences.speechVoiceIdentifier, "com.apple.voice.premium.en-US.Ava")
+        XCTAssertEqual(notificationCount, 0)
+
+        controller.voiceSpeechPreviewButtonTapped()
+        XCTAssertEqual(mock.spokenUtterances.last?.configuration.voiceIdentifier, "com.apple.voice.en-US.Samantha")
+        controller.stopSpeechPreview()
+
+        // A new synced voice arriving from another Mac keeps the local override active and updates
+        // the indicator so the user sees which synced voice is being overridden.
+        store.applySnapshot(
+            SyncedPreferencesSnapshot(speechVoiceIdentifier: "com.apple.voice.ja-JP.Kyoko"),
+            persistToDisk: false
+        )
+        XCTAssertEqual(VoicePreferences.localSpeechVoiceOverride, .voice("com.apple.voice.en-US.Samantha"))
+        XCTAssertEqual(controller.voiceSpeechVoicePopup.indexOfSelectedItem, 1)
+        XCTAssertFalse(controller.voiceSpeechLocalOverrideContainer.isHidden)
+        XCTAssertTrue(controller.voiceSpeechLocalOverrideLabel.stringValue.contains("Kyoko"))
+
+        // Clearing the local override restores resolution against the synced voice immediately.
+        controller.voiceSpeechClearLocalOverrideButtonTapped()
+        XCTAssertNil(VoicePreferences.localSpeechVoiceOverride)
+        XCTAssertEqual(VoicePreferences.speechVoiceIdentifier, "com.apple.voice.ja-JP.Kyoko")
+        XCTAssertEqual(notificationCount, 0)
+        XCTAssertEqual(controller.voiceSpeechVoicePopup.indexOfSelectedItem, 2)
+        XCTAssertTrue(controller.voiceSpeechLocalOverrideContainer.isHidden)
+        XCTAssertTrue(controller.voiceSpeechUnavailableContainer.isHidden)
+
+        controller.voiceSpeechPreviewButtonTapped()
+        XCTAssertEqual(mock.spokenUtterances.last?.configuration.voiceIdentifier, "com.apple.voice.ja-JP.Kyoko")
+        controller.stopSpeechPreview()
+    }
+
+    func testLocalVoiceOverrideControlsAndAccessibilityLabelsAcrossEnglishJapaneseAndKorean() throws {
+        for language in AppLanguage.concreteCases {
+            LocalizationManager.shared.language = language
+            let loc = LocalizationManager.shared
+            let mock = MockSpeechSynthesizer()
+            let controller = VoicePreferencesViewController(speechSynthesizer: mock)
+            _ = controller.view
+
+            VoicePreferences.resetAllForTesting()
+            VoicePreferences.speechVoiceIdentifier = "com.apple.voice.premium.en-US.Ava"
+            controller.reload()
+
+            let useLocalButton = try XCTUnwrap(controller.voiceSpeechUseLocalDefaultButton)
+            let switchAllButton = try XCTUnwrap(controller.voiceSpeechSwitchAllMacsDefaultButton)
+            let clearOverrideButton = try XCTUnwrap(controller.voiceSpeechClearLocalOverrideButton)
+
+            XCTAssertEqual(useLocalButton.title, loc.s("prefs.voice.speech.unavailable.useLocalDefault"))
+            XCTAssertEqual(useLocalButton.accessibilityLabel(), loc.s("prefs.voice.speech.unavailable.useLocalDefault"))
+            XCTAssertEqual(switchAllButton.title, loc.s("prefs.voice.speech.unavailable.switchAllMacs"))
+            XCTAssertEqual(switchAllButton.accessibilityLabel(), loc.s("prefs.voice.speech.unavailable.switchAllMacs"))
+            XCTAssertEqual(clearOverrideButton.title, loc.s("prefs.voice.speech.localOverride.clear"))
+            XCTAssertEqual(clearOverrideButton.accessibilityLabel(), loc.s("prefs.voice.speech.localOverride.clear"))
+            XCTAssertEqual(
+                controller.voiceSpeechUnavailableLabel.stringValue,
+                loc.s("prefs.voice.speech.unavailable.notice", "Ava")
+            )
+            XCTAssertEqual(
+                controller.voiceSpeechVoicePopup.selectedItem?.title,
+                loc.s("prefs.voice.speech.voice.unavailableItem", "Ava")
+            )
+
+            controller.voiceSpeechUseLocalDefaultButtonTapped()
+            XCTAssertEqual(
+                controller.voiceSpeechLocalOverrideLabel.stringValue,
+                loc.s("prefs.voice.speech.localOverride.noticeWithSynced", "Ava")
+            )
+        }
     }
 }

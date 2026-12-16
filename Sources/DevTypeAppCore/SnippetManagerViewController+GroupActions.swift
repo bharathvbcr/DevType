@@ -468,6 +468,18 @@ extension SnippetManagerViewController {
         }
     }
 
+    @objc func listenToSelectedSnippet() {
+        let row = tableView.selectedRow
+        guard row >= 0, row < snippets.count else { return }
+        let snippet = snippets[row]
+        guard !snippet.isSecret, !snippet.isImageSnippet, !snippet.isAITransformSnippet else { return }
+        if !inspectorCard.isHidden, inspectorController.inspectedSnippetID == snippet.id {
+            _ = inspectorController.startSpeechPlaybackIfEligible()
+        } else {
+            _ = VoiceSpeechController.shared.startPlayback(snippet: snippet)
+        }
+    }
+
     private func buildSnippetContextMenu(_ menu: NSMenu) {
         let row = tableView.clickedRow
         guard row >= 0, row < snippets.count else { return }
@@ -507,7 +519,21 @@ extension SnippetManagerViewController {
         delete.target = self
         delete.image = DevTypeTheme.menuIcon("trash")
 
-        var items: [NSMenuItem] = [edit, pin, duplicate]
+        var items: [NSMenuItem] = [edit]
+        if VoiceSpeechController.shared.isSpeechSynthesisEnabled,
+           !snippet.isSecret,
+           !snippet.isImageSnippet,
+           !snippet.isAITransformSnippet {
+            let listen = NSMenuItem(
+                title: loc.s("manager.snippet.listen"),
+                action: #selector(listenToSelectedSnippet),
+                keyEquivalent: ""
+            )
+            listen.target = self
+            listen.image = DevTypeTheme.menuIcon("speaker.wave.2")
+            items.append(listen)
+        }
+        items.append(contentsOf: [pin, duplicate])
 
         // "Move to Group" submenu listing every other group in tree order.
         let currentGroupID = groupIndex(for: snippet.id).map { groups[$0.0].id }

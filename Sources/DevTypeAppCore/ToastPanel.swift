@@ -121,6 +121,8 @@ enum ToastPanel {
         let symbol: String
         let tone: Tone
         let duration: TimeInterval
+        let preempt: Bool
+        let announce: Bool
     }
 
     /// Toasts waiting for the current one to have been visible long enough.
@@ -174,31 +176,20 @@ enum ToastPanel {
         (tone == .error || preempt) ? .high : .medium
     }
 
-    /// Speaks a toast unless a registered observer has just said the same thing, then tells every
-    /// observer it was shown so they can suppress or defer their own speech.
-    private static func announceToast(
-        _ message: String,
-        detail: String?,
-        tone: Tone,
-        preempt: Bool
-    ) {
-        let spoken = spokenText(message, detail: detail)
-        guard !spoken.isEmpty else { return }
+    /// Returns a live snapshot of registered `ToastAnnouncementObserver` instances.
+    private static func snapshotAnnouncementObservers() -> [ToastAnnouncementObserver] {
         announcementObserverLock.lock()
-        let observers = announcementObservers.compactMap(\.value)
-        announcementObserverLock.unlock()
-        if !observers.contains(where: { $0.shouldSuppressToastAnnouncement(spoken) }) {
-            let priority = announcementPriority(tone: tone, preempt: preempt)
-            DevTypeAccessibility.announce(spoken, priority: priority)
-        }
-        for observer in observers {
-            observer.noteToastAnnouncement(spoken)
-        }
+        defer { announcementObserverLock.unlock() }
+        return announcementObservers.compactMap(\.value)
     }
 
     private static var queue: [Pending] = []
     private static var shownAt: Date?
     private static var drainWorkItem: DispatchWorkItem?
+    /// Optional observer invoked on the main thread for every `ToastPanel.show` call (used by unit tests).
+    static var showObserverForTesting: (
+        (_ message: String, _ detail: String?, _ symbol: String, _ announce: Bool) -> Void
+    )?
 
     /// Display time for a message, scaled by how much there is to read.
     static func duration(for message: String, detail: String?) -> TimeInterval {
@@ -238,20 +229,16 @@ enum ToastPanel {
             return
         }
 
-        // Announced whether or not anything is on screen. The panel is deliberately
-        // non-activating and `ignoresMouseEvents`, so VoiceOver never moves focus to it — an
-        // announcement is the only way a screen-reader user learns the action succeeded, and
-        // toasts are the app's primary transient feedback across every surface.
-        if announce {
-            announceToast(message, detail: detail, tone: tone, preempt: preempt)
-        }
+        showObserverForTesting?(message, detail, symbol, announce)
 
         let pending = Pending(
             message: message,
             detail: detail,
             symbol: symbol,
             tone: tone,
-            duration: resolved
+            duration: resolved,
+            preempt: preempt,
+            announce: announce
         )
 
         if preempt {
@@ -303,6 +290,11 @@ enum ToastPanel {
         panel.ignoresMouseEvents = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
 
+        let panelTitle = LocalizationManager.shared.s("ax.toast.panel.title")
+        let spoken = spokenText(message, detail: detail)
+        panel.setAccessibilityTitle(panelTitle)
+        panel.setAccessibilityLabel(spoken.isEmpty ? panelTitle : spoken)
+
         let built = makeContent(
             message: message,
             detail: detail,
@@ -338,6 +330,18 @@ enum ToastPanel {
         self.panel = panel
         shownAt = Date()
         installDismissWatchers()
+
+        // Announce at visual presentation time through `ExpansionFeedbackCoordinator` so queued
+        // toasts stay silent until shown and preempted or dismissed queue items never speak.
+        if pending.announce {
+            ExpansionFeedbackCoordinator.shared.announceToast(
+                message: message,
+                detail: detail,
+                tone: tone,
+                preempt: pending.preempt,
+                observers: snapshotAnnouncementObservers()
+            )
+        }
 
         // Timing out hands over to the next queued toast; only a *user* gesture drops the run.
         let work = DispatchWorkItem {

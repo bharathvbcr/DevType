@@ -484,6 +484,193 @@ final class SecretVaultAccessibilityCoordinatorTests: XCTestCase {
         )
     }
 
+    func testFocusCheckpointCapturesWeaklyAndRestoresOnlyWhenEligible() {
+        let coordinator = SecretVaultAccessibilityCoordinator(
+            gate: BiometricGate(authenticator: StubBiometricAuthenticator())
+        )
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 160),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+
+        let targetButton = NSButton(title: "Show", target: nil, action: nil)
+        let otherField = NSTextField(frame: NSRect(x: 0, y: 0, width: 120, height: 24))
+        let stack = NSStackView(views: [targetButton, otherField])
+        window.contentView = stack
+        XCTAssertTrue(window.makeFirstResponder(targetButton))
+
+        let checkpoint = coordinator.captureFocusCheckpoint(for: targetButton)
+
+        // Disabled target must not take focus.
+        targetButton.isEnabled = false
+        XCTAssertTrue(window.makeFirstResponder(otherField))
+        XCTAssertFalse(checkpoint.restore())
+        XCTAssertFalse(window.firstResponder === targetButton)
+
+        // Re-enabled target skips restoration when shouldRestore is false.
+        targetButton.isEnabled = true
+        XCTAssertFalse(checkpoint.restore(if: false))
+        XCTAssertFalse(window.firstResponder === targetButton)
+
+        // Re-enabled and visible target restores focus when shouldRestore is true.
+        XCTAssertTrue(checkpoint.restore(if: true))
+        XCTAssertTrue(window.firstResponder === targetButton)
+
+        // Hidden target must not take focus.
+        targetButton.isHidden = true
+        XCTAssertTrue(window.makeFirstResponder(otherField))
+        XCTAssertFalse(checkpoint.restore())
+        XCTAssertFalse(window.firstResponder === targetButton)
+
+        // Weak capture must not retain window or control after deallocation.
+        var weakCheckpoint: SecretVaultAccessibilityCoordinator.FocusCheckpoint?
+        weak var weakWindow: NSWindow?
+        weak var weakControl: NSButton?
+        autoreleasepool {
+            let ephemeralWindow = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 240, height: 120),
+                styleMask: [.titled],
+                backing: .buffered,
+                defer: false
+            )
+            ephemeralWindow.isReleasedWhenClosed = false
+            let ephemeralButton = NSButton(title: "Reveal", target: nil, action: nil)
+            ephemeralWindow.contentView?.addSubview(ephemeralButton)
+            weakWindow = ephemeralWindow
+            weakControl = ephemeralButton
+            weakCheckpoint = coordinator.captureFocusCheckpoint(for: ephemeralButton)
+            ephemeralWindow.close()
+        }
+        XCTAssertNil(weakWindow, "FocusCheckpoint must not retain host NSWindow")
+        XCTAssertNil(weakControl, "FocusCheckpoint must not retain captured control")
+        XCTAssertFalse(weakCheckpoint?.restore() ?? true)
+    }
+
+    func testAuthenticateThenRevealRestoresFocusAcrossAllOutcomesAndSkipsWhenSaving() throws {
+        let (defaults, _) = try makeDefaults()
+        let stub = StubBiometricAuthenticator(availability: .biometry("Touch ID"))
+        let gate = BiometricGate(authenticator: stub, defaults: defaults)
+        let secret = SecretModel(title: "Deploy Key")
+        let store = try makeStore(secrets: [secret])
+
+        let voCoordinator = VoiceOverAnnouncementCoordinator(
+            coalesceInterval: 0.25,
+            post: { _, _, _ in },
+            schedule: { _, block in
+                block()
+                return {}
+            }
+        )
+        let coordinator = SecretVaultAccessibilityCoordinator(
+            gate: gate,
+            announcementCoordinator: voCoordinator
+        )
+
+        var pendingCompletion: ((Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>) -> Void)?
+        let host = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 480, height: 320),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        host.isReleasedWhenClosed = false
+        defer { host.close() }
+
+        SecretEditorSheet.present(
+            from: host,
+            existing: secret,
+            store: store,
+            biometricGate: gate,
+            defaults: defaults,
+            vaultAccessibilityCoordinator: coordinator,
+            revealStoredValue: { _, completion in
+                pendingCompletion = completion
+            }
+        )
+        let panel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? SecretEditorKeyablePanel }.first
+        )
+        let editor = try XCTUnwrap(panel.contentViewController as? SecretEditorController)
+
+        // 1. .success(.plainText) restores focus to revealButton.
+        _ = panel.makeFirstResponder(editor.nameField)
+        editor.revealButtonForTesting.performClick(nil)
+        pendingCompletion?(.success(.plainText("fallback")))
+        XCTAssertTrue(
+            panel.firstResponder === editor.revealButtonForTesting,
+            ".success(.plainText) must restore focus to revealButton"
+        )
+
+        // 2. .failure(.authenticationCancelled) restores focus to revealButton.
+        _ = panel.makeFirstResponder(editor.nameField)
+        editor.revealButtonForTesting.performClick(nil)
+        pendingCompletion?(.failure(.authenticationCancelled))
+        XCTAssertTrue(
+            panel.firstResponder === editor.revealButtonForTesting,
+            ".failure(.authenticationCancelled) must restore focus to revealButton"
+        )
+
+        // 3. .failure(.authenticationFailed) restores focus to revealButton.
+        _ = panel.makeFirstResponder(editor.nameField)
+        editor.revealButtonForTesting.performClick(nil)
+        pendingCompletion?(.failure(.authenticationFailed("Locked out")))
+        XCTAssertTrue(
+            panel.firstResponder === editor.revealButtonForTesting,
+            ".failure(.authenticationFailed) must restore focus to revealButton"
+        )
+
+        // 4. .success(.secret) restores focus to revealButton even after auth displaced focus.
+        _ = panel.makeFirstResponder(editor.revealButtonForTesting)
+        editor.revealButtonForTesting.performClick(nil)
+        XCTAssertFalse(
+            panel.firstResponder === editor.revealButtonForTesting,
+            "Disabling revealButton during authentication temporarily displaces focus"
+        )
+        pendingCompletion?(.success(.secret("synthetic-secret-value")))
+        XCTAssertTrue(
+            panel.firstResponder === editor.revealButtonForTesting,
+            ".success(.secret) must restore focus to revealButton via FocusCheckpoint"
+        )
+
+        // 5. Skips focus restoration when isSaving is true while reveal completion arrives.
+        SecretEditorSheet.dismiss()
+        let savingStore = try makeStore(secrets: [secret])
+        savingStore.mutationQueue.suspend()
+        defer { savingStore.mutationQueue.resume() }
+
+        pendingCompletion = nil
+        SecretEditorSheet.present(
+            from: host,
+            existing: secret,
+            store: savingStore,
+            biometricGate: gate,
+            defaults: defaults,
+            vaultAccessibilityCoordinator: coordinator,
+            revealStoredValue: { _, completion in
+                pendingCompletion = completion
+            }
+        )
+        let savingPanel = try XCTUnwrap(
+            NSApp.windows.compactMap { $0 as? SecretEditorKeyablePanel }.first
+        )
+        let savingEditor = try XCTUnwrap(savingPanel.contentViewController as? SecretEditorController)
+
+        _ = savingPanel.makeFirstResponder(savingEditor.revealButtonForTesting)
+        savingEditor.revealButtonForTesting.performClick(nil)
+        savingEditor.saveTapped()
+        _ = savingPanel.makeFirstResponder(savingPanel)
+
+        pendingCompletion?(.failure(.authenticationCancelled))
+        XCTAssertFalse(
+            savingPanel.firstResponder === savingEditor.revealButtonForTesting,
+            "FocusCheckpoint must skip restoration when isSaving is true"
+        )
+    }
+
     // MARK: - ConcealableFieldPair focus preservation & caret transfer
 
     func testConcealableFieldPairPreservesExternalFocusAndTransfersOwnFocusWithCaret() {
@@ -619,7 +806,7 @@ final class SecretVaultAccessibilityCoordinatorTests: XCTestCase {
             announcementCoordinator: voCoordinator
         )
 
-        var completeBiometry: ((Bool) -> Void)?
+        var completeBiometry: ((SecretPreferences.BiometryChangeResult) -> Void)?
         var exportStateChange: ((SecretVaultOperationCoordinator.State) -> Void)?
         var exportFinish: (() -> Void)?
         var restoreFinish: (() -> Void)?
@@ -656,7 +843,7 @@ final class SecretVaultAccessibilityCoordinatorTests: XCTestCase {
             announced.map(\.0),
             [LocalizationManager.shared.s("secrets.vault.busy.authorizingBiometry")]
         )
-        completeBiometry?(true)
+        completeBiometry?(SecretPreferences.BiometryChangeResult(inForce: true, outcome: .authorized))
         XCTAssertEqual(announced.count, 1, "Returning to .idle must not announce")
 
         // Export: .idle -> .authorizing(.exportVault) -> .running(.exportVault) -> .idle

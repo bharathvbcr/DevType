@@ -1,0 +1,326 @@
+import ExpanderEngine
+import Foundation
+
+public struct MarkdownCaseOutcome: Codable, Equatable, Sendable {
+    public let id: String
+    public let suite: String
+    public let category: String
+    public let passed: Bool
+    public let detail: String?
+
+    public init(id: String, suite: String, category: String, passed: Bool, detail: String? = nil) {
+        self.id = id
+        self.suite = suite
+        self.category = category
+        self.passed = passed
+        self.detail = detail
+    }
+}
+
+public struct MarkdownCategorySummary: Codable, Equatable, Sendable {
+    public let category: String
+    public let suite: String
+    public let passedCases: Int
+    public let totalCases: Int
+    public let passRate: Double
+    public let baselinePassRate: Double
+    public let minPassRate: Double
+    public let passRateDelta: Double
+
+    public init(
+        category: String,
+        suite: String,
+        passedCases: Int,
+        totalCases: Int,
+        baselinePassRate: Double,
+        minPassRate: Double
+    ) {
+        self.category = category
+        self.suite = suite
+        self.passedCases = passedCases
+        self.totalCases = totalCases
+        let rate = totalCases > 0 ? Double(passedCases) / Double(totalCases) : 1.0
+        self.passRate = rate
+        self.baselinePassRate = baselinePassRate
+        self.minPassRate = minPassRate
+        self.passRateDelta = rate - baselinePassRate
+    }
+}
+
+public struct MarkdownDocOutcome: Codable, Equatable, Sendable {
+    public let relativePath: String
+    public let lineCount: Int
+    public let passed: Bool
+    public let elapsedMs: Double
+    public let failureReason: String?
+
+    public init(
+        relativePath: String,
+        lineCount: Int,
+        passed: Bool,
+        elapsedMs: Double,
+        failureReason: String? = nil
+    ) {
+        self.relativePath = relativePath
+        self.lineCount = lineCount
+        self.passed = passed
+        self.elapsedMs = elapsedMs
+        self.failureReason = failureReason
+    }
+}
+
+public struct MarkdownDocsCorpusSummary: Codable, Equatable, Sendable {
+    public let totalFiles: Int
+    public let passedFiles: Int
+    public let totalLines: Int
+    public let totalElapsedMs: Double
+    public let passRate: Double
+    public let files: [MarkdownDocOutcome]
+
+    public init(files: [MarkdownDocOutcome]) {
+        self.files = files
+        self.totalFiles = files.count
+        self.passedFiles = files.filter(\.passed).count
+        self.totalLines = files.reduce(0) { $0 + $1.lineCount }
+        self.totalElapsedMs = files.reduce(0.0) { $0 + $1.elapsedMs }
+        self.passRate = files.isEmpty ? 1.0 : Double(self.passedFiles) / Double(files.count)
+    }
+}
+
+public struct MarkdownOverallSummary: Codable, Equatable, Sendable {
+    public let totalCases: Int
+    public let passedCases: Int
+    public let failedCases: Int
+    public let passRate: Double
+    public let elapsedMs: Double
+
+    public init(totalCases: Int, passedCases: Int, elapsedMs: Double) {
+        self.totalCases = totalCases
+        self.passedCases = passedCases
+        self.failedCases = max(0, totalCases - passedCases)
+        self.passRate = totalCases > 0 ? Double(passedCases) / Double(totalCases) : 1.0
+        self.elapsedMs = elapsedMs
+    }
+}
+
+/// Evaluates `MarkdownRichTextCompiler` against CommonMark 0.31.2, GFM extensions, Mermaid
+/// fixtures, and repository `docs/**/*.md` files.
+public enum MarkdownEvalRunner {
+    /// Normalizes inter-tag whitespace and outer newlines so structural HTML equality is not
+    /// skewed by pretty-printing newlines between adjacent tags.
+    public static func normalizeHTML(_ html: String) -> String {
+        let trimmed = html
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        var result = ""
+        result.reserveCapacity(trimmed.count)
+        let chars = Array(trimmed)
+        var i = 0
+        while i < chars.count {
+            if chars[i] == ">" {
+                result.append(">")
+                var j = i + 1
+                var sawNewline = false
+                while j < chars.count, chars[j] == "\n" || chars[j] == " " || chars[j] == "\t" {
+                    if chars[j] == "\n" {
+                        sawNewline = true
+                    }
+                    j += 1
+                }
+                if sawNewline, j < chars.count, chars[j] == "<" {
+                    i = j
+                    continue
+                }
+            } else {
+                result.append(chars[i])
+            }
+            i += 1
+        }
+        return result
+    }
+
+    public static func run(
+        commonMarkCases: [CommonMarkSpecCase],
+        gfmCases: [MarkdownExtensionCase],
+        mermaidCases: [MarkdownExtensionCase],
+        docsFiles: [MarkdownDocsFile]? = nil,
+        baseline: MarkdownEvalBaseline,
+        categoryFilter: String? = nil,
+        metadata: MarkdownEvalRunMetadata = .current()
+    ) -> MarkdownEvalScorecard {
+        let startNs = DispatchTime.now().uptimeNanoseconds
+
+        var outcomesByCategory: [String: (suite: String, outcomes: [MarkdownCaseOutcome])] = [:]
+
+        func appendOutcome(_ outcome: MarkdownCaseOutcome) {
+            if let filter = categoryFilter, outcome.category.caseInsensitiveCompare(filter) != .orderedSame {
+                return
+            }
+            var entry = outcomesByCategory[outcome.category] ?? (suite: outcome.suite, outcomes: [])
+            entry.outcomes.append(outcome)
+            outcomesByCategory[outcome.category] = entry
+        }
+
+        for specCase in commonMarkCases {
+            let compiled = MarkdownRichTextCompiler.compile(specCase.markdown)
+            let actualHTML = normalizeHTML(String(bytes: compiled.html, encoding: .utf8) ?? "")
+            let expectedHTML = normalizeHTML(specCase.html)
+            let passed = actualHTML == expectedHTML
+            let detail = passed ? nil : "example #\(specCase.example): HTML mismatch"
+            appendOutcome(MarkdownCaseOutcome(
+                id: "commonmark.\(specCase.example)",
+                suite: "commonmark",
+                category: specCase.section,
+                passed: passed,
+                detail: detail
+            ))
+        }
+
+        for extCase in gfmCases {
+            appendOutcome(evaluateExtensionCase(extCase, suite: "gfm"))
+        }
+
+        for mermaidCase in mermaidCases {
+            appendOutcome(evaluateExtensionCase(mermaidCase, suite: "mermaid"))
+        }
+
+        var categorySummaries: [MarkdownCategorySummary] = []
+        var totalCases = 0
+        var passedCases = 0
+
+        for category in outcomesByCategory.keys.sorted() {
+            guard let entry = outcomesByCategory[category] else { continue }
+            let passed = entry.outcomes.filter(\.passed).count
+            let total = entry.outcomes.count
+            totalCases += total
+            passedCases += passed
+            let rule = baseline.threshold(for: category, suite: entry.suite)
+            categorySummaries.append(MarkdownCategorySummary(
+                category: category,
+                suite: entry.suite,
+                passedCases: passed,
+                totalCases: total,
+                baselinePassRate: rule.baselinePassRate,
+                minPassRate: rule.minPassRate
+            ))
+        }
+
+        let docsSummary: MarkdownDocsCorpusSummary?
+        if let docsFiles {
+            let docOutcomes = docsFiles.map(evaluateDocsFile)
+            docsSummary = MarkdownDocsCorpusSummary(files: docOutcomes)
+        } else {
+            docsSummary = nil
+        }
+
+        let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds &- startNs) / 1_000_000.0
+        let overall = MarkdownOverallSummary(
+            totalCases: totalCases,
+            passedCases: passedCases,
+            elapsedMs: elapsedMs
+        )
+        let gate = MarkdownEvalGateEvaluator.evaluate(
+            categories: categorySummaries,
+            docsCorpus: docsSummary,
+            baseline: baseline
+        )
+
+        return MarkdownEvalScorecard(
+            schemaVersion: 1,
+            corpusVersion: MarkdownEvalCorpus.corpusVersion,
+            commonMarkSpecVersion: MarkdownEvalCorpus.commonMarkSpecVersion,
+            metadata: metadata,
+            gate: gate,
+            overall: overall,
+            categories: categorySummaries,
+            docsCorpus: docsSummary
+        )
+    }
+
+    private static func evaluateExtensionCase(
+        _ item: MarkdownExtensionCase,
+        suite: String
+    ) -> MarkdownCaseOutcome {
+        let compiled = MarkdownRichTextCompiler.compile(item.markdown)
+        let rawHTML = String(bytes: compiled.html, encoding: .utf8) ?? ""
+        let actualHTML = normalizeHTML(rawHTML)
+        let expectedHTML = normalizeHTML(item.expectedHTML)
+
+        var reasons: [String] = []
+        if actualHTML != expectedHTML {
+            reasons.append("HTML mismatch")
+        }
+        if let forbidden = item.forbiddenHTMLSubstrings {
+            for token in forbidden where rawHTML.contains(token) {
+                reasons.append("forbidden HTML '\(token)' present")
+            }
+        }
+        if let requiredPlain = item.requiredPlainSubstrings {
+            for token in requiredPlain where !compiled.plainText.contains(token) {
+                reasons.append("missing plainText '\(token)'")
+            }
+        }
+        return MarkdownCaseOutcome(
+            id: item.id,
+            suite: suite,
+            category: item.category,
+            passed: reasons.isEmpty,
+            detail: reasons.isEmpty ? nil : reasons.joined(separator: "; ")
+        )
+    }
+
+    private static func evaluateDocsFile(_ file: MarkdownDocsFile) -> MarkdownDocOutcome {
+        let startNs = DispatchTime.now().uptimeNanoseconds
+        let compiled = MarkdownRichTextCompiler.compile(file.content)
+        let preview = MarkdownRichTextCompiler.compilePreview(file.content)
+        let plainOnly = MarkdownRichTextCompiler.compilePlainText(file.content)
+        let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds &- startNs) / 1_000_000.0
+
+        var failures: [String] = []
+        let trimmed = file.content.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            if compiled.plainText.isEmpty {
+                failures.append("compiled plainText is empty")
+            }
+            if compiled.html.isEmpty {
+                failures.append("compiled HTML is empty")
+            }
+            if compiled.rtf.isEmpty {
+                failures.append("compiled RTF is empty")
+            }
+        }
+        if preview.plainText != compiled.plainText {
+            failures.append("compilePreview plainText diverged from compile")
+        }
+        if plainOnly != compiled.plainText {
+            failures.append("compilePlainText diverged from compile")
+        }
+        let expectedSourceLen = (file.content as NSString).length
+        if compiled.offsetMap.sourceLength != expectedSourceLen {
+            failures.append("offsetMap sourceLength mismatch")
+        } else if !isMonotonicOffsetMap(compiled.offsetMap, targetLength: compiled.plainText.utf16.count) {
+            failures.append("offsetMap non-monotonic or out of bounds")
+        }
+
+        return MarkdownDocOutcome(
+            relativePath: file.relativePath,
+            lineCount: file.lineCount,
+            passed: failures.isEmpty,
+            elapsedMs: elapsedMs,
+            failureReason: failures.isEmpty ? nil : failures.joined(separator: "; ")
+        )
+    }
+
+    private static func isMonotonicOffsetMap(
+        _ map: MarkdownRichTextCompiler.UTF16OffsetMap,
+        targetLength: Int
+    ) -> Bool {
+        let values = map.mapping
+        guard !values.isEmpty else { return targetLength == 0 }
+        guard values[0] >= 0, values[values.count - 1] == targetLength else { return false }
+        for idx in 1..<values.count where values[idx] < values[idx - 1] || values[idx] > targetLength {
+            return false
+        }
+        return true
+    }
+}

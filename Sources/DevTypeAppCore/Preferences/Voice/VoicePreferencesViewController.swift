@@ -118,6 +118,8 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     var whisperReadinessTask: Task<Void, Never>?
     let operationCenter: AsyncOperationCenter
     private var operationCenterObserverToken: UUID?
+    private let syncedPreferencesStore: SyncedPreferencesStore
+    private var syncedPreferencesListenerToken: UUID?
     private var wasWhisperDownloadActive = false
     private var wasAppleSpeechInstallActive = false
     let onLocalizationBlockingOperationDidEnd: (() -> Void)?
@@ -152,6 +154,24 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         wrapping: true
     )
     let voiceSpeechVoicePopup = DevTypeTheme.makePopUpButton()
+    let voiceSpeechUnavailableContainer = NSStackView()
+    let voiceSpeechUnavailableLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .micro,
+        weight: .medium,
+        color: DevTypeTheme.statusOrange,
+        wrapping: true
+    )
+    var voiceSpeechUseLocalDefaultButton: CapsuleButton?
+    var voiceSpeechSwitchAllMacsDefaultButton: CapsuleButton?
+    let voiceSpeechLocalOverrideContainer = NSStackView()
+    let voiceSpeechLocalOverrideLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .micro,
+        color: DevTypeTheme.textSecondary,
+        wrapping: true
+    )
+    var voiceSpeechClearLocalOverrideButton: CapsuleButton?
     let voiceSpeechAutoDetectLanguageSwitch = NSSwitch()
     var voiceSpeechAvailableVoices: [SpeechVoiceDescriptor] = []
     let voiceSpeechRatePresetsControl = DevTypeTheme.makeSegmentedControl()
@@ -178,6 +198,13 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
     var voiceSpeechVolumeSliderRow: AccessibleSliderRow?
     var voiceSpeechPreviewButton: CapsuleButton?
     var voiceSpeechResetButton: CapsuleButton?
+    let speechPreviewErrorLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .micro,
+        weight: .medium,
+        color: DevTypeTheme.statusOrange,
+        wrapping: true
+    )
     var speechPreviewRestartWorkItem: DispatchWorkItem?
     let speechPreviewDebounceDelay: TimeInterval
 
@@ -185,17 +212,23 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         operationCenter: AsyncOperationCenter = .shared,
         onLocalizationBlockingOperationDidEnd: (() -> Void)? = nil,
         speechSynthesizer: SpeechSynthesizing = VoiceSpeechController.shared.makePreviewSynthesizer(),
-        speechPreviewDebounceDelay: TimeInterval = 0.15
+        speechPreviewDebounceDelay: TimeInterval = 0.15,
+        syncedPreferencesStore: SyncedPreferencesStore = .shared
     ) {
         self.operationCenter = operationCenter
         self.onLocalizationBlockingOperationDidEnd = onLocalizationBlockingOperationDidEnd
         self.speechSynthesizer = speechSynthesizer
         self.speechPreviewDebounceDelay = max(0, speechPreviewDebounceDelay)
+        self.syncedPreferencesStore = syncedPreferencesStore
         super.init()
         wasWhisperDownloadActive = operationCenter.isRunning(.whisperModelDownload)
         wasAppleSpeechInstallActive = operationCenter.isRunning(.appleSpeechInstall)
         operationCenterObserverToken = operationCenter.addObserver(deliverInitial: false) { [weak self] _ in
             self?.handleOperationCenterUpdate()
+        }
+        syncedPreferencesListenerToken = syncedPreferencesStore.addListener { [weak self] in
+            guard let self, self.isViewLoaded else { return }
+            self.reloadSpeechOutputControls()
         }
     }
 
@@ -206,8 +239,12 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         if let operationCenterObserverToken {
             operationCenter.removeObserver(operationCenterObserverToken)
         }
+        if let syncedPreferencesListenerToken {
+            syncedPreferencesStore.removeListener(syncedPreferencesListenerToken)
+        }
         speechPreviewRestartWorkItem?.cancel()
         speechPreviewRestartWorkItem = nil
+        speechSynthesizer.onLifecycleStateChanged = nil
         speechSynthesizer.onSpeakingStateChanged = nil
         speechSynthesizer.stop()
         appleSpeechReadinessTask?.cancel()

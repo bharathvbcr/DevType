@@ -23,6 +23,9 @@ public enum AIModelAvailability: Equatable, Sendable {
         case modelNotReady
         /// Configured loopback local LLM server could not be reached.
         case localServerUnreachable
+        /// An interactive check's budget ran out before the local LLM server answered its
+        /// readiness probe. The probe keeps running; nothing has shown the server is down.
+        case localServerStillChecking
         /// Configured local LLM URL is not a valid loopback endpoint or supported API path.
         case localEndpointInvalid
     }

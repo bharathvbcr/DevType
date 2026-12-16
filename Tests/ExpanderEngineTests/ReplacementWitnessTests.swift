@@ -3,6 +3,7 @@ import ApplicationServices
 import CoreGraphics
 import XCTest
 @testable import ExpanderEngine
+@testable import InjectionTestSupport
 
 // MARK: - Nothing confirmed an AI replace after the paste
 //

@@ -412,29 +412,33 @@ The 2299.3 ms sample is one warm sanitized row after a two-minute failed call. I
 DevType splits performance verification into two tiers powered by the shared `BenchmarkTestSupport` target (`Tests/BenchmarkTestSupport/BenchmarkGate.swift`):
 
 1. **Tier 1 — Always-on algorithmic & relative CI checks (`DEVTYPE_BENCH` unset).** Every pull request and local `./Scripts/test.sh` run executes hardware-independent growth-curve (`CLOCK_THREAD_CPUTIME_ID` via `BenchmarkGate.growthMinimums`) and interleaved thread-CPU A/B checks (`BenchmarkGate.interleavedThreadCPU`) across all seven benchmarked subsystems (`AuditBenchmarkTests`, `PaletteSearchBenchmarkTests`, `SelectionMonitorBenchmarkTests`, `TriggerConflictTests`, `VoiceStreamingBenchmarkTests`, `FollowThroughBenchmarkTests`, and `SnippetStoreAsyncMutationTests`), plus `BenchmarkGateSelfTests` and `TriggerPrefixScanTests`. Because these measure thread CPU scaling ratios or interleaved A/B speedups rather than raw wall-clock ceilings, they catch O(n²) and cache-bypass regressions without flaking on shared macOS CI VMs.
-2. **Tier 2 — Baseline-tracked release benchmarks (`DEVTYPE_BENCH=1`).** All seven suites emit structured `DEVTYPE_BENCH_RESULT <json>` metrics in release mode via `BenchmarkGate.recordMetric`. `Scripts/run-benchmarks.sh` runs all seven suites plus `BenchmarkGateSelfTests`, fails closed on any skipped test or missing suite, and writes a JSON report. `Scripts/check-benchmark-baseline.py` compares that report against the committed baseline (`docs/benchmarks/release-baseline.json`), failing if any metric regresses beyond its allowed multiplier (default 2.0x with a 1.0 ms sub-millisecond noise floor) or exceeds its absolute ceiling.
+2. **Tier 2 — Baseline-tracked release benchmarks (`DEVTYPE_BENCH=1`).** All eleven suites live in the release-clean `DevTypeBenchmarkTests` target and emit structured `DEVTYPE_BENCH_RESULT <json>` metrics in pure release mode via `BenchmarkGate.recordMetric`. `Scripts/run-benchmarks.sh` sets `DEVTYPE_BENCH=1 DEVTYPE_BENCH_ONLY=1` (no `-DDEBUG`), supports `--tier pr` (5 deterministic hot-path suites) and `--tier full` (all 10 required suites), fails closed on any skipped test or missing suite, and writes a JSON report. `Scripts/check-benchmark-baseline.py` compares that report against the committed baseline (`docs/benchmarks/release-baseline.json` locally or `docs/benchmarks/hosted-macos-26-baseline.json` in CI) using per-metric calibrated noise floors and relative thresholds.
 
 ```sh
 # Run all release benchmark suites and compare against the committed baseline
-./Scripts/run-benchmarks.sh --output .build/benchmark-report.json
+./Scripts/run-benchmarks.sh --tier full --output .build/benchmark-report.json
 python3 ./Scripts/check-benchmark-baseline.py \
   --baseline docs/benchmarks/release-baseline.json \
-  --current .build/benchmark-report.json
+  --current .build/benchmark-report.json \
+  --strict-new
+
+# Or run the fast 5-suite PR tier
+./Scripts/run-benchmarks.sh --tier pr --output .build/benchmark-report-pr.json
 
 # Or run the full local CI pipeline including Tier 2 benchmarks
 DEVTYPE_BENCH=1 ./Scripts/ci-local.sh
 
 # Live on-device AI transform latency (macOS 26+ with Apple Intelligence available; skips on unavailable/deferred model)
-DEVTYPE_BENCH=1 swift test -c release -Xswiftc -enable-testing -Xswiftc -DDEBUG --filter 'AITransformBenchmarkTests'
+DEVTYPE_BENCH=1 DEVTYPE_BENCH_ONLY=1 swift test -c release -Xswiftc -enable-testing --filter 'AITransformBenchmarkTests'
 ```
 
-`Tests/ExpanderEngineTests/AITransformBenchmarkTests.swift` uses `BenchmarkGate.requireBenchMode()` and `BenchmarkGate.verdict` to measure cold versus prewarmed single-shot streaming TTFT and total duration, plus multi-line proofread amplification via `AIDiagnosticsStore.shared.recentTransformRuns()`. It stays outside the deterministic CPU filter in `Scripts/run-benchmarks.sh` / `Scripts/ci-local.sh` because it requires a live Apple Intelligence model and skips cleanly when the model is unavailable or deferred by macOS.
+`Tests/DevTypeBenchmarkTests/AITransformBenchmarkTests.swift` uses `BenchmarkGate.requireBenchMode()` and `BenchmarkGate.verdict` to measure cold versus prewarmed single-shot streaming TTFT and total duration, plus multi-line proofread amplification via `AIDiagnosticsStore.shared.recentTransformRuns()`. It stays outside the deterministic CPU filter in `Scripts/run-benchmarks.sh` / `Scripts/ci-local.sh` because it requires a live Apple Intelligence model and skips cleanly when the model is unavailable or deferred by macOS.
 
-`-DDEBUG` is passed by `Scripts/run-benchmarks.sh` (and required for manual release benchmark commands) because other test files use `#if DEBUG` hooks that a plain release test build drops.
+Because `Package.swift` isolates release benchmarks into `DevTypeBenchmarkTests` when `DEVTYPE_BENCH_ONLY=1` is set, `Scripts/run-benchmarks.sh` compiles pure release binaries without `-Xswiftc -DDEBUG` and without modifying `#if DEBUG` unit tests in `ExpanderEngineTests` and `DevTypeAppTests`.
 
-**Where each tier runs in CI.** `.github/workflows/ci.yml` strips `DEVTYPE_BENCH` in the `test` job (macOS 14 and macOS 26) so every PR runs Tier 1 algorithmic checks cleanly without wall-clock flake. The `benchmark` job (macOS 26) runs Tier 2 (`Scripts/run-benchmarks.sh` + `Scripts/check-benchmark-baseline.py`), posts a Markdown summary table, and uploads `benchmark-report-macos-26` on pushes to `main`, `workflow_call` from `.github/workflows/release.yml`, `workflow_dispatch`, and pull requests carrying the `run-benchmarks` label. The hosted job is advisory (`continue-on-error: true`): the committed baseline holds local Apple Silicon numbers and hosted runners share cores and throttle, so it reports regressions without blocking `main` or releases until a hosted-runner baseline exists. The blocking Tier 2 gate is `DEVTYPE_BENCH=1 ./Scripts/ci-local.sh`.
+**Where each tier runs in CI.** `.github/workflows/ci.yml` strips `DEVTYPE_BENCH` in the `test` job (macOS 14 and macOS 26) so every PR runs Tier 1 algorithmic checks cleanly without wall-clock flake. On `macos-26`, two advisory release benchmark jobs (`continue-on-error: true` until `.github/workflows/calibrate-benchmarks.yml` lands recorded hosted measurements) compare against `docs/benchmarks/hosted-macos-26-baseline.json` via `Scripts/run-benchmark-gate.py` (with a bounded single retry for individual failing metrics): `benchmark-pr` runs `--tier pr` on every `pull_request` (no label required, 15-minute timeout), and `benchmark` runs `--tier full` on pushes to `main`, `workflow_call` from `.github/workflows/release.yml`, `workflow_dispatch`, and PRs carrying the `run-benchmarks` label.
 
-**Updating the committed baseline.** Baseline updates must be explicit, reviewed commits — never automatic bot commits to `main`. When an intentional change shifts release timings (or adds a new metric), download the `benchmark-report-macos-26` artifact (or run `./Scripts/run-benchmarks.sh` locally in release mode), update the relevant `baseline_ms` / `ceiling_ms` entries in `docs/benchmarks/release-baseline.json` with a short rationale in the commit message, and verify with `python3 ./Scripts/test-benchmark-tooling.py`.
+**Updating the committed baseline.** Baseline updates must be explicit, reviewed commits — never automatic bot commits to `main`. Trigger `.github/workflows/calibrate-benchmarks.yml` (or run `Scripts/calibrate-benchmark-baseline.py` locally) to collect N clean pure-release samples, compute median `baseline_ms` and empirical `noise_floor_ms`, and open a reviewable pull request updating `docs/benchmarks/hosted-macos-26-baseline.json` (never auto-merged). Verify with `python3 ./Scripts/test-benchmark-tooling.py` and `python3 ./Scripts/verify-doc-claims.py`.
 
 ## Productivity release stress checks
 

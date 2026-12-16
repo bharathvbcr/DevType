@@ -1,5 +1,6 @@
 import XCTest
 @testable import ExpanderEngine
+@testable import InjectionTestSupport
 
 /// The shared harness drives the real pipeline end to end, so the behavioural suites built on it
 /// are only as good as this baseline: a typed expansion that nothing interferes with erases the

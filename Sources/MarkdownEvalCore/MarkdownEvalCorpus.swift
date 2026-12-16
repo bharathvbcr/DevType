@@ -1,0 +1,205 @@
+import Foundation
+
+/// A single test case from the official CommonMark spec JSON (`spec.json`).
+public struct CommonMarkSpecCase: Codable, Equatable, Sendable {
+    public let markdown: String
+    public let html: String
+    public let example: Int
+    public let startLine: Int
+    public let endLine: Int
+    public let section: String
+
+    enum CodingKeys: String, CodingKey {
+        case markdown
+        case html
+        case example
+        case startLine = "start_line"
+        case endLine = "end_line"
+        case section
+    }
+
+    public init(
+        markdown: String,
+        html: String,
+        example: Int,
+        startLine: Int,
+        endLine: Int,
+        section: String
+    ) {
+        self.markdown = markdown
+        self.html = html
+        self.example = example
+        self.startLine = startLine
+        self.endLine = endLine
+        self.section = section
+    }
+}
+
+/// A single GFM extension or Mermaid conformance fixture case.
+public struct MarkdownExtensionCase: Codable, Equatable, Sendable {
+    public let id: String
+    public let category: String
+    public let title: String
+    public let markdown: String
+    public let expectedHTML: String
+    public let forbiddenHTMLSubstrings: [String]?
+    public let requiredPlainSubstrings: [String]?
+
+    public init(
+        id: String,
+        category: String,
+        title: String,
+        markdown: String,
+        expectedHTML: String,
+        forbiddenHTMLSubstrings: [String]? = nil,
+        requiredPlainSubstrings: [String]? = nil
+    ) {
+        self.id = id
+        self.category = category
+        self.title = title
+        self.markdown = markdown
+        self.expectedHTML = expectedHTML
+        self.forbiddenHTMLSubstrings = forbiddenHTMLSubstrings
+        self.requiredPlainSubstrings = requiredPlainSubstrings
+    }
+}
+
+/// Versioned fixture file for GFM extensions or Mermaid diagrams.
+public struct MarkdownExtensionFixtureSet: Codable, Equatable, Sendable {
+    public let schemaVersion: Int
+    public let corpusVersion: String
+    public let suite: String
+    public let cases: [MarkdownExtensionCase]
+
+    public init(
+        schemaVersion: Int,
+        corpusVersion: String,
+        suite: String,
+        cases: [MarkdownExtensionCase]
+    ) {
+        self.schemaVersion = schemaVersion
+        self.corpusVersion = corpusVersion
+        self.suite = suite
+        self.cases = cases
+    }
+}
+
+/// A repository documentation Markdown file discovered under `docs/`.
+public struct MarkdownDocsFile: Equatable, Sendable {
+    public let relativePath: String
+    public let content: String
+    public let lineCount: Int
+
+    public init(relativePath: String, content: String) {
+        self.relativePath = relativePath
+        self.content = content
+        self.lineCount = content.isEmpty ? 0 : content.split(separator: "\n", omittingEmptySubsequences: false).count
+    }
+}
+
+public enum MarkdownEvalCorpusError: Error, LocalizedError, Equatable, Sendable {
+    case missingBundledResource(String)
+    case unsupportedSchemaVersion(Int)
+    case emptyCorpus(String)
+    case docsDirectoryNotFound(String)
+    case noMarkdownDocsFound(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .missingBundledResource(let name):
+            return "Bundled resource '\(name)' not found in MarkdownEvalCore."
+        case .unsupportedSchemaVersion(let version):
+            return "Unsupported fixture schemaVersion: \(version)."
+        case .emptyCorpus(let name):
+            return "Evaluation corpus '\(name)' contains no cases."
+        case .docsDirectoryNotFound(let path):
+            return "Docs directory not found at '\(path)'."
+        case .noMarkdownDocsFound(let path):
+            return "No .md files found under '\(path)'."
+        }
+    }
+}
+
+/// Loads bundled CommonMark, GFM, and Mermaid corpora and discovers repository `docs/**/*.md` files.
+public enum MarkdownEvalCorpus {
+    public static let commonMarkSpecVersion = "0.31.2"
+    public static let corpusVersion = "1.0.0"
+
+    public static func loadBundledCommonMarkSpec() throws -> [CommonMarkSpecCase] {
+        let url = try bundledResourceURL(name: "commonmark-0.31.2.spec", ext: "json")
+        let data = try Data(contentsOf: url)
+        let cases = try JSONDecoder().decode([CommonMarkSpecCase].self, from: data)
+        guard !cases.isEmpty else {
+            throw MarkdownEvalCorpusError.emptyCorpus("commonmark-0.31.2.spec.json")
+        }
+        return cases
+    }
+
+    public static func loadBundledGFMFixtures() throws -> MarkdownExtensionFixtureSet {
+        try loadExtensionFixtureSet(resourceName: "gfm-extensions.v1")
+    }
+
+    public static func loadBundledMermaidFixtures() throws -> MarkdownExtensionFixtureSet {
+        try loadExtensionFixtureSet(resourceName: "mermaid-fixtures.v1")
+    }
+
+    public static func discoverDocsFiles(in directory: URL) throws -> [MarkdownDocsFile] {
+        let fileManager = FileManager.default
+        var isDir: ObjCBool = false
+        guard fileManager.fileExists(atPath: directory.path, isDirectory: &isDir), isDir.boolValue else {
+            throw MarkdownEvalCorpusError.docsDirectoryNotFound(directory.path)
+        }
+
+        let standardizedBase = directory.standardizedFileURL.path
+        let prefix = standardizedBase.hasSuffix("/") ? standardizedBase : standardizedBase + "/"
+
+        guard let enumerator = fileManager.enumerator(
+            at: directory.standardizedFileURL,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            throw MarkdownEvalCorpusError.docsDirectoryNotFound(directory.path)
+        }
+
+        var files: [MarkdownDocsFile] = []
+        for case let fileURL as URL in enumerator {
+            guard fileURL.pathExtension.lowercased() == "md" else { continue }
+            let standardizedPath = fileURL.standardizedFileURL.path
+            let relative: String
+            if standardizedPath.hasPrefix(prefix) {
+                relative = String(standardizedPath.dropFirst(prefix.count))
+            } else {
+                relative = fileURL.lastPathComponent
+            }
+            let content = try String(contentsOf: fileURL, encoding: .utf8)
+            files.append(MarkdownDocsFile(relativePath: relative, content: content))
+        }
+
+        files.sort { $0.relativePath < $1.relativePath }
+        guard !files.isEmpty else {
+            throw MarkdownEvalCorpusError.noMarkdownDocsFound(directory.path)
+        }
+        return files
+    }
+
+    private static func loadExtensionFixtureSet(resourceName: String) throws -> MarkdownExtensionFixtureSet {
+        let url = try bundledResourceURL(name: resourceName, ext: "json")
+        let data = try Data(contentsOf: url)
+        let set = try JSONDecoder().decode(MarkdownExtensionFixtureSet.self, from: data)
+        guard set.schemaVersion == 1 else {
+            throw MarkdownEvalCorpusError.unsupportedSchemaVersion(set.schemaVersion)
+        }
+        guard !set.cases.isEmpty else {
+            throw MarkdownEvalCorpusError.emptyCorpus(resourceName)
+        }
+        return set
+    }
+
+    private static func bundledResourceURL(name: String, ext: String) throws -> URL {
+        if let url = Bundle.module.url(forResource: name, withExtension: ext, subdirectory: "Resources")
+            ?? Bundle.module.url(forResource: name, withExtension: ext) {
+            return url
+        }
+        throw MarkdownEvalCorpusError.missingBundledResource("\(name).\(ext)")
+    }
+}

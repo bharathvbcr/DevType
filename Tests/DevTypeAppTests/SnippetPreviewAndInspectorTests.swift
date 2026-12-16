@@ -303,6 +303,136 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
         )
     }
 
+    func testInspectorValidatorEvaluatesComposedLengthPlaceholderAndIgnoreGroupAffixes() {
+        let prefix = String(repeating: "p", count: 10)
+        let baselineWithAffixes = SnippetModel(
+            title: "Prefixed",
+            triggerKeyword: "ok",
+            replacementText: "Body",
+            ignoreGroupAffixes: false
+        )
+        let baselineIgnoringAffixes = SnippetModel(
+            title: "OptOut",
+            triggerKeyword: "ok2",
+            replacementText: "Body",
+            ignoreGroupAffixes: true
+        )
+        let directCollision = SnippetModel(
+            title: "Direct",
+            triggerKeyword: prefix + "sel",
+            replacementText: "Other",
+            ignoreGroupAffixes: true
+        )
+        let unprefixedCollision = SnippetModel(
+            title: "Unprefixed",
+            triggerKeyword: "raw",
+            replacementText: "Other",
+            ignoreGroupAffixes: true
+        )
+        let prefixedGroup = SnippetGroup(
+            name: "Prefixed",
+            snippets: [baselineWithAffixes, baselineIgnoringAffixes, directCollision, unprefixedCollision],
+            triggerPrefix: prefix
+        )
+
+        // 1. Length limit is enforced on the composed trigger when affixes apply, and ignored on opt-out.
+        let nearLimitTrigger = String(repeating: "a", count: AbbreviationMatcher.matchableTriggerLimit - 4)
+        let overLimitDraft = SnippetInspectorDraft(
+            title: "Long",
+            triggerKeyword: nearLimitTrigger,
+            replacementText: "Body"
+        )
+        let composedTooLong = SnippetInspectorValidator.validate(
+            draft: overLimitDraft,
+            baseline: baselineWithAffixes,
+            groupID: prefixedGroup.id,
+            groups: [prefixedGroup],
+            detectionEnabled: true
+        )
+        XCTAssertEqual(
+            composedTooLong.triggerValidation,
+            .tooLong(limit: AbbreviationMatcher.matchableTriggerLimit)
+        )
+        XCTAssertFalse(composedTooLong.isValid)
+
+        let optOutWithinLimit = SnippetInspectorValidator.validate(
+            draft: overLimitDraft,
+            baseline: baselineIgnoringAffixes,
+            groupID: prefixedGroup.id,
+            groups: [prefixedGroup],
+            detectionEnabled: true
+        )
+        XCTAssertTrue(optOutWithinLimit.isValid)
+
+        // 2. Placeholder syntax is checked on the composed trigger (e.g. group affixes contribute braces).
+        let bracePrefixGroup = SnippetGroup(
+            name: "Braces",
+            snippets: [baselineWithAffixes, baselineIgnoringAffixes],
+            triggerPrefix: "pr{",
+            triggerSuffix: "}"
+        )
+        let composedPlaceholderDraft = SnippetInspectorDraft(
+            title: "Param",
+            triggerKeyword: "num:digits",
+            replacementText: "Body"
+        )
+        let composedPlaceholderResult = SnippetInspectorValidator.validate(
+            draft: composedPlaceholderDraft,
+            baseline: baselineWithAffixes,
+            groupID: bracePrefixGroup.id,
+            groups: [bracePrefixGroup],
+            detectionEnabled: true
+        )
+        XCTAssertEqual(
+            composedPlaceholderResult.bodyIssue,
+            .requiresAdvancedEditorForParameterizedTrigger
+        )
+        XCTAssertFalse(composedPlaceholderResult.isValid)
+
+        let optOutPlaceholderResult = SnippetInspectorValidator.validate(
+            draft: composedPlaceholderDraft,
+            baseline: baselineIgnoringAffixes,
+            groupID: bracePrefixGroup.id,
+            groups: [bracePrefixGroup],
+            detectionEnabled: true
+        )
+        XCTAssertNil(optOutPlaceholderResult.bodyIssue)
+        XCTAssertTrue(optOutPlaceholderResult.isValid)
+
+        // 3. Conflict detection respects baseline.ignoreGroupAffixes:
+        //    - With affixes enabled, "sel" composes to prefix + "sel" and collides with directCollision.
+        //    - With ignoreGroupAffixes == true, "sel" stays "sel" (no conflict), while "raw" collides
+        //      with unprefixedCollision.
+        let selDraft = SnippetInspectorDraft(title: "Select", triggerKeyword: "sel", replacementText: "Body")
+        let withAffixesConflict = SnippetInspectorValidator.validate(
+            draft: selDraft,
+            baseline: baselineWithAffixes,
+            groupID: prefixedGroup.id,
+            groups: [prefixedGroup],
+            detectionEnabled: true
+        )
+        XCTAssertEqual(withAffixesConflict.triggerValidation, .duplicate(trigger: prefix + "sel"))
+
+        let optOutNoConflict = SnippetInspectorValidator.validate(
+            draft: selDraft,
+            baseline: baselineIgnoringAffixes,
+            groupID: prefixedGroup.id,
+            groups: [prefixedGroup],
+            detectionEnabled: true
+        )
+        XCTAssertTrue(optOutNoConflict.isValid)
+
+        let rawDraft = SnippetInspectorDraft(title: "Raw", triggerKeyword: "raw", replacementText: "Body")
+        let optOutRawConflict = SnippetInspectorValidator.validate(
+            draft: rawDraft,
+            baseline: baselineIgnoringAffixes,
+            groupID: prefixedGroup.id,
+            groups: [prefixedGroup],
+            detectionEnabled: true
+        )
+        XCTAssertEqual(optOutRawConflict.triggerValidation, .duplicate(trigger: "raw"))
+    }
+
     func testInspectorLayoutPolicyAutoCollapseAndDefaultWidth() {
         XCTAssertFalse(SnippetInspectorLayoutPolicy.shouldShowInspector(userWantsVisible: true, windowWidth: 700))
         XCTAssertFalse(SnippetInspectorLayoutPolicy.shouldShowInspector(userWantsVisible: true, windowWidth: 900))
@@ -343,10 +473,13 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
         )
         XCTAssertTrue(controller.inspectorController.hasUnsavedChanges)
 
-        // Switching rows flushes the valid edit into SnippetStore and registers undo
+        // Switching rows flushes the valid edit into SnippetStore and registers undo.
+        // The store write lands on its mutation queue before the main-queue completion
+        // registers the undo action, so wait for both rather than returning on the write alone.
         controller.tableView.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
         spinMainLoop(until: {
             store.loadGroups().flatMap(\.snippets).first { $0.id == first.id }?.replacementText == "Updated Alpha Body"
+                && controller.snippetUndoManager.canUndo
         })
         XCTAssertEqual(
             store.loadGroups().flatMap(\.snippets).first { $0.id == first.id }?.replacementText,
@@ -362,6 +495,47 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
         XCTAssertEqual(
             store.loadGroups().flatMap(\.snippets).first { $0.id == first.id }?.replacementText,
             "Original Alpha"
+        )
+    }
+
+    /// Loading a snippet into the inspector clears the body field's typing history. The body
+    /// text view resolved its undo manager through the responder chain to the manager's
+    /// snippet-level `snippetUndoManager`, so every inspector reload (the reconcile after a
+    /// commit, a filter pass, an external update) wiped the committed edit's undo.
+    func testInspectorReloadKeepsCommittedSnippetUndo() throws {
+        let first = SnippetModel(title: "Alpha", triggerKeyword: ":alpha", replacementText: "Original Alpha")
+        let second = SnippetModel(title: "Beta", triggerKeyword: ":beta", replacementText: "Original Beta")
+        let store = try makeStore(snippets: [first, second])
+        SnippetManagerViewController.libraryOverride = store
+
+        let controller = SnippetManagerViewController()
+        controller.view.frame = NSRect(x: 0, y: 0, width: 1080, height: 600)
+        controller.view.layoutSubtreeIfNeeded()
+        XCTAssertTrue(controller.isInspectorCurrentlyVisible)
+
+        controller.tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        controller.inspectorController.bodyTextView.string = "Updated Alpha Body"
+        controller.inspectorController.textDidChange(
+            Notification(name: NSText.didChangeNotification, object: controller.inspectorController.bodyTextView)
+        )
+        controller.tableView.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+        spinMainLoop(until: {
+            store.loadGroups().flatMap(\.snippets).first { $0.id == first.id }?.replacementText == "Updated Alpha Body"
+                && controller.snippetUndoManager.canUndo
+        })
+        XCTAssertTrue(controller.snippetUndoManager.canUndo)
+        XCTAssertEqual(controller.inspectorController.inspectedSnippetID, second.id)
+
+        // A filter pass reconciles the inspector against the reloaded rows and reloads Beta.
+        controller.applyFilterAndReloadTable()
+        XCTAssertEqual(controller.inspectorController.inspectedSnippetID, second.id)
+        XCTAssertTrue(
+            controller.snippetUndoManager.canUndo,
+            "reloading the inspector must not clear the manager's snippet undo"
+        )
+        XCTAssertFalse(
+            controller.inspectorController.bodyTextView.undoManager === controller.snippetUndoManager,
+            "the body field's typing history must not share the snippet-level undo stack"
         )
     }
 

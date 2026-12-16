@@ -1,5 +1,6 @@
 import XCTest
 @testable import ExpanderEngine
+@testable import InjectionTestSupport
 
 /// A backspace burst that stops part-way (a continue-check fails between two pairs) leaves the
 /// head of the trigger in the field: `tri` + swallowed `g` became `tr`, and replaying the

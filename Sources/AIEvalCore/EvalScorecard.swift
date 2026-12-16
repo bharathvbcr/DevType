@@ -1,36 +1,75 @@
 import Foundation
+#if os(macOS)
+import Darwin
+#endif
 
 public struct EvalRunMetadata: Codable, Equatable, Sendable {
     public let generatedAtISO8601: String
     public let osVersion: String
+    public let hardwareModel: String?
     public let gitSHA: String?
     public let gitRef: String?
+    public let backend: String?
+    public let model: String?
 
     public init(
         generatedAtISO8601: String,
         osVersion: String,
+        hardwareModel: String? = nil,
         gitSHA: String? = nil,
-        gitRef: String? = nil
+        gitRef: String? = nil,
+        backend: String? = nil,
+        model: String? = nil
     ) {
         self.generatedAtISO8601 = generatedAtISO8601
         self.osVersion = osVersion
+        self.hardwareModel = hardwareModel
         self.gitSHA = gitSHA
         self.gitRef = gitRef
+        self.backend = backend
+        self.model = model
     }
 
-    public static func current(environment: [String: String] = ProcessInfo.processInfo.environment) -> EvalRunMetadata {
+    public static func current(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        backend: String? = nil,
+        model: String? = nil
+    ) -> EvalRunMetadata {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime]
         let timestamp = formatter.string(from: Date())
         let os = ProcessInfo.processInfo.operatingSystemVersionString
+        let hwModel = Self.detectHardwareModel()
         let sha = environment["GITHUB_SHA"]?.trimmingCharacters(in: .whitespacesAndNewlines)
         let ref = environment["GITHUB_REF_NAME"]?.trimmingCharacters(in: .whitespacesAndNewlines)
         return EvalRunMetadata(
             generatedAtISO8601: timestamp,
             osVersion: os,
+            hardwareModel: hwModel,
             gitSHA: (sha?.isEmpty == false) ? sha : nil,
-            gitRef: (ref?.isEmpty == false) ? ref : nil
+            gitRef: (ref?.isEmpty == false) ? ref : nil,
+            backend: backend,
+            model: model
         )
+    }
+
+    private static func detectHardwareModel() -> String? {
+        #if os(macOS)
+        var size = 0
+        guard sysctlbyname("hw.model", nil, &size, nil, 0) == 0, size > 1 else {
+            return nil
+        }
+        var buffer = [UInt8](repeating: 0, count: size)
+        guard sysctlbyname("hw.model", &buffer, &size, nil, 0) == 0 else {
+            return nil
+        }
+        let trimmed = buffer.prefix { $0 != 0 }
+        let model = String(bytes: trimmed, encoding: .utf8)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return (model?.isEmpty == false) ? model : nil
+        #else
+        return nil
+        #endif
     }
 }
 
@@ -44,6 +83,8 @@ public struct EvalScorecard: Codable, Equatable, Sendable {
     public let metadata: EvalRunMetadata
     public let gate: GateVerdict
     public let kindSummaries: [KindScoreSummary]
+    public let pipelineSummaries: [PipelineScoreSummary]
+    public let latencyBenchmarks: [StreamingLatencyMetricResult]
     public let trials: [TrialOutcome]
 
     public init(
@@ -56,6 +97,8 @@ public struct EvalScorecard: Codable, Equatable, Sendable {
         metadata: EvalRunMetadata,
         gate: GateVerdict,
         kindSummaries: [KindScoreSummary],
+        pipelineSummaries: [PipelineScoreSummary] = [],
+        latencyBenchmarks: [StreamingLatencyMetricResult] = [],
         trials: [TrialOutcome]
     ) {
         self.schemaVersion = schemaVersion
@@ -67,6 +110,8 @@ public struct EvalScorecard: Codable, Equatable, Sendable {
         self.metadata = metadata
         self.gate = gate
         self.kindSummaries = kindSummaries
+        self.pipelineSummaries = pipelineSummaries
+        self.latencyBenchmarks = latencyBenchmarks
         self.trials = trials
     }
 
@@ -77,7 +122,7 @@ public struct EvalScorecard: Codable, Equatable, Sendable {
     }
 }
 
-/// Renders a human-readable Markdown scorecard suitable for CI artifacts and `$GITHUB_STEP_SUMMARY`.
+/// Renders a human-readable Markdown scorecard suitable for CI artifacts, drift issues, and `$GITHUB_STEP_SUMMARY`.
 public enum EvalScorecardMarkdown {
     public static func render(_ scorecard: EvalScorecard) -> String {
         var lines: [String] = []
@@ -90,6 +135,15 @@ public enum EvalScorecardMarkdown {
         lines.append("- **Trials Per Case:** \(scorecard.trialsPerCase) (max `deferredBySystem` retries: \(scorecard.maxDeferralRetries))")
         lines.append("- **Generated At:** `\(scorecard.metadata.generatedAtISO8601)`")
         lines.append("- **Host OS:** `\(scorecard.metadata.osVersion)`")
+        if let hardwareModel = scorecard.metadata.hardwareModel {
+            lines.append("- **Hardware Model:** `\(hardwareModel)`")
+        }
+        if let backend = scorecard.metadata.backend {
+            lines.append("- **Backend:** `\(backend)`")
+        }
+        if let model = scorecard.metadata.model {
+            lines.append("- **Model:** `\(model)`")
+        }
         if let ref = scorecard.metadata.gitRef {
             lines.append("- **Git Ref:** `\(ref)`")
         }
@@ -103,6 +157,7 @@ public enum EvalScorecardMarkdown {
         lines.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
 
         let failedKinds = Set(scorecard.gate.failures.map(\.kind))
+        let advisoryKinds = Set(scorecard.gate.advisories.map(\.kind))
         for summary in scorecard.kindSummaries {
             let passRateText = String(format: "%.1f%%", summary.passRate * 100.0)
             let baselineText = String(format: "%.1f%%", summary.baselinePassRate * 100.0)
@@ -117,10 +172,61 @@ public enum EvalScorecardMarkdown {
             } else {
                 judgeText = "-"
             }
-            let status = failedKinds.contains(summary.kind) ? "FAIL" : "PASS"
+            let status = failedKinds.contains(summary.kind)
+                ? "FAIL"
+                : (advisoryKinds.contains(summary.kind) ? "ADVISORY" : "PASS")
             lines.append(
                 "| `\(summary.kind)` | \(summary.passedTrials)/\(summary.totalTrials) | \(passRateText) | \(baselineText) | \(deltaText) | \(minText) | \(judgeText) | \(summary.unexpectedErrorCount) | \(summary.deferralRetryCount) | \(status) |"
             )
+        }
+
+        if !scorecard.pipelineSummaries.isEmpty {
+            lines.append("")
+            lines.append("## Non-Transform AI Pipelines (\(scorecard.pipelineSummaries.count) pipelines)")
+            lines.append("")
+            lines.append("| Pipeline | Passed | Pass Rate | Baseline | Delta | Degraded | p50 (ms) | p95 (ms) | Deferrals | Status |")
+            lines.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+            for pipeline in scorecard.pipelineSummaries {
+                let passRateText = String(format: "%.1f%%", pipeline.passRate * 100.0)
+                let baselineText = String(format: "%.1f%%", pipeline.baselinePassRate * 100.0)
+                let deltaPrefix = pipeline.passRateDelta >= 0 ? "+" : ""
+                let deltaText = String(format: "%@%.1f%%", deltaPrefix, pipeline.passRateDelta * 100.0)
+                let degText = String(format: "%.1f%%", pipeline.degradationRate * 100.0)
+                let p50Text = String(format: "%.1f", pipeline.p50LatencyMs)
+                let p95Text = String(format: "%.1f", pipeline.p95LatencyMs)
+                let status = failedKinds.contains(pipeline.feature) ? "FAIL" : "PASS"
+                lines.append(
+                    "| `\(pipeline.feature)` | \(pipeline.passedCases)/\(pipeline.totalCases) | \(passRateText) | \(baselineText) | \(deltaText) | \(degText) | \(p50Text) | \(p95Text) | \(pipeline.deferralRetryCount) | \(status) |"
+                )
+            }
+        }
+
+        if !scorecard.latencyBenchmarks.isEmpty {
+            lines.append("")
+            lines.append("## Streaming Latency & Amplification Benchmarks (\(scorecard.latencyBenchmarks.count) metrics)")
+            lines.append("")
+            lines.append("| Metric | Measured (ms) | Baseline (ms) | Allowed (ms) | Delta | Deferrals | Amplification | Status |")
+            lines.append("| --- | --- | --- | --- | --- | --- | --- | --- |")
+            for metric in scorecard.latencyBenchmarks {
+                let measuredText = String(format: "%.1f", metric.measuredMs)
+                let baselineText = String(format: "%.1f", metric.baselineMs)
+                let allowedText = String(format: "%.1f", metric.allowedMs)
+                let deltaPrefix = metric.regressionPercent >= 0 ? "+" : ""
+                let deltaText = String(format: "%@%.1f%%", deltaPrefix, metric.regressionPercent)
+                let ampText: String
+                if let calls = metric.generationCalls {
+                    let retries = metric.policyRetries ?? 0
+                    let chunks = metric.chunkCount ?? 1
+                    let repair = (metric.usedLineRepair == true) ? "yes" : "no"
+                    ampText = "calls=\(calls) retries=\(retries) chunks=\(chunks) repair=\(repair)"
+                } else {
+                    ampText = "-"
+                }
+                let status = metric.passed ? "PASS" : "FAIL"
+                lines.append(
+                    "| `\(metric.id)` | \(measuredText) | \(baselineText) | \(allowedText) | \(deltaText) | \(metric.deferralRetries) | \(ampText) | \(status) |"
+                )
+            }
         }
 
         if !scorecard.gate.failures.isEmpty {
@@ -129,6 +235,15 @@ public enum EvalScorecardMarkdown {
             lines.append("")
             for failure in scorecard.gate.failures {
                 lines.append("- **\(failure.kind):** \(failure.reason)")
+            }
+        }
+
+        if !scorecard.gate.advisories.isEmpty {
+            lines.append("")
+            lines.append("## Gate Advisories (provisional thresholds, non-blocking)")
+            lines.append("")
+            for advisory in scorecard.gate.advisories {
+                lines.append("- **\(advisory.kind):** \(advisory.reason)")
             }
         }
 

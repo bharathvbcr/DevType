@@ -1,9 +1,9 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "version": "1.6.1",
   "tag": "v1.6.1",
-  "commit": "0e805799c0c6448eadb3c304e2278c6e68d39c24",
-  "generatedAt": "2026-12-14T22:57:22Z",
+  "commit": "a24ac6e1628e3da2427a56f9b1947bc09b7a6fdb",
+  "generatedAt": "2026-12-16T01:37:07Z",
   "minMacOS": "14.0",
   "aiModelMinMacOS": "26.0",
   "capabilities": {
@@ -66,32 +66,235 @@
       ]
     }
   },
+  "measurementCoverage": {
+    "microbenchmarks": {
+      "measured": true,
+      "source": "Scripts/run-benchmarks.sh",
+      "notes": "Release-mode XCTest microbenchmarks recorded in benchmarks.metrics."
+    },
+    "endToEndExpansionLatency": {
+      "measured": false,
+      "source": null,
+      "notes": "Live cross-app HID expansion latency awaits a verified self-hosted macOS GUI runner release artifact."
+    },
+    "memoryRss": {
+      "measured": false,
+      "source": null,
+      "notes": "No verified resident memory (RSS) measurement is recorded in this contract."
+    },
+    "aiLatencyQuality": {
+      "measured": false,
+      "source": null,
+      "notes": "Live Apple Foundation Models latency and quality evaluations are not recorded in this contract."
+    },
+    "dictationLatency": {
+      "measured": false,
+      "source": null,
+      "notes": "No verified end-to-end voice dictation latency measurement is recorded in this contract."
+    }
+  },
+  "retiredClaimPatterns": [
+    {
+      "id": "unmeasured-microseconds",
+      "pattern": "\\bin microseconds\\b",
+      "flags": "i",
+      "domain": "microbenchmarks",
+      "reason": "Unmeasured latency claim; AIMarkdownStripper speedup is recorded in devtype-claims.json"
+    },
+    {
+      "id": "zero-dropped-keystrokes",
+      "pattern": "\\bzero dropped keystrokes\\b",
+      "flags": "i",
+      "domain": "endToEndExpansionLatency",
+      "reason": "Unmeasured absolute guarantee; describe bounded latency and buffering instead"
+    },
+    {
+      "id": "zero-heap-allocations",
+      "pattern": "\\bzero heap allocations\\b",
+      "flags": "i",
+      "domain": "memoryRss",
+      "reason": "Contradicted by AudioBufferPool.swift, which copies tap buffers into owned Data chunks"
+    },
+    {
+      "id": "lock-free-ring-buffer-pool",
+      "pattern": "lock-free ring buffer pool\\s*\\(`AudioBufferPool`\\)",
+      "flags": "i",
+      "domain": "capabilities",
+      "reason": "Contradicted by AudioBufferPool.swift synchronization"
+    },
+    {
+      "id": "instant-zero-clipboard-pollution",
+      "pattern": "Instant,\\s*zero clipboard pollution",
+      "flags": "i",
+      "domain": "endToEndExpansionLatency",
+      "reason": "Unmeasured 'Instant' claim; describe direct in-place AX replacement instead"
+    },
+    {
+      "id": "totable-local-transform",
+      "pattern": "`toTable`\\s+is available to the local transform",
+      "flags": "i",
+      "domain": "capabilities",
+      "reason": "Contradicted by AITransformKind.requiresModel: toTable requires the on-device AI model"
+    },
+    {
+      "id": "unqualified-1-57s-measured",
+      "pattern": "\\(1\\.57 s measured\\)",
+      "flags": "i",
+      "domain": "microbenchmarks",
+      "reason": "Unqualified synthetic test figure; specify the 1.5 s blocked-main test context"
+    },
+    {
+      "id": "retired-permission-diagnostics-menu",
+      "pattern": "\\bPermission Diagnostics\\b",
+      "flags": "i",
+      "domain": "capabilities",
+      "reason": "Retired menu item; use Status Menu -> Troubleshooting -> Diagnostics\u2026 or Permission Recovery\u2026"
+    },
+    {
+      "id": "retired-onboarding-verify-step",
+      "pattern": "(?:\u2192|->)\\s*Verify\\s*(?:\u2192|->)",
+      "flags": "i",
+      "domain": "capabilities",
+      "reason": "Retired 5-step onboarding flow; PermissionOnboardingController.Step has 4 steps without Verify"
+    },
+    {
+      "id": "retired-unnotarized-artifacts",
+      "pattern": "ad-hoc signed,\\s*unnotarized artifacts",
+      "flags": "i",
+      "domain": "packaging",
+      "reason": "Contradicted by .github/workflows/release.yml: official releases are Developer ID signed and Apple notarized"
+    },
+    {
+      "id": "retired-no-update-install",
+      "pattern": "DevType never downloads or installs an update",
+      "flags": "i",
+      "domain": "capabilities",
+      "reason": "Contradicted by UpdateFlow.swift: DevType supports user-confirmed, SHA-256 and notarization verified in-app updates"
+    },
+    {
+      "id": "retired-auto-update-off-default",
+      "pattern": "Automatic update checks are off by default",
+      "flags": "i",
+      "domain": "capabilities",
+      "reason": "Contradicted by UpdatePreferences.swift: automaticCheckEnabled defaults to true (opt-out)"
+    },
+    {
+      "id": "retired-opt-in-update-check",
+      "pattern": "\\bopt-in update check\\b",
+      "flags": "i",
+      "domain": "capabilities",
+      "reason": "Contradicted by UpdatePreferences.swift: automatic update checks are on by default (opt-out)"
+    },
+    {
+      "id": "unmeasured-low-latency",
+      "pattern": "\\b(?:ultra-)?low[- ]latency\\b",
+      "flags": "i",
+      "domain": "endToEndExpansionLatency",
+      "reason": "Unmeasured latency claim; end-to-end expansion and dictation latency are not yet measured in this contract"
+    },
+    {
+      "id": "unmeasured-zero-latency",
+      "pattern": "\\bzero[- ]latency\\b",
+      "flags": "i",
+      "domain": "dictationLatency",
+      "reason": "Unmeasured zero-latency claim; describe deterministic in-process execution instead"
+    },
+    {
+      "id": "unmeasured-instant-claim",
+      "pattern": "\\binstant (?:expand-on-match|expansion|offline availability|fuzzy search)\\b",
+      "flags": "i",
+      "domain": "endToEndExpansionLatency",
+      "reason": "Unmeasured 'instant' speed claim; describe the mechanism without unmeasured latency adjectives"
+    },
+    {
+      "id": "unmeasured-fast-native",
+      "pattern": "\\bfast,\\s*(?:lightweight,\\s*)?native\\b",
+      "flags": "i",
+      "domain": "endToEndExpansionLatency",
+      "reason": "Unmeasured speed/weight claim; describe DevType as a native macOS app without unmeasured speed adjectives"
+    },
+    {
+      "id": "unsourced-60-120ms",
+      "pattern": "~?\\s*60\\s*[-\u2013\u2014]\\s*120\\s*ms",
+      "flags": "i",
+      "domain": "endToEndExpansionLatency",
+      "reason": "Unsourced code comment figure (~60-120 ms), not a verified benchmark"
+    },
+    {
+      "id": "unmeasured-120-wpm",
+      "pattern": "\\b120\\+\\s*(?:wpm|words per minute)\\b",
+      "flags": "i",
+      "domain": "endToEndExpansionLatency",
+      "reason": "Unmeasured WPM throughput claim; DevType has no 120+ WPM throughput benchmark"
+    },
+    {
+      "id": "contradicted-neural-engine-selection",
+      "pattern": "\\bapple (?:silicon )?neural engine\\b|\\bon (?:the )?(?:apple )?neural engine\\b",
+      "flags": "i",
+      "domain": "aiLatencyQuality",
+      "reason": "macOS owns execution and hardware selection; DevType does not target or guarantee Apple Neural Engine execution"
+    },
+    {
+      "id": "contradicted-o1-lookup",
+      "pattern": "\\bO\\(1\\)\\s+lookup\\b",
+      "flags": "i",
+      "domain": "microbenchmarks",
+      "reason": "Contradicted by AbbreviationMatcher.swift and CHANGELOG.md: parameterized (up to 128) and regex (up to 32) triggers scan after literal misses"
+    },
+    {
+      "id": "unmeasured-sub-millisecond",
+      "pattern": "\\bsub-millisecond\\s+(?:expand|keyword|snippet)\\b",
+      "flags": "i",
+      "domain": "endToEndExpansionLatency",
+      "reason": "Unmeasured sub-millisecond expansion latency claim"
+    },
+    {
+      "id": "contradicted-100-percent-offline",
+      "pattern": "\\b100%\\s+offline\\b",
+      "flags": "i",
+      "domain": "capabilities",
+      "reason": "Contradicted by README.md: optional Gemini dictation uploads audio after consent and update checks contact GitHub"
+    },
+    {
+      "id": "contradicted-1-lookup",
+      "pattern": "\\b1 lookup\\b",
+      "flags": "i",
+      "domain": "microbenchmarks",
+      "reason": "Contradicted by AbbreviationMatcher.swift: parameterized (up to 128) and regex (up to 32) triggers scan after literal misses"
+    },
+    {
+      "id": "contradicted-costs-one-failed-lookup",
+      "pattern": "\\bcosts one failed lookup\\b",
+      "flags": "i",
+      "domain": "microbenchmarks",
+      "reason": "Contradicted by AbbreviationMatcher.swift: non-matching keystrokes also evaluate compiled parameterized and regex triggers"
+    },
+    {
+      "id": "unmeasured-never-stalls-keyboard",
+      "pattern": "\\bnever stalls the system keyboard\\b",
+      "flags": "i",
+      "domain": "endToEndExpansionLatency",
+      "reason": "Unmeasured absolute guarantee; describe dedicated TapRunLoopThread isolation instead"
+    },
+    {
+      "id": "retired-ad-hoc-not-notarized",
+      "pattern": "\\bad-hoc signed and not notarized\\b",
+      "flags": "i",
+      "domain": "packaging",
+      "reason": "Contradicted by .github/workflows/release.yml: official releases are Developer ID signed and Apple notarized"
+    },
+    {
+      "id": "unmeasured-realtime-dictation",
+      "pattern": "\\b(?:thought revisions?|dictation|speech-to-text)\\b[^.\\n]*\\bin real time\\b|\\bin real time\\b[^.\\n]*\\b(?:dictation|speech-to-text|thought revisions?)\\b",
+      "flags": "i",
+      "domain": "dictationLatency",
+      "reason": "Unmeasured dictation latency claim; dictationLatency is not yet measured in this contract"
+    }
+  ],
   "benchmarks": {
     "configuration": "release",
-    "recordedDate": "2026-12-15",
+    "recordedDate": "2026-12-16",
     "source": "Scripts/run-benchmarks.sh",
-    "liveGuiBaseline": {
-      "baselineFile": "docs/benchmarks/live-expansion-baseline.json",
-      "releaseArtifact": "macos-text-replacement-baseline.json",
-      "runnerLabels": [
-        "self-hosted",
-        "macOS",
-        "ARM64",
-        "devtype-gui-bench"
-      ],
-      "surfaces": [
-        "appkit",
-        "safari-webkit",
-        "chromium"
-      ],
-      "scenarios": [
-        "s1_plain_text",
-        "s2_macro_heavy",
-        "s3_markdown_rtf",
-        "s4_large_library_2000",
-        "s5_back_to_back_hold_off"
-      ]
-    },
     "metrics": {
       "ai_markdown.precomputed_constructs_30x": {
         "label": "AIMarkdownStripper precomputed constructs x30 snapshots",
@@ -181,6 +384,27 @@
         "unit": "ms",
         "ceilingMs": 15.0
       },
+      "audit.p2_viable_extension_2000": {
+        "label": "P2 hasViableExtension x2k @ 2000",
+        "suite": "AuditBenchmarkTests",
+        "measuredMs": 0.55,
+        "unit": "ms",
+        "ceilingMs": 25.0
+      },
+      "audit.p2_viable_extension_500": {
+        "label": "P2 hasViableExtension x2k @ 500",
+        "suite": "AuditBenchmarkTests",
+        "measuredMs": 0.4,
+        "unit": "ms",
+        "ceilingMs": 25.0
+      },
+      "audit.p2_viable_extension_8000": {
+        "label": "P2 hasViableExtension x2k @ 8000",
+        "suite": "AuditBenchmarkTests",
+        "measuredMs": 0.8,
+        "unit": "ms",
+        "ceilingMs": 25.0
+      },
       "audit.p3_matcher_20k": {
         "label": "P3 matcher x20k keystrokes (longest 61)",
         "suite": "AuditBenchmarkTests",
@@ -208,6 +432,41 @@
         "measuredMs": 9.17,
         "unit": "ms",
         "ceilingMs": 1500.0
+      },
+      "audit.pre_delivery_script_spawn_10": {
+        "label": "Pre-delivery script spawn x10",
+        "suite": "AuditBenchmarkTests",
+        "measuredMs": 40.0,
+        "unit": "ms",
+        "ceilingMs": 500.0
+      },
+      "audit.pre_delivery_url_cache_hit_10k": {
+        "label": "Pre-delivery URL cache hit x10k",
+        "suite": "AuditBenchmarkTests",
+        "measuredMs": 1.0,
+        "unit": "ms",
+        "ceilingMs": 15.0
+      },
+      "audit.pre_delivery_url_resolve_stub_100": {
+        "label": "Pre-delivery URL resolveBlocking stub x100",
+        "suite": "AuditBenchmarkTests",
+        "measuredMs": 3.0,
+        "unit": "ms",
+        "ceilingMs": 50.0
+      },
+      "audit.r1_regex_bound_1k": {
+        "label": "R1 matcher x1k keystrokes, 32 regex triggers, 64-char buffer",
+        "suite": "AuditBenchmarkTests",
+        "measuredMs": 100.0,
+        "unit": "ms",
+        "ceilingMs": 1500.0
+      },
+      "audit.r2_param_bound_1k": {
+        "label": "R2 matcher x1k keystrokes, 128 param triggers, 64-char buffer",
+        "suite": "AuditBenchmarkTests",
+        "measuredMs": 4.0,
+        "unit": "ms",
+        "ceilingMs": 50.0
       },
       "expansion.s1_plain_text": {
         "label": "E2E S1 plain text expansion",
@@ -257,6 +516,55 @@
         "measuredMs": 0.0,
         "unit": "ms",
         "ceilingMs": 30.0
+      },
+      "local_ai.healthy_probe_roundtrip": {
+        "label": "Local AI healthy loopback readiness probe",
+        "suite": "LocalAITransformBenchmarkTests",
+        "measuredMs": 5.0,
+        "unit": "ms",
+        "ceilingMs": 100.0
+      },
+      "local_ai.interactive_probe_fallback": {
+        "label": "Local AI interactive probe fallback under 400 ms budget",
+        "suite": "LocalAITransformBenchmarkTests",
+        "measuredMs": 410.0,
+        "unit": "ms",
+        "ceilingMs": 600.0
+      },
+      "local_ai.loopback_streaming_total": {
+        "label": "Local AI loopback streaming total duration",
+        "suite": "LocalAITransformBenchmarkTests",
+        "measuredMs": 20.0,
+        "unit": "ms",
+        "ceilingMs": 300.0
+      },
+      "local_ai.loopback_streaming_ttft": {
+        "label": "Local AI loopback streaming TTFT",
+        "suite": "LocalAITransformBenchmarkTests",
+        "measuredMs": 10.0,
+        "unit": "ms",
+        "ceilingMs": 150.0
+      },
+      "markdown.docs_corpus_preview_41": {
+        "label": "Markdown full docs corpus preview (42 files)",
+        "suite": "MarkdownCompilerBenchmarkTests",
+        "measuredMs": 59.0,
+        "unit": "ms",
+        "ceilingMs": 2000.0
+      },
+      "markdown.large_doc_preview": {
+        "label": "Markdown large-doc preview (~1000 lines)",
+        "suite": "MarkdownCompilerBenchmarkTests",
+        "measuredMs": 12.2,
+        "unit": "ms",
+        "ceilingMs": 250.0
+      },
+      "markdown.single_doc_compile": {
+        "label": "Markdown single-doc full compile (HTML+RTF+map)",
+        "suite": "MarkdownCompilerBenchmarkTests",
+        "measuredMs": 0.52,
+        "unit": "ms",
+        "ceilingMs": 25.0
       },
       "palette.q1_narrowing_2000": {
         "label": "palette.q1_narrowing_2000",
@@ -328,6 +636,47 @@
         "unit": "ms",
         "ceilingMs": 3000.0
       }
+    },
+    "provenance": {
+      "gitSha": "a24ac6e1628e3da2427a56f9b1947bc09b7a6fdb",
+      "executedTests": 48,
+      "suites": [
+        "AIMarkdownStripperTests",
+        "AuditBenchmarkTests",
+        "ExpansionHotPathBenchmarkTests",
+        "FollowThroughBenchmarkTests",
+        "LocalAITransformBenchmarkTests",
+        "MarkdownCompilerBenchmarkTests",
+        "PaletteSearchBenchmarkTests",
+        "SelectionMonitorBenchmarkTests",
+        "SnippetStoreAsyncMutationTests",
+        "TriggerConflictTests",
+        "VoiceStreamingBenchmarkTests"
+      ],
+      "reportSha256": "d85a50630d5b50fd196a5857f46e7d29473e5d54034d158b9761950170137eea",
+      "recordedAt": "2026-12-16T01:37:07Z"
+    },
+    "liveGuiBaseline": {
+      "baselineFile": "docs/benchmarks/live-expansion-baseline.json",
+      "releaseArtifact": "macos-text-replacement-baseline.json",
+      "runnerLabels": [
+        "self-hosted",
+        "macOS",
+        "ARM64",
+        "devtype-gui-bench"
+      ],
+      "surfaces": [
+        "appkit",
+        "safari-webkit",
+        "chromium"
+      ],
+      "scenarios": [
+        "s1_plain_text",
+        "s2_macro_heavy",
+        "s3_markdown_rtf",
+        "s4_large_library_2000",
+        "s5_back_to_back_hold_off"
+      ]
     }
   }
 }

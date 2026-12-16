@@ -38,10 +38,12 @@ extension EventTapEngine {
         let quiescence = inputClock.arm()
 
         if let pendingURLContext {
+            trace.beginURLVerify()
             let result = browserURLBridge.resolveBlocking(
                 key: pendingURLContext.urlCacheKey,
                 bundleID: pendingURLContext.bundleID
             )
+            trace.endURLVerify()
             let resolvedURL = result.resolvedURL
             if let resolvedURL, let cacheKey = pendingURLContext.urlCacheKey {
                 contextLock.lock()
@@ -166,13 +168,26 @@ extension EventTapEngine {
 
         let clipboardSnapshot = mainProbe.clipboard
         let lookup = matchSnapshot.nestedResolver.lookup
-        let renderContext = MacroRenderContext(clipboardText: clipboardSnapshot ?? "", captures: captures)
 
         let nestedBudget = MacroParser.NestedSnippetBudget()
         let nestedResolved = MacroRenderer.resolveMustacheNested(
             MacroParser.resolveNested(snippet.replacementText, lookup: lookup, budget: nestedBudget),
             lookup: lookup,
             budget: nestedBudget
+        )
+        let selectedText: String
+        if MacroRenderer.referencesSelection(inResolvedContent: nestedResolved, captures: captures),
+           env.isSelectionCachingEnabled(),
+           let cached = env.consumeCachedSelection(mainProbe.decision.focus.element),
+           cached.count <= SelectionReader.maxSelectionCharacters {
+            selectedText = cached
+        } else {
+            selectedText = ""
+        }
+        let renderContext = MacroRenderContext(
+            clipboardText: clipboardSnapshot ?? "",
+            selectedText: selectedText,
+            captures: captures
         )
         let scriptCommands: [ScriptCommandDescriptor]
         switch ScriptMacroExtractor.executionPlan(ownContent: snippet.replacementText, nestedResolved: nestedResolved) {
@@ -324,7 +339,6 @@ extension EventTapEngine {
         }
 
         if !scriptCommands.isEmpty {
-            trace.cancel()
             executeScriptMacrosAndInject(
                 snippet: snippet,
                 commands: scriptCommands,
@@ -341,7 +355,8 @@ extension EventTapEngine {
                 erasePlan: erasePlan,
                 quiescence: quiescence,
                 armedFocusPID: armedFocusPID,
-                textSuffix: textSuffix
+                textSuffix: textSuffix,
+                trace: trace
             )
             return
         }
@@ -1165,20 +1180,27 @@ extension EventTapEngine {
         erasePlan: ErasePlan,
         quiescence: InputQuiescenceGuard,
         armedFocusPID: pid_t?,
-        textSuffix: String
+        textSuffix: String,
+        trace: ExpansionTraceRecorder? = nil
     ) {
         // Release `_isExpanding` before spawning so typing or event tap delivery is never blocked.
         endExpansion()
 
         let timeout = ScriptMacroPreferences.timeout()
+        trace?.beginScriptMacro()
         ScriptMacroRunner.resolveAllAsync(
             commands: commands,
             timeout: timeout,
             fillInputs: fillInputs
         ) { [weak self] result in
-            guard let self else { return }
+            trace?.endScriptMacro()
+            guard let self else {
+                trace?.cancel()
+                return
+            }
             switch result {
             case .failure(let failure):
+                trace?.cancel()
                 self.processingQueue.async {
                     self.refuseScriptMacroAfterRelease(
                         reason: failure.localizationKey,
@@ -1211,7 +1233,8 @@ extension EventTapEngine {
                         erasePlan: erasePlan,
                         quiescence: quiescence,
                         armedFocusPID: armedFocusPID,
-                        textSuffix: textSuffix
+                        textSuffix: textSuffix,
+                        trace: trace
                     )
                 }
             }
@@ -1234,9 +1257,11 @@ extension EventTapEngine {
         erasePlan: ErasePlan,
         quiescence: InputQuiescenceGuard,
         armedFocusPID: pid_t?,
-        textSuffix: String
+        textSuffix: String,
+        trace: ExpansionTraceRecorder? = nil
     ) {
         if case .abort = inputClock.decide(quiescence) {
+            trace?.cancel()
             recordMatchDrop(
                 reason: MatchDropReason.userInputAfterArm.rawValue,
                 trigger: erasePlan.expectedText,
@@ -1269,6 +1294,7 @@ extension EventTapEngine {
         }
 
         if mainProbe.secureInput {
+            trace?.cancel()
             recordMatchDrop(
                 reason: MatchDropReason.secureInputLive.rawValue,
                 trigger: erasePlan.expectedText,
@@ -1283,6 +1309,7 @@ extension EventTapEngine {
         }
 
         if mainProbe.decision.shouldBlock {
+            trace?.cancel()
             recordMatchDrop(
                 reason: MatchDropReason.gateRefused.rawValue,
                 trigger: erasePlan.expectedText,
@@ -1296,6 +1323,7 @@ extension EventTapEngine {
         }
 
         if let armedFocusPID, mainProbe.currentPID != armedFocusPID {
+            trace?.cancel()
             recordMatchDrop(
                 reason: MatchDropReason.focusMoved.rawValue,
                 trigger: erasePlan.expectedText,
@@ -1323,6 +1351,7 @@ extension EventTapEngine {
         }
         let scriptContext = MacroRenderContext(
             clipboardText: clipboardSnapshot ?? "",
+            selectedText: renderContext.selectedText,
             now: renderContext.now,
             environment: scriptEnv
         )
@@ -1339,6 +1368,7 @@ extension EventTapEngine {
         )
 
         if let failure = resolved.failure {
+            trace?.cancel()
             refuseScriptMacroAfterRelease(
                 reason: failure.message,
                 erasePlan: erasePlan,
@@ -1363,6 +1393,7 @@ extension EventTapEngine {
             hasKeySegments: resolved.hasKeySegments
         )
         if case .refuse(let reason) = plan {
+            trace?.cancel()
             recordMatchDrop(
                 reason: MatchDropReason.plannerRefused.rawValue,
                 trigger: erasePlan.expectedText,
@@ -1426,7 +1457,8 @@ extension EventTapEngine {
             trailingKeys: resolved.trailingKeys,
             snippetLookup: lookup,
             targetFocus: mainProbe.decision.focus.element.map { .resolved($0) } ?? .live,
-            replayKeptDelimiter: replayKeptDelimiter
+            replayKeptDelimiter: replayKeptDelimiter,
+            trace: trace
         ) { [weak self] outcome in
             suspension.release()
             self?.handlePipelineInjectOutcome(outcome, snippet: snippet)

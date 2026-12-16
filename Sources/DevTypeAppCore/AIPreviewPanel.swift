@@ -61,7 +61,8 @@ enum AIPreviewPanel {
         onCancel: (() -> Void)? = nil,
         generationRunner: AIPreviewGenerationRunner? = nil,
         availabilityProbe: (@Sendable () async -> AIModelAvailability)? = nil,
-        onAnnouncement: ((String, NSAccessibilityPriorityLevel) -> Void)? = nil
+        onAnnouncement: ((String, NSAccessibilityPriorityLevel) -> Void)? = nil,
+        speechController: VoiceSpeechController = .shared
     ) {
         if isOpen { close() }
         open(
@@ -78,9 +79,13 @@ enum AIPreviewPanel {
             onCancel: onCancel,
             generationRunner: generationRunner,
             availabilityProbe: availabilityProbe,
-            onAnnouncement: onAnnouncement
+            onAnnouncement: onAnnouncement,
+            speechController: speechController
         )
     }
+
+    static var activeSpeechControlBar: InlineSpeechControlBar? { controller?.speechControlBar }
+    static var activeSpeechSession: InlineSpeechSessionController? { controller?.speechSession }
 
     /// Closing always stops generation. There used to be a `discard: false` path for the
     /// Replace button, on the theory that an accepted result had nothing left to cancel —
@@ -118,7 +123,8 @@ enum AIPreviewPanel {
         onCancel: (() -> Void)?,
         generationRunner: AIPreviewGenerationRunner?,
         availabilityProbe: (@Sendable () async -> AIModelAvailability)?,
-        onAnnouncement: ((String, NSAccessibilityPriorityLevel) -> Void)?
+        onAnnouncement: ((String, NSAccessibilityPriorityLevel) -> Void)?,
+        speechController: VoiceSpeechController
     ) {
         suspension = EventTapEngine.shared.suspendMatching(reason: "AIPreviewPanel")
         let token = UUID()
@@ -175,7 +181,8 @@ enum AIPreviewPanel {
             },
             generationRunner: generationRunner,
             availabilityProbe: availabilityProbe,
-            onAnnouncement: onAnnouncement
+            onAnnouncement: onAnnouncement,
+            speechController: speechController
         )
         panel.contentView = controller.view
         panel.submitWithEventHandler = { [weak controller] event in
@@ -797,7 +804,10 @@ private final class AIPreviewController: NSViewController {
     /// and picking a tone silently discarded whatever the user had typed.
     private var toneInstruction: String?
     private var customInstructions: String? {
-        AIActionSelection.merged([authoredInstructions, toneInstruction])
+        guard kind == .custom else {
+            return AIActionSelection.merged([toneInstruction])
+        }
+        return AIActionSelection.merged([authoredInstructions, toneInstruction])
     }
     private let loc: LocalizationManager
     private let isCurrent: () -> Bool
@@ -888,6 +898,10 @@ private final class AIPreviewController: NSViewController {
     private var tonePopup: NSPopUpButton!
     private var titleLabel: NSTextField!
     private var errorLabel = DevTypeTheme.makeLabel("", style: .caption2, color: DevTypeTheme.statusOrange)
+    let speechControlBar: InlineSpeechControlBar
+    let speechSession: InlineSpeechSessionController
+    private var resultBottomToErrorConstraints: [NSLayoutConstraint] = []
+    private var resultBottomToSpeechBarConstraints: [NSLayoutConstraint] = []
 
     init(
         input: String,
@@ -903,7 +917,8 @@ private final class AIPreviewController: NSViewController {
         onCancel: @escaping () -> Void,
         generationRunner: AIPreviewGenerationRunner?,
         availabilityProbe: (@Sendable () async -> AIModelAvailability)?,
-        onAnnouncement: ((String, NSAccessibilityPriorityLevel) -> Void)?
+        onAnnouncement: ((String, NSAccessibilityPriorityLevel) -> Void)?,
+        speechController: VoiceSpeechController = .shared
     ) {
         self.input = input
         self.kind = kind
@@ -923,6 +938,15 @@ private final class AIPreviewController: NSViewController {
         self.onCancel = onCancel
         self.generationRunner = generationRunner
         self.onAnnouncement = onAnnouncement
+        self.speechControlBar = InlineSpeechControlBar(
+            compact: false,
+            loc: loc,
+            speechController: speechController
+        )
+        self.speechSession = InlineSpeechSessionController(
+            controlBar: self.speechControlBar,
+            speechController: speechController
+        )
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -938,6 +962,7 @@ private final class AIPreviewController: NSViewController {
     /// Stops generation and returns the request that was abandoned, so the next preview can
     /// wait for it to unwind rather than be refused `.busy` by a panel that no longer exists.
     func teardown() -> AITransformDiscardHandle? {
+        speechSession.stop()
         generation &+= 1
         availabilityProbeTask?.cancel()
         availabilityProbeTask = nil
@@ -1326,10 +1351,27 @@ private final class AIPreviewController: NSViewController {
         streamingStack.translatesAutoresizingMaskIntoConstraints = false
         streamingStack.isHidden = true
 
+        root.addSubview(speechControlBar)
         root.addSubview(cancel)
         root.addSubview(streamingStack)
         root.addSubview(secondaryActions)
         root.addSubview(primaryActions)
+
+        speechControlBar.isHidden = true
+        speechSession.attachTextView(textView)
+        speechSession.onPlayRequested = { [weak self] in
+            _ = self?.startSpeechPlaybackIfEligible()
+        }
+
+        let scrollBottomToError = scrollView.bottomAnchor.constraint(equalTo: errorLabel.topAnchor, constant: -8)
+        let diffBottomToError = diffListView.bottomAnchor.constraint(equalTo: errorLabel.topAnchor, constant: -8)
+        let splitBottomToError = splitContainer.bottomAnchor.constraint(equalTo: errorLabel.topAnchor, constant: -8)
+        resultBottomToErrorConstraints = [scrollBottomToError, diffBottomToError, splitBottomToError]
+
+        let scrollBottomToBar = scrollView.bottomAnchor.constraint(equalTo: speechControlBar.topAnchor, constant: -8)
+        let diffBottomToBar = diffListView.bottomAnchor.constraint(equalTo: speechControlBar.topAnchor, constant: -8)
+        let splitBottomToBar = splitContainer.bottomAnchor.constraint(equalTo: speechControlBar.topAnchor, constant: -8)
+        resultBottomToSpeechBarConstraints = [scrollBottomToBar, diffBottomToBar, splitBottomToBar]
 
         NSLayoutConstraint.activate([
             badge.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 18),
@@ -1352,17 +1394,21 @@ private final class AIPreviewController: NSViewController {
             scrollView.topAnchor.constraint(equalTo: badge.bottomAnchor, constant: 14),
             scrollView.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
             scrollView.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
-            scrollView.bottomAnchor.constraint(equalTo: errorLabel.topAnchor, constant: -8),
+            scrollBottomToError,
 
             diffListView.topAnchor.constraint(equalTo: diffToolbar.bottomAnchor, constant: 8),
             diffListView.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
             diffListView.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
-            diffListView.bottomAnchor.constraint(equalTo: errorLabel.topAnchor, constant: -8),
+            diffBottomToError,
 
             splitContainer.topAnchor.constraint(equalTo: diffToolbar.bottomAnchor, constant: 8),
             splitContainer.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
             splitContainer.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
-            splitContainer.bottomAnchor.constraint(equalTo: errorLabel.topAnchor, constant: -8),
+            splitBottomToError,
+
+            speechControlBar.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
+            speechControlBar.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
+            speechControlBar.bottomAnchor.constraint(equalTo: errorLabel.topAnchor, constant: -8),
 
             errorLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 18),
             errorLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -18),
@@ -1419,6 +1465,7 @@ private final class AIPreviewController: NSViewController {
                 [tonePopup, kindPopup],
                 [diffModeControl],
                 [textView, diffListView.tableView, originalTextView, transformedTextView],
+                speechControlBar.keyLoopControls,
                 [diffButton, retryButton, copyButton],
                 [cancelButton, replaceAndCopyButton, replaceButton]
             ],
@@ -1426,6 +1473,25 @@ private final class AIPreviewController: NSViewController {
             preferredInitialFirstResponder: preferredResultFocusView,
             allowAsyncFocusHandoff: !showingDiff
         )
+    }
+
+    @discardableResult
+    private func startSpeechPlaybackIfEligible() -> Bool {
+        let trimmed = resultText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !speechControlBar.isHidden else { return false }
+        return speechSession.play(text: resultText) != nil
+    }
+
+    private func updateSpeechBarVisibility() {
+        let hasResult = !resultText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        speechSession.setContentEligibility(isVisible: hasResult, isPlayable: hasResult)
+        let barVisible = !speechControlBar.isHidden
+        for constraint in resultBottomToErrorConstraints {
+            constraint.isActive = !barVisible
+        }
+        for constraint in resultBottomToSpeechBarConstraints {
+            constraint.isActive = barVisible
+        }
     }
 
     func applyInitialFocus(in panel: FormKeyablePanel) {
@@ -1441,6 +1507,9 @@ private final class AIPreviewController: NSViewController {
         guard kindPopup != nil else { return }
         kindPopup.removeAllItems()
         var availableKinds = AITransformKind.palette(modelAvailable: modelAvailable)
+        if authoredInstructions != nil, !availableKinds.contains(.custom) {
+            availableKinds.insert(.custom, at: 0)
+        }
         if !availableKinds.contains(kind) {
             availableKinds.insert(kind, at: 0)
         }
@@ -1493,8 +1562,10 @@ private final class AIPreviewController: NSViewController {
         superseded?.discard()
 
         partialCoalescer.cancel()
+        speechSession.stop()
         resultText = ""
         showingDiff = false
+        updateSpeechBarVisibility()
         updateResultAccessibilityLabel()
         diffToolbar.isHidden = true
         diffListView.isHidden = true
@@ -1666,10 +1737,12 @@ private final class AIPreviewController: NSViewController {
             if kind.requiresModel {
                 promoteModelAvailabilityIfNeeded()
             }
+            updateSpeechBarVisibility()
             rebuildKeyViewLoop()
             postAnnouncement(loc.s("ai.preview.announce.completed", loc.s(kind.localizationKey)))
         case .failure(let error):
             if error == .refusal {
+                speechSession.stop()
                 refusalGeneration = generation
                 resultText = ""
                 setPlainResultText("")
@@ -1695,6 +1768,7 @@ private final class AIPreviewController: NSViewController {
             replaceAndCopyButton.isEnabled = !resultText.isEmpty
             copyButton.isEnabled = !resultText.isEmpty
             diffButton.isEnabled = AIPreviewWordDiff.offersDiff(kind: kind, input: input, result: resultText)
+            updateSpeechBarVisibility()
             rebuildKeyViewLoop()
             postAnnouncement(message, priority: .high)
         }
@@ -1819,11 +1893,13 @@ private final class AIPreviewController: NSViewController {
 
     @objc private func replaceTapped() {
         guard !resultText.isEmpty else { return }
+        speechSession.stop()
         onReplace(resultText, sourceApp)
     }
 
     @objc private func replaceAndCopyTapped() {
         guard !resultText.isEmpty else { return }
+        speechSession.stop()
         let didWrite = clipboardWriter(resultText)
         onReplace(resultText, sourceApp)
         if !didWrite {
@@ -1886,6 +1962,7 @@ private final class AIPreviewController: NSViewController {
     }
 
     @objc private func cancelTapped() {
+        speechSession.stop()
         onCancel()
     }
 
@@ -1989,6 +2066,7 @@ private final class AIPreviewController: NSViewController {
     private func updateDiffViewState(resetScroll: Bool) {
         let resultPaneHadFocus = isResultPane(view.window?.firstResponder)
         if showingDiff {
+            speechSession.clearHighlight()
             diffButton.title = loc.s("ai.preview.result")
             diffModeControl.selectedSegment = diffMode.rawValue
             refreshDiffLegend()
@@ -2040,14 +2118,14 @@ private final class AIPreviewController: NSViewController {
         }
     }
 
-    /// Whether ⌘C should copy a selection rather than the whole result. In side-by-side mode
-    /// that is the selection of the pane that has focus — the one the text system's copy
-    /// would read — not any pane's: a stale selection left in the other pane must not turn
-    /// ⌘C into a copy of nothing. In unified hunk-list mode there is no partial text selection.
+    /// Whether ⌘C should copy a selection rather than the whole result. Only the text view
+    /// that holds focus — the one the text system's copy would read — can block "copy all":
+    /// a stale selection left in an unfocused pane must not turn ⌘C into a copy of nothing.
+    /// In unified hunk-list mode there is no partial text selection.
     private var hasActiveTextSelection: Bool {
+        let responder = view.window?.firstResponder
         if showingDiff {
             guard diffMode == .split else { return false }
-            let responder = view.window?.firstResponder
             if responder === originalTextView {
                 return originalTextView.selectedRange().length > 0
             }
@@ -2056,7 +2134,7 @@ private final class AIPreviewController: NSViewController {
             }
             return false
         }
-        return textView.selectedRange().length > 0
+        return responder === textView && textView.selectedRange().length > 0
     }
 
     private func isResultPane(_ responder: NSResponder?) -> Bool {

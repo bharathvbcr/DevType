@@ -1,6 +1,7 @@
 import ApplicationServices
 import XCTest
 @testable import ExpanderEngine
+@testable import InjectionTestSupport
 
 // MARK: - Two ways a confirmed replace could still paste into the wrong place
 //

@@ -37,9 +37,7 @@ final class DictationHistoryWindowController: AccessibleWindowController,
             sharedController = controller
             controller.reloadHistory(preservingSelection: sessionID)
         }
-        WindowOrdering.makeKeyAndOrderFront(controller.window, context: "DictationHistory")
-        controller.rebuildKeyViewLoop()
-        controller.focusInitialControl()
+        controller.orderFrontAndFocus(context: "DictationHistory")
         NSApp.activate(ignoringOtherApps: true)
     }
 
