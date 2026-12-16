@@ -203,11 +203,115 @@ extension AppDelegate {
             return
         }
 
-        let renderContext = MacroRenderContext(clipboardText: clipboard ?? "")
+        searchSelectionGeneration &+= 1
+        let referencesSelection = MacroRenderer.referencesSelection(
+            snippet.replacementText,
+            lookup: lookup
+        )
+        if referencesSelection,
+           case .failure(.noFocusedElement) = selection,
+           let sourceApp {
+            // Weak-AX / AX-invisible app: Inline Search's initial AX-only read could not see
+            // a focused element. Return focus to the source app and run the brokered copy
+            // fallback before rendering and replacing.
+            sourceApp.activate()
+            retrySearchSelectionAfterFocus(
+                snippet: snippet,
+                sourceApp: sourceApp,
+                lookup: lookup
+            )
+            return
+        }
+
+        finishSearchExpansion(
+            snippet: snippet,
+            sourceApp: sourceApp,
+            lookup: lookup,
+            clipboard: clipboard,
+            referencesSelection: referencesSelection,
+            selection: selection
+        )
+    }
+
+    private func retrySearchSelectionAfterFocus(
+        snippet: SnippetModel,
+        sourceApp: NSRunningApplication,
+        lookup: @escaping (String) -> String?,
+        remainingPolls: Int = SelectionReader.sourceFocusMaxPolls
+    ) {
+        let generation = searchSelectionGeneration
+        switch SelectionReader.sourceFocusRetryDecision(
+            sourcePID: sourceApp.processIdentifier,
+            frontmostPID: frontmostPIDProvider(),
+            sourceTerminated: sourceApp.isTerminated,
+            remainingPolls: remainingPolls
+        ) {
+        case .wait(let nextRemainingPolls):
+            DispatchQueue.main.asyncAfter(
+                deadline: .now() + SelectionReader.sourceFocusPollInterval
+            ) { [weak self] in
+                guard let self, self.searchSelectionGeneration == generation else { return }
+                self.retrySearchSelectionAfterFocus(
+                    snippet: snippet,
+                    sourceApp: sourceApp,
+                    lookup: lookup,
+                    remainingPolls: nextRemainingPolls
+                )
+            }
+
+        case .read:
+            searchSelectionReader { [weak self] outcome in
+                guard let self, self.searchSelectionGeneration == generation else { return }
+                let clipboard = NSPasteboard.general.string(forType: .string)
+                self.finishSearchExpansion(
+                    snippet: snippet,
+                    sourceApp: sourceApp,
+                    lookup: lookup,
+                    clipboard: clipboard,
+                    referencesSelection: true,
+                    selection: outcome
+                )
+            }
+
+        case .fail:
+            let clipboard = NSPasteboard.general.string(forType: .string)
+            finishSearchExpansion(
+                snippet: snippet,
+                sourceApp: sourceApp,
+                lookup: lookup,
+                clipboard: clipboard,
+                referencesSelection: true,
+                selection: .failure(.noFocusedElement)
+            )
+        }
+    }
+
+    private func finishSearchExpansion(
+        snippet: SnippetModel,
+        sourceApp: NSRunningApplication?,
+        lookup: @escaping (String) -> String?,
+        clipboard: String?,
+        referencesSelection: Bool,
+        selection: SelectionReader.Outcome?
+    ) {
+        let capturedSelection: SelectionReader.Result?
+        if case .selection(let result) = selection {
+            capturedSelection = result
+        } else {
+            capturedSelection = nil
+        }
+        let selectedText = capturedSelection?.text ?? ""
+        let replacingSelection = referencesSelection ? capturedSelection?.replacement : nil
+
+        let renderContext = MacroRenderContext(
+            clipboardText: clipboard ?? "",
+            selectedText: selectedText
+        )
         let resolved = MacroRenderer.expand(
             content: snippet.replacementText,
             lookup: lookup,
             clipboardText: clipboard,
+            selectedText: selectedText,
             context: renderContext
         )
         if resolved.needsFillIn {
@@ -217,6 +321,7 @@ extension AppDelegate {
                     fillValues: values,
                     lookup: lookup,
                     clipboardText: clipboard,
+                    selectedText: selectedText,
                     context: renderContext
                 )
             }
@@ -231,25 +336,33 @@ extension AppDelegate {
                     fillValues: values,
                     lookup: lookup,
                     clipboardText: clipboard,
+                    selectedText: selectedText,
                     context: renderContext
                 )
                 self.injectSearchExpansion(
                     snippet: snippet,
                     resolved: filled,
                     sourceApp: sourceApp,
-                    allowInitialThirdApp: true
+                    allowInitialThirdApp: true,
+                    replacingSelection: replacingSelection
                 )
             }
             return
         }
-        injectSearchExpansion(snippet: snippet, resolved: resolved, sourceApp: sourceApp)
+        injectSearchExpansion(
+            snippet: snippet,
+            resolved: resolved,
+            sourceApp: sourceApp,
+            replacingSelection: replacingSelection
+        )
     }
 
     private func injectSearchExpansion(
         snippet: SnippetModel,
         resolved: MacroExpansionResult,
         sourceApp: NSRunningApplication?,
-        allowInitialThirdApp: Bool = false
+        allowInitialThirdApp: Bool = false,
+        replacingSelection: SelectionReplacement? = nil
     ) {
         if let failure = resolved.failure {
             ToastPanel.show(failure.message, symbol: "exclamationmark.triangle.fill", preempt: true)
@@ -303,6 +416,7 @@ extension AppDelegate {
                     trailingKeys: resolved.trailingKeys,
                     secureClipboardPaste: true,
                     shouldContinue: shouldContinue,
+                    replacingSelection: replacingSelection,
                     completion: { [weak self] outcome in
                         suspension.release()
                         self?.handleSearchExpansionInjectOutcome(outcome, snippet: snippet)

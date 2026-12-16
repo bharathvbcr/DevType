@@ -217,16 +217,58 @@ final class DynamicPlaceholderAdapterTests: XCTestCase {
         XCTAssertEqual(popupArg.nodes.first?.confidence, .exact)
     }
 
+    // MARK: - Selection Placeholders
+
+    func testSelectionPlaceholderAndCaseModifiersTranslateWithExactConfidence() {
+        let plain = DynamicPlaceholderAdapter.adapt("``` {selection} ```", dialect: .raycast)
+        XCTAssertEqual(plain.text, "``` {{selection}} ```")
+        XCTAssertFalse(plain.hasUnadaptedDynamicPlaceholder)
+        XCTAssertEqual(plain.nodes.count, 1)
+        XCTAssertEqual(plain.nodes[0].kind, .selection(modifier: nil))
+        XCTAssertEqual(plain.nodes[0].confidence, .exact)
+
+        let upper = DynamicPlaceholderAdapter.adapt("{selection | uppercase}", dialect: .raycast)
+        XCTAssertEqual(upper.text, "{{upper:{{selection}}}}")
+        XCTAssertFalse(upper.hasUnadaptedDynamicPlaceholder)
+        XCTAssertEqual(upper.nodes[0].kind, .selection(modifier: .uppercase))
+        XCTAssertEqual(upper.nodes[0].confidence, .exact)
+
+        let colonLower = DynamicPlaceholderAdapter.adapt("{selection:lowercase}", dialect: .alfred)
+        XCTAssertEqual(colonLower.text, "{{lower:{{selection}}}}")
+        XCTAssertEqual(colonLower.nodes[0].kind, .selection(modifier: .lowercase))
+        XCTAssertEqual(colonLower.nodes[0].confidence, .exact)
+
+        let raw = DynamicPlaceholderAdapter.adapt("{selection | raw}", dialect: .raycast)
+        XCTAssertEqual(raw.text, "{{selection}}")
+        XCTAssertEqual(raw.nodes[0].kind, .selection(modifier: .raw))
+        XCTAssertEqual(raw.nodes[0].confidence, .exact)
+    }
+
+    func testSelectionRejectsUnknownAttributesNumericIndexAndChainedModifiers() {
+        let badAttr = DynamicPlaceholderAdapter.adapt("{selection format=\"md\"}", dialect: .raycast)
+        XCTAssertEqual(badAttr.text, "{selection format=\"md\"}")
+        XCTAssertTrue(badAttr.hasUnadaptedDynamicPlaceholder)
+        XCTAssertEqual(badAttr.unsupportedNodes.first?.kind, .unsupported(keyword: "selection"))
+
+        let chained = DynamicPlaceholderAdapter.adapt("{selection | uppercase | trim}", dialect: .raycast)
+        XCTAssertEqual(chained.text, "{selection | uppercase | trim}")
+        XCTAssertTrue(chained.hasUnadaptedDynamicPlaceholder)
+
+        let numericIndex = DynamicPlaceholderAdapter.adapt("{selection:0}", dialect: .alfred)
+        XCTAssertEqual(numericIndex.text, "{selection:0}")
+        XCTAssertTrue(numericIndex.hasUnadaptedDynamicPlaceholder)
+    }
+
     // MARK: - Unsupported Tokens & Code Braces Safety
 
     func testUnsupportedTokensPreserveLiteralAndRecordSpan() {
-        let input = "Selected: {selection} and {applescript:return 1}"
+        let input = "Selected: {shell:whoami} and {applescript:return 1}"
         let adapted = DynamicPlaceholderAdapter.adapt(input, dialect: .raycast)
         XCTAssertEqual(adapted.text, input)
         XCTAssertTrue(adapted.hasUnadaptedDynamicPlaceholder)
         XCTAssertEqual(adapted.unsupportedNodes.count, 2)
-        XCTAssertEqual(adapted.unsupportedNodes[0].rawToken, "{selection}")
-        XCTAssertEqual(adapted.unsupportedNodes[0].span, DynamicPlaceholderAdapter.SourceSpan(start: 10, end: 21))
+        XCTAssertEqual(adapted.unsupportedNodes[0].rawToken, "{shell:whoami}")
+        XCTAssertEqual(adapted.unsupportedNodes[0].span, DynamicPlaceholderAdapter.SourceSpan(start: 10, end: 24))
         XCTAssertEqual(adapted.unsupportedNodes[1].rawToken, "{applescript:return 1}")
     }
 

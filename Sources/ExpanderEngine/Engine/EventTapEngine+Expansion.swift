@@ -168,13 +168,26 @@ extension EventTapEngine {
 
         let clipboardSnapshot = mainProbe.clipboard
         let lookup = matchSnapshot.nestedResolver.lookup
-        let renderContext = MacroRenderContext(clipboardText: clipboardSnapshot ?? "", captures: captures)
 
         let nestedBudget = MacroParser.NestedSnippetBudget()
         let nestedResolved = MacroRenderer.resolveMustacheNested(
             MacroParser.resolveNested(snippet.replacementText, lookup: lookup, budget: nestedBudget),
             lookup: lookup,
             budget: nestedBudget
+        )
+        let selectedText: String
+        if MacroRenderer.referencesSelection(inResolvedContent: nestedResolved, captures: captures),
+           env.isSelectionCachingEnabled(),
+           let cached = env.consumeCachedSelection(mainProbe.decision.focus.element),
+           cached.count <= SelectionReader.maxSelectionCharacters {
+            selectedText = cached
+        } else {
+            selectedText = ""
+        }
+        let renderContext = MacroRenderContext(
+            clipboardText: clipboardSnapshot ?? "",
+            selectedText: selectedText,
+            captures: captures
         )
         let scriptCommands: [ScriptCommandDescriptor]
         switch ScriptMacroExtractor.executionPlan(ownContent: snippet.replacementText, nestedResolved: nestedResolved) {
@@ -1335,6 +1348,7 @@ extension EventTapEngine {
         }
         let scriptContext = MacroRenderContext(
             clipboardText: clipboardSnapshot ?? "",
+            selectedText: renderContext.selectedText,
             now: renderContext.now,
             environment: scriptEnv
         )

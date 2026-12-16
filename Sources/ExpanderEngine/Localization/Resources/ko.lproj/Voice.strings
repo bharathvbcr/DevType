@@ -109,6 +109,7 @@
 "voice.hud.announced.actionAvailable" = "%@ 사용 가능";
 "voice.recovery.announced.discarded" = "전사문을 삭제함";
 "voice.speech.macro.clipboard" = "클립보드";
+"voice.speech.macro.selection" = "선택 텍스트";
 "voice.speech.macro.uuid" = "UUID";
 "voice.speech.macro.random" = "임의 값";
 
