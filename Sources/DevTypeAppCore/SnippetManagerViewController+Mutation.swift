@@ -282,7 +282,48 @@ extension SnippetManagerViewController {
         flushPendingFilter()
         let selectedRow = tableView.selectedRow
         guard selectedRow >= 0 && selectedRow < snippets.count else { return }
-        presentEditor(for: snippets[selectedRow], draft: nil)
+        openAdvancedEditorFromInspector(for: snippets[selectedRow])
+    }
+
+    func commitInlineInspectorEdit(
+        original: SnippetModel,
+        updated: SnippetModel,
+        completion: ((SnippetStore.GroupMutationResult) -> Void)? = nil
+    ) {
+        inspectorController.markCommitted(updated)
+        mutateValidated(loc.s("manager.undo.edit"), completion: completion) { groups in
+            for gi in groups.indices {
+                if let si = groups[gi].snippets.firstIndex(where: { $0.id == original.id }) {
+                    guard groups[gi].snippets[si] == original else { return false }
+                    groups[gi].snippets[si] = updated
+                    return true
+                }
+            }
+            return false
+        }
+    }
+
+    func openAdvancedEditorFromInspector(for snippet: SnippetModel) {
+        if inspectorController.hasUnsavedChanges,
+           inspectorController.inspectedSnippetID == snippet.id {
+            if let (original, updated) = inspectorController.pendingValidCommit() {
+                commitInlineInspectorEdit(original: original, updated: updated) { [weak self] result in
+                    guard let self else { return }
+                    if case .saved = result {
+                        self.presentEditor(for: updated, draft: nil)
+                    }
+                }
+                return
+            }
+            confirmDiscardInvalidInspectorDraft(
+                onProceed: { [weak self] in
+                    self?.presentEditor(for: snippet, draft: nil)
+                },
+                onCancel: {}
+            )
+            return
+        }
+        presentEditor(for: snippet, draft: nil)
     }
 
     private func presentEditor(for existing: SnippetModel?, draft: SnippetModel?) {

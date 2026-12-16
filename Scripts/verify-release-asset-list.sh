@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Verify that a published GitHub release contains exactly the intended DMG,
-# its companion SHA-256 checksum file, devtype-claims.json, and (when
-# --with-benchmark is passed) the verified macos-text-replacement-baseline.json
-# benchmark artifact.
+# its companion SHA-256 checksum file, devtype-claims.json, and any optional
+# verified release artifacts (--with-benchmark for macos-text-replacement-baseline.json,
+# --with-resource-soak for resource-soak-report.json,
+# --with-ai-eval-scorecard for ai-eval-scorecard.json).
 # Asset names are read one per line from stdin (the shape emitted by gh --jq).
 set -euo pipefail
 
@@ -10,8 +11,9 @@ die() { echo "error: $*" >&2; exit 1; }
 
 WITH_BENCHMARK=0
 WITH_RESOURCE_SOAK=0
+WITH_AI_EVAL_SCORECARD=0
 if [[ $# -lt 1 ]]; then
-  echo "usage: $0 DevType-MAJOR.MINOR.PATCH.dmg [--with-benchmark] [--with-resource-soak]" >&2
+  echo "usage: $0 DevType-MAJOR.MINOR.PATCH.dmg [--with-benchmark] [--with-resource-soak] [--with-ai-eval-scorecard]" >&2
   exit 64
 fi
 
@@ -27,8 +29,12 @@ while (( $# > 0 )); do
       WITH_RESOURCE_SOAK=1
       shift
       ;;
+    --with-ai-eval-scorecard)
+      WITH_AI_EVAL_SCORECARD=1
+      shift
+      ;;
     *)
-      echo "usage: $0 DevType-MAJOR.MINOR.PATCH.dmg [--with-benchmark] [--with-resource-soak]" >&2
+      echo "usage: $0 DevType-MAJOR.MINOR.PATCH.dmg [--with-benchmark] [--with-resource-soak] [--with-ai-eval-scorecard]" >&2
       exit 64
       ;;
   esac
@@ -40,6 +46,7 @@ EXPECTED_CHECKSUM="${EXPECTED}.sha256"
 EXPECTED_CLAIMS="devtype-claims.json"
 EXPECTED_BENCHMARK="macos-text-replacement-baseline.json"
 EXPECTED_RESOURCE_SOAK="resource-soak-report.json"
+EXPECTED_AI_EVAL_SCORECARD="ai-eval-scorecard.json"
 
 # bash 3.2 (system /bin/bash) has no mapfile — collect via read loop.
 ASSETS=()
@@ -53,6 +60,9 @@ if [[ "${WITH_BENCHMARK}" -eq 1 ]]; then
 fi
 if [[ "${WITH_RESOURCE_SOAK}" -eq 1 ]]; then
   EXPECTED_LIST+=("${EXPECTED_RESOURCE_SOAK}")
+fi
+if [[ "${WITH_AI_EVAL_SCORECARD}" -eq 1 ]]; then
+  EXPECTED_LIST+=("${EXPECTED_AI_EVAL_SCORECARD}")
 fi
 
 if [[ ${#ASSETS[@]} -eq 0 ]]; then

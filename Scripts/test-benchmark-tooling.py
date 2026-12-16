@@ -242,6 +242,7 @@ class BenchmarkRunnerTests(unittest.TestCase):
         "ExpansionHotPathBenchmarkTests",
         "FollowThroughBenchmarkTests",
         "LocalAITransformBenchmarkTests",
+        "MarkdownCompilerBenchmarkTests",
         "PaletteSearchBenchmarkTests",
         "SelectionMonitorBenchmarkTests",
         "SnippetStoreAsyncMutationTests",
@@ -318,15 +319,16 @@ class BenchmarkRunnerTests(unittest.TestCase):
             )
             return result, parsed
 
-    def test_valid_nine_suite_run_emits_json_report(self) -> None:
-        output = f"{self._metric_lines()}\n{self._summary(count=9)}"
+    def test_valid_ten_suite_run_emits_json_report(self) -> None:
+        count = len(self.REQUIRED_SUITES)
+        output = f"{self._metric_lines()}\n{self._summary(count=count)}"
         result, report = self._run_fixture(output)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIsNotNone(report)
         assert report is not None
-        self.assertEqual(report["executed_tests"], 9)
+        self.assertEqual(report["executed_tests"], count)
         self.assertEqual(report["suites"], sorted(self.REQUIRED_SUITES))
-        self.assertEqual(len(report["metrics"]), 9)
+        self.assertEqual(len(report["metrics"]), count)
 
     def test_report_keeps_claim_context_fields(self) -> None:
         labelled = {
@@ -389,6 +391,32 @@ class BenchmarkRunnerTests(unittest.TestCase):
         result, _ = self._run_fixture(output)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("malformed", result.stderr)
+
+    def test_include_ai_benchmarks_requires_and_records_ai_transform_suite(self) -> None:
+        # Without AITransformBenchmarkTests metrics, --include-ai-benchmarks must fail.
+        missing_output = f"{self._metric_lines()}\n{self._summary(count=7)}"
+        missing_result, _ = self._run_fixture(missing_output, extra_args=["--include-ai-benchmarks"])
+        self.assertNotEqual(missing_result.returncode, 0)
+        self.assertIn("AITransformBenchmarkTests", missing_result.stderr)
+
+        # With AITransformBenchmarkTests metric emitted, --include-ai-benchmarks passes.
+        ai_metric = {
+            "id": "ai_transform.single_shot_cold_ttft",
+            "suite": "AITransformBenchmarkTests",
+            "measured_ms": 950.0,
+            "ceiling_ms": 1620.0,
+            "label": "AI single-shot cold TTFT",
+        }
+        full_output = (
+            f"{self._metric_lines()}\n"
+            f"DEVTYPE_BENCH_RESULT {json.dumps(ai_metric, sort_keys=True)}\n"
+            f"{self._summary(count=8)}"
+        )
+        ok_result, report = self._run_fixture(full_output, extra_args=["--include-ai-benchmarks"])
+        self.assertEqual(ok_result.returncode, 0, ok_result.stdout + ok_result.stderr)
+        assert report is not None
+        self.assertIn("AITransformBenchmarkTests", report["suites"])
+        self.assertIn("ai_transform.single_shot_cold_ttft", report["metrics"])
 
 
 class LocalAIEvalScriptTests(unittest.TestCase):

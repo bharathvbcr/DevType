@@ -99,11 +99,19 @@ extension AppDelegate {
 
     func bindSecretAccessCoordinator() {
         secretAccessCoordinator.configureRecovery(
-            offerKeychainUnlock: { [weak self] retry in
-                self?.offerKeychainUnlock(thenRetry: retry)
+            offerKeychainUnlock: { [weak self] completion in
+                guard let self else {
+                    completion(.cancelled)
+                    return
+                }
+                self.offerKeychainUnlock(completion: completion)
             },
-            offerSecretMigration: { [weak self] snippet, pendingCount, retry in
-                self?.offerSecretMigration(for: snippet, pendingCount: pendingCount, thenRetry: retry)
+            offerSecretMigration: { [weak self] snippet, pendingCount, completion in
+                guard let self else {
+                    completion(.cancelled)
+                    return
+                }
+                self.offerSecretMigration(for: snippet, pendingCount: pendingCount, completion: completion)
             }
         )
     }
@@ -218,6 +226,7 @@ extension AppDelegate {
                 secretClipboard: secretClipboard,
                 secretAccessCoordinator: secretAccessCoordinator,
                 vaultAccessibilityCoordinator: secretVaultAccessibilityCoordinator,
+                vaultCoordinator: secretVaultOperationCoordinator,
                 highlightSetup: highlightSetup,
                 onCopy: { [weak self] secret in
                     self?.copyToClipboard(secret.snippetAdapter)
@@ -286,7 +295,7 @@ extension AppDelegate {
     /// setting you cannot find is a setting that does not exist. Checkable, so its current state
     /// is legible at a glance rather than only after opening a window.
     private func appendBiometryToggle(to menu: NSMenu) {
-        let availability = BiometricGate.shared.availability()
+        let availability = secretVaultOperationCoordinator.biometricGate.availability()
         guard availability.canGate else { return }
 
         let title: String
@@ -302,7 +311,10 @@ extension AppDelegate {
             keyEquivalent: ""
         )
         item.target = self
-        item.state = SecretPreferences.requireBiometry(availability: availability) ? .on : .off
+        item.state = SecretPreferences.requireBiometry(
+            defaults: secretVaultOperationCoordinator.defaults,
+            availability: availability
+        ) ? .on : .off
         menu.addItem(item)
     }
 
@@ -315,12 +327,15 @@ extension AppDelegate {
         }
     }
 
-    @objc private func toggleRequireBiometry(_ sender: NSMenuItem) {
-        let availability = BiometricGate.shared.availability()
-        let enabled = !SecretPreferences.requireBiometry(availability: availability)
+    @objc func toggleRequireBiometry(_ sender: NSMenuItem) {
+        let availability = secretVaultOperationCoordinator.biometricGate.availability()
+        let enabled = !SecretPreferences.requireBiometry(
+            defaults: secretVaultOperationCoordinator.defaults,
+            availability: availability
+        )
         // Switching the requirement *off* is authenticated by the requirement itself, so the
         // menu is rebuilt from what ended up in force rather than from what was clicked.
-        SecretPreferences.requestRequireBiometry(enabled) { [weak self] _ in
+        secretVaultOperationCoordinator.requestRequireBiometry(enabled) { [weak self] _ in
             guard let self else { return }
             self.syncBiometryPreferenceChange()
             NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
@@ -363,13 +378,20 @@ extension AppDelegate {
     /// it says up front how many dialogs are coming (at most one per old secret), and once the
     /// batch is done they are gone for good — every later copy is silent. An ordinary copy can
     /// never reach the dialog by itself; `SecretMenuFlow.resolve` fails into here instead.
-    func offerSecretMigration(for snippet: SnippetModel, pendingCount: Int, thenRetry retry: @escaping () -> Void) {
+    func offerSecretMigration(
+        for snippet: SnippetModel,
+        pendingCount: Int,
+        completion: @escaping (SecretAccessCoordinator.RecoveryOutcome) -> Void
+    ) {
         DevTypeAlert.present(
             title: loc.s("secret.migrate.title"),
             message: loc.s("secret.migrate.message", "\(pendingCount)"),
             buttons: [loc.s("secret.migrate.continue"), loc.s("common.cancel")]
         ) { [weak self] index in
-            guard let self, index == 0 else { return }
+            guard let self, index == 0 else {
+                completion(.cancelled)
+                return
+            }
             let summary = SecretStore.shared.migrateLegacy(allowInteraction: true)
             VaultHealthMonitor.shared.refresh()
             let stillPending = SecretStore.shared.snippetIDsPendingMigration()
@@ -386,15 +408,11 @@ extension AppDelegate {
                         symbol: "exclamationmark.triangle.fill"
                     )
                 }
-                retry()
+                completion(.recovered)
             } else {
-                // Their dialog was cancelled or refused; say so once, quietly, and stop. The
-                // flow re-offers itself the next time this secret is asked for — it never loops
-                // on its own.
-                ToastPanel.show(
-                    loc.s("secret.migrate.declined.toast", snippet.displayTitle),
-                    symbol: "exclamationmark.lock.fill"
-                )
+                // Callers (`applyCopyResult`, `expandFromSearch`, `SecretEditorController`)
+                // surface the single unrecovered failure notice for `.failed`.
+                completion(.failed)
             }
         }
     }
@@ -402,21 +420,23 @@ extension AppDelegate {
     /// §8.10: the login keychain is locked (auto-lock in Keychain Access, `security
     /// lock-keychain`, some sleep policies). Same doorway rule as migration: explain first,
     /// then let macOS show its own unlock dialog, then finish what the user asked for.
-    func offerKeychainUnlock(thenRetry retry: @escaping () -> Void) {
+    func offerKeychainUnlock(
+        completion: @escaping (SecretAccessCoordinator.RecoveryOutcome) -> Void
+    ) {
         DevTypeAlert.present(
             title: loc.s("secret.keychainLocked.title"),
             message: loc.s("secret.keychainLocked.message"),
             buttons: [loc.s("secret.keychainLocked.unlock"), loc.s("common.cancel")]
         ) { index in
-            guard index == 0 else { return }
+            guard index == 0 else {
+                completion(.cancelled)
+                return
+            }
             if SecretStore.shared.requestKeychainUnlock() {
-                retry()
+                completion(.recovered)
             } else {
-                // They cancelled the system dialog; their decision, already visible to them.
-                ToastPanel.show(
-                    LocalizationManager.shared.s("secret.keychainLocked.stillLocked"),
-                    symbol: "lock.fill"
-                )
+                // Callers surface the single unrecovered failure notice for `.failed`.
+                completion(.failed)
             }
         }
     }
@@ -584,6 +604,13 @@ extension AppDelegate {
             }
             SnippetStore.shared.incrementUsage(for: snippet.id)
             ToastPanel.show(loc.s("snippet.copied.toast", snippet.displayTitle), symbol: "photo")
+
+        case .failure(.aiTransformSnippet):
+            ToastPanel.show(
+                loc.s("snippet.copied.aiTransform"),
+                symbol: "sparkles",
+                preempt: true
+            )
 
         case .failure(.emptySnippet):
             // Copying "" would wipe whatever the user already had on the clipboard. A beep alone

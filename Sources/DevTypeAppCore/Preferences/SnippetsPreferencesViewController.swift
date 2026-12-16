@@ -9,20 +9,27 @@ import UniformTypeIdentifiers
 final class SnippetsPreferencesViewController: PreferencesPaneViewController {
 
     private let operationCenter: AsyncOperationCenter
+    private let vaultCoordinator: SecretVaultOperationCoordinator
+    private let biometricGate: BiometricGate
+    private let defaults: UserDefaults
+    private let notificationCenter: NotificationCenter
     private var operationObserverToken: UUID?
+    private var vaultStateObserverToken: UUID?
     let restoreProgressRow: AsyncProgressRowView
 
     private let requireBiometrySwitch = NSSwitch()
+    var requireBiometrySwitchForTesting: NSSwitch { requireBiometrySwitch }
+    var vaultCoordinatorForTesting: SecretVaultOperationCoordinator { vaultCoordinator }
     private let secretSyncVaultSwitch = NSSwitch()
     private let scriptMacrosEnabledSwitch = NSSwitch()
     private let scriptMacrosBiometrySwitch = NSSwitch()
-    private let scriptMacrosTimeoutPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let scriptMacrosTimeoutPopup = DevTypeTheme.makePopUpButton()
     private let repetitionSwitch = NSSwitch()
     private static let scriptTimeoutOptions: [TimeInterval] = [1, 2, 5, 10, 15, 30]
     /// Only meaningful while the library lives somewhere the user chose; disabled otherwise.
     private var libraryStopSyncButton: CapsuleButton?
     private var libraryMigratePackageButton: CapsuleButton?
-    private var secretSyncVaultUnlockButton: CapsuleButton?
+    private(set) var secretSyncVaultUnlockButton: CapsuleButton?
     private let secretSyncVaultNoteLabel = DevTypeTheme.makeLabel(
         "",
         style: .micro,
@@ -46,16 +53,37 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         wrapping: true
     )
 
-    init(operationCenter: AsyncOperationCenter = .shared) {
+    init(
+        operationCenter: AsyncOperationCenter = .shared,
+        store: SnippetStore = .shared,
+        vaultCoordinator: SecretVaultOperationCoordinator? = nil,
+        biometricGate: BiometricGate = .shared,
+        defaults: UserDefaults = .standard,
+        notificationCenter: NotificationCenter = .default
+    ) {
         self.operationCenter = operationCenter
+        self.biometricGate = biometricGate
+        self.defaults = defaults
+        self.notificationCenter = notificationCenter
+        self.vaultCoordinator = vaultCoordinator ?? SecretVaultOperationCoordinator(
+            store: store,
+            biometricGate: biometricGate,
+            defaults: defaults
+        )
         self.restoreProgressRow = AsyncProgressRowView(
             operationCenter: operationCenter,
             kind: .libraryBackupRestore,
             symbol: "clock.arrow.circlepath"
         )
-        super.init()
+        super.init(store: store)
         operationObserverToken = operationCenter.addObserver(deliverInitial: false) { [weak self] _ in
             self?.refreshRestoreButtonState()
+        }
+        // The coordinator is shared with the status menu and the Secrets window: while any of
+        // them has an authentication prompt up, this switch must not offer a second one.
+        vaultStateObserverToken = self.vaultCoordinator.addStateObserver { [weak self] state in
+            guard let self, self.isViewLoaded else { return }
+            self.requireBiometrySwitch.isEnabled = self.biometricGate.availability().canGate && state == .idle
         }
     }
 
@@ -63,6 +91,9 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     deinit {
+        if let vaultStateObserverToken {
+            vaultCoordinator.removeStateObserver(vaultStateObserverToken)
+        }
         if let operationObserverToken {
             operationCenter.removeObserver(operationObserverToken)
         }
@@ -225,11 +256,11 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     /// The note under the switch says what the check is *worth*, not just what it does. A security
     /// control whose limits are not stated invites the user to rely on it for more than it covers.
     private func buildSecretsCard(into stack: NSStackView) {
-        let availability = BiometricGate.shared.availability()
+        let availability = biometricGate.availability()
         let card = makeCard(title: loc.s("prefs.secrets.card"), symbol: "key.fill")
 
         requireBiometrySwitch.state =
-            SecretPreferences.requireBiometry(availability: availability) ? .on : .off
+            SecretPreferences.requireBiometry(defaults: defaults, availability: availability) ? .on : .off
         requireBiometrySwitch.isEnabled = availability.canGate
 
         let row = makeToggleRow(
@@ -283,10 +314,10 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     }
 
     func refreshSecretsCard() {
-        let availability = BiometricGate.shared.availability()
+        let availability = biometricGate.availability()
         requireBiometrySwitch.state =
-            SecretPreferences.requireBiometry(availability: availability) ? .on : .off
-        requireBiometrySwitch.isEnabled = availability.canGate
+            SecretPreferences.requireBiometry(defaults: defaults, availability: availability) ? .on : .off
+        requireBiometrySwitch.isEnabled = availability.canGate && !vaultCoordinator.isBusy
         refreshSecretSyncControls()
     }
 
@@ -303,12 +334,16 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         let isUnlocked = SecretSyncVault.isUnlocked(for: packageURL)
         secretSyncVaultSwitch.state = hasVault ? .on : .off
         secretSyncVaultSwitch.isEnabled = availability.canGate
-        secretSyncVaultUnlockButton?.isHidden = !(hasVault && !isUnlocked)
+        secretSyncVaultUnlockButton?.isHidden = !hasVault
         if !hasVault {
             secretSyncVaultNoteLabel.stringValue = loc.s("secrets.syncVault.note.off")
         } else if isUnlocked {
+            secretSyncVaultUnlockButton?.title = loc.s("secrets.syncVault.syncNowButton")
+            secretSyncVaultUnlockButton?.setSymbol("arrow.triangle.2.circlepath")
             secretSyncVaultNoteLabel.stringValue = loc.s("secrets.syncVault.note.unlocked")
         } else {
+            secretSyncVaultUnlockButton?.title = loc.s("secrets.syncVault.unlockButton")
+            secretSyncVaultUnlockButton?.setSymbol("lock.open")
             secretSyncVaultNoteLabel.stringValue = loc.s("secrets.syncVault.note.locked")
         }
     }
@@ -340,6 +375,19 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
 
     @objc private func secretSyncVaultUnlockClicked() {
         guard let packageURL = store.activePackageURL else { return }
+        if SecretSyncVault.isUnlocked(for: packageURL) {
+            secretSyncVaultUnlockButton?.isEnabled = false
+            SecretSyncVaultFlow.beginSyncNow(
+                in: packageURL,
+                from: view.window,
+                store: store,
+                loc: loc
+            ) { [weak self] in
+                self?.secretSyncVaultUnlockButton?.isEnabled = true
+                self?.refreshSecretSyncControls()
+            }
+            return
+        }
         SecretSyncVaultFlow.beginEnableOrUnlock(
             in: packageURL,
             from: view.window,
@@ -351,13 +399,20 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     }
 
     @objc private func requireBiometryChanged() {
-        SecretPreferences.requestRequireBiometry(requireBiometrySwitch.state == .on) { [weak self] inForce in
+        guard !vaultCoordinator.isBusy else {
+            refreshSecretsCard()
+            return
+        }
+        let requested = requireBiometrySwitch.state == .on
+        requireBiometrySwitch.isEnabled = false
+        vaultCoordinator.requestRequireBiometry(requested) { [weak self] result in
             guard let self else { return }
             // The switch shows what is in force, not what was clicked: a downgrade the user
             // failed or declined has to spring back rather than sit there claiming the gate is
             // off while every read still prompts.
-            self.requireBiometrySwitch.state = inForce ? .on : .off
-            NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+            self.requireBiometrySwitch.state = result.inForce ? .on : .off
+            self.requireBiometrySwitch.isEnabled = self.biometricGate.availability().canGate
+            self.notificationCenter.post(name: .devTypePreferencesChanged, object: nil)
         }
     }
 
@@ -759,7 +814,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
             )
             return
         }
-        let popup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 420, height: 26), pullsDown: false)
+        let popup = DevTypeTheme.makePopUpButton(frame: NSRect(x: 0, y: 0, width: 420, height: 26))
         for backup in backups {
             popup.addItem(withTitle: restoreItemTitle(for: backup))
             popup.lastItem?.isEnabled = backup.snippetCount != nil
@@ -1069,7 +1124,7 @@ private final class RelocationProgressSheet: NSObject {
     }
 
     func present(on window: NSWindow?) {
-        spinner.startAnimation(nil)
+        spinner.dtBindIndeterminateProgress(isRunning: true)
         guard let window else { return }
         hostWindow = window
         window.beginSheet(panel, completionHandler: nil)
@@ -1080,7 +1135,7 @@ private final class RelocationProgressSheet: NSObject {
     }
 
     func dismiss() {
-        spinner.stopAnimation(nil)
+        spinner.dtBindIndeterminateProgress(isRunning: false)
         if let hostWindow, panel.isSheet {
             hostWindow.endSheet(panel)
         }

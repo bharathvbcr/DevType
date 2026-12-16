@@ -41,6 +41,8 @@ public enum EspansoImporter {
         public var executableCount: Int = 0
         /// Structured per-item diagnostics for the preview workbench and migration report.
         public var diagnostics: [SnippetImporter.ImportDiagnostic] = []
+        /// Structured app-specific configuration rules parsed from `config/*.yml`.
+        public var appRuleProposals: [SnippetImporter.AppRuleProposal] = []
         /// Validated in-memory payloads. Kept internal so callers can only
         /// receive persistent references after the canonical promotion step.
         internal var stagedAttachments: [SnippetImporter.StagedAttachment] = []
@@ -141,15 +143,15 @@ public enum EspansoImporter {
             return try finish(accumulator, stageAttachments: stageAttachments)
         }
 
-        // Espanso root → import match/
+        // Espanso root → import match/ and config/
         let matchDir = url.appendingPathComponent("match", isDirectory: true)
         if fm.fileExists(atPath: matchDir.path) {
-            try importMatchDirectory(matchDir, imageStore: imageStore, into: &accumulator)
+            try importMatchDirectory(matchDir, espansoRoot: url, imageStore: imageStore, into: &accumulator)
             return try finish(accumulator, stageAttachments: stageAttachments)
         }
 
         // Already a match/ folder (or any folder of YAML match sets).
-        try importMatchDirectory(url, imageStore: imageStore, into: &accumulator)
+        try importMatchDirectory(url, espansoRoot: nil, imageStore: imageStore, into: &accumulator)
         return try finish(accumulator, stageAttachments: stageAttachments)
     }
 
@@ -171,7 +173,12 @@ public enum EspansoImporter {
 
     // MARK: - Directory walks
 
-    private static func importMatchDirectory(_ matchDir: URL, imageStore: ImageAttachmentStore, into accumulator: inout Accumulator) throws {
+    private static func importMatchDirectory(
+        _ matchDir: URL,
+        espansoRoot: URL?,
+        imageStore: ImageAttachmentStore,
+        into accumulator: inout Accumulator
+    ) throws {
         let fm = FileManager.default
         guard let enumerator = fm.enumerator(
             at: matchDir,
@@ -182,38 +189,508 @@ public enum EspansoImporter {
         }
 
         var seedFiles: [URL] = []
+        var underscoreMatchFiles: [URL] = []
         for case let fileURL as URL in enumerator {
             try accumulator.budget.registerFile(fileURL)
             guard isYAMLFile(fileURL) else { continue }
             let name = fileURL.lastPathComponent
-            // Underscore-prefixed files are not auto-loaded (reached only via imports:).
-            if name.hasPrefix("_") { continue }
             // package.yml / _manifest.yml are metadata, not match sets.
-            if name == "package.yml" || name == "package.yaml" { continue }
+            if name == "package.yml" || name == "package.yaml"
+                || name == "_manifest.yml" || name == "_manifest.yaml" {
+                continue
+            }
+            // Underscore-prefixed files are not auto-loaded (reached only via imports: or config/*.yml).
+            if name.hasPrefix("_") {
+                underscoreMatchFiles.append(fileURL.standardizedFileURL)
+                continue
+            }
             seedFiles.append(fileURL.standardizedFileURL)
         }
 
-        guard !seedFiles.isEmpty else {
+        let configDir = espansoRoot?.appendingPathComponent("config", isDirectory: true)
+        var configIsDir: ObjCBool = false
+        let hasConfigDir = configDir.map { fm.fileExists(atPath: $0.path, isDirectory: &configIsDir) && configIsDir.boolValue } ?? false
+
+        guard !seedFiles.isEmpty || hasConfigDir else {
             throw ImportError.noMatchFiles(matchDir.path)
         }
 
         for file in seedFiles.sorted(by: { $0.path < $1.path }) {
-            let packageRoot = enclosingPackageRoot(of: file, under: matchDir)
-            let name: String
-            if let packageRoot {
-                name = try packageTitle(from: packageRoot, accumulator: &accumulator)
-                    ?? packageRoot.lastPathComponent
-            } else {
-                name = makeGroupName(for: file, packageRoot: nil)
+            let groupName = try groupNameForMatchFile(file, matchDir: matchDir, accumulator: &accumulator)
+            try processFile(file, groupName: groupName, forceInclude: false, imageStore: imageStore, into: &accumulator)
+        }
+
+        let baseGroupNames = Set(accumulator.collectedFiles.map(\.groupName))
+
+        if let espansoRoot, let configDir, hasConfigDir {
+            try processConfigDirectory(
+                configDir,
+                espansoRoot: espansoRoot,
+                matchDir: matchDir,
+                baseGroupNames: baseGroupNames,
+                imageStore: imageStore,
+                into: &accumulator
+            )
+        }
+
+        // Emit diagnostics for underscore-prefixed match files that were never referenced
+        // by either `imports:` or any `config/*.yml` `extra_includes` / `includes`.
+        for file in underscoreMatchFiles.sorted(by: { $0.path < $1.path }) {
+            let standardized = file.standardizedFileURL
+            let resolvedPath = standardized.resolvingSymlinksInPath().path
+            if !accumulator.visited.contains(standardized.path) && !accumulator.visited.contains(resolvedPath) {
+                let groupName = makeGroupName(for: standardized, packageRoot: nil)
+                accumulator.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: "",
+                    title: standardized.lastPathComponent,
+                    groupName: groupName,
+                    severity: .skipped,
+                    reason: .unreferencedUnderscoreMatchFile
+                ))
             }
-            try processFile(file, groupName: name, forceInclude: false, imageStore: imageStore, into: &accumulator)
         }
 
         try processCollectedMatches(imageStore: imageStore, into: &accumulator)
 
-        if accumulator.groups.isEmpty && accumulator.snippetCount == 0 && accumulator.totalSkipped == 0 {
+        if accumulator.groups.isEmpty
+            && accumulator.snippetCount == 0
+            && accumulator.totalSkipped == 0
+            && accumulator.appRuleProposals.isEmpty {
             throw ImportError.noMatchFiles(matchDir.path)
         }
+    }
+
+    private static func groupNameForMatchFile(
+        _ file: URL,
+        matchDir: URL,
+        accumulator: inout Accumulator
+    ) throws -> String {
+        let packageRoot = enclosingPackageRoot(of: file, under: matchDir)
+        if let packageRoot {
+            return try packageTitle(from: packageRoot, accumulator: &accumulator)
+                ?? packageRoot.lastPathComponent
+        }
+        return makeGroupName(for: file, packageRoot: nil)
+    }
+
+    /// Parses Espanso `config/*.yml` app-specific rule files under the shared `ResourceBudget`
+    /// and strict Espanso-root path containment, activating referenced `match/_*.yml` files and
+    /// recording structured `AppRuleProposal` entries for the preview workbench.
+    private static func processConfigDirectory(
+        _ configDir: URL,
+        espansoRoot: URL,
+        matchDir: URL,
+        baseGroupNames: Set<String>,
+        imageStore: ImageAttachmentStore,
+        into accumulator: inout Accumulator
+    ) throws {
+        let fm = FileManager.default
+        guard let enumerator = fm.enumerator(
+            at: configDir,
+            includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return
+        }
+
+        var configFiles: [URL] = []
+        for case let fileURL as URL in enumerator {
+            try accumulator.budget.registerFile(fileURL)
+            guard isYAMLFile(fileURL) else { continue }
+            configFiles.append(fileURL.standardizedFileURL)
+        }
+
+        for configFile in configFiles.sorted(by: { $0.path < $1.path }) {
+            let configName = configFile.lastPathComponent
+            guard let sourceData = try SnippetImporter.SnippetImportLimits.boundedSourceData(at: configFile) else {
+                accumulator.skippedOversized += 1
+                accumulator.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: "",
+                    title: configName,
+                    groupName: configName,
+                    severity: .skipped,
+                    reason: .oversizedItem
+                ))
+                continue
+            }
+            try accumulator.budget.consumeBytes(sourceData.count, from: configFile)
+
+            let dict: [String: Any]
+            do {
+                dict = try loadYAMLDictionary(data: sourceData)
+            } catch {
+                accumulator.skippedParseFailed += 1
+                accumulator.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: "",
+                    title: configName,
+                    groupName: configName,
+                    severity: .skipped,
+                    reason: .malformedImportFile
+                ))
+                continue
+            }
+
+            // Skip configs scoped to another OS (e.g. `filter_os: windows` or `linux`).
+            if let rawOS = dict["filter_os"] as? String {
+                let trimmedOS = rawOS.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if !trimmedOS.isEmpty && trimmedOS != "macos" {
+                    continue
+                }
+            }
+
+            let filterExec = nonEmptyTrimmedString(dict["filter_exec"])
+            let filterClass = nonEmptyTrimmedString(dict["filter_class"])
+            let filterTitle = nonEmptyTrimmedString(dict["filter_title"])
+            let disablesExpansion = (dict["enable"] != nil) && !boolValue(dict["enable"])
+            let rawIncludes = stringList(dict["extra_includes"]) + stringList(dict["includes"])
+            let rawExcludes = stringList(dict["extra_excludes"]) + stringList(dict["excludes"])
+
+            let hasRuleContent = filterExec != nil
+                || filterClass != nil
+                || filterTitle != nil
+                || disablesExpansion
+                || !rawIncludes.isEmpty
+                || !rawExcludes.isEmpty
+            guard hasRuleContent else { continue }
+
+            // Validate `filter_title` against the linear-time regex engine.
+            if let filterTitle {
+                if case .failure = LinearRegex.compile(pattern: filterTitle, caseInsensitive: true) {
+                    accumulator.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                        trigger: "",
+                        title: configName,
+                        groupName: configName,
+                        severity: .skipped,
+                        reason: .unsupportedScopeRegex
+                    ))
+                    accumulator.appRuleProposals.append(SnippetImporter.AppRuleProposal(
+                        configName: configName,
+                        filterExec: filterExec,
+                        filterClass: filterClass,
+                        filterTitleRegex: nil,
+                        disablesExpansion: disablesExpansion,
+                        resolvedBundleIDs: [],
+                        activatedMatchFiles: [],
+                        affectedGroupNames: [],
+                        status: .unsupportedRegex,
+                        applyGlobalMute: false
+                    ))
+                    continue
+                }
+            }
+
+            // Resolve `filter_exec` / `filter_class` deterministically when unambiguous.
+            let resolvedBundleID = EspansoAppResolver.resolveBundleID(
+                filterExec: filterExec,
+                filterClass: filterClass
+            )
+            let resolvedBundleIDs: [String] = resolvedBundleID.map { [$0] } ?? []
+            var status: SnippetImporter.AppRuleProposal.ResolutionStatus = .resolved
+            var execFallbackPattern: String?
+
+            if resolvedBundleIDs.isEmpty && (filterExec != nil || filterClass != nil) {
+                status = .unresolved
+                if let filterExec {
+                    if case .failure = LinearRegex.compile(pattern: filterExec, caseInsensitive: true) {
+                        accumulator.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                            trigger: "",
+                            title: configName,
+                            groupName: configName,
+                            severity: .skipped,
+                            reason: .unsupportedScopeRegex
+                        ))
+                        accumulator.appRuleProposals.append(SnippetImporter.AppRuleProposal(
+                            configName: configName,
+                            filterExec: filterExec,
+                            filterClass: filterClass,
+                            filterTitleRegex: filterTitle,
+                            disablesExpansion: disablesExpansion,
+                            resolvedBundleIDs: [],
+                            activatedMatchFiles: [],
+                            affectedGroupNames: [],
+                            status: .unsupportedRegex,
+                            applyGlobalMute: false
+                        ))
+                        continue
+                    }
+                    execFallbackPattern = filterExec
+                }
+            }
+
+            let configParentDir = configFile.deletingLastPathComponent()
+            let includedURLs = try resolveConfigMatchPatterns(
+                rawIncludes,
+                configDir: configParentDir,
+                espansoRoot: espansoRoot,
+                configName: configName,
+                into: &accumulator
+            )
+            let excludedURLs = try resolveConfigMatchPatterns(
+                rawExcludes,
+                configDir: configParentDir,
+                espansoRoot: espansoRoot,
+                configName: configName,
+                into: &accumulator
+            )
+
+            var activatedFiles: [String] = []
+            var includedGroupNames: Set<String> = []
+            for fileURL in includedURLs {
+                let groupName = try groupNameForMatchFile(fileURL, matchDir: matchDir, accumulator: &accumulator)
+                do {
+                    try processFile(
+                        fileURL,
+                        groupName: groupName,
+                        forceInclude: true,
+                        imageStore: imageStore,
+                        into: &accumulator
+                    )
+                } catch let limitError as SnippetImporter.ImportError {
+                    throw limitError
+                } catch {
+                    accumulator.skippedParseFailed += 1
+                    accumulator.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                        trigger: "",
+                        title: fileURL.lastPathComponent,
+                        groupName: groupName,
+                        severity: .skipped,
+                        reason: .malformedImportFile
+                    ))
+                    continue
+                }
+                let fileName = fileURL.lastPathComponent
+                if !activatedFiles.contains(fileName) {
+                    activatedFiles.append(fileName)
+                }
+                includedGroupNames.insert(groupName)
+            }
+
+            var excludedGroupNames: Set<String> = []
+            for fileURL in excludedURLs {
+                let groupName = try groupNameForMatchFile(fileURL, matchDir: matchDir, accumulator: &accumulator)
+                excludedGroupNames.insert(groupName)
+            }
+
+            let defaultApplyGlobalMute = disablesExpansion
+                && status == .resolved
+                && !resolvedBundleIDs.isEmpty
+                && filterTitle == nil
+
+            var affectedGroups: Set<String> = []
+
+            if !disablesExpansion {
+                for groupName in includedGroupNames {
+                    affectedGroups.insert(groupName)
+                    var overlay = accumulator.groupScopes[groupName] ?? GroupScopeOverlay()
+                    overlay.appendUnique(resolvedBundleIDs, to: \.includeApps)
+                    if let filterTitle {
+                        overlay.appendUnique([filterTitle], to: \.includeWindowTitleRegexes)
+                    }
+                    if let execFallbackPattern {
+                        overlay.appendUnique([execFallbackPattern], to: \.includeExecPatterns)
+                    }
+                    accumulator.groupScopes[groupName] = overlay
+                }
+                for groupName in excludedGroupNames {
+                    affectedGroups.insert(groupName)
+                    var overlay = accumulator.groupScopes[groupName] ?? GroupScopeOverlay()
+                    overlay.appendUnique(resolvedBundleIDs, to: \.excludeApps)
+                    if let filterTitle {
+                        overlay.appendUnique([filterTitle], to: \.excludeWindowTitleRegexes)
+                    }
+                    if let execFallbackPattern {
+                        overlay.appendUnique([execFallbackPattern], to: \.excludeExecPatterns)
+                    }
+                    accumulator.groupScopes[groupName] = overlay
+                }
+            } else {
+                let targetGroups = includedGroupNames.isEmpty ? baseGroupNames : includedGroupNames
+                affectedGroups.formUnion(targetGroups)
+                if !defaultApplyGlobalMute {
+                    for groupName in targetGroups {
+                        var overlay = accumulator.groupScopes[groupName] ?? GroupScopeOverlay()
+                        overlay.appendUnique(resolvedBundleIDs, to: \.excludeApps)
+                        if let filterTitle {
+                            overlay.appendUnique([filterTitle], to: \.excludeWindowTitleRegexes)
+                        }
+                        if let execFallbackPattern {
+                            overlay.appendUnique([execFallbackPattern], to: \.excludeExecPatterns)
+                        }
+                        accumulator.groupScopes[groupName] = overlay
+                    }
+                }
+            }
+
+            accumulator.appRuleProposals.append(SnippetImporter.AppRuleProposal(
+                configName: configName,
+                filterExec: filterExec,
+                filterClass: filterClass,
+                filterTitleRegex: filterTitle,
+                disablesExpansion: disablesExpansion,
+                resolvedBundleIDs: resolvedBundleIDs,
+                activatedMatchFiles: activatedFiles,
+                affectedGroupNames: affectedGroups.sorted(),
+                status: status,
+                applyGlobalMute: defaultApplyGlobalMute
+            ))
+        }
+    }
+
+    private static func resolveConfigMatchPatterns(
+        _ patterns: [String],
+        configDir: URL,
+        espansoRoot: URL,
+        configName: String,
+        into accumulator: inout Accumulator
+    ) throws -> [URL] {
+        var resolved: [URL] = []
+        var seenPaths: Set<String> = []
+        let fm = FileManager.default
+
+        for rawPattern in patterns {
+            let pattern = rawPattern.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !pattern.isEmpty else { continue }
+
+            // Reject absolute paths, home-relative `~` paths, and backslash paths immediately.
+            if pattern.hasPrefix("/") || pattern.hasPrefix("\\") || pattern.hasPrefix("~") {
+                accumulator.skippedUnsafeImports += 1
+                accumulator.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                    trigger: "",
+                    title: configName,
+                    groupName: configName,
+                    severity: .skipped,
+                    reason: .unsafeImportPath
+                ))
+                continue
+            }
+
+            if pattern.contains("*") || pattern.contains("?") {
+                // Single-level filename glob inside a strictly contained directory.
+                let nsPattern = pattern as NSString
+                let dirPart = nsPattern.deletingLastPathComponent
+                let fileGlob = nsPattern.lastPathComponent
+                if dirPart.contains("*") || dirPart.contains("?") {
+                    accumulator.skippedUnsafeImports += 1
+                    accumulator.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                        trigger: "",
+                        title: configName,
+                        groupName: configName,
+                        severity: .skipped,
+                        reason: .unsafeImportPath
+                    ))
+                    continue
+                }
+                let dirURL = resolveContainedConfigPath(
+                    dirPart.isEmpty ? "." : dirPart,
+                    configDir: configDir,
+                    espansoRoot: espansoRoot,
+                    allowBoundaryItself: true
+                )
+                guard let dirURL else {
+                    accumulator.skippedUnsafeImports += 1
+                    accumulator.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                        trigger: "",
+                        title: configName,
+                        groupName: configName,
+                        severity: .skipped,
+                        reason: .unsafeImportPath
+                    ))
+                    continue
+                }
+                guard let entries = try? fm.contentsOfDirectory(
+                    at: dirURL,
+                    includingPropertiesForKeys: [.isRegularFileKey],
+                    options: [.skipsHiddenFiles]
+                ) else {
+                    continue
+                }
+                for entry in entries.sorted(by: { $0.path < $1.path }) {
+                    guard isYAMLFile(entry) else { continue }
+                    let candidateName = entry.lastPathComponent
+                    guard ScopePatternMatcher.matchesWindowTitle(candidateName, pattern: fileGlob) else { continue }
+                    // Verify symlink target also stays strictly inside `espansoRoot`.
+                    guard let safeEntry = containedURL(
+                        entry.lastPathComponent,
+                        within: espansoRoot,
+                        relativeTo: dirURL,
+                        allowBoundaryItself: false
+                    ) else {
+                        accumulator.skippedUnsafeImports += 1
+                        accumulator.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                            trigger: "",
+                            title: configName,
+                            groupName: configName,
+                            severity: .skipped,
+                            reason: .unsafeImportPath
+                        ))
+                        continue
+                    }
+                    try accumulator.budget.registerFile(safeEntry)
+                    if seenPaths.insert(safeEntry.path).inserted {
+                        resolved.append(safeEntry)
+                    }
+                }
+            } else {
+                guard isImportableYAMLName(pattern),
+                      let targetURL = resolveContainedConfigPath(
+                          pattern,
+                          configDir: configDir,
+                          espansoRoot: espansoRoot,
+                          allowBoundaryItself: false
+                      ) else {
+                    accumulator.skippedUnsafeImports += 1
+                    accumulator.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                        trigger: "",
+                        title: configName,
+                        groupName: configName,
+                        severity: .skipped,
+                        reason: .unsafeImportPath
+                    ))
+                    continue
+                }
+                guard fm.fileExists(atPath: targetURL.path) else { continue }
+                try accumulator.budget.registerFile(targetURL)
+                if seenPaths.insert(targetURL.path).inserted {
+                    resolved.append(targetURL)
+                }
+            }
+        }
+        return resolved
+    }
+
+    private static func resolveContainedConfigPath(
+        _ raw: String,
+        configDir: URL,
+        espansoRoot: URL,
+        allowBoundaryItself: Bool
+    ) -> URL? {
+        if let fromConfig = containedURL(
+            raw,
+            within: espansoRoot,
+            relativeTo: configDir,
+            allowBoundaryItself: allowBoundaryItself
+        ) {
+            if FileManager.default.fileExists(atPath: fromConfig.path) || raw.hasPrefix("..") {
+                return fromConfig
+            }
+            // Fall back to resolving relative to `espansoRoot` (e.g. `match/_vscode.yml`).
+            if let fromRoot = containedURL(
+                raw,
+                within: espansoRoot,
+                relativeTo: espansoRoot,
+                allowBoundaryItself: allowBoundaryItself
+            ), FileManager.default.fileExists(atPath: fromRoot.path) {
+                return fromRoot
+            }
+            return fromConfig
+        }
+        return nil
+    }
+
+    private static func nonEmptyTrimmedString(_ value: Any?) -> String? {
+        guard let str = value as? String else { return nil }
+        let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     private static func importPackageDirectory(_ packageDir: URL, imageStore: ImageAttachmentStore, into accumulator: inout Accumulator) throws {
@@ -1687,18 +2164,34 @@ public enum EspansoImporter {
     /// Plain relative references — including subdirectories — resolve exactly as
     /// they always did.
     private static func containedURL(_ raw: String, relativeTo root: URL) -> URL? {
-        guard !raw.isEmpty, !raw.hasPrefix("/"), !raw.hasPrefix("\\") else { return nil }
+        containedURL(raw, within: root, relativeTo: root, allowBoundaryItself: false)
+    }
 
-        let rootPath = root.standardizedFileURL.resolvingSymlinksInPath().path
-        let candidate = root.appendingPathComponent(raw).standardizedFileURL
+    /// Resolves `raw` relative to `base` and verifies that the resolved symlink-free path stays
+    /// strictly inside `boundary` (or equals `boundary` when `allowBoundaryItself` is true).
+    private static func containedURL(
+        _ raw: String,
+        within boundary: URL,
+        relativeTo base: URL,
+        allowBoundaryItself: Bool
+    ) -> URL? {
+        guard !raw.isEmpty, !raw.hasPrefix("/"), !raw.hasPrefix("\\"), !raw.hasPrefix("~") else {
+            return nil
+        }
+
+        let boundaryPath = boundary.standardizedFileURL.resolvingSymlinksInPath().path
+        let candidate = base.appendingPathComponent(raw).standardizedFileURL
         let candidatePath = candidate.resolvingSymlinksInPath().path
 
         // Component-wise prefix compare so `/root-evil` can never pass a `/root`
-        // check, and the target must be *inside* the root, not the root itself.
-        let rootParts = (rootPath as NSString).pathComponents
+        // check, and the target must stay inside `boundary`.
+        let boundaryParts = (boundaryPath as NSString).pathComponents
         let candidateParts = (candidatePath as NSString).pathComponents
-        guard candidateParts.count > rootParts.count,
-              Array(candidateParts.prefix(rootParts.count)) == rootParts else {
+        let validDepth = allowBoundaryItself
+            ? candidateParts.count >= boundaryParts.count
+            : candidateParts.count > boundaryParts.count
+        guard validDepth,
+              Array(candidateParts.prefix(boundaryParts.count)) == boundaryParts else {
             return nil
         }
         return URL(fileURLWithPath: candidatePath)
@@ -1827,6 +2320,24 @@ public enum EspansoImporter {
 
     // MARK: - Accumulator
 
+    private struct GroupScopeOverlay {
+        var includeApps: [String] = []
+        var excludeApps: [String] = []
+        var includeWindowTitleRegexes: [String] = []
+        var excludeWindowTitleRegexes: [String] = []
+        var includeExecPatterns: [String] = []
+        var excludeExecPatterns: [String] = []
+
+        mutating func appendUnique(
+            _ values: [String],
+            to keyPath: WritableKeyPath<GroupScopeOverlay, [String]>
+        ) {
+            for value in values where !self[keyPath: keyPath].contains(value) {
+                self[keyPath: keyPath].append(value)
+            }
+        }
+    }
+
     private struct Accumulator {
         var sourcePath: String
         let budget: SnippetImporter.ResourceBudget
@@ -1836,7 +2347,9 @@ public enum EspansoImporter {
         var globalVars: [String: EspansoVar] = [:]
         var triggerMatchDependencies: [String: Set<String>] = [:]
         var pendingSnippets: [String: [SnippetModel]] = [:]
+        var groupScopes: [String: GroupScopeOverlay] = [:]
         var diagnostics: [SnippetImporter.ImportDiagnostic] = []
+        var appRuleProposals: [SnippetImporter.AppRuleProposal] = []
         var stagedAttachments: [SnippetImporter.StagedAttachment] = []
         var stagedAttachmentBySource: [String: SnippetImporter.StagedAttachment] = [:]
         var inspectedPackageRoots: Set<String> = []
@@ -1871,7 +2384,17 @@ public enum EspansoImporter {
             pendingSnippets.keys.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
                 .compactMap { name -> SnippetGroup? in
                     guard let snippets = pendingSnippets[name], !snippets.isEmpty else { return nil }
-                    return SnippetGroup(name: name, snippets: snippets)
+                    let scope = groupScopes[name]
+                    return SnippetGroup(
+                        name: name,
+                        includeApps: scope?.includeApps ?? [],
+                        excludeApps: scope?.excludeApps ?? [],
+                        includeWindowTitleRegexes: scope?.includeWindowTitleRegexes ?? [],
+                        excludeWindowTitleRegexes: scope?.excludeWindowTitleRegexes ?? [],
+                        includeExecPatterns: scope?.includeExecPatterns ?? [],
+                        excludeExecPatterns: scope?.excludeExecPatterns ?? [],
+                        snippets: snippets
+                    )
                 }
         }
 
@@ -1896,6 +2419,7 @@ public enum EspansoImporter {
                 skippedParseFailed: skippedParseFailed,
                 executableCount: executableCount,
                 diagnostics: diagnostics,
+                appRuleProposals: appRuleProposals,
                 stagedAttachments: stagedAttachments
             )
         }

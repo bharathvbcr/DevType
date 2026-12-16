@@ -73,6 +73,8 @@
 "secrets.syncVault.title" = "암호화된 비밀 동기화";
 "secrets.syncVault.toggle" = "패키지에서 비밀 동기화 (암호구문 암호화)";
 "secrets.syncVault.unlockButton" = "비밀 잠금 해제 및 동기화…";
+"secrets.syncVault.syncNowButton" = "지금 동기화";
+"secrets.syncVault.syncNow.toast" = "비밀이 동기화되었습니다";
 "secrets.syncVault.authUnavailable" = "암호화된 비밀 동기화를 활성화하거나 잠금 해제하려면 Touch ID 또는 Mac 로그인 암호가 필요합니다.";
 "secrets.syncVault.authReason" = "암호화된 패키지 동기화를 위해 비밀 접근을 승인합니다.";
 "secrets.syncVault.note.requiresPackage" = "선택적 암호구문 암호화 비밀 동기화를 사용하려면 먼저 라이브러리를 .devtype 패키지로 이동하거나 연결하세요.";
@@ -125,6 +127,7 @@
 "prefs.snippets.restore.kind.pre-restore" = "복원 전";
 "prefs.snippets.restore.kind.pre-reset" = "기본값으로 재설정 전";
 "prefs.snippets.restore.kind.pre-replace-import" = "그룹 대체 가져오기 전";
+"prefs.snippets.restore.kind.pre-merge-import" = "병합 가져오기 전";
 "prefs.snippets.restore.kind.pre-bulk-delete" = "일괄 삭제 전";
 "prefs.snippets.restore.kind.pre-save-as" = "라이브러리 이동 전";
 "prefs.snippets.restore.kind.pre-stop-sync" = "동기화 중지 전";
@@ -446,6 +449,7 @@
 "prefs.voice.speech.hint" = "온디바이스 음성 출력에 사용할 로컬 macOS 음성과 말하기 속도를 설정합니다. 네트워크로 전송되는 데이터는 없습니다.";
 "prefs.voice.speech.voice" = "음성";
 "prefs.voice.speech.voice.systemDefault" = "시스템 기본값";
+"prefs.voice.speech.section.novelty" = "노벨티 음성";
 "prefs.voice.speech.quality.enhanced" = "향상됨";
 "prefs.voice.speech.quality.premium" = "프리미엄";
 "prefs.voice.speech.autoDetectLanguage" = "언어에 따라 음성 자동 전환";
@@ -474,6 +478,10 @@
 "prefs.hotkeys.speakSelection.hint" = "앱을 전환하지 않고 선택한 텍스트를 읽습니다. 다시 누르면 중지됩니다.";
 "prefs.hotkeys.pauseResumeSpeech" = "말하기 일시정지 또는 재개";
 "prefs.hotkeys.pauseResumeSpeech.hint" = "재생 중인 말하기를 일시정지하고 같은 위치에서 다시 시작합니다. 음성 HUD나 메뉴 막대를 사용하려면 설정하지 않고 두세요.";
+"prefs.hotkeys.toggleExpansion" = "확장 일시정지 또는 재개";
+"prefs.hotkeys.toggleExpansion.hint" = "텍스트 확장을 전역으로 일시정지하거나 재개합니다. 메뉴 막대에서 전환하려면 설정하지 않고 두세요.";
+"prefs.hotkeys.toggleMuteFrontmostApp" = "최상위 앱 음소거 전환";
+"prefs.hotkeys.toggleMuteFrontmostApp.hint" = "활성 외부 앱의 음소거 상태를 전환합니다. 메뉴 막대를 사용하려면 설정하지 않고 두세요.";
 
 /* Voice History & Storage */
 "prefs.voice.history.card" = "받아쓰기 기록 및 저장 공간";
@@ -537,3 +545,18 @@
 "prefs.general.deliveryRules.useRecent" = "%@ 사용";
 "prefs.general.deliveryRules.saveRule" = "규칙 저장";
 "prefs.general.deliveryRules.error.emptyBundleID" = "전달 규칙을 저장하기 전에 번들 ID를 입력하세요.";
+"prefs.general.deliveryRules.postPasteActions" = "붙여넣기 후 동작";
+"prefs.general.deliveryRules.globalPostPasteActions" = "전역 붙여넣기 후 동작";
+"prefs.general.deliveryRules.appPostPasteActions" = "앱 붙여넣기 후 동작";
+"prefs.general.deliveryRules.postPasteActions.disabled" = "사용 안 함";
+"prefs.general.deliveryRules.postPasteActions.cursorOnly" = "커서 이동만";
+"prefs.general.deliveryRules.postPasteActions.cursorAndTrailingKeys" = "커서 이동 및 후속 키";
+"prefs.general.deliveryRules.inheritPostPasteActions" = "기본값 사용";
+"prefs.general.deliveryRules.postPasteActions.help" = "macOS 손쉬운 사용으로 클립보드 붙여넣기 완료를 확인할 수 없을 때 커서 위치 이동 또는 후속 키 매크로를 실행할지 제어합니다.";
+"prefs.general.deliveryRules.postPasteHint" = "손쉬운 사용으로 붙여넣기 완료를 확인할 수 없을 때 '커서 이동만'은 커서를 안전하게 이동하면서 앱별로 활성화하지 않는 한 후속 Enter/Tab 매크로를 차단합니다.";
+"prefs.general.deliveryRules.settleDelay" = "대기 시간 (ms)";
+"prefs.general.deliveryRules.appSettleDelay" = "앱 붙여넣기 후 대기 시간(밀리초)";
+"prefs.general.deliveryRules.settleDelayPlaceholder" = "자동 (30–500)";
+"prefs.general.deliveryRules.settleDelay.help" = "이 앱에서 붙여넣기 후 동작을 실행하기 전 대기 시간(30–500 ms)입니다. 비워 두면 기본 호스트 값을 사용합니다.";
+"prefs.general.deliveryRules.settleDelayValue" = "%d ms";
+"prefs.general.deliveryRules.error.invalidSettleDelay" = "대기 시간은 양수(30–500 ms)로 입력하거나 자동을 사용하려면 비워 두세요.";

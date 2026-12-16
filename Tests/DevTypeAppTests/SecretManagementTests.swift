@@ -907,12 +907,13 @@ final class SecretManagementTests: XCTestCase {
             manager.vaultSyncDetailsButtonForTesting,
             "Tab order must visit vaultSyncBar controls after the lock status pill"
         )
+        // The in-memory store reports vault sync unprovisioned, so the switch is disabled and
+        // (PR #302: KeyViewLoop skips disabled controls) left out of the Tab loop with its stale
+        // link cleared; Tab goes from the sync details button straight to the banner action.
+        XCTAssertFalse(manager.isVaultSyncToggleEnabledForTesting)
+        XCTAssertNil(manager.vaultSyncSwitchForTesting.nextKeyView)
         XCTAssertEqual(
             manager.vaultSyncDetailsButtonForTesting.nextKeyView,
-            manager.vaultSyncSwitchForTesting
-        )
-        XCTAssertEqual(
-            manager.vaultSyncSwitchForTesting.nextKeyView,
             manager.enableProtectionButtonForTesting,
             "Visible banner action button must sit in the key view loop after vaultSyncBar"
         )
@@ -1181,13 +1182,13 @@ final class SecretManagementTests: XCTestCase {
             var revealAttempts = 0
             let coordinator = SecretAccessCoordinator(
                 gate: BiometricGate(authenticator: StubBiometricAuthenticator()),
-                offerKeychainUnlock: { retry in
+                offerKeychainUnlock: { completion in
                     unlockCalls += 1
-                    retry()
+                    completion(.recovered)
                 },
-                offerSecretMigration: { snippet, pendingCount, retry in
+                offerSecretMigration: { snippet, pendingCount, completion in
                     migrationCalls.append((snippet.id, pendingCount))
-                    retry()
+                    completion(.recovered)
                 }
             )
             let editor = SecretEditorController(
@@ -1244,9 +1245,9 @@ final class SecretManagementTests: XCTestCase {
                 unlockResolveCalls += 1
                 completion(unlockResolveCalls == 1 ? .failure(.keychainLocked) : .success(.secret("unlocked-token")))
             },
-            offerKeychainUnlock: { retry in
+            offerKeychainUnlock: { completion in
                 unlockAttempts += 1
-                retry()
+                completion(.recovered)
             }
         )
         let delegate = AppDelegate()
@@ -1270,9 +1271,9 @@ final class SecretManagementTests: XCTestCase {
                         : .success(.secret("migrated-token"))
                 )
             },
-            offerSecretMigration: { snippet, pendingCount, retry in
+            offerSecretMigration: { snippet, pendingCount, completion in
                 migrationAttempts.append((snippet.id, pendingCount))
-                retry()
+                completion(.recovered)
             }
         )
         delegate.secretAccessCoordinator = migrationCoordinator
@@ -1291,6 +1292,156 @@ final class SecretManagementTests: XCTestCase {
         XCTAssertFalse(freshCoordinator.hasConfiguredRecovery)
         freshDelegate.bindSecretAccessCoordinator()
         XCTAssertTrue(freshCoordinator.hasConfiguredRecovery)
+    }
+
+    func testSecretAccessCoordinatorInvokesCompletionOnceOnCancelFailAndBoundedRetry() {
+        let secret = SecretModel(title: "Deploy token").snippetAdapter
+        let recoverableFailures: [SecretMenuFlow.ResolveFailure] = [
+            .keychainLocked,
+            .migrationRequired(pendingCount: 2)
+        ]
+
+        for failure in recoverableFailures {
+            // Cancelled recovery -> completes once with .authenticationCancelled, no retry.
+            var cancelResolveCalls = 0
+            var cancelCompletions: [Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>] = []
+            let cancelCoordinator = SecretAccessCoordinator(
+                gate: BiometricGate(authenticator: StubBiometricAuthenticator()),
+                resolver: { _, _, _, _, _, completion in
+                    cancelResolveCalls += 1
+                    completion(.failure(failure))
+                },
+                offerKeychainUnlock: { completion in
+                    completion(.cancelled)
+                    completion(.cancelled)
+                },
+                offerSecretMigration: { _, _, completion in
+                    completion(.cancelled)
+                    completion(.cancelled)
+                }
+            )
+            cancelCoordinator.resolve(secret) { cancelCompletions.append($0) }
+            XCTAssertEqual(cancelResolveCalls, 1)
+            XCTAssertEqual(cancelCompletions, [.failure(.authenticationCancelled)])
+
+            // Failed recovery -> completes once with the original failure, no retry.
+            var failResolveCalls = 0
+            var failCompletions: [Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>] = []
+            let failCoordinator = SecretAccessCoordinator(
+                gate: BiometricGate(authenticator: StubBiometricAuthenticator()),
+                resolver: { _, _, _, _, _, completion in
+                    failResolveCalls += 1
+                    completion(.failure(failure))
+                },
+                offerKeychainUnlock: { completion in
+                    completion(.failed)
+                    completion(.failed)
+                },
+                offerSecretMigration: { _, _, completion in
+                    completion(.failed)
+                    completion(.failed)
+                }
+            )
+            failCoordinator.resolve(secret) { failCompletions.append($0) }
+            XCTAssertEqual(failResolveCalls, 1)
+            XCTAssertEqual(failCompletions, [.failure(failure)])
+
+            // Recovered but retry still fails -> retries at most once, completes once with failure.
+            var retryResolveCalls = 0
+            var retryCompletions: [Result<SecretMenuFlow.CopyPayload, SecretMenuFlow.ResolveFailure>] = []
+            let retryCoordinator = SecretAccessCoordinator(
+                gate: BiometricGate(authenticator: StubBiometricAuthenticator()),
+                resolver: { _, _, _, _, _, completion in
+                    retryResolveCalls += 1
+                    completion(.failure(failure))
+                },
+                offerKeychainUnlock: { completion in
+                    completion(.recovered)
+                },
+                offerSecretMigration: { _, _, completion in
+                    completion(.recovered)
+                }
+            )
+            retryCoordinator.resolve(secret) { retryCompletions.append($0) }
+            XCTAssertEqual(retryResolveCalls, 2)
+            XCTAssertEqual(retryCompletions, [.failure(failure)])
+        }
+    }
+
+    func testCopyToClipboardAndExpandFromSearchShowSingleToastOnFailureAndNoneOnCancel() {
+        defer {
+            ToastPanel.showObserverForTesting = nil
+            ToastPanel.dismiss()
+            DevTypeAlert.presenterOverride = nil
+        }
+
+        let loc = LocalizationManager.shared
+        let secret = SecretModel(title: "Deploy token").snippetAdapter
+        let cases: [(SecretMenuFlow.ResolveFailure, String)] = [
+            (.keychainLocked, loc.s("secret.keychainLocked.stillLocked")),
+            (.migrationRequired(pendingCount: 2), loc.s("secret.migrate.declined.toast", secret.displayTitle))
+        ]
+
+        for (failure, expectedMessage) in cases {
+            // 1. Recovery .failed -> exactly 1 toast on copyToClipboard and 1 toast on expandFromSearch.
+            let failDelegate = AppDelegate()
+            failDelegate.secretAccessCoordinator = SecretAccessCoordinator(
+                gate: BiometricGate(authenticator: StubBiometricAuthenticator()),
+                resolver: { _, _, _, _, _, completion in
+                    completion(.failure(failure))
+                },
+                offerKeychainUnlock: { completion in
+                    completion(.failed)
+                },
+                offerSecretMigration: { _, _, completion in
+                    completion(.failed)
+                }
+            )
+
+            var copyFailToasts: [String] = []
+            ToastPanel.showObserverForTesting = { message, _, _, _ in
+                copyFailToasts.append(message)
+            }
+            failDelegate.copyToClipboard(secret)
+            XCTAssertEqual(copyFailToasts, [expectedMessage])
+
+            var searchFailToasts: [String] = []
+            ToastPanel.showObserverForTesting = { message, _, _, _ in
+                searchFailToasts.append(message)
+            }
+            failDelegate.expandFromSearch(secret, sourceApp: nil)
+            XCTAssertEqual(searchFailToasts, [expectedMessage])
+
+            // 2. Recovery .cancelled -> 0 toasts on copyToClipboard and 0 toasts on expandFromSearch.
+            let cancelDelegate = AppDelegate()
+            DevTypeAlert.presenterOverride = { _, _, _, _, _, handler in
+                handler?(1) // Cancel button
+            }
+            cancelDelegate.secretAccessCoordinator = SecretAccessCoordinator(
+                gate: BiometricGate(authenticator: StubBiometricAuthenticator()),
+                resolver: { _, _, _, _, _, completion in
+                    completion(.failure(failure))
+                },
+                offerKeychainUnlock: { [weak cancelDelegate] completion in
+                    cancelDelegate?.offerKeychainUnlock(completion: completion)
+                },
+                offerSecretMigration: { [weak cancelDelegate] snippet, pendingCount, completion in
+                    cancelDelegate?.offerSecretMigration(
+                        for: snippet,
+                        pendingCount: pendingCount,
+                        completion: completion
+                    )
+                }
+            )
+
+            var cancelToasts: [String] = []
+            ToastPanel.showObserverForTesting = { message, _, _, _ in
+                cancelToasts.append(message)
+            }
+            cancelDelegate.copyToClipboard(secret)
+            cancelDelegate.expandFromSearch(secret, sourceApp: nil)
+            XCTAssertTrue(cancelToasts.isEmpty)
+        }
     }
 
     /// A failure that survives `SecretAccessCoordinator`'s single recovery attempt maps to the
@@ -1564,6 +1715,87 @@ final class SecretManagementTests: XCTestCase {
         XCTAssertTrue(saveButton.isEnabled)
         XCTAssertEqual(saveButton.title, loc.s("secrets.save"))
         XCTAssertTrue(savingStatusStack.isHidden)
+    }
+
+    func testSecretEditorPreservesNameAndTagsFocusDuringTouchIDLock() throws {
+        let suite = "SecretManagementTests.lockFocus.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let stub = StubBiometricAuthenticator(availability: .biometry("Touch ID"), outcomes: [.authorized, .authorized])
+        let gate = BiometricGate(authenticator: stub, defaults: defaults)
+        let coordinator = SecretAccessCoordinator(gate: gate)
+
+        let secret = SecretModel(title: "Deploy Token", tags: ["prod"])
+        let editor = SecretEditorController(
+            existing: secret,
+            store: try store(secrets: [secret]),
+            resources: Values().access,
+            revealStoredValue: { _, completion in
+                gate.authorize(reason: "reveal") { _ in
+                    completion(.success(.secret("synthetic-stored-secret")))
+                }
+            },
+            announce: { _, _ in },
+            secretAccessCoordinator: coordinator,
+            onDismiss: {}
+        )
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: SecretEditorSheet.panelSize),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentViewController = editor
+        defer { window.close() }
+        _ = editor.view
+
+        func isFocused(_ field: NSTextField) -> Bool {
+            window.firstResponder === field || window.firstResponder === field.currentEditor()
+        }
+
+        // Reveal secret, then focus nameField and trigger Touch ID lock.
+        try revealButton(editor).performClick(nil)
+        XCTAssertEqual(editor.revealedField.stringValue, "synthetic-stored-secret")
+        XCTAssertTrue(window.makeFirstResponder(editor.nameField))
+        XCTAssertTrue(isFocused(editor.nameField))
+
+        gate.invalidate()
+        XCTAssertEqual(editor.revealedField.stringValue, "")
+        XCTAssertEqual(editor.valueField.stringValue, "")
+        XCTAssertTrue(isFocused(editor.nameField), "Touch ID lock must not hijack focus from nameField")
+
+        // Re-reveal secret, focus tagsField, and trigger Touch ID lock again.
+        try revealButton(editor).performClick(nil)
+        XCTAssertEqual(editor.revealedField.stringValue, "synthetic-stored-secret")
+        XCTAssertTrue(window.makeFirstResponder(editor.tagsField))
+        XCTAssertTrue(isFocused(editor.tagsField))
+
+        gate.invalidate()
+        XCTAssertEqual(editor.revealedField.stringValue, "")
+        XCTAssertEqual(editor.valueField.stringValue, "")
+        XCTAssertTrue(isFocused(editor.tagsField), "Touch ID lock must not hijack focus from tagsField")
+    }
+    func testKeyEpochBannerIconIsHiddenFromAccessibility() throws {
+        let store = try store()
+        let manager = SecretManagerViewController(
+            store: store,
+            onCopy: { _ in },
+            onRepair: {}
+        )
+        _ = manager.view
+
+        let banner = try XCTUnwrap(
+            descendants(manager.view).first { $0.identifier?.rawValue == "secrets.keyEpochBanner" }
+        )
+        let icon = try XCTUnwrap(
+            descendants(banner).compactMap { $0 as? NSImageView }.first
+        )
+        XCTAssertFalse(
+            icon.isAccessibilityElement(),
+            "Decorative keyEpochBannerIcon must be hidden from VoiceOver"
+        )
     }
 
 }

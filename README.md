@@ -67,7 +67,7 @@ App availability and model readiness are separate. Preferences reports the selec
 | `⌘⌥V` | Voice dictation |
 | `⌘⌥S` | Speak Selection |
 
-These four global shortcuts are configurable in **Preferences → Hotkeys**, which also offers a fifth, **Pause or Resume Speech**, unbound by default. Menu commands also expose **Snippet Manager** (`⌘⇧M`), **Preferences** (`⌘,`), and **Permission Recovery** (`⌘⇧P`); they are not additional globally registered hotkeys.
+These four global shortcuts are configurable in **Preferences → Hotkeys**, which also offers three more, unbound by default: **Pause or Resume Speech**, **Pause or Resume Expansion**, and **Mute or Unmute Frontmost App**. Menu commands also expose **Snippet Manager** (`⌘⇧M`), **Preferences** (`⌘,`), and **Permission Recovery** (`⌘⇧P`); they are not additional globally registered hotkeys.
 
 ## Privacy, with the boundaries explained
 

@@ -81,7 +81,7 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
 
     private var selectedKind: FillInSpec.Kind
 
-    let kindControl = NSSegmentedControl()
+    let kindControl = DevTypeTheme.makeSegmentedControl()
     let nameField = GlassTextField()
     let defaultTextField = GlassTextField()
     let defaultAreaView = FormMultilineTextView()
@@ -89,6 +89,8 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
     let popupDefaultField = GlassTextField()
     let partIncludeSwitch = NSSwitch()
     let partContentView = FormMultilineTextView()
+    let condBranchesView = FormMultilineTextView()
+    let condDefaultField = GlassTextField()
     let keyViewLoopCoordinator = KeyViewLoopCoordinator()
     let warningLabel = DevTypeTheme.makeLabel(
         "",
@@ -108,6 +110,7 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
     private var areaSection: NSView!
     private var popupSection: NSView!
     private var partSection: NSView!
+    private var conditionalSection: NSView!
     let announcementCoordinator: VoiceOverAnnouncementCoordinator
     private lazy var validationFeedback = InlineValidationFeedback(
         label: warningLabel,
@@ -175,6 +178,7 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
         kindControl.setLabel(loc.s("fillin.builder.type.area"), forSegment: 1)
         kindControl.setLabel(loc.s("fillin.builder.type.popup"), forSegment: 2)
         kindControl.setLabel(loc.s("fillin.builder.type.part"), forSegment: 3)
+        kindControl.setLabel(loc.s("fillin.builder.type.conditional"), forSegment: 4)
         kindControl.segmentStyle = .rounded
         kindControl.trackingMode = .selectOne
         kindControl.selectedSegment = FillInSpec.Kind.allCases.firstIndex(of: selectedKind) ?? 0
@@ -204,17 +208,25 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
         areaSection = makeAreaSection()
         popupSection = makePopupSection()
         partSection = makePartSection()
+        conditionalSection = makeConditionalSection()
 
-        for section in [textSection!, areaSection!, popupSection!, partSection!] {
+        for section in [textSection!, areaSection!, popupSection!, partSection!, conditionalSection!] {
             section.translatesAutoresizingMaskIntoConstraints = false
             dynamicHost.addSubview(section)
             NSLayoutConstraint.activate([
                 section.topAnchor.constraint(equalTo: dynamicHost.topAnchor),
                 section.leadingAnchor.constraint(equalTo: dynamicHost.leadingAnchor),
                 section.trailingAnchor.constraint(equalTo: dynamicHost.trailingAnchor),
-                section.bottomAnchor.constraint(equalTo: dynamicHost.bottomAnchor),
+                section.bottomAnchor.constraint(equalTo: dynamicHost.bottomAnchor)
             ])
         }
+
+        warningLabel.translatesAutoresizingMaskIntoConstraints = false
+        warningLabel.maximumNumberOfLines = 2
+        warningLabel.lineBreakMode = .byWordWrapping
+        warningLabel.preferredMaxLayoutWidth = FillInBuilderSheet.panelSize.width - 40
+        warningLabel.isHidden = true
+        root.addSubview(warningLabel)
 
         // Token preview bar
         let previewBox = ThemedSurfaceView(
@@ -280,7 +292,11 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
             dynamicHost.topAnchor.constraint(equalTo: nameField.bottomAnchor, constant: 12),
             dynamicHost.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
             dynamicHost.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
-            dynamicHost.bottomAnchor.constraint(equalTo: previewBox.topAnchor, constant: -12),
+            dynamicHost.bottomAnchor.constraint(equalTo: warningLabel.topAnchor, constant: -6),
+
+            warningLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 22),
+            warningLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -22),
+            warningLabel.bottomAnchor.constraint(equalTo: previewBox.topAnchor, constant: -8),
 
             previewBox.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
             previewBox.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
@@ -300,7 +316,7 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
             cancelButton.trailingAnchor.constraint(equalTo: saveButton.leadingAnchor, constant: -10),
             cancelButton.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16),
             saveButton.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
-            saveButton.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16),
+            saveButton.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16)
         ])
 
         view = glass
@@ -336,15 +352,43 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
         case .area: defaultVal = defaultAreaView.string
         case .popup: defaultVal = popupDefaultField.stringValue
         case .part: defaultVal = ""
+        case .conditional: defaultVal = condDefaultField.stringValue
         }
+        let parsedBranches = Self.parseBranches(from: condBranchesView.string)
         return FillInSpec(
             kind: selectedKind,
             name: nameField.stringValue,
             defaultValue: defaultVal,
-            options: parsedOptions,
+            options: selectedKind == .conditional ? parsedBranches.map(\.label) : parsedOptions,
             includeByDefault: partIncludeSwitch.state == .on,
-            content: partContentView.string
+            content: partContentView.string,
+            branches: parsedBranches
         )
+    }
+
+    static func parseBranches(from text: String) -> [FillInBranch] {
+        text
+            .components(separatedBy: .newlines)
+            .compactMap { rawLine -> FillInBranch? in
+                let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+                guard !trimmed.isEmpty else { return nil }
+                if let colon = rawLine.firstIndex(of: ":") {
+                    let label = rawLine[..<colon].trimmingCharacters(in: .whitespaces)
+                    var content = String(rawLine[rawLine.index(after: colon)...])
+                    if content.hasPrefix(" ") {
+                        content.removeFirst()
+                    }
+                    guard !label.isEmpty else { return nil }
+                    return FillInBranch(label: label, content: content)
+                }
+                return FillInBranch(label: trimmed, content: "")
+            }
+    }
+
+    static func formatBranches(_ branches: [FillInBranch]) -> String {
+        branches.map { branch in
+            branch.content.isEmpty ? branch.label : "\(branch.label): \(branch.content)"
+        }.joined(separator: "\n")
     }
 
     // MARK: - Section builders
@@ -364,7 +408,7 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
             caption.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 2),
             defaultTextField.topAnchor.constraint(equalTo: caption.bottomAnchor, constant: 4),
             defaultTextField.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            defaultTextField.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            defaultTextField.trailingAnchor.constraint(equalTo: container.trailingAnchor)
         ])
         return container
     }
@@ -385,7 +429,7 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
             box.topAnchor.constraint(equalTo: caption.bottomAnchor, constant: 4),
             box.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             box.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            box.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            box.bottomAnchor.constraint(equalTo: container.bottomAnchor)
         ])
         return container
     }
@@ -420,7 +464,7 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
             defaultCaption.bottomAnchor.constraint(equalTo: popupDefaultField.topAnchor, constant: -4),
             popupDefaultField.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             popupDefaultField.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            popupDefaultField.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            popupDefaultField.bottomAnchor.constraint(equalTo: container.bottomAnchor)
         ])
         return container
     }
@@ -436,7 +480,7 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
             color: DevTypeTheme.textPrimary
         )
         toggleLabel.translatesAutoresizingMaskIntoConstraints = false
-        toggleLabel.setAccessibilityElement(false)
+        toggleLabel.dtSetAccessibilityElement(false)
 
         partIncludeSwitch.translatesAutoresizingMaskIntoConstraints = false
         partIncludeSwitch.controlSize = .small
@@ -455,16 +499,9 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
             accessibilityLabel: loc.s("fillin.builder.partContent")
         )
 
-        warningLabel.translatesAutoresizingMaskIntoConstraints = false
-        warningLabel.maximumNumberOfLines = 2
-        warningLabel.lineBreakMode = .byWordWrapping
-        warningLabel.preferredMaxLayoutWidth = FillInBuilderSheet.panelSize.width - 40
-        warningLabel.isHidden = true
-
         container.addSubview(toggleRow)
         container.addSubview(contentCaption)
         container.addSubview(box)
-        container.addSubview(warningLabel)
 
         NSLayoutConstraint.activate([
             toggleRow.topAnchor.constraint(equalTo: container.topAnchor),
@@ -486,17 +523,48 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
             box.topAnchor.constraint(equalTo: contentCaption.bottomAnchor, constant: 4),
             box.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             box.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            box.bottomAnchor.constraint(equalTo: warningLabel.topAnchor, constant: -6),
+            box.bottomAnchor.constraint(equalTo: container.bottomAnchor)
+        ])
+        return container
+    }
 
-            warningLabel.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 2),
-            warningLabel.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -2),
-            warningLabel.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+    private func makeConditionalSection() -> NSView {
+        let container = NSView()
+        let branchesCaption = DevTypeTheme.makeFieldCaption(loc.s("fillin.builder.branches"))
+        let box = makeTextViewBox(
+            textView: condBranchesView,
+            initialText: Self.formatBranches(initialSpec.branches),
+            accessibilityLabel: loc.s("fillin.builder.branches")
+        )
+        let defaultCaption = DevTypeTheme.makeFieldCaption(loc.s("fillin.builder.defaultBranch"))
+        condDefaultField.stringValue = initialSpec.kind == .conditional ? initialSpec.defaultValue : ""
+        condDefaultField.placeholderString = loc.s("fillin.builder.default.placeholder")
+        condDefaultField.delegate = self
+        condDefaultField.setAccessibilityLabel(loc.s("fillin.builder.defaultBranch"))
+
+        container.addSubview(branchesCaption)
+        container.addSubview(box)
+        container.addSubview(defaultCaption)
+        container.addSubview(condDefaultField)
+        NSLayoutConstraint.activate([
+            branchesCaption.topAnchor.constraint(equalTo: container.topAnchor),
+            branchesCaption.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 2),
+            box.topAnchor.constraint(equalTo: branchesCaption.bottomAnchor, constant: 4),
+            box.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            box.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            box.bottomAnchor.constraint(equalTo: defaultCaption.topAnchor, constant: -10),
+
+            defaultCaption.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 2),
+            defaultCaption.bottomAnchor.constraint(equalTo: condDefaultField.topAnchor, constant: -4),
+            condDefaultField.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            condDefaultField.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            condDefaultField.bottomAnchor.constraint(equalTo: container.bottomAnchor)
         ])
         return container
     }
 
     private func makeTextViewBox(
-        textView: NSTextView,
+        textView: FormMultilineTextView,
         initialText: String,
         accessibilityLabel: String
     ) -> NSView {
@@ -509,43 +577,22 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
         )
         box.translatesAutoresizingMaskIntoConstraints = false
 
-        let scroll = NSScrollView()
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.borderType = .noBorder
-        scroll.drawsBackground = false
-
-        textView.string = initialText
-        textView.isRichText = false
-        textView.dtBindFont(style: .callout)
-        textView.textColor = DevTypeTheme.textPrimary
-        textView.backgroundColor = .clear
-        textView.insertionPointColor = DevTypeTheme.accentBright
-        textView.textContainerInset = NSSize(width: 6, height: 5)
-        textView.delegate = self
-        textView.minSize = NSSize(width: 0, height: 0)
-        textView.maxSize = NSSize(
-            width: CGFloat.greatestFiniteMagnitude,
-            height: CGFloat.greatestFiniteMagnitude
+        let (scroll, _) = FormMultilineTextView.makeScrollableEditor(
+            textView: textView,
+            accessibilityLabel: accessibilityLabel,
+            initialText: initialText,
+            fontStyle: .callout,
+            textContainerInset: NSSize(width: 6, height: 5),
+            initialContainerWidth: FillInBuilderSheet.panelSize.width - 52,
+            delegate: self
         )
-        textView.isVerticallyResizable = true
-        textView.isHorizontallyResizable = false
-        textView.autoresizingMask = [.width]
-        textView.textContainer?.containerSize = NSSize(
-            width: FillInBuilderSheet.panelSize.width - 52,
-            height: CGFloat.greatestFiniteMagnitude
-        )
-        textView.textContainer?.widthTracksTextView = true
-        textView.setAccessibilityLabel(accessibilityLabel)
 
-        scroll.documentView = textView
         box.addSubview(scroll)
         NSLayoutConstraint.activate([
             scroll.topAnchor.constraint(equalTo: box.topAnchor, constant: 3),
             scroll.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 3),
             scroll.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -3),
-            scroll.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -3),
+            scroll.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -3)
         ])
         return box
     }
@@ -557,6 +604,7 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
         areaSection.isHidden = selectedKind != .area
         popupSection.isHidden = selectedKind != .popup
         partSection.isHidden = selectedKind != .part
+        conditionalSection.isHidden = selectedKind != .conditional
         updateKeyViewLoop()
     }
 
@@ -571,6 +619,7 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
                 [defaultAreaView],
                 [popupOptionsView, popupDefaultField],
                 [partIncludeSwitch, partContentView],
+                [condBranchesView, condDefaultField],
                 [cancelButton, saveButton]
             ],
             in: targetWindow,
@@ -580,7 +629,16 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
 
     func refreshState() {
         let spec = currentSpec
-        if spec.kind == .part, !FillInBuilder.contentIsRepresentable(spec.content) {
+        let hasReservedMarker: Bool
+        switch spec.kind {
+        case .part:
+            hasReservedMarker = !FillInBuilder.contentIsRepresentable(spec.content)
+        case .conditional:
+            hasReservedMarker = spec.branches.contains { !FillInBuilder.contentIsRepresentable($0.content) }
+        case .text, .area, .popup:
+            hasReservedMarker = false
+        }
+        if hasReservedMarker {
             let warning = loc.s(
                 "fillin.builder.partWarning",
                 FillInBuilder.reservedContentMarkers.joined(separator: ", ")

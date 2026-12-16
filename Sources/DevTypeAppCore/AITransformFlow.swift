@@ -944,9 +944,22 @@ enum AITransformFlow {
         }
 
         let handle = startTransform { result in
+            let terminalOutcome: AsyncOperationTerminalOutcome
+            switch result {
+            case .success(let text):
+                terminalOutcome = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? .failed
+                    : .completed
+            case .failure(let error):
+                if case .discarded = error {
+                    terminalOutcome = .cancelled
+                } else {
+                    terminalOutcome = .failed
+                }
+            }
             if let opID {
                 Task { @MainActor in
-                    operationCenter.finish(id: opID)
+                    operationCenter.finish(id: opID, outcome: terminalOutcome)
                 }
             }
             suspension.release()

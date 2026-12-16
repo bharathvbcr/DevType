@@ -166,6 +166,8 @@ public struct EvalRunner {
         corpus: EvalCorpus,
         baseline: EvalBaseline,
         configuration: EvalRunnerConfiguration,
+        pipelineSummaries: [PipelineScoreSummary] = [],
+        latencyBenchmarks: [StreamingLatencyMetricResult] = [],
         metadata: EvalRunMetadata = EvalRunMetadata.current()
     ) async throws -> EvalScorecard {
         try corpus.validate(requireAllKinds: configuration.kindFilter == nil)
@@ -193,12 +195,14 @@ public struct EvalRunner {
         )
         let gate = EvalGateEvaluator.evaluate(
             summaries: summaries,
+            pipelineSummaries: pipelineSummaries,
+            latencyBenchmarks: latencyBenchmarks,
             baseline: baseline,
             judgeEnabled: configuration.judgeEnabled && judge != nil
         )
 
         return EvalScorecard(
-            schemaVersion: 1,
+            schemaVersion: 2,
             corpusVersion: corpus.corpusVersion,
             judgePromptVersion: JudgePrompt.version,
             trialsPerCase: configuration.trials,
@@ -207,6 +211,8 @@ public struct EvalRunner {
             metadata: metadata,
             gate: gate,
             kindSummaries: summaries,
+            pipelineSummaries: pipelineSummaries,
+            latencyBenchmarks: latencyBenchmarks,
             trials: outcomes
         )
     }
@@ -234,7 +240,7 @@ public struct EvalRunner {
 
         switch transformResult {
         case .failure(let error):
-            let elapsed = Int(Date().timeIntervalSince(start) * 1000.0)
+            let elapsed = Int(Date().timeIntervalSince(start) * 1_000.0)
             return TrialOutcome(
                 caseID: evalCase.id,
                 kind: evalCase.kind,
@@ -284,7 +290,7 @@ public struct EvalRunner {
                 }
             }
 
-            let elapsed = Int(Date().timeIntervalSince(start) * 1000.0)
+            let elapsed = Int(Date().timeIntervalSince(start) * 1_000.0)
             let trialPassed: Bool
             if let judgeError {
                 return TrialOutcome(

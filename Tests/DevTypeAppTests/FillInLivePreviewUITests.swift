@@ -109,6 +109,44 @@ final class FillInLivePreviewUITests: XCTestCase {
         XCTAssertEqual(highlightedSubstrings(in: previewView), ["PM"])
     }
 
+    func testSplitPanelPreSelectsInlineDefaultFillPopupAndPreservesAllOptions() throws {
+        _ = NSApplication.shared
+
+        let template = "Shipping %fillpopup:name=When:yesterday:default=today:tomorrow%."
+        let context = MacroRenderContext(clipboardText: "")
+        let probe = MacroRenderer.expand(content: template, context: context)
+        XCTAssertTrue(probe.needsFillIn)
+
+        var completionCount = 0
+        let panel = FillInPanel.present(
+            title: "Inline Popup Default",
+            fields: probe.fillFields,
+            preview: { values in
+                MacroRenderer.preview(content: template, fillValues: values, context: context)
+            },
+            completion: { _ in completionCount += 1 }
+        )
+        defer {
+            panel.close()
+            XCTAssertEqual(completionCount, 1)
+        }
+
+        panel.contentView?.layoutSubtreeIfNeeded()
+        let views = descendants(of: try XCTUnwrap(panel.contentView))
+        let previewView = try XCTUnwrap(views.compactMap { $0 as? NSTextView }.first { !$0.isEditable })
+        let popup = try XCTUnwrap(views.compactMap { $0 as? NSPopUpButton }.first)
+
+        XCTAssertEqual(popup.itemTitles, ["yesterday", "today", "tomorrow"])
+        XCTAssertEqual(popup.titleOfSelectedItem, "today")
+        XCTAssertEqual(previewView.string, "Shipping today.")
+
+        popup.selectItem(withTitle: "tomorrow")
+        if let target = popup.target, let action = popup.action {
+            _ = target.perform(action, with: popup)
+        }
+        XCTAssertEqual(previewView.string, "Shipping tomorrow.")
+    }
+
     // MARK: - FillInBuilderController validation & token building
 
     func testBuilderBuildsAllFourTokenTypesAndValidatesPartContentLive() throws {

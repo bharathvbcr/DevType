@@ -137,6 +137,56 @@ final class MarkdownRichTextCompilerTests: XCTestCase {
         XCTAssertTrue(compiled.plainText.contains("[not link](https://evil.test)"))
     }
 
+    /// A substituted `|` cannot split a GFM table cell, and a substituted value starting a line
+    /// cannot open a heading, quote or list.
+    func testEscapedMacroLiteralsGuardTablePipesAndLineStartBlockPrefixes() throws {
+        let pipeExpanded = MacroRenderer.expand(
+            content: "| Key | Value |\n| --- | --- |\n| note | {{clipboard}} |",
+            clipboardText: "left | right"
+        )
+        let pipeCompiled = MarkdownRichTextCompiler.compile(
+            pipeExpanded.text,
+            literalRanges: pipeExpanded.literalRanges
+        )
+        let pipeHTML = try XCTUnwrap(String(bytes: pipeCompiled.html, encoding: .utf8))
+        XCTAssertTrue(pipeHTML.contains("<td>left | right</td>"), pipeHTML)
+        XCTAssertEqual(pipeCompiled.plainText, "Key\tValue\nnote\tleft | right")
+
+        let prefixExpanded = MacroRenderer.expand(
+            content: "{{clipboard}}",
+            clipboardText: "# Not Heading\n> Not Quote\n- Not List\n1. Not Ordered"
+        )
+        let prefixCompiled = MarkdownRichTextCompiler.compile(
+            prefixExpanded.text,
+            literalRanges: prefixExpanded.literalRanges
+        )
+        let prefixHTML = try XCTUnwrap(String(bytes: prefixCompiled.html, encoding: .utf8))
+        XCTAssertFalse(prefixHTML.contains("<h1>"), prefixHTML)
+        XCTAssertFalse(prefixHTML.contains("<blockquote>"), prefixHTML)
+        XCTAssertFalse(prefixHTML.contains("<ul>"), prefixHTML)
+        XCTAssertFalse(prefixHTML.contains("<ol>"), prefixHTML)
+        XCTAssertTrue(prefixCompiled.plainText.contains("# Not Heading"))
+        XCTAssertTrue(prefixCompiled.plainText.contains("> Not Quote"))
+        XCTAssertTrue(prefixCompiled.plainText.contains("- Not List"))
+        XCTAssertTrue(prefixCompiled.plainText.contains("1. Not Ordered"))
+    }
+
+    func testEscapedMacroLiteralsCannotOpenAngleAutolinksOrInlineHTML() throws {
+        let expanded = MacroRenderer.expand(
+            content: "See {{clipboard}} now",
+            clipboardText: "<https://evil.example/x> and <b>bold</b>"
+        )
+        let compiled = MarkdownRichTextCompiler.compile(expanded.text, literalRanges: expanded.literalRanges)
+        let html = try XCTUnwrap(String(bytes: compiled.html, encoding: .utf8))
+        XCTAssertFalse(html.contains("<a "), html)
+        XCTAssertFalse(html.contains("<b>"), html)
+        XCTAssertEqual(compiled.plainText, "See <https://evil.example/x> and <b>bold</b> now")
+        XCTAssertEqual(
+            MarkdownRichTextCompiler.escapeMarkdownString("a|b<c"),
+            "a\\|b\\<c"
+        )
+    }
+
     /// A bare URL or `www.` host in a substituted value is not autolinked, while the same
     /// value used as an authored link's destination keeps its exact characters.
     func testLiteralURLsAreNotAutolinkedButAuthoredLinkDestinationsSurvive() throws {
@@ -781,5 +831,186 @@ final class MarkdownRichTextCompilerTests: XCTestCase {
             )
             XCTAssertEqual(MarkdownRichTextCompiler.escapeMarkdownString(sample), viaRanges, sample)
         }
+    }
+
+    // MARK: - CommonMark / GFM AST coverage (`apple/swift-markdown`)
+
+    func testHeadingsH1ThroughH6CompileWithSemanticHTMLAndPlainText() throws {
+        let source = """
+        # Level 1
+        ## Level 2
+        ### Level 3
+        #### Level 4
+        ##### Level 5
+        ###### Level 6
+        """
+        let compiled = MarkdownRichTextCompiler.compile(source)
+        let html = try XCTUnwrap(String(data: compiled.html, encoding: .utf8))
+
+        XCTAssertEqual(
+            compiled.plainText,
+            "Level 1\nLevel 2\nLevel 3\nLevel 4\nLevel 5\nLevel 6"
+        )
+        for level in 1...6 {
+            XCTAssertTrue(
+                html.contains("<h\(level)>Level \(level)</h\(level)>"),
+                "Expected <h\(level)> in HTML: \(html)"
+            )
+        }
+    }
+
+    /// Plain text keeps the source's line gaps between blocks, as the line-based renderer did:
+    /// adjacent lines stay one newline apart and each blank line adds one, in every compile path.
+    func testPlainTextKeepsTheSourceLineGapsBetweenBlocksInEveryCompilePath() {
+        let source = "# Title\n\nBody\n- item\n- [x] done\n\n\nEnd\n\n> quote"
+        let expected = "Title\n\nBody\n• item\n• [x] done\n\n\nEnd\n\nquote"
+        XCTAssertEqual(MarkdownRichTextCompiler.compile(source).plainText, expected)
+        XCTAssertEqual(MarkdownRichTextCompiler.compilePlainText(source), expected)
+        XCTAssertEqual(MarkdownRichTextCompiler.compilePreviewHTML(source).plainText, expected)
+        XCTAssertEqual(MarkdownRichTextCompiler.compilePreview(source).plainText, expected)
+    }
+
+    func testFencedCodeBlocksAndMermaidStayCleanCodeInPasteboardAndHTML() throws {
+        let source = """
+        ```swift
+        let answer = 42
+        ```
+
+        ```mermaid
+        graph TD
+            A[Start] --> B[End]
+        ```
+        """
+        let compiled = MarkdownRichTextCompiler.compile(source)
+        let html = try XCTUnwrap(String(data: compiled.html, encoding: .utf8))
+
+        XCTAssertTrue(compiled.plainText.contains("let answer = 42"))
+        XCTAssertTrue(compiled.plainText.contains("graph TD"))
+        XCTAssertTrue(compiled.plainText.contains("A[Start] --> B[End]"))
+        XCTAssertTrue(html.contains("<pre><code class=\"language-swift\">let answer = 42</code></pre>"), html)
+        XCTAssertTrue(html.contains("<pre><code class=\"language-mermaid\">graph TD\n    A[Start] --&gt; B[End]</code></pre>"), html)
+        // Pasteboard HTML must never embed rasterized PNG data URIs for Mermaid diagrams.
+        XCTAssertFalse(html.contains("data:image/png"), html)
+        XCTAssertFalse(html.contains("<img"), html)
+    }
+
+    func testGFMTablesWithAlignmentCompileAcrossHTMLAndPlainText() throws {
+        let source = """
+        | Column A | Column B | Column C |
+        | :--- | :---: | ---: |
+        | Left | **Center** | `Right` |
+        """
+        let compiled = MarkdownRichTextCompiler.compile(source)
+        let html = try XCTUnwrap(String(data: compiled.html, encoding: .utf8))
+
+        XCTAssertTrue(compiled.plainText.contains("Column A\tColumn B\tColumn C"))
+        XCTAssertTrue(compiled.plainText.contains("Left\tCenter\tRight"))
+        XCTAssertTrue(html.contains("<table>"), html)
+        XCTAssertTrue(html.contains("<thead>"), html)
+        XCTAssertTrue(html.contains("<th align=\"left\">Column A</th>"), html)
+        XCTAssertTrue(html.contains("<th align=\"center\">Column B</th>"), html)
+        XCTAssertTrue(html.contains("<th align=\"right\">Column C</th>"), html)
+        XCTAssertTrue(html.contains("<td align=\"center\"><strong>Center</strong></td>"), html)
+        XCTAssertTrue(html.contains("<td align=\"right\"><code>Right</code></td>"), html)
+    }
+
+    func testNestedListsAndTaskListsCompileProperly() throws {
+        let source = """
+        - Parent
+          - Child A
+          - Child B
+        - [x] Done task
+        - [ ] Open task
+
+        3. Third item
+        4. Fourth item
+        """
+        let compiled = MarkdownRichTextCompiler.compile(source)
+        let html = try XCTUnwrap(String(data: compiled.html, encoding: .utf8))
+
+        XCTAssertTrue(compiled.plainText.contains("• Parent"))
+        XCTAssertTrue(compiled.plainText.contains("  • Child A"))
+        XCTAssertTrue(compiled.plainText.contains("  • Child B"))
+        XCTAssertTrue(compiled.plainText.contains("[x] Done task"))
+        XCTAssertTrue(compiled.plainText.contains("[ ] Open task"))
+        XCTAssertTrue(compiled.plainText.contains("3. Third item"))
+        XCTAssertTrue(compiled.plainText.contains("4. Fourth item"))
+
+        XCTAssertTrue(html.contains("<ul>"), html)
+        XCTAssertTrue(html.contains("<ol start=\"3\">"), html)
+        XCTAssertTrue(html.contains("type=\"checkbox\" disabled checked"), html)
+        XCTAssertTrue(html.contains("type=\"checkbox\" disabled>"), html)
+    }
+
+    func testThematicBreaksAndReferenceLinksCompileWithAllowlist() throws {
+        let source = """
+        Intro with [Safe Ref][docs] and [Blocked Ref][bad].
+
+        ---
+
+        After break.
+
+        [docs]: https://example.com/docs
+        [bad]: javascript:alert(1)
+        """
+        let compiled = MarkdownRichTextCompiler.compile(source)
+        let html = try XCTUnwrap(String(data: compiled.html, encoding: .utf8))
+
+        XCTAssertTrue(compiled.plainText.contains("Intro with Safe Ref and Blocked Ref."))
+        XCTAssertTrue(compiled.plainText.contains("After break."))
+        XCTAssertTrue(html.contains("<hr>"), html)
+        XCTAssertTrue(html.contains("<a href=\"https://example.com/docs\">Safe Ref</a>"), html)
+        XCTAssertFalse(html.contains("javascript:"), html)
+        XCTAssertTrue(html.contains("Blocked Ref"), html)
+    }
+
+    func testRawHTMLBlockAndInlineHTMLAreEscapedAndNeverInjected() throws {
+        let source = """
+        <script>alert('block')</script>
+
+        Hello <img src=x onerror=alert(1)> <b>inline</b> world
+        """
+        let compiled = MarkdownRichTextCompiler.compile(source)
+        let html = try XCTUnwrap(String(data: compiled.html, encoding: .utf8))
+
+        XCTAssertFalse(html.contains("<script>"), html)
+        XCTAssertFalse(html.contains("<img "), html)
+        XCTAssertTrue(html.contains("&lt;script&gt;alert(&#39;block&#39;)&lt;/script&gt;"), html)
+        XCTAssertTrue(html.contains("&lt;img src=x onerror=alert(1)&gt;"), html)
+    }
+
+    func testCompilePreviewHTMLMatchesCompilePlainTextAndPreservesMermaid() {
+        let source = """
+        ## Diagram
+
+        ```mermaid
+        flowchart LR
+            A --> B
+        ```
+        """
+        let preview = MarkdownRichTextCompiler.compilePreviewHTML(source)
+        let plain = MarkdownRichTextCompiler.compilePlainText(source)
+
+        XCTAssertEqual(preview.plainText, plain)
+        XCTAssertTrue(preview.html.contains("<h2>Diagram</h2>"))
+        XCTAssertTrue(preview.html.contains("<pre><code class=\"language-mermaid\">flowchart LR\n    A --&gt; B</code></pre>"))
+    }
+
+    func testOffsetMapProjectsCursorAcrossFencedCodeTablesTaskListsAndReferenceLinks() throws {
+        try assertProjectedCursor(
+            template: "See [Ref][r] {{cursor}}tail\n\n[r]: https://example.com",
+            expectedPlainText: "See Ref tail",
+            expectedPrefixBeforeCursor: "See Ref "
+        )
+        try assertProjectedCursor(
+            template: "- [x] Done {{cursor}}item",
+            expectedPlainText: "• [x] Done item",
+            expectedPrefixBeforeCursor: "• [x] Done "
+        )
+        try assertProjectedCursor(
+            template: "```swift\nlet x = 1\n```\n{{cursor}}after",
+            expectedPlainText: "let x = 1\nafter",
+            expectedPrefixBeforeCursor: "let x = 1\n"
+        )
     }
 }

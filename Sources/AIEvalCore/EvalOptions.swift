@@ -22,6 +22,8 @@ public struct EvalCLIOptions: Equatable, Sendable {
     public var maxDeferralRetries: Int
     public var deferralBackoffMilliseconds: Int
     public var skipJudge: Bool
+    public var skipPipelines: Bool
+    public var skipLatencyBenchmarks: Bool
     public var showHelp: Bool
 
     public init(
@@ -35,8 +37,10 @@ public struct EvalCLIOptions: Equatable, Sendable {
         markdownOutPath: String? = nil,
         kindFilter: AITransformKind? = nil,
         maxDeferralRetries: Int = 3,
-        deferralBackoffMilliseconds: Int = 1500,
+        deferralBackoffMilliseconds: Int = 1_500,
         skipJudge: Bool = false,
+        skipPipelines: Bool = false,
+        skipLatencyBenchmarks: Bool = false,
         showHelp: Bool = false
     ) {
         self.backend = backend
@@ -51,27 +55,31 @@ public struct EvalCLIOptions: Equatable, Sendable {
         self.maxDeferralRetries = maxDeferralRetries
         self.deferralBackoffMilliseconds = deferralBackoffMilliseconds
         self.skipJudge = skipJudge
+        self.skipPipelines = skipPipelines
+        self.skipLatencyBenchmarks = skipLatencyBenchmarks
         self.showHelp = showHelp
     }
 
     public static let usageText = """
-        Usage: AIEvalHarness [options]
+    Usage: AIEvalHarness [options]
 
-        Options:
-          --backend MODE             Transform backend: apple, local, or router (default: apple)
-          --endpoint URL             Loopback Ollama/OpenAI endpoint URL for --backend local|router
-          --model NAME               Local model identifier for --backend local|router
-          --trials N                 Number of trials per corpus case (default: 3)
-          --corpus PATH              Path to corpus JSON (default: bundled corpus.v1.json)
-          --baseline PATH            Path to committed baseline JSON (default: strict built-in defaults)
-          --json-out PATH            Write machine-readable JSON scorecard to PATH
-          --markdown-out PATH        Write human-readable Markdown scorecard to PATH
-          --kind RAW_VALUE           Filter evaluation to a single AITransformKind raw value
-          --deferral-retries N       Max automatic retries on AITransformError.deferredBySystem (default: 3)
-          --deferral-backoff-ms MS   Delay in milliseconds between deferral retries (default: 1500)
-          --skip-judge               Disable subjective judge scoring (deterministic rubrics only)
-          -h, --help                 Show this help message
-        """
+    Options:
+      --backend MODE             Transform backend: apple, local, or router (default: apple)
+      --endpoint URL             Loopback Ollama/OpenAI endpoint URL for --backend local|router
+      --model NAME               Local model identifier for --backend local|router
+      --trials N                 Number of trials per corpus case (default: 3)
+      --corpus PATH              Path to corpus JSON (default: bundled corpus.v2.json)
+      --baseline PATH            Path to committed baseline JSON (default: strict built-in defaults)
+      --json-out PATH            Write machine-readable JSON scorecard to PATH
+      --markdown-out PATH        Write human-readable Markdown scorecard to PATH
+      --kind RAW_VALUE           Filter evaluation to a single AITransformKind raw value
+      --deferral-retries N       Max automatic retries on AITransformError.deferredBySystem (default: 3)
+      --deferral-backoff-ms MS   Delay in milliseconds between deferral retries (default: 1500)
+      --skip-judge               Disable subjective judge scoring (deterministic rubrics only)
+      --skip-pipelines           Skip non-transform AI pipelines (palette routing, voice correction, snippet tagging)
+      --skip-latency-benchmarks  Skip streaming latency and multi-line amplification benchmarks
+      -h, --help                 Show this help message
+    """
 
     public static func parse(_ arguments: [String]) throws -> EvalCLIOptions {
         var options = EvalCLIOptions()
@@ -134,6 +142,10 @@ public struct EvalCLIOptions: Equatable, Sendable {
                 options.deferralBackoffMilliseconds = value
             case "--skip-judge":
                 options.skipJudge = true
+            case "--skip-pipelines":
+                options.skipPipelines = true
+            case "--skip-latency-benchmarks":
+                options.skipLatencyBenchmarks = true
             default:
                 throw EvalCLIOptionsError.unknownFlag(arg)
             }

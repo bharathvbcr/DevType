@@ -1,9 +1,12 @@
 import AppKit
 import ExpanderEngine
 
-/// Single-flight coordinator owned by `SecretManagerViewController` for all async secret vault
-/// workflows: Touch ID / password preference toggles, encrypted `.devtypevault` export, restore,
-/// and explicit vault reset.
+/// Single-flight coordinator for all async secret vault workflows: Touch ID / password preference
+/// toggles, encrypted `.devtypevault` export, restore, and explicit vault reset.
+///
+/// The app uses one process-wide instance (`shared`): the status-menu toggle, Preferences →
+/// Snippets and the Secrets window all route through it, so single-flight holds across surfaces
+/// and two of them can never put up overlapping authentication prompts.
 ///
 /// Decouples async completion handling from transient UI (such as `SecretProtectionPopoverController`
 /// or modal alerts), enforces single-flight execution via an explicit state machine, and
@@ -17,17 +20,93 @@ final class SecretVaultOperationCoordinator {
         case resetVault
     }
 
+    struct AccessibilityStatus: Equatable {
+        /// Localization key for the spinner's accessibility label (non-empty in all states).
+        let spinnerLabelKey: String
+        /// Localization key announced via VoiceOver on transition into this state (`nil` for `.idle`).
+        let announcementKey: String?
+        /// Announcement priority passed to `SecretVaultAccessibilityCoordinator`.
+        let priority: NSAccessibilityPriorityLevel
+
+        func spinnerLabel(loc: LocalizationManager = .shared) -> String {
+            loc.s(spinnerLabelKey)
+        }
+
+        func announcementMessage(loc: LocalizationManager = .shared) -> String? {
+            announcementKey.map { loc.s($0) }
+        }
+    }
+
     enum State: Equatable {
         case idle
         case authorizing(Operation)
         case running(Operation)
+
+        var accessibilityStatus: AccessibilityStatus {
+            switch self {
+            case .idle:
+                return AccessibilityStatus(
+                    spinnerLabelKey: "secrets.vault.busy.idle",
+                    announcementKey: nil,
+                    priority: .medium
+                )
+            case .authorizing(.toggleBiometry):
+                return AccessibilityStatus(
+                    spinnerLabelKey: "secrets.vault.busy.authorizingBiometry",
+                    announcementKey: "secrets.vault.busy.authorizingBiometry",
+                    priority: .medium
+                )
+            case .authorizing(.exportVault):
+                return AccessibilityStatus(
+                    spinnerLabelKey: "secrets.vault.busy.authorizingExport",
+                    announcementKey: "secrets.vault.busy.authorizingExport",
+                    priority: .medium
+                )
+            case .authorizing(.restoreVault):
+                return AccessibilityStatus(
+                    spinnerLabelKey: "secrets.vault.busy.authorizingRestore",
+                    announcementKey: "secrets.vault.busy.authorizingRestore",
+                    priority: .medium
+                )
+            case .authorizing(.resetVault):
+                return AccessibilityStatus(
+                    spinnerLabelKey: "secrets.vault.busy.authorizingReset",
+                    announcementKey: "secrets.vault.busy.authorizingReset",
+                    priority: .medium
+                )
+            case .running(.toggleBiometry):
+                return AccessibilityStatus(
+                    spinnerLabelKey: "secrets.vault.busy.updatingBiometry",
+                    announcementKey: "secrets.vault.busy.updatingBiometry",
+                    priority: .medium
+                )
+            case .running(.exportVault):
+                return AccessibilityStatus(
+                    spinnerLabelKey: "secrets.vault.busy.exporting",
+                    announcementKey: "secrets.vault.busy.exporting",
+                    priority: .medium
+                )
+            case .running(.restoreVault):
+                return AccessibilityStatus(
+                    spinnerLabelKey: "secrets.vault.busy.restoring",
+                    announcementKey: "secrets.vault.busy.restoring",
+                    priority: .medium
+                )
+            case .running(.resetVault):
+                return AccessibilityStatus(
+                    spinnerLabelKey: "secrets.vault.busy.resetting",
+                    announcementKey: "secrets.vault.busy.resetting",
+                    priority: .medium
+                )
+            }
+        }
     }
 
     typealias BiometryRequestHandler = (
         _ requested: Bool,
         _ defaults: UserDefaults,
         _ gate: BiometricGate,
-        _ completion: @escaping (Bool) -> Void
+        _ completion: @escaping (SecretPreferences.BiometryChangeResult) -> Void
     ) -> Void
 
     typealias ExportFlowHandler = (
@@ -59,16 +138,18 @@ final class SecretVaultOperationCoordinator {
 
     private let store: SnippetStore
     private let secretStore: SecretStore
-    private let biometricGate: BiometricGate
-    private let defaults: UserDefaults
+    let biometricGate: BiometricGate
+    let defaults: UserDefaults
     private let vaultMonitor: VaultHealthMonitor
     private let loc: LocalizationManager
+    private let accessibilityCoordinator: SecretVaultAccessibilityCoordinator
     private let biometryRequester: BiometryRequestHandler
+    private let biometryFailureHandler: ((String) -> Void)?
     private let exportHandler: ExportFlowHandler
     private let restoreHandler: RestoreFlowHandler
     private let resetHandler: ResetFlowHandler
 
-    var onBiometryUpdated: ((Bool) -> Void)?
+    var onBiometryUpdated: ((SecretPreferences.BiometryChangeResult) -> Void)?
     var onReload: (() -> Void)?
     var onRefreshVaultHealthBanner: (() -> Void)?
     var onRefreshSyncStatus: (() -> Void)?
@@ -77,6 +158,14 @@ final class SecretVaultOperationCoordinator {
     private(set) var state: State = .idle {
         didSet {
             guard state != oldValue else { return }
+            let status = state.accessibilityStatus
+            if let announcementKey = status.announcementKey {
+                accessibilityCoordinator.announceLocalized(
+                    key: announcementKey,
+                    priority: status.priority,
+                    deduplicate: false
+                )
+            }
             for observer in stateObservers.values {
                 observer(state)
             }
@@ -85,6 +174,9 @@ final class SecretVaultOperationCoordinator {
 
     var isBusy: Bool { state != .idle }
 
+    /// The instance AppDelegate, Preferences and the Secrets window share in the running app.
+    static let shared = SecretVaultOperationCoordinator()
+
     init(
         store: SnippetStore = .shared,
         secretStore: SecretStore? = nil,
@@ -92,6 +184,7 @@ final class SecretVaultOperationCoordinator {
         defaults: UserDefaults = .standard,
         vaultMonitor: VaultHealthMonitor = .shared,
         loc: LocalizationManager = .shared,
+        accessibilityCoordinator: SecretVaultAccessibilityCoordinator = .shared,
         biometryRequester: @escaping BiometryRequestHandler = { requested, defaults, gate, completion in
             SecretPreferences.requestRequireBiometry(
                 requested,
@@ -100,6 +193,7 @@ final class SecretVaultOperationCoordinator {
                 completion: completion
             )
         },
+        biometryFailureHandler: ((String) -> Void)? = nil,
         exportHandler: @escaping ExportFlowHandler = { window, store, secretStore, gate, loc, onStateChange, onFinished in
             SecretVaultFlow.beginExport(
                 from: window,
@@ -137,10 +231,29 @@ final class SecretVaultOperationCoordinator {
         self.defaults = defaults
         self.vaultMonitor = vaultMonitor
         self.loc = loc
+        self.accessibilityCoordinator = accessibilityCoordinator
         self.biometryRequester = biometryRequester
+        self.biometryFailureHandler = biometryFailureHandler
         self.exportHandler = exportHandler
         self.restoreHandler = restoreHandler
         self.resetHandler = resetHandler
+    }
+
+    static func presentBiometricFailure(
+        reason: String,
+        loc: LocalizationManager = .shared,
+        accessibilityCoordinator: SecretVaultAccessibilityCoordinator = .shared
+    ) {
+        let title = loc.s("secret.auth.failed")
+        let detail = reason.isEmpty ? nil : reason
+        accessibilityCoordinator.announceBiometricFailure(reason: detail)
+        ToastPanel.show(
+            title,
+            detail: detail,
+            symbol: "exclamationmark.lock.fill",
+            preempt: true,
+            announce: false
+        )
     }
 
     @discardableResult
@@ -156,22 +269,38 @@ final class SecretVaultOperationCoordinator {
     }
 
     /// Requests a biometry requirement toggle under single-flight control. Because this
-    /// coordinator is owned by `SecretManagerViewController`, closing a transient popover during
-    /// system authentication never drops the completion callback.
+    /// coordinator outlives transient UI (such as `SecretProtectionPopoverController`), closing
+    /// the popover during system authentication still presents failure feedback centrally and
+    /// delivers the completion callback.
     @discardableResult
     func requestRequireBiometry(
         _ requested: Bool,
-        completion: ((Bool) -> Void)? = nil
+        completion: ((SecretPreferences.BiometryChangeResult) -> Void)? = nil
     ) -> Bool {
         guard state == .idle else { return false }
         state = .authorizing(.toggleBiometry)
-        biometryRequester(requested, defaults, biometricGate) { [weak self] inForce in
+        biometryRequester(requested, defaults, biometricGate) { [weak self] result in
             guard let self else { return }
             self.state = .idle
-            self.onBiometryUpdated?(inForce)
-            completion?(inForce)
+            if case .failed(let reason) = result.outcome {
+                self.presentFailure(reason)
+            }
+            self.onBiometryUpdated?(result)
+            completion?(result)
         }
         return true
+    }
+
+    private func presentFailure(_ reason: String) {
+        if let biometryFailureHandler {
+            biometryFailureHandler(reason)
+            return
+        }
+        Self.presentBiometricFailure(
+            reason: reason,
+            loc: loc,
+            accessibilityCoordinator: accessibilityCoordinator
+        )
     }
 
     @discardableResult

@@ -29,9 +29,12 @@
 "ax.groupeditor.color" = "Group colour tag";
 "ax.groupeditor.name" = "Group name";
 "ax.groupeditor.enabled" = "Group enabled";
+"ax.groupeditor.includeInQuickSearch" = "Include group in Inline Search";
 "ax.groupeditor.expansionMode" = "Default expansion mode";
 "ax.groupeditor.delimiterSet" = "Delimiter characters";
 "ax.groupeditor.customDelimiters" = "Custom delimiter characters";
+"ax.groupeditor.triggerPrefix" = "Group trigger prefix";
+"ax.groupeditor.triggerSuffix" = "Group trigger suffix";
 "ax.editor.delimiterMode" = "Delimiter mode";
 "ax.fillin.form" = "Fill-in fields";
 "ax.fillin.preview" = "Live fill-in preview";
@@ -86,6 +89,7 @@
 "ax.disabled" = "Disabled";
 "ax.status.item" = "DevType status";
 "ax.status.item.help" = "DevType text expander. %@. Click for the DevType menu.";
+"ax.status.item.openMenu" = "Open DevType Menu";
 "ax.menu.header" = "DevType version %@, status %@";
 "ax.searchResults" = "Search results";
 "ax.searchRow" = "%@, %@, in group %@";
@@ -122,6 +126,8 @@
 "ax.announce.expansion.refused.inlineKey" = "Expansion blocked: inline key macro cannot be inserted mid-text";
 "ax.announce.expansion.refused.userInput" = "Expansion cancelled: typing continued";
 "ax.announce.expansion.refused.fillInAborted" = "Expansion cancelled";
+"ax.announce.expansion.refused.pipelineRefused" = "Expansion refused: target could not accept text";
+"ax.announce.expansion.refused.pipelineFailedSilent" = "Expansion failed: text could not be inserted";
 "ax.announce.expansion.undoSucceeded" = "Expansion undone";
 "ax.announce.expansion.undoFailed" = "Could not undo expansion";
 "ax.announce.expansion.secureInputPaused" = "Expansion paused for Secure Input";
@@ -161,6 +167,18 @@
 "onboarding.welcome.title" = "Welcome";
 "onboarding.welcome.body" = "DevType uses three macOS permissions so your shortcuts expand reliably: Keyboard Listening (Input Monitoring), Text Replacement (Accessibility), and optional Terminal & Cursor Support (Post Events).\n\nClick Request to trigger the macOS permission prompt. Open Settings takes you directly to the right page in System Settings.";
 "onboarding.welcome.ok" = "DevType is ready to set up — click Continue to begin.";
+"onboarding.welcome.relocated" = "DevType is running outside Applications. Move it to Applications and relaunch for reliable permissions — or click Continue to explore setup first.";
+"onboarding.welcome.moveToApplications" = "Move to Applications & Relaunch";
+"onboarding.welcome.movingToApplications" = "Moving to Applications…";
+"onboarding.welcome.replaceAlert.title" = "Replace Existing DevType?";
+"onboarding.welcome.replaceAlert.message" = "An older copy of DevType already exists at %@. Replace it with this copy and relaunch?";
+"onboarding.welcome.replaceAlert.confirm" = "Replace & Relaunch";
+"onboarding.welcome.replaceAlert.cancel" = "Cancel";
+"onboarding.welcome.relocateCancelled" = "Move cancelled. You can reveal DevType in Finder to move it manually, or click Continue.";
+"onboarding.welcome.relocateFailed.runningDestination" = "Could not replace %@ because that copy is currently running. Quit it first, or reveal this copy in Finder.";
+"onboarding.welcome.relocateFailed.noWritableDestination" = "Could not write to /Applications or ~/Applications. Reveal DevType in Finder to move it manually, or click Continue.";
+"onboarding.welcome.relocateFailed.generic" = "Could not move DevType to Applications (%@). Reveal it in Finder to move it manually, or click Continue.";
+"onboarding.welcome.relocateRelaunchFailed" = "DevType was installed to %@, but automatic relaunch failed. Quit this copy and open the installed app from Finder.";
 "onboarding.welcome.unpackaged" = "DevType is running outside /Applications/DevType.app. Move it to Applications for reliable permissions — you can still continue.";
 "onboarding.welcome.siblings" = "Another copy of DevType is running. Quit extra copies so macOS applies permissions to this app — you can still continue.";
 "onboarding.im.title" = "Keyboard Listening";
@@ -269,6 +287,7 @@
 "permission.identity.appPath" = "App path: %@";
 "permission.identity.cdHash" = "CDHash: %@";
 "permission.identity.unpackaged" = "This process is not a packaged .app (%@). Quit and open %@ (or package + ./Scripts/install-app.sh) so TCC can list %@.";
+"permission.identity.relocated" = "DevType is running from %@ instead of %@. Move DevType.app to /Applications or ~/Applications and relaunch so macOS permissions stay valid.";
 "permission.identity.duplicate" = "Other DevType copies are running — quit them so Settings toggles apply to this identity:\n• %@";
 "permission.identity.settingsMismatch.intro" = "If Settings shows DevType enabled but Listen/AX/Post below are denied, you enabled a different DevType copy.";
 "permission.identity.settingsMismatch.action" = "Remove other DevType entries (including %@ if listed), click Request for this path, enable that exact entry, then relaunch.";

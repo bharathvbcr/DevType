@@ -23,9 +23,11 @@ extension SnippetManagerViewController {
     }
 
     private func presentAddGroup(parentID: UUID?) {
+        let inherited = parentID.map { groupTree.resolvedAffixes(for: $0) } ?? ("", "")
         GroupEditorSheet.present(
             from: view.window,
             existing: nil,
+            inheritedAffixes: inherited,
             validate: { [weak self] name in
                 guard let self else { return nil }
                 let clash = self.groups.contains { $0.name.caseInsensitiveCompare(name) == .orderedSame }
@@ -46,7 +48,10 @@ extension SnippetManagerViewController {
                     excludeURLs: draft.scope.excludeURLs,
                     expansionPolicy: draft.expansionPolicy,
                     snippets: [],
-                    parentID: parentID
+                    parentID: parentID,
+                    includeInQuickSearch: draft.includeInQuickSearch,
+                    triggerPrefix: draft.triggerPrefix,
+                    triggerSuffix: draft.triggerSuffix
                 )
                 self.mutateValidated(
                     self.loc.s("manager.undo.addGroup"),
@@ -68,15 +73,33 @@ extension SnippetManagerViewController {
 
     @objc private func editSelectedGroup() {
         guard let group = group(atOutlineRow: groupOutline.selectedRow) else { return }
+        let inherited = groupTree.inheritedAffixes(for: group.id)
         GroupEditorSheet.present(
             from: view.window,
             existing: group,
+            inheritedAffixes: inherited,
             validate: { [weak self] name in
                 guard let self else { return nil }
                 let clash = self.groups.contains {
                     $0.id != group.id && $0.name.caseInsensitiveCompare(name) == .orderedSame
                 }
                 return clash ? self.loc.s("groupeditor.error.duplicate", name) : nil
+            },
+            validateDraft: { [weak self] draft in
+                guard let self else { return nil }
+                var simulated = self.groups
+                guard let index = simulated.firstIndex(where: { $0.id == group.id }) else { return nil }
+                simulated[index].triggerPrefix = draft.triggerPrefix
+                simulated[index].triggerSuffix = draft.triggerSuffix
+                let simulatedTree = SnippetGroupTree(groups: simulated)
+                if let first = simulatedTree.triggersExceedingMatchableLimit(inSubtreeOf: group.id).first {
+                    return self.loc.s(
+                        "groupeditor.error.affixTooLong",
+                        first.effectiveTrigger,
+                        AbbreviationMatcher.matchableTriggerLimit
+                    )
+                }
+                return nil
             },
             completion: { [weak self] draft in
                 guard let self, let draft else { return }
@@ -91,6 +114,7 @@ extension SnippetManagerViewController {
                     groups[index].symbol = draft.symbol
                     groups[index].colorHex = draft.colorHex
                     groups[index].enabled = draft.enabled
+                    groups[index].includeInQuickSearch = draft.includeInQuickSearch
                     groups[index].includeApps = draft.scope.includeApps
                     groups[index].excludeApps = draft.scope.excludeApps
                     groups[index].includeWindowTitles = draft.scope.includeWindowTitles
@@ -98,6 +122,12 @@ extension SnippetManagerViewController {
                     groups[index].includeURLs = draft.scope.includeURLs
                     groups[index].excludeURLs = draft.scope.excludeURLs
                     groups[index].expansionPolicy = draft.expansionPolicy
+                    groups[index].triggerPrefix = draft.triggerPrefix
+                    groups[index].triggerSuffix = draft.triggerSuffix
+                    let updatedTree = SnippetGroupTree(groups: groups)
+                    guard updatedTree.triggersExceedingMatchableLimit(inSubtreeOf: group.id).isEmpty else {
+                        return false
+                    }
                     return true
                 }
             }

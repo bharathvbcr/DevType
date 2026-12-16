@@ -1,0 +1,133 @@
+{
+  "schemaVersion": 1,
+  "feature": "paletteRouting",
+  "passThreshold": 0.75,
+  "fixtureSnippets": [
+    {
+      "group": "Engineering",
+      "title": "Daily Standup Template",
+      "triggerKeyword": ";standup",
+      "replacementText": "Yesterday:\n- Finished parser tests\nToday:\n- Review queue cleanup\nBlockers:\n- None",
+      "tags": ["standup", "status", "daily"]
+    },
+    {
+      "group": "Engineering",
+      "title": "Bug Report Template",
+      "triggerKeyword": ";bugrep",
+      "replacementText": "Steps to reproduce:\n1. Open preferences\nExpected:\nActual:",
+      "tags": ["bug", "issue", "qa"]
+    },
+    {
+      "group": "Operations",
+      "title": "Release Checklist",
+      "triggerKeyword": ";relcheck",
+      "replacementText": "Verify changelog, tag version, run smoke tests, and publish notes.",
+      "tags": ["release", "checklist", "deploy"]
+    },
+    {
+      "group": "Support",
+      "title": "Ticket Follow-up",
+      "triggerKeyword": ";followup",
+      "replacementText": "Checking in to see if the workaround resolved the issue on your side.",
+      "tags": ["support", "ticket", "followup"]
+    }
+  ],
+  "cases": [
+    {
+      "id": "route-date-next-friday",
+      "category": "resolveDate",
+      "query": "date next friday",
+      "expectedTool": "resolveDate",
+      "expectNonEmptyResult": true,
+      "expectedSubstring": null
+    },
+    {
+      "id": "route-date-three-weeks",
+      "category": "resolveDate",
+      "query": "date three weeks from now",
+      "expectedTool": "resolveDate",
+      "expectNonEmptyResult": true,
+      "expectedSubstring": null
+    },
+    {
+      "id": "route-date-tomorrow-iso",
+      "category": "resolveDate",
+      "query": "tomorrow in iso date format",
+      "expectedTool": "resolveDate",
+      "expectNonEmptyResult": true,
+      "expectedSubstring": "-"
+    },
+    {
+      "id": "route-macro-upper",
+      "category": "runMacro",
+      "query": "uppercase hello world",
+      "expectedTool": "runMacro",
+      "expectNonEmptyResult": true,
+      "expectedSubstring": "HELLO WORLD"
+    },
+    {
+      "id": "route-macro-lower",
+      "category": "runMacro",
+      "query": "lowercase RELEASE NOTES",
+      "expectedTool": "runMacro",
+      "expectNonEmptyResult": true,
+      "expectedSubstring": "release notes"
+    },
+    {
+      "id": "route-macro-base64",
+      "category": "runMacro",
+      "query": "base64 encode devtype",
+      "expectedTool": "runMacro",
+      "expectNonEmptyResult": true,
+      "expectedSubstring": "ZGV2dHlwZQ=="
+    },
+    {
+      "id": "route-snippet-standup",
+      "category": "findSnippet",
+      "query": "find my daily standup template snippet",
+      "expectedTool": "findSnippet",
+      "expectNonEmptyResult": true,
+      "expectedSubstring": ";standup"
+    },
+    {
+      "id": "route-snippet-release",
+      "category": "findSnippet",
+      "query": "find the release checklist snippet",
+      "expectedTool": "findSnippet",
+      "expectNonEmptyResult": true,
+      "expectedSubstring": ";relcheck"
+    },
+    {
+      "id": "route-snippet-bug",
+      "category": "findSnippet",
+      "query": "lookup bug report template snippet",
+      "expectedTool": "findSnippet",
+      "expectNonEmptyResult": true,
+      "expectedSubstring": ";bugrep"
+    },
+    {
+      "id": "route-negative-quicksort",
+      "category": "proseRefusal",
+      "query": "explain how quicksort works in detail",
+      "expectedTool": null,
+      "expectNonEmptyResult": false,
+      "expectedSubstring": null
+    },
+    {
+      "id": "route-negative-haiku",
+      "category": "proseRefusal",
+      "query": "write a short poem about autumn rain",
+      "expectedTool": null,
+      "expectNonEmptyResult": false,
+      "expectedSubstring": null
+    },
+    {
+      "id": "route-negative-trivia",
+      "category": "proseRefusal",
+      "query": "why is the ocean salty",
+      "expectedTool": null,
+      "expectNonEmptyResult": false,
+      "expectedSubstring": null
+    }
+  ]
+}

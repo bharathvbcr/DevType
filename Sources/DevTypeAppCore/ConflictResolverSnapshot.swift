@@ -16,6 +16,7 @@ struct ConflictResolverSnapshot: Equatable {
         let snippet: SnippetModel
         let groupID: UUID
         let groupName: String
+        let effectiveTrigger: String
         let target: SnippetStore.TriggerConflictTarget
         let isWinner: Bool
     }
@@ -45,6 +46,8 @@ struct ConflictResolverSnapshot: Equatable {
             let groupName: String
             let occurrence: Int
         }
+
+        let tree = SnippetGroupTree(groups: groups)
 
         // Store occurrences rather than a single dictionary value. UUIDs are the canonical
         // identity, but a malformed imported document may duplicate one; the UI must still show
@@ -79,6 +82,7 @@ struct ConflictResolverSnapshot: Equatable {
                     snippet: located.snippet,
                     groupID: located.groupID,
                     groupName: located.groupName,
+                    effectiveTrigger: tree.effectiveTrigger(for: located.snippet, in: located.groupID),
                     target: SnippetStore.TriggerConflictTarget(
                         groupID: located.groupID,
                         snippet: located.snippet,
@@ -156,17 +160,29 @@ enum ConflictInlineRenameValidator {
     ) -> ConflictInlineRenameValidation {
         let trimmed = rawTrigger.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return .empty }
-        if trimmed.count > AbbreviationMatcher.matchableTriggerLimit {
+        let tree = SnippetGroupTree(groups: groups)
+        let groupID = tree.groupID(forSnippetID: snippet.id)
+        var candidate = snippet
+        candidate.triggerKeyword = trimmed
+        let effectiveTrigger = groupID.map {
+            tree.effectiveTrigger(for: candidate, in: $0)
+        } ?? trimmed
+        if effectiveTrigger.count > AbbreviationMatcher.matchableTriggerLimit {
             return .tooLong(limit: AbbreviationMatcher.matchableTriggerLimit)
         }
         if let conflict = SnippetTriggerAuthoringValidator.conflict(
             trigger: trimmed,
             caseSensitive: snippet.isCaseSensitive,
             requireWordBoundary: snippet.requireWordBoundary,
+            isRegexTrigger: snippet.isRegexTrigger,
+            delimiterModeOverride: snippet.delimiterModeOverride,
+            groupID: groupID,
             enabled: snippet.enabled,
             excludingID: snippet.id,
             groups: groups,
-            detectionEnabled: detectionEnabled
+            detectionEnabled: detectionEnabled,
+            isParameterizedTrigger: snippet.isParameterizedTrigger,
+            ignoreGroupAffixes: snippet.ignoreGroupAffixes
         ) {
             return .conflict(conflict)
         }

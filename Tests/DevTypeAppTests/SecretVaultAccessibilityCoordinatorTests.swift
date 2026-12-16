@@ -483,4 +483,200 @@ final class SecretVaultAccessibilityCoordinatorTests: XCTestCase {
             "Biometric failure must restore focus to revealButton"
         )
     }
+
+    // MARK: - ConcealableFieldPair focus preservation & caret transfer
+
+    func testConcealableFieldPairPreservesExternalFocusAndTransfersOwnFocusWithCaret() {
+        let pair = ConcealableFieldPair()
+        let caption = DevTypeTheme.makeFieldCaption("Value")
+        pair.bindAccessibility(label: "Value", titleUIElement: caption)
+        XCTAssertEqual(pair.concealedField.accessibilityLabel(), "Value")
+        XCTAssertEqual(pair.revealedField.accessibilityLabel(), "Value")
+
+        let otherField = NSTextField()
+        let stack = NSStackView(views: [otherField])
+        pair.install(in: stack, at: 0)
+        XCTAssertTrue(pair.concealedField.superview === stack)
+        XCTAssertNil(pair.revealedField.superview)
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 120),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = stack
+        defer { window.close() }
+
+        func isFocused(_ field: NSTextField) -> Bool {
+            window.firstResponder === field || window.firstResponder === field.currentEditor()
+        }
+
+        // Swapping while another control holds focus must not hijack first responder.
+        pair.stringValue = "synthetic-secret"
+        XCTAssertTrue(window.makeFirstResponder(otherField))
+        XCTAssertTrue(isFocused(otherField))
+
+        XCTAssertTrue(pair.setRevealed(true, window: window))
+        XCTAssertTrue(pair.isRevealed)
+        XCTAssertTrue(pair.revealedField.superview === stack)
+        XCTAssertNil(pair.concealedField.superview)
+        XCTAssertEqual(pair.revealedField.stringValue, "synthetic-secret")
+        XCTAssertEqual(pair.concealedField.stringValue, "")
+        XCTAssertTrue(isFocused(otherField), "Revealing must not hijack focus from another field")
+
+        XCTAssertTrue(pair.setRevealed(false, window: window))
+        XCTAssertFalse(pair.isRevealed)
+        XCTAssertTrue(pair.concealedField.superview === stack)
+        XCTAssertNil(pair.revealedField.superview)
+        XCTAssertEqual(pair.concealedField.stringValue, "synthetic-secret")
+        XCTAssertEqual(pair.revealedField.stringValue, "")
+        XCTAssertTrue(isFocused(otherField), "Concealing must not hijack focus from another field")
+
+        // Swapping while the outgoing twin's field editor holds focus transfers focus and caret.
+        XCTAssertTrue(window.makeFirstResponder(pair.concealedField))
+        XCTAssertTrue(isFocused(pair.concealedField))
+        if let concealedEditor = pair.concealedField.currentEditor() {
+            concealedEditor.selectedRange = NSRange(location: 4, length: 0)
+        }
+
+        XCTAssertTrue(pair.setRevealed(true, window: window))
+        XCTAssertTrue(isFocused(pair.revealedField), "Focus must transfer to incoming revealedField")
+        if let revealedEditor = pair.revealedField.currentEditor() {
+            XCTAssertEqual(revealedEditor.selectedRange, NSRange(location: 4, length: 0))
+            revealedEditor.selectedRange = NSRange(location: 6, length: 0)
+        }
+
+        XCTAssertTrue(pair.setRevealed(false, window: window))
+        XCTAssertTrue(isFocused(pair.concealedField), "Focus must transfer back to concealedField")
+        if let concealedEditor = pair.concealedField.currentEditor() {
+            XCTAssertEqual(concealedEditor.selectedRange, NSRange(location: 6, length: 0))
+        }
+
+        // clear() wipes both twins.
+        pair.clear()
+        XCTAssertEqual(pair.concealedField.stringValue, "")
+        XCTAssertEqual(pair.revealedField.stringValue, "")
+    }
+
+    // MARK: - FormKeyablePanel.configureTitle(_:) and VaultPassphraseSheet titles
+
+    func testFormKeyablePanelConfigureTitleAndVaultPassphraseSheetTitles() throws {
+        let panel = FormKeyablePanel(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 180),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        panel.isReleasedWhenClosed = false
+        defer { panel.close() }
+
+        panel.configureTitle("Localized Panel Title")
+        XCTAssertEqual(panel.title, "Localized Panel Title")
+        XCTAssertEqual(panel.accessibilityTitle(), "Localized Panel Title")
+
+        VaultPassphraseSheet.dismiss()
+        defer { VaultPassphraseSheet.dismiss() }
+
+        let createController = try XCTUnwrap(VaultPassphraseSheet.present(
+            from: nil,
+            mode: .createNew(minimumLength: 8),
+            onSubmit: { _, _ in },
+            onCancel: {}
+        ))
+        let createPanel = try XCTUnwrap(createController.view.window as? VaultPassphraseKeyablePanel)
+        let expectedCreateTitle = LocalizationManager.shared.s("secrets.vault.passphrase.new.title")
+        XCTAssertEqual(createPanel.title, expectedCreateTitle)
+        XCTAssertEqual(createPanel.accessibilityTitle(), expectedCreateTitle)
+        VaultPassphraseSheet.dismiss()
+
+        let unlockController = try XCTUnwrap(VaultPassphraseSheet.present(
+            from: nil,
+            mode: .unlockExisting,
+            onSubmit: { _, _ in },
+            onCancel: {}
+        ))
+        let unlockPanel = try XCTUnwrap(unlockController.view.window as? VaultPassphraseKeyablePanel)
+        let expectedUnlockTitle = LocalizationManager.shared.s("secrets.vault.passphrase.enter.title")
+        XCTAssertEqual(unlockPanel.title, expectedUnlockTitle)
+        XCTAssertEqual(unlockPanel.accessibilityTitle(), expectedUnlockTitle)
+    }
+
+    // MARK: - SecretVaultOperationCoordinator busy announcements
+
+    func testSecretVaultOperationCoordinatorAnnouncesTransitionsWithoutInitialObserverSpeech() throws {
+        let store = try makeStore()
+        var announced: [(String, NSAccessibilityPriorityLevel)] = []
+        let voCoordinator = VoiceOverAnnouncementCoordinator(
+            coalesceInterval: 0.0,
+            post: { message, priority, _ in
+                announced.append((message, priority))
+            }
+        )
+        let axCoordinator = SecretVaultAccessibilityCoordinator(
+            gate: BiometricGate(authenticator: StubBiometricAuthenticator()),
+            announcementCoordinator: voCoordinator
+        )
+
+        var completeBiometry: ((SecretPreferences.BiometryChangeResult) -> Void)?
+        var exportStateChange: ((SecretVaultOperationCoordinator.State) -> Void)?
+        var exportFinish: (() -> Void)?
+        var restoreFinish: (() -> Void)?
+        var resetFinish: (() -> Void)?
+
+        let coordinator = SecretVaultOperationCoordinator(
+            store: store,
+            accessibilityCoordinator: axCoordinator,
+            biometryRequester: { _, _, _, completion in
+                completeBiometry = completion
+            },
+            exportHandler: { _, _, _, _, _, onStateChange, onFinished in
+                exportStateChange = onStateChange
+                exportFinish = onFinished
+            },
+            restoreHandler: { _, _, _, _, _, onFinished in
+                restoreFinish = onFinished
+            },
+            resetHandler: { _, _, _, _, onFinished in
+                resetFinish = onFinished
+            }
+        )
+
+        // Initial observer registration must not announce.
+        var observedStates: [SecretVaultOperationCoordinator.State] = []
+        let token = coordinator.addStateObserver { observedStates.append($0) }
+        defer { coordinator.removeStateObserver(token) }
+        XCTAssertEqual(observedStates, [.idle])
+        XCTAssertTrue(announced.isEmpty, "Initial observer registration must not post a VoiceOver announcement")
+
+        // Biometry toggle: .idle -> .authorizing(.toggleBiometry) -> .idle
+        XCTAssertTrue(coordinator.requestRequireBiometry(true))
+        XCTAssertEqual(
+            announced.map(\.0),
+            [LocalizationManager.shared.s("secrets.vault.busy.authorizingBiometry")]
+        )
+        completeBiometry?(SecretPreferences.BiometryChangeResult(inForce: true, outcome: .authorized))
+        XCTAssertEqual(announced.count, 1, "Returning to .idle must not announce")
+
+        // Export: .idle -> .authorizing(.exportVault) -> .running(.exportVault) -> .idle
+        XCTAssertTrue(coordinator.beginExport(from: nil))
+        XCTAssertEqual(announced.last?.0, LocalizationManager.shared.s("secrets.vault.busy.authorizingExport"))
+        exportStateChange?(.running(.exportVault))
+        XCTAssertEqual(announced.last?.0, LocalizationManager.shared.s("secrets.vault.busy.exporting"))
+        exportFinish?()
+        XCTAssertEqual(announced.count, 3)
+
+        // Restore: .idle -> .running(.restoreVault) -> .idle
+        XCTAssertTrue(coordinator.beginRestore(from: nil))
+        XCTAssertEqual(announced.last?.0, LocalizationManager.shared.s("secrets.vault.busy.restoring"))
+        restoreFinish?()
+        XCTAssertEqual(announced.count, 4)
+
+        // Reset: .idle -> .running(.resetVault) -> .idle
+        XCTAssertTrue(coordinator.beginReset(from: nil))
+        XCTAssertEqual(announced.last?.0, LocalizationManager.shared.s("secrets.vault.busy.resetting"))
+        resetFinish?()
+        XCTAssertEqual(announced.count, 5)
+    }
 }

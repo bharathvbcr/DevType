@@ -1,0 +1,366 @@
+import AppKit
+import ExpanderEngine
+
+/// Lightweight read-only preview pane displayed beside Inline Search results when toggled (`⌘Y`).
+///
+/// Renders full multi-line macro output via `MacroPreview.render`, shows trigger and group
+/// metadata, loads image snippet previews asynchronously through `SnippetThumbnailCache`, and
+/// keeps Keychain-backed secret snippets strictly masked.
+final class PalettePreviewPaneView: NSView {
+    private static let imagePreviewEdge: CGFloat = 160
+
+    let titleLabel = DevTypeTheme.makeLabel("", style: .body, weight: .semibold, color: DevTypeTheme.textPrimary)
+    let triggerPill = PillBadgeView(text: "", tint: DevTypeTheme.accent, style: .micro, weight: .bold, family: .monospaced, truncates: true)
+    let groupLabel = DevTypeTheme.makeLabel("", style: .tiny, weight: .medium, color: DevTypeTheme.textTertiary)
+    /// Shown for a snippet scoped away from the frontmost app: the list dims that row and picks it
+    /// as a copy, so the pane names why.
+    let outOfScopeBadge = PillBadgeView(text: "", tint: DevTypeTheme.statusOrange, style: .micro, weight: .semibold, truncates: true)
+    let metadataLabel = DevTypeTheme.makeLabel("", style: .tiny, weight: .medium, color: DevTypeTheme.textTertiary)
+
+    private let headerStack = NSStackView()
+    private let metaRow = NSStackView()
+    private let bodyDivider = DevTypeTheme.makeHairline()
+
+    let bodyScrollView = NSScrollView()
+    let bodyTextView = NSTextView()
+
+    private let secretContainer = NSView()
+    private let secretIconView = NSImageView()
+    let secretMaskLabel = DevTypeTheme.makeLabel("", style: .callout, weight: .semibold, family: .monospaced, color: DevTypeTheme.textPrimary)
+    private let secretNoticeLabel = DevTypeTheme.makeLabel("", style: .caption2, color: DevTypeTheme.textSecondary, wrapping: true)
+
+    private let imageContainer = NSView()
+    let imagePreviewView = NSImageView()
+    private let imageNameLabel = DevTypeTheme.makeLabel("", style: .tiny, weight: .medium, color: DevTypeTheme.textTertiary)
+    private var currentImagePath: String = ""
+
+    private let emptyContainer = NSView()
+    private let emptyLabel = DevTypeTheme.makeLabel("", style: .caption2, color: DevTypeTheme.textTertiary, wrapping: true)
+
+    /// Current rendered body text shown for text snippets and commands (empty for secrets/images/empty state).
+    var displayedBodyText: String { bodyTextView.string }
+    /// True when the secret masked placeholder is currently active.
+    var isShowingSecretPlaceholder: Bool { !secretContainer.isHidden }
+    /// True when the image preview container is currently active.
+    var isShowingImagePreview: Bool { !imageContainer.isHidden }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        translatesAutoresizingMaskIntoConstraints = false
+        setupUI()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func setupUI() {
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.maximumNumberOfLines = 2
+        titleLabel.cell?.wraps = true
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        triggerPill.maximumWidth = 110
+        triggerPill.setContentHuggingPriority(.required, for: .horizontal)
+        triggerPill.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        groupLabel.translatesAutoresizingMaskIntoConstraints = false
+        groupLabel.lineBreakMode = .byTruncatingTail
+        groupLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        metaRow.orientation = .horizontal
+        metaRow.alignment = .centerY
+        metaRow.spacing = 6
+        metaRow.translatesAutoresizingMaskIntoConstraints = false
+        metaRow.addArrangedSubview(triggerPill)
+        metaRow.addArrangedSubview(groupLabel)
+        outOfScopeBadge.maximumWidth = 110
+        outOfScopeBadge.setContentHuggingPriority(.required, for: .horizontal)
+        outOfScopeBadge.isHidden = true
+        metaRow.addArrangedSubview(outOfScopeBadge)
+
+        headerStack.orientation = .vertical
+        headerStack.alignment = .leading
+        headerStack.spacing = 6
+        headerStack.translatesAutoresizingMaskIntoConstraints = false
+        headerStack.addArrangedSubview(titleLabel)
+        headerStack.addArrangedSubview(metaRow)
+
+        bodyDivider.translatesAutoresizingMaskIntoConstraints = false
+
+        // Read-only multi-line text preview
+        bodyScrollView.translatesAutoresizingMaskIntoConstraints = false
+        bodyScrollView.hasVerticalScroller = true
+        bodyScrollView.autohidesScrollers = true
+        bodyScrollView.borderType = .noBorder
+        bodyScrollView.drawsBackground = false
+
+        bodyTextView.isEditable = false
+        bodyTextView.isSelectable = true
+        bodyTextView.isRichText = false
+        bodyTextView.drawsBackground = false
+        bodyTextView.textContainerInset = NSSize(width: 2, height: 6)
+        bodyTextView.font = DevTypeTheme.font(.callout)
+        bodyTextView.textColor = DevTypeTheme.textPrimary
+        bodyTextView.isHorizontallyResizable = false
+        bodyTextView.isVerticallyResizable = true
+        bodyTextView.autoresizingMask = [.width]
+        bodyTextView.textContainer?.widthTracksTextView = true
+        bodyTextView.textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
+        bodyScrollView.documentView = bodyTextView
+
+        // Secret masked placeholder
+        secretContainer.translatesAutoresizingMaskIntoConstraints = false
+        secretContainer.isHidden = true
+        secretIconView.translatesAutoresizingMaskIntoConstraints = false
+        secretIconView.image = DevTypeTheme.tintedSymbol("lock.shield.fill", size: 22, weight: .medium, color: DevTypeTheme.accent)
+        secretIconView.imageScaling = .scaleProportionallyUpOrDown
+        secretIconView.dtSetAccessibilityElement(false)
+        secretMaskLabel.translatesAutoresizingMaskIntoConstraints = false
+        secretMaskLabel.alignment = .center
+        secretNoticeLabel.translatesAutoresizingMaskIntoConstraints = false
+        secretNoticeLabel.alignment = .center
+        secretNoticeLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let secretStack = NSStackView(views: [secretIconView, secretMaskLabel, secretNoticeLabel])
+        secretStack.orientation = .vertical
+        secretStack.alignment = .centerX
+        secretStack.spacing = 8
+        secretStack.translatesAutoresizingMaskIntoConstraints = false
+        secretContainer.addSubview(secretStack)
+
+        // Image preview container
+        imageContainer.translatesAutoresizingMaskIntoConstraints = false
+        imageContainer.isHidden = true
+        imagePreviewView.translatesAutoresizingMaskIntoConstraints = false
+        imagePreviewView.imageScaling = .scaleProportionallyDown
+        imagePreviewView.wantsLayer = true
+        imagePreviewView.layer?.cornerRadius = 8
+        imagePreviewView.layer?.masksToBounds = true
+        imagePreviewView.dtSetAccessibilityElement(false)
+        imageNameLabel.translatesAutoresizingMaskIntoConstraints = false
+        imageNameLabel.alignment = .center
+        imageNameLabel.lineBreakMode = .byTruncatingMiddle
+        imageNameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let imageStack = NSStackView(views: [imagePreviewView, imageNameLabel])
+        imageStack.orientation = .vertical
+        imageStack.alignment = .centerX
+        imageStack.spacing = 8
+        imageStack.translatesAutoresizingMaskIntoConstraints = false
+        imageContainer.addSubview(imageStack)
+
+        // Empty state container
+        emptyContainer.translatesAutoresizingMaskIntoConstraints = false
+        emptyContainer.isHidden = true
+        emptyLabel.translatesAutoresizingMaskIntoConstraints = false
+        emptyLabel.alignment = .center
+        emptyContainer.addSubview(emptyLabel)
+
+        metadataLabel.translatesAutoresizingMaskIntoConstraints = false
+        metadataLabel.lineBreakMode = .byTruncatingTail
+        metadataLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        metadataLabel.isHidden = true
+
+        addSubview(headerStack)
+        addSubview(bodyDivider)
+        addSubview(bodyScrollView)
+        addSubview(secretContainer)
+        addSubview(imageContainer)
+        addSubview(emptyContainer)
+        addSubview(metadataLabel)
+
+        NSLayoutConstraint.activate([
+            headerStack.topAnchor.constraint(equalTo: topAnchor, constant: 10),
+            headerStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            headerStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+
+            titleLabel.widthAnchor.constraint(lessThanOrEqualTo: headerStack.widthAnchor),
+            metaRow.widthAnchor.constraint(lessThanOrEqualTo: headerStack.widthAnchor),
+
+            bodyDivider.topAnchor.constraint(equalTo: headerStack.bottomAnchor, constant: 10),
+            bodyDivider.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            bodyDivider.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+
+            bodyScrollView.topAnchor.constraint(equalTo: bodyDivider.bottomAnchor, constant: 6),
+            bodyScrollView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            bodyScrollView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            bodyScrollView.bottomAnchor.constraint(equalTo: metadataLabel.topAnchor, constant: -6),
+
+            secretContainer.topAnchor.constraint(equalTo: bodyDivider.bottomAnchor, constant: 6),
+            secretContainer.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            secretContainer.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            secretContainer.bottomAnchor.constraint(equalTo: metadataLabel.topAnchor, constant: -6),
+
+            secretStack.centerXAnchor.constraint(equalTo: secretContainer.centerXAnchor),
+            secretStack.centerYAnchor.constraint(equalTo: secretContainer.centerYAnchor),
+            secretStack.leadingAnchor.constraint(greaterThanOrEqualTo: secretContainer.leadingAnchor),
+            secretStack.trailingAnchor.constraint(lessThanOrEqualTo: secretContainer.trailingAnchor),
+            secretIconView.widthAnchor.constraint(equalToConstant: 24),
+            secretIconView.heightAnchor.constraint(equalToConstant: 24),
+
+            imageContainer.topAnchor.constraint(equalTo: bodyDivider.bottomAnchor, constant: 6),
+            imageContainer.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            imageContainer.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            imageContainer.bottomAnchor.constraint(equalTo: metadataLabel.topAnchor, constant: -6),
+
+            imageStack.centerXAnchor.constraint(equalTo: imageContainer.centerXAnchor),
+            imageStack.centerYAnchor.constraint(equalTo: imageContainer.centerYAnchor),
+            imageStack.leadingAnchor.constraint(greaterThanOrEqualTo: imageContainer.leadingAnchor),
+            imageStack.trailingAnchor.constraint(lessThanOrEqualTo: imageContainer.trailingAnchor),
+            imagePreviewView.widthAnchor.constraint(lessThanOrEqualToConstant: Self.imagePreviewEdge),
+            imagePreviewView.heightAnchor.constraint(lessThanOrEqualToConstant: Self.imagePreviewEdge),
+
+            emptyContainer.topAnchor.constraint(equalTo: topAnchor, constant: 12),
+            emptyContainer.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            emptyContainer.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            emptyContainer.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
+
+            emptyLabel.centerXAnchor.constraint(equalTo: emptyContainer.centerXAnchor),
+            emptyLabel.centerYAnchor.constraint(equalTo: emptyContainer.centerYAnchor),
+            emptyLabel.leadingAnchor.constraint(greaterThanOrEqualTo: emptyContainer.leadingAnchor),
+            emptyLabel.trailingAnchor.constraint(lessThanOrEqualTo: emptyContainer.trailingAnchor),
+
+            metadataLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            metadataLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            metadataLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8)
+        ])
+
+        setAccessibilityRole(.group)
+        setAccessibilityLabel(LocalizationManager.shared.s("search.preview.axLabel"))
+    }
+
+    func configure(for row: PaletteListRow?, loc: LocalizationManager) {
+        setAccessibilityLabel(loc.s("search.preview.axLabel"))
+        guard let row else {
+            showEmpty(loc: loc)
+            return
+        }
+        switch row {
+        case .header:
+            showEmpty(loc: loc)
+        case .snippet(let hit):
+            configureSnippet(hit, loc: loc)
+        case .command(let hit):
+            configureCommand(hit, loc: loc)
+        }
+    }
+
+    private func showEmpty(loc: LocalizationManager) {
+        currentImagePath = ""
+        headerStack.isHidden = true
+        bodyDivider.isHidden = true
+        bodyScrollView.isHidden = true
+        secretContainer.isHidden = true
+        imageContainer.isHidden = true
+        metadataLabel.isHidden = true
+        emptyContainer.isHidden = false
+        bodyTextView.string = ""
+        emptyLabel.stringValue = loc.s("search.preview.empty")
+    }
+
+    private func configureSnippet(_ hit: SearchHit, loc: LocalizationManager) {
+        let snippet = hit.snippet
+        emptyContainer.isHidden = true
+        headerStack.isHidden = false
+        bodyDivider.isHidden = false
+
+        titleLabel.stringValue = snippet.displayTitle
+        // The trigger the user types: group affixes composed in, as the result row shows it.
+        let trigger = hit.effectiveTrigger ?? snippet.triggerKeyword
+        let hasTrigger = !trigger.isEmpty
+        let tint = hasTrigger && snippet.enabled && !hit.isOutOfScope ? DevTypeTheme.accent : DevTypeTheme.statusGray
+        triggerPill.update(text: hasTrigger ? trigger : "—", tint: tint)
+        groupLabel.stringValue = hit.groupName
+        groupLabel.toolTip = hit.groupName
+        outOfScopeBadge.isHidden = !hit.isOutOfScope
+        if hit.isOutOfScope {
+            outOfScopeBadge.update(text: loc.s("palette.section.otherApps"), tint: DevTypeTheme.statusOrange)
+        }
+
+        let cleanedTags = snippet.tags
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        if !cleanedTags.isEmpty {
+            metadataLabel.stringValue = cleanedTags.prefix(4).map { "#\($0)" }.joined(separator: " ")
+            metadataLabel.isHidden = false
+        } else {
+            metadataLabel.stringValue = ""
+            metadataLabel.isHidden = true
+        }
+
+        if snippet.isSecret {
+            currentImagePath = ""
+            bodyScrollView.isHidden = true
+            imageContainer.isHidden = true
+            secretContainer.isHidden = false
+            bodyTextView.string = ""
+            secretMaskLabel.stringValue = snippet.maskedReplacement
+            secretNoticeLabel.stringValue = loc.s("search.preview.secretNotice")
+        } else if snippet.isImageSnippet {
+            bodyScrollView.isHidden = true
+            secretContainer.isHidden = true
+            imageContainer.isHidden = false
+            bodyTextView.string = ""
+            loadImagePreview(for: snippet.imagePath)
+        } else {
+            currentImagePath = ""
+            secretContainer.isHidden = true
+            imageContainer.isHidden = true
+            bodyScrollView.isHidden = false
+            let rendered = MacroPreview.render(snippet.replacementText)
+            bodyTextView.string = rendered
+            bodyTextView.scrollToBeginningOfDocument(nil)
+        }
+    }
+
+    private func configureCommand(_ hit: PaletteCommandHit, loc: LocalizationManager) {
+        currentImagePath = ""
+        emptyContainer.isHidden = true
+        headerStack.isHidden = false
+        bodyDivider.isHidden = false
+        secretContainer.isHidden = true
+        imageContainer.isHidden = true
+        bodyScrollView.isHidden = false
+        metadataLabel.stringValue = ""
+        metadataLabel.isHidden = true
+        outOfScopeBadge.isHidden = true
+
+        titleLabel.stringValue = loc.s(hit.command.titleKey)
+        let triggerText = hit.command.trigger.isEmpty ? "·" : hit.command.trigger
+        let tint = hit.isEnabled ? DevTypeTheme.accent : DevTypeTheme.textTertiary
+        triggerPill.update(text: triggerText, tint: tint)
+        groupLabel.stringValue = loc.s(hit.command.section.titleKey)
+
+        if let reason = hit.disabledReason, !reason.isEmpty {
+            bodyTextView.string = reason
+        } else if !hit.insertText.isEmpty && hit.insertText != hit.preview {
+            bodyTextView.string = "\(hit.preview)\n\n\(hit.insertText)"
+        } else {
+            bodyTextView.string = hit.preview
+        }
+        bodyTextView.scrollToBeginningOfDocument(nil)
+    }
+
+    private func loadImagePreview(for path: String) {
+        currentImagePath = path
+        imageNameLabel.stringValue = (path as NSString).lastPathComponent
+        if let cached = SnippetThumbnailCache.shared.thumbnail(
+            for: path,
+            edge: Self.imagePreviewEdge,
+            completion: { [weak self] image in
+                guard let self, self.currentImagePath == path else { return }
+                self.imagePreviewView.image = image
+            }
+        ) {
+            imagePreviewView.image = cached
+        } else {
+            imagePreviewView.image = DevTypeTheme.symbol(
+                "photo",
+                size: 32,
+                weight: .regular,
+                color: DevTypeTheme.textTertiary
+            )
+        }
+    }
+}

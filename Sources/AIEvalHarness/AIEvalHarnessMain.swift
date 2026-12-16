@@ -54,10 +54,11 @@ struct AIEvalHarnessMain {
         }
 
         let runner = EvalRunner(executor: resolved.executor, judge: resolved.judge)
+        let backoffNs = UInt64(options.deferralBackoffMilliseconds) * 1_000_000
         let config = EvalRunnerConfiguration(
             trials: options.trials,
             maxDeferralRetries: options.maxDeferralRetries,
-            deferralBackoffNanoseconds: UInt64(options.deferralBackoffMilliseconds) * 1_000_000,
+            deferralBackoffNanoseconds: backoffNs,
             judgeEnabled: !options.skipJudge && resolved.judge != nil,
             kindFilter: options.kindFilter
         )
@@ -67,10 +68,67 @@ struct AIEvalHarnessMain {
         )
 
         do {
+            var pipelineSummaries: [PipelineScoreSummary] = []
+            if options.backend == .apple && options.kindFilter == nil && !options.skipPipelines {
+                #if canImport(FoundationModels)
+                if #available(macOS 26.0, *) {
+                    let savedAIEnabled = AIPreferences.isEnabled
+                    let savedSemanticRouting = AIPreferences.isSemanticRoutingEnabled
+                    let savedTaggingEnabled = SnippetTagSuggester.isEnabled
+                    AIPreferences.isEnabled = true
+                    AIPreferences.isSemanticRoutingEnabled = true
+                    SnippetTagSuggester.isEnabled = true
+                    defer {
+                        AIPreferences.isEnabled = savedAIEnabled
+                        AIPreferences.isSemanticRoutingEnabled = savedSemanticRouting
+                        SnippetTagSuggester.isEnabled = savedTaggingEnabled
+                    }
+
+                    let paletteCorpus = try PaletteRoutingCorpus.loadBundledDefault()
+                    let voiceCorpus = try VoiceCorrectionCorpus.loadBundledDefault()
+                    let taggingCorpus = try SnippetTaggingCorpus.loadBundledDefault()
+                    let pipelineRunner = NonTransformEvalRunner(
+                        paletteExecutor: LivePaletteRoutingExecutor(),
+                        voiceExecutor: LiveVoiceCorrectionExecutor(),
+                        taggingExecutor: LiveSnippetTaggingExecutor()
+                    )
+                    pipelineSummaries = await pipelineRunner.runAll(
+                        paletteCorpus: paletteCorpus,
+                        voiceCorpus: voiceCorpus,
+                        taggingCorpus: taggingCorpus,
+                        baseline: baseline,
+                        maxDeferralRetries: options.maxDeferralRetries,
+                        deferralBackoffNanoseconds: backoffNs
+                    )
+                }
+                #endif
+            }
+
+            var latencyBenchmarks: [StreamingLatencyMetricResult] = []
+            if options.backend == .apple && options.kindFilter == nil && !options.skipLatencyBenchmarks {
+                #if canImport(FoundationModels)
+                if #available(macOS 26.0, *) {
+                    let latencyRunner = StreamingLatencyBenchmarkRunner(
+                        executor: LiveAIStreamingBenchmarkExecutor()
+                    )
+                    latencyBenchmarks = await latencyRunner.run(
+                        baseline: baseline,
+                        maxDeferralRetries: options.maxDeferralRetries,
+                        deferralBackoffNanoseconds: backoffNs
+                    )
+                    for metric in latencyBenchmarks {
+                        print(metric.formatBenchResultLine())
+                    }
+                }
+                #endif
+            }
+
             let scorecard = try await runner.run(
                 corpus: corpus,
                 baseline: baseline,
                 configuration: config,
+                pipelineSummaries: pipelineSummaries,
+                latencyBenchmarks: latencyBenchmarks,
                 metadata: metadata
             )
             let markdown = EvalScorecardMarkdown.render(scorecard)

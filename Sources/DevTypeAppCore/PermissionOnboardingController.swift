@@ -59,6 +59,14 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     /// Settle before re-reading TCC after a Request — the daemon updates asynchronously.
     static let requestSettleInterval: TimeInterval = 1.0
 
+    typealias SandboxChipExpansionHandler = (
+        _ snippet: SnippetModel,
+        _ resolved: MacroExpansionResult,
+        _ plan: InjectionPlan,
+        _ targetField: NSTextField,
+        _ completion: @escaping (PermissionCoordinator.InjectOutcome) -> Void
+    ) -> Void
+
     private let onDeferred: (() -> Void)?
     private let onFinished: (Bool) -> Void
     private let store: SnippetStore
@@ -66,17 +74,31 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     private let permissionSnapshotProvider: () -> PermissionSnapshot
     private let isTapRunningProvider: () -> Bool
     private let runTestExpansionHandler: ((NSWindow?) -> Void)?
+    private let sandboxChipExpansionHandler: SandboxChipExpansionHandler?
     private let openSettingsHandler: ((PermissionKind) -> Void)?
     private let settingsDeepLinker: SettingsDeepLinker
     private let relaunchHandler: (() -> Bool)?
+    private let relaunchURLHandler: ((URL) -> Bool)?
     private let requestPermissionHandler: ((PermissionKind) -> Void)?
+    private let bundleURLProvider: () -> URL
+    private let bundleInstallStateProvider: (() -> BundleInstallState)?
+    private let siblingPathsProvider: () -> [String]
+    private let bundleRelocator: AppBundleRelocator
+    private let relocateExecutor: (
+        AppBundleRelocator.Plan,
+        Bool,
+        @escaping (Result<URL, AppBundleRelocator.RelocationError>) -> Void
+    ) -> Void
+    private let revealInFinderHandler: (URL) -> Void
+    private let replaceConfirmationPresenter: ((NSWindow?, NSAlert, @escaping (NSApplication.ModalResponse) -> Void) -> Void)?
     private let requestSettleInterval: TimeInterval
     private let isTerminatingProvider: () -> Bool
     private let closeSheetPresenter: ((NSWindow, NSAlert, @escaping (NSApplication.ModalResponse) -> Void) -> Void)?
-    private let workspaceNotificationCenter: NotificationCenter
     private let defaults: UserDefaults
     private var allowProgrammaticWindowClose = false
     private var isPresentingCloseSheet = false
+    private var isRelocatingBundle = false
+    private var showRevealInFinderOnWelcome = false
     private var step: Step = .welcome
     private var lastObservedSnapshot: PermissionSnapshot
     /// Set when the user navigates backwards with `backAction()` so live refresh / app activation
@@ -113,7 +135,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         observesDisplayOptions: true
     )
     private let anomalyLabel = NSTextField(wrappingLabelWithString: "")
-    private let troubleshootingDisclosureButton = NSButton(
+    private let troubleshootingDisclosureButton = DevTypeTheme.makeButton(
         title: LocalizationManager.shared.s("onboarding.troubleshooting.title"),
         target: nil,
         action: nil
@@ -156,7 +178,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     private var primaryButton: CapsuleButton?
     private var secondaryButton: CapsuleButton?
     private var utilityButton: CapsuleButton?
-    private let cancelButton = NSButton(
+    private let cancelButton = DevTypeTheme.makeButton(
         title: LocalizationManager.shared.s("onboarding.skip"),
         target: nil,
         action: nil
@@ -199,10 +221,8 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     private var transientHint: (text: String, color: NSColor)?
     private var lastStatusSummaryForVoiceOver = ""
     private var lastAnnouncedStatus: String?
-    private let dragCompanion: PermissionDragCompanionController
+    private let presentationCoordinator: PermissionRequestPresentationCoordinator
     let focusManager = WindowFocusManager()
-    private var systemSettingsActivationObserver: NSObjectProtocol?
-    private var activeDragCompanionKind: PermissionKind?
 
     init(
         store: SnippetStore = .shared,
@@ -211,10 +231,23 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         permissionSnapshotProvider: @escaping () -> PermissionSnapshot = { PermissionProbe().snapshot() },
         isTapRunningProvider: @escaping () -> Bool = { EventTapEngine.shared.isTapRunning },
         runTestExpansionHandler: ((NSWindow?) -> Void)? = nil,
+        sandboxChipExpansionHandler: SandboxChipExpansionHandler? = nil,
         openSettingsHandler: ((PermissionKind) -> Void)? = nil,
         settingsDeepLinker: SettingsDeepLinker = .shared,
         relaunchHandler: (() -> Bool)? = nil,
+        relaunchURLHandler: ((URL) -> Bool)? = nil,
         requestPermissionHandler: ((PermissionKind) -> Void)? = nil,
+        bundleURLProvider: @escaping () -> URL = { Bundle.main.bundleURL },
+        bundleInstallStateProvider: (() -> BundleInstallState)? = nil,
+        siblingPathsProvider: @escaping () -> [String] = { ProcessIdentity.shared.siblingPaths() },
+        bundleRelocator: AppBundleRelocator = AppBundleRelocator(),
+        relocateExecutor: ((
+            AppBundleRelocator.Plan,
+            Bool,
+            @escaping (Result<URL, AppBundleRelocator.RelocationError>) -> Void
+        ) -> Void)? = nil,
+        revealInFinderHandler: @escaping (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) },
+        replaceConfirmationPresenter: ((NSWindow?, NSAlert, @escaping (NSApplication.ModalResponse) -> Void) -> Void)? = nil,
         dragCompanion: PermissionDragCompanionController? = nil,
         workspaceNotificationCenter: NotificationCenter = NSWorkspace.shared.notificationCenter,
         requestSettleInterval: TimeInterval = PermissionOnboardingController.requestSettleInterval,
@@ -228,16 +261,34 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         self.permissionSnapshotProvider = permissionSnapshotProvider
         self.isTapRunningProvider = isTapRunningProvider
         self.runTestExpansionHandler = runTestExpansionHandler
+        self.sandboxChipExpansionHandler = sandboxChipExpansionHandler
         self.openSettingsHandler = openSettingsHandler
         self.settingsDeepLinker = settingsDeepLinker
         self.relaunchHandler = relaunchHandler
+        self.relaunchURLHandler = relaunchURLHandler
         self.requestPermissionHandler = requestPermissionHandler
+        self.bundleURLProvider = bundleURLProvider
+        self.bundleInstallStateProvider = bundleInstallStateProvider
+        self.siblingPathsProvider = siblingPathsProvider
+        self.bundleRelocator = bundleRelocator
+        self.relocateExecutor = relocateExecutor ?? { plan, replaceExisting, completion in
+            bundleRelocator.relocateAsync(
+                plan: plan,
+                replaceExisting: replaceExisting,
+                completion: completion
+            )
+        }
+        self.revealInFinderHandler = revealInFinderHandler
+        self.replaceConfirmationPresenter = replaceConfirmationPresenter
         self.requestSettleInterval = requestSettleInterval
         self.isTerminatingProvider = isTerminatingProvider
         self.closeSheetPresenter = closeSheetPresenter
         // The default helper reads the same snapshot seam as the wizard, not live TCC.
-        self.dragCompanion = dragCompanion ?? PermissionDragCompanionController(probe: permissionSnapshotProvider)
-        self.workspaceNotificationCenter = workspaceNotificationCenter
+        let resolvedCompanion = dragCompanion ?? PermissionDragCompanionController(probe: permissionSnapshotProvider)
+        self.presentationCoordinator = PermissionRequestPresentationCoordinator(
+            dragCompanion: resolvedCompanion,
+            workspaceNotificationCenter: workspaceNotificationCenter
+        )
         let initialSnapshot = permissionSnapshotProvider()
         self.lastObservedSnapshot = initialSnapshot
         self.step = Self.nextActionableStep(after: nil, snapshot: initialSnapshot)
@@ -245,6 +296,12 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         self.onDeferred = onDeferred
         self.onFinished = onFinished
         super.init(nibName: nil, bundle: nil)
+        presentationCoordinator.anchorScreenProvider = { [weak self] in
+            self?.view.window?.screen
+        }
+        presentationCoordinator.onPermissionGranted = { [weak self] kind, snapshot in
+            self?.handleDragCompanionPermissionGranted(kind: kind, snapshot: snapshot)
+        }
         liveRefresh = PermissionLiveRefreshController(
             interval: Self.liveRefreshInterval,
             isVisible: { [weak self] in
@@ -266,9 +323,6 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         }
         if let sandboxTextObserver {
             NotificationCenter.default.removeObserver(sandboxTextObserver)
-        }
-        if let systemSettingsActivationObserver {
-            workspaceNotificationCenter.removeObserver(systemSettingsActivationObserver)
         }
     }
 
@@ -337,8 +391,9 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         statusLabel.textColor = DevTypeTheme.textSecondary
         statusLabel.preferredMaxLayoutWidth = 500
 
-        // Recessed limited-mode deferral strip — shown on Step 3 after an Accessibility request
-        // attempt when Text Replacement is still denied.
+        // Recessed deferral/bypass strip — shown on Step 2 after an Input Monitoring attempt when
+        // Keyboard Listening is still denied, and on Step 3/4 after an Accessibility attempt when
+        // Text Replacement is still denied.
         limitedModeBanner.translatesAutoresizingMaskIntoConstraints = false
         limitedModeBanner.isHidden = true
 
@@ -611,10 +666,13 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     /// Restarts a retained Setup window (`isReleasedWhenClosed = false`) when it is re-opened from
     /// the menu bar or the Home banner: the wizard begins again at the first actionable step for
     /// the current permissions instead of the step it was on when it was last closed, with no
-    /// leftover hint or Back-navigation pause.
+    /// leftover hint, attempt state, or Back-navigation pause.
     func prepareForPresentation() {
         autoAdvancePausedStep = nil
         transientHint = nil
+        didAttemptInputMonitoringRequest = false
+        didAttemptAccessibilityRequest = false
+        showRevealInFinderOnWelcome = false
         let snapshot = permissionSnapshotProvider()
         lastObservedSnapshot = snapshot
         step = Self.nextActionableStep(after: nil, snapshot: snapshot)
@@ -637,7 +695,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
 
     override func viewDidDisappear() {
         super.viewDidDisappear()
-        clearDragCompanionTracking()
+        presentationCoordinator.dismissImmediately()
         settingsDeepLinker.cancelPendingOpen()
         stopLiveRefresh()
         pendingRequestSettle?.cancel()
@@ -681,6 +739,20 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         liveRefresh?.stop()
     }
 
+    private func handleDragCompanionPermissionGranted(
+        kind: PermissionKind,
+        snapshot: PermissionSnapshot
+    ) {
+        DevTypeLog.permission.info(
+            "[Permission] onboarding refreshing after drag companion detected grant kind=\(DevTypeLog.kindName(kind), privacy: .public)"
+        )
+        transientHint = nil
+        autoAdvanceIfGranted(using: snapshot)
+        if isViewLoaded {
+            render()
+        }
+    }
+
     /// Advances to the next unsatisfied step when the active step's permission transitions from
     /// denied to granted, unless auto-advance is paused because the user arrived via Back.
     @discardableResult
@@ -705,13 +777,18 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         pendingRequestSettle?.cancel()
         pendingRequestSettle = nil
         requestInFlight = false
-        clearDragCompanionTracking()
+        presentationCoordinator.handlePermissionSnapshot(snapshot)
         transientHint = nil
         if step == .inputMonitoring && next == .accessibilityAndPost {
             skippedInputMonitoringAutomatically = false
         }
         step = next
         return true
+    }
+
+    private func currentBundleInstallState() -> BundleInstallState {
+        bundleInstallStateProvider?()
+            ?? ProcessIdentity.classifyBundleInstallState(bundlePath: bundleURLProvider().path)
     }
 
     /// Fingerprint of everything `render()` branches on.
@@ -726,7 +803,10 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
             String(cdHashLoadFinished),
             String(ProcessIdentity.shared.cachedDevelopmentBundlePresent),
             String(requestInFlight),
-            String(didAttemptAccessibilityRequest)
+            String(didAttemptInputMonitoringRequest),
+            String(didAttemptAccessibilityRequest),
+            String(isRelocatingBundle),
+            String(showRevealInFinderOnWelcome)
         ].joined(separator: "|")
     }
 
@@ -744,7 +824,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         if let window = view.window {
             DevTypeTheme.styleWindow(window, title: loc.s("window.setup"))
         }
-        dragCompanion.refreshLocalization()
+        presentationCoordinator.refreshLocalization()
         transientHint = nil
         render()
     }
@@ -791,16 +871,15 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     private func render() {
         assertMainThread()
         let snapshot = permissionSnapshotProvider()
-        if let activeKind = activeDragCompanionKind,
-           PermissionDragCompanionController.isGranted(kind: activeKind, snapshot: snapshot) {
-            clearDragCompanionTracking()
-        }
+        presentationCoordinator.handlePermissionSnapshot(snapshot)
         liveRefresh?.recordSignature(currentRenderSignature(snapshot: snapshot))
         updateStepIndicator()
         updateTroubleshootingDisclosure()
 
         let identity = ProcessIdentity.shared
-        let siblings = identity.siblingPaths()
+        let appPath = bundleURLProvider().path
+        let bundleInstallState = currentBundleInstallState()
+        let siblings = siblingPathsProvider()
         let appsExists = FileManager.default.fileExists(atPath: ProcessIdentity.preferredInstalledAppPath)
         // Include on-disk `.build/DevType.app` even when that copy is not running. Read from the
         // async cache — resolving it here would spawn `mdfind` on the main thread on every render.
@@ -810,9 +889,14 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
             ? (cdHash ?? loc.s("onboarding.identity.unavailable"))
             : loc.s("onboarding.identity.loading")
 
-        let unpackagedWarning = permissionCopy.unpackagedBinaryWarning(bundlePath: identity.bundlePath)
+        let unpackagedWarning: String? = bundleInstallState == .unpackaged
+            ? permissionCopy.unpackagedBinaryWarning(bundlePath: appPath)
+            : nil
+        let relocatedWarning: String? = bundleInstallState == .relocatedAppBundle
+            ? permissionCopy.relocatedAppBundleWarning(bundlePath: appPath)
+            : nil
         let dualInstallWarning = permissionCopy.dualInstallWarning(
-            runningPath: identity.bundlePath,
+            runningPath: appPath,
             applicationsExists: appsExists,
             buildBundleExists: buildPresent
         )
@@ -824,12 +908,15 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         // Bundle IDs, paths, CDHashes, or live preflight output by default.
         var identityLines = [
             loc.s("onboarding.identity.bundleID", identity.bundleIdentifier),
-            loc.s("onboarding.identity.path", identity.bundlePath),
+            loc.s("onboarding.identity.path", appPath),
             loc.s("onboarding.identity.cdHash", hashText),
             permissionCopy.livePreflightSummary(snapshot: snapshot)
         ]
         if let unpackagedWarning {
             identityLines.append(unpackagedWarning)
+        }
+        if let relocatedWarning {
+            identityLines.append(relocatedWarning)
         }
         if let dualInstallWarning {
             identityLines.append(dualInstallWarning)
@@ -853,6 +940,8 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
 
         // Surface a concise inline notice only when an actual installation anomaly exists.
         let hasInstallAnomaly = unpackagedWarning != nil
+            || relocatedWarning != nil
+            || bundleInstallState == .relocatedAppBundle
             || dualInstallWarning != nil
             || duplicateWarning != nil
             || staleLegacyWarning != nil
@@ -883,6 +972,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         limitedModeBanner.isHidden = true
         limitedModeActionButton.isHidden = true
         limitedModeActionButton.title = loc.s("onboarding.openHomeLimitedMode")
+        limitedModeActionButton.action = #selector(openHomeLimitedModeAction)
         limitedModeActionButton.keyEquivalent = ""
         statusLabel.isHidden = false
 
@@ -891,20 +981,37 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
             DevTypeLog.permission.debug("[Permission] onboarding step=welcome")
             titleLabel.stringValue = loc.s("onboarding.welcome.title")
             bodyLabel.stringValue = loc.s("onboarding.welcome.body")
-            if identity.isPackaged && siblings.isEmpty {
-                statusLabel.stringValue = loc.s("onboarding.welcome.ok")
-                statusLabel.textColor = DevTypeTheme.greenStatus
-            } else if !identity.isPackaged {
+            switch bundleInstallState {
+            case .installedAtPreferredPath:
+                if siblings.isEmpty {
+                    statusLabel.stringValue = loc.s("onboarding.welcome.ok")
+                    statusLabel.textColor = DevTypeTheme.greenStatus
+                } else {
+                    statusLabel.stringValue = loc.s("onboarding.welcome.siblings")
+                    statusLabel.textColor = DevTypeTheme.statusOrange
+                }
+                secondaryButton.isHidden = true
+            case .relocatedAppBundle:
+                statusLabel.stringValue = loc.s("onboarding.welcome.relocated")
+                statusLabel.textColor = DevTypeTheme.statusOrange
+                secondaryButton.title = isRelocatingBundle
+                    ? loc.s("onboarding.welcome.movingToApplications")
+                    : loc.s("onboarding.welcome.moveToApplications")
+                secondaryButton.isHidden = !isMoveToApplicationsOffered(bundleInstallState)
+                secondaryButton.isEnabled = !isRelocatingBundle
+                if showRevealInFinderOnWelcome {
+                    utilityButton.title = loc.s("permission.dragCompanion.revealInFinder")
+                    utilityButton.isHidden = false
+                    utilityButton.isEnabled = !isRelocatingBundle
+                }
+            case .unpackaged:
                 statusLabel.stringValue = loc.s("onboarding.welcome.unpackaged")
                 statusLabel.textColor = DevTypeTheme.redBright
-            } else {
-                statusLabel.stringValue = loc.s("onboarding.welcome.siblings")
-                statusLabel.textColor = DevTypeTheme.statusOrange
+                secondaryButton.isHidden = true
             }
             lastStatusSummaryForVoiceOver = statusLabel.stringValue
             primaryButton.title = loc.s("onboarding.continue")
-            secondaryButton.isHidden = true
-            primaryButton.isEnabled = true
+            primaryButton.isEnabled = !isRelocatingBundle
 
         case .inputMonitoring:
             DevTypeLog.permission.debug("[Permission] onboarding step=inputMonitoring")
@@ -912,30 +1019,25 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
             bodyLabel.stringValue = loc.s("onboarding.im.body")
             if snapshot.canListenTap {
                 statusLabel.stringValue = loc.s("onboarding.im.granted")
-            } else if didAttemptInputMonitoringRequest {
-                // Requested and refused — say that continuing is allowed and what it costs.
-                statusLabel.stringValue = loc.s("onboarding.im.missing")
-                    + "\n" + loc.s("onboarding.im.blocked")
             } else {
                 statusLabel.stringValue = loc.s("onboarding.im.missing")
             }
             statusLabel.textColor = snapshot.canListenTap ? DevTypeTheme.greenStatus : DevTypeTheme.redBright
             lastStatusSummaryForVoiceOver = statusLabel.stringValue
-            if snapshot.canListenTap {
-                primaryButton.title = loc.s("onboarding.continue")
-            } else if ProcessIdentity.canAdvanceFromInputMonitoring(
-                canListenTap: false,
-                didAttemptRequest: didAttemptInputMonitoringRequest
-            ) {
-                // Requested and still denied: offer to move on rather than trap the user here.
-                // Verify and Done already treat a missing Listen as non-blocking.
-                primaryButton.title = loc.s("onboarding.continueWithoutListen")
-            } else {
-                primaryButton.title = loc.s("onboarding.request")
-            }
+            primaryButton.title = snapshot.canListenTap
+                ? loc.s("onboarding.continue")
+                : loc.s("onboarding.request")
             primaryButton.isEnabled = !requestInFlight
             secondaryButton.title = loc.s("onboarding.openSettings")
             secondaryButton.isHidden = false
+            if isInputMonitoringBypassOfferAvailable(snapshot: snapshot) {
+                limitedModeLabel.stringValue = loc.s("onboarding.im.blocked")
+                limitedModeActionButton.title = loc.s("onboarding.continueWithoutListen")
+                limitedModeActionButton.action = #selector(continueWithoutInputMonitoringAction)
+                limitedModeBanner.isHidden = false
+                limitedModeActionButton.isHidden = false
+                limitedModeActionButton.isEnabled = true
+            }
             if !snapshot.canListenTap {
                 utilityButton.title = loc.s("onboarding.relaunch")
                 utilityButton.isHidden = false
@@ -1119,7 +1221,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         pendingRequestSettle?.cancel()
         pendingRequestSettle = nil
         requestInFlight = false
-        clearDragCompanionTracking()
+        presentationCoordinator.dismissImmediately()
         transientHint = nil
         autoAdvancePausedStep = previous
         lastObservedSnapshot = permissionSnapshotProvider()
@@ -1127,55 +1229,8 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         render()
     }
 
-    private static func isDragCompanionEligibleKind(_ kind: PermissionKind) -> Bool {
-        switch kind {
-        case .accessibility, .inputMonitoring:
-            return true
-        case .postEvent, .microphone, .speechRecognition:
-            return false
-        }
-    }
-
-    private func startObservingSystemSettingsActivation(for kind: PermissionKind) {
-        stopObservingSystemSettingsActivation()
-        guard Self.isDragCompanionEligibleKind(kind) else { return }
-        activeDragCompanionKind = kind
-        systemSettingsActivationObserver = workspaceNotificationCenter.addObserver(
-            forName: NSWorkspace.didActivateApplicationNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] notification in
-            self?.handleWorkspaceApplicationActivation(notification)
-        }
-    }
-
-    private func stopObservingSystemSettingsActivation() {
-        if let systemSettingsActivationObserver {
-            workspaceNotificationCenter.removeObserver(systemSettingsActivationObserver)
-            self.systemSettingsActivationObserver = nil
-        }
-        activeDragCompanionKind = nil
-    }
-
-    private func clearDragCompanionTracking() {
-        stopObservingSystemSettingsActivation()
-        dragCompanion.dismiss()
-    }
-
-    private func handleWorkspaceApplicationActivation(_ notification: Notification) {
-        guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-              let bundleIdentifier = app.bundleIdentifier else {
-            return
-        }
-        handleActivatedApplication(bundleIdentifier: bundleIdentifier)
-    }
-
     func handleActivatedApplication(bundleIdentifier: String) {
-        guard SettingsDeepLinker.systemSettingsBundleIdentifiers.contains(bundleIdentifier),
-              let kind = activeDragCompanionKind else {
-            return
-        }
-        dragCompanion.show(for: kind, anchorScreen: view.window?.screen)
+        presentationCoordinator.handleActivatedApplication(bundleIdentifier: bundleIdentifier)
     }
 
     /// Runs a TCC request and schedules exactly one settle pass.
@@ -1200,7 +1255,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         requestInFlight = true
         pendingRequestSettle?.cancel()
         transientHint = nil
-        startObservingSystemSettingsActivation(for: kind)
+        presentationCoordinator.beginRequest(for: kind)
         request()
         render()
 
@@ -1213,12 +1268,10 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
                     "[Permission] onboarding \(logLabel, privacy: .public) still denied \(self.requestSettleInterval, privacy: .public)s after request"
                 )
                 self.setTransientHint(stillMissingHint(), color: DevTypeTheme.statusOrange)
-                if Self.isDragCompanionEligibleKind(kind) {
-                    self.dragCompanion.show(for: kind, anchorScreen: self.view.window?.screen)
-                }
             } else {
-                self.clearDragCompanionTracking()
-                self.autoAdvanceIfGranted(using: self.permissionSnapshotProvider())
+                let snapshot = self.permissionSnapshotProvider()
+                self.presentationCoordinator.handlePermissionSnapshot(snapshot)
+                self.autoAdvanceIfGranted(using: snapshot)
                 self.render()
             }
             PermissionCoordinator.shared.refresh(presentTapFailureAlert: true)
@@ -1313,18 +1366,6 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
                 skippedInputMonitoringAutomatically = false
                 step = Self.nextActionableStep(after: .inputMonitoring, snapshot: snapshot)
                 lastObservedSnapshot = snapshot
-            } else if ProcessIdentity.canAdvanceFromInputMonitoring(
-                canListenTap: false,
-                didAttemptRequest: didAttemptInputMonitoringRequest
-            ) {
-                // Requested once and still denied — continue to Accessibility rather than dead-end.
-                // Done surfaces the missing Listen and the menu stays honest about it.
-                DevTypeLog.permission.notice(
-                    "[Permission] onboarding advancing past Input Monitoring without a grant (request already attempted)"
-                )
-                skippedInputMonitoringAutomatically = false
-                step = Self.nextActionableStep(after: .inputMonitoring, snapshot: snapshot)
-                lastObservedSnapshot = snapshot
             } else {
                 requestInputMonitoring()
                 return
@@ -1378,7 +1419,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         }
         // Only reached on a successful step transition — the previous step's advice no longer
         // describes what is on screen.
-        clearDragCompanionTracking()
+        presentationCoordinator.dismissImmediately()
         transientHint = nil
         render()
         PermissionCoordinator.shared.refresh()
@@ -1401,7 +1442,10 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
             runTestExpansion()
             return
         case .welcome:
-            break
+            if isMoveToApplicationsOffered(currentBundleInstallState()) {
+                moveToApplicationsAndRelaunch()
+                return
+            }
         }
         render()
     }
@@ -1436,6 +1480,37 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         case .postEvent, .microphone, .speechRecognition:
             break
         }
+    }
+
+    /// The Input Monitoring bypass (banner + "Continue without Listening") is offered on Step 2
+    /// once a Request or Open Settings attempt occurred while Keyboard Listening is still denied,
+    /// and only while no request is settling.
+    private func isInputMonitoringBypassOfferAvailable(snapshot: PermissionSnapshot) -> Bool {
+        !snapshot.canListenTap
+            && ProcessIdentity.canAdvanceFromInputMonitoring(
+                canListenTap: false,
+                didAttemptRequest: didAttemptInputMonitoringRequest
+            )
+            && !requestInFlight
+    }
+
+    @objc private func continueWithoutInputMonitoringAction() {
+        let snapshot = permissionSnapshotProvider()
+        guard step == .inputMonitoring,
+              isInputMonitoringBypassOfferAvailable(snapshot: snapshot) else {
+            return
+        }
+        DevTypeLog.permission.notice(
+            "[Permission] onboarding advancing past Input Monitoring without a grant (request already attempted)"
+        )
+        autoAdvancePausedStep = nil
+        skippedInputMonitoringAutomatically = false
+        step = Self.nextActionableStep(after: .inputMonitoring, snapshot: snapshot)
+        lastObservedSnapshot = snapshot
+        presentationCoordinator.dismissImmediately()
+        transientHint = nil
+        render()
+        PermissionCoordinator.shared.refresh()
     }
 
     /// The limited-mode deferral (banner + "Open Home (Limited Mode)") is offered on Step 3 only
@@ -1552,7 +1627,9 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
                 relaunchApp()
             }
         case .welcome:
-            break
+            if currentBundleInstallState() == .relocatedAppBundle && showRevealInFinderOnWelcome {
+                revealInFinderHandler(bundleURLProvider())
+            }
         }
     }
 
@@ -1813,6 +1890,71 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         }
         updateSandboxPlaceholder()
         view.window?.makeFirstResponder(sandboxField)
+
+        let snippets = store.loadSnippets()
+        let resolved = MacroRenderer.expand(
+            content: sender.snippet.replacementText,
+            lookup: NestedSnippetResolver(snippets: snippets).lookup
+        )
+        guard resolved.failure == nil, !resolved.needsFillIn else {
+            return
+        }
+        let expected = resolved.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !expected.isEmpty else {
+            return
+        }
+        let plan = InjectionPlanner().plan(
+            snapshot: permissionSnapshotProvider(),
+            isTerminal: false,
+            needsCursorHID: InjectionPlanner.needsCursorHID(
+                cursorOffset: resolved.cursorOffset,
+                totalUTF16Length: resolved.text.utf16.count
+            ),
+            isMultiLine: resolved.text.contains(where: \.isNewline)
+        )
+        if case .refuse = plan {
+            return
+        }
+
+        sandboxField.stringValue = ""
+        view.window?.makeFirstResponder(sandboxField)
+
+        let handleOutcome: (PermissionCoordinator.InjectOutcome) -> Void = { [weak self] outcome in
+            guard let self, self.step == .done else { return }
+            guard outcome.isConfirmedSuccess else { return }
+            let current = self.sandboxField.stringValue
+            if current.contains(expected) {
+                self.checklistStore.markLiveExpansionCompleted(inSetup: true)
+                self.markSandboxVerified()
+            }
+        }
+
+        if let sandboxChipExpansionHandler {
+            sandboxChipExpansionHandler(sender.snippet, resolved, plan, sandboxField, handleOutcome)
+            return
+        }
+
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.step == .done, self.isSandboxLiveListeningActive else { return }
+            self.view.window?.makeFirstResponder(self.sandboxField)
+            TextInjectionPipeline.shared.inject(
+                snippet: sender.snippet,
+                triggerLength: 0,
+                swallowed: .notSwallowed,
+                clipboardOverride: nil,
+                lastEventCharacterCount: 0,
+                plan: plan,
+                preResolvedText: resolved.text,
+                preResolvedCursorOffset: resolved.cursorOffset,
+                preResolvedLiteralRanges: resolved.literalRanges,
+                trailingKeys: resolved.trailingKeys,
+                completion: { outcome in
+                    DispatchQueue.main.async {
+                        handleOutcome(outcome)
+                    }
+                }
+            )
+        }
     }
 
     private func checkSandboxFieldForExpansion() {
@@ -1851,6 +1993,9 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
             return false
         }
         if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            if didVerifySandboxExpansion, primaryButton?.isEnabled == true {
+                primaryButton?.performClick(nil)
+            }
             return true
         }
         return false
@@ -1898,7 +2043,10 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
                 // Only a pane the user could actually reach counts as an attempt: a failed open
                 // must not unlock the step-2 bypass or Limited Mode.
                 self.recordPermissionReviewAttempt(for: kind)
-                self.dragCompanion.show(for: kind, anchorScreen: self.view.window?.screen)
+                self.presentationCoordinator.openSettingsSucceeded(
+                    for: kind,
+                    anchorScreen: self.view.window?.screen
+                )
             }
             let hint = self.openSettingsHint(
                 for: kind,
@@ -1923,13 +2071,124 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         }
     }
 
+    private func isMoveToApplicationsOffered(_ installState: BundleInstallState) -> Bool {
+        AppBundleRelocator.offersMove(installState: installState, bundlePath: bundleURLProvider().path)
+    }
+
+    private func moveToApplicationsAndRelaunch() {
+        guard !isRelocatingBundle else { return }
+        let sourceURL = bundleURLProvider()
+        switch bundleRelocator.plan(forSourceURL: sourceURL) {
+        case let .failure(error):
+            showRevealInFinderOnWelcome = true
+            setTransientHint(relocationErrorMessage(for: error), color: DevTypeTheme.redBright)
+        case let .success(plan):
+            if plan.destinationExists {
+                presentReplaceDestinationAlert(for: plan)
+            } else {
+                executeBundleRelocation(plan: plan, replaceExisting: false)
+            }
+        }
+    }
+
+    private func presentReplaceDestinationAlert(for plan: AppBundleRelocator.Plan) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = loc.s("onboarding.welcome.replaceAlert.title")
+        alert.informativeText = loc.s(
+            "onboarding.welcome.replaceAlert.message",
+            plan.destinationURL.path
+        )
+        alert.addButton(withTitle: loc.s("onboarding.welcome.replaceAlert.confirm"))
+        let cancelButton = alert.addButton(withTitle: loc.s("onboarding.welcome.replaceAlert.cancel"))
+        cancelButton.keyEquivalent = "\u{1b}"
+
+        let handleResponse: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            guard let self else { return }
+            if response == .alertFirstButtonReturn {
+                self.executeBundleRelocation(plan: plan, replaceExisting: true)
+            } else {
+                self.showRevealInFinderOnWelcome = true
+                self.setTransientHint(
+                    self.loc.s("onboarding.welcome.relocateCancelled"),
+                    color: DevTypeTheme.statusOrange
+                )
+            }
+        }
+
+        if let replaceConfirmationPresenter {
+            replaceConfirmationPresenter(view.window, alert, handleResponse)
+        } else if let window = view.window {
+            alert.beginSheetModal(for: window, completionHandler: handleResponse)
+        } else {
+            handleResponse(alert.runModal())
+        }
+    }
+
+    private func executeBundleRelocation(
+        plan: AppBundleRelocator.Plan,
+        replaceExisting: Bool
+    ) {
+        isRelocatingBundle = true
+        transientHint = nil
+        render()
+
+        relocateExecutor(plan, replaceExisting) { [weak self] result in
+            guard let self else { return }
+            self.isRelocatingBundle = false
+            switch result {
+            case let .success(destinationURL):
+                DevTypeLog.app.info(
+                    "[App] onboarding relocated bundle — launching \(DevTypeLog.publicPathMetadata(destinationURL.path), privacy: .public)"
+                )
+                let didRelaunch = self.relaunchURLHandler?(destinationURL)
+                    ?? AppRelauncher.relaunch(bundleURL: destinationURL)
+                if !didRelaunch {
+                    self.showRevealInFinderOnWelcome = true
+                    self.setTransientHint(
+                        self.loc.s("onboarding.welcome.relocateRelaunchFailed", destinationURL.path),
+                        color: DevTypeTheme.redBright
+                    )
+                }
+            case let .failure(error):
+                self.showRevealInFinderOnWelcome = true
+                self.setTransientHint(
+                    self.relocationErrorMessage(for: error),
+                    color: DevTypeTheme.redBright
+                )
+            }
+        }
+    }
+
+    private func relocationErrorMessage(for error: AppBundleRelocator.RelocationError) -> String {
+        switch error {
+        case let .destinationRunning(path):
+            return loc.s("onboarding.welcome.relocateFailed.runningDestination", path)
+        case .noWritableApplicationsDirectory:
+            return loc.s("onboarding.welcome.relocateFailed.noWritableDestination")
+        case let .invalidSourceBundle(path):
+            return loc.s("onboarding.welcome.relocateFailed.generic", path)
+        case let .alreadyInstalledAtPreferredPath(path):
+            return loc.s("onboarding.welcome.relocateFailed.generic", path)
+        case let .destinationExistsRequiresConfirmation(destinationURL):
+            return loc.s("onboarding.welcome.relocateFailed.generic", destinationURL.path)
+        case let .fileOperationFailed(_, reason):
+            return loc.s("onboarding.welcome.relocateFailed.generic", reason)
+        case let .destinationVerificationFailed(path):
+            return loc.s("onboarding.welcome.relocateFailed.generic", path)
+        case let .developmentBundle(path):
+            return loc.s("onboarding.welcome.relocateFailed.generic", path)
+        }
+    }
+
     // MARK: - Testing hooks
 
     var currentStepForTesting: Step { step }
     var isAutoAdvancePausedForTesting: Bool { autoAdvancePausedStep == step }
     var cancelButtonForTesting: NSButton { cancelButton }
     var utilityButtonForTesting: NSButton? { utilityButton }
-    var dragCompanionForTesting: PermissionDragCompanionController { dragCompanion }
+    var dragCompanionForTesting: PermissionDragCompanionController { presentationCoordinator.dragCompanion }
+    var presentationCoordinatorForTesting: PermissionRequestPresentationCoordinator { presentationCoordinator }
     var focusManagerForTesting: WindowFocusManager { focusManager }
     var secondaryButtonForTesting: NSButton? { secondaryButton }
     var primaryButtonForTesting: NSButton? { primaryButton }
@@ -1951,13 +2210,18 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     var sandboxVerifiedBadgeForTesting: NSView { sandboxVerifiedBadge }
     var sandboxInactiveBadgeForTesting: NSView { sandboxInactiveBadge }
     var statusLabelTextForTesting: String { statusLabel.stringValue }
+    var statusLabelColorForTesting: NSColor? { statusLabel.textColor }
+    var anomalyBannerForTesting: NSView { anomalyBanner }
+    var isRelocatingBundleForTesting: Bool { isRelocatingBundle }
     var requestInFlightForTesting: Bool { requestInFlight }
     var limitedModeBannerForTesting: NSView { limitedModeBanner }
     var limitedModeActionButtonForTesting: NSButton { limitedModeActionButton }
     var limitedModeTextForTesting: String { limitedModeLabel.stringValue }
     var didAttemptInputMonitoringRequestForTesting: Bool { didAttemptInputMonitoringRequest }
     var didAttemptAccessibilityRequestForTesting: Bool { didAttemptAccessibilityRequest }
-    var isObservingSystemSettingsActivationForTesting: Bool { systemSettingsActivationObserver != nil }
+    var isObservingSystemSettingsActivationForTesting: Bool {
+        presentationCoordinator.isObservingSystemSettingsActivation
+    }
 
     func openSettingsHintForTesting(
         for kind: PermissionKind,
@@ -1970,7 +2234,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     var isLiveRefreshRunningForTesting: Bool { liveRefresh?.isRunning == true }
 
     func setStepForTesting(_ newStep: Step) {
-        clearDragCompanionTracking()
+        presentationCoordinator.dismissImmediately()
         step = newStep
         autoAdvancePausedStep = nil
         lastObservedSnapshot = permissionSnapshotProvider()
