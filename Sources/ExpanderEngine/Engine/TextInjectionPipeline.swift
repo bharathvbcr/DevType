@@ -1995,14 +1995,14 @@ public final class TextInjectionPipeline {
                         allowHID: false,
                         focus: focus,
                         shouldContinue: canProceed
-                    ) { appliedCursorOffset in
+                    ) { placement in
                         self.finishSucceeded(
                             outcome: .degradedAXOnly,
                             path: "axOnlyRange",
                             context: context,
                             injectedText: textToInject,
-                            undoable: resolved.undoable,
-                            cursorOffset: appliedCursorOffset,
+                            undoable: resolved.undoable && placement.caretKnown,
+                            cursorOffset: placement.offset,
                             completion: completion
                         )
                     }
@@ -2054,15 +2054,15 @@ public final class TextInjectionPipeline {
                 allowHID: true,
                 focus: focus,
                 shouldContinue: canProceed
-            ) { appliedCursorOffset in
+            ) { placement in
                 self.hid.postTrailingKeys(keysToPress, shouldContinue: canProceed)
                 self.finishSucceeded(
                     outcome: .succeeded,
                     path: "axRange",
                     context: context,
                     injectedText: textToInject,
-                    undoable: resolved.undoable,
-                    cursorOffset: appliedCursorOffset,
+                    undoable: resolved.undoable && placement.caretKnown,
+                    cursorOffset: placement.offset,
                     completion: completion
                 )
             }
@@ -2256,15 +2256,15 @@ public final class TextInjectionPipeline {
                             allowHID: true,
                             focus: focus,
                             shouldContinue: canProceedAfterMutation
-                        ) { appliedCursorOffset in
+                        ) { placement in
                             self.hid.postTrailingKeys(keysToPress, shouldContinue: canProceedAfterMutation)
                             self.finishSucceeded(
                                 outcome: .postedUnverified,
                                 path: "unicodeInsert",
                                 context: context,
                                 injectedText: textToInject,
-                                undoable: resolved.undoable,
-                                cursorOffset: appliedCursorOffset,
+                                undoable: resolved.undoable && placement.caretKnown,
+                                cursorOffset: placement.offset,
                                 completion: completion
                             )
                         }
@@ -2322,15 +2322,15 @@ public final class TextInjectionPipeline {
                     allowHID: true,
                     focus: focus,
                     shouldContinue: canProceedAfterMutation
-                ) { appliedCursorOffset in
+                ) { placement in
                     self.hid.postTrailingKeys(keysToPress, shouldContinue: canProceedAfterMutation)
                     self.finishSucceeded(
                         outcome: .succeeded,
                         path: "axDirect",
                         context: context,
                         injectedText: textToInject,
-                        undoable: resolved.undoable,
-                        cursorOffset: appliedCursorOffset,
+                        undoable: resolved.undoable && placement.caretKnown,
+                        cursorOffset: placement.offset,
                         completion: completion
                     )
                 }
@@ -3164,7 +3164,7 @@ public final class TextInjectionPipeline {
             totalUTF16Length: totalUTF16Length,
             trailingKeys: trailingKeys
         )
-        var appliedCursorOffset: Int?
+        var placement = CursorPlacement.atEnd
         let hooks = PostPasteActionCoordinator.Hooks(
             canContinue: { self.canContinue(context) },
             operationIsCurrent: operationCurrent,
@@ -3178,7 +3178,7 @@ public final class TextInjectionPipeline {
                     focus: focus,
                     shouldContinue: shouldContinue
                 ) { applied in
-                    appliedCursorOffset = applied
+                    placement = applied
                     done()
                 }
             },
@@ -3194,8 +3194,8 @@ public final class TextInjectionPipeline {
                     path: path,
                     context: context,
                     injectedText: undoText,
-                    undoable: undoable,
-                    cursorOffset: appliedCursorOffset,
+                    undoable: undoable && placement.caretKnown,
+                    cursorOffset: placement.offset,
                     completion: completion
                 )
             }
@@ -3459,6 +3459,28 @@ public final class TextInjectionPipeline {
         return text.isEmpty ? nil : text
     }
 
+    /// What cursor placement left behind for the undo record.
+    struct CursorPlacement: Equatable {
+        /// The mid-text offset the caret now sits at, or `nil` when it stayed at the end.
+        let offset: Int?
+        /// `false` when a burst of HID arrows stopped partway: the caret is somewhere inside the
+        /// injected text at a position nothing recorded. Undo assumes either the end or `offset`,
+        /// so in an AX-opaque field it would erase the wrong span; no undo point may be written.
+        let caretKnown: Bool
+
+        static let atEnd = CursorPlacement(offset: nil, caretKnown: true)
+        static let lost = CursorPlacement(offset: nil, caretKnown: false)
+        static func placed(_ offset: Int) -> CursorPlacement {
+            CursorPlacement(offset: offset, caretKnown: true)
+        }
+
+        /// The placement a finished arrow burst proves. Pure for tests.
+        static func afterArrowBurst(offset: Int, requested: Int, posted: Int) -> CursorPlacement {
+            if posted >= requested { return .placed(offset) }
+            return posted <= 0 ? .atEnd : .lost
+        }
+    }
+
     private func positionCursorIfNeeded(
         text: String,
         cursorOffset: Int?,
@@ -3466,27 +3488,27 @@ public final class TextInjectionPipeline {
         allowHID: Bool,
         focus: FocusedElementSource,
         shouldContinue: @escaping () -> Bool,
-        completion: @escaping (Int?) -> Void
+        completion: @escaping (CursorPlacement) -> Void
     ) {
         guard shouldContinue(), let offset = cursorOffset, offset >= 0, offset <= totalUTF16Length else {
-            completion(nil)
+            completion(.atEnd)
             return
         }
         let utf16FromEnd = totalUTF16Length - offset
         guard utf16FromEnd > 0 else {
-            completion(nil)
+            completion(.atEnd)
             return
         }
         // Prefer AX caret (works for AX-only Finish-without-Post); HID arrows only when allowed.
         // The AX path is unit-correct: AX ranges and `utf16FromEnd` are both UTF-16 code units.
         if shouldContinue(), environment.isProcessTrusted(),
            ax.attemptAXCaretPosition(utf16OffsetFromEnd: utf16FromEnd, focus: focus) {
-            completion(offset)
+            completion(.placed(offset))
             return
         }
         guard allowHID else {
             // AX caret failed and Post unavailable — accept inject without cursor placement.
-            completion(nil)
+            completion(.atEnd)
             return
         }
         // §1.6: a posted arrow moves one **grapheme cluster**, not one UTF-16 code unit. Posting
@@ -3495,7 +3517,7 @@ public final class TextInjectionPipeline {
         // fallback (Chrome/Electron, the majority path) was ever affected.
         let arrowCount = HIDKeyPoster.leftArrowCount(text: text, utf16OffsetFromEnd: utf16FromEnd)
         guard arrowCount > 0 else {
-            completion(nil)
+            completion(.atEnd)
             return
         }
         // Bounded: an unbounded burst of synthetic arrow keys is not caret placement in a host
@@ -3505,20 +3527,28 @@ public final class TextInjectionPipeline {
             DevTypeLog.inject.notice(
                 "[Inject] cursor placement skipped — needs \(arrowCount, privacy: .public) arrows, over the \(InjectTiming.maxCursorArrowKeys, privacy: .public) cap; text delivered, caret left at end"
             )
-            completion(nil)
+            completion(.atEnd)
             return
         }
         // Fixed settle before HID arrows — best-effort; CGEvent.post success ≠ delivery proof.
         DispatchQueue.main.asyncAfter(deadline: .now() + InjectTiming.preArrowSettleDelay) {
             guard shouldContinue(), self.environment.canPostEvents() else {
-                completion(nil)
+                completion(.atEnd)
                 return
             }
             self.hid.sendLeftArrowsAsync(
                 count: arrowCount,
                 shouldContinue: shouldContinue,
-                completion: {
-                    completion(offset)
+                completion: { posted in
+                    let placement = CursorPlacement.afterArrowBurst(
+                        offset: offset, requested: arrowCount, posted: posted
+                    )
+                    if !placement.caretKnown {
+                        DevTypeLog.inject.notice(
+                            "[Inject] cursor placement incomplete — posted \(posted, privacy: .public)/\(arrowCount, privacy: .public) arrows; no undo point recorded"
+                        )
+                    }
+                    completion(placement)
                 }
             )
         }

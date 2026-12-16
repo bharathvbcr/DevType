@@ -536,13 +536,15 @@ public final class HIDKeyPoster: BackspacePosting {
 
     // MARK: - Left arrows
 
-    public func sendLeftArrows(count: Int, shouldContinue: () -> Bool = { true }) {
-        guard count > 0 else { return }
+    /// Posts up to `count` left-arrow pairs and returns how many were handed to the HID tap.
+    @discardableResult
+    public func sendLeftArrows(count: Int, shouldContinue: () -> Bool = { true }) -> Int {
+        guard count > 0 else { return 0 }
         guard commandEventIO.canPost() else {
             DevTypeLog.inject.error(
                 "[Inject] left-arrow refused — CGPreflightPostEventAccess false at post time count=\(count, privacy: .public)"
             )
-            return
+            return 0
         }
         // §1.2: was a bare `CGEventSource(stateID:)`. Untagged arrows are visible to our own tap.
         let source = makeTaggedEventSource()
@@ -566,16 +568,26 @@ public final class HIDKeyPoster: BackspacePosting {
                 "[Inject] left-arrow CGEvent partial posted=\(posted, privacy: .public)/\(count, privacy: .public)"
             )
         }
+        return posted
     }
 
-    public func sendLeftArrowsAsync(count: Int, shouldContinue: @escaping () -> Bool = { true }, completion: @escaping () -> Void) {
+    /// Posts the arrows, waits for them to settle, then reports how many pairs went out. A
+    /// `shouldContinue` that turned false mid-burst leaves the caret short of where the caller
+    /// asked; only a full count proves the caret moved by `count` clusters.
+    public func sendLeftArrowsAsync(
+        count: Int,
+        shouldContinue: @escaping () -> Bool = { true },
+        completion: @escaping (_ posted: Int) -> Void
+    ) {
         guard count > 0, count <= 4096 else {
-            completion()
+            completion(0)
             return
         }
-        sendLeftArrows(count: count, shouldContinue: shouldContinue)
-        let settle = Double(count) * InjectTiming.arrowPerKeyDelay + InjectTiming.arrowTrailingDelay
-        DispatchQueue.main.asyncAfter(deadline: .now() + settle, execute: completion)
+        let posted = sendLeftArrows(count: count, shouldContinue: shouldContinue)
+        let settle = Double(posted) * InjectTiming.arrowPerKeyDelay + InjectTiming.arrowTrailingDelay
+        DispatchQueue.main.asyncAfter(deadline: .now() + settle) {
+            completion(posted)
+        }
     }
 
     // MARK: - Right arrows

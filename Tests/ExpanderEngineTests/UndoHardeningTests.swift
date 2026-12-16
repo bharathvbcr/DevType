@@ -425,4 +425,23 @@ final class UndoHardeningTests: XCTestCase {
         )
         XCTAssertFalse(ExpansionUndoPolicy.imageUndoPointAllowed(outcome: .failedSilent))
     }
+
+    // MARK: - Cursor placement after an arrow burst
+
+    func testAPartialArrowBurstLeavesNoUndoPoint() {
+        XCTAssertEqual(
+            TextInjectionPipeline.CursorPlacement.afterArrowBurst(offset: 5, requested: 5, posted: 5),
+            .placed(5)
+        )
+        // Nothing posted: the caret stayed at the end of the injected text.
+        XCTAssertEqual(
+            TextInjectionPipeline.CursorPlacement.afterArrowBurst(offset: 5, requested: 5, posted: 0),
+            .atEnd
+        )
+        // Stopped partway: the caret is at an unrecorded mid-text position.
+        let partial = TextInjectionPipeline.CursorPlacement.afterArrowBurst(offset: 5, requested: 5, posted: 2)
+        XCTAssertEqual(partial, .lost)
+        XCTAssertFalse(partial.caretKnown)
+        XCTAssertNil(partial.offset)
+    }
 }
