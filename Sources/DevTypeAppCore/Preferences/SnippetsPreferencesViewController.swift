@@ -51,6 +51,9 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     private var resolveConflictsButton: CapsuleButton?
     private var activeRelocationToken: SnippetStore.RelocationCancellationToken?
     private var relocationProgressSheet: RelocationProgressSheet?
+    #if DEBUG
+    var relocationSecretSyncUnlockHandlerForTesting: ((URL) -> Void)?
+    #endif
     private let libraryPathLabel = DevTypeTheme.makeLabel(
         "",
         style: .micro, family: .monospaced,
@@ -756,7 +759,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
 
     /// Always names the backup on success: a relocation the user cannot undo by hand is one
     /// they have to trust blindly, and the store already wrote the copy that makes it undoable.
-    private func reportRelocation(_ result: SnippetStore.RelocationResult) {
+    internal func reportRelocation(_ result: SnippetStore.RelocationResult) {
         refreshLibraryLocation()
         LibraryHealthMonitor.shared.refresh()
         NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
@@ -774,6 +777,25 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
             // with no local backup, for one.
             if let note = result.message {
                 message += "\n\n" + note
+            }
+            if result.hasLockedSecretSyncVault,
+               let packageURL = LibraryPackage.packageURL(forLibraryFile: result.activeLocation)
+                ?? store.activePackageURL {
+                message += "\n\n" + loc.s("prefs.snippets.library.done.secretSyncVaultLocked")
+                DevTypeAlert.present(
+                    title: loc.s("prefs.snippets.library.done.title"),
+                    message: message,
+                    style: .informational,
+                    buttons: [
+                        loc.s("secrets.syncVault.unlockButton"),
+                        loc.s("common.notNow")
+                    ],
+                    window: view.window
+                ) { [weak self] index in
+                    guard index == 0, let self else { return }
+                    self.launchRelocationSecretSyncUnlock(in: packageURL)
+                }
+                return
             }
             DevTypeAlert.info(
                 title: loc.s("prefs.snippets.library.done.title"),
@@ -797,6 +819,24 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
             message: localizedFailureMessage(for: result),
             window: view.window
         )
+    }
+
+    private func launchRelocationSecretSyncUnlock(in packageURL: URL) {
+        #if DEBUG
+        if let handler = relocationSecretSyncUnlockHandlerForTesting {
+            handler(packageURL)
+            return
+        }
+        #endif
+        SecretSyncVaultFlow.beginEnableOrUnlock(
+            in: packageURL,
+            from: view.window,
+            store: store,
+            gate: biometricGate,
+            loc: loc
+        ) { [weak self] in
+            self?.refreshSecretSyncControls()
+        }
     }
 
     private func localizedFailureMessage(for result: SnippetStore.RelocationResult) -> String {

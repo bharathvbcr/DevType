@@ -268,6 +268,26 @@ public final class SecretStore {
         return resolved
     }
 
+    /// Persists a secret deletion tombstone encrypted inside the local archive under the device
+    /// master key. Returns `false` (leaving any protected archive untouched) when the master key
+    /// is missing or mismatched or the archive is unavailable.
+    @discardableResult
+    public func recordSyncTombstone(id: UUID, deletedAt: Date = Date()) -> Bool {
+        backing.recordSyncTombstone(id: id, deletedAt: deletedAt)
+    }
+
+    /// Loads pending encrypted secret deletion tombstones from the local archive.
+    public func loadSyncTombstones() -> [UUID: Date] {
+        backing.loadSyncTombstones()
+    }
+
+    /// Removes flushed deletion tombstones from the local archive after they have been durably
+    /// written to `secrets.syncvault`.
+    @discardableResult
+    public func pruneSyncTombstones(ids: Set<UUID>) -> Bool {
+        backing.pruneSyncTombstones(ids: ids)
+    }
+
     /// Protects a secret staged before its snippet-library write. Protection acquisition is
     /// serialized with purge candidate selection and deletion, closing both orderings of the
     /// race: a sweep either finishes before staging starts or observes the protected ID.
@@ -480,6 +500,12 @@ public protocol SecretBackingStore: AnyObject {
     func enableVaultSync() -> VaultSyncMigrationResult
     /// Opt out of iCloud Keychain master-key sync, keeping local Keychain storage.
     func disableVaultSync() -> Bool
+    /// Persists a deletion tombstone sealed under the device master key.
+    func recordSyncTombstone(id: UUID, deletedAt: Date) -> Bool
+    /// Loads pending deletion tombstones from the local archive.
+    func loadSyncTombstones() -> [UUID: Date]
+    /// Prunes flushed deletion tombstones from the local archive.
+    func pruneSyncTombstones(ids: Set<UUID>) -> Bool
 }
 
 extension SecretBackingStore {
@@ -530,6 +556,9 @@ extension SecretBackingStore {
     public func deleteQuarantinedArchive(named fileName: String) -> Bool { false }
     public func addQuarantineListener(_ listener: @escaping (QuarantinedVaultArchive) -> Void) -> UUID { UUID() }
     public func removeQuarantineListener(_ token: UUID) {}
+    public func recordSyncTombstone(id: UUID, deletedAt: Date) -> Bool { false }
+    public func loadSyncTombstones() -> [UUID: Date] { [:] }
+    public func pruneSyncTombstones(ids: Set<UUID>) -> Bool { true }
 }
 
 /// Value-free metadata describing a quarantined `secrets.enc.unreadable*` archive copy on disk.
@@ -1486,17 +1515,20 @@ public enum EncryptedSecretArchive {
         public let version: Int
         public var keyFingerprint: String?
         public var entries: [String: Entry]
+        public var syncTombstones: String?
 
         public var blobs: [String: String] { entries.mapValues(\.blob) }
 
         public init(
             version: Int = EncryptedSecretArchive.version,
             keyFingerprint: String? = nil,
-            entries: [String: Entry] = [:]
+            entries: [String: Entry] = [:],
+            syncTombstones: String? = nil
         ) {
             self.version = version
             self.keyFingerprint = keyFingerprint
             self.entries = entries
+            self.syncTombstones = syncTombstones
         }
     }
 
@@ -1511,6 +1543,7 @@ public enum EncryptedSecretArchive {
         let keyFingerprint: String?
         let entries: [String: String]
         let entryRevisions: [String: TimeInterval]?
+        let syncTombstones: String?
     }
 
     /// Non-reversible SHA-256 hex fingerprint binding an archive to a single master key identity.
@@ -1538,6 +1571,35 @@ public enum EncryptedSecretArchive {
         return String(data: plain, encoding: .utf8)
     }
 
+    /// Seals pending secret sync deletion tombstones (`UUID -> Date`) into one AES-GCM blob so
+    /// neither deleted secret UUIDs nor deletion timestamps appear in plaintext on disk.
+    public static func sealSyncTombstones(_ tombstones: [UUID: Date], key: SymmetricKey) -> String? {
+        let raw = Dictionary(
+            uniqueKeysWithValues: tombstones.map { ($0.key.uuidString, $0.value.timeIntervalSince1970) }
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(raw),
+              let json = String(data: data, encoding: .utf8) else { return nil }
+        return seal(json, key: key)
+    }
+
+    /// Opens an AES-GCM sealed sync tombstone map. Returns `nil` on tamper, wrong key, or malformed payload.
+    public static func openSyncTombstones(_ blob: String, key: SymmetricKey) -> [UUID: Date]? {
+        guard let json = open(blob, key: key),
+              let data = json.data(using: .utf8),
+              let raw = try? JSONDecoder().decode([String: TimeInterval].self, from: data) else {
+            return nil
+        }
+        var decoded: [UUID: Date] = [:]
+        decoded.reserveCapacity(raw.count)
+        for (idString, timestamp) in raw {
+            guard let id = UUID(uuidString: idString), timestamp.isFinite else { return nil }
+            decoded[id] = Date(timeIntervalSince1970: timestamp)
+        }
+        return decoded
+    }
+
     /// Deterministic encoding (sorted keys) so an unchanged archive is byte-identical. Writes
     /// version 2 when the document carries a key fingerprint, version 1 when it does not.
     public static func encodeDocument(_ document: Document) -> Data? {
@@ -1545,11 +1607,13 @@ public enum EncryptedSecretArchive {
         encoder.outputFormatting = [.sortedKeys]
         let fingerprint = document.keyFingerprint.flatMap { $0.isEmpty ? nil : $0 }
         let revisions = document.entries.mapValues(\.updatedAt)
+        let tombstones = document.syncTombstones.flatMap { $0.isEmpty ? nil : $0 }
         let payload = Payload(
             version: fingerprint == nil ? legacyVersion : version,
             keyFingerprint: fingerprint,
             entries: document.entries.mapValues(\.blob),
-            entryRevisions: revisions.values.allSatisfy({ $0 == 0 }) ? nil : revisions
+            entryRevisions: revisions.values.allSatisfy({ $0 == 0 }) ? nil : revisions,
+            syncTombstones: tombstones
         )
         return try? encoder.encode(payload)
     }
@@ -1571,12 +1635,23 @@ public enum EncryptedSecretArchive {
         let entries = Dictionary(uniqueKeysWithValues: payload.entries.map { account, blob in
             (account, Entry(blob: blob, updatedAt: payload.entryRevisions?[account] ?? 0))
         })
+        let tombstones = payload.syncTombstones.flatMap { $0.isEmpty ? nil : $0 }
         switch payload.version {
         case legacyVersion:
-            return Document(version: payload.version, keyFingerprint: nil, entries: entries)
+            return Document(
+                version: payload.version,
+                keyFingerprint: nil,
+                entries: entries,
+                syncTombstones: tombstones
+            )
         case version:
             guard let fingerprint = payload.keyFingerprint, !fingerprint.isEmpty else { return nil }
-            return Document(version: payload.version, keyFingerprint: fingerprint, entries: entries)
+            return Document(
+                version: payload.version,
+                keyFingerprint: fingerprint,
+                entries: entries,
+                syncTombstones: tombstones
+            )
         default:
             return nil
         }
@@ -1599,7 +1674,12 @@ public enum EncryptedSecretArchive {
             if let ours = merged[account], ours.updatedAt >= theirs.updatedAt { continue }
             merged[account] = theirs
         }
-        return .merged(Document(version: local.version, keyFingerprint: local.keyFingerprint, entries: merged))
+        return .merged(Document(
+            version: local.version,
+            keyFingerprint: local.keyFingerprint,
+            entries: merged,
+            syncTombstones: local.syncTombstones ?? remote.syncTombstones
+        ))
     }
 }
 
@@ -1685,7 +1765,9 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
         var hasProtectedKeyEpoch: Bool {
             switch self {
             case .entries(let document):
-                return !document.entries.isEmpty || document.keyFingerprint != nil
+                return !document.entries.isEmpty
+                    || document.keyFingerprint != nil
+                    || document.syncTombstones != nil
             case .unreadable, .unavailable:
                 return true
             case .missing:
@@ -2008,13 +2090,28 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
     }
 
     /// Atomic publication with owner-only permissions established before any content is written.
-    private func saveArchive(_ entries: [String: EncryptedSecretArchive.Entry]) -> Bool {
-        saveArchive(entries, keyFingerprint: cachedKey.map(EncryptedSecretArchive.keyFingerprint(for:)))
+    private func saveArchive(
+        _ entries: [String: EncryptedSecretArchive.Entry],
+        syncTombstones: String? = nil
+    ) -> Bool {
+        saveArchive(
+            entries,
+            keyFingerprint: cachedKey.map(EncryptedSecretArchive.keyFingerprint(for:)),
+            syncTombstones: syncTombstones
+        )
     }
 
-    private func saveArchive(_ entries: [String: EncryptedSecretArchive.Entry], keyFingerprint: String?) -> Bool {
+    private func saveArchive(
+        _ entries: [String: EncryptedSecretArchive.Entry],
+        keyFingerprint: String?,
+        syncTombstones: String? = nil
+    ) -> Bool {
         guard let data = EncryptedSecretArchive.encodeDocument(
-                EncryptedSecretArchive.Document(keyFingerprint: keyFingerprint, entries: entries)
+                EncryptedSecretArchive.Document(
+                    keyFingerprint: keyFingerprint,
+                    entries: entries,
+                    syncTombstones: syncTombstones
+                )
               ),
               data.count <= Self.maximumArchiveBytes else { return false }
         let directory = fileURL.deletingLastPathComponent()
@@ -2232,11 +2329,14 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
         if let fingerprint = archive.keyFingerprint {
             return fingerprint == EncryptedSecretArchive.keyFingerprint(for: key)
         }
-        guard let sampleKey = archive.entries.keys.sorted().first,
-              let sampleBlob = archive.entries[sampleKey]?.blob else {
-            return true
+        if let sampleKey = archive.entries.keys.sorted().first,
+           let sampleBlob = archive.entries[sampleKey]?.blob {
+            return EncryptedSecretArchive.open(sampleBlob, key: key) != nil
         }
-        return EncryptedSecretArchive.open(sampleBlob, key: key) != nil
+        if let syncTombstones = archive.syncTombstones {
+            return EncryptedSecretArchive.openSyncTombstones(syncTombstones, key: key) != nil
+        }
+        return true
     }
 
     // MARK: Dual-tier master key (#249: iCloud Data Protection Keychain, opt-in)
@@ -2297,7 +2397,7 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
         // holds sealed entries or carries a prior key-epoch fingerprint. Minting here would
         // orphan existing entries and mask key loss as "master key: present".
         if case .entries(let existing) = loadArchive(),
-           !existing.entries.isEmpty || existing.keyFingerprint != nil {
+           !existing.entries.isEmpty || existing.keyFingerprint != nil || existing.syncTombstones != nil {
             diagnostics.note("master key missing beside existing archive — refusing to mint replacement")
             return nil
         }
@@ -2363,11 +2463,12 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
                 // When the master key is completely absent beside an existing archive, preserve
                 // `secrets.enc` untouched so orphaned entries are never modified or mixed.
                 let preserveArchive = existingArchive.map {
-                    (!$0.entries.isEmpty || $0.keyFingerprint != nil) && !hasAnyMasterKeyItem()
+                    (!$0.entries.isEmpty || $0.keyFingerprint != nil || $0.syncTombstones != nil) && !hasAnyMasterKeyItem()
                 } ?? false
                 return tierFallbackSet(
                     value, account: account, entries: entries,
                     preservingFingerprint: existingArchive?.keyFingerprint,
+                    preservingSyncTombstones: existingArchive?.syncTombstones,
                     preserveArchive: preserveArchive
                 )
             }
@@ -2376,6 +2477,7 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
                 return tierFallbackSet(
                     value, account: account, entries: entries,
                     preservingFingerprint: existingArchive.keyFingerprint,
+                    preservingSyncTombstones: existingArchive.syncTombstones,
                     preserveArchive: true
                 )
             }
@@ -2384,15 +2486,17 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
                 return tierFallbackSet(
                     value, account: account, entries: entries,
                     preservingFingerprint: existingArchive?.keyFingerprint,
+                    preservingSyncTombstones: existingArchive?.syncTombstones,
                     preserveArchive: false
                 )
             }
             entries[account] = EncryptedSecretArchive.Entry(blob: blob, updatedAt: entryRevisionClock())
-            guard saveArchive(entries),
+            guard saveArchive(entries, syncTombstones: existingArchive?.syncTombstones),
                   verifiedOnDisk(account: account, expecting: value, key: key) else {
                 return tierFallbackSet(
                     value, account: account, entries: entries,
                     preservingFingerprint: existingArchive?.keyFingerprint,
+                    preservingSyncTombstones: existingArchive?.syncTombstones,
                     preserveArchive: false
                 )
             }
@@ -2413,6 +2517,7 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
         account: String,
         entries: [String: EncryptedSecretArchive.Entry],
         preservingFingerprint: String?,
+        preservingSyncTombstones: String?,
         preserveArchive: Bool
     ) -> OSStatus {
         let status = tier.set(value, account: account)
@@ -2420,7 +2525,7 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
             var pruned = entries
             pruned.removeValue(forKey: account)
             let fingerprint = preservingFingerprint ?? cachedKey.map(EncryptedSecretArchive.keyFingerprint(for:))
-            if !saveArchive(pruned, keyFingerprint: fingerprint) {
+            if !saveArchive(pruned, keyFingerprint: fingerprint, syncTombstones: preservingSyncTombstones) {
                 diagnostics.note("stale archive entry could not be evicted", account: account)
                 return errSecIO
             }
@@ -2507,7 +2612,11 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
                     archiveHadEntry = true
                     let fingerprint = existing.keyFingerprint
                         ?? cachedKey.map(EncryptedSecretArchive.keyFingerprint(for:))
-                    guard saveArchive(entries, keyFingerprint: fingerprint) else { return errSecIO }
+                    guard saveArchive(
+                        entries,
+                        keyFingerprint: fingerprint,
+                        syncTombstones: existing.syncTombstones
+                    ) else { return errSecIO }
                 }
             case .missing:
                 break
@@ -2569,7 +2678,7 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
         guard let blob = EncryptedSecretArchive.seal(value, key: key),
               EncryptedSecretArchive.open(blob, key: key) == value else { return false }
         entries[account] = EncryptedSecretArchive.Entry(blob: blob, updatedAt: entryRevisionClock())
-        guard saveArchive(entries),
+        guard saveArchive(entries, syncTombstones: existingArchive?.syncTombstones),
               verifiedOnDisk(account: account, expecting: value, key: key) else { return false }
         diagnostics.note("consolidated into archive", account: account)
         _ = tier.delete(account: account)
@@ -2707,7 +2816,9 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
         case .unreadable, .unavailable:
             return .unreadableArchive
         case .entries(let document):
-            if document.entries.isEmpty && document.keyFingerprint == nil { return .empty }
+            if document.entries.isEmpty && document.keyFingerprint == nil && document.syncTombstones == nil {
+                return .empty
+            }
             if case .vaultKeyMismatch = snapshot.health { return .keyFingerprintMismatch }
             guard snapshot.activeKey != nil else { return .missingKeyWithSealedEntries }
             return document.keyFingerprint == nil ? .legacyUntagged : .matched
@@ -2844,11 +2955,124 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
                 diagnostics.note("archive conflict merge refused — key fingerprint mismatch")
                 return false
             }
-            guard saveArchive(merged.entries, keyFingerprint: EncryptedSecretArchive.keyFingerprint(for: key)) else {
+            guard saveArchive(
+                merged.entries,
+                keyFingerprint: EncryptedSecretArchive.keyFingerprint(for: key),
+                syncTombstones: merged.syncTombstones
+            ) else {
                 return false
             }
             diagnostics.note("archive conflict merge applied")
             return true
+        } ?? false
+    }
+
+    // MARK: Encrypted Sync Tombstones
+
+    public func recordSyncTombstone(id: UUID, deletedAt: Date) -> Bool {
+        withArchiveLock {
+            lock.lock(); defer { lock.unlock() }
+            var existingArchive: EncryptedSecretArchive.Document?
+            let entries: [String: EncryptedSecretArchive.Entry]
+            switch loadArchive() {
+            case .entries(let existing):
+                existingArchive = existing
+                entries = existing.entries
+            case .missing:
+                entries = [:]
+            case .unreadable, .unavailable:
+                diagnostics.note("sync tombstone write refused — archive unreadable")
+                return false
+            }
+
+            guard let key = masterKey(createIfNeeded: true) else {
+                diagnostics.note("sync tombstone write skipped — master key unavailable")
+                return false
+            }
+            if let existingArchive, !keyMatchesArchive(key, existingArchive) {
+                diagnostics.note("master key fingerprint mismatch — refusing to write sync tombstone into archive")
+                return false
+            }
+
+            var tombstones: [UUID: Date]
+            if let existingBlob = existingArchive?.syncTombstones {
+                guard let opened = EncryptedSecretArchive.openSyncTombstones(existingBlob, key: key) else {
+                    diagnostics.note("sync tombstone write refused — existing tombstones unreadable")
+                    return false
+                }
+                tombstones = opened
+            } else {
+                tombstones = [:]
+            }
+
+            if let previous = tombstones[id], previous >= deletedAt {
+                return true
+            }
+            tombstones[id] = deletedAt
+
+            guard let sealed = EncryptedSecretArchive.sealSyncTombstones(tombstones, key: key),
+                  EncryptedSecretArchive.openSyncTombstones(sealed, key: key)?[id] != nil else {
+                diagnostics.note("sync tombstone seal failed")
+                return false
+            }
+            let fingerprint = EncryptedSecretArchive.keyFingerprint(for: key)
+            return saveArchive(entries, keyFingerprint: fingerprint, syncTombstones: sealed)
+        } ?? false
+    }
+
+    public func loadSyncTombstones() -> [UUID: Date] {
+        withArchiveLock {
+            lock.lock(); defer { lock.unlock() }
+            guard case .entries(let existing) = loadArchive(),
+                  let blob = existing.syncTombstones else {
+                return [:]
+            }
+            guard let key = masterKey(createIfNeeded: false),
+                  keyMatchesArchive(key, existing) else {
+                return [:]
+            }
+            return EncryptedSecretArchive.openSyncTombstones(blob, key: key) ?? [:]
+        } ?? [:]
+    }
+
+    public func pruneSyncTombstones(ids: Set<UUID>) -> Bool {
+        guard !ids.isEmpty else { return true }
+        return withArchiveLock {
+            lock.lock(); defer { lock.unlock() }
+            let existing: EncryptedSecretArchive.Document
+            switch loadArchive() {
+            case .entries(let document):
+                existing = document
+            case .missing:
+                return true
+            case .unreadable, .unavailable:
+                return false
+            }
+
+            guard let blob = existing.syncTombstones else { return true }
+            guard let key = masterKey(createIfNeeded: false),
+                  keyMatchesArchive(key, existing),
+                  var tombstones = EncryptedSecretArchive.openSyncTombstones(blob, key: key) else {
+                return false
+            }
+
+            var removedAny = false
+            for id in ids where tombstones.removeValue(forKey: id) != nil {
+                removedAny = true
+            }
+            guard removedAny else { return true }
+
+            let updatedBlob: String?
+            if tombstones.isEmpty {
+                updatedBlob = nil
+            } else {
+                guard let sealed = EncryptedSecretArchive.sealSyncTombstones(tombstones, key: key) else {
+                    return false
+                }
+                updatedBlob = sealed
+            }
+            let fingerprint = EncryptedSecretArchive.keyFingerprint(for: key)
+            return saveArchive(existing.entries, keyFingerprint: fingerprint, syncTombstones: updatedBlob)
         } ?? false
     }
 
@@ -2990,6 +3214,7 @@ public final class ConsolidatedSecretBackingStore: SecretBackingStore {
 /// In-memory double for tests. Never used by the app.
 public final class InMemorySecretBackingStore: SecretBackingStore {
     private var storage: [String: String] = [:]
+    private var syncTombstones: [UUID: Date] = [:]
     private let lock = NSRecursiveLock()
     /// Forced failure for the error paths, which are otherwise unreachable without a keychain.
     public var forcedStatus: OSStatus?
@@ -3035,6 +3260,29 @@ public final class InMemorySecretBackingStore: SecretBackingStore {
     public func accounts() -> Set<String> {
         lock.lock(); defer { lock.unlock() }
         return Set(storage.keys)
+    }
+
+    public func recordSyncTombstone(id: UUID, deletedAt: Date) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if let existing = syncTombstones[id], existing >= deletedAt {
+            return true
+        }
+        syncTombstones[id] = deletedAt
+        return true
+    }
+
+    public func loadSyncTombstones() -> [UUID: Date] {
+        lock.lock(); defer { lock.unlock() }
+        return syncTombstones
+    }
+
+    public func pruneSyncTombstones(ids: Set<UUID>) -> Bool {
+        guard !ids.isEmpty else { return true }
+        lock.lock(); defer { lock.unlock() }
+        for id in ids {
+            syncTombstones.removeValue(forKey: id)
+        }
+        return true
     }
 }
 

@@ -622,6 +622,7 @@ public final class SnippetStore {
         public let activeLocation: URL
         public let failureKind: RelocationFailureKind?
         public let imageMigration: ImageAttachmentStore.ImageMigrationResult?
+        public let hasLockedSecretSyncVault: Bool
 
         public init(
             success: Bool,
@@ -629,7 +630,8 @@ public final class SnippetStore {
             message: String?,
             activeLocation: URL,
             failureKind: RelocationFailureKind? = nil,
-            imageMigration: ImageAttachmentStore.ImageMigrationResult? = nil
+            imageMigration: ImageAttachmentStore.ImageMigrationResult? = nil,
+            hasLockedSecretSyncVault: Bool = false
         ) {
             self.success = success
             self.backupURL = backupURL
@@ -637,6 +639,7 @@ public final class SnippetStore {
             self.activeLocation = activeLocation
             self.failureKind = failureKind
             self.imageMigration = imageMigration
+            self.hasLockedSecretSyncVault = hasLockedSecretSyncVault
         }
     }
 
