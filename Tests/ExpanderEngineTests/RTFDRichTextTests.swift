@@ -427,6 +427,40 @@ final class RTFDRichTextTests: XCTestCase {
         ))
     }
 
+    func testMigrationSkipsAnInvalidOrEvictedOrphanButStillRequiresReferencedPackages() throws {
+        let sourceDir = try makeTempDir("migrate-orphan-src")
+        let destDir = try makeTempDir("migrate-orphan-dst")
+        let store = RichTextDocumentStore(directory: sourceDir)
+        let png = try makePNGData()
+        let livePath = try store.save(attributedString: makeStyledDocumentWithAttachment(
+            prefix: "Live", suffix: "", pngData: png
+        ))
+        // A broken orphan (no TXT.rtf) and an evicted orphan nothing references.
+        try FileManager.default.createDirectory(
+            at: sourceDir.appendingPathComponent("broken-orphan.rtfd"),
+            withIntermediateDirectories: true
+        )
+        try Data("junk".utf8).write(to: sourceDir.appendingPathComponent("broken-orphan.rtfd/junk.bin"))
+        try Data("stub".utf8).write(to: sourceDir.appendingPathComponent(".evicted-orphan.rtfd.icloud"))
+
+        let staged = store.stagePackageMigrationWithRollback(
+            from: sourceDir,
+            to: destDir,
+            referencedPackageNames: [livePath]
+        )
+        XCTAssertTrue(staged.result.succeeded, "orphans must not block moving the library")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: destDir.appendingPathComponent(livePath).path))
+
+        // The same broken package fails the move when the library still uses it.
+        let destDir2 = try makeTempDir("migrate-orphan-dst2")
+        let required = store.stagePackageMigrationWithRollback(
+            from: sourceDir,
+            to: destDir2,
+            referencedPackageNames: [livePath, "broken-orphan.rtfd"]
+        )
+        XCTAssertFalse(required.result.succeeded)
+    }
+
     // MARK: - RTFDRichTextCompiler Macro & Fill-in Substitution
 
     func testCompilerResolvesMacrosAndFillInsAroundAttachmentsPreservingStyles() throws {

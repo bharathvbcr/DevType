@@ -252,11 +252,17 @@ public final class RichTextDocumentStore {
         stagePackageMigrationWithRollback(from: source, to: target).result
     }
 
+    /// `referencedPackageNames` names the packages the library being moved still uses. Those must
+    /// all arrive or the move fails closed. Any other package (an orphan a backup may still name)
+    /// is copied when it can be, but an evicted or invalid one is skipped and logged instead of
+    /// blocking the move. `nil` treats every package as referenced.
     func stagePackageMigrationWithRollback(
         from source: URL,
         to target: URL,
+        referencedPackageNames: Set<String>? = nil,
         copyItem: ((URL, URL) throws -> Void)? = nil
     ) -> (result: PackageMigrationResult, rollback: () -> Void) {
+        let isRequired: (String) -> Bool = { name in referencedPackageNames?.contains(name) ?? true }
         let performCopy: (URL, URL) throws -> Void = copyItem ?? { src, dst in
             try FileManager.default.copyItem(at: src, to: dst)
         }
@@ -268,7 +274,9 @@ public final class RichTextDocumentStore {
             return (PackageMigrationResult(), {})
         }
 
-        let evicted = evictedPackageURLs(in: source)
+        let allEvicted = evictedPackageURLs(in: source)
+        let evicted = allEvicted.filter { isRequired(Self.packageName(containing: $0, in: source)) }
+        let skippedEvicted = Set(allEvicted.map { Self.packageName(containing: $0, in: source) })
         if !evicted.isEmpty {
             return (
                 PackageMigrationResult(
@@ -329,12 +337,20 @@ public final class RichTextDocumentStore {
                 skippedExisting += 1
                 continue
             }
+            if skippedEvicted.contains(name) {
+                DevTypeLog.store.notice("[Store] Skipped an unreferenced RTFD package still in iCloud during migration")
+                continue
+            }
             // Refuse symlinks or unsafe wrappers before copying across libraries.
             do {
                 _ = try Self.readValidatedEntries(fromPackageAt: sourcePackage)
                 try performCopy(sourcePackage, destination)
                 copied += 1
                 newlyCopiedURLs.append(destination)
+            } catch where !isRequired(name) {
+                DevTypeLog.store.error(
+                    "[Store] Skipped an unreferenced RTFD package that could not be migrated \(DevTypeLog.errorMetadata(error), privacy: .public)"
+                )
             } catch {
                 failedCount += 1
                 failedFiles.append(name)
@@ -368,6 +384,19 @@ public final class RichTextDocumentStore {
             return (result, {})
         }
         return (result, rollback)
+    }
+
+    /// The top-level `.rtfd` package name that `url` (a package or a member inside one) belongs to.
+    static func packageName(containing url: URL, in directory: URL) -> String {
+        let base = directory.standardizedFileURL.pathComponents
+        let parts = url.standardizedFileURL.pathComponents
+        guard parts.count > base.count, Array(parts.prefix(base.count)) == base else { return url.lastPathComponent }
+        return parts[base.count]
+    }
+
+    /// Package names the given library references, for `stagePackageMigrationWithRollback`.
+    public static func referencedPackageNames(in groups: [SnippetGroup]) -> Set<String> {
+        Set(groups.flatMap(\.snippets).map(\.rtfdPath).filter { !$0.isEmpty }.map { ($0 as NSString).lastPathComponent })
     }
 
     // MARK: - iCloud Eviction & Prefetch

@@ -929,7 +929,12 @@ extension SnippetStore {
 
         let stagedRTFD = richTextStore.stagePackageMigrationWithRollback(
             from: sourceRichTextDir,
-            to: targetRichTextDir
+            to: targetRichTextDir,
+            referencedPackageNames: RichTextDocumentStore.referencedPackageNames(in: materializedGroups ?? {
+                lock.lock()
+                defer { lock.unlock() }
+                return _cachedGroups ?? loadGroupsUnlocked()
+            }())
         )
         let rtfdResult = stagedRTFD.result
         let rollbackRTFD = stagedRTFD.rollback

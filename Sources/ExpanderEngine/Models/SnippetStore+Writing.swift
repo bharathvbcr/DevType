@@ -497,7 +497,8 @@ extension SnippetStore {
             // 2b. Stage RTFD package copies with rollback protection before switching.
             let stagedRTFD = richTextStore.stagePackageMigrationWithRollback(
                 from: sourceLocation.richTextDirectory,
-                to: targetLocation.richTextDirectory
+                to: targetLocation.richTextDirectory,
+                referencedPackageNames: RichTextDocumentStore.referencedPackageNames(in: loadGroups())
             )
             let rtfdResult = stagedRTFD.result
             let rollbackRTFD = stagedRTFD.rollback
