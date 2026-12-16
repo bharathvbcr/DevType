@@ -84,6 +84,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var paletteAIGeneration: UInt64 = 0
     /// The speech trigger whose focus wait / selection read may still act. Main-thread only.
     var speechSelectionGeneration: UInt64 = 0
+    /// The inline-search selection expansion whose focus wait / brokered read may still act. Main-thread only.
+    var searchSelectionGeneration: UInt64 = 0
     /// Speech playback controller shared across global hotkey and Command Palette triggers.
     var speechController: SpeechPlaybackControlling = VoiceSpeechController.shared
     /// Registration that mirrors `speechController` playback into the menu-bar speaking status.
@@ -96,6 +98,12 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var speakSelectionReader: (@escaping (SelectionReader.Outcome) -> Void) -> Void = { completion in
         SelectionReader.readSelectionForExplicitUserAction(completion: completion)
     }
+
+    /// Selection reader closure used by Inline Search selection-macro fallback in weak-AX apps (injectable for tests).
+    var searchSelectionReader: (@escaping (SelectionReader.Outcome) -> Void) -> Void = { completion in
+        SelectionReader.readSelectionForExplicitUserAction(completion: completion)
+    }
+
     /// Whether the Voice HUD is on screen (injectable for tests); gates the Focus Voice HUD menu item.
     var voiceHUDIsVisible: () -> Bool = { VoiceHUDPanel.shared.isVisible }
     /// Gives the Voice HUD explicit keyboard focus (injectable for tests).

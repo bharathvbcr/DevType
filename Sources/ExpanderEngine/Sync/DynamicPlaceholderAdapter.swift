@@ -50,6 +50,7 @@ public enum DynamicPlaceholderAdapter {
     public enum PlaceholderNodeKind: Equatable, Sendable {
         case cursor
         case clipboard(modifier: ClipboardModifier?)
+        case selection(modifier: ClipboardModifier?)
         case date(format: String?, offset: String?)
         case time(format: String?, offset: String?)
         case datetime(format: String?, offset: String?)
@@ -267,6 +268,14 @@ public enum DynamicPlaceholderAdapter {
 
         case "clipboard":
             return parseClipboard(
+                remainder: remainder,
+                rawToken: rawToken,
+                span: span,
+                dialect: dialect
+            )
+
+        case "selection":
+            return parseSelection(
                 remainder: remainder,
                 rawToken: rawToken,
                 span: span,
@@ -520,6 +529,84 @@ public enum DynamicPlaceholderAdapter {
         case .kebabcase: return "{{kebab:{{clipboard}}}}"
         case .pascalcase: return "{{pascal:{{clipboard}}}}"
         case .raw: return "{{clipboard}}"
+        }
+    }
+
+    // MARK: - Selection
+
+    private static func parseSelection(
+        remainder: String,
+        rawToken: String,
+        span: SourceSpan,
+        dialect: PlaceholderDialect
+    ) -> PlaceholderNode {
+        let trimmed = remainder.trimmingCharacters(in: .whitespaces)
+        if trimmed.isEmpty {
+            return PlaceholderNode(
+                rawToken: rawToken,
+                span: span,
+                kind: .selection(modifier: nil),
+                replacement: "{{selection}}",
+                confidence: .exact
+            )
+        }
+
+        // Colon modifier syntax (e.g. `{selection:uppercase}`, `{selection:raw}`)
+        if trimmed.hasPrefix(":") {
+            let spec = String(trimmed.dropFirst()).trimmingCharacters(in: .whitespaces).lowercased()
+            if let modifier = clipboardModifier(named: spec) {
+                return PlaceholderNode(
+                    rawToken: rawToken,
+                    span: span,
+                    kind: .selection(modifier: modifier),
+                    replacement: selectionReplacement(for: modifier),
+                    confidence: .exact
+                )
+            }
+            return unsupportedNode(keyword: "selection", rawToken: rawToken, span: span)
+        }
+
+        // Raycast pipe modifiers (`{selection | uppercase}`); reject unknown attributes or chained modifiers.
+        let (attrPart, pipeModifiers) = splitPipeModifiers(trimmed)
+        guard attrPart.isEmpty else {
+            return unsupportedNode(keyword: "selection", rawToken: rawToken, span: span)
+        }
+
+        if pipeModifiers.isEmpty {
+            return PlaceholderNode(
+                rawToken: rawToken,
+                span: span,
+                kind: .selection(modifier: nil),
+                replacement: "{{selection}}",
+                confidence: .exact
+            )
+        }
+
+        if pipeModifiers.count == 1, let modifier = clipboardModifier(named: pipeModifiers[0]) {
+            return PlaceholderNode(
+                rawToken: rawToken,
+                span: span,
+                kind: .selection(modifier: modifier),
+                replacement: selectionReplacement(for: modifier),
+                confidence: .exact
+            )
+        }
+
+        _ = dialect
+        return unsupportedNode(keyword: "selection", rawToken: rawToken, span: span)
+    }
+
+    private static func selectionReplacement(for modifier: ClipboardModifier) -> String {
+        switch modifier {
+        case .uppercase: return "{{upper:{{selection}}}}"
+        case .lowercase: return "{{lower:{{selection}}}}"
+        case .titlecase: return "{{title:{{selection}}}}"
+        case .sentencecase: return "{{sentence:{{selection}}}}"
+        case .camelcase: return "{{camel:{{selection}}}}"
+        case .snakecase: return "{{snake:{{selection}}}}"
+        case .kebabcase: return "{{kebab:{{selection}}}}"
+        case .pascalcase: return "{{pascal:{{selection}}}}"
+        case .raw: return "{{selection}}"
         }
     }
 

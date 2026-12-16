@@ -108,6 +108,7 @@
 "voice.hud.announced.actionAvailable" = "%@ available";
 "voice.recovery.announced.discarded" = "Transcript discarded";
 "voice.speech.macro.clipboard" = "clipboard";
+"voice.speech.macro.selection" = "selection";
 "voice.speech.macro.uuid" = "UUID";
 "voice.speech.macro.random" = "random value";
 

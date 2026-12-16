@@ -39,6 +39,7 @@ public enum MacroToken: Equatable {
     case fillCondEnd
     case snippet(abbreviation: String)
     case clipboard
+    case selection
     case key(String)
     case cursor
     case date(format: String)
@@ -173,6 +174,12 @@ public enum MacroParser {
                 i = content.index(i, offsetBy: "%clipboard".count)
                 continue
             }
+            if rest.hasPrefix("%selection"), !selectionMatchIsGreedy(in: content, at: i) {
+                flushText()
+                tokens.append(.selection)
+                i = content.index(i, offsetBy: "%selection".count)
+                continue
+            }
             if let bare = bareKeywords.first(where: { rest.hasPrefix($0.literal) }) {
                 flushText()
                 tokens.append(bare.token)
@@ -197,7 +204,19 @@ public enum MacroParser {
     /// `%clipboardless` rendered as `<clipboard>less`. Refuse the match when a word character
     /// follows; that text is almost certainly not a macro.
     private static func clipboardMatchIsGreedy(in content: String, at start: String.Index) -> Bool {
-        let after = content.index(start, offsetBy: "%clipboard".count)
+        barePrefixMatchIsGreedy(in: content, at: start, prefixLength: "%clipboard".count)
+    }
+
+    private static func selectionMatchIsGreedy(in content: String, at start: String.Index) -> Bool {
+        barePrefixMatchIsGreedy(in: content, at: start, prefixLength: "%selection".count)
+    }
+
+    private static func barePrefixMatchIsGreedy(
+        in content: String,
+        at start: String.Index,
+        prefixLength: Int
+    ) -> Bool {
+        let after = content.index(start, offsetBy: prefixLength)
         guard after < content.endIndex else { return false }
         let next = content[after]
         return next.isLetter || next.isNumber || next == "_"
@@ -570,6 +589,7 @@ public enum MacroParser {
         case .fillCondEnd: return "%fillcondend%"
         case .snippet(let a): return "%snippet:\(a)%"
         case .clipboard: return "%clipboard"
+        case .selection: return "%selection"
         case .key(let k): return "%key:\(k)%"
         case .cursor: return "%|"
         case .date(let f): return "%date:\(f)%"
@@ -846,7 +866,7 @@ public enum MacroParser {
         switch token {
         case .text(let s):
             return !s.isEmpty
-        case .fillText, .fillArea, .fillPopup, .snippet, .clipboard,
+        case .fillText, .fillArea, .fillPopup, .snippet, .clipboard, .selection,
              .cursor, .date, .uuid, .random, .counter, .shell, .script:
             return true
         case .key, .fillPartStart, .fillPartEnd, .fillCondStart, .fillBranch, .fillCondEnd,
@@ -1062,9 +1082,17 @@ public enum MacroParser {
         tokens: [MacroToken],
         fillValues: [Int: String] = [:],
         clipboard: @autoclosure () -> String = "",
+        selectedText: String = "",
         now: Date = Date()
     ) -> RenderResult {
-        render(tokens: tokens, fillValues: fillValues, clipboard: clipboard(), now: now, environment: .default)
+        render(
+            tokens: tokens,
+            fillValues: fillValues,
+            clipboard: clipboard(),
+            selectedText: selectedText,
+            now: now,
+            environment: .default
+        )
     }
 
     /// §3.5: rendering with injectable locale / counter / random collaborators.
@@ -1072,11 +1100,20 @@ public enum MacroParser {
         tokens: [MacroToken],
         fillValues: [Int: String] = [:],
         clipboard: @autoclosure () -> String = "",
+        selectedText: String = "",
         now: Date = Date(),
         environment: MacroEnvironment
     ) -> RenderResult {
-        let prepared = renderDocument(tokens: tokens, fillValues: fillValues, clipboard: clipboard(), now: now, environment: environment)
+        let prepared = renderDocument(
+            tokens: tokens,
+            fillValues: fillValues,
+            clipboard: clipboard(),
+            selectedText: selectedText,
+            now: now,
+            environment: environment
+        )
         let document = DynamicTemplateEngine.shared.render(prepared.document, currentDate: now, clipboardText: "",
+                                                           selectedText: selectedText,
                                                            environment: environment, resolveMustache: false)
         if let failure = document.failure {
             return RenderResult(text: "", cursorOffsetFromEnd: 0, trailingKeys: [], failure: failure)
@@ -1090,7 +1127,11 @@ public enum MacroParser {
     }
 
     static func renderDocument(
-        tokens: [MacroToken], fillValues: [Int: String], clipboard: String, now: Date,
+        tokens: [MacroToken],
+        fillValues: [Int: String],
+        clipboard: String,
+        selectedText: String = "",
+        now: Date,
         environment: MacroEnvironment
     ) -> (document: MacroDocument, trailingKeys: [String], hasInlineKey: Bool) {
         var out = MacroDocument()
@@ -1207,6 +1248,8 @@ public enum MacroParser {
                 out.append("%snippet:\(abbrev)%", literal: true)
             case .clipboard:
                 out.append(clipboard, literal: true)
+            case .selection:
+                out.append(selectedText, literal: true)
             case .key(let k):
                 trailingKeys.append(k)
                 sawKey = true

@@ -147,12 +147,12 @@ final class BatchImportAndRemediationTests: XCTestCase {
         [
           {
             "name": "Keep Me",
-            "text": "Selected: {selection}",
+            "text": "Script: {applescript}",
             "keyword": ":sel"
           },
           {
             "name": "Exclude Me",
-            "text": "Drop this {selection}",
+            "text": "Drop this {applescript}",
             "keyword": ":drop"
           }
         ]
@@ -168,33 +168,33 @@ final class BatchImportAndRemediationTests: XCTestCase {
         let converted = plan.applyingRemediations(
             excludedSnippetIDs: [drop.id],
             tokenRemediations: [
-                keep.id: ["{selection}": .convertToFillText(fieldName: "selection")]
+                keep.id: ["{applescript}": .convertToFillText(fieldName: "script")]
             ]
         )
         XCTAssertEqual(converted.snippetCount, 1)
         let updatedKeep = try XCTUnwrap(converted.groups.flatMap(\.snippets).first)
         XCTAssertEqual(updatedKeep.id, keep.id)
-        XCTAssertEqual(updatedKeep.replacementText, "Selected: \(FillInBuilder.fillText(name: "selection", defaultValue: ""))")
+        XCTAssertEqual(updatedKeep.replacementText, "Script: \(FillInBuilder.fillText(name: "script", defaultValue: ""))")
         XCTAssertFalse(converted.diagnostics.contains { $0.snippetID == drop.id })
 
         // 2. Strip token remediation removes the token cleanly.
         let stripped = plan.applyingRemediations(
             excludedSnippetIDs: [drop.id],
             tokenRemediations: [
-                keep.id: ["{selection}": .stripToken]
+                keep.id: ["{applescript}": .stripToken]
             ]
         )
         let strippedKeep = try XCTUnwrap(stripped.groups.flatMap(\.snippets).first)
-        XCTAssertEqual(strippedKeep.replacementText, "Selected: ")
+        XCTAssertEqual(strippedKeep.replacementText, "Script: ")
 
         // 3. Keep literal leaves the text verbatim.
         let literal = plan.applyingRemediations(
             tokenRemediations: [
-                keep.id: ["{selection}": .keepLiteral]
+                keep.id: ["{applescript}": .keepLiteral]
             ]
         )
         let literalKeep = try XCTUnwrap(literal.groups.flatMap(\.snippets).first { $0.id == keep.id })
-        XCTAssertEqual(literalKeep.replacementText, "Selected: {selection}")
+        XCTAssertEqual(literalKeep.replacementText, "Script: {applescript}")
     }
 
     func testRemediationsApplyByTokenSpanNotBySubstringReplacement() {
