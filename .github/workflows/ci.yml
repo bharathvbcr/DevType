@@ -259,6 +259,7 @@ jobs:
         run: |
           BIN="$(swift build -c debug --show-bin-path)/MarkdownEvalHarness"
           "${BIN}" \
+            --verify-mermaid-webview \
             --baseline Eval/markdown-baseline.json \
             --docs-dir docs \
             --json-out .build/markdown-eval-scorecard.json \
@@ -281,6 +282,58 @@ jobs:
             .build/markdown-eval-scorecard.md
           retention-days: 30
           if-no-files-found: warn
+
+  markdown-eval-history:
+    name: Archive Markdown eval history
+    needs: [markdown-eval]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download Markdown conformance scorecard
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: markdown-eval-scorecard
+          path: .build/scorecard
+
+      - name: Checkout eval-history branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        continue-on-error: true
+        with:
+          ref: eval-history
+          path: .build/eval-history
+          persist-credentials: true
+
+      - name: Append scorecard snapshot and publish trend summary
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          HIST_DIR=".build/eval-history"
+          if [[ ! -d "${HIST_DIR}/.git" ]]; then
+            mkdir -p "${HIST_DIR}"
+            git -C "${HIST_DIR}" init -b eval-history
+            git -C "${HIST_DIR}" remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          fi
+          python3 ./Scripts/publish-markdown-eval-history.py \
+            --scorecard .build/scorecard/markdown-eval-scorecard.json \
+            --history-dir "${HIST_DIR}" \
+            --summary-out "${GITHUB_STEP_SUMMARY}"
+          git -C "${HIST_DIR}" config user.name "github-actions[bot]"
+          git -C "${HIST_DIR}" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C "${HIST_DIR}" add history.json snapshots/
+          if ! git -C "${HIST_DIR}" diff --cached --quiet; then
+            SHORT_SHA="${GITHUB_SHA:0:7}"
+            git -C "${HIST_DIR}" commit -m "chore(eval): record markdown conformance scorecard (${SHORT_SHA})"
+            git -C "${HIST_DIR}" push origin HEAD:refs/heads/eval-history
+          fi
 
   resource-metrics-filter:
     name: Detect runtime paths for XCTMetric

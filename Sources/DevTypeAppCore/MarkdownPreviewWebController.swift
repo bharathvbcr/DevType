@@ -7,11 +7,11 @@ import WebKit
 /// Keeping `acceptsFirstResponder = true` lets `KeyViewLoopCoordinator` include the preview pane
 /// in the snippet editor's keyboard loop while preview mode is active, even before or after the
 /// underlying `WKWebView` is materialized.
-final class MarkdownPreviewContainerView: NSView {
-    override var acceptsFirstResponder: Bool { true }
-    override var canBecomeKeyView: Bool { true }
+public final class MarkdownPreviewContainerView: NSView {
+    override public var acceptsFirstResponder: Bool { true }
+    override public var canBecomeKeyView: Bool { true }
 
-    override init(frame frameRect: NSRect) {
+    override public init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         translatesAutoresizingMaskIntoConstraints = false
         isHidden = true
@@ -20,11 +20,11 @@ final class MarkdownPreviewContainerView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
-    override func insertTab(_ sender: Any?) {
+    override public func insertTab(_ sender: Any?) {
         window?.selectNextKeyView(self)
     }
 
-    override func insertBacktab(_ sender: Any?) {
+    override public func insertBacktab(_ sender: Any?) {
         window?.selectPreviousKeyView(self)
     }
 }
@@ -134,15 +134,15 @@ private final class MarkdownPreviewSchemeHandler: NSObject, WKURLSchemeHandler {
 ///   `MarkdownLinkPolicy.isAllowed(url:)` and opened externally via `openExternalURL`.
 /// - Lazily constructs the `WKWebView` on demand and tears it down cleanly when the editor closes.
 @MainActor
-final class MarkdownPreviewWebController: NSObject, WKNavigationDelegate, WKUIDelegate {
+public final class MarkdownPreviewWebController: NSObject, WKNavigationDelegate, WKUIDelegate {
     private struct RenderPayload: Encodable {
         let html: String
         let theme: String
         let fontSize: Double
     }
 
-    let containerView = MarkdownPreviewContainerView()
-    private(set) var webView: WKWebView?
+    public let containerView = MarkdownPreviewContainerView()
+    public private(set) var webView: WKWebView?
     private(set) var lastRenderedHTML = ""
     private(set) var lastRenderedPlainText = ""
 
@@ -154,6 +154,10 @@ final class MarkdownPreviewWebController: NSObject, WKNavigationDelegate, WKUIDe
     private var pendingPayload: RenderPayload?
     private var lastIsDarkMode = true
     private var lastFontSize: CGFloat = 13
+
+    override public init() {
+        super.init()
+    }
 
     func configureAccessibility(label: String) {
         accessibilityLabelText = label
@@ -205,7 +209,7 @@ final class MarkdownPreviewWebController: NSObject, WKNavigationDelegate, WKUIDe
         return created
     }
 
-    func update(html: String, plainText: String, isDarkMode: Bool, fontSize: CGFloat) {
+    public func update(html: String, plainText: String, isDarkMode: Bool, fontSize: CGFloat) {
         lastRenderedHTML = html
         lastRenderedPlainText = plainText
         lastIsDarkMode = isDarkMode
@@ -249,7 +253,7 @@ final class MarkdownPreviewWebController: NSObject, WKNavigationDelegate, WKUIDe
 
     /// Stops any in-flight WebKit work, clears delegates, removes the `WKWebView` from the view
     /// hierarchy, and releases the instance so memory is reclaimed when the snippet editor closes.
-    func tearDown() {
+    public func tearDown() {
         pendingPayload = nil
         isDocumentLoaded = false
         guard let activeWebView = webView else { return }
@@ -284,13 +288,13 @@ final class MarkdownPreviewWebController: NSObject, WKNavigationDelegate, WKUIDe
 
     // MARK: - WKNavigationDelegate
 
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard webView === self.webView else { return }
         isDocumentLoaded = true
         flushPendingRender()
     }
 
-    func webView(
+    public func webView(
         _ webView: WKWebView,
         decidePolicyFor navigationAction: WKNavigationAction,
         decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
@@ -304,7 +308,7 @@ final class MarkdownPreviewWebController: NSObject, WKNavigationDelegate, WKUIDe
 
     // MARK: - WKUIDelegate
 
-    func webView(
+    public func webView(
         _ webView: WKWebView,
         createWebViewWith configuration: WKWebViewConfiguration,
         for navigationAction: WKNavigationAction,
