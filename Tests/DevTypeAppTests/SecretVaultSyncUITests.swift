@@ -996,4 +996,84 @@ final class SecretVaultSyncUITests: XCTestCase {
         XCTAssertEqual(launchedPackages, [pkg, pkg])
         finishUnlock?()
     }
+
+    func testClosingSyncPassphraseSheetMidKDFKeepsCoordinatorBusyUntilTheWorkerReturns() throws {
+        var alertTitles: [String] = []
+        DevTypeAlert.presenterOverride = { title, _, _, _, _, handler in
+            alertTitles.append(title)
+            handler?(0)
+        }
+        defer { DevTypeAlert.presenterOverride = nil }
+        VaultPassphraseSheet.dismiss()
+
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let pkg = LibraryPackage.packageURL(in: directory)
+        try LibraryPackage.ensurePackageStructure(at: pkg)
+        let secretStore = SecretStore(backing: InMemorySecretBackingStore())
+        let snippetStore = SnippetStore(
+            location: .init(fileURL: LibraryPackage.snippetsFileURL(in: pkg), expectsExistingLibrary: false),
+            deviceDefaults: defaults,
+            localSupportDirectory: directory,
+            watcherFactory: { _ in nil },
+            secretStore: secretStore
+        )
+        let gate = BiometricGate(
+            authenticator: StubBiometricAuthenticator(availability: .biometry("Touch ID"), outcomes: [.authorized]),
+            defaults: defaults
+        )
+
+        let release = DispatchSemaphore(value: 0)
+        let performReturned = expectation(description: "enable perform returned")
+        var finishedCount = 0
+        let coordinator = SecretVaultOperationCoordinator(
+            store: snippetStore,
+            secretStore: secretStore,
+            biometricGate: gate,
+            defaults: defaults,
+            syncEnableOrUnlockHandler: { packageURL, window, store, secretStore, gate, loc, onStateChange, onFinished in
+                SecretSyncVaultFlow.beginEnableOrUnlock(
+                    in: packageURL,
+                    from: window,
+                    store: store,
+                    secretStore: secretStore,
+                    gate: gate,
+                    iterations: SecretSyncVault.minimumIterations,
+                    loc: loc,
+                    onStateChange: onStateChange,
+                    perform: { _, _, _, _, _, _ in
+                        release.wait()
+                        defer { performReturned.fulfill() }
+                        throw SecretSyncVault.SyncError.invalidFormat
+                    },
+                    onCompleted: onFinished
+                )
+            }
+        )
+        XCTAssertTrue(coordinator.beginSyncEnableOrUnlock(in: pkg, from: nil) { finishedCount += 1 })
+
+        let sheet = try XCTUnwrap(VaultPassphraseSheet.activeControllerForTesting)
+        let sheetWindow = try XCTUnwrap(sheet.view.window)
+        sheet.passphraseFieldForTesting.stringValue = "close-mid-kdf-passphrase"
+        sheet.confirmPassphraseFieldForTesting.stringValue = "close-mid-kdf-passphrase"
+        sheet.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+        sheet.submitTapped()
+        XCTAssertEqual(coordinator.state, .running(.enableSyncVault))
+
+        // The user closes the sheet while the enable is still deriving the key.
+        sheetWindow.close()
+        XCTAssertFalse(VaultPassphraseSheet.isOpen)
+        XCTAssertEqual(coordinator.state, .running(.enableSyncVault), "worker still running")
+        XCTAssertEqual(finishedCount, 0)
+        XCTAssertFalse(coordinator.beginSyncNow(in: pkg, from: nil), "single-flight must hold")
+
+        release.signal()
+        wait(for: [performReturned], timeout: 5.0)
+        let drained = expectation(description: "main queue drained")
+        DispatchQueue.main.async { drained.fulfill() }
+        wait(for: [drained], timeout: 5.0)
+
+        XCTAssertEqual(coordinator.state, .idle)
+        XCTAssertEqual(finishedCount, 1)
+        XCTAssertTrue(alertTitles.isEmpty, "an abandoned sheet's result must not raise an alert")
+    }
 }

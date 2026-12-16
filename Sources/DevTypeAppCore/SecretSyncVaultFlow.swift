@@ -22,10 +22,15 @@ enum SecretSyncVaultFlow {
         iterations: Int = SecretSyncVault.defaultIterations,
         loc: LocalizationManager = .shared,
         onStateChange: ((SecretVaultOperationCoordinator.State) -> Void)? = nil,
+        perform: @escaping SyncPerform = defaultSyncPerform,
         onCompleted: @escaping () -> Void
     ) {
         let resolvedSecretStore = secretStore ?? store.secretStore
         let hasExistingVault = SecretSyncVault.hasSyncVault(in: packageURL)
+        // Closing the sheet mid-KDF must not report completion while the background enable or
+        // reconcile still runs: the coordinator would go idle and admit a second vault operation
+        // beside it. Completion fires once, when both the sheet is gone and the worker returned.
+        let completion = SheetOperationCompletion(onCompleted)
 
         authorize(gate: gate, loc: loc) { authResult in
             switch authResult {
@@ -48,6 +53,7 @@ enum SecretSyncVaultFlow {
                     copy: .syncVault,
                     loc: loc,
                     onSubmit: { passphrase, sheet in
+                        completion.workerStarted()
                         runSyncOperation(
                             packageURL: packageURL,
                             passphrase: passphrase,
@@ -59,15 +65,17 @@ enum SecretSyncVaultFlow {
                             iterations: iterations,
                             loc: loc,
                             onStateChange: onStateChange,
-                            onCompleted: onCompleted
+                            onCompleted: completion.complete,
+                            onWorkerFinished: completion.workerFinished,
+                            perform: perform
                         )
                     },
                     onCancel: {
-                        onCompleted()
+                        completion.sheetClosed()
                     }
                 )
                 if controller == nil {
-                    onCompleted()
+                    completion.complete()
                 }
             }
         }
@@ -189,6 +197,60 @@ enum SecretSyncVaultFlow {
         }
     }
 
+    typealias SyncPerform = (URL, String, Bool, SnippetStore, SecretStore, Int) throws -> SecretSyncVault.ReconciliationResult
+
+    static let defaultSyncPerform: SyncPerform = { packageURL, passphrase, isExistingVault, store, secretStore, iterations in
+        if isExistingVault {
+            return try SecretSyncVault.reconcileFromPackage(
+                at: packageURL,
+                passphrase: passphrase,
+                snippetStore: store,
+                secretStore: secretStore,
+                iterations: iterations
+            )
+        }
+        return try SecretSyncVault.enableSync(
+            in: packageURL,
+            passphrase: passphrase,
+            snippetStore: store,
+            secretStore: secretStore,
+            iterations: iterations
+        )
+    }
+
+    /// Main-thread latch for one passphrase-sheet operation: completes exactly once, and only
+    /// after the sheet is closed (by success, failure or the user) and no worker is in flight.
+    private final class SheetOperationCompletion {
+        private let onCompleted: () -> Void
+        private var workerInFlight = false
+        private var sheetIsClosed = false
+        private var didComplete = false
+
+        init(_ onCompleted: @escaping () -> Void) {
+            self.onCompleted = onCompleted
+        }
+
+        func workerStarted() {
+            workerInFlight = true
+        }
+
+        func workerFinished() {
+            workerInFlight = false
+            if sheetIsClosed { complete() }
+        }
+
+        func sheetClosed() {
+            sheetIsClosed = true
+            if !workerInFlight { complete() }
+        }
+
+        func complete() {
+            guard !didComplete else { return }
+            didComplete = true
+            onCompleted()
+        }
+    }
+
     /// Runs PBKDF2 key derivation and `SecretSyncVault` sealing/reconciliation off the main
     /// thread while keeping `sheet` open with an inline spinner. On `authenticationFailed`, shows
     /// an inline error on `sheet` so the user can retry without repeating biometric authorization.
@@ -204,24 +266,8 @@ enum SecretSyncVaultFlow {
         loc: LocalizationManager = .shared,
         onStateChange: ((SecretVaultOperationCoordinator.State) -> Void)? = nil,
         onCompleted: @escaping () -> Void,
-        perform: @escaping (URL, String, Bool, SnippetStore, SecretStore, Int) throws -> SecretSyncVault.ReconciliationResult = { packageURL, passphrase, isExistingVault, store, secretStore, iterations in
-            if isExistingVault {
-                return try SecretSyncVault.reconcileFromPackage(
-                    at: packageURL,
-                    passphrase: passphrase,
-                    snippetStore: store,
-                    secretStore: secretStore,
-                    iterations: iterations
-                )
-            }
-            return try SecretSyncVault.enableSync(
-                in: packageURL,
-                passphrase: passphrase,
-                snippetStore: store,
-                secretStore: secretStore,
-                iterations: iterations
-            )
-        }
+        onWorkerFinished: (() -> Void)? = nil,
+        perform: @escaping SyncPerform = defaultSyncPerform
     ) {
         let operation: SecretVaultOperationCoordinator.Operation = isExistingVault
             ? .unlockSyncVault
@@ -237,9 +283,12 @@ enum SecretSyncVaultFlow {
                 try perform(packageURL, passphrase, isExistingVault, store, secretStore, iterations)
             }
             DispatchQueue.main.async {
-                // If the user closed this sheet while KDF work was in flight, its close already
-                // invoked `onCompleted`. Guarding here avoids dismissing a newer sheet or firing
-                // completion twice.
+                // Reported before the guard so a caller that held completion back while the
+                // sheet was closed mid-KDF can now finish (`beginEnableOrUnlock`).
+                onWorkerFinished?()
+                // If the user closed this sheet while KDF work was in flight, its close path owns
+                // completion. Guarding here avoids dismissing a newer sheet or firing completion
+                // twice.
                 guard VaultPassphraseSheet.isPresenting(sheet) else { return }
                 switch outcome {
                 case .failure(SecretSyncVault.SyncError.authenticationFailed):
