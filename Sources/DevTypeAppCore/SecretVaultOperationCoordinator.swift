@@ -1,9 +1,12 @@
 import AppKit
 import ExpanderEngine
 
-/// Single-flight coordinator owned by `SecretManagerViewController` for all async secret vault
-/// workflows: Touch ID / password preference toggles, encrypted `.devtypevault` export, restore,
-/// and explicit vault reset.
+/// Single-flight coordinator for all async secret vault workflows: Touch ID / password preference
+/// toggles, encrypted `.devtypevault` export, restore, and explicit vault reset.
+///
+/// The app uses one process-wide instance (`shared`): the status-menu toggle, Preferences →
+/// Snippets and the Secrets window all route through it, so single-flight holds across surfaces
+/// and two of them can never put up overlapping authentication prompts.
 ///
 /// Decouples async completion handling from transient UI (such as `SecretProtectionPopoverController`
 /// or modal alerts), enforces single-flight execution via an explicit state machine, and
@@ -170,6 +173,9 @@ final class SecretVaultOperationCoordinator {
     }
 
     var isBusy: Bool { state != .idle }
+
+    /// The instance AppDelegate, Preferences and the Secrets window share in the running app.
+    static let shared = SecretVaultOperationCoordinator()
 
     init(
         store: SnippetStore = .shared,

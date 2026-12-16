@@ -18,7 +18,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var secretClipboardObserverToken: UUID?
     var secretAccessCoordinator: SecretAccessCoordinator = .shared
     var secretVaultAccessibilityCoordinator: SecretVaultAccessibilityCoordinator = .shared
-    var secretVaultOperationCoordinator = SecretVaultOperationCoordinator()
+    var secretVaultOperationCoordinator: SecretVaultOperationCoordinator = .shared
     var nestedResolverCache: (revision: UInt64, resolver: NestedSnippetResolver)?
     var snippetWindowController: NSWindowController?
     var snippetManagerRenderedLanguage: AppLanguage?

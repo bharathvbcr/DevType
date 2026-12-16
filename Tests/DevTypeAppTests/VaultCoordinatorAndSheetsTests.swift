@@ -430,6 +430,66 @@ final class VaultCoordinatorAndSheetsTests: XCTestCase {
         XCTAssertEqual(failureAnnouncements.first?.1, .high)
     }
 
+    func testMenuPreferencesAndSecretsWindowShareOneSingleFlightBiometryCoordinator() throws {
+        // Wiring: the menu (AppDelegate) and the Preferences window resolve the same instance.
+        XCTAssertTrue(AppDelegate().secretVaultOperationCoordinator === SecretVaultOperationCoordinator.shared)
+        let preferences = PreferencesViewController(hotkeyManager: nil)
+        XCTAssertTrue(
+            preferences.snippetsPaneForTesting.vaultCoordinatorForTesting === SecretVaultOperationCoordinator.shared
+        )
+
+        // Behaviour: with one coordinator behind both surfaces, a prompt started from the menu
+        // disables the Preferences switch and a second request cannot start another prompt.
+        let testDefaults = try XCTUnwrap(defaults)
+        let deferredAuth = DeferredBiometricAuthenticator(availability: .biometry("Touch ID"))
+        let gate = BiometricGate(authenticator: deferredAuth, defaults: testDefaults)
+        let a11yCoordinator = SecretVaultAccessibilityCoordinator(
+            gate: gate,
+            announcementCoordinator: VoiceOverAnnouncementCoordinator(
+                coalesceInterval: 0.25,
+                post: { _, _, _ in },
+                schedule: { _, block in
+                    block()
+                    return {}
+                }
+            )
+        )
+        ToastPanel.showObserverForTesting = { _, _, _, _ in }
+        let coordinator = SecretVaultOperationCoordinator(
+            biometricGate: gate,
+            defaults: testDefaults,
+            accessibilityCoordinator: a11yCoordinator
+        )
+
+        let delegate = AppDelegate()
+        delegate.secretsSubmenu = NSMenu()
+        delegate.secretVaultOperationCoordinator = coordinator
+        let pane = SnippetsPreferencesViewController(
+            vaultCoordinator: coordinator,
+            biometricGate: gate,
+            defaults: testDefaults,
+            notificationCenter: NotificationCenter()
+        )
+        _ = pane.view
+        XCTAssertTrue(pane.requireBiometrySwitchForTesting.isEnabled)
+
+        delegate.rebuildSecretsMenu()
+        let toggleItem = try XCTUnwrap(
+            delegate.secretsSubmenu?.items.first { $0.action == #selector(AppDelegate.toggleRequireBiometry(_:)) }
+        )
+        delegate.toggleRequireBiometry(toggleItem)
+        XCTAssertEqual(deferredAuth.evaluateCount, 1)
+        XCTAssertTrue(coordinator.isBusy)
+        XCTAssertFalse(pane.requireBiometrySwitchForTesting.isEnabled)
+
+        XCTAssertFalse(coordinator.requestRequireBiometry(false))
+        XCTAssertEqual(deferredAuth.evaluateCount, 1)
+
+        deferredAuth.resolveNext(with: .cancelled)
+        XCTAssertFalse(coordinator.isBusy)
+        XCTAssertTrue(pane.requireBiometrySwitchForTesting.isEnabled)
+    }
+
     // MARK: - 2. Single-flight coordinator and automatic VaultHealthMonitor refresh
 
     func testCoordinatorIgnoresConcurrentOperationsAndRefreshesMonitorAfterRestoreAndReset() throws {

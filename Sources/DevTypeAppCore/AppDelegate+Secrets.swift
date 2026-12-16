@@ -226,6 +226,7 @@ extension AppDelegate {
                 secretClipboard: secretClipboard,
                 secretAccessCoordinator: secretAccessCoordinator,
                 vaultAccessibilityCoordinator: secretVaultAccessibilityCoordinator,
+                vaultCoordinator: secretVaultOperationCoordinator,
                 highlightSetup: highlightSetup,
                 onCopy: { [weak self] secret in
                     self?.copyToClipboard(secret.snippetAdapter)

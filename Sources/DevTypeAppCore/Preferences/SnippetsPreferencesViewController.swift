@@ -14,10 +14,12 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     private let defaults: UserDefaults
     private let notificationCenter: NotificationCenter
     private var operationObserverToken: UUID?
+    private var vaultStateObserverToken: UUID?
     let restoreProgressRow: AsyncProgressRowView
 
     private let requireBiometrySwitch = NSSwitch()
     var requireBiometrySwitchForTesting: NSSwitch { requireBiometrySwitch }
+    var vaultCoordinatorForTesting: SecretVaultOperationCoordinator { vaultCoordinator }
     private let secretSyncVaultSwitch = NSSwitch()
     private let scriptMacrosEnabledSwitch = NSSwitch()
     private let scriptMacrosBiometrySwitch = NSSwitch()
@@ -77,12 +79,21 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         operationObserverToken = operationCenter.addObserver(deliverInitial: false) { [weak self] _ in
             self?.refreshRestoreButtonState()
         }
+        // The coordinator is shared with the status menu and the Secrets window: while any of
+        // them has an authentication prompt up, this switch must not offer a second one.
+        vaultStateObserverToken = self.vaultCoordinator.addStateObserver { [weak self] state in
+            guard let self, self.isViewLoaded else { return }
+            self.requireBiometrySwitch.isEnabled = self.biometricGate.availability().canGate && state == .idle
+        }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     deinit {
+        if let vaultStateObserverToken {
+            vaultCoordinator.removeStateObserver(vaultStateObserverToken)
+        }
         if let operationObserverToken {
             operationCenter.removeObserver(operationObserverToken)
         }
