@@ -272,43 +272,6 @@ extension SnippetStore {
         case refusedUnsupportedBackup
     }
 
-    /// Deletes one `.rtfd` package only if the latest committed library still leaves it
-    /// unreferenced, sharing the store's whole-library RMW lock.
-    @discardableResult
-    public func deleteRTFDIfUnreferenced(
-        _ path: String,
-        deleteRTFD: (String) -> Bool
-    ) -> ImageCleanupResult {
-        guard !path.isEmpty else { return .failed }
-
-        invokeConcurrencyProbe(\.attachmentCleanupWillAcquireMutationLock)
-        rmwLock.lock()
-
-        lock.lock()
-        let current = _cachedGroups ?? loadGroupsUnlocked()
-        lock.unlock()
-
-        let isReferenced = current.lazy
-            .flatMap(\.snippets)
-            .contains(where: { $0.rtfdPath == path })
-        let result: ImageCleanupResult
-        if isReferenced {
-            result = .retainedReferenced
-        } else if Self.currentDigest(at: fileURL) != lastKnownDigest() {
-            result = .deferredRemoteChange
-        } else if let blocked = blockedReason() {
-            result = blocked == .blockedByRemoteChange ? .deferredRemoteChange : .failed
-        } else {
-            result = deleteRTFD(path) ? .removed : .failed
-        }
-        rmwLock.unlock()
-
-        if result == .deferredRemoteChange {
-            externalChangeDetected()
-        }
-        return result
-    }
-
     /// Deletes stored `.rtfd` packages referenced by neither the live library nor any retained
     /// backup, subject to the same health and authority gates as orphan image collection.
     @discardableResult

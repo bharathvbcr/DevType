@@ -286,6 +286,12 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     private var speechEnabledObserver: NSObjectProtocol?
     private var imageMaterializationObserver: NSObjectProtocol?
     private var rtfdMaterializationObserver: NSObjectProtocol?
+    /// RTFD bytes of the document as loaded from `existing.rtfdPath`; an unchanged body reuses
+    /// that package instead of writing a copy on every save.
+    var loadedRTFDData: Data?
+    /// `existing.rtfdPath` could not be loaded (missing, evicted, invalid). The editor then shows
+    /// a stand-in, and saving must neither replace nor delete the package it never read.
+    var rtfdLoadFailed = false
     var imagePreviewBar: NSView!
     let imagePreviewView = ThemedImageView(
         border: { DevTypeTheme.hairline },
@@ -1201,6 +1207,8 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
                       path == expectedPath,
                       let loaded = RichTextDocumentStore.shared.loadAttributedString(path: path) else { return }
                 self.applyLoadedRTFDDocument(loaded)
+                self.loadedRTFDData = self.currentRTFDDataForDirtyCheck()
+                self.rtfdLoadFailed = false
                 self.initialSnapshot = self.currentSnapshot()
             }
         }

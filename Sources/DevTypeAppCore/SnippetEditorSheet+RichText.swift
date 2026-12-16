@@ -114,7 +114,34 @@ extension SnippetEditorController {
         guard let seed, seed.isRTFDFormatted, !seed.rtfdPath.isEmpty else { return }
         if let loaded = RichTextDocumentStore.shared.loadAttributedString(path: seed.rtfdPath) {
             applyLoadedRTFDDocument(loaded)
+            loadedRTFDData = currentRTFDDataForDirtyCheck()
+            rtfdLoadFailed = false
+        } else {
+            rtfdLoadFailed = true
         }
+    }
+
+    enum RTFDSavePlan: Equatable {
+        /// Keep pointing at the existing package; nothing is staged or deleted.
+        case reuseExisting(path: String)
+        /// Stage the editor's document as a new package.
+        case stageNew
+    }
+
+    /// An unchanged body keeps its package; a package that failed to load is never replaced by
+    /// whatever stand-in the editor showed. Only an edited, loaded document stages a new one.
+    static func rtfdSavePlan(
+        existingRTFDPath: String,
+        loadFailed: Bool,
+        loadedData: Data?,
+        currentData: Data?
+    ) -> RTFDSavePlan {
+        guard !existingRTFDPath.isEmpty else { return .stageNew }
+        if loadFailed { return .reuseExisting(path: existingRTFDPath) }
+        if let loadedData, let currentData, loadedData == currentData {
+            return .reuseExisting(path: existingRTFDPath)
+        }
+        return .stageNew
     }
 
     func applyLoadedRTFDDocument(_ document: NSAttributedString) {

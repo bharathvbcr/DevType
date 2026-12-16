@@ -156,7 +156,6 @@ struct SnippetEditorPersistenceReceipt {
     let rollback: () -> SnippetStore.SaveOutcome
     let finalize: () -> Void
     let cleanupImage: (_ path: String, _ deleteImage: (String) -> Bool) -> SnippetStore.ImageCleanupResult
-    let cleanupRTFD: (_ path: String, _ deleteRTFD: (String) -> Bool) -> SnippetStore.ImageCleanupResult
 
     init(
         outcome: SnippetStore.SaveOutcome,
@@ -167,19 +166,12 @@ struct SnippetEditorPersistenceReceipt {
             _ deleteImage: (String) -> Bool
         ) -> SnippetStore.ImageCleanupResult = { path, deleteImage in
             deleteImage(path) ? .removed : .failed
-        },
-        cleanupRTFD: @escaping (
-            _ path: String,
-            _ deleteRTFD: (String) -> Bool
-        ) -> SnippetStore.ImageCleanupResult = { path, deleteRTFD in
-            deleteRTFD(path) ? .removed : .failed
         }
     ) {
         self.outcome = outcome
         self.rollback = rollback
         self.finalize = finalize
         self.cleanupImage = cleanupImage
-        self.cleanupRTFD = cleanupRTFD
     }
 
     static func refused(_ outcome: SnippetStore.SaveOutcome) -> Self {
@@ -218,11 +210,7 @@ struct SnippetEditorPersistenceReceipt {
                 finalize: { finalize(before, after) },
                 cleanupImage: { path, deleteImage in
                     store.deleteImageIfUnreferenced(path, deleteImage: deleteImage)
-                },
-                cleanupRTFD: { path, deleteRTFD in
-                    store.deleteRTFDIfUnreferenced(path, deleteRTFD: deleteRTFD)
-                }
-            )
+                }            )
 
         case .unchanged(let current):
             return Self(
@@ -333,8 +321,7 @@ final class SnippetEditTransaction {
                         finalize: {
                             deferredFinalize = receipt.finalize
                         },
-                        cleanupImage: receipt.cleanupImage,
-                        cleanupRTFD: receipt.cleanupRTFD
+                        cleanupImage: receipt.cleanupImage
                     )
                 }
             )
@@ -521,17 +508,9 @@ final class SnippetEditTransaction {
                 cleanupFailed = true
             }
         }
-        if let oldRTFDPath = existing?.rtfdPath,
-           !oldRTFDPath.isEmpty,
-           oldRTFDPath != candidate.rtfdPath {
-            let cleanup = receipt.cleanupRTFD(oldRTFDPath) { [resources] path in
-                if case .success = resources.deleteRTFD(path) { return true }
-                return false
-            }
-            if cleanup == .failed || cleanup == .deferredRemoteChange {
-                cleanupFailed = true
-            }
-        }
+        // A superseded `.rtfd` package is not deleted here. Rolling backups still reference it,
+        // and restoring one must bring the rich text back; backup-aware orphan collection
+        // (`SnippetStore+Housekeeping`) removes it once no live snippet or backup names it.
         var removedSecret = false
         if existing?.isSecret == true, !candidate.isSecret {
             if case .failure = resources.removeSecret(candidate.id) {

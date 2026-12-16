@@ -14,6 +14,14 @@ extension SnippetEditorController {
         let plainReplacement = isRTFD
             ? RTFDRichTextCompiler.plainTextFallback(from: replacementView.attributedString())
             : replacement
+        let rtfdPlan: RTFDSavePlan = isRTFD
+            ? Self.rtfdSavePlan(
+                existingRTFDPath: existing?.isRTFDFormatted == true ? (existing?.rtfdPath ?? "") : "",
+                loadFailed: rtfdLoadFailed,
+                loadedData: loadedRTFDData,
+                currentData: currentRTFDDataForDirtyCheck()
+            )
+            : .stageNew
         let triggerEvaluation = evaluateTriggerAuthoring()
         dispatch(
             .submitAttempted(
@@ -82,9 +90,16 @@ extension SnippetEditorController {
             snippet.rtfdPath = ""
             snippet.replacementText = ""
         } else if isRTFD {
-            // The `.rtfd` package is staged transactionally by `SnippetEditTransaction`.
+            // The `.rtfd` package is staged transactionally by `SnippetEditTransaction`, unless
+            // the body is unchanged or the existing package never loaded (see `rtfdSavePlan`).
             snippet.imagePath = ""
-            snippet.replacementText = plainReplacement
+            if case .reuseExisting(let path) = rtfdPlan {
+                snippet.rtfdPath = path
+                if rtfdLoadFailed, let existing { snippet.replacementText = existing.replacementText }
+                else { snippet.replacementText = plainReplacement }
+            } else {
+                snippet.replacementText = plainReplacement
+            }
         } else {
             snippet.imagePath = ""
             snippet.rtfdPath = ""
@@ -106,7 +121,7 @@ extension SnippetEditorController {
             snippet: snippet,
             existing: existing,
             pickedImageURL: (isBuiltInAI || isCustomAI || isRTFD) ? nil : pickedImageURL,
-            pendingRTFDDocument: isRTFD ? currentRTFDDocumentSnapshot() : nil,
+            pendingRTFDDocument: (isRTFD && rtfdPlan == .stageNew) ? currentRTFDDocumentSnapshot() : nil,
             secretIntent: .remove,
             groupID: selectedGroupID,
             persist: persist
