@@ -115,7 +115,7 @@ public struct SpeechMacroRenderer: Sendable {
                 if let start = openCondStarts.popLast() {
                     condEndsByStart[start] = index
                 }
-            case .text, .fillText, .fillArea, .fillPopup, .snippet, .clipboard,
+            case .text, .fillText, .fillArea, .fillPopup, .snippet, .clipboard, .selection,
                  .key, .cursor, .date, .uuid, .random, .counter, .caseStart, .caseEnd,
                  .shell, .script:
                 break
