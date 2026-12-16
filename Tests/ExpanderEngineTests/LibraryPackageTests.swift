@@ -421,6 +421,99 @@ final class LibraryPackageTests: XCTestCase {
         XCTAssertNil(defaults.string(forKey: VoicePreferences.ttsVoiceIdentifierKey))
     }
 
+    func testSyncedPreferencesChangeReportsOnlyEffectiveKeyChangesAndPreservesLegacyListeners() throws {
+        let store = SyncedPreferencesStore(defaults: defaults, localDirectory: try makeSubdir("diff-local"))
+        var receivedChanges: [SyncedPreferencesChange] = []
+        var legacyFireCount = 0
+
+        let typedToken = store.addChangeListener { change in
+            receivedChanges.append(change)
+        }
+        let legacyToken = store.addListener {
+            legacyFireCount += 1
+        }
+
+        // `ttsEnabledKey` defaults to `true` when absent, so applying `true` must not mark it changed.
+        let matchingDefaultsSnapshot = SyncedPreferencesSnapshot(
+            expansionUndoEnabled: true,
+            conflictDetectionEnabled: true,
+            speechSynthesisEnabled: true,
+            speechVoiceIdentifier: "",
+            speechAutoDetectLanguage: true,
+            speechRate: VoicePreferences.defaultSpeechRate,
+            speechPitch: VoicePreferences.defaultSpeechPitch,
+            speechVolume: VoicePreferences.defaultSpeechVolume
+        )
+        store.applySnapshot(matchingDefaultsSnapshot, persistToDisk: false)
+
+        XCTAssertEqual(legacyFireCount, 1)
+        XCTAssertEqual(receivedChanges.count, 1)
+        XCTAssertEqual(receivedChanges[0].snapshot, matchingDefaultsSnapshot)
+        XCTAssertTrue(
+            receivedChanges[0].changedKeys.isEmpty,
+            "Applying values identical to effective defaults must produce an empty changedKeys set"
+        )
+
+        // Disabling Read Aloud changes the effective value of `ttsEnabledKey` from true to false.
+        let disableSpeechSnapshot = SyncedPreferencesSnapshot(speechSynthesisEnabled: false)
+        store.applySnapshot(disableSpeechSnapshot, persistToDisk: false)
+
+        XCTAssertEqual(legacyFireCount, 2)
+        XCTAssertEqual(receivedChanges.count, 2)
+        XCTAssertEqual(receivedChanges[1].snapshot, disableSpeechSnapshot)
+        XCTAssertEqual(receivedChanges[1].changedKeys, [VoicePreferences.ttsEnabledKey])
+
+        // Re-applying `false` (or `nil`) must not report `ttsEnabledKey` as changed again.
+        store.applySnapshot(SyncedPreferencesSnapshot(speechSynthesisEnabled: false), persistToDisk: false)
+        XCTAssertEqual(receivedChanges.count, 3)
+        XCTAssertTrue(receivedChanges[2].changedKeys.isEmpty)
+
+        store.applySnapshot(SyncedPreferencesSnapshot(), persistToDisk: false)
+        XCTAssertEqual(receivedChanges.count, 4)
+        XCTAssertTrue(receivedChanges[3].changedKeys.isEmpty)
+
+        // Updating unrelated portable keys reports only those keys, never `ttsEnabledKey`.
+        store.applySnapshot(
+            SyncedPreferencesSnapshot(
+                expansionUndoEnabled: false,
+                conflictDetectionEnabled: false,
+                speechVoiceIdentifier: "com.apple.voice.compact.en-US.Samantha",
+                speechRate: 9.5,
+                macroCounters: ["Invoice": 3]
+            ),
+            persistToDisk: false
+        )
+        XCTAssertEqual(receivedChanges.count, 5)
+        XCTAssertEqual(
+            receivedChanges[4].changedKeys,
+            [
+                TextInjectionPipeline.expansionUndoEnabledDefaultsKey,
+                SnippetStore.conflictDetectionDisabledDefaultsKey,
+                VoicePreferences.ttsVoiceIdentifierKey,
+                VoicePreferences.ttsRateKey,
+                MacroCounterStore.defaultDefaultsKey
+            ]
+        )
+
+        // Clamped equivalent rate and normalized equivalent counters report no changes.
+        store.applySnapshot(
+            SyncedPreferencesSnapshot(
+                speechRate: VoicePreferences.clampSpeechRate(9.5),
+                macroCounters: ["invoice": 3]
+            ),
+            persistToDisk: false
+        )
+        XCTAssertEqual(receivedChanges.count, 6)
+        XCTAssertTrue(receivedChanges[5].changedKeys.isEmpty)
+
+        // Removing listeners stops further callbacks for both typed and legacy registrations.
+        store.removeListener(typedToken)
+        store.removeListener(legacyToken)
+        store.applySnapshot(SyncedPreferencesSnapshot(speechSynthesisEnabled: true), persistToDisk: false)
+        XCTAssertEqual(receivedChanges.count, 6)
+        XCTAssertEqual(legacyFireCount, 6)
+    }
+
     // MARK: - 4. ImageAttachmentStore Evicted iCloud Prefetch
 
     func testPrefetchReferencedImagesTriggersUbiquitousDownloadForEvictedPlaceholders() throws {
