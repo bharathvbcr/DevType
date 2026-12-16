@@ -1735,6 +1735,46 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
         controller.stopSpeechPreview()
     }
 
+    func testPopupPickWhileSyncedVoiceIsMissingWritesLocalOverrideAndKeepsSyncedVoice() throws {
+        VoicePreferences.speechVoiceIdentifier = "com.apple.voice.removed.Ghost"
+        let mock = MockSpeechSynthesizer()
+        let controller = VoicePreferencesViewController(speechSynthesizer: mock)
+        _ = controller.view
+        controller.reload()
+        XCTAssertNil(VoicePreferences.localSpeechVoiceOverride)
+        XCTAssertFalse(controller.voiceSpeechUnavailableContainer.isHidden)
+
+        var notificationCount = 0
+        let observer = NotificationCenter.default.addObserver(
+            forName: .devTypePreferencesChanged,
+            object: nil,
+            queue: nil
+        ) { _ in
+            notificationCount += 1
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        // Picking System Default on a Mac that lacks the synced voice must not clear it for every Mac.
+        controller.voiceSpeechVoicePopup.selectItem(at: 0)
+        controller.voiceSpeechVoicePopupChanged(controller.voiceSpeechVoicePopup)
+        XCTAssertEqual(VoicePreferences.speechVoiceIdentifier, "com.apple.voice.removed.Ghost")
+        XCTAssertEqual(VoicePreferences.localSpeechVoiceOverride, .systemDefault)
+        XCTAssertEqual(notificationCount, 0)
+
+        // Back to the missing-voice state: picking an installed voice is a per-Mac override too.
+        VoicePreferences.localSpeechVoiceOverride = nil
+        controller.reload()
+        let installedItem = try XCTUnwrap(
+            controller.voiceSpeechVoicePopup.itemArray.first { $0.representedObject is String }
+        )
+        let installedID = try XCTUnwrap(installedItem.representedObject as? String)
+        controller.voiceSpeechVoicePopup.select(installedItem)
+        controller.voiceSpeechVoicePopupChanged(controller.voiceSpeechVoicePopup)
+        XCTAssertEqual(VoicePreferences.speechVoiceIdentifier, "com.apple.voice.removed.Ghost")
+        XCTAssertEqual(VoicePreferences.localSpeechVoiceOverride, .voice(installedID))
+        XCTAssertEqual(notificationCount, 0)
+    }
+
     func testSwitchAllMacsToSystemDefaultClearsOverrideAndSyncedVoiceWhilePreservingCadence() {
         VoicePreferences.speechVoiceIdentifier = "com.apple.voice.premium.en-US.Ava"
         VoicePreferences.localSpeechVoiceOverride = .systemDefault

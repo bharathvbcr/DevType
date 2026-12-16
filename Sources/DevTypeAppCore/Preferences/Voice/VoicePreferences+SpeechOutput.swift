@@ -681,7 +681,13 @@ extension VoicePreferencesViewController {
             in: voiceSpeechAvailableVoices
         )
 
-        if VoicePreferences.localSpeechVoiceOverride != nil {
+        // A synced voice this Mac does not have (the popup carries the unavailable marker item) is
+        // never cleared or replaced from here: that identifier is shared by every Mac, so a pick on
+        // this Mac becomes a per-Mac override. "Switch all Macs" stays the only path that clears it.
+        let syncedVoiceIsMissingOnThisMac = sender.itemArray.contains {
+            $0.representedObject is UnavailableSpeechVoiceMarker
+        }
+        if VoicePreferences.localSpeechVoiceOverride != nil || syncedVoiceIsMissingOnThisMac {
             if let resolvedID {
                 VoicePreferences.localSpeechVoiceOverride = .voice(resolvedID)
             } else {
