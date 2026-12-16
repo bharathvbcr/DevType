@@ -173,6 +173,22 @@ let package = Package(
             name: "AIEvalHarness",
             dependencies: ["AIEvalCore", "ExpanderEngine"]
         ),
+        // Developer and CI evaluation tooling, not shipped in DevType.app: bundled CommonMark
+        // 0.31.2 spec corpus, GFM extensions, Mermaid fixtures, docs/*.md corpus runner,
+        // baseline regression gate, and JSON/Markdown scorecard renderers.
+        .target(
+            name: "MarkdownEvalCore",
+            dependencies: ["ExpanderEngine"],
+            resources: [
+                .copy("Resources")
+            ]
+        ),
+        // Headless CLI harness for Markdown spec conformance and docs corpus evaluation in CI.
+        // Not part of the shipped DevType.app bundle.
+        .executableTarget(
+            name: "MarkdownEvalHarness",
+            dependencies: ["MarkdownEvalCore", "ExpanderEngine"]
+        ),
         // Developer and release-gate tooling, not shipped in DevType.app: pure models, CLI
         // parsing, linear leak-slope math, and proc_pid_rusage child sampling for the multi-minute
         // release-mode resource soak harness.
@@ -249,6 +265,10 @@ let package = Package(
         .testTarget(
             name: "AIEvalCoreTests",
             dependencies: ["AIEvalCore", "ExpanderEngine", "TestWindowShield"]
+        ),
+        .testTarget(
+            name: "MarkdownEvalCoreTests",
+            dependencies: ["MarkdownEvalCore", "ExpanderEngine", "TestWindowShield"]
         ),
         .testTarget(
             name: "ResourceSoakCoreTests",

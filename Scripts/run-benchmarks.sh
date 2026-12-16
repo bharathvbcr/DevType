@@ -12,7 +12,7 @@ cd "${ROOT}"
 
 OUTPUT_PATH="${DEVTYPE_BENCH_OUTPUT:-${ROOT}/.build/benchmark-report.json}"
 SWIFT_BIN="${DEVTYPE_SWIFT_BIN:-swift}"
-DEFAULT_FILTER='AuditBenchmarkTests|BenchmarkGateSelfTests|ExpansionHotPathBenchmarkTests|FollowThroughBenchmarkTests|PaletteSearchBenchmarkTests|SelectionMonitorBenchmarkTests|SnippetStoreAsyncMutationTests|TriggerConflictTests|VoiceStreamingBenchmarkTests|AIMarkdownStripperTests/testPrecomputedConstructsSpeedsUpRepeatedSnapshotsOnLargeInput'
+DEFAULT_FILTER='AuditBenchmarkTests|BenchmarkGateSelfTests|ExpansionHotPathBenchmarkTests|FollowThroughBenchmarkTests|MarkdownCompilerBenchmarkTests|PaletteSearchBenchmarkTests|SelectionMonitorBenchmarkTests|SnippetStoreAsyncMutationTests|TriggerConflictTests|VoiceStreamingBenchmarkTests|AIMarkdownStripperTests/testPrecomputedConstructsSpeedsUpRepeatedSnapshotsOnLargeInput'
 FILTER="${DEFAULT_FILTER}"
 CUSTOM_FILTER=0
 
@@ -191,6 +191,7 @@ expected_suites = {
     "AuditBenchmarkTests",
     "ExpansionHotPathBenchmarkTests",
     "FollowThroughBenchmarkTests",
+    "MarkdownCompilerBenchmarkTests",
     "PaletteSearchBenchmarkTests",
     "SelectionMonitorBenchmarkTests",
     "SnippetStoreAsyncMutationTests",
