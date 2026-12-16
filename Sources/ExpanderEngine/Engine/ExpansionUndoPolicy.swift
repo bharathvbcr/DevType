@@ -23,6 +23,17 @@ public enum ExpansionUndoPolicy {
         return true
     }
 
+    /// Whether an image expansion may leave an undo point. Image undo is one blind Backspace
+    /// followed by retyping the trigger, which is only safe when the paste is known to have
+    /// landed: after a `.postedUnverified` paste the attachment may never have arrived, and that
+    /// Backspace would delete the user's own preceding character. Pure for tests.
+    static func imageUndoPointAllowed(outcome: PermissionCoordinator.InjectOutcome) -> Bool {
+        outcome == .succeeded
+    }
+
+    /// The object-replacement character a host's AXValue reports for an inline attachment.
+    static let attachmentCharacter: UInt16 = 0xFFFC
+
     /// Whether one pass-through key observed during delivery breaks the blind-undo premise.
     /// Pure for tests. Anything that types, deletes, or may move the caret contaminates; lone
     /// F-keys and modifier chords with no character are excluded so an innocent keypress cannot
@@ -188,6 +199,16 @@ public enum ExpansionUndoPolicy {
         guard inputEvents >= 0 else { return .refused(.verification) }
         if record.isImageExpansion {
             guard inputEvents == 0 else { return .refused(.verification) }
+            // When the field is readable, the unit right before the caret has to be the pasted
+            // attachment; anything else means the image never landed (or moved), and the one
+            // Backspace would delete the user's text instead.
+            if let value = field.value, let caret = field.caret {
+                let units = value.utf16
+                guard caret > 0, caret <= units.count,
+                      units[units.index(units.startIndex, offsetBy: caret - 1)] == attachmentCharacter else {
+                    return .refused(.verification)
+                }
+            }
             return .replacement(.counted(1), record.triggerText)
         }
         var plan = ErasePlan(text: record.injectedText)

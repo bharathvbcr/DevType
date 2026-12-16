@@ -2692,7 +2692,8 @@ public final class TextInjectionPipeline {
                 )
                 if case .expansion = context.purpose,
                    outcome == .succeeded || outcome == .postedUnverified {
-                    if !context.replayKeptDelimiter {
+                    if !context.replayKeptDelimiter,
+                       ExpansionUndoPolicy.imageUndoPointAllowed(outcome: outcome) {
                         self.rememberExpansion(
                             context: context,
                             injectedText: "",

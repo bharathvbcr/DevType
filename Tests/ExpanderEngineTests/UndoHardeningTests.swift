@@ -377,4 +377,52 @@ final class UndoHardeningTests: XCTestCase {
             .refused(.selection)
         )
     }
+
+    func testImageExpansionPrepareUndoRefusesWhenNoAttachmentPrecedesTheCaret() {
+        let record = TextInjectionPipeline.LastExpansion(
+            erasePlan: ErasePlan(text: ":logo"),
+            injectedText: "",
+            triggerText: ":logo",
+            bundleID: "com.apple.Notes",
+            isImageExpansion: true
+        )
+        // The paste never landed: the character before the caret is the user's own text, and
+        // the single undo Backspace would delete it.
+        XCTAssertEqual(
+            ExpansionUndoPolicy.prepareUndo(
+                record: record, originalRange: nil, inputEvents: 0, field: ("hello", 5, 0)
+            ),
+            .refused(.verification)
+        )
+        // The attachment is in the field but not right before the caret.
+        XCTAssertEqual(
+            ExpansionUndoPolicy.prepareUndo(
+                record: record, originalRange: nil, inputEvents: 0, field: ("a\u{FFFC}b", 3, 0)
+            ),
+            .refused(.verification)
+        )
+        // Caret at the very start: nothing to delete.
+        XCTAssertEqual(
+            ExpansionUndoPolicy.prepareUndo(
+                record: record, originalRange: nil, inputEvents: 0, field: ("\u{FFFC}", 0, 0)
+            ),
+            .refused(.verification)
+        )
+        // The attachment right before the caret is what the Backspace may remove.
+        XCTAssertEqual(
+            ExpansionUndoPolicy.prepareUndo(
+                record: record, originalRange: nil, inputEvents: 0, field: ("a\u{FFFC}b", 2, 0)
+            ),
+            .replacement(.counted(1), ":logo")
+        )
+    }
+
+    func testImageUndoPointRequiresAConfirmedPaste() {
+        XCTAssertTrue(ExpansionUndoPolicy.imageUndoPointAllowed(outcome: .succeeded))
+        XCTAssertFalse(
+            ExpansionUndoPolicy.imageUndoPointAllowed(outcome: .postedUnverified),
+            "an unverified paste may never have landed; its blind Backspace would eat the user's text"
+        )
+        XCTAssertFalse(ExpansionUndoPolicy.imageUndoPointAllowed(outcome: .failedSilent))
+    }
 }
