@@ -91,6 +91,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
     private let isEnabledProvider: @Sendable () -> Bool
     private let setEnabledHandler: @Sendable (Bool) -> Void
     private let notificationCenter: NotificationCenter
+    private let hasCustomSetEnabledHandler: Bool
     private let broadcastsThroughPreferences: Bool
     private let activityPublisher: @Sendable (ActivitySignal) -> Void
     private let lock = UnfairLock()
@@ -132,6 +133,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
         self.isEnabledProvider = isEnabledProvider ?? { VoicePreferences.isSpeechSynthesisEnabled }
         self.setEnabledHandler = setEnabledHandler ?? { VoicePreferences.isSpeechSynthesisEnabled = $0 }
         self.notificationCenter = notificationCenter
+        self.hasCustomSetEnabledHandler = setEnabledHandler != nil
         self.broadcastsThroughPreferences = setEnabledHandler == nil && notificationCenter === NotificationCenter.default
         self.activityPublisher = activityPublisher
     }
@@ -151,43 +153,65 @@ public final class VoiceSpeechController: @unchecked Sendable {
         let previous = isEnabledProvider()
         setEnabledHandler(isEnabled)
         if !isEnabled {
-            let released = releaseAllHandles()
-            if released.hadActiveHandle {
-                notifyStateObservers(.idle)
-            }
-            if Thread.isMainThread {
-                MainActor.assumeIsolated {
-                    DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
-                    if released.shouldHideHUD {
-                        hudProvider()?.hide()
-                    }
-                }
-            } else {
-                Task { @MainActor [weak self] in
-                    DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
-                    if released.shouldHideHUD {
-                        self?.hudProvider()?.hide()
-                    }
-                }
-            }
-            Task { [weak self] in
-                await self?.coordinator.stop()
-            }
+            tearDownPlaybackForDisabledReadAloud()
         }
         if previous != isEnabled, !broadcastsThroughPreferences {
-            let center = notificationCenter
-            let post = {
-                center.post(
-                    name: VoicePreferences.speechSynthesisEnabledDidChangeNotification,
-                    object: nil,
-                    userInfo: [VoicePreferences.speechSynthesisEnabledUserInfoKey: isEnabled]
-                )
+            postSpeechSynthesisEnabledDidChange(isEnabled)
+        }
+    }
+
+    /// Applies an externally synced Read Aloud enabled state (where `SyncedPreferencesStore` has
+    /// already persisted the portable value to `UserDefaults`). Runs central playback teardown when
+    /// disabling and posts `VoicePreferences.speechSynthesisEnabledDidChangeNotification` so open
+    /// UI surfaces (`SnippetEditorSheet`, status menu) update without triggering a feedback write.
+    public func applySyncedSpeechSynthesisEnabled(_ isEnabled: Bool) {
+        if hasCustomSetEnabledHandler {
+            setEnabledHandler(isEnabled)
+        }
+        if !isEnabled {
+            tearDownPlaybackForDisabledReadAloud()
+        }
+        postSpeechSynthesisEnabledDidChange(isEnabled)
+    }
+
+    private func tearDownPlaybackForDisabledReadAloud() {
+        let released = releaseAllHandles()
+        if released.hadActiveHandle {
+            notifyStateObservers(.idle)
+        }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
+                if released.shouldHideHUD {
+                    hudProvider()?.hide()
+                }
             }
-            if Thread.isMainThread {
-                post()
-            } else {
-                DispatchQueue.main.async(execute: post)
+        } else {
+            Task { @MainActor [weak self] in
+                DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
+                if released.shouldHideHUD {
+                    self?.hudProvider()?.hide()
+                }
             }
+        }
+        Task { [weak self] in
+            await self?.coordinator.stop()
+        }
+    }
+
+    private func postSpeechSynthesisEnabledDidChange(_ isEnabled: Bool) {
+        let center = notificationCenter
+        let post = {
+            center.post(
+                name: VoicePreferences.speechSynthesisEnabledDidChangeNotification,
+                object: nil,
+                userInfo: [VoicePreferences.speechSynthesisEnabledUserInfoKey: isEnabled]
+            )
+        }
+        if Thread.isMainThread {
+            post()
+        } else {
+            DispatchQueue.main.async(execute: post)
         }
     }
 

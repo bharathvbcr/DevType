@@ -40,6 +40,18 @@
       { "id": "batch", "name": "Multiple Sources" }
     ]
   },
+  "exporters": {
+    "count": 7,
+    "formats": [
+      { "id": "devTypePackage", "name": "DevType Package" },
+      { "id": "devTypePackageZip", "name": "DevType Package Archive" },
+      { "id": "devTypeArchive", "name": "DevType Archive" },
+      { "id": "json", "name": "DevType JSON" },
+      { "id": "espansoYAML", "name": "Espanso YAML" },
+      { "id": "espansoDirectory", "name": "Espanso Folder" },
+      { "id": "csv", "name": "CSV" }
+    ]
+  },
   "onboardingSteps": {
     "count": 4,
     "steps": [
