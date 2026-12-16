@@ -66,6 +66,7 @@
 "voice.hud.status.failed" = "失敗";
 "voice.hud.ax" = "スマート音声入力の状態";
 "voice.hud.ax.title" = "音声入力";
+"voice.hud.ax.speakingText" = "読み上げテキスト";
 
 /* Voice HUD Controls */
 "voice.hud.pin" = "HUDをピン留め";

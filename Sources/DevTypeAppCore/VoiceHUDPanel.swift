@@ -27,7 +27,7 @@ public enum VoiceHUDState: Equatable, Sendable {
 /// Floating dictation HUD: Liquid Glass on macOS 26+, material fallback below.
 /// Non-activating — never steals key focus from the field receiving dictation.
 @MainActor
-public final class VoiceHUDPanel: NSPanel {
+public final class VoiceHUDPanel: NSPanel, ThemeReactive {
     public static let shared = VoiceHUDPanel()
 
     public override var canBecomeKey: Bool { isExplicitFocusActive || isTerminalState }
@@ -44,6 +44,7 @@ public final class VoiceHUDPanel: NSPanel {
     private let speakingScrollView: NSScrollView
     private let speakingTextView: NonFocusableSpeakingTextView
     private let keyViewLoopCoordinator = KeyViewLoopCoordinator()
+    private let accessibilityCoordinator = VoiceOverlayAccessibilityCoordinator()
     private enum AnnouncedState: Equatable {
         case listening
         case transcribing
@@ -61,8 +62,10 @@ public final class VoiceHUDPanel: NSPanel {
     private let appActivator: (NSRunningApplication) -> Void
     private let isEscapeTapAvailableProvider: () -> Bool
     private var lastAnnouncedState: AnnouncedState?
-    private var isExplicitFocusActive = false
+    private var isExplicitFocusActive: Bool { accessibilityCoordinator.isExplicitFocusActive }
     private var isTerminalState = false
+    private var lastThemeSnapshot: ThemeSnapshot
+    private var layoutMetrics: VoiceOverlayLayoutMetrics
     private var priorFrontmostApplication: NSRunningApplication?
     /// Full user-authored/result text. The label is only a bounded visual preview and may
     /// truncate or render a diff, so user actions must never read their payload back from it.
@@ -111,11 +114,6 @@ public final class VoiceHUDPanel: NSPanel {
     private var recoverBtn: HUDActionPillButton!
     private var activeAction: VoiceHUDActionKind?
     private var recoveryPopoverController: VoiceRecoveryPopoverController?
-
-    private static let baseWidth: CGFloat = 380
-    private static let baseHeight: CGFloat = 68
-    private static let maxWidth: CGFloat = 520
-    private static let maxHeight: CGFloat = 188
 
     nonisolated private static func defaultAnnounce(
         _ message: String,
@@ -268,8 +266,21 @@ public final class VoiceHUDPanel: NSPanel {
         self.micImageView.setContentHuggingPriority(.required, for: .horizontal)
         self.micImageView.dtSetAccessibilityElement(false)
 
+        let initialSnapshot = ThemeEngine.shared.snapshot
+        let initialMetrics = VoiceOverlayLayoutMetrics(
+            textScale: initialSnapshot.textScale,
+            visibleScreenSize: NSScreen.main?.visibleFrame.size
+        )
+        self.lastThemeSnapshot = initialSnapshot
+        self.layoutMetrics = initialMetrics
+
         super.init(
-            contentRect: NSRect(x: 0, y: 0, width: Self.baseWidth, height: Self.baseHeight),
+            contentRect: NSRect(
+                x: 0,
+                y: 0,
+                width: initialMetrics.hudBaseSize.width,
+                height: initialMetrics.hudBaseSize.height
+            ),
             styleMask: [.nonactivatingPanel, .fullSizeContentView, .borderless],
             backing: .buffered,
             defer: false
@@ -288,6 +299,7 @@ public final class VoiceHUDPanel: NSPanel {
         setAccessibilityLabel(loc.s("voice.hud.ax.title"))
 
         setupLayout()
+        ThemeEngine.shared.register(self, applyImmediately: false)
     }
 
     private func setupLayout() {
@@ -320,13 +332,11 @@ public final class VoiceHUDPanel: NSPanel {
 
         pinBtn = makeHeaderButton(symbol: "pin", action: #selector(togglePin))
         pinBtn.toolTip = loc.s("voice.hud.pin")
-        pinBtn.setAccessibilityLabel(loc.s("voice.hud.pin"))
-        pinBtn.setAccessibilityValue(0)
+        accessibilityCoordinator.configureHeaderToggle(pinBtn, labelKey: "voice.hud.pin", isOn: isPinned)
 
         compactBtn = makeHeaderButton(symbol: "rectangle.compress.vertical", action: #selector(toggleCompact))
         compactBtn.toolTip = loc.s("voice.hud.compact")
-        compactBtn.setAccessibilityLabel(loc.s("voice.hud.compact"))
-        compactBtn.setAccessibilityValue(0)
+        accessibilityCoordinator.configureHeaderToggle(compactBtn, labelKey: "voice.hud.compact", isOn: isCompactMode)
 
         copyBtn = makeHeaderButton(symbol: "doc.on.doc", action: #selector(copyTranscript))
         copyBtn.toolTip = loc.s("voice.hud.copy")
@@ -411,9 +421,10 @@ public final class VoiceHUDPanel: NSPanel {
         speakingTextView.textContainer?.lineFragmentPadding = 0
         speakingTextView.textContainer?.widthTracksTextView = true
         speakingTextView.textContainer?.containerSize = NSSize(
-            width: Self.maxWidth - 32,
+            width: layoutMetrics.hudSpeakingTextContainerWidth,
             height: CGFloat.greatestFiniteMagnitude
         )
+        accessibilityCoordinator.configureSpeakingTextViewAccessibility(speakingTextView)
         speakingScrollView.documentView = speakingTextView
 
         fluidWaveView.translatesAutoresizingMaskIntoConstraints = false
@@ -536,7 +547,7 @@ public final class VoiceHUDPanel: NSPanel {
     public func focusForKeyboardInteraction() -> Bool {
         guard isVisible else { return false }
         capturePriorFrontmostApplicationIfNeeded()
-        isExplicitFocusActive = true
+        accessibilityCoordinator.hudDidFocusForKeyboardInteraction()
         refreshSpeakingEscHintIfNeeded()
         cancelAutoDismiss()
         updateKeyViewLoop()
@@ -564,17 +575,23 @@ public final class VoiceHUDPanel: NSPanel {
 
     public override func resignKey() {
         super.resignKey()
-        isExplicitFocusActive = false
+        let decision = accessibilityCoordinator.hudDidResignKey(
+            isPopoverShown: recoveryPopoverController?.isShown == true,
+            isPinned: isPinned,
+            isVisible: isVisible,
+            terminalDismissDelay: terminalDismissDelay
+        )
         refreshSpeakingEscHintIfNeeded()
         // Key moved away from the HUD. If the user has since switched to another app, the
         // captured app is no longer the one to give focus back to: forget it so hide()/close()
         // cannot pull the user back out of the app they chose.
-        if let frontmost = frontmostApplicationProvider(),
+        if decision.shouldClearPriorFrontmostAppIfSwitched,
+           let frontmost = frontmostApplicationProvider(),
            frontmost.processIdentifier != ProcessInfo.processInfo.processIdentifier {
             priorFrontmostApplication = nil
         }
-        if !isPinned, isVisible, recoveryPopoverController?.isShown != true, let terminalDismissDelay {
-            scheduleAutoDismiss(after: terminalDismissDelay)
+        if let delay = decision.autoDismissDelay {
+            scheduleAutoDismiss(after: delay)
         }
     }
 
@@ -591,7 +608,7 @@ public final class VoiceHUDPanel: NSPanel {
     }
 
     public override func close() {
-        isExplicitFocusActive = false
+        accessibilityCoordinator.hudDidDismiss()
         super.close()
         restorePriorFrontmostApplication()
     }
@@ -605,14 +622,19 @@ public final class VoiceHUDPanel: NSPanel {
     }
 
     private func releaseKeyFocusAndRestorePriorApp() {
-        isExplicitFocusActive = false
+        let delay = accessibilityCoordinator.hudDidReleaseFocus(
+            isPinned: isPinned,
+            isVisible: isVisible,
+            isPopoverShown: recoveryPopoverController?.isShown == true,
+            terminalDismissDelay: terminalDismissDelay
+        )
         refreshSpeakingEscHintIfNeeded()
         if isKeyWindow {
             resignKey()
         }
         restorePriorFrontmostApplication()
-        if !isPinned, isVisible, recoveryPopoverController?.isShown != true, let terminalDismissDelay {
-            scheduleAutoDismiss(after: terminalDismissDelay)
+        if let delay {
+            scheduleAutoDismiss(after: delay)
         }
     }
 
@@ -647,15 +669,19 @@ public final class VoiceHUDPanel: NSPanel {
         let loc = LocalizationManager.shared
         let pinTitle = loc.s(isPinned ? "voice.hud.unpin" : "voice.hud.pin")
         pinBtn.toolTip = pinTitle
-        pinBtn.setAccessibilityLabel(pinTitle)
-        pinBtn.setAccessibilityValue(isPinned ? 1 : 0)
+        accessibilityCoordinator.configureHeaderToggle(pinBtn, labelKey: "voice.hud.pin", isOn: isPinned)
         if isPinned {
             cancelAutoDismiss()
             if !isVisible {
                 showOnScreen()
             }
             alphaValue = 1
-        } else if !isKeyWindow, !isExplicitFocusActive, recoveryPopoverController?.isShown != true, let terminalDismissDelay {
+        } else if accessibilityCoordinator.shouldScheduleAutoDismiss(
+            isPinned: isPinned,
+            isVisible: isVisible,
+            isHUDKeyWindow: isKeyWindow,
+            isPopoverShown: recoveryPopoverController?.isShown == true
+        ), let terminalDismissDelay {
             scheduleAutoDismiss(after: terminalDismissDelay)
         }
         postAnnouncement(pinTitle, priority: .medium, allowDuringVoiceCapture: true)
@@ -675,8 +701,7 @@ public final class VoiceHUDPanel: NSPanel {
             isCompactMode ? "voice.hud.expand" : "voice.hud.compact"
         )
         compactBtn.toolTip = actionTitle
-        compactBtn.setAccessibilityLabel(actionTitle)
-        compactBtn.setAccessibilityValue(isCompactMode ? 1 : 0)
+        accessibilityCoordinator.configureHeaderToggle(compactBtn, labelKey: "voice.hud.compact", isOn: isCompactMode)
         postAnnouncement(actionTitle, priority: .medium, allowDuringVoiceCapture: true)
         let activeText = isSpeakingMode ? canonicalTranscript : transcriptLabel.stringValue
         scheduleSize(forText: isCompactMode ? "" : activeText)
@@ -760,12 +785,28 @@ public final class VoiceHUDPanel: NSPanel {
 
         capturePriorFrontmostApplicationIfNeeded()
         cancelAutoDismiss()
+        accessibilityCoordinator.popoverWillPresent(isHUDKeyWindow: isKeyWindow)
         let controller = VoiceRecoveryPopoverController(
             initialTargetApp: priorFrontmostApplication,
-            onDidClose: { [weak self] in
+            onDidCloseWithReason: { [weak self] reason in
                 guard let self else { return }
                 self.recoveryPopoverController = nil
-                if !self.isPinned, !self.isKeyWindow, !self.isExplicitFocusActive, self.isVisible, let delay = self.terminalDismissDelay {
+                let decision = self.accessibilityCoordinator.popoverDidClose(
+                    reason: reason,
+                    isHUDVisible: self.isVisible,
+                    isPinned: self.isPinned,
+                    isHUDKeyWindow: self.isKeyWindow,
+                    terminalDismissDelay: self.terminalDismissDelay
+                )
+                switch decision {
+                case .none:
+                    break
+                case .returnFocusToHUD:
+                    self.focusForKeyboardInteraction()
+                    if !self.recoverBtn.isHidden {
+                        self.makeFirstResponder(self.recoverBtn)
+                    }
+                case .scheduleAutoDismiss(let delay):
                     self.scheduleAutoDismiss(after: delay)
                 }
             }
@@ -775,8 +816,19 @@ public final class VoiceHUDPanel: NSPanel {
     }
 
     public func closeRecoveryPopover() {
-        recoveryPopoverController?.close()
+        let controller = recoveryPopoverController
         recoveryPopoverController = nil
+        if let controller, controller.isShown {
+            controller.close(reason: .programmatic)
+        } else if accessibilityCoordinator.isPopoverPresented {
+            _ = accessibilityCoordinator.popoverDidClose(
+                reason: .programmatic,
+                isHUDVisible: isVisible,
+                isPinned: isPinned,
+                isHUDKeyWindow: isKeyWindow,
+                terminalDismissDelay: terminalDismissDelay
+            )
+        }
     }
 
     private func startTimer() {
@@ -845,7 +897,7 @@ public final class VoiceHUDPanel: NSPanel {
     public func updateState(_ state: VoiceHUDState) {
         cancelAutoDismiss()
         terminalDismissDelay = nil
-        transcriptLabel.setAccessibilityValue(nil)
+        accessibilityCoordinator.clearTranscriptAccessibilityOverride(on: transcriptLabel)
         let loc = LocalizationManager.shared
 
         switch state {
@@ -944,6 +996,7 @@ public final class VoiceHUDPanel: NSPanel {
             updateStatus(statusText, color: statusColor, symbol: symbolName)
             updatePauseButton(isSpeaking: true, isPaused: isPaused, loc: loc)
             updateCancelButton(isSpeaking: true, loc: loc)
+            accessibilityCoordinator.configureSpeakingTextViewAccessibility(speakingTextView)
             loadSpeakingTextIfNeeded(text)
             fluidWaveView.isHidden = false
             fluidWaveView.isTranscribing = false
@@ -1002,8 +1055,7 @@ public final class VoiceHUDPanel: NSPanel {
                 transcriptLabel.attributedStringValue = attrStr
                 // NSTextField answers accessibilityValue from its cell's string, so the struck-out
                 // filler words would be read aloud; the canonical transcript goes on the cell too.
-                transcriptLabel.setAccessibilityValue(canonicalTranscript)
-                transcriptLabel.cell?.setAccessibilityValue(canonicalTranscript)
+                accessibilityCoordinator.setTranscriptAccessibilityOverride(canonicalTranscript, on: transcriptLabel)
             } else {
                 let preview = text.count > 100 ? String(text.prefix(97)) + "…" : text
                 transcriptLabel.stringValue = preview
@@ -1057,7 +1109,12 @@ public final class VoiceHUDPanel: NSPanel {
 
         copyBtn.isEnabled = !canonicalTranscript.isEmpty
         updateKeyViewLoop()
-        if !isPinned, !isKeyWindow, !isExplicitFocusActive, recoveryPopoverController?.isShown != true, let terminalDismissDelay {
+        if accessibilityCoordinator.shouldScheduleAutoDismiss(
+            isPinned: isPinned,
+            isVisible: isVisible,
+            isHUDKeyWindow: isKeyWindow,
+            isPopoverShown: recoveryPopoverController?.isShown == true
+        ), let terminalDismissDelay {
             scheduleAutoDismiss(after: terminalDismissDelay)
         }
     }
@@ -1159,7 +1216,7 @@ public final class VoiceHUDPanel: NSPanel {
 
     private func loadSpeakingTextIfNeeded(_ text: String) {
         guard loadedSpeakingText != text else { return }
-        let baseAttrs = Self.speakingBaseAttributes()
+        let baseAttrs = Self.speakingBaseAttributes(snapshot: lastThemeSnapshot)
         if let textStorage = speakingTextView.textStorage {
             textStorage.beginEditing()
             textStorage.setAttributedString(NSAttributedString(string: text, attributes: baseAttrs))
@@ -1178,8 +1235,8 @@ public final class VoiceHUDPanel: NSPanel {
         let newRange = Self.validHighlightRange(progress.nsRange, length: nsLength)
 
         if lastHighlightedRange != newRange {
-            let baseAttrs = Self.speakingBaseAttributes()
-            let highlightAttrs = Self.speakingHighlightAttributes()
+            let baseAttrs = Self.speakingBaseAttributes(snapshot: lastThemeSnapshot)
+            let highlightAttrs = Self.speakingHighlightAttributes(snapshot: lastThemeSnapshot)
 
             textStorage.beginEditing()
             if let previous = lastHighlightedRange,
@@ -1197,6 +1254,24 @@ public final class VoiceHUDPanel: NSPanel {
         if let newRange {
             scrollSpeakingRangeIntoViewIfNeeded(newRange)
         }
+    }
+
+    private func refreshSpeakingAttributes(for snapshot: ThemeSnapshot) {
+        guard isSpeakingMode,
+              let textStorage = speakingTextView.textStorage,
+              textStorage.length > 0 else {
+            return
+        }
+        let fullRange = NSRange(location: 0, length: textStorage.length)
+        let baseAttrs = Self.speakingBaseAttributes(snapshot: snapshot)
+        textStorage.beginEditing()
+        textStorage.setAttributes(baseAttrs, range: fullRange)
+        if let highlighted = lastHighlightedRange,
+           let validRange = Self.validHighlightRange(highlighted, length: textStorage.length) {
+            let highlightAttrs = Self.speakingHighlightAttributes(snapshot: snapshot)
+            textStorage.addAttributes(highlightAttrs, range: validRange)
+        }
+        textStorage.endEditing()
     }
 
     private func scrollSpeakingRangeIntoViewIfNeeded(_ range: NSRange) {
@@ -1268,18 +1343,40 @@ public final class VoiceHUDPanel: NSPanel {
         return range
     }
 
-    private static func speakingBaseAttributes() -> [NSAttributedString.Key: Any] {
-        [
-            .font: DevTypeTheme.font(.subheadline, .regular),
-            .foregroundColor: DevTypeTheme.textPrimary
-        ]
+    private static func speakingBaseAttributes(
+        snapshot: ThemeSnapshot = ThemeEngine.currentSnapshot
+    ) -> [NSAttributedString.Key: Any] {
+        VoiceOverlayAccessibilityCoordinator.speakingBaseAttributes(snapshot: snapshot)
     }
 
-    private static func speakingHighlightAttributes() -> [NSAttributedString.Key: Any] {
-        [
-            .font: DevTypeTheme.font(.subheadline, .semibold),
-            .foregroundColor: DevTypeTheme.accent
-        ]
+    static func speakingHighlightAttributes(
+        snapshot: ThemeSnapshot = ThemeEngine.currentSnapshot
+    ) -> [NSAttributedString.Key: Any] {
+        VoiceOverlayAccessibilityCoordinator.speakingHighlightAttributes(snapshot: snapshot)
+    }
+
+    // MARK: - ThemeReactive
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        let textScaleChanged = abs(snapshot.textScale - lastThemeSnapshot.textScale) > 0.0001
+        lastThemeSnapshot = snapshot
+        let metrics = currentLayoutMetrics(for: snapshot)
+        layoutMetrics = metrics
+        speakingTextView.textContainer?.containerSize = NSSize(
+            width: metrics.hudSpeakingTextContainerWidth,
+            height: CGFloat.greatestFiniteMagnitude
+        )
+        if textScaleChanged {
+            hudStreamingMemory = nil
+            pendingTargetSize = nil
+            if isVisible {
+                let activeText = isCompactMode ? "" : (isSpeakingMode ? canonicalTranscript : transcriptLabel.stringValue)
+                scheduleSize(forText: activeText)
+            }
+        }
+        if isSpeakingMode {
+            refreshSpeakingAttributes(for: snapshot)
+        }
     }
 
     private func updateAccessibility(status: String, transcript: String) {
@@ -1332,13 +1429,24 @@ public final class VoiceHUDPanel: NSPanel {
 
     // MARK: - Dynamic Liquid Blob Expansion
 
+    private func currentLayoutMetrics(for snapshot: ThemeSnapshot? = nil) -> VoiceOverlayLayoutMetrics {
+        let activeSnapshot = snapshot ?? lastThemeSnapshot
+        let visibleSize = (screen ?? screenForPlacement())?.visibleFrame.size
+        return VoiceOverlayLayoutMetrics(
+            textScale: activeSnapshot.textScale,
+            visibleScreenSize: visibleSize
+        )
+    }
+
     private func measuredSize(forText text: String) -> CGSize {
-        LiquidBlobGeometry.streamingHUDSize(
+        let metrics = currentLayoutMetrics()
+        layoutMetrics = metrics
+        return LiquidBlobGeometry.streamingHUDSize(
             forText: text,
-            font: DevTypeTheme.font(.subheadline, .regular),
-            chromeHeight: LiquidBlobGeometry.defaultChromeHeight,
-            base: CGSize(width: Self.baseWidth, height: Self.baseHeight),
-            maximum: CGSize(width: Self.maxWidth, height: Self.maxHeight),
+            font: lastThemeSnapshot.font(for: .subheadline, weight: .regular),
+            chromeHeight: metrics.hudChromeHeight,
+            base: metrics.hudBaseSize,
+            maximum: metrics.hudMaxSize,
             memory: &hudStreamingMemory
         ).size
     }
@@ -1442,8 +1550,7 @@ public final class VoiceHUDPanel: NSPanel {
         fluidWaveView.setAnimationEnabled(true)
 
         if !isVisible {
-            let size = pendingTargetSize
-                ?? CGSize(width: Self.baseWidth, height: Self.baseHeight)
+            let size = pendingTargetSize ?? currentLayoutMetrics().hudBaseSize
             applyFrame(size: size, animated: false)
             alphaValue = 0
             WindowOrdering.logCaught(DTOrderFrontRegardlessCatchingException(self), context: "VoiceHUD")
@@ -1467,9 +1574,12 @@ public final class VoiceHUDPanel: NSPanel {
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             guard self.dismissGeneration == generation,
-                  !self.isPinned,
-                  !self.isKeyWindow,
-                  !self.isExplicitFocusActive else { return }
+                  self.accessibilityCoordinator.shouldScheduleAutoDismiss(
+                      isPinned: self.isPinned,
+                      isVisible: self.isVisible,
+                      isHUDKeyWindow: self.isKeyWindow,
+                      isPopoverShown: self.recoveryPopoverController?.isShown == true
+                  ) else { return }
             self.dismissWorkItem = nil
             self.dismissAnimated(generation: generation)
         }
@@ -1506,9 +1616,12 @@ public final class VoiceHUDPanel: NSPanel {
             DispatchQueue.main.async {
                 guard let self else { return }
                 guard self.dismissGeneration == generation,
-                      !self.isPinned,
-                      !self.isKeyWindow,
-                      !self.isExplicitFocusActive else {
+                      self.accessibilityCoordinator.shouldScheduleAutoDismiss(
+                          isPinned: self.isPinned,
+                          isVisible: self.isVisible,
+                          isHUDKeyWindow: self.isKeyWindow,
+                          isPopoverShown: self.recoveryPopoverController?.isShown == true
+                      ) else {
                     self.alphaValue = 1
                     return
                 }
@@ -1531,7 +1644,7 @@ public final class VoiceHUDPanel: NSPanel {
         DevTypeAccessibility.isVoiceCaptureActive = false
         DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
         lastAnnouncedState = nil
-        isExplicitFocusActive = false
+        accessibilityCoordinator.hudDidDismiss()
         isTerminalState = false
         cancelAutoDismiss()
         terminalDismissDelay = nil
@@ -1544,7 +1657,8 @@ public final class VoiceHUDPanel: NSPanel {
         clearSpeakingPresentation()
         canonicalTranscript = ""
         copyBtn.isEnabled = false
-        transcriptLabel.setAccessibilityValue(nil)
+        transcriptLabel.stringValue = ""
+        accessibilityCoordinator.clearTranscriptAccessibilityOverride(on: transcriptLabel)
         applyModePresentation(isCaptureActive: false, showEscHint: false)
         updateKeyViewLoop()
         stopTimer()
@@ -1574,6 +1688,9 @@ public final class VoiceHUDPanel: NSPanel {
     var keyViewLoopCoordinatorForTesting: KeyViewLoopCoordinator { keyViewLoopCoordinator }
     var priorFrontmostApplicationForTesting: NSRunningApplication? { priorFrontmostApplication }
     var hasScheduledAutoDismissForTesting: Bool { dismissWorkItem != nil }
+    var accessibilityCoordinatorForTesting: VoiceOverlayAccessibilityCoordinator { accessibilityCoordinator }
+    var layoutMetricsForTesting: VoiceOverlayLayoutMetrics { layoutMetrics }
+    var hasStreamingMemoryForTesting: Bool { hudStreamingMemory != nil }
 }
 
 /// Read-only, non-focusable text view used to render auto-scrolling spoken passages inside `VoiceHUDPanel`.

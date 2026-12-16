@@ -66,6 +66,7 @@
 "voice.hud.status.failed" = "실패";
 "voice.hud.ax" = "스마트 받아쓰기 상태";
 "voice.hud.ax.title" = "음성 받아쓰기";
+"voice.hud.ax.speakingText" = "읽는 텍스트";
 
 /* Voice HUD Controls */
 "voice.hud.pin" = "HUD 고정";
