@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -302,6 +304,18 @@ class DocClaimsTests(unittest.TestCase):
                 existing_path=out,
                 require_report=True,
             )
+
+    def test_ambient_release_tag_does_not_imply_require_report(self):
+        self.emit_fixture("v1.2.0")
+        out = self.repo / "docs/benchmarks/devtype-claims.json"
+        with mock.patch.dict(os.environ, {"DEVTYPE_RELEASE_TAG": "v1.2.0"}):
+            doc = EMIT.build_claims_document(
+                self.repo,
+                tag="v1.2.0",
+                commit="a" * 40,
+                existing_path=out,
+            )
+        self.assertIn("provenance", doc["benchmarks"])
 
     def test_missing_or_incomplete_provenance_is_rejected(self):
         self.emit_fixture("v1.2.0")

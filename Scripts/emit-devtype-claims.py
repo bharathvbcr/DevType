@@ -7,7 +7,6 @@ import argparse
 import datetime
 import hashlib
 import json
-import os
 import re
 import subprocess
 import sys
@@ -439,8 +438,9 @@ def build_claims_document(
     if not swift_path.is_file():
         raise FileNotFoundError(f"Missing required source file: {swift_path}")
 
-    is_release_build = require_report or bool(os.environ.get("DEVTYPE_RELEASE_TAG", "").strip())
-    if is_release_build and report_path is None:
+    # Release detection is explicit (--require-report) so tests and local runs never change
+    # behavior with an ambient DEVTYPE_RELEASE_TAG.
+    if require_report and report_path is None:
         raise ValueError(
             "Release builds must supply --report from Scripts/run-benchmarks.sh; "
             "stale metric reuse from an existing devtype-claims.json is not allowed"
