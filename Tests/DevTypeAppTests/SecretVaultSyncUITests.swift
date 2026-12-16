@@ -939,4 +939,61 @@ final class SecretVaultSyncUITests: XCTestCase {
         prefsVC.reportRelocation(lockedResult)
         XCTAssertEqual(launchedUnlockPackages, [pkg])
     }
+
+    func testRelocationGuidedUnlockRunsThroughTheSharedVaultCoordinatorSingleFlight() throws {
+        defer { DevTypeAlert.presenterOverride = nil }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let pkg = LibraryPackage.packageURL(in: directory)
+        try LibraryPackage.ensurePackageStructure(at: pkg)
+        let snippetStore = SnippetStore(
+            location: .init(fileURL: LibraryPackage.snippetsFileURL(in: pkg), expectsExistingLibrary: false),
+            deviceDefaults: defaults,
+            localSupportDirectory: directory,
+            watcherFactory: { _ in nil },
+            secretStore: SecretStore(backing: InMemorySecretBackingStore())
+        )
+        let vaultBytes = try SecretSyncVault.encrypt(
+            records: [],
+            passphrase: "relocation-coordinator-passphrase",
+            iterations: SecretSyncVault.minimumIterations
+        )
+        try SecretSyncVault.writeEncryptedVault(vaultBytes, in: pkg)
+
+        var launchedPackages: [URL] = []
+        var finishUnlock: (() -> Void)?
+        let coordinator = SecretVaultOperationCoordinator(
+            store: snippetStore,
+            defaults: defaults,
+            syncEnableOrUnlockHandler: { packageURL, _, _, _, _, _, onStateChange, onFinished in
+                launchedPackages.append(packageURL)
+                onStateChange(.running(.unlockSyncVault))
+                finishUnlock = onFinished
+            }
+        )
+        let prefsVC = SnippetsPreferencesViewController(store: snippetStore, vaultCoordinator: coordinator, defaults: defaults)
+        prefsVC.loadView()
+        let lockedResult = SnippetStore.RelocationResult(
+            success: true,
+            backupURL: nil,
+            message: nil,
+            activeLocation: LibraryPackage.snippetsFileURL(in: pkg),
+            hasLockedSecretSyncVault: true
+        )
+        DevTypeAlert.presenterOverride = { _, _, _, _, _, handler in handler?(0) }
+
+        // Accepting the relocation prompt starts the unlock through the coordinator.
+        prefsVC.reportRelocation(lockedResult)
+        XCTAssertEqual(launchedPackages, [pkg])
+        XCTAssertEqual(coordinator.state, .running(.unlockSyncVault))
+
+        // A second accept while the first is in flight is refused by the single-flight.
+        prefsVC.reportRelocation(lockedResult)
+        XCTAssertEqual(launchedPackages, [pkg])
+
+        finishUnlock?()
+        XCTAssertEqual(coordinator.state, .idle)
+        prefsVC.reportRelocation(lockedResult)
+        XCTAssertEqual(launchedPackages, [pkg, pkg])
+        finishUnlock?()
+    }
 }

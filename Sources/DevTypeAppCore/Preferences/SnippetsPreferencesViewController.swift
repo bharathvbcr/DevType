@@ -828,14 +828,16 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
             return
         }
         #endif
-        SecretSyncVaultFlow.beginEnableOrUnlock(
+        // Route through the shared coordinator so the relocation prompt obeys the same
+        // single-flight as the Preferences toggle, the status menu and the Secrets window.
+        let started = vaultCoordinator.beginSyncEnableOrUnlock(
             in: packageURL,
-            from: view.window,
-            store: store,
-            gate: biometricGate,
-            loc: loc
+            from: view.window
         ) { [weak self] in
             self?.refreshSecretSyncControls()
+        }
+        if !started {
+            refreshSecretSyncControls()
         }
     }
 
