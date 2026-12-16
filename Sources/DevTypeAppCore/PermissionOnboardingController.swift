@@ -78,26 +78,19 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     private let openSettingsHandler: ((PermissionKind) -> Void)?
     private let settingsDeepLinker: SettingsDeepLinker
     private let relaunchHandler: (() -> Bool)?
-    private let relaunchURLHandler: ((URL) -> Bool)?
     private let requestPermissionHandler: ((PermissionKind) -> Void)?
     private let bundleURLProvider: () -> URL
     private let bundleInstallStateProvider: (() -> BundleInstallState)?
     private let siblingPathsProvider: () -> [String]
-    private let bundleRelocator: AppBundleRelocator
-    private let relocateExecutor: (
-        AppBundleRelocator.Plan,
-        Bool,
-        @escaping (Result<URL, AppBundleRelocator.RelocationError>) -> Void
-    ) -> Void
+    private let relocationCoordinator: AppBundleRelocationCoordinator
     private let revealInFinderHandler: (URL) -> Void
-    private let replaceConfirmationPresenter: ((NSWindow?, NSAlert, @escaping (NSApplication.ModalResponse) -> Void) -> Void)?
     private let requestSettleInterval: TimeInterval
     private let isTerminatingProvider: () -> Bool
     private let closeSheetPresenter: ((NSWindow, NSAlert, @escaping (NSApplication.ModalResponse) -> Void) -> Void)?
     private let defaults: UserDefaults
     private var allowProgrammaticWindowClose = false
     private var isPresentingCloseSheet = false
-    private var isRelocatingBundle = false
+    private var isRelocatingBundle: Bool { relocationCoordinator.isRelocating }
     private var showRevealInFinderOnWelcome = false
     private var step: Step = .welcome
     private var lastObservedSnapshot: PermissionSnapshot
@@ -265,21 +258,19 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         self.openSettingsHandler = openSettingsHandler
         self.settingsDeepLinker = settingsDeepLinker
         self.relaunchHandler = relaunchHandler
-        self.relaunchURLHandler = relaunchURLHandler
         self.requestPermissionHandler = requestPermissionHandler
         self.bundleURLProvider = bundleURLProvider
         self.bundleInstallStateProvider = bundleInstallStateProvider
         self.siblingPathsProvider = siblingPathsProvider
-        self.bundleRelocator = bundleRelocator
-        self.relocateExecutor = relocateExecutor ?? { plan, replaceExisting, completion in
-            bundleRelocator.relocateAsync(
-                plan: plan,
-                replaceExisting: replaceExisting,
-                completion: completion
-            )
-        }
+        self.relocationCoordinator = AppBundleRelocationCoordinator(
+            bundleRelocator: bundleRelocator,
+            relocateExecutor: relocateExecutor,
+            relaunchURLHandler: relaunchURLHandler,
+            replaceConfirmationPresenter: replaceConfirmationPresenter,
+            loc: LocalizationManager.shared,
+            logContext: "onboarding"
+        )
         self.revealInFinderHandler = revealInFinderHandler
-        self.replaceConfirmationPresenter = replaceConfirmationPresenter
         self.requestSettleInterval = requestSettleInterval
         self.isTerminatingProvider = isTerminatingProvider
         self.closeSheetPresenter = closeSheetPresenter
@@ -2076,108 +2067,24 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     }
 
     private func moveToApplicationsAndRelaunch() {
-        guard !isRelocatingBundle else { return }
-        let sourceURL = bundleURLProvider()
-        switch bundleRelocator.plan(forSourceURL: sourceURL) {
-        case let .failure(error):
-            showRevealInFinderOnWelcome = true
-            setTransientHint(relocationErrorMessage(for: error), color: DevTypeTheme.redBright)
-        case let .success(plan):
-            if plan.destinationExists {
-                presentReplaceDestinationAlert(for: plan)
-            } else {
-                executeBundleRelocation(plan: plan, replaceExisting: false)
-            }
-        }
-    }
-
-    private func presentReplaceDestinationAlert(for plan: AppBundleRelocator.Plan) {
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = loc.s("onboarding.welcome.replaceAlert.title")
-        alert.informativeText = loc.s(
-            "onboarding.welcome.replaceAlert.message",
-            plan.destinationURL.path
-        )
-        alert.addButton(withTitle: loc.s("onboarding.welcome.replaceAlert.confirm"))
-        let cancelButton = alert.addButton(withTitle: loc.s("onboarding.welcome.replaceAlert.cancel"))
-        cancelButton.keyEquivalent = "\u{1b}"
-
-        let handleResponse: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+        relocationCoordinator.relocate(
+            from: bundleURLProvider(),
+            presentingWindow: view.window
+        ) { [weak self] state in
             guard let self else { return }
-            if response == .alertFirstButtonReturn {
-                self.executeBundleRelocation(plan: plan, replaceExisting: true)
-            } else {
+            switch state {
+            case .relocating:
+                self.transientHint = nil
+                self.render()
+            case .relaunched:
+                break
+            case .cancelled(let message):
                 self.showRevealInFinderOnWelcome = true
-                self.setTransientHint(
-                    self.loc.s("onboarding.welcome.relocateCancelled"),
-                    color: DevTypeTheme.statusOrange
-                )
-            }
-        }
-
-        if let replaceConfirmationPresenter {
-            replaceConfirmationPresenter(view.window, alert, handleResponse)
-        } else if let window = view.window {
-            alert.beginSheetModal(for: window, completionHandler: handleResponse)
-        } else {
-            handleResponse(alert.runModal())
-        }
-    }
-
-    private func executeBundleRelocation(
-        plan: AppBundleRelocator.Plan,
-        replaceExisting: Bool
-    ) {
-        isRelocatingBundle = true
-        transientHint = nil
-        render()
-
-        relocateExecutor(plan, replaceExisting) { [weak self] result in
-            guard let self else { return }
-            self.isRelocatingBundle = false
-            switch result {
-            case let .success(destinationURL):
-                DevTypeLog.app.info(
-                    "[App] onboarding relocated bundle — launching \(DevTypeLog.publicPathMetadata(destinationURL.path), privacy: .public)"
-                )
-                let didRelaunch = self.relaunchURLHandler?(destinationURL)
-                    ?? AppRelauncher.relaunch(bundleURL: destinationURL)
-                if !didRelaunch {
-                    self.showRevealInFinderOnWelcome = true
-                    self.setTransientHint(
-                        self.loc.s("onboarding.welcome.relocateRelaunchFailed", destinationURL.path),
-                        color: DevTypeTheme.redBright
-                    )
-                }
-            case let .failure(error):
+                self.setTransientHint(message, color: DevTypeTheme.statusOrange)
+            case .failed(let message):
                 self.showRevealInFinderOnWelcome = true
-                self.setTransientHint(
-                    self.relocationErrorMessage(for: error),
-                    color: DevTypeTheme.redBright
-                )
+                self.setTransientHint(message, color: DevTypeTheme.redBright)
             }
-        }
-    }
-
-    private func relocationErrorMessage(for error: AppBundleRelocator.RelocationError) -> String {
-        switch error {
-        case let .destinationRunning(path):
-            return loc.s("onboarding.welcome.relocateFailed.runningDestination", path)
-        case .noWritableApplicationsDirectory:
-            return loc.s("onboarding.welcome.relocateFailed.noWritableDestination")
-        case let .invalidSourceBundle(path):
-            return loc.s("onboarding.welcome.relocateFailed.generic", path)
-        case let .alreadyInstalledAtPreferredPath(path):
-            return loc.s("onboarding.welcome.relocateFailed.generic", path)
-        case let .destinationExistsRequiresConfirmation(destinationURL):
-            return loc.s("onboarding.welcome.relocateFailed.generic", destinationURL.path)
-        case let .fileOperationFailed(_, reason):
-            return loc.s("onboarding.welcome.relocateFailed.generic", reason)
-        case let .destinationVerificationFailed(path):
-            return loc.s("onboarding.welcome.relocateFailed.generic", path)
-        case let .developmentBundle(path):
-            return loc.s("onboarding.welcome.relocateFailed.generic", path)
         }
     }
 

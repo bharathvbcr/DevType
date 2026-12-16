@@ -14,8 +14,23 @@ final class PermissionDragCompanionController {
     static let minimumPanelHeight: CGFloat = 296
     static let defaultPollInterval: TimeInterval = 1.0
     static let defaultAutoDismissDelay: TimeInterval = 1.2
+    static let defaultDragSettleRecheckDelay: TimeInterval = 0.6
 
     typealias BundleState = BundleInstallState
+
+    private enum DragFeedbackState: Equatable {
+        case idle
+        case dragging
+        case checking
+        case retry
+    }
+
+    private enum RelocationFeedbackState: Equatable {
+        case idle
+        case relocating
+        case cancelled(String)
+        case failed(String)
+    }
 
     private final class CompanionPanel: NSPanel {
         var cancelHandler: (() -> Void)?
@@ -50,12 +65,15 @@ final class PermissionDragCompanionController {
     private let copyPath: (URL) -> Void
     private let pollInterval: TimeInterval
     private let autoDismissDelay: TimeInterval
+    private let dragSettleRecheckDelay: TimeInterval
     private let loc: LocalizationManager
     private let announcementCoordinator: VoiceOverAnnouncementCoordinator
     private let visibleFrameProvider: () -> NSRect?
+    private let relocationCoordinator: AppBundleRelocationCoordinator
     private let keyViewLoopCoordinator = KeyViewLoopCoordinator()
     var onPermissionGranted: ((PermissionKind, PermissionSnapshot) -> Void)?
     var onDismissed: (() -> Void)?
+    var onRevealInFinder: (() -> Void)?
 
     private var panel: NSPanel?
     private var glassContainer: GlassContainerView?
@@ -66,13 +84,17 @@ final class PermissionDragCompanionController {
     private var draggableView: DraggableAppBundleView?
     private var instructionLabel: NSTextField?
     private var statusPill: PillBadgeView?
+    private var moveToApplicationsButton: CapsuleButton?
     private var revealButton: CapsuleButton?
     private var copyPathButton: CapsuleButton?
     private var copyFeedbackWorkItem: DispatchWorkItem?
+    private var dragSettleWorkItem: DispatchWorkItem?
 
     private var targetKind: PermissionKind?
     private var isGranted = false
     private var bundleState: BundleState = .installedAtPreferredPath
+    private var dragFeedbackState: DragFeedbackState = .idle
+    private var relocationFeedbackState: RelocationFeedbackState = .idle
     private var pinnedScreen: NSScreen?
     private var pinnedVisibleFrame: NSRect?
     private var pollTimer: Timer?
@@ -80,6 +102,18 @@ final class PermissionDragCompanionController {
 
     private var isDraggingAllowed: Bool {
         bundleState == .installedAtPreferredPath && !isGranted
+    }
+
+    private var isMoveToApplicationsOffered: Bool {
+        bundleState == .relocatedAppBundle
+            && AppBundleRelocator.offersMove(
+                installState: bundleState,
+                bundlePath: bundleURLProvider().path
+            )
+    }
+
+    private var showsMoveToApplicationsButton: Bool {
+        !isGranted && isMoveToApplicationsOffered
     }
 
     /// A user-requested copy of the app's path: it goes through the broker like every other
@@ -104,9 +138,11 @@ final class PermissionDragCompanionController {
         copyPath: @escaping (URL) -> Void = PermissionDragCompanionController.defaultCopyPath,
         pollInterval: TimeInterval = defaultPollInterval,
         autoDismissDelay: TimeInterval = defaultAutoDismissDelay,
+        dragSettleRecheckDelay: TimeInterval = defaultDragSettleRecheckDelay,
         loc: LocalizationManager = .shared,
         announcementCoordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator(),
         visibleFrameProvider: @escaping () -> NSRect? = PermissionDragCompanionController.defaultVisibleFrame,
+        relocationCoordinator: AppBundleRelocationCoordinator? = nil,
         onPermissionGranted: ((PermissionKind, PermissionSnapshot) -> Void)? = nil
     ) {
         self.probe = probe
@@ -116,9 +152,14 @@ final class PermissionDragCompanionController {
         self.copyPath = copyPath
         self.pollInterval = pollInterval
         self.autoDismissDelay = autoDismissDelay
+        self.dragSettleRecheckDelay = dragSettleRecheckDelay
         self.loc = loc
         self.announcementCoordinator = announcementCoordinator
         self.visibleFrameProvider = visibleFrameProvider
+        self.relocationCoordinator = relocationCoordinator ?? AppBundleRelocationCoordinator(
+            loc: loc,
+            logContext: "drag companion"
+        )
         self.onPermissionGranted = onPermissionGranted
     }
 
@@ -126,6 +167,7 @@ final class PermissionDragCompanionController {
         pollTimer?.invalidate()
         autoDismissWorkItem?.cancel()
         copyFeedbackWorkItem?.cancel()
+        dragSettleWorkItem?.cancel()
     }
 
     /// Classifies the running bundle into an installed `.app` under `/Applications` or
@@ -197,8 +239,11 @@ final class PermissionDragCompanionController {
 
         cancelAutoDismiss()
         cancelCopyFeedback()
+        cancelDragSettleRecheck()
         targetKind = kind
         isGranted = false
+        dragFeedbackState = .idle
+        relocationFeedbackState = .idle
         bundleState = Self.classifyBundleState(
             isPackaged: isPackagedProvider(),
             bundlePath: bundleURLProvider().path
@@ -231,9 +276,12 @@ final class PermissionDragCompanionController {
         stopPolling()
         cancelAutoDismiss()
         cancelCopyFeedback()
+        cancelDragSettleRecheck()
         announcementCoordinator.reset(clearHistory: true)
         targetKind = nil
         isGranted = false
+        dragFeedbackState = .idle
+        relocationFeedbackState = .idle
         pinnedScreen = nil
         pinnedVisibleFrame = nil
 
@@ -247,6 +295,7 @@ final class PermissionDragCompanionController {
         draggableView = nil
         instructionLabel = nil
         statusPill = nil
+        moveToApplicationsButton = nil
         revealButton = nil
         copyPathButton = nil
         activePanel.close()
@@ -272,6 +321,9 @@ final class PermissionDragCompanionController {
         guard Self.isGranted(kind: kind, snapshot: snapshot) else { return false }
 
         isGranted = true
+        dragFeedbackState = .idle
+        relocationFeedbackState = .idle
+        cancelDragSettleRecheck()
         stopPolling()
         applyCopyAndState()
         if let activePanel = panel {
@@ -315,7 +367,7 @@ final class PermissionDragCompanionController {
         created.becomesKeyOnlyIfNeeded = true
         created.hidesOnDeactivate = false
         created.isReleasedWhenClosed = false
-        created.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        created.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         created.cancelHandler = { [weak self] in
             self?.dismiss()
         }
@@ -411,8 +463,14 @@ final class PermissionDragCompanionController {
             bundleURL: bundleURLProvider(),
             isDraggingEnabled: isDraggingAllowed
         )
+        draggable.onDragStarted = { [weak self] _ in
+            self?.handleDragStarted()
+        }
+        draggable.onDragEnded = { [weak self] _, operation in
+            self?.handleDragEnded(operation: operation)
+        }
         draggable.onActivate = { [weak self] url in
-            self?.revealInFinder(url)
+            self?.performRevealInFinder(url)
         }
         draggable.onCopyPath = { [weak self] _ in
             self?.copyAppPathClicked()
@@ -454,7 +512,18 @@ final class PermissionDragCompanionController {
         pill.maximumWidth = Self.panelWidth - 32
         statusPill = pill
 
-        // 5. Bottom Reveal in Finder Action
+        // 5. Primary Move to Applications & Relaunch Action (relocated eligible bundles only)
+        let moveButton = CapsuleButton(
+            title: loc.s("permission.dragCompanion.moveToApplications"),
+            symbol: "arrow.right.circle",
+            style: .primary,
+            target: self,
+            action: #selector(moveToApplicationsClicked)
+        )
+        moveButton.isHidden = true
+        moveToApplicationsButton = moveButton
+
+        // 6. Bottom Reveal in Finder Action
         let reveal = CapsuleButton(
             title: loc.s("permission.dragCompanion.revealInFinder"),
             symbol: "folder",
@@ -464,7 +533,7 @@ final class PermissionDragCompanionController {
         )
         revealButton = reveal
 
-        // 6. Copy App Path, for users who paste the path into the System Settings "+" sheet
+        // 7. Copy App Path, for users who paste the path into the System Settings "+" sheet
         // (Shift-Command-G) instead of dragging.
         let copy = CapsuleButton(
             title: loc.s("permission.dragCompanion.copyAppPath"),
@@ -479,6 +548,7 @@ final class PermissionDragCompanionController {
         stack.addArrangedSubview(dragWell)
         stack.addArrangedSubview(helper)
         stack.addArrangedSubview(pill)
+        stack.addArrangedSubview(moveButton)
         stack.addArrangedSubview(reveal)
         stack.addArrangedSubview(copy)
 
@@ -494,6 +564,7 @@ final class PermissionDragCompanionController {
 
             dragWell.widthAnchor.constraint(equalTo: stack.widthAnchor),
             helper.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            moveButton.widthAnchor.constraint(equalTo: stack.widthAnchor),
             reveal.widthAnchor.constraint(equalTo: stack.widthAnchor),
             copy.widthAnchor.constraint(equalTo: stack.widthAnchor)
         ])
@@ -513,7 +584,16 @@ final class PermissionDragCompanionController {
 
         let revealTitle = loc.s("permission.dragCompanion.revealInFinder")
         let copyPathTitle = loc.s("permission.dragCompanion.copyAppPath")
+        let isRelocating = relocationCoordinator.isRelocating
+        moveToApplicationsButton?.title = isRelocating
+            ? loc.s("permission.dragCompanion.movingToApplications")
+            : loc.s("permission.dragCompanion.moveToApplications")
+        moveToApplicationsButton?.isHidden = !showsMoveToApplicationsButton
+        moveToApplicationsButton?.isEnabled = showsMoveToApplicationsButton && !isRelocating
         revealButton?.title = revealTitle
+        revealButton?.isEnabled = !isRelocating
+        copyPathButton?.isHidden = (bundleState == .relocatedAppBundle)
+        copyPathButton?.isEnabled = !isRelocating
         if copyFeedbackWorkItem == nil {
             copyPathButton?.title = copyPathTitle
         }
@@ -545,14 +625,9 @@ final class PermissionDragCompanionController {
             case .installedAtPreferredPath:
                 headerIconBadge?.setSymbol(headerSymbol(for: kind), tint: DevTypeTheme.accent)
                 instructionLabel?.stringValue = instructionText(for: kind)
-                statusPill?.update(text: waitingStatusText(for: kind), tint: DevTypeTheme.accent)
+                applyDragFeedbackPill(for: kind)
             case .relocatedAppBundle:
-                headerIconBadge?.setSymbol(headerSymbol(for: kind), tint: DevTypeTheme.statusOrange)
-                instructionLabel?.stringValue = loc.s("permission.dragCompanion.relocated.instruction")
-                statusPill?.update(
-                    text: loc.s("permission.dragCompanion.status.relocated"),
-                    tint: DevTypeTheme.statusOrange
-                )
+                applyRelocatedCopyAndStatus(for: kind)
             case .unpackaged:
                 headerIconBadge?.setSymbol(headerSymbol(for: kind), tint: DevTypeTheme.statusOrange)
                 instructionLabel?.stringValue = loc.s("permission.dragCompanion.unpackaged.instruction")
@@ -561,6 +636,61 @@ final class PermissionDragCompanionController {
                     tint: DevTypeTheme.statusOrange
                 )
             }
+        }
+    }
+
+    private func applyDragFeedbackPill(for kind: PermissionKind) {
+        switch dragFeedbackState {
+        case .idle:
+            statusPill?.update(text: waitingStatusText(for: kind), tint: DevTypeTheme.accent)
+        case .dragging:
+            statusPill?.update(
+                text: loc.s("permission.dragCompanion.status.dragging"),
+                tint: DevTypeTheme.accent
+            )
+        case .checking:
+            statusPill?.update(
+                text: loc.s("permission.dragCompanion.status.checking"),
+                tint: DevTypeTheme.accent
+            )
+        case .retry:
+            statusPill?.update(
+                text: loc.s("permission.dragCompanion.status.retry"),
+                tint: DevTypeTheme.statusOrange
+            )
+        }
+    }
+
+    private func applyRelocatedCopyAndStatus(for kind: PermissionKind) {
+        switch relocationFeedbackState {
+        case .idle:
+            headerIconBadge?.setSymbol(headerSymbol(for: kind), tint: DevTypeTheme.statusOrange)
+            instructionLabel?.stringValue = loc.s("permission.dragCompanion.relocated.instruction")
+            statusPill?.update(
+                text: loc.s("permission.dragCompanion.status.relocated"),
+                tint: DevTypeTheme.statusOrange
+            )
+        case .relocating:
+            headerIconBadge?.setSymbol(headerSymbol(for: kind), tint: DevTypeTheme.accent)
+            instructionLabel?.stringValue = loc.s("permission.dragCompanion.relocated.instruction")
+            statusPill?.update(
+                text: loc.s("permission.dragCompanion.status.relocating"),
+                tint: DevTypeTheme.accent
+            )
+        case .cancelled(let message):
+            headerIconBadge?.setSymbol(headerSymbol(for: kind), tint: DevTypeTheme.statusOrange)
+            instructionLabel?.stringValue = message
+            statusPill?.update(
+                text: loc.s("permission.dragCompanion.status.relocateCancelled"),
+                tint: DevTypeTheme.statusOrange
+            )
+        case .failed(let message):
+            headerIconBadge?.setSymbol(headerSymbol(for: kind), tint: DevTypeTheme.redBright)
+            instructionLabel?.stringValue = message
+            statusPill?.update(
+                text: loc.s("permission.dragCompanion.status.relocateFailed"),
+                tint: DevTypeTheme.redBright
+            )
         }
     }
 
@@ -610,10 +740,21 @@ final class PermissionDragCompanionController {
     }
 
     private func updateKeyViewLoop() {
-        let controls: [NSView] = [draggableView, revealButton, copyPathButton, closeButton].compactMap { $0 }
-        let preferredInitial: NSView? = isDraggingAllowed
-            ? draggableView
-            : revealButton
+        let controls: [NSView] = [
+            draggableView,
+            moveToApplicationsButton,
+            revealButton,
+            copyPathButton,
+            closeButton
+        ].compactMap { $0 }
+        let preferredInitial: NSView?
+        if isDraggingAllowed {
+            preferredInitial = draggableView
+        } else if showsMoveToApplicationsButton && moveToApplicationsButton?.isEnabled == true {
+            preferredInitial = moveToApplicationsButton
+        } else {
+            preferredInitial = revealButton
+        }
         keyViewLoopCoordinator.update(
             sections: [controls],
             in: panel,
@@ -623,7 +764,7 @@ final class PermissionDragCompanionController {
            let draggableView,
            !draggableView.isDraggingEnabled,
            panel.firstResponder === draggableView {
-            panel.makeFirstResponder(revealButton)
+            panel.makeFirstResponder(preferredInitial)
         }
     }
 
@@ -696,6 +837,58 @@ final class PermissionDragCompanionController {
         copyFeedbackWorkItem = nil
     }
 
+    private func cancelDragSettleRecheck() {
+        dragSettleWorkItem?.cancel()
+        dragSettleWorkItem = nil
+    }
+
+    private func scheduleDragSettleRecheck() {
+        cancelDragSettleRecheck()
+        guard dragSettleRecheckDelay > 0 else { return }
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.dragSettleWorkItem = nil
+                self.pollPermissionsOnce()
+                if !self.isGranted, self.dragFeedbackState == .checking {
+                    self.dragFeedbackState = .idle
+                    self.applyCopyAndState()
+                    if let activePanel = self.panel {
+                        self.resizeAndPosition(activePanel)
+                    }
+                }
+            }
+        }
+        dragSettleWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + dragSettleRecheckDelay, execute: work)
+    }
+
+    private func handleDragStarted() {
+        guard panel != nil, !isGranted, isDraggingAllowed else { return }
+        cancelDragSettleRecheck()
+        dragFeedbackState = .dragging
+        applyCopyAndState()
+        announcementCoordinator.announceImmediate(loc.s("permission.dragCompanion.status.dragging"))
+    }
+
+    private func handleDragEnded(operation: NSDragOperation) {
+        guard panel != nil, !isGranted else { return }
+        cancelDragSettleRecheck()
+        pollPermissionsOnce()
+        guard !isGranted else { return }
+
+        if operation.isEmpty {
+            dragFeedbackState = .retry
+            applyCopyAndState()
+            announcementCoordinator.announceImmediate(loc.s("permission.dragCompanion.status.retry"))
+        } else {
+            dragFeedbackState = .checking
+            applyCopyAndState()
+            announcementCoordinator.announceImmediate(loc.s("permission.dragCompanion.status.checking"))
+        }
+        scheduleDragSettleRecheck()
+    }
+
     private func cancelAutoDismiss() {
         autoDismissWorkItem?.cancel()
         autoDismissWorkItem = nil
@@ -707,8 +900,50 @@ final class PermissionDragCompanionController {
         dismiss()
     }
 
+    @objc private func moveToApplicationsClicked() {
+        guard showsMoveToApplicationsButton else { return }
+        relocationCoordinator.relocate(
+            from: bundleURLProvider(),
+            presentingWindow: nil
+        ) { [weak self] state in
+            guard let self else { return }
+            switch state {
+            case .relocating:
+                self.relocationFeedbackState = .relocating
+                self.applyCopyAndState()
+                if let activePanel = self.panel {
+                    self.resizeAndPosition(activePanel)
+                }
+                self.announcementCoordinator.announceImmediate(
+                    self.loc.s("permission.dragCompanion.status.relocating")
+                )
+            case .relaunched:
+                self.relocationFeedbackState = .idle
+            case .cancelled(let message):
+                self.relocationFeedbackState = .cancelled(message)
+                self.applyCopyAndState()
+                if let activePanel = self.panel {
+                    self.resizeAndPosition(activePanel)
+                }
+                self.announcementCoordinator.announceImmediate(message)
+            case .failed(let message):
+                self.relocationFeedbackState = .failed(message)
+                self.applyCopyAndState()
+                if let activePanel = self.panel {
+                    self.resizeAndPosition(activePanel)
+                }
+                self.announcementCoordinator.announceImmediate(message)
+            }
+        }
+    }
+
+    private func performRevealInFinder(_ url: URL) {
+        onRevealInFinder?()
+        revealInFinder(url)
+    }
+
     @objc private func revealInFinderClicked() {
-        revealInFinder(bundleURLProvider())
+        performRevealInFinder(bundleURLProvider())
     }
 
     /// Copies the app's path, confirms it on the button for two seconds, and announces it, since
@@ -736,6 +971,7 @@ final class PermissionDragCompanionController {
     var panelForTesting: NSPanel? { panel }
     var draggableViewForTesting: DraggableAppBundleView? { draggableView }
     var closeButtonForTesting: NSButton? { closeButton }
+    var moveToApplicationsButtonForTesting: NSButton? { moveToApplicationsButton }
     var revealButtonForTesting: NSButton? { revealButton }
     var copyPathButtonForTesting: NSButton? { copyPathButton }
     var titleTextForTesting: String { titleLabel?.stringValue ?? "" }

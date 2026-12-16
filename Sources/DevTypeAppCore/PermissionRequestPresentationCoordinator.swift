@@ -11,6 +11,10 @@ import ExpanderEngine
 /// companion's 1.2s green confirmation and VoiceOver announcement.
 @MainActor
 final class PermissionRequestPresentationCoordinator {
+    static let securityAgentBundleIdentifier = "com.apple.SecurityAgent"
+    static let finderBundleIdentifier = "com.apple.finder"
+    static let defaultFinderGraceInterval: TimeInterval = 5.0
+
     enum State: Equatable {
         case idle
         case awaitingSettings(PermissionKind)
@@ -20,24 +24,34 @@ final class PermissionRequestPresentationCoordinator {
 
     let dragCompanion: PermissionDragCompanionController
     private let workspaceNotificationCenter: NotificationCenter
+    private let ownBundleIdentifierProvider: () -> String?
+    private let finderGraceInterval: TimeInterval
+    private let nowProvider: () -> Date
     var anchorScreenProvider: (() -> NSScreen?)?
     var onPermissionGranted: ((PermissionKind, PermissionSnapshot) -> Void)?
 
     private(set) var state: State = .idle
-    private var systemSettingsActivationObserver: NSObjectProtocol?
+    private var workspaceObservers: [NSObjectProtocol] = []
+    private var finderGraceUntil: Date?
 
     var isObservingSystemSettingsActivation: Bool {
-        systemSettingsActivationObserver != nil
+        !workspaceObservers.isEmpty
     }
 
     init(
         dragCompanion: PermissionDragCompanionController,
         workspaceNotificationCenter: NotificationCenter = NSWorkspace.shared.notificationCenter,
+        ownBundleIdentifierProvider: @escaping () -> String? = { ProcessIdentity.shared.bundleIdentifier },
+        finderGraceInterval: TimeInterval = PermissionRequestPresentationCoordinator.defaultFinderGraceInterval,
+        nowProvider: @escaping () -> Date = Date.init,
         anchorScreenProvider: (() -> NSScreen?)? = nil,
         onPermissionGranted: ((PermissionKind, PermissionSnapshot) -> Void)? = nil
     ) {
         self.dragCompanion = dragCompanion
         self.workspaceNotificationCenter = workspaceNotificationCenter
+        self.ownBundleIdentifierProvider = ownBundleIdentifierProvider
+        self.finderGraceInterval = finderGraceInterval
+        self.nowProvider = nowProvider
         self.anchorScreenProvider = anchorScreenProvider
         self.onPermissionGranted = onPermissionGranted
 
@@ -52,11 +66,17 @@ final class PermissionRequestPresentationCoordinator {
             existingOnDismissed?()
             self?.handleCompanionDismissed()
         }
+
+        let existingOnRevealInFinder = dragCompanion.onRevealInFinder
+        dragCompanion.onRevealInFinder = { [weak self] in
+            existingOnRevealInFinder?()
+            self?.handleCompanionRevealInFinder()
+        }
     }
 
     deinit {
-        if let systemSettingsActivationObserver {
-            workspaceNotificationCenter.removeObserver(systemSettingsActivationObserver)
+        for observer in workspaceObservers {
+            workspaceNotificationCenter.removeObserver(observer)
         }
     }
 
@@ -77,18 +97,47 @@ final class PermissionRequestPresentationCoordinator {
         dismissImmediately()
         guard Self.isEligibleKind(kind) else { return }
         state = .awaitingSettings(kind)
-        startObservingSystemSettingsActivation()
+        startObservingWorkspace()
     }
 
     /// Handles an activated application bundle identifier (from `NSWorkspace` or tests).
-    /// Opens the companion once when System Settings activates while awaiting settings.
+    /// Opens the companion when System Settings activates while awaiting settings, and dismisses
+    /// an active companion if an unrelated app takes focus.
     func handleActivatedApplication(bundleIdentifier: String) {
-        guard case .awaitingSettings(let kind) = state,
+        switch state {
+        case .awaitingSettings(let kind):
+            guard SettingsDeepLinker.systemSettingsBundleIdentifiers.contains(bundleIdentifier) else {
+                return
+            }
+            presentCompanion(for: kind, anchorScreen: anchorScreenProvider?())
+        case .presentingCompanion:
+            guard !isAllowedActiveApplication(bundleIdentifier: bundleIdentifier) else {
+                return
+            }
+            dismissImmediately()
+        case .idle, .confirmingGrant:
+            return
+        }
+    }
+
+    /// Handles a terminated application bundle identifier (from `NSWorkspace` or tests).
+    /// Dismisses an active companion when System Settings terminates.
+    func handleTerminatedApplication(bundleIdentifier: String) {
+        guard case .presentingCompanion = state,
               SettingsDeepLinker.systemSettingsBundleIdentifiers.contains(bundleIdentifier) else {
             return
         }
-        stopObservingSystemSettingsActivation()
-        presentCompanion(for: kind, anchorScreen: anchorScreenProvider?())
+        dismissImmediately()
+    }
+
+    /// Handles a hidden application bundle identifier (from `NSWorkspace` or tests).
+    /// Dismisses an active companion when System Settings hides.
+    func handleHiddenApplication(bundleIdentifier: String) {
+        guard case .presentingCompanion = state,
+              SettingsDeepLinker.systemSettingsBundleIdentifiers.contains(bundleIdentifier) else {
+            return
+        }
+        dismissImmediately()
     }
 
     /// Presents the companion immediately after `SettingsDeepLinker` confirms Settings launched.
@@ -97,7 +146,6 @@ final class PermissionRequestPresentationCoordinator {
             dismissImmediately()
             return
         }
-        stopObservingSystemSettingsActivation()
         presentCompanion(for: kind, anchorScreen: anchorScreen ?? anchorScreenProvider?())
     }
 
@@ -111,7 +159,7 @@ final class PermissionRequestPresentationCoordinator {
             guard PermissionDragCompanionController.isGranted(kind: kind, snapshot: snapshot) else {
                 return
             }
-            stopObservingSystemSettingsActivation()
+            stopObservingWorkspace()
             if dragCompanion.isVisible {
                 state = .confirmingGrant(kind)
                 if !dragCompanion.completeGrant(for: kind, snapshot: snapshot) {
@@ -132,9 +180,10 @@ final class PermissionRequestPresentationCoordinator {
         dragCompanion.refreshLocalization()
     }
 
-    /// Immediately stops System Settings observation, resets to `.idle`, and hides the companion.
+    /// Immediately stops workspace observation, resets to `.idle`, and hides the companion.
     func dismissImmediately() {
-        stopObservingSystemSettingsActivation()
+        stopObservingWorkspace()
+        finderGraceUntil = nil
         state = .idle
         dragCompanion.dismiss()
     }
@@ -142,17 +191,49 @@ final class PermissionRequestPresentationCoordinator {
     // MARK: - Private
 
     private func presentCompanion(for kind: PermissionKind, anchorScreen: NSScreen?) {
+        finderGraceUntil = nil
         dragCompanion.show(for: kind, anchorScreen: anchorScreen)
         if dragCompanion.isVisible {
             state = .presentingCompanion(kind)
+            startObservingWorkspace()
         } else {
+            stopObservingWorkspace()
             state = .idle
         }
     }
 
-    private func startObservingSystemSettingsActivation() {
-        stopObservingSystemSettingsActivation()
-        systemSettingsActivationObserver = workspaceNotificationCenter.addObserver(
+    private func isAllowedActiveApplication(bundleIdentifier: String) -> Bool {
+        if SettingsDeepLinker.systemSettingsBundleIdentifiers.contains(bundleIdentifier) {
+            return true
+        }
+        if bundleIdentifier == Self.securityAgentBundleIdentifier {
+            return true
+        }
+        if let ownBundleID = ownBundleIdentifierProvider(), !ownBundleID.isEmpty,
+           bundleIdentifier == ownBundleID {
+            return true
+        }
+        if let mainBundleID = Bundle.main.bundleIdentifier, !mainBundleID.isEmpty,
+           bundleIdentifier == mainBundleID {
+            return true
+        }
+        if bundleIdentifier == Self.finderBundleIdentifier,
+           let deadline = finderGraceUntil,
+           nowProvider() <= deadline {
+            return true
+        }
+        return false
+    }
+
+    private func handleCompanionRevealInFinder() {
+        guard case .presentingCompanion = state else { return }
+        finderGraceUntil = nowProvider().addingTimeInterval(finderGraceInterval)
+    }
+
+    private func startObservingWorkspace() {
+        guard workspaceObservers.isEmpty else { return }
+
+        let activateObserver = workspaceNotificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification,
             object: nil,
             queue: .main
@@ -161,28 +242,65 @@ final class PermissionRequestPresentationCoordinator {
                 self?.handleWorkspaceApplicationActivation(notification)
             }
         }
+
+        let terminateObserver = workspaceNotificationCenter.addObserver(
+            forName: NSWorkspace.didTerminateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            MainActor.assumeIsolated {
+                self?.handleWorkspaceApplicationTermination(notification)
+            }
+        }
+
+        let hideObserver = workspaceNotificationCenter.addObserver(
+            forName: NSWorkspace.didHideApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            MainActor.assumeIsolated {
+                self?.handleWorkspaceApplicationHide(notification)
+            }
+        }
+
+        workspaceObservers = [activateObserver, terminateObserver, hideObserver]
     }
 
-    private func stopObservingSystemSettingsActivation() {
-        if let systemSettingsActivationObserver {
-            workspaceNotificationCenter.removeObserver(systemSettingsActivationObserver)
-            self.systemSettingsActivationObserver = nil
+    private func stopObservingWorkspace() {
+        for observer in workspaceObservers {
+            workspaceNotificationCenter.removeObserver(observer)
         }
+        workspaceObservers.removeAll()
     }
 
     private func handleWorkspaceApplicationActivation(_ notification: Notification) {
-        guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-              let bundleIdentifier = app.bundleIdentifier else {
-            return
-        }
+        guard let bundleIdentifier = Self.bundleIdentifier(from: notification) else { return }
         handleActivatedApplication(bundleIdentifier: bundleIdentifier)
+    }
+
+    private func handleWorkspaceApplicationTermination(_ notification: Notification) {
+        guard let bundleIdentifier = Self.bundleIdentifier(from: notification) else { return }
+        handleTerminatedApplication(bundleIdentifier: bundleIdentifier)
+    }
+
+    private func handleWorkspaceApplicationHide(_ notification: Notification) {
+        guard let bundleIdentifier = Self.bundleIdentifier(from: notification) else { return }
+        handleHiddenApplication(bundleIdentifier: bundleIdentifier)
+    }
+
+    private static func bundleIdentifier(from notification: Notification) -> String? {
+        guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else {
+            return nil
+        }
+        return app.bundleIdentifier
     }
 
     private func handleCompanionPermissionGranted(
         kind: PermissionKind,
         snapshot: PermissionSnapshot
     ) {
-        stopObservingSystemSettingsActivation()
+        stopObservingWorkspace()
+        finderGraceUntil = nil
         state = .confirmingGrant(kind)
         onPermissionGranted?(kind, snapshot)
     }
@@ -190,7 +308,8 @@ final class PermissionRequestPresentationCoordinator {
     private func handleCompanionDismissed() {
         switch state {
         case .presentingCompanion, .confirmingGrant:
-            stopObservingSystemSettingsActivation()
+            stopObservingWorkspace()
+            finderGraceUntil = nil
             state = .idle
         case .idle, .awaitingSettings:
             break
