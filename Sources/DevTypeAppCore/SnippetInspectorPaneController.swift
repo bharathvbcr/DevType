@@ -39,6 +39,9 @@ final class InspectorConflictBannerView: ThemedSurfaceView, AccessibleAlertBanne
         let message = loc.s("inspector.externalConflict")
         messageLabel.stringValue = message
         messageLabel.translatesAutoresizingMaskIntoConstraints = false
+        // Wrap to the inspector's width rather than holding it at the one-line text width;
+        // in the compact popover that width would otherwise become the popover's width.
+        messageLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let reloadTitle = loc.s("inspector.reload")
         reloadButton.title = reloadTitle
@@ -335,6 +338,9 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         emptyLabel.alignment = .center
         emptySubLabel.translatesAutoresizingMaskIntoConstraints = false
         emptySubLabel.alignment = .center
+        // Wrapping hints must wrap inside the 310pt inspector, docked or in the popover.
+        emptyLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        emptySubLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let stack = NSStackView(views: [emptyIconView, emptyLabel, emptySubLabel])
         stack.orientation = .vertical
