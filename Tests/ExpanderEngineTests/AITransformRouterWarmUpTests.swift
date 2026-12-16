@@ -216,6 +216,91 @@ final class AITransformRouterWarmUpTests: XCTestCase {
         XCTAssertEqual(backend.probeCount, 2, "Expired .unavailable snapshot must trigger a fresh probe")
         XCTAssertEqual(router.synchronousAvailability(), .available)
     }
+
+    func testInteractiveRefreshedAvailabilityReturnsWithinBudgetAndUpdatesCacheInBackground() async throws {
+        let endpoint = try XCTUnwrap(URL(string: "http://127.0.0.1:11434/api/chat"))
+        let gate = AsyncProbeGate()
+        let cancellationSeen = MutableSendableBox(false)
+        let backend = CountingProbeBackend(result: .available) {
+            await gate.wait()
+            if Task.isCancelled {
+                cancellationSeen.set(true)
+            }
+            return .available
+        }
+        let router = AITransformRouter(
+            appleBackend: nil,
+            localBackend: backend,
+            providerModeProvider: { .localLLM },
+            endpointProvider: { endpoint },
+            isEnabledProvider: { true }
+        )
+
+        let startedAt = Date()
+        let startNs = DispatchTime.now().uptimeNanoseconds
+        let interactiveResult = await router.refreshedAvailability(
+            interactiveBudget: AITransformRouter.defaultInteractiveProbeBudget
+        )
+        let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds &- startNs) / 1_000_000.0
+
+        XCTAssertEqual(interactiveResult, .unavailable(.localServerUnreachable))
+        XCTAssertLessThan(
+            elapsedMs,
+            1_000.0,
+            "Interactive probe must return promptly after the 400 ms budget instead of blocking for 2.0 s"
+        )
+        XCTAssertEqual(backend.probeCount, 1)
+        XCTAssertFalse(
+            cancellationSeen.get(),
+            "Expiring the interactive budget must not cancel the underlying background probe"
+        )
+
+        let budgetProbe = try XCTUnwrap(
+            AIDiagnosticsStore.shared.recentAvailabilityProbes().last { probe in
+                probe.outcome == "budgetExceeded"
+                    && probe.hitInteractiveBudget
+                    && probe.at >= startedAt
+            },
+            "Interactive budget fallback must record an AvailabilityProbe entry"
+        )
+        XCTAssertEqual(budgetProbe.interactiveBudgetMilliseconds, 400)
+
+        // Release the stalled stub server and verify the background probe finishes updating the cache.
+        await gate.release()
+        let cacheDeadline = Date().addingTimeInterval(2.0)
+        while router.synchronousAvailability() != .available, Date() < cacheDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(
+            router.synchronousAvailability(),
+            .available,
+            "Background probe completion must update LocalAvailabilityCache after interactive fallback"
+        )
+        XCTAssertFalse(cancellationSeen.get())
+        XCTAssertEqual(backend.probeCount, 1, "Background completion must reuse the single coalesced probe")
+    }
+
+    func testInteractiveRefreshedAvailabilityReturnsHealthyServerWithinBudget() async throws {
+        let endpoint = try XCTUnwrap(URL(string: "http://127.0.0.1:11434/api/chat"))
+        let backend = CountingProbeBackend(result: .available) {
+            try? await Task.sleep(nanoseconds: 15_000_000)
+            return .available
+        }
+        let router = AITransformRouter(
+            appleBackend: nil,
+            localBackend: backend,
+            providerModeProvider: { .localLLM },
+            endpointProvider: { endpoint },
+            isEnabledProvider: { true }
+        )
+
+        let result = await router.refreshedAvailability(
+            interactiveBudget: AITransformRouter.defaultInteractiveProbeBudget
+        )
+        XCTAssertEqual(result, .available, "Healthy local servers responding under 400 ms must not be dropped")
+        XCTAssertEqual(router.synchronousAvailability(), .available)
+        XCTAssertEqual(backend.probeCount, 1)
+    }
 }
 
 // MARK: - Test Support

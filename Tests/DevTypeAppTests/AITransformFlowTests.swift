@@ -858,10 +858,20 @@ final class AITransformFlowTests: XCTestCase {
             let source = try SourceTree.text(path)
             XCTAssertFalse(
                 source.contains("AITransformRouter.shared.availability()"),
-                "\(path) must use refreshedAvailability() for a user-initiated probe"
+                "\(path) must use refreshedAvailability for a user-initiated probe"
             )
-            XCTAssertTrue(source.contains("AITransformRouter.shared.refreshedAvailability()"), path)
+            XCTAssertTrue(source.contains("AITransformRouter.shared.refreshedAvailability("), path)
         }
+        let flowSource = try SourceTree.text("Sources/DevTypeAppCore/AITransformFlow.swift")
+        XCTAssertTrue(
+            flowSource.contains("interactiveBudget: AITransformRouter.defaultInteractiveProbeBudget"),
+            "Interactive hotkey, snippet, and sandbox flows must bound probe waiting"
+        )
+        let prefsSource = try SourceTree.text("Sources/DevTypeAppCore/Preferences/AIPreferencesViewController.swift")
+        XCTAssertTrue(
+            prefsSource.contains("AITransformRouter.shared.refreshedAvailability()"),
+            "Preferences explicit Refresh must keep the full unbounded readiness probe timeout"
+        )
     }
 
     // Ported from #296 (closed in favour of #298): a superseded hotkey or snippet trigger must

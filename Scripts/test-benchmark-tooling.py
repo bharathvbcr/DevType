@@ -18,6 +18,8 @@ LIVE_BASELINE_PATH = ROOT / "docs" / "benchmarks" / "live-expansion-baseline.jso
 CHECK_SCRIPT = ROOT / "Scripts" / "check-benchmark-baseline.py"
 RUN_SCRIPT = ROOT / "Scripts" / "run-benchmarks.sh"
 LIVE_BENCH_SCRIPT = ROOT / "Scripts" / "baseline-bench.sh"
+LOCAL_AI_EVAL_SCRIPT = ROOT / "Scripts" / "run-local-ai-eval.sh"
+LOCAL_AI_BASELINE_PATH = ROOT / "Eval" / "local-baseline.json"
 
 
 class BenchmarkBaselineCheckerTests(unittest.TestCase):
@@ -268,6 +270,7 @@ class BenchmarkRunnerTests(unittest.TestCase):
         "AuditBenchmarkTests",
         "ExpansionHotPathBenchmarkTests",
         "FollowThroughBenchmarkTests",
+        "LocalAITransformBenchmarkTests",
         "MarkdownCompilerBenchmarkTests",
         "PaletteSearchBenchmarkTests",
         "SelectionMonitorBenchmarkTests",
@@ -345,7 +348,7 @@ class BenchmarkRunnerTests(unittest.TestCase):
             )
             return result, parsed
 
-    def test_valid_eight_suite_run_emits_json_report(self) -> None:
+    def test_valid_full_suite_run_emits_json_report(self) -> None:
         count = len(self.REQUIRED_SUITES)
         output = f"{self._metric_lines()}\n{self._summary(count=count)}"
         result, report = self._run_fixture(output)
@@ -506,6 +509,134 @@ class BenchmarkRunnerTests(unittest.TestCase):
             self.assertEqual(entry["label"], payload["label"])
             if "comparison_ms" in payload:
                 self.assertEqual(entry["comparison_ms"], payload["comparison_ms"])
+
+
+class LocalAIEvalScriptTests(unittest.TestCase):
+    def test_local_baseline_covers_all_23_kinds_with_strict_objective_floors(self) -> None:
+        baseline = json.loads(LOCAL_AI_BASELINE_PATH.read_text(encoding="utf-8"))
+        self.assertEqual(baseline["schemaVersion"], 1)
+        kinds = baseline["kinds"]
+        self.assertEqual(len(kinds), 23)
+        for strict_kind in ("proofread", "tojson", "gitcommit", "totable"):
+            self.assertEqual(kinds[strict_kind]["minPassRate"], 1.0)
+
+    def test_rejects_non_loopback_endpoint_before_network_call(self) -> None:
+        result = subprocess.run(
+            [
+                "bash",
+                str(LOCAL_AI_EVAL_SCRIPT),
+                "--endpoint",
+                "http://example.com:11434/api/chat",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("LocalEndpointSecurity loopback policy", result.stderr)
+
+    def test_runs_against_loopback_server_and_writes_latency_summary(self) -> None:
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        class ReadinessHandler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802
+                if self.path == "/api/tags":
+                    body = b'{"models":[{"name":"llama3.2:3b"}]}'
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+            def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+                return
+
+        server = HTTPServer(("127.0.0.1", 0), ReadinessHandler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with tempfile.TemporaryDirectory(prefix="devtype-local-ai-eval-") as directory:
+                root = Path(directory)
+                bin_dir = root / "bin"
+                bin_dir.mkdir()
+                fake_harness = bin_dir / "AIEvalHarness"
+                fake_harness.write_text(
+                    "#!/usr/bin/env python3\n"
+                    "import json, pathlib, sys\n"
+                    "args = sys.argv[1:]\n"
+                    "json_out = args[args.index('--json-out') + 1]\n"
+                    "md_out = args[args.index('--markdown-out') + 1]\n"
+                    "scorecard = {\n"
+                    "  'gate': {'passed': True, 'failures': []},\n"
+                    "  'trials': [\n"
+                    "    {'caseID': 'proofread.1', 'latencyMilliseconds': 120, 'passed': True},\n"
+                    "    {'caseID': 'tojson.1', 'latencyMilliseconds': 240, 'passed': True}\n"
+                    "  ]\n"
+                    "}\n"
+                    "pathlib.Path(json_out).write_text(json.dumps(scorecard), encoding='utf-8')\n"
+                    "pathlib.Path(md_out).write_text('# Scorecard (PASS)\\n', encoding='utf-8')\n",
+                    encoding="utf-8",
+                )
+                fake_harness.chmod(0o755)
+                fake_swift = root / "fake-swift"
+                fake_swift.write_text(
+                    "#!/usr/bin/env bash\n"
+                    "for arg in \"$@\"; do\n"
+                    "  if [[ \"$arg\" == \"--show-bin-path\" ]]; then\n"
+                    f"    printf '%s\\n' '{bin_dir}'\n"
+                    "    exit 0\n"
+                    "  fi\n"
+                    "done\n"
+                    "exit 0\n",
+                    encoding="utf-8",
+                )
+                fake_swift.chmod(0o755)
+
+                json_out = root / "out" / "scorecard.json"
+                md_out = root / "out" / "scorecard.md"
+                latency_out = root / "out" / "latency.json"
+                result = subprocess.run(
+                    [
+                        "bash",
+                        str(LOCAL_AI_EVAL_SCRIPT),
+                        "--endpoint",
+                        f"http://127.0.0.1:{port}/api/chat",
+                        "--model",
+                        "llama3.2:3b",
+                        "--trials",
+                        "1",
+                        "--json-out",
+                        str(json_out),
+                        "--markdown-out",
+                        str(md_out),
+                        "--latency-out",
+                        str(latency_out),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    env=dict(os.environ, DEVTYPE_SWIFT_BIN=str(fake_swift)),
+                    check=False,
+                    timeout=15,
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertTrue(json_out.exists())
+                self.assertTrue(md_out.exists())
+                latency = json.loads(latency_out.read_text(encoding="utf-8"))
+                self.assertEqual(latency["backend"], "local")
+                self.assertEqual(latency["model"], "llama3.2:3b")
+                self.assertEqual(latency["trial_count"], 2)
+                self.assertTrue(latency["gate_passed"])
+                self.assertEqual(latency["latency_ms"]["p50"], 120.0)
+                self.assertEqual(latency["latency_ms"]["max"], 240.0)
+        finally:
+            server.shutdown()
+            server.server_close()
 
 
 if __name__ == "__main__":

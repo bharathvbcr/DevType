@@ -1,9 +1,23 @@
 import ExpanderEngine
 import Foundation
 
-/// Abstracts `AITextTransformer` execution so `EvalRunner` is fully unit-testable on macOS 14.
+/// Abstracts AI transform execution so `EvalRunner` is backend-agnostic and unit-testable on macOS 14+.
 public protocol AITransformExecutor: Sendable {
     func transform(kind: AITransformKind, input: String) async -> Result<String, AITransformError>
+}
+
+/// Executes evaluation transforms through any `AITransformBackend` (including
+/// `LocalHTTPTransformBackend` and `AITransformRouter`) on macOS 14+.
+public struct BackendAITransformExecutor: AITransformExecutor {
+    private let backend: any AITransformBackend
+
+    public init(backend: any AITransformBackend) {
+        self.backend = backend
+    }
+
+    public func transform(kind: AITransformKind, input: String) async -> Result<String, AITransformError> {
+        await backend.transform(kind: kind, input: input, customInstructions: nil)
+    }
 }
 
 #if canImport(FoundationModels)

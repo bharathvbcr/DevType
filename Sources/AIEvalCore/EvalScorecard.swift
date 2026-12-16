@@ -9,22 +9,32 @@ public struct EvalRunMetadata: Codable, Equatable, Sendable {
     public let hardwareModel: String?
     public let gitSHA: String?
     public let gitRef: String?
+    public let backend: String?
+    public let model: String?
 
     public init(
         generatedAtISO8601: String,
         osVersion: String,
         hardwareModel: String? = nil,
         gitSHA: String? = nil,
-        gitRef: String? = nil
+        gitRef: String? = nil,
+        backend: String? = nil,
+        model: String? = nil
     ) {
         self.generatedAtISO8601 = generatedAtISO8601
         self.osVersion = osVersion
         self.hardwareModel = hardwareModel
         self.gitSHA = gitSHA
         self.gitRef = gitRef
+        self.backend = backend
+        self.model = model
     }
 
-    public static func current(environment: [String: String] = ProcessInfo.processInfo.environment) -> EvalRunMetadata {
+    public static func current(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        backend: String? = nil,
+        model: String? = nil
+    ) -> EvalRunMetadata {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime]
         let timestamp = formatter.string(from: Date())
@@ -37,7 +47,9 @@ public struct EvalRunMetadata: Codable, Equatable, Sendable {
             osVersion: os,
             hardwareModel: hwModel,
             gitSHA: (sha?.isEmpty == false) ? sha : nil,
-            gitRef: (ref?.isEmpty == false) ? ref : nil
+            gitRef: (ref?.isEmpty == false) ? ref : nil,
+            backend: backend,
+            model: model
         )
     }
 
@@ -125,6 +137,12 @@ public enum EvalScorecardMarkdown {
         lines.append("- **Host OS:** `\(scorecard.metadata.osVersion)`")
         if let hardwareModel = scorecard.metadata.hardwareModel {
             lines.append("- **Hardware Model:** `\(hardwareModel)`")
+        }
+        if let backend = scorecard.metadata.backend {
+            lines.append("- **Backend:** `\(backend)`")
+        }
+        if let model = scorecard.metadata.model {
+            lines.append("- **Model:** `\(model)`")
         }
         if let ref = scorecard.metadata.gitRef {
             lines.append("- **Git Ref:** `\(ref)`")

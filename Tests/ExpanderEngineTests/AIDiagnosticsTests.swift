@@ -235,6 +235,57 @@ final class AIDiagnosticsTests: XCTestCase {
         XCTAssertFalse(report.contains("ttftMs=0"), report)
     }
 
+    // MARK: - Availability probes
+
+    func testAvailabilityProbeRingSanitizesFreeFormLabelsAndRendersSummary() {
+        let store = AIDiagnosticsStore()
+        let leakedURL = "http://127.0.0.1:11434/secret-token-path"
+        store.recordAvailabilityProbe(
+            AIDiagnosticsStore.AvailabilityProbe(
+                at: Date(timeIntervalSince1970: 1_700_000_400),
+                outcome: leakedURL,
+                elapsedMilliseconds: -25,
+                hitInteractiveBudget: false,
+                coalesced: false,
+                interactiveBudgetMilliseconds: -10
+            )
+        )
+        store.recordAvailabilityProbe(
+            AIDiagnosticsStore.AvailabilityProbe(
+                at: Date(timeIntervalSince1970: 1_700_000_401),
+                outcome: "budgetExceeded",
+                elapsedMilliseconds: 405,
+                hitInteractiveBudget: true,
+                coalesced: true,
+                interactiveBudgetMilliseconds: 400
+            )
+        )
+
+        let probes = store.recentAvailabilityProbes()
+        XCTAssertEqual(probes.count, 2)
+        XCTAssertEqual(probes[0].outcome, "unknown")
+        XCTAssertEqual(probes[0].elapsedMilliseconds, 0)
+        XCTAssertEqual(probes[0].interactiveBudgetMilliseconds, 0)
+        XCTAssertEqual(probes[1].outcome, "budgetExceeded")
+        XCTAssertEqual(probes[1].elapsedMilliseconds, 405)
+        XCTAssertEqual(probes[1].interactiveBudgetMilliseconds, 400)
+
+        let report = store.diagnosticLines(
+            enabled: true,
+            availability: "unavailable",
+            localeNote: nil,
+            iso: makeISO()
+        ).joined(separator: "\n")
+        XCTAssertFalse(report.contains(leakedURL))
+        XCTAssertFalse(report.contains("secret-token-path"))
+        XCTAssertTrue(report.contains("Availability probes: 2"), report)
+        XCTAssertTrue(report.contains("outcome=budgetExceeded elapsedMs=405 budgetMs=400 hitBudget=true coalesced=true"), report)
+        XCTAssertTrue(report.contains("budgetExceeded=1 coalesced=1/2"), report)
+
+        store.reset()
+        XCTAssertTrue(store.recentAvailabilityProbes().isEmpty)
+    }
+
     // MARK: - Selection reads
 
     /// "Prompt Enhance says nothing is selected" was unfalsifiable from a diagnostic report:
