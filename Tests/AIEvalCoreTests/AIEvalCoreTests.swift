@@ -476,10 +476,12 @@ final class AIEvalCoreTests: XCTestCase {
     }
 
     func testStreamingLatencyBenchmarkRunnerEmitsBenchLinesAndGatesRegressions() async throws {
+        // Every "fast" figure sits under its EvalBaseline.strictDefault baseline (650 / 1450 /
+        // 280 / 950 / 2600 ms), so all five metrics pass their regression bound.
         let fastExecutor = MockStreamingBenchmarkExecutor(
             coldTTFTMs: 600.0,
             coldTotalMs: 1_400.0,
-            warmTTFTMs: 400.0,
+            warmTTFTMs: 250.0,
             warmTotalMs: 1_000.0,
             multiLineTotalMs: 2_500.0,
             deferFirstCall: true
@@ -559,7 +561,12 @@ final class AIEvalCoreTests: XCTestCase {
                 mustDifferFromInput: true
             )
         )
-        let corpus = EvalCorpus(schemaVersion: 2, corpusVersion: "2.0.0", cases: [singleCase])
+        let corpus = EvalCorpus(
+            schemaVersion: 2,
+            corpusVersion: "2.0.0",
+            description: "Unified scorecard fixture",
+            cases: [singleCase]
+        )
         let runner = EvalRunner(
             executor: MockTransformExecutor(responses: [.success("Thanks for your help.")]),
             sleep: { _ in }
@@ -574,10 +581,11 @@ final class AIEvalCoreTests: XCTestCase {
                 baselinePassRate: 0.85,
                 passRateDelta: (11.0 / 12.0) - 0.85,
                 minPassRate: 0.75,
+                degradationRate: 0.0,
                 deferralRetryCount: 0,
                 p50LatencyMs: 320.0,
                 p95LatencyMs: 640.0,
-                outcomes: []
+                cases: []
             )
         ]
         let latencyResults = [
@@ -588,7 +596,8 @@ final class AIEvalCoreTests: XCTestCase {
                 measuredMs: 950.0,
                 baselineMs: 1_200.0,
                 maxRegressionPercent: 35.0,
-                maxAllowedMs: 1_620.0,
+                allowedMs: 1_620.0,
+                regressionPercent: ((950.0 - 1_200.0) / 1_200.0) * 100.0,
                 passed: true
             )
         ]
@@ -616,10 +625,12 @@ final class AIEvalCoreTests: XCTestCase {
         XCTAssertEqual(decoded, scorecard)
 
         let markdown = EvalScorecardMarkdown.render(scorecard)
-        XCTAssertTrue(markdown.contains("Hardware: `Mac16,1`"))
-        XCTAssertTrue(markdown.contains("### Non-Transform AI Pipelines"))
+        // The renderer keeps main's scorecard layout: "- **Label:** value" metadata lines and
+        // "## " section headings (as "## Per-Kind Results" already was).
+        XCTAssertTrue(markdown.contains("- **Hardware Model:** `Mac16,1`"))
+        XCTAssertTrue(markdown.contains("## Non-Transform AI Pipelines (1 pipelines)"))
         XCTAssertTrue(markdown.contains("| `paletteRouting` |"))
-        XCTAssertTrue(markdown.contains("### Streaming Latency & Amplification Benchmarks"))
+        XCTAssertTrue(markdown.contains("## Streaming Latency & Amplification Benchmarks (1 metrics)"))
         XCTAssertTrue(markdown.contains("| `ai_transform.single_shot_cold_ttft` |"))
     }
 
@@ -660,6 +671,9 @@ private struct MockSubjectiveJudge: AISubjectiveJudge {
     }
 }
 
+/// Stands in for the Foundation Models router over palette-routing.json: it calls the tool the
+/// live router offers for each query shape (`resolveDate`, `runMacro`, `findSnippet`) and
+/// declines prose requests without calling any tool, as the corpus expects of a correct router.
 private actor MockPaletteRoutingExecutor: PaletteRoutingExecutor {
     private var shouldDeferNext: Bool
 
@@ -673,42 +687,41 @@ private actor MockPaletteRoutingExecutor: PaletteRoutingExecutor {
     ) async -> PipelineExecutionResult<PaletteRoutingSample> {
         if shouldDeferNext {
             shouldDeferNext = false
-            return .deferred
+            return .deferredBySystem
         }
         let lower = query.lowercased()
-        let isCountQuery = lower.contains("how many") || lower.contains("count")
-        let isGroupQuery = lower.contains("group") || lower.contains("folder")
-        if isCountQuery {
+        if lower.contains("date") || lower.contains("tomorrow") || lower.contains("next friday") {
             return .completed(PaletteRoutingSample(
-                routedText: "You have \(fixtures.count) snippets total.",
-                calledTools: ["countSnippets"],
+                routedText: "2026-12-18",
+                calledTools: ["resolveDate"],
                 latencyMs: 120.0
             ))
         }
-        if isGroupQuery {
-            let groupNames = Array(Set(fixtures.map(\.group))).joined(separator: ", ")
+        let macroPrefixes: [(prefix: String, apply: (String) -> String)] = [
+            ("uppercase ", { $0.uppercased() }),
+            ("lowercase ", { $0.lowercased() }),
+            ("base64 encode ", { Data($0.utf8).base64EncodedString() })
+        ]
+        for macro in macroPrefixes where lower.hasPrefix(macro.prefix) {
+            let argument = String(query.dropFirst(macro.prefix.count))
             return .completed(PaletteRoutingSample(
-                routedText: "Groups: \(groupNames)",
-                calledTools: ["listGroups"],
+                routedText: macro.apply(argument),
+                calledTools: ["runMacro"],
                 latencyMs: 110.0
             ))
         }
-        if let matched = fixtures.first(where: { snippet in
-            lower.contains(snippet.triggerKeyword.lowercased())
-                || snippet.tags.contains(where: { lower.contains($0.lowercased()) })
-                || lower.contains(snippet.title.lowercased())
-        }) {
+        if lower.contains("snippet") {
+            let matched = fixtures.first { snippet in
+                lower.contains(snippet.title.lowercased())
+                    || snippet.tags.contains { lower.contains($0.lowercased()) }
+            }
             return .completed(PaletteRoutingSample(
-                routedText: "\(matched.title) (\(matched.triggerKeyword)): \(matched.replacementText)",
-                calledTools: ["searchSnippets"],
+                routedText: matched.map { "\($0.title) (\($0.triggerKeyword))" },
+                calledTools: ["findSnippet"],
                 latencyMs: 150.0
             ))
         }
-        return .completed(PaletteRoutingSample(
-            routedText: "No matching snippets found.",
-            calledTools: ["searchSnippets"],
-            latencyMs: 95.0
-        ))
+        return .completed(PaletteRoutingSample(routedText: nil, calledTools: [], latencyMs: 95.0))
     }
 }
 
@@ -720,14 +733,29 @@ private struct MockVoiceCorrectionExecutor: VoiceCorrectionExecutor {
     ) async -> PipelineExecutionResult<VoiceCorrectionSample> {
         .completed(VoiceCorrectionSample(
             text: transcript,
-            disposition: .applied,
-            degradedReason: nil,
+            providerID: "mock",
+            expectedProviderID: "mock",
+            accepted: true,
+            isDegraded: false,
+            totalChunks: 1,
+            fallbackChunks: 0,
             latencyMs: 180.0
         ))
     }
 }
 
+/// Stands in for SnippetTagSuggester over snippet-tagging.json: secrets and bodies too short to
+/// tag get an empty suggestion, anything else gets topic tags and, when one of the offered groups
+/// fits the topic, that group.
 private struct MockSnippetTaggingExecutor: SnippetTaggingExecutor {
+    private static let topics: [(keywords: [String], tag: String, group: String?)] = [
+        (["invoice", "payment"], "invoice", "Finance"),
+        (["git ", "rebase"], "git", "Engineering"),
+        (["agenda", "sync"], "meeting", nil),
+        (["docker", "containers"], "docker", "Engineering"),
+        (["reimburse", "expense", "receipt"], "expense", "Finance")
+    ]
+
     func suggest(
         title: String,
         body: String,
@@ -735,29 +763,18 @@ private struct MockSnippetTaggingExecutor: SnippetTaggingExecutor {
         existingTags: [String],
         groupNames: [String]
     ) async -> PipelineExecutionResult<SnippetTaggingSample> {
-        if isSecret {
-            return .completed(SnippetTaggingSample(
-                outcome: .skippedSecret,
-                tags: [],
-                groupName: nil,
-                latencyMs: 5.0
-            ))
+        let wordCount = body.split(whereSeparator: \.isWhitespace).count
+        guard !isSecret, wordCount >= 4 else {
+            return .completed(SnippetTaggingSample(outcome: .empty, tags: [], groupName: nil, latencyMs: 5.0))
         }
         let combined = "\(title) \(body)".lowercased()
-        var tags: [String] = []
-        if combined.contains("git") { tags.append("git") }
-        if combined.contains("docker") || combined.contains("compose") { tags.append("docker") }
-        if combined.contains("sql") || combined.contains("select") { tags.append("sql") }
-        if combined.contains("email") || combined.contains("regards") || combined.contains("thank") {
-            tags.append("email")
-        }
-        if combined.contains("swift") || combined.contains("func") { tags.append("swift") }
-        if combined.contains("kubernetes") || combined.contains("kubectl") { tags.append("kubernetes") }
-        if tags.isEmpty { tags.append("general") }
+        let hits = Self.topics.filter { topic in topic.keywords.contains { combined.contains($0) } }
+        let tags = hits.map(\.tag)
+        let groupName = hits.lazy.compactMap(\.group).first { groupNames.contains($0) }
         return .completed(SnippetTaggingSample(
-            outcome: .suggested,
+            outcome: tags.isEmpty ? .empty : .tagged,
             tags: tags,
-            groupName: groupNames.first,
+            groupName: groupName,
             latencyMs: 140.0
         ))
     }
