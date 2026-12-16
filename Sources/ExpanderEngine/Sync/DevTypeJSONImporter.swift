@@ -497,99 +497,66 @@ public enum DevTypeJSONImporter {
         return document
     }
 
+    /// Reads a per-group package through `LibraryDirectoryFormat.readDirectory` (the one owner of
+    /// the layout), with every member read bounded and charged to the import budget. Only group
+    /// files the manifest lists are read; a stray file left in `groups/` is not library content.
     private static func readPerGroupPackageDocument(
         in packageURL: URL,
         budget: SnippetImporter.ResourceBudget
     ) throws -> SnippetDocument {
-        let fm = FileManager.default
         let manifestURL = LibraryDirectoryFormat.manifestURL(in: packageURL)
-        try budget.registerFile(manifestURL)
+        guard FileManager.default.fileExists(atPath: manifestURL.path) else {
+            throw SnippetImporter.ImportError.malformedSource(packageURL.path)
+        }
+        let groupsDir = LibraryDirectoryFormat.groupsDirectoryURL(in: packageURL)
+        if FileManager.default.fileExists(atPath: groupsDir.path) {
+            let values = try? groupsDir.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey])
+            if values?.isSymbolicLink == true || values?.isDirectory != true {
+                throw SnippetImporter.ImportError.unsafeArchiveEntry
+            }
+        }
+        // The manifest's schema gate runs before any group file is decoded.
         let manifestData = try readBoundedPackageMember(
             at: manifestURL,
             maxBytes: SnippetImporter.SnippetImportLimits.maxSourceFileBytes,
             sourcePath: packageURL.path
         )
-        try budget.consumeBytes(manifestData.count, from: manifestURL)
+        _ = try decodePerGroupManifest(from: manifestData, sourcePath: packageURL.path)
 
-        let manifest = try decodePerGroupManifest(from: manifestData, sourcePath: packageURL.path)
-
-        let decoder = JSONDecoder()
-        var decodedSecrets: [SecretModel] = []
-        let secretsURL = LibraryDirectoryFormat.secretsURL(in: packageURL)
-        if fm.fileExists(atPath: secretsURL.path) {
-            try budget.registerFile(secretsURL)
-            let secretsData = try readBoundedPackageMember(
-                at: secretsURL,
-                maxBytes: SnippetImporter.SnippetImportLimits.maxSourceFileBytes,
-                sourcePath: packageURL.path
-            )
-            try budget.consumeBytes(secretsData.count, from: secretsURL)
-            if !SnippetStore.isBlankLibraryPayload(secretsData) {
-                do {
-                    decodedSecrets = try decoder.decode([SecretModel].self, from: secretsData)
-                } catch {
-                    throw SnippetImporter.ImportError.malformedSource(packageURL.path)
-                }
-            }
-        }
-
-        let groupsDir = LibraryDirectoryFormat.groupsDirectoryURL(in: packageURL)
-        var diskGroupNames: [String] = []
-        if fm.fileExists(atPath: groupsDir.path) {
-            let values = try? groupsDir.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey])
-            if values?.isSymbolicLink == true || values?.isDirectory != true {
-                throw SnippetImporter.ImportError.unsafeArchiveEntry
-            }
-            diskGroupNames = ((try? fm.contentsOfDirectory(atPath: groupsDir.path)) ?? [])
-                .filter { $0.hasSuffix(".json") && !LibraryDirectoryFormat.isProviderConflictCopyName($0) }
-                .sorted()
-        }
-
-        var seenFileNames = Set<String>()
-        var filesToRead: [String] = []
-        for entry in manifest.groups {
-            guard isSafePerGroupFileName(entry.fileName) else {
-                throw SnippetImporter.ImportError.unsafeArchiveEntry
-            }
-            if seenFileNames.insert(entry.fileName).inserted {
-                filesToRead.append(entry.fileName)
-            }
-        }
-        for name in diskGroupNames where isSafePerGroupFileName(name) && seenFileNames.insert(name).inserted {
-            filesToRead.append(name)
-        }
-
-        var decodedGroups: [SnippetGroup] = []
-        decodedGroups.reserveCapacity(filesToRead.count)
-        for fileName in filesToRead {
-            let fileURL = groupsDir.appendingPathComponent(fileName)
-            guard fm.fileExists(atPath: fileURL.path) else {
-                throw SnippetImporter.ImportError.malformedSource(packageURL.path)
-            }
-            try budget.registerFile(fileURL)
-            let groupData = try readBoundedPackageMember(
-                at: fileURL,
-                maxBytes: SnippetImporter.SnippetImportLimits.maxSourceFileBytes,
-                sourcePath: packageURL.path
-            )
-            try budget.consumeBytes(groupData.count, from: fileURL)
-            let group: SnippetGroup
+        let canonicalGroupsDir = groupsDir.standardizedFileURL
+        var readerError: Error?
+        let read = LibraryDirectoryFormat.readDirectory(
+            at: packageURL,
+            maximumBytes: SnippetImporter.SnippetImportLimits.maxSourceFileBytes,
+            includeUnlistedGroupFiles: false
+        ) { url in
             do {
-                group = try decoder.decode(SnippetGroup.self, from: groupData)
+                let isManifestOrSecrets = url == manifestURL
+                    || url == LibraryDirectoryFormat.secretsURL(in: packageURL)
+                if !isManifestOrSecrets {
+                    guard url.deletingLastPathComponent().standardizedFileURL == canonicalGroupsDir,
+                          isSafePerGroupFileName(url.lastPathComponent) else {
+                        throw SnippetImporter.ImportError.unsafeArchiveEntry
+                    }
+                }
+                try budget.registerFile(url)
+                let data = try readBoundedPackageMember(
+                    at: url,
+                    maxBytes: SnippetImporter.SnippetImportLimits.maxSourceFileBytes,
+                    sourcePath: packageURL.path
+                )
+                try budget.consumeBytes(data.count, from: url)
+                return data
             } catch {
-                throw SnippetImporter.ImportError.malformedSource(packageURL.path)
+                if readerError == nil { readerError = error }
+                throw error
             }
-            guard group.id != SnippetDocument.secretGroupID else {
-                throw SnippetImporter.ImportError.malformedSource(packageURL.path)
-            }
-            decodedGroups.append(group)
         }
-
-        return SnippetDocument(
-            schemaVersion: manifest.schemaVersion,
-            groups: decodedGroups,
-            secrets: decodedSecrets
-        )
+        if let readerError { throw readerError }
+        guard let document = read.document else {
+            throw SnippetImporter.ImportError.malformedSource(packageURL.path)
+        }
+        return document
     }
 
     private static func decodePerGroupPackageDocument(
@@ -610,18 +577,8 @@ public enum DevTypeJSONImporter {
             }
         }
 
+        // Only group files the manifest lists are library content; a stray archive member is not.
         let groupsPrefix = "\(LibraryDirectoryFormat.groupsDirectoryName)/"
-        let archiveGroupNames = entriesByMemberPath.keys
-            .compactMap { key -> String? in
-                guard key.hasPrefix(groupsPrefix) else { return nil }
-                let name = String(key.dropFirst(groupsPrefix.count))
-                guard isSafePerGroupFileName(name),
-                      !LibraryDirectoryFormat.isProviderConflictCopyName(name) else {
-                    return nil
-                }
-                return name
-            }
-            .sorted()
 
         var seenFileNames = Set<String>()
         var filesToRead: [String] = []
@@ -632,9 +589,6 @@ public enum DevTypeJSONImporter {
             if seenFileNames.insert(entry.fileName).inserted {
                 filesToRead.append(entry.fileName)
             }
-        }
-        for name in archiveGroupNames where seenFileNames.insert(name).inserted {
-            filesToRead.append(name)
         }
 
         var decodedGroups: [SnippetGroup] = []

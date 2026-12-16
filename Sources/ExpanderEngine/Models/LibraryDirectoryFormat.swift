@@ -228,13 +228,20 @@ public enum LibraryDirectoryFormat {
 
     /// Reads and validates the entire directory library (`manifest.json`, `secrets.json`, and all
     /// group files in `groups/`), reporting per-file errors without stopping at the first failure.
+    ///
+    /// `includeUnlistedGroupFiles` keeps the active library's behaviour of reading group files a
+    /// sync delivered before their manifest; an import passes `false` so only what the manifest
+    /// lists is read. `readFileOverride` lets an importer read through its own bounded,
+    /// budgeted reader instead of the store's.
     static func readDirectory(
         at root: URL,
         maximumBytes: Int = LibraryConflictRecovery.maximumCandidateBytes,
-        coordinated: Bool = true
+        coordinated: Bool = true,
+        includeUnlistedGroupFiles: Bool = true,
+        readFileOverride: ((URL) throws -> Data)? = nil
     ) -> ReadResult {
         // Pass `coordinated: false` only from inside a coordinated access to `root`.
-        let readFile: (URL) throws -> Data = { url in
+        let readFile: (URL) throws -> Data = readFileOverride ?? { url in
             coordinated
                 ? try SnippetStore.coordinatedRead(at: url, maximumBytes: maximumBytes)
                 : try SnippetStore.uncoordinatedBoundedRead(at: url, maximumBytes: maximumBytes)
@@ -311,8 +318,10 @@ public enum LibraryDirectoryFormat {
                 filesToRead.append(entry.fileName)
             }
         }
-        for diskName in groupFileNames where seenFileNames.insert(diskName).inserted {
-            filesToRead.append(diskName)
+        if includeUnlistedGroupFiles {
+            for diskName in groupFileNames where seenFileNames.insert(diskName).inserted {
+                filesToRead.append(diskName)
+            }
         }
 
         var decodedGroups: [SnippetGroup] = []

@@ -157,9 +157,45 @@ extension SnippetStore {
             }
 
             lock.lock()
-            let currentGroups = _cachedGroups ?? loadGroupsUnlocked()
+            let cachedGroups = _cachedGroups
+            let currentGroups = cachedGroups ?? loadGroupsUnlocked()
             lock.unlock()
-            let sanitized = Self.sanitizeGroups(currentGroups)
+
+            // A per-group package is converted from what is on disk, never from the cache: the
+            // backup and the new `snippets.json` must hold the library the files hold. If disk and
+            // cache disagree (a sync landed, a file is unreadable) the user has not seen that
+            // library yet, so refuse rather than pick one silently.
+            var sourceGroups = currentGroups
+            if currentLayout == .perGroup {
+                let onDisk = LibraryDirectoryFormat.readDirectory(at: packageURL)
+                guard let diskDocument = onDisk.document, !onDisk.hasPartialOrUnreadableFiles else {
+                    return (
+                        RelocationResult(
+                            success: false,
+                            backupURL: nil,
+                            message: "The per-group library could not be read completely, so its layout was not changed.",
+                            activeLocation: fileURL,
+                            failureKind: .writeFailed
+                        ),
+                        nil
+                    )
+                }
+                if let cachedGroups,
+                   Self.sanitizeGroups(diskDocument.transactionGroups) != Self.sanitizeGroups(cachedGroups) {
+                    return (
+                        RelocationResult(
+                            success: false,
+                            backupURL: nil,
+                            message: "The library changed on disk since it was loaded. Reload it, then change the layout.",
+                            activeLocation: fileURL,
+                            failureKind: .writeFailed
+                        ),
+                        nil
+                    )
+                }
+                sourceGroups = diskDocument.transactionGroups
+            }
+            let sanitized = Self.sanitizeGroups(sourceGroups)
             let document = SnippetDocument(groups: sanitized)
 
             // 1. Always take a required `pre-migration` backup before modifying the package.
@@ -1353,16 +1389,25 @@ extension SnippetStore {
         try? removePerGroupLayoutFilesThrowing(in: root)
     }
 
-    private static func removePerGroupLayoutFilesThrowing(in root: URL) throws {
+    /// Retires the per-group files after `snippets.json` was written and verified. `manifest.json`
+    /// leaves first, in one rename into a hidden aside folder: from that instant
+    /// `LibraryLocation.packageLayout` reads the package as single-file, so a crash part-way
+    /// leaves a complete `snippets.json` in charge rather than a half-deleted `groups/`.
+    /// Nothing is deleted until everything has moved.
+    static func removePerGroupLayoutFilesThrowing(in root: URL) throws {
         let fm = FileManager.default
         let paths = [
             LibraryDirectoryFormat.manifestURL(in: root),
             LibraryDirectoryFormat.secretsURL(in: root),
             LibraryDirectoryFormat.groupsDirectoryURL(in: root)
-        ]
-        for url in paths where fm.fileExists(atPath: url.path) {
-            try fm.removeItem(at: url)
+        ].filter { fm.fileExists(atPath: $0.path) }
+        guard !paths.isEmpty else { return }
+        let aside = root.appendingPathComponent(".devtype-layout-aside-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: aside, withIntermediateDirectories: false)
+        for url in paths {
+            try fm.moveItem(at: url, to: aside.appendingPathComponent(url.lastPathComponent))
         }
+        try fm.removeItem(at: aside)
     }
 
     /// Commits a verified location switch while `rmwLock` is held and returns listener

@@ -399,4 +399,17 @@ final class LibraryExporterArchiveTests: XCTestCase {
         XCTAssertTrue(both?.hasPrefix(csv ?? "<none>") == true)
         XCTAssertTrue(both?.contains("secrets.syncvault") == true)
     }
+
+    func testFullPackageExportFromAPerGroupLibraryIsWrittenSingleFile() {
+        let pkg = URL(fileURLWithPath: "/tmp/Library.devtype", isDirectory: true)
+        XCTAssertEqual(
+            LibraryExporter.exportPackageLayout(for: .package(packageURL: pkg, layout: .perGroup)),
+            .monolithicFile
+        )
+        XCTAssertEqual(
+            LibraryExporter.exportPackageLayout(for: .package(packageURL: pkg, layout: .monolithicFile)),
+            .monolithicFile
+        )
+    }
 }
+

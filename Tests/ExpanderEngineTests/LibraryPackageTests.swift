@@ -1574,6 +1574,99 @@ final class LibraryPackageTests: XCTestCase {
         XCTAssertEqual(loadedTriggers, [":work", ":bye"])
     }
 
+    func testConvertPerGroupToSingleFileRefusesWhenDiskDiffersFromTheLoadedLibrary() throws {
+        let home = try makeSubdir("convert-disk-home")
+        let cloud = try makeSubdir("convert-disk-cloud")
+        let previous = SnippetStore.activeLibraryDirectory
+        defer { SnippetStore.setActiveLibraryDirectory(previous) }
+        SnippetStore.setActiveLibraryDirectory(home)
+        let store = SnippetStore(
+            location: .init(fileURL: home.appendingPathComponent("snippets.json"), expectsExistingLibrary: false),
+            deviceDefaults: defaults,
+            localSupportDirectory: home,
+            watcherFactory: { _ in nil }
+        )
+        XCTAssertTrue(store.saveGroups([
+            SnippetGroup(name: "Loaded", snippets: [
+                SnippetModel(title: "A", triggerKeyword: ":a", replacementText: "A")
+            ])
+        ]).didSave)
+        XCTAssertTrue(store.saveSnippetsAs(toDirectory: cloud, layout: .perGroup).success)
+        let pkg = LibraryPackage.packageURL(in: cloud)
+        _ = store.loadSnippetGroups()
+
+        // Another Mac adds a group behind this store's back (the watcher is off).
+        let synced = SnippetGroup(name: "Synced", snippets: [
+            SnippetModel(title: "B", triggerKeyword: ":b", replacementText: "B")
+        ])
+        let onDisk = try XCTUnwrap(LibraryDirectoryFormat.readDirectory(at: pkg).document)
+        _ = try LibraryDirectoryFormat.writeDirectory(
+            at: pkg,
+            document: SnippetDocument(groups: onDisk.groups + [synced], secrets: onDisk.secrets)
+        )
+
+        let result = store.convertPackageLayout(to: .monolithicFile)
+        XCTAssertFalse(result.success, "converting from a stale cache would drop the synced group")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: LibraryDirectoryFormat.manifestURL(in: pkg).path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: LibraryPackage.snippetsFileURL(in: pkg).path))
+    }
+
+    func testInterruptedLayoutSwitchResolvesToTheCompleteSingleFileAndBothLayoutsBlockSaves() throws {
+        let fm = FileManager.default
+        let root = try makeSubdir("layout-resolve")
+        let pkg = LibraryPackage.packageURL(in: root)
+        try LibraryPackage.ensurePackageStructure(at: pkg)
+        let document = SnippetDocument(groups: [SnippetGroup(name: "G", snippets: [
+            SnippetModel(title: "A", triggerKeyword: ":a", replacementText: "A")
+        ])])
+        try SnippetStore.encodeLibrary(document.groups).write(to: LibraryPackage.snippetsFileURL(in: pkg))
+        _ = try LibraryDirectoryFormat.writeDirectory(at: pkg, document: document)
+
+        // Both layouts present: read as per-group, but saving is refused.
+        XCTAssertTrue(LibraryLocation.packageHasBothLayouts(at: pkg))
+        let both = SnippetStore.loadFrom(
+            .init(libraryLocation: LibraryLocation.resolve(from: pkg), expectsExistingLibrary: true),
+            backups: LibraryBackupStore(directory: try makeSubdir("layout-resolve-backups"))
+        )
+        XCTAssertNotNil(both.blocked)
+
+        // A switch interrupted after manifest.json moved aside leaves groups/ behind:
+        // the complete snippets.json is the library.
+        try fm.removeItem(at: LibraryDirectoryFormat.manifestURL(in: pkg))
+        XCTAssertTrue(fm.fileExists(atPath: LibraryDirectoryFormat.groupsDirectoryURL(in: pkg).path))
+        XCTAssertEqual(LibraryLocation.resolve(from: pkg), .package(packageURL: pkg, layout: .monolithicFile))
+
+        // Retiring the per-group files moves them aside first and leaves nothing behind.
+        _ = try LibraryDirectoryFormat.writeDirectory(at: pkg, document: document)
+        try SnippetStore.removePerGroupLayoutFilesThrowing(in: pkg)
+        XCTAssertFalse(LibraryDirectoryFormat.hasPerGroupMarkers(at: pkg))
+        let leftovers = try fm.contentsOfDirectory(atPath: pkg.path).filter { $0.hasPrefix(".devtype-layout-aside") }
+        XCTAssertTrue(leftovers.isEmpty)
+    }
+
+    func testPackageImportReadsOnlyGroupFilesTheManifestLists() throws {
+        let root = try makeSubdir("import-unlisted")
+        let pkg = LibraryPackage.packageURL(in: root)
+        try LibraryPackage.ensurePackageStructure(at: pkg)
+        let listed = SnippetGroup(name: "Listed", snippets: [
+            SnippetModel(title: "A", triggerKeyword: ":a", replacementText: "A")
+        ])
+        _ = try LibraryDirectoryFormat.writeDirectory(at: pkg, document: SnippetDocument(groups: [listed]))
+        let stray = SnippetGroup(name: "Stray", snippets: [
+            SnippetModel(title: "S", triggerKeyword: ":s", replacementText: "S")
+        ])
+        try JSONEncoder().encode(stray).write(
+            to: LibraryDirectoryFormat.groupsDirectoryURL(in: pkg).appendingPathComponent("stray-leftover.json")
+        )
+
+        let imported = try DevTypeJSONImporter.importPackage(
+            pkg,
+            imageStore: ImageAttachmentStore(directory: try makeSubdir("import-unlisted-images")),
+            richTextStore: RichTextDocumentStore(directory: try makeSubdir("import-unlisted-rich"))
+        )
+        XCTAssertEqual(imported.groups.map(\.name), ["Listed"])
+    }
+
     func testConvertPackageLayoutRoundTripPreservesSidecarsAndAvoidsDualSources() throws {
         let fm = FileManager.default
         let home = try makeSubdir("convert-pkg-home")

@@ -31,15 +31,38 @@ public enum LibraryLocation: Equatable, Hashable {
     /// - All other URLs resolve to `.monolithicFile`.
     public static func resolve(from rawURL: URL) -> LibraryLocation {
         if let packageURL = LibraryPackage.packageURL(forLibraryFile: rawURL) {
-            let layout: PackageLayout = LibraryDirectoryFormat.hasPerGroupMarkers(at: packageURL)
-                ? .perGroup
-                : .monolithicFile
-            return .package(packageURL: packageURL, layout: layout)
+            return .package(packageURL: packageURL, layout: packageLayout(at: packageURL))
         }
         if LibraryDirectoryFormat.isDirectoryLibrary(at: rawURL) {
             return .directory(rawURL)
         }
         return .monolithicFile(rawURL)
+    }
+
+    /// The layout a `.devtype` package is read as. `manifest.json` (or its iCloud placeholder) is
+    /// what makes a package per-group; a `snippets.json` beside a leftover `groups/` folder with
+    /// no manifest is a single-file package whose layout switch was interrupted after the
+    /// manifest was moved aside, so the complete `snippets.json` wins. Only a package with
+    /// neither file falls back to `groups/` as the marker.
+    public static func packageLayout(at packageURL: URL) -> PackageLayout {
+        let fm = FileManager.default
+        if hasPerGroupManifest(at: packageURL) { return .perGroup }
+        if fm.fileExists(atPath: LibraryPackage.snippetsFileURL(in: packageURL).path) { return .monolithicFile }
+        return LibraryDirectoryFormat.hasPerGroupMarkers(at: packageURL) ? .perGroup : .monolithicFile
+    }
+
+    /// True when a package holds both `snippets.json` and `manifest.json`: two competing sources.
+    /// The store loads the per-group side but refuses to save until one is removed.
+    public static func packageHasBothLayouts(at packageURL: URL) -> Bool {
+        hasPerGroupManifest(at: packageURL)
+            && FileManager.default.fileExists(atPath: LibraryPackage.snippetsFileURL(in: packageURL).path)
+    }
+
+    private static func hasPerGroupManifest(at packageURL: URL) -> Bool {
+        let fm = FileManager.default
+        return fm.fileExists(atPath: LibraryDirectoryFormat.manifestURL(in: packageURL).path)
+            || fm.fileExists(atPath: packageURL
+                .appendingPathComponent(".\(LibraryDirectoryFormat.manifestFileName).icloud").path)
     }
 
     /// Primary storage URL read and written by `SnippetStore`:

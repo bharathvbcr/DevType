@@ -384,9 +384,7 @@ enum LibraryExporter {
                     restrictedTo: selectedIDs,
                     includeEncryptedSyncVault: includeEncryptedSyncVault
                 )
-                let packageLayout: LibraryLocation.PackageLayout = store.activeLibraryLocation.isPerGroupPackage
-                    ? .perGroup
-                    : .monolithicFile
+                let packageLayout = exportPackageLayout(for: store.activeLibraryLocation)
                 let count = try write(
                     choice: choice,
                     groups: groups,
@@ -409,6 +407,12 @@ enum LibraryExporter {
                 report(outcome, choice: choice, window: window, loc: loc)
             }
         }
+    }
+
+    /// A full `.devtype` / `.devtype.zip` export is written single-file (`snippets.json`) whatever
+    /// the active library's layout: it is the layout every build, older ones included, can import.
+    static func exportPackageLayout(for location: LibraryLocation) -> LibraryLocation.PackageLayout {
+        .monolithicFile
     }
 
     /// Returns `true` only when the save panel should expose the encrypted vault checkbox:
