@@ -786,6 +786,33 @@ final class VoiceHUDAccessibilityTests: XCTestCase {
         XCTAssertFalse(hud.hasScheduledAutoDismissForTesting)
     }
 
+    func testProgrammaticPopoverCloseOnStateChangeLetsLaterTerminalStateAutoDismiss() {
+        _ = NSApplication.shared
+        DevTypeAccessibility.reduceMotionOverride = true
+        let hud = VoiceHUDPanel(clipboardWriter: { _ in true })
+        defer { hud.hide() }
+
+        hud.updateState(.error(
+            message: "Rate limited",
+            action: .aiErrorDetails(title: "AI Failed", message: "Rate limited", canRetry: true)
+        ))
+        hud.recoverButtonForTesting.performClick(nil)
+        guard case .popoverPresented = hud.accessibilityCoordinatorForTesting.focusState else {
+            return XCTFail("Expected the recovery popover to be presented")
+        }
+
+        // A new session closes the popover programmatically; focus ownership must reset right away,
+        // not only when (or if) the animated close reaches the popover delegate.
+        hud.updateState(.listening(modelName: "Apple Speech", mode: .hold))
+        XCTAssertEqual(hud.accessibilityCoordinatorForTesting.focusState, .inactive)
+
+        hud.updateState(.success(text: "Done"))
+        XCTAssertTrue(
+            hud.hasScheduledAutoDismissForTesting,
+            "A terminal state after a programmatically closed popover must schedule auto-dismiss"
+        )
+    }
+
     // MARK: - Requirement 7: Recovery popover & recovered window key loops and announcements
 
     func testVoiceRecoveryPopoverWiresKeyViewLoopInitialFirstResponderAndDiscardAnnouncement() throws {

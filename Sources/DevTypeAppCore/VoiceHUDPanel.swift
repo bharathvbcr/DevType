@@ -786,11 +786,15 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
         capturePriorFrontmostApplicationIfNeeded()
         cancelAutoDismiss()
         accessibilityCoordinator.popoverWillPresent(isHUDKeyWindow: isKeyWindow)
+        weak var presentedController: VoiceRecoveryPopoverController?
         let controller = VoiceRecoveryPopoverController(
             initialTargetApp: priorFrontmostApplication,
             onDidCloseWithReason: { [weak self] reason in
                 guard let self else { return }
-                self.recoveryPopoverController = nil
+                // A late callback from a popover closed programmatically must not drop a newer one.
+                if self.recoveryPopoverController === presentedController {
+                    self.recoveryPopoverController = nil
+                }
                 let decision = self.accessibilityCoordinator.popoverDidClose(
                     reason: reason,
                     isHUDVisible: self.isVisible,
@@ -811,6 +815,7 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
                 }
             }
         )
+        presentedController = controller
         recoveryPopoverController = controller
         controller.show(content: content, relativeTo: recoverBtn, preferredEdge: .maxY)
     }
@@ -820,7 +825,12 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
         recoveryPopoverController = nil
         if let controller, controller.isShown {
             controller.close(reason: .programmatic)
-        } else if accessibilityCoordinator.isPopoverPresented {
+        }
+        // The close animates, and this panel just dropped its only strong reference to the
+        // controller (the popover's delegate), so popoverDidClose can arrive late or never. Reset
+        // focus ownership now; a .programmatic callback that still arrives is a no-op once the
+        // coordinator is no longer .popoverPresented.
+        if accessibilityCoordinator.isPopoverPresented {
             _ = accessibilityCoordinator.popoverDidClose(
                 reason: .programmatic,
                 isHUDVisible: isVisible,
