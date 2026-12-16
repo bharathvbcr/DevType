@@ -1853,8 +1853,20 @@ public enum SnippetImporter {
 
         switch kind {
         case .textExpander:
-            let result = try TEImporter.importFolder(url, budget: budget)
-            var notes = warningNotes(from: result.diagnostics)
+            let result = try TEImporter.importFolder(
+                url,
+                imageStore: imageStore,
+                budget: budget,
+                stageAttachments: stageAttachments
+            )
+            var notes: [ImportNote] = []
+            if result.imageCount > 0 {
+                notes.append(.imageMatchImported(result.imageCount))
+            }
+            if result.appScopedCount > 0 {
+                notes.append(.appScopePreserved(result.appScopedCount))
+            }
+            notes.append(contentsOf: warningNotes(from: result.diagnostics))
             if result.disabledGroupCount > 0 {
                 notes.append(.disabledGroupPreserved(result.disabledGroupCount))
             }
@@ -1865,12 +1877,12 @@ public enum SnippetImporter {
                 kind: .textExpander,
                 groups: result.groups,
                 snippetCount: result.snippetCount,
-                imageCount: 0,
+                imageCount: result.imageCount,
                 sourcePath: result.sourcePath,
                 notes: notes,
                 diagnostics: result.diagnostics,
                 skippedOversized: result.skippedOversized
-            ), [])
+            ), result.stagedAttachments)
 
         case .espanso:
             let result = try EspansoImporter.importFrom(

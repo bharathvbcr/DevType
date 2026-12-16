@@ -10,9 +10,9 @@ public enum TEImporter {
 
     /// `snippetPlists[].snippetType`.
     ///
-    /// TextExpander stores the payload kind alongside the snippet. Only `.plainText` round-trips
-    /// losslessly into DevType; everything else is flattened to `plainText` and counted so the
-    /// importer can tell the user what was downgraded.
+    /// TextExpander stores the payload kind alongside the snippet. `.plainText` and `.picture`
+    /// round-trip into DevType text and image snippets; `.richText` is converted best-effort
+    /// to Markdown and counted so the importer can tell the user what was downgraded.
     public enum TESnippetType: Int, Equatable {
         case plainText = 0
         case richText = 1
@@ -74,6 +74,23 @@ public enum TEImporter {
         public var requiresWordBoundary: Bool { delimiterMode.requiresDelimiter }
     }
 
+    /// Group-level "Expand in" application scope mode.
+    ///
+    /// TextExpander stores the scope mode separately from the bundle-identifier list, so
+    /// switching a group back to "All Applications" can leave stale bundle IDs in the plist.
+    public enum TEAppScopeMode: Int, Equatable {
+        /// Expand in all applications (ignore any stale bundle ID list).
+        case allApplications = 0
+        /// Expand only in the listed applications (`includeApps`).
+        case onlyListedApplications = 1
+        /// Expand in all applications except the listed ones (`excludeApps`).
+        case allExceptListedApplications = 2
+
+        public init(rawPlistValue: Int) {
+            self = TEAppScopeMode(rawValue: rawPlistValue) ?? .allApplications
+        }
+    }
+
     /// Keys TextExpander has used across versions for the group-level delimiter setting.
     private static let expandAfterKeys = ["expandAfterMode", "expansionMode", "delimiterMode"]
     /// Keys TextExpander has used for group enablement. Absent ⇒ enabled.
@@ -82,6 +99,55 @@ public enum TEImporter {
     /// Keys TextExpander has used for group-level trigger affixes.
     private static let groupPrefixKeys = ["abbreviationPrefix", "prefix"]
     private static let groupSuffixKeys = ["abbreviationSuffix", "suffix"]
+    /// Keys TextExpander has used across versions for group-level app-scope mode and bundle IDs.
+    private static let appScopeModeKeys = [
+        "expandInMode",
+        "applicationScopeMode",
+        "appScopeMode",
+        "expandInApplicationsMode",
+        "expandInAppsMode"
+    ]
+    private static let appScopeBundleIDKeys = [
+        "bundleIDs",
+        "expandInApplications",
+        "expandInApps",
+        "applicationBundleIDs",
+        "appBundleIDs",
+        "applicationList",
+        "applications"
+    ]
+    private static let groupIncludeAppKeys = [
+        "includeApps",
+        "includeBundleIDs",
+        "includedApplications"
+    ]
+    private static let groupExcludeAppKeys = [
+        "excludeApps",
+        "excludeBundleIDs",
+        "excludedApplications"
+    ]
+    /// Keys TextExpander has used across versions for embedded picture snippet payloads.
+    private static let pictureDataKeys = [
+        "pictureData",
+        "imageData",
+        "picture",
+        "image",
+        "tiffData",
+        "pngData",
+        "richText"
+    ]
+    private static let heicBrands: Set<String> = [
+        "heic",
+        "heix",
+        "hevc",
+        "hevx",
+        "heim",
+        "heis",
+        "hevm",
+        "hevs",
+        "mif1",
+        "msf1"
+    ]
 
     // MARK: - Result
 
@@ -91,6 +157,10 @@ public enum TEImporter {
         public var richTextCount: Int
         public var skippedEmptyAbbrev: Int
         public var sourcePath: String
+        /// Embedded picture snippets imported as image attachments.
+        public var imageCount: Int = 0
+        /// Groups whose TextExpander "Expand in" allowlist/blocklist mapped onto `includeApps`/`excludeApps`.
+        public var appScopedCount: Int = 0
         /// §3.8: groups that arrived disabled and were imported disabled rather than silently on.
         public var disabledGroupCount: Int = 0
         /// §3.8: snippets whose group asked for delimiter expansion (`requireWordBoundary`).
@@ -102,6 +172,9 @@ public enum TEImporter {
         public var skippedOversized: Int = 0
         /// Structured per-item diagnostics for the preview workbench and migration report.
         public var diagnostics: [SnippetImporter.ImportDiagnostic] = []
+        /// Validated in-memory payloads. Kept internal so callers can only
+        /// receive persistent references after the canonical promotion step.
+        internal var stagedAttachments: [SnippetImporter.StagedAttachment] = []
     }
 
     public enum ImportError: LocalizedError {
@@ -160,14 +233,23 @@ public enum TEImporter {
 
     public static func importFolder(
         _ folder: URL,
-        limits: SnippetImporter.ResourceLimits = .production
+        imageStore: ImageAttachmentStore = .shared,
+        limits: SnippetImporter.ResourceLimits = .production,
+        stageAttachments: Bool = false
     ) throws -> ImportResult {
-        try importFolder(folder, budget: SnippetImporter.ResourceBudget(limits: limits))
+        try importFolder(
+            folder,
+            imageStore: imageStore,
+            budget: SnippetImporter.ResourceBudget(limits: limits),
+            stageAttachments: stageAttachments
+        )
     }
 
     internal static func importFolder(
         _ folder: URL,
-        budget: SnippetImporter.ResourceBudget
+        imageStore: ImageAttachmentStore = .shared,
+        budget: SnippetImporter.ResourceBudget,
+        stageAttachments: Bool = false
     ) throws -> ImportResult {
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDir), isDir.boolValue else {
@@ -236,11 +318,14 @@ public enum TEImporter {
 
         var groups: [SnippetGroup] = []
         var snippetCount = 0
+        var imageCount = 0
+        var appScopedCount = 0
         var richTextCount = 0
         var scriptCount = 0
         var skippedEmpty = 0
         var disabledGroupCount = 0
         var wordBoundaryCount = 0
+        var stagedAttachments: [SnippetImporter.StagedAttachment] = []
 
         for candidate in bestByUUID.values {
             let plist = candidate.plist
@@ -251,6 +336,10 @@ public enum TEImporter {
             // group as enabled turns snippets back on behind the user's back.
             let isGroupEnabled = groupEnabled(in: plist)
             if !isGroupEnabled { disabledGroupCount += 1 }
+
+            // Group-level "Expand in" allowlist/blocklist mapped onto SnippetGroup app scopes.
+            let (includeApps, excludeApps) = groupAppScope(in: plist)
+            if !includeApps.isEmpty || !excludeApps.isEmpty { appScopedCount += 1 }
 
             // §3.8: group-level "Expand Abbreviations" populates `SnippetGroup.expansionPolicy`
             // so snippets inherit the group's mode unless an individual snippet overrides it.
@@ -327,7 +416,7 @@ public enum TEImporter {
                     contentFormat = .markdown
                 case .picture:
                     replacementText = plainText
-                    isPlainText = false
+                    isPlainText = true
                     contentFormat = nil
                 }
 
@@ -351,6 +440,44 @@ public enum TEImporter {
                     continue
                 }
 
+                var imagePath = ""
+                if snippetType == .picture {
+                    guard let imageData = pictureData(in: raw),
+                          let ext = detectImageExtension(for: imageData) else {
+                        diagnostics.append(SnippetImporter.ImportDiagnostic(
+                            trigger: abbreviation,
+                            title: title,
+                            groupName: name,
+                            severity: .skipped,
+                            reason: .imageMissingOrUnsupported
+                        ))
+                        continue
+                    }
+                    let prepared: ImageAttachmentStore.PreparedImage
+                    do {
+                        prepared = try imageStore.prepareImage(
+                            data: imageData,
+                            preferredExtension: ext,
+                            sourceDescription: title
+                        )
+                    } catch {
+                        diagnostics.append(SnippetImporter.ImportDiagnostic(
+                            trigger: abbreviation,
+                            title: title,
+                            groupName: name,
+                            severity: .skipped,
+                            reason: .imageMissingOrUnsupported
+                        ))
+                        continue
+                    }
+                    let staged = SnippetImporter.StagedAttachment(
+                        token: "devtype-import-stage:\(UUID().uuidString)",
+                        image: prepared
+                    )
+                    stagedAttachments.append(staged)
+                    imagePath = staged.token
+                }
+
                 if snippetExpandAfter { wordBoundaryCount += 1 }
 
                 switch snippetType {
@@ -365,7 +492,7 @@ public enum TEImporter {
                         severity: .needsReview,
                         reason: .executableRequiresApproval
                     ))
-                case .richText, .picture:
+                case .richText:
                     richTextCount += 1
                     diagnostics.append(SnippetImporter.ImportDiagnostic(
                         trigger: abbreviation,
@@ -374,6 +501,8 @@ public enum TEImporter {
                         severity: .downgraded,
                         reason: .richTextDowngraded
                     ))
+                case .picture:
+                    imageCount += 1
                 }
 
                 if mode == .adaptToCase {
@@ -404,6 +533,7 @@ public enum TEImporter {
                     isPlainText: isPlainText,
                     contentFormat: contentFormat,
                     enabled: true,
+                    imagePath: imagePath,
                     createdAt: created,
                     updatedAt: modified
                 ))
@@ -413,6 +543,8 @@ public enum TEImporter {
                 id: groupID,
                 name: name,
                 enabled: isGroupEnabled,
+                includeApps: includeApps,
+                excludeApps: excludeApps,
                 expansionPolicy: groupPolicy,
                 snippets: snippets,
                 triggerPrefix: groupPrefix,
@@ -421,17 +553,29 @@ public enum TEImporter {
         }
 
         groups.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        if !stageAttachments, !stagedAttachments.isEmpty {
+            let promoted = try SnippetImporter.materializeAttachments(
+                in: groups,
+                attachments: stagedAttachments,
+                imageStore: imageStore
+            )
+            groups = promoted.groups
+            stagedAttachments = []
+        }
         return ImportResult(
             groups: groups,
             snippetCount: snippetCount,
             richTextCount: richTextCount,
             skippedEmptyAbbrev: skippedEmpty,
             sourcePath: folder.path,
+            imageCount: imageCount,
+            appScopedCount: appScopedCount,
             disabledGroupCount: disabledGroupCount,
             wordBoundaryCount: wordBoundaryCount,
             scriptCount: scriptCount,
             skippedOversized: skippedOversized,
-            diagnostics: diagnostics
+            diagnostics: diagnostics,
+            stagedAttachments: stagedAttachments
         )
     }
 
@@ -462,6 +606,99 @@ public enum TEImporter {
         if let enabled = boolValue(in: plist, keys: groupEnabledKeys) { return enabled }
         if let disabled = boolValue(in: plist, keys: groupDisabledKeys) { return !disabled }
         return true
+    }
+
+    private static func groupAppScope(in plist: [String: Any]) -> (includeApps: [String], excludeApps: [String]) {
+        let mode = TEAppScopeMode(
+            rawPlistValue: intValue(in: plist, keys: appScopeModeKeys) ?? TEAppScopeMode.allApplications.rawValue
+        )
+        switch mode {
+        case .allApplications:
+            return ([], [])
+        case .onlyListedApplications:
+            let ids = bundleIDList(in: plist, keys: appScopeBundleIDKeys + groupIncludeAppKeys)
+            return (ids, [])
+        case .allExceptListedApplications:
+            let ids = bundleIDList(in: plist, keys: appScopeBundleIDKeys + groupExcludeAppKeys)
+            return ([], ids)
+        }
+    }
+
+    private static func bundleIDList(in plist: [String: Any], keys: [String]) -> [String] {
+        for key in keys {
+            guard let rawEntries = plist[key] as? [Any] else { continue }
+            var seen: Set<String> = []
+            var result: [String] = []
+            for entry in rawEntries {
+                let rawID: String?
+                if let string = entry as? String {
+                    rawID = string
+                } else if let dict = entry as? [String: Any] {
+                    rawID = (dict["bundleIdentifier"] as? String)
+                        ?? (dict["bundleID"] as? String)
+                        ?? (dict["CFBundleIdentifier"] as? String)
+                } else {
+                    rawID = nil
+                }
+                guard let trimmed = rawID?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !trimmed.isEmpty,
+                      seen.insert(trimmed).inserted else {
+                    continue
+                }
+                result.append(trimmed)
+            }
+            if !result.isEmpty {
+                return result
+            }
+        }
+        return []
+    }
+
+    private static func pictureData(in plist: [String: Any]) -> Data? {
+        for key in pictureDataKeys {
+            if let data = plist[key] as? Data, !data.isEmpty {
+                return data
+            }
+            if let encoded = plist[key] as? String,
+               let data = Data(base64Encoded: encoded, options: .ignoreUnknownCharacters),
+               !data.isEmpty {
+                return data
+            }
+        }
+        return nil
+    }
+
+    private static func detectImageExtension(for data: Data) -> String? {
+        let bytes = Array(data.prefix(12))
+        if bytes.starts(with: [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) {
+            return "png"
+        }
+        if bytes.starts(with: [0xFF, 0xD8, 0xFF]) {
+            return "jpg"
+        }
+        if bytes.starts(with: [0x47, 0x49, 0x46, 0x38, 0x37, 0x61])
+            || bytes.starts(with: [0x47, 0x49, 0x46, 0x38, 0x39, 0x61]) {
+            return "gif"
+        }
+        if bytes.starts(with: [0x49, 0x49, 0x2A, 0x00])
+            || bytes.starts(with: [0x4D, 0x4D, 0x00, 0x2A]) {
+            return "tiff"
+        }
+        if bytes.starts(with: [0x42, 0x4D]) {
+            return "bmp"
+        }
+        if bytes.count >= 12,
+           bytes.starts(with: [0x52, 0x49, 0x46, 0x46]),
+           Array(bytes[8..<12]) == [0x57, 0x45, 0x42, 0x50] {
+            return "webp"
+        }
+        if bytes.count >= 12,
+           Array(bytes[4..<8]) == [0x66, 0x74, 0x79, 0x70],
+           let brand = String(bytes: bytes[8..<12], encoding: .ascii),
+           heicBrands.contains(brand) {
+            return "heic"
+        }
+        return nil
     }
 
     private static func makeExecutableMacroToken(command: String) -> String {
