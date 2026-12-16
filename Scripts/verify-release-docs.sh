@@ -48,12 +48,12 @@ ROOT="${ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 MANIFEST="${ROOT}/docs/capabilities.json"
 [[ -f "${MANIFEST}" ]] || die "capabilities manifest not found: ${MANIFEST}"
 
-LATEST_TAG=""
+REACHABLE_TAGS=""
 if git -C "${ROOT}" rev-parse --git-dir >/dev/null 2>&1; then
-  LATEST_TAG="$(git -C "${ROOT}" tag --merged HEAD --sort=-v:refname 'v[0-9]*.[0-9]*.[0-9]*' 2>/dev/null | sed -n '1p' || true)"
+  REACHABLE_TAGS="$(git -C "${ROOT}" tag --merged HEAD --sort=-v:refname 'v[0-9]*.[0-9]*.[0-9]*' 2>/dev/null || true)"
 fi
 
-python3 - "${ROOT}" "${TAG}" "${CHECK_CASK_PARITY}" "${LATEST_TAG}" <<'PY'
+python3 - "${ROOT}" "${TAG}" "${CHECK_CASK_PARITY}" "${REACHABLE_TAGS}" <<'PY'
 from __future__ import annotations
 
 import json
@@ -64,7 +64,7 @@ import sys
 root = pathlib.Path(sys.argv[1])
 tag = sys.argv[2]
 check_cask_parity = sys.argv[3] == "1"
-latest_tag = sys.argv[4]
+reachable_tags = [line.strip() for line in sys.argv[4].splitlines() if re.fullmatch(r"v\d+\.\d+\.\d+", line.strip())]
 errors: list[str] = []
 
 
@@ -128,14 +128,38 @@ except Exception as exc:
     print(f"error: failed to parse docs/capabilities.json: {exc}", file=sys.stderr)
     sys.exit(1)
 
-version = manifest.get("version")
-if not isinstance(version, str) or not re.fullmatch(r"\d+\.\d+\.\d+", version):
-    fail(f"docs/capabilities.json: invalid version {version!r} (expected MAJOR.MINOR.PATCH)")
+def semver_tuple(ver: str) -> tuple[int, int, int]:
+    major, minor, patch = ver.split(".")
+    return (int(major), int(minor), int(patch))
+
+
+published_version = manifest.get("publishedVersion")
+if not isinstance(published_version, str) or not re.fullmatch(r"\d+\.\d+\.\d+", published_version):
+    fail(f"docs/capabilities.json: invalid publishedVersion {published_version!r} (expected MAJOR.MINOR.PATCH)")
+    published_version = None
+
+next_version = manifest.get("nextVersion")
+if next_version is not None:
+    if not isinstance(next_version, str) or not re.fullmatch(r"\d+\.\d+\.\d+", next_version):
+        fail(f"docs/capabilities.json: invalid nextVersion {next_version!r} (expected MAJOR.MINOR.PATCH or null)")
+        next_version = None
+    elif published_version is not None and semver_tuple(next_version) <= semver_tuple(published_version):
+        fail(
+            f"docs/capabilities.json: nextVersion '{next_version}' must be greater than "
+            f"publishedVersion '{published_version}'"
+        )
 
 if tag:
-    expected_tag = f"v{version}"
-    if tag != expected_tag:
-        fail(f"release tag '{tag}' does not match docs/capabilities.json version '{expected_tag}'")
+    allowed_tags: list[str] = []
+    if published_version is not None:
+        allowed_tags.append(f"v{published_version}")
+    if next_version is not None:
+        allowed_tags.append(f"v{next_version}")
+    if allowed_tags and tag not in allowed_tags:
+        fail(
+            f"release tag '{tag}' does not match docs/capabilities.json "
+            f"publishedVersion/nextVersion ({', '.join(allowed_tags)})"
+        )
 
 # 1. Validate manifest internal counts
 tabs_cfg = manifest.get("preferencesTabs", {})
@@ -475,10 +499,11 @@ if macro_ref is not None:
         fail("docs/MACRO_REFERENCE.md must document trailing-only '%key:' refusal ('inject.refused.inlineKey')")
 
 docs_readme = read_text("docs/README.md")
-if docs_readme is not None and isinstance(version, str):
-    expected_release_link = f"releases/v{version}.md"
-    if expected_release_link not in docs_readme:
-        fail(f"docs/README.md omits release notes link '{expected_release_link}'")
+if docs_readme is not None:
+    for tracked_version in [v for v in (published_version, next_version) if isinstance(v, str)]:
+        expected_release_link = f"releases/v{tracked_version}.md"
+        if expected_release_link not in docs_readme:
+            fail(f"docs/README.md omits release notes link '{expected_release_link}'")
 
 support = read_text("SUPPORT.md")
 if support is not None:
@@ -560,12 +585,25 @@ if index_html is not None:
 changelog_path = root / "CHANGELOG.md"
 if changelog_path.is_file():
     changelog = changelog_path.read_text(encoding="utf-8")
-    if f"## [{version}]" not in changelog:
-        fail(f"CHANGELOG.md omits release heading '## [{version}]'")
+    for tracked_version in [v for v in (published_version, next_version) if isinstance(v, str)]:
+        if f"## [{tracked_version}]" not in changelog:
+            fail(f"CHANGELOG.md omits release heading '## [{tracked_version}]'")
 
-# 4. Validate Homebrew Cask version parity
+# 4. Validate Homebrew Cask, latest published git tag, and publishedVersion parity (hard gate)
+in_flight_release_tag = tag if (tag and next_version is not None and tag == f"v{next_version}") else ""
+published_tags = [t for t in reachable_tags if t != in_flight_release_tag]
+latest_published_tag = published_tags[0] if published_tags else ""
+
+if latest_published_tag and isinstance(published_version, str):
+    latest_tag_version = latest_published_tag[1:]
+    if published_version != latest_tag_version:
+        fail(
+            f"docs/capabilities.json publishedVersion '{published_version}' does not match "
+            f"latest reachable release tag '{latest_published_tag}'"
+        )
+
 cask_path = root / "Casks/devtype.rb"
-if check_cask_parity or (not tag and cask_path.is_file()):
+if check_cask_parity or cask_path.is_file():
     cask_text = read_text("Casks/devtype.rb")
     if cask_text is not None:
         cask_match = re.search(r'^\s*version\s+"(\d+\.\d+\.\d+)"\s*$', cask_text, re.MULTILINE)
@@ -573,51 +611,28 @@ if check_cask_parity or (not tag and cask_path.is_file()):
             fail("Casks/devtype.rb: missing or invalid SemVer version stanza")
         else:
             cask_version = cask_match.group(1)
-            if check_cask_parity:
-                if isinstance(version, str) and cask_version != version:
+            if isinstance(published_version, str) and cask_version != published_version:
+                fail(
+                    f"Casks/devtype.rb version '{cask_version}' does not match "
+                    f"docs/capabilities.json publishedVersion '{published_version}'"
+                )
+            if latest_published_tag:
+                latest_tag_version = latest_published_tag[1:]
+                if cask_version != latest_tag_version:
                     fail(
                         f"Casks/devtype.rb version '{cask_version}' does not match "
-                        f"docs/capabilities.json version '{version}'"
+                        f"latest reachable release tag '{latest_published_tag}'"
                     )
-            else:
-                if latest_tag and re.fullmatch(r"v\d+\.\d+\.\d+", latest_tag):
-                    latest_tag_version = latest_tag[1:]
-                    if cask_version != latest_tag_version:
-                        # Advisory on the default run: the cask can only move once a tagged
-                        # release's DMG is published, so a tag whose release has not
-                        # published (or whose cask PR is still open) must not turn CI red.
-                        # --check-cask-parity is the fatal gate.
-                        print(
-                            f"warning: Casks/devtype.rb version '{cask_version}' does not match "
-                            f"latest reachable release tag '{latest_tag}'; run with "
-                            "--check-cask-parity to enforce",
-                            file=sys.stderr,
-                        )
-                if isinstance(version, str) and cask_version != version:
-                    cask_tuple = tuple(int(p) for p in cask_version.split("."))
-                    manifest_tuple = tuple(int(p) for p in version.split("."))
-                    if cask_tuple < manifest_tuple:
-                        print(
-                            f"warning: Casks/devtype.rb ({cask_version}) lags "
-                            f"docs/capabilities.json ({version}); Homebrew Cask updates "
-                            "after a tagged GitHub Release publishes",
-                            file=sys.stderr,
-                        )
-                    else:
-                        print(
-                            f"warning: Casks/devtype.rb ({cask_version}) differs from "
-                            f"docs/capabilities.json ({version})",
-                            file=sys.stderr,
-                        )
 
 if errors:
     for err in errors:
         print(f"error: {err}", file=sys.stderr)
     sys.exit(1)
 
+next_summary = f", next v{next_version}" if isinstance(next_version, str) else ""
 print(
     f"ok: release docs verified against docs/capabilities.json "
-    f"(v{version}, {tab_count} tabs, {hotkey_count} global hotkeys, {importer_count} importers, "
-    f"{onboarding_count} onboarding steps, {param_max_compiled} max parameterized triggers)"
+    f"(published v{published_version}{next_summary}, {tab_count} tabs, {hotkey_count} global hotkeys, "
+    f"{importer_count} importers, {onboarding_count} onboarding steps, {param_max_compiled} max parameterized triggers)"
 )
 PY

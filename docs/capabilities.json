@@ -1,5 +1,6 @@
 {
-  "version": "1.6.1",
+  "publishedVersion": "1.2.0",
+  "nextVersion": "1.6.1",
   "preferencesTabs": {
     "count": 8,
     "cases": [

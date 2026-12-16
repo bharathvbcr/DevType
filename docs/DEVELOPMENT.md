@@ -288,10 +288,13 @@ xcrun notarytool store-credentials DevTypeNotary
 # Set release_tag to the intended NEW vMAJOR.MINOR.PATCH version first.
 : "${release_tag:?Set the intended new release tag before continuing}"
 # Ensure docs/releases/<tag>.md is included in the release commit.
-# Bump "version" in docs/capabilities.json to the new version, then regenerate
-# docs/benchmarks/devtype-claims.json from a release benchmark run. The claims take
-# their version from that manifest, so this works before the tag exists; preflight
-# rejects either file disagreeing with the tag or with the other.
+# Set "nextVersion" in docs/capabilities.json to the upcoming version (leaving
+# "publishedVersion" aligned with the latest published tag and Casks/devtype.rb),
+# then regenerate docs/benchmarks/devtype-claims.json from a release benchmark run.
+# Preflight verifies that the tag matches nextVersion (or publishedVersion), that
+# both manifests agree, and that Casks/devtype.rb matches publishedVersion. After
+# GitHub Releases publishes the DMG, the blocking promote-release job opens a
+# CI-tested pull request that updates Casks/devtype.rb and publishedVersion atomically.
 ./Scripts/run-benchmarks.sh --output .build/benchmark-report.json
 python3 ./Scripts/emit-devtype-claims.py --report .build/benchmark-report.json
 # Commit and tag locally, then validate that exact clean release commit.

@@ -40,7 +40,29 @@ class SyncPortfolioContractsTests(unittest.TestCase):
             claims = json.loads(payload["files"][0]["content"])
             caps = json.loads(payload["files"][1]["content"])
             self.assertEqual(claims["schemaVersion"], 2)
-            self.assertEqual(claims["version"], caps["version"])
+            self.assertEqual(claims["publishedVersion"], caps["publishedVersion"])
+            self.assertEqual(claims["version"], claims["publishedVersion"])
+            self.assertEqual(caps["version"], caps["publishedVersion"])
+            self.assertEqual(claims["tag"], f"v{claims['publishedVersion']}")
+
+    def test_release_tag_matching_next_version_emits_promoted_downstream_contract(self):
+        caps = json.loads((ROOT / "docs/capabilities.json").read_text(encoding="utf-8"))
+        next_version = caps.get("nextVersion")
+        if next_version is None:
+            self.skipTest("live repo has no nextVersion queued")
+        payload = SYNC.build_sync_payload(ROOT, release_tag=f"v{next_version}")
+        self.assertEqual(payload["releaseTag"], f"v{next_version}")
+        self.assertEqual(payload["publishedVersion"], next_version)
+        self.assertEqual(payload["version"], next_version)
+        synced_claims = json.loads(payload["files"][0]["content"])
+        synced_caps = json.loads(payload["files"][1]["content"])
+        self.assertEqual(synced_claims["publishedVersion"], next_version)
+        self.assertEqual(synced_claims["version"], next_version)
+        self.assertEqual(synced_claims["tag"], f"v{next_version}")
+        self.assertIsNone(synced_claims["nextVersion"])
+        self.assertEqual(synced_caps["publishedVersion"], next_version)
+        self.assertEqual(synced_caps["version"], next_version)
+        self.assertIsNone(synced_caps["nextVersion"])
 
     def test_mismatched_release_tag_is_rejected(self):
         with self.assertRaises(ValueError):
