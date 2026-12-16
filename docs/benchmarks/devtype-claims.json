@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "version": "1.6.1",
   "tag": "v1.6.1",
-  "commit": "0e805799c0c6448eadb3c304e2278c6e68d39c24",
-  "generatedAt": "2026-12-14T22:57:22Z",
+  "commit": "a24ac6e1628e3da2427a56f9b1947bc09b7a6fdb",
+  "generatedAt": "2026-12-15T19:17:57Z",
   "minMacOS": "14.0",
   "aiModelMinMacOS": "26.0",
   "capabilities": {
@@ -70,28 +70,6 @@
     "configuration": "release",
     "recordedDate": "2026-12-15",
     "source": "Scripts/run-benchmarks.sh",
-    "liveGuiBaseline": {
-      "baselineFile": "docs/benchmarks/live-expansion-baseline.json",
-      "releaseArtifact": "macos-text-replacement-baseline.json",
-      "runnerLabels": [
-        "self-hosted",
-        "macOS",
-        "ARM64",
-        "devtype-gui-bench"
-      ],
-      "surfaces": [
-        "appkit",
-        "safari-webkit",
-        "chromium"
-      ],
-      "scenarios": [
-        "s1_plain_text",
-        "s2_macro_heavy",
-        "s3_markdown_rtf",
-        "s4_large_library_2000",
-        "s5_back_to_back_hold_off"
-      ]
-    },
     "metrics": {
       "ai_markdown.precomputed_constructs_30x": {
         "label": "AIMarkdownStripper precomputed constructs x30 snapshots",
@@ -181,6 +159,27 @@
         "unit": "ms",
         "ceilingMs": 15.0
       },
+      "audit.p2_viable_extension_2000": {
+        "label": "P2 hasViableExtension x2k @ 2000",
+        "suite": "AuditBenchmarkTests",
+        "measuredMs": 0.55,
+        "unit": "ms",
+        "ceilingMs": 25.0
+      },
+      "audit.p2_viable_extension_500": {
+        "label": "P2 hasViableExtension x2k @ 500",
+        "suite": "AuditBenchmarkTests",
+        "measuredMs": 0.4,
+        "unit": "ms",
+        "ceilingMs": 25.0
+      },
+      "audit.p2_viable_extension_8000": {
+        "label": "P2 hasViableExtension x2k @ 8000",
+        "suite": "AuditBenchmarkTests",
+        "measuredMs": 0.8,
+        "unit": "ms",
+        "ceilingMs": 25.0
+      },
       "audit.p3_matcher_20k": {
         "label": "P3 matcher x20k keystrokes (longest 61)",
         "suite": "AuditBenchmarkTests",
@@ -208,6 +207,41 @@
         "measuredMs": 9.17,
         "unit": "ms",
         "ceilingMs": 1500.0
+      },
+      "audit.pre_delivery_script_spawn_10": {
+        "label": "Pre-delivery script spawn x10",
+        "suite": "AuditBenchmarkTests",
+        "measuredMs": 40.0,
+        "unit": "ms",
+        "ceilingMs": 500.0
+      },
+      "audit.pre_delivery_url_cache_hit_10k": {
+        "label": "Pre-delivery URL cache hit x10k",
+        "suite": "AuditBenchmarkTests",
+        "measuredMs": 1.0,
+        "unit": "ms",
+        "ceilingMs": 15.0
+      },
+      "audit.pre_delivery_url_resolve_stub_100": {
+        "label": "Pre-delivery URL resolveBlocking stub x100",
+        "suite": "AuditBenchmarkTests",
+        "measuredMs": 3.0,
+        "unit": "ms",
+        "ceilingMs": 50.0
+      },
+      "audit.r1_regex_bound_1k": {
+        "label": "R1 matcher x1k keystrokes, 32 regex triggers, 64-char buffer",
+        "suite": "AuditBenchmarkTests",
+        "measuredMs": 100.0,
+        "unit": "ms",
+        "ceilingMs": 1500.0
+      },
+      "audit.r2_param_bound_1k": {
+        "label": "R2 matcher x1k keystrokes, 128 param triggers, 64-char buffer",
+        "suite": "AuditBenchmarkTests",
+        "measuredMs": 4.0,
+        "unit": "ms",
+        "ceilingMs": 50.0
       },
       "expansion.s1_plain_text": {
         "label": "E2E S1 plain text expansion",
@@ -328,6 +362,28 @@
         "unit": "ms",
         "ceilingMs": 3000.0
       }
+    },
+    "liveGuiBaseline": {
+      "baselineFile": "docs/benchmarks/live-expansion-baseline.json",
+      "releaseArtifact": "macos-text-replacement-baseline.json",
+      "runnerLabels": [
+        "self-hosted",
+        "macOS",
+        "ARM64",
+        "devtype-gui-bench"
+      ],
+      "surfaces": [
+        "appkit",
+        "safari-webkit",
+        "chromium"
+      ],
+      "scenarios": [
+        "s1_plain_text",
+        "s2_macro_heavy",
+        "s3_markdown_rtf",
+        "s4_large_library_2000",
+        "s5_back_to_back_hold_off"
+      ]
     }
   }
 }
