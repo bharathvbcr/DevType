@@ -25,12 +25,14 @@ final class InspectorConflictBannerView: ThemedSurfaceView, AccessibleAlertBanne
     }
 
     init(loc: LocalizationManager) {
-        super.init(
-            background: { DevTypeTheme.statusOrange.withAlphaComponent(0.12) },
-            border: { DevTypeTheme.statusOrange.withAlphaComponent(0.38) },
-            borderWidth: 1,
-            cornerRadius: 8
-        )
+        // ThemedSurfaceView's (background:border:...) initializer is a convenience init, which a
+        // subclass cannot chain to; set the same providers after the designated init instead.
+        super.init(frame: .zero)
+        backgroundColorProvider = { DevTypeTheme.statusOrange.withAlphaComponent(0.12) }
+        borderColorProvider = { DevTypeTheme.statusOrange.withAlphaComponent(0.38) }
+        borderWidthProvider = { 1 * ThemeEngine.currentSnapshot.borderWidth }
+        layer?.cornerRadius = 8
+        startObservingDisplayOptions()
         translatesAutoresizingMaskIntoConstraints = false
         isHidden = true
 
@@ -242,10 +244,12 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
     init(
         loc: LocalizationManager = .shared,
         speechController: VoiceSpeechController = .shared,
-        accessibilityCoordinator: SnippetManagerAccessibilityCoordinator = SnippetManagerAccessibilityCoordinator()
+        accessibilityCoordinator: SnippetManagerAccessibilityCoordinator? = nil
     ) {
         self.loc = loc
-        self.accessibilityCoordinator = accessibilityCoordinator
+        // Resolved here: a default argument runs in a nonisolated context and cannot call the
+        // coordinator's main-actor initializer.
+        self.accessibilityCoordinator = accessibilityCoordinator ?? SnippetManagerAccessibilityCoordinator()
         self.externalConflictBanner = InspectorConflictBannerView(loc: loc)
         self.speechControlBar = InlineSpeechControlBar(
             compact: false,
