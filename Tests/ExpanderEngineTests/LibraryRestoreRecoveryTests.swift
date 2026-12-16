@@ -260,6 +260,47 @@ final class LibraryRestoreRecoveryTests: XCTestCase {
         XCTAssertEqual(snippetsByID.count, 3)
     }
 
+    func testSelectiveRestoreRefusesASnippetWhoseRichTextPackageIsGone() throws {
+        let store = makeStore()
+        let rich = SnippetModel(
+            title: "Rich",
+            triggerKeyword: ":rich",
+            replacementText: "fallback",
+            isPlainText: false,
+            contentFormat: .rtfd,
+            rtfdPath: "gone.rtfd"
+        )
+        let keep = SnippetModel(title: "Keep", triggerKeyword: ":keep", replacementText: "keep")
+        XCTAssertTrue(store.saveGroups([SnippetGroup(name: "G", snippets: [rich, keep])]).didSave)
+        XCTAssertTrue(store.saveGroups([SnippetGroup(name: "G", snippets: [keep])]).didSave)
+        let backup = try XCTUnwrap(store.libraryBackups().first).url
+
+        let emptyRichText = support.appendingPathComponent("rich-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: emptyRichText, withIntermediateDirectories: true)
+        let result = store.restoreSnippets(
+            fromBackup: backup,
+            snippetIDs: [rich.id],
+            richTextStore: RichTextDocumentStore(directory: emptyRichText)
+        )
+
+        XCTAssertFalse(result.didRestore)
+        XCTAssertEqual(store.loadSnippets().map(\.id), [keep.id])
+    }
+
+    func testSelectiveRestoreReportsTriggerConflictsItBringsBack() throws {
+        let store = makeStore()
+        let old = SnippetModel(title: "Old", triggerKeyword: ":x", replacementText: "old")
+        XCTAssertTrue(store.saveGroups([SnippetGroup(name: "G", snippets: [old])]).didSave)
+        let newer = SnippetModel(title: "New", triggerKeyword: ":x", replacementText: "new")
+        XCTAssertTrue(store.saveGroups([SnippetGroup(name: "G", snippets: [newer])]).didSave)
+        let backup = try XCTUnwrap(store.libraryBackups().first).url
+
+        let result = store.restoreSnippets(fromBackup: backup, snippetIDs: [old.id])
+
+        XCTAssertTrue(result.didRestore, "\(result.outcome)")
+        XCTAssertGreaterThanOrEqual(result.introducedTriggerConflictCount, 1)
+    }
+
     func testSelectiveRestoreHandlesGroupSelectionAndCrossGroupMove() throws {
         let store = makeStore()
         let workID = UUID()

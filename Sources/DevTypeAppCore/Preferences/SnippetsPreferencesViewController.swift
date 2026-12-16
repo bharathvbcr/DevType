@@ -928,6 +928,9 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         if result.omittedMissingSecretCount > 0 {
             message += "\n\n" + loc.s("prefs.snippets.restore.done.omittedSecrets", result.omittedMissingSecretCount)
         }
+        if result.introducedTriggerConflictCount > 0 {
+            message += "\n\n" + loc.s("prefs.snippets.restore.done.newConflicts", result.introducedTriggerConflictCount)
+        }
         if let preRestore = result.preRestoreBackupURL {
             message += "\n\n" + loc.s("prefs.snippets.library.done.backup", preRestore.path)
         }

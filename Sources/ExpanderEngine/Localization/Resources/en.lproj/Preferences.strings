@@ -136,6 +136,7 @@
 "prefs.snippets.restore.done.title" = "Library Restored";
 "prefs.snippets.restore.done.body" = "Restored from the backup taken %@.";
 "prefs.snippets.restore.done.omittedSecrets" = "%d secret snippet(s) were not restored because their values were deleted.";
+"prefs.snippets.restore.done.newConflicts" = "%d trigger conflict(s) came back with the restored snippets. Review them under Conflicts.";
 "prefs.snippets.restore.failed.title" = "Could Not Restore the Library";
 "prefs.snippets.restore.kind.save" = "before an edit";
 "prefs.snippets.restore.kind.pre-overwrite" = "before Replace with Defaults";

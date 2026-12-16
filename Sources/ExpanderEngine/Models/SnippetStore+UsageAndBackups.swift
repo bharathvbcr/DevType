@@ -204,7 +204,12 @@ extension SnippetStore {
     /// `commitGroupsSerialized` with `safetyKind: .preRestore` and `bypassLatch: false`, preserving
     /// secret safety by rejecting restored secret metadata whose value is missing from `SecretStore`.
     @discardableResult
-    public func restoreSnippets(fromBackup url: URL, snippetIDs: Set<UUID>) -> RestoreResult {
+    public func restoreSnippets(
+        fromBackup url: URL,
+        snippetIDs: Set<UUID>,
+        imageStore: ImageAttachmentStore = .shared,
+        richTextStore: RichTextDocumentStore = .shared
+    ) -> RestoreResult {
         guard !snippetIDs.isEmpty else {
             return RestoreResult(
                 outcome: .failed("No snippets were selected to restore."),
@@ -252,6 +257,43 @@ extension SnippetStore {
                 onto: current,
                 selectedSnippetIDs: snippetIDs
             )
+
+            // A restored image or rich-text snippet is only whole with its sidecar. If the
+            // file is gone (orphan-collected since the backup), restoring the model would
+            // leave a snippet that cannot expand, so refuse rather than half-restore it.
+            let restored = document.transactionGroups.flatMap(\.snippets).filter { snippetIDs.contains($0.id) }
+            let missingSidecars = restored.filter { snippet in
+                if !snippet.imagePath.isEmpty, !snippet.imagePath.hasPrefix("/"),
+                   !Self.sidecarIsPresent(at: imageStore.url(forImagePath: snippet.imagePath)) {
+                    return true
+                }
+                if !snippet.rtfdPath.isEmpty,
+                   !richTextStore.packageExists(path: snippet.rtfdPath),
+                   !richTextStore.isPackageEvicted(path: snippet.rtfdPath) {
+                    return true
+                }
+                return false
+            }
+            guard missingSidecars.isEmpty else {
+                return (
+                    RestoreResult(
+                        outcome: .failed(
+                            "\(missingSidecars.count) selected snippet(s) need an image or rich-text file that is no longer in the library, so nothing was restored."
+                        ),
+                        preRestoreBackupURL: nil
+                    ),
+                    {}
+                )
+            }
+
+            // Restoring can bring back a trigger or alias that a newer snippet now uses.
+            let conflictKey: (TriggerConflict) -> String = { "\($0.kind):\($0.trigger)" }
+            let existingConflicts = Set(Self.triggerConflicts(in: current).map(conflictKey))
+            let introducedConflicts = Self.triggerConflicts(in: merged).filter { conflict in
+                !existingConflicts.contains(conflictKey(conflict))
+                    && conflict.snippetIDs.contains(where: snippetIDs.contains)
+            }
+
             let commit = commitGroupsSerialized(
                 merged,
                 safetyKind: .preRestore,
@@ -263,10 +305,22 @@ extension SnippetStore {
                 )
             }
             return (
-                RestoreResult(outcome: commit.write.outcome, preRestoreBackupURL: commit.write.backupURL),
+                RestoreResult(
+                    outcome: commit.write.outcome,
+                    preRestoreBackupURL: commit.write.backupURL,
+                    introducedTriggerConflictCount: commit.write.outcome.didSave ? introducedConflicts.count : 0
+                ),
                 commit.notify
             )
         }
+    }
+
+    /// A sidecar file is present, or waiting in iCloud as its `.name.icloud` placeholder.
+    static func sidecarIsPresent(at url: URL) -> Bool {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: url.path) { return true }
+        let placeholder = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).icloud")
+        return fm.fileExists(atPath: placeholder.path)
     }
 
     /// Retries writing a rolling backup of the active library after a `.savedWithoutBackup`

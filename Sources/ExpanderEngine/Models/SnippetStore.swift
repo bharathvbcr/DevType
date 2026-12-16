@@ -190,12 +190,21 @@ public final class SnippetStore {
         /// Secrets in the backup left out because their stored values are gone (purged or
         /// deleted since the backup was taken). Non-zero only when the restore saved.
         public let omittedMissingSecretCount: Int
+        /// Trigger conflicts (duplicate, case or prefix shadow, alias collisions included) that a
+        /// selective restore created between restored snippets and the library it merged into.
+        public let introducedTriggerConflictCount: Int
         public var didRestore: Bool { outcome.didSave }
 
-        public init(outcome: SaveOutcome, preRestoreBackupURL: URL?, omittedMissingSecretCount: Int = 0) {
+        public init(
+            outcome: SaveOutcome,
+            preRestoreBackupURL: URL?,
+            omittedMissingSecretCount: Int = 0,
+            introducedTriggerConflictCount: Int = 0
+        ) {
             self.outcome = outcome
             self.preRestoreBackupURL = preRestoreBackupURL
             self.omittedMissingSecretCount = omittedMissingSecretCount
+            self.introducedTriggerConflictCount = introducedTriggerConflictCount
         }
     }
 
