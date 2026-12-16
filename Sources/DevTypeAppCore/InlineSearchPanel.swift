@@ -1063,7 +1063,7 @@ final class InlineSearchController: NSViewController, NSTableViewDataSource, NST
             speechController.removeStateObserver(speechObserverToken)
         }
         speechObserverToken = speechController.addStateObserver { [weak self] _ in
-            let update = { [weak self] in
+            let update: @MainActor @Sendable () -> Void = { [weak self] in
                 self?.refreshHits()
             }
             if Thread.isMainThread {
