@@ -67,6 +67,24 @@ final class SnippetManagerDuplicationTests: XCTestCase {
         XCTAssertEqual(copy.usageCount, 0)
     }
 
+    func testRichTextDuplicateKeepsItsRTFDPackage() throws {
+        let source = SnippetModel(
+            title: "Rich",
+            triggerKeyword: ":rich",
+            replacementText: "fallback",
+            isPlainText: false,
+            contentFormat: .rtfd,
+            rtfdPath: "doc.rtfd"
+        )
+        var planner = SnippetDuplicationPlanner(existing: [source])
+        let copy = try planner.duplicate(source, duplicateImage: { _ in
+            XCTFail("A rich-text duplicate must not touch image storage")
+            return ""
+        })
+        XCTAssertEqual(copy.rtfdPath, "doc.rtfd")
+        XCTAssertTrue(copy.isRTFDFormatted)
+    }
+
     func testImageDuplicateUsesAnIndependentAttachmentAndPreservesAllOtherFields() throws {
         let source = fullyPopulatedSnippet(imagePath: "original.png")
         var planner = SnippetDuplicationPlanner(existing: [source])
@@ -423,6 +441,23 @@ final class SnippetManagerMutationCommitterTests: XCTestCase {
             outcome,
             .committed(allowsModelOnlyUndo: true, cleanupFailures: 0)
         )
+    }
+
+    func testRemovingARichTextSnippetIsNotOfferedAsModelOnlyUndo() {
+        let rich = SnippetModel(
+            id: UUID(uuidString: "33333333-3333-3333-3333-333333333333")!,
+            title: "Rich",
+            triggerKeyword: ":rich",
+            replacementText: "body",
+            isPlainText: false,
+            contentFormat: .rtfd,
+            rtfdPath: "doc.rtfd"
+        )
+        let outcome = SnippetManagerMutationCommitter.finish(
+            .saved(before: groups([rich]), after: groups([])),
+            deleteImage: { _ in true }
+        )
+        XCTAssertEqual(outcome, .committed(allowsModelOnlyUndo: false, cleanupFailures: 0))
     }
 
     func testRemovingSecretOrImageIsNotOfferedAsModelOnlyUndo() {
