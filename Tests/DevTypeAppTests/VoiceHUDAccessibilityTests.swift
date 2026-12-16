@@ -432,6 +432,102 @@ final class VoiceHUDAccessibilityTests: XCTestCase {
         )
     }
 
+    func testCompactModeTemporarilyExpandsForErrorMessagesAndRestoresCompactOnNextState() {
+        _ = NSApplication.shared
+        DevTypeAccessibility.reduceMotionOverride = true
+        defer { DevTypeAccessibility.reduceMotionOverride = nil }
+
+        let hud = VoiceHUDPanel(clipboardWriter: { _ in true })
+        defer { hud.hide() }
+
+        // Enable Compact mode while listening.
+        hud.updateState(.listening(modelName: "Apple Speech", mode: .handsFree))
+        hud.compactButtonForTesting.performClick(nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        XCTAssertEqual(hud.compactButtonForTesting.accessibilityValue() as? Int, 1)
+        XCTAssertTrue(hud.transcriptLabelForTesting.isHidden)
+        let compactHeight = hud.frame.height
+
+        // A non-empty multi-line error temporarily reveals transcriptLabel and expands above compact height
+        // while preserving the user's Compact mode preference.
+        let errorMessage = "Speech synthesis could not start because the selected voice is unavailable on this Mac. Open Settings to choose another voice, or download the voice pack in System Settings before trying again."
+        hud.updateState(.error(message: errorMessage))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        XCTAssertFalse(hud.transcriptLabelForTesting.isHidden, "Non-empty error must reveal transcriptLabel even in Compact mode")
+        XCTAssertEqual(hud.transcriptLabelForTesting.stringValue, errorMessage)
+        XCTAssertEqual(hud.compactButtonForTesting.accessibilityValue() as? Int, 1, "Temporary error expansion must preserve Compact mode preference")
+        XCTAssertGreaterThan(hud.frame.height, compactHeight, "Compact HUD must expand above baseHeight to fit a multi-line error message")
+
+        // Transitioning to .listening restores hidden compact presentation and compact height.
+        hud.updateState(.listening(modelName: "Apple Speech", mode: .handsFree))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        XCTAssertEqual(hud.compactButtonForTesting.accessibilityValue() as? Int, 1)
+        XCTAssertTrue(hud.transcriptLabelForTesting.isHidden)
+        XCTAssertEqual(hud.frame.height, compactHeight, accuracy: 0.5)
+
+        // Transitioning from an expanded compact error into .speaking also restores compact presentation.
+        hud.updateState(.error(message: errorMessage))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertFalse(hud.transcriptLabelForTesting.isHidden)
+
+        let spokenText = "Speaking passage that should stay hidden when Compact mode is restored."
+        hud.updateState(.speaking(
+            text: spokenText,
+            progress: SpeechSynthesisProgress(utf16Location: 0, utf16Length: 8, totalUTF16Length: spokenText.utf16.count),
+            isPaused: false,
+            voiceName: "Samantha"
+        ))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        XCTAssertEqual(hud.compactButtonForTesting.accessibilityValue() as? Int, 1)
+        XCTAssertTrue(hud.transcriptLabelForTesting.isHidden)
+        XCTAssertTrue(hud.speakingScrollViewForTesting.isHidden)
+        XCTAssertEqual(hud.frame.height, compactHeight, accuracy: 0.5)
+    }
+
+    func testCompactModeKeepsWhitespaceOnlyErrorCollapsedAndHonorsManualCompactToggleDuringError() {
+        _ = NSApplication.shared
+        DevTypeAccessibility.reduceMotionOverride = true
+        defer { DevTypeAccessibility.reduceMotionOverride = nil }
+
+        let hud = VoiceHUDPanel(clipboardWriter: { _ in true })
+        defer { hud.hide() }
+
+        hud.updateState(.listening(modelName: "Apple Speech", mode: .handsFree))
+        hud.compactButtonForTesting.performClick(nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        let compactHeight = hud.frame.height
+
+        // Whitespace-only error must not expand a blank body row in Compact mode.
+        hud.updateState(.error(message: "   \n\t  "))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertTrue(hud.transcriptLabelForTesting.isHidden)
+        XCTAssertEqual(hud.frame.height, compactHeight, accuracy: 0.5)
+
+        // Non-empty error temporarily expands in Compact mode.
+        let errorMessage = "Speech synthesis could not start because the selected voice is unavailable on this Mac. Open Settings to choose another voice, or download the voice pack in System Settings before trying again."
+        hud.updateState(.error(message: errorMessage))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertFalse(hud.transcriptLabelForTesting.isHidden)
+        XCTAssertGreaterThan(hud.frame.height, compactHeight)
+
+        // Clicking compactBtn toggles out of Compact mode (stays expanded), and clicking again collapses the error body.
+        hud.compactButtonForTesting.performClick(nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(hud.compactButtonForTesting.accessibilityValue() as? Int, 0)
+        XCTAssertFalse(hud.transcriptLabelForTesting.isHidden)
+        XCTAssertGreaterThan(hud.frame.height, compactHeight)
+
+        hud.compactButtonForTesting.performClick(nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(hud.compactButtonForTesting.accessibilityValue() as? Int, 1)
+        XCTAssertTrue(hud.transcriptLabelForTesting.isHidden, "Manual compact toggle during an active error must hide transcriptLabel")
+        XCTAssertEqual(hud.frame.height, compactHeight, accuracy: 0.5)
+    }
+
     // MARK: - Requirement 5: Speaking, lock, cancel, and recoverable error announcements
 
     func testVoiceHUDAnnouncesSpeakingTransitionsLockCancelAndRecoverableErrors() {

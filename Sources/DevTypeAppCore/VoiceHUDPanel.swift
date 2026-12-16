@@ -88,6 +88,7 @@ public final class VoiceHUDPanel: NSPanel {
 
     private var isPinned = false
     private var isCompactMode = false
+    private var isShowingErrorMessage = false
     private var isSpeakingMode = false
     private var isSpeechPaused = false
     private var recordingTimer: DispatchSourceTimer?
@@ -662,6 +663,7 @@ public final class VoiceHUDPanel: NSPanel {
 
     @objc private func toggleCompact() {
         isCompactMode.toggle()
+        isShowingErrorMessage = false
         updateTranscriptSurfaceVisibility()
         compactBtn.image = DevTypeTheme.tintedSymbol(
             isCompactMode ? "rectangle.expand.vertical" : "rectangle.compress.vertical",
@@ -852,6 +854,7 @@ public final class VoiceHUDPanel: NSPanel {
             closeRecoveryPopover()
             configureHeaderAction(nil, localization: loc)
             isSpeakingMode = false
+            isShowingErrorMessage = false
             clearSpeakingPresentation()
             DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
             canonicalTranscript = ""
@@ -878,6 +881,7 @@ public final class VoiceHUDPanel: NSPanel {
             closeRecoveryPopover()
             configureHeaderAction(nil, localization: loc)
             isSpeakingMode = false
+            isShowingErrorMessage = false
             clearSpeakingPresentation()
             DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
             canonicalTranscript = transcript
@@ -903,6 +907,7 @@ public final class VoiceHUDPanel: NSPanel {
             closeRecoveryPopover()
             configureHeaderAction(nil, localization: loc)
             isSpeakingMode = false
+            isShowingErrorMessage = false
             clearSpeakingPresentation()
             DevTypeAccessibility.isVoiceCaptureActive = false
             DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
@@ -923,6 +928,7 @@ public final class VoiceHUDPanel: NSPanel {
         case .speaking(let text, let progress, let isPaused, let voiceName):
             isTerminalState = false
             isSpeakingMode = true
+            isShowingErrorMessage = false
             updateTranscriptSurfaceVisibility()
             DevTypeAccessibility.isVoiceCaptureActive = false
             DevTypeAccessibility.setSpeechPlaybackActive(!isPaused, source: Self.accessibilityPlaybackSource)
@@ -963,6 +969,7 @@ public final class VoiceHUDPanel: NSPanel {
             closeRecoveryPopover()
             configureHeaderAction(nil, localization: loc)
             isSpeakingMode = false
+            isShowingErrorMessage = false
             clearSpeakingPresentation()
             DevTypeAccessibility.isVoiceCaptureActive = false
             DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
@@ -1022,6 +1029,8 @@ public final class VoiceHUDPanel: NSPanel {
             )
             applyModePresentation(isCaptureActive: false, showEscHint: false)
             isSpeakingMode = false
+            let trimmedMessage = message.trimmingCharacters(in: .whitespacesAndNewlines)
+            isShowingErrorMessage = !trimmedMessage.isEmpty
             clearSpeakingPresentation()
             DevTypeAccessibility.isVoiceCaptureActive = false
             DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
@@ -1035,10 +1044,9 @@ public final class VoiceHUDPanel: NSPanel {
             fluidWaveView.isTranscribing = false
             updateAudioLevel(0)
             blobContainer.setActive(false)
-            scheduleSize(forText: isCompactMode ? "" : message)
+            scheduleSize(forText: isShowingErrorMessage ? message : "")
             updateAccessibility(status: stateLabel.stringValue, transcript: message)
             showOnScreen()
-            let trimmedMessage = message.trimmingCharacters(in: .whitespacesAndNewlines)
             var announcement = trimmedMessage.isEmpty ? stateLabel.stringValue : "\(stateLabel.stringValue). \(trimmedMessage)"
             if action != nil {
                 let actionHint = loc.s("voice.hud.announced.actionAvailable", recoverBtn.title)
@@ -1126,7 +1134,7 @@ public final class VoiceHUDPanel: NSPanel {
     }
 
     private func updateTranscriptSurfaceVisibility() {
-        transcriptLabel.isHidden = isCompactMode || isSpeakingMode
+        transcriptLabel.isHidden = (isCompactMode && !isShowingErrorMessage) || isSpeakingMode
         speakingScrollView.isHidden = isCompactMode || !isSpeakingMode
     }
 
@@ -1531,6 +1539,7 @@ public final class VoiceHUDPanel: NSPanel {
         recoverBtn.isHidden = true
         isSpeakingMode = false
         isSpeechPaused = false
+        isShowingErrorMessage = false
         pauseBtn.isHidden = true
         clearSpeakingPresentation()
         canonicalTranscript = ""
