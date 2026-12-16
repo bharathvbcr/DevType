@@ -310,7 +310,13 @@ extension AppDelegate {
     /// Global hotkey: reads plain text from the clipboard and opens the snippet editor
     /// prefilled with that text, or shows a non-blocking toast when the clipboard is empty.
     @objc func captureSnippetFromClipboard(_ sender: Any?) {
-        let clipboardText = snippetCaptureClipboardProvider()
+        guard case .text(let clipboardText) = readClipboardForSnippetDraft() else {
+            snippetCaptureToastPresenter(
+                loc.s("toast.clipboard.private"),
+                "exclamationmark.triangle.fill"
+            )
+            return
+        }
         guard let draft = SnippetManagerViewController.SelectionSnippetDraft
             .make(fromCapturedText: clipboardText) else {
             snippetCaptureToastPresenter(
@@ -320,6 +326,23 @@ extension AppDelegate {
             return
         }
         presentCapturedSnippetDraft(draft)
+    }
+
+    /// What the clipboard offers a new snippet draft.
+    enum SnippetClipboardRead: Equatable {
+        case text(String?)
+        /// The payload is marked concealed (a password manager's copy) or transient. A snippet
+        /// library is durable, searchable storage, and both markers ask clipboard consumers not
+        /// to keep the payload, so it is refused before its text is read.
+        case refusedPrivate
+    }
+
+    /// The one clipboard read behind both "new snippet from clipboard" entry points (the global
+    /// hotkey and the Command Palette action), so neither can skip the privacy-marker check.
+    func readClipboardForSnippetDraft() -> SnippetClipboardRead {
+        let markers = snippetCaptureClipboardMarkersProvider()
+        guard !markers.isConcealed, !markers.isTransient else { return .refusedPrivate }
+        return .text(snippetCaptureClipboardProvider())
     }
 
     /// Global hotkey and Command Palette action: opens the editor for the most recently

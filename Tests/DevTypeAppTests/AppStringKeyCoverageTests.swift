@@ -182,6 +182,7 @@ final class AppStringKeyCoverageTests: XCTestCase {
             "home.hotkeys.newSnippetFromClipboard",
             "home.hotkeys.editLastExpandedSnippet",
             "toast.recentSnippet.none",
+            "toast.clipboard.private",
             "palette.action.run",
             "palette.action.copy",
             "palette.action.edit",

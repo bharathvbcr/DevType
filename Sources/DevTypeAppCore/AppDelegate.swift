@@ -125,6 +125,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var snippetCaptureClipboardProvider: () -> String? = {
         NSPasteboard.general.string(forType: .string)
     }
+    /// nspasteboard.org privacy markers on the clipboard, read from declared types only so a
+    /// marked payload's bytes are never materialized (injectable for tests).
+    var snippetCaptureClipboardMarkersProvider: () -> ClipboardPrivacyMarkers = {
+        let board = NSPasteboard.general
+        let types = (board.types ?? []) + (board.pasteboardItems?.flatMap(\.types) ?? [])
+        return ClipboardPrivacyMarkers.from(types: types)
+    }
     /// Live snippet group loader used by Edit Last Expanded Snippet (injectable for tests).
     var snippetCaptureGroupsProvider: () -> [SnippetGroup] = {
         SnippetStore.shared.loadGroups()

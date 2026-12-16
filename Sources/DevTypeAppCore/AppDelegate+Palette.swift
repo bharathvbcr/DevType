@@ -217,7 +217,15 @@ extension AppDelegate {
                 .make(fromCapturedText: selection.result?.text)
             presentNewSnippet(draft: draft)
         case .createSnippetFromClipboard:
-            let clipboardText = NSPasteboard.general.string(forType: .string)
+            guard case .text(let clipboardText) = readClipboardForSnippetDraft() else {
+                DevTypeAlert.info(
+                    title: loc.s("palette.command.createSnippetFromClipboard"),
+                    message: loc.s("toast.clipboard.private")
+                ) {
+                    sourceApp?.activate()
+                }
+                return
+            }
             guard let draft = SnippetManagerViewController.SelectionSnippetDraft
                 .make(fromCapturedText: clipboardText) else {
                 DevTypeAlert.info(

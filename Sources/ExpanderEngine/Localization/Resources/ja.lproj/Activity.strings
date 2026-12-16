@@ -368,6 +368,7 @@
 "home.hotkeys.newSnippetFromClipboard" = "クリップボードから新規スニペットを作成";
 "home.hotkeys.editLastExpandedSnippet" = "最後に展開したスニペットを編集";
 "toast.recentSnippet.none" = "編集できる最近展開したスニペットはまだありません。";
+"toast.clipboard.private" = "クリップボードにパスワードなどの非公開項目が含まれているため、スニペットとして保存しません。";
 "home.hotkeys.cancelActiveTask" = "実行中のタスクをキャンセル";
 
 /* Async Activity Coordinator */

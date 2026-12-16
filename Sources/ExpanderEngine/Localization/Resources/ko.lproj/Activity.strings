@@ -368,6 +368,7 @@
 "home.hotkeys.newSnippetFromClipboard" = "클립보드에서 새 스니펫 만들기";
 "home.hotkeys.editLastExpandedSnippet" = "마지막으로 확장한 스니펫 편집";
 "toast.recentSnippet.none" = "아직 편집할 최근 확장 스니펫이 없습니다.";
+"toast.clipboard.private" = "클립보드에 암호 등 비공개 항목이 있어 스니펫으로 저장하지 않습니다.";
 "home.hotkeys.cancelActiveTask" = "실행 중인 작업 취소";
 
 /* Async Activity Coordinator */
