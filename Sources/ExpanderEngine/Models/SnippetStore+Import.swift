@@ -365,6 +365,11 @@ extension SnippetStore {
                 title: candidate.title.isEmpty ? localSnippet.title : candidate.title,
                 label: candidate.label.isEmpty ? localSnippet.label : candidate.label,
                 triggerKeyword: localSnippet.triggerKeyword,
+                // A source that carries no aliases (most formats cannot) must not erase the ones
+                // the user added locally.
+                triggerAliases: candidate.triggerAliases.isEmpty
+                    ? localSnippet.triggerAliases
+                    : candidate.triggerAliases,
                 replacementText: candidate.replacementText,
                 isCaseSensitive: candidate.isCaseSensitive,
                 propagateCase: candidate.propagateCase,
@@ -394,6 +399,7 @@ extension SnippetStore {
 
             let identical = localSnippet.title == merged.title
                 && localSnippet.label == merged.label
+                && localSnippet.triggerAliases == merged.triggerAliases
                 && localSnippet.replacementText == merged.replacementText
                 && localSnippet.isCaseSensitive == merged.isCaseSensitive
                 && localSnippet.propagateCase == merged.propagateCase
