@@ -168,6 +168,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Cancels active voice dictation and speech playback on system sleep, display sleep,
     /// user switch, or screen lock.
     private var voiceLifecycleObserver: VoiceSystemLifecycleObserver?
+    /// Applies app-layer runtime side effects for typed `SyncedPreferencesStore` diffs.
+    var syncedPreferencesRuntimeCoordinator: SyncedPreferencesRuntimeCoordinator?
     /// Periodic daily timer and wake-from-sleep trigger for automatic update checks.
     private var updateScheduler: UpdateScheduler?
     private var updateStatusObserver: NSObjectProtocol?
@@ -228,6 +230,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         bindSnippetStore()
         bindSecretClipboard()
         bindSpeechController()
+        let preferencesCoordinator = SyncedPreferencesRuntimeCoordinator()
+        preferencesCoordinator.start()
+        syncedPreferencesRuntimeCoordinator = preferencesCoordinator
         bindSecretAccessCoordinator()
         _ = secretVaultAccessibilityCoordinator
         wireExpansionUsage()
@@ -394,6 +399,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         stopResourceGovernance()
         voiceLifecycleObserver?.invalidate()
         voiceLifecycleObserver = nil
+        syncedPreferencesRuntimeCoordinator?.stop()
+        syncedPreferencesRuntimeCoordinator = nil
         MainActor.assumeIsolated {
             updateScheduler?.invalidate()
             updateScheduler = nil
