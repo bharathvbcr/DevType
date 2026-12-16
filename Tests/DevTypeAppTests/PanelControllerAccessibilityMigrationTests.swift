@@ -503,11 +503,11 @@ final class PanelControllerAccessibilityMigrationTests: XCTestCase {
 
         // Expand mode + in-scope + jump number
         cell.configureSnippet(with: inScopeHit, jumpNumber: 2, copiesOnReturn: false)
-        XCTAssertEqual(cell.accessibilityHelp(), loc.f("ax.searchRow.help", 2))
+        XCTAssertEqual(cell.accessibilityHelp(), loc.s("ax.searchRow.help", 2))
 
         // Copy mode + jump number
         cell.configureSnippet(with: inScopeHit, jumpNumber: 3, copiesOnReturn: true)
-        XCTAssertEqual(cell.accessibilityHelp(), loc.f("ax.searchRow.copyHelp", 3))
+        XCTAssertEqual(cell.accessibilityHelp(), loc.s("ax.searchRow.copyHelp", 3))
 
         // Copy mode + no jump number
         cell.configureSnippet(with: inScopeHit, jumpNumber: nil, copiesOnReturn: true)
@@ -515,7 +515,7 @@ final class PanelControllerAccessibilityMigrationTests: XCTestCase {
 
         // Out-of-scope row in insert mode still copies on Return
         cell.configureSnippet(with: outOfScopeHit, jumpNumber: 1, copiesOnReturn: false)
-        XCTAssertEqual(cell.accessibilityHelp(), loc.f("ax.searchRow.copyHelp", 1))
+        XCTAssertEqual(cell.accessibilityHelp(), loc.s("ax.searchRow.copyHelp", 1))
     }
 
     // MARK: - 6. FillInBuilderSheet Captions & Keyboard Save Feedback
