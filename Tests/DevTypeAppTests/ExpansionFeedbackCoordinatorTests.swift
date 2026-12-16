@@ -447,6 +447,39 @@ final class ExpansionFeedbackCoordinatorTests: XCTestCase {
         XCTAssertFalse(panel.canBecomeMain)
     }
 
+    func testReleasingOptInFocusGivesUpKeyStatusAndKeepsTheHUDShowing() throws {
+        let center = AsyncOperationCenter()
+        let coordinator = ExpansionFeedbackCoordinator()
+        let panel = ActivityStatusHUDPanel(
+            operationCenter: center,
+            feedbackCoordinator: coordinator,
+            frontmostApplicationProvider: { nil },
+            appActivator: { _ in }
+        )
+        defer { panel.orderOut(nil) }
+
+        let cancellableID = try XCTUnwrap(
+            center.begin(kind: .aiTransform, title: "Cancellable", showsInFloatingHUD: true, onCancel: {})
+        )
+        let pinnedID = try XCTUnwrap(
+            center.begin(kind: .updateCheck, title: "Not cancellable", showsInFloatingHUD: true)
+        )
+        defer { center.finish(id: pinnedID) }
+
+        XCTAssertTrue(coordinator.focusActivityHUDForKeyboardInteraction(panel))
+        guard panel.isKeyWindow else {
+            center.finish(id: cancellableID)
+            throw XCTSkip("this test host cannot make a non-activating panel key")
+        }
+
+        // The last Cancel button goes away while another operation keeps the HUD up: the
+        // key-view loop is empty, so the panel must actually stop being key.
+        center.finish(id: cancellableID)
+        XCTAssertFalse(panel.canBecomeKey)
+        XCTAssertFalse(panel.isKeyWindow, "releasing opt-in focus must move key status off the HUD")
+        XCTAssertTrue(panel.isVisible, "the HUD still shows the remaining operation")
+    }
+
     // MARK: - Preferences UI & Localization Parity
 
     func testHotkeysPreferencesViewControllerExposesCancelActiveTaskControl() {

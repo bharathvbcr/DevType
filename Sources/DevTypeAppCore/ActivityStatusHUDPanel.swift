@@ -680,10 +680,21 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
         }
     }
 
+    /// Gives up the opt-in keyboard focus. Calling `resignKey()` directly only runs the
+    /// notification override and leaves the panel key, so keystrokes would keep landing in the
+    /// HUD. Ordering the panel out is what actually moves key status away; a panel that is
+    /// still showing operations is ordered straight back in front without becoming key.
     private func releaseKeyFocusAndRestorePriorApp() {
         isExplicitFocusActive = false
         if isKeyWindow {
-            resignKey()
+            let wasVisible = isVisible
+            orderOut(nil)
+            if wasVisible {
+                WindowOrdering.logCaught(
+                    DTOrderFrontRegardlessCatchingException(self),
+                    context: "ActivityStatusHUD.releaseFocus"
+                )
+            }
         }
         restorePriorFrontmostApplication()
     }
