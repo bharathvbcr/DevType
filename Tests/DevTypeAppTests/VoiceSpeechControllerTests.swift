@@ -1785,4 +1785,144 @@ final class VoiceSpeechControllerTests: XCTestCase {
         XCTAssertEqual(hud.keyViewLoopUpdateCountForTesting, keyLoopCountAfterStart)
         XCTAssertEqual(hud.scheduledResizeCountForTesting, resizeCountAfterStart)
     }
+
+    func testStopDetachesActiveHandleSynchronouslyAndNotifiesObserversOnce() async {
+        _ = NSApplication.shared
+        let backend = AppTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+        var observedStates: [SpeechPlaybackState] = []
+        let token = speechController.addStateObserver { observedStates.append($0) }
+        defer { speechController.removeStateObserver(token) }
+
+        let handle = speechController.startPlayback("Stop synchronously")
+        await handle.startupTask.value
+        await yieldMainActor(for: 0.05)
+
+        XCTAssertTrue(speechController.isSpeaking)
+        XCTAssertEqual(speechController.playbackState, .speaking)
+        XCTAssertTrue(hud.isVisible)
+        XCTAssertEqual(observedStates, [.speaking])
+
+        speechController.stop()
+
+        // Checked before any suspension so rapid hotkey toggles immediately observe idle state.
+        XCTAssertFalse(speechController.isSpeaking)
+        XCTAssertEqual(speechController.playbackState, .idle)
+        XCTAssertEqual(handle.state, .finished)
+        XCTAssertEqual(observedStates, [.speaking, .idle])
+
+        // Repeated stop() while idle must not emit duplicate .idle notifications.
+        speechController.stop()
+        await yieldMainActor(for: 0.1)
+
+        let state = await coordinator.currentState
+        XCTAssertEqual(state, .idle)
+        XCTAssertEqual(backend.stopCount, 1)
+        XCTAssertFalse(hud.isVisible)
+        XCTAssertEqual(observedStates, [.speaking, .idle])
+    }
+
+    func testHUDCancelIgnoresInFlightSpeakingProgressAndStaysHidden() async throws {
+        _ = NSApplication.shared
+        let backend = AppTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+
+        let speakTask = speechController.speak("HUD cancel ignores late speaking ticks")
+        await speakTask.value
+        let gen = await coordinator.currentGeneration
+        await yieldMainActor(for: 0.05)
+        XCTAssertTrue(hud.isVisible)
+
+        let cancelBtn = try XCTUnwrap(
+            descendants(of: try XCTUnwrap(hud.contentView))
+                .compactMap { $0 as? NSButton }
+                .first { $0.action == NSSelectorFromString("cancelRecording") }
+        )
+
+        // Enqueue an in-flight .speaking HUD update before clicking Cancel so it lands after hide().
+        await coordinator.handleDelegateEvent(.willSpeak(utf16Location: 0, utf16Length: 3), generation: gen)
+        cancelBtn.performClick(nil)
+
+        XCTAssertFalse(speechController.isSpeaking)
+        XCTAssertFalse(hud.isVisible)
+
+        // Emit another late .willSpeak event before coordinator cleanup drains.
+        await coordinator.handleDelegateEvent(.willSpeak(utf16Location: 4, utf16Length: 6), generation: gen)
+        await yieldMainActor(for: 0.1)
+
+        XCTAssertFalse(hud.isVisible, "In-flight .speaking callbacks must not reopen a dismissed HUD")
+        XCTAssertFalse(speechController.isSpeaking)
+        let state = await coordinator.currentState
+        XCTAssertEqual(state, .idle)
+        XCTAssertEqual(backend.stopCount, 1)
+    }
+
+    func testRapidStopThenSpeakStartsNewUtteranceWithoutBeingCancelledByDelayedStop() async {
+        _ = NSApplication.shared
+        let backend = AppTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+
+        let firstHandle = speechController.startPlayback("First utterance")
+        await firstHandle.startupTask.value
+        await yieldMainActor(for: 0.05)
+        XCTAssertEqual(firstHandle.state, .speaking)
+        XCTAssertTrue(speechController.isSpeaking)
+        XCTAssertTrue(hud.isVisible)
+
+        speechController.stop()
+        XCTAssertFalse(speechController.isSpeaking)
+
+        // Immediately start a new utterance before stop()'s async cleanup task runs.
+        let secondHandle = speechController.startPlayback("Second utterance")
+        await secondHandle.startupTask.value
+        await yieldMainActor(for: 0.1)
+
+        XCTAssertEqual(firstHandle.state, .finished)
+        XCTAssertEqual(secondHandle.state, .speaking)
+        XCTAssertTrue(speechController.isSpeaking)
+        XCTAssertEqual(speechController.playbackState, .speaking)
+        XCTAssertTrue(hud.isVisible)
+        XCTAssertEqual(hud.accessibilityValue() as? String, "Second utterance")
+        let coordState = await coordinator.currentState
+        XCTAssertTrue(coordState.isActive)
+        XCTAssertEqual(backend.speakCount, 2)
+
+        await speechController.stopForDictationHandoff()
+    }
 }
