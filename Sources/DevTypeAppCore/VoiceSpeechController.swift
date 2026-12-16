@@ -151,21 +151,21 @@ public final class VoiceSpeechController: @unchecked Sendable {
         let previous = isEnabledProvider()
         setEnabledHandler(isEnabled)
         if !isEnabled {
-            let (hadActiveHandle, shouldHideHUD) = releaseAllHandles()
-            if hadActiveHandle {
+            let released = releaseAllHandles()
+            if released.hadActiveHandle {
                 notifyStateObservers(.idle)
             }
             if Thread.isMainThread {
                 MainActor.assumeIsolated {
                     DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
-                    if shouldHideHUD {
+                    if released.shouldHideHUD {
                         hudProvider()?.hide()
                     }
                 }
             } else {
                 Task { @MainActor [weak self] in
                     DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
-                    if shouldHideHUD {
+                    if released.shouldHideHUD {
                         self?.hudProvider()?.hide()
                     }
                 }
@@ -405,7 +405,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
 
             do {
                 let generation = try await start(self.coordinator, handle.id)
-                if handle.isStopRequested {
+                if handle.isStopRequested || handle.state.isTerminal {
                     _ = await self.coordinator.stop(utteranceID: handle.id)
                     return
                 }
@@ -478,8 +478,31 @@ public final class VoiceSpeechController: @unchecked Sendable {
 
     /// Stops whichever speech handle is currently active and dismisses the HUD if shown.
     public func stop() {
+        let released = releaseAllHandles()
+        if released.hadActiveHandle {
+            notifyStateObservers(.idle)
+        }
         Task { [weak self] in
-            await self?.stopAndClearHUD()
+            guard let self else { return }
+            if released.releasedHandleIDs.isEmpty {
+                let hasNewHandle = self.lock.withLock {
+                    self.activeHandle != nil || !self.pendingHandles.isEmpty
+                }
+                if !hasNewHandle {
+                    await self.coordinator.stop()
+                }
+            } else {
+                for utteranceID in released.releasedHandleIDs {
+                    _ = await self.coordinator.stop(utteranceID: utteranceID)
+                }
+            }
+            await MainActor.run {
+                guard !self.isSpeaking else { return }
+                DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
+                if released.shouldHideHUD {
+                    self.hudProvider()?.hide()
+                }
+            }
         }
     }
 
@@ -622,9 +645,9 @@ public final class VoiceSpeechController: @unchecked Sendable {
     }
 
     /// Detaches the active and every pending handle, moving each to `.finished`. Returns whether
-    /// an active handle was released and whether its HUD was showing. Callers notify observers,
-    /// stop the coordinator and clean up the HUD.
-    private func releaseAllHandles() -> (hadActiveHandle: Bool, shouldHideHUD: Bool) {
+    /// an active handle was released, whether its HUD was showing, and the released handle IDs.
+    /// Callers notify observers, stop the coordinator and clean up the HUD.
+    private func releaseAllHandles() -> (hadActiveHandle: Bool, shouldHideHUD: Bool, releasedHandleIDs: [UUID]) {
         let (stoppedHandle, cancelledPending, shouldHideHUD) = lock.withLock {
             () -> (SpeechPlaybackHandle?, [SpeechPlaybackHandle], Bool) in
             let current = activeHandle
@@ -641,19 +664,26 @@ public final class VoiceSpeechController: @unchecked Sendable {
             pending.transition(to: .finished)
         }
         stoppedHandle?.transition(to: .finished)
-        return (stoppedHandle != nil, shouldHideHUD)
+        var releasedHandleIDs: [UUID] = []
+        if let stoppedHandle {
+            releasedHandleIDs.append(stoppedHandle.id)
+        }
+        for pending in cancelledPending where pending.id != stoppedHandle?.id {
+            releasedHandleIDs.append(pending.id)
+        }
+        return (stoppedHandle != nil, shouldHideHUD, releasedHandleIDs)
     }
 
     private func stopAndClearHUD() async {
-        let (hadActiveHandle, shouldHideHUD) = releaseAllHandles()
+        let released = releaseAllHandles()
         await coordinator.stop()
-        if hadActiveHandle {
+        if released.hadActiveHandle {
             notifyStateObservers(.idle)
         }
         await MainActor.run {
             guard !self.isSpeaking else { return }
             DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
-            if shouldHideHUD {
+            if released.shouldHideHUD {
                 hudProvider()?.hide()
             }
         }
