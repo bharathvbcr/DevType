@@ -92,6 +92,8 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     private let revealInFinderHandler: (URL) -> Void
     private let replaceConfirmationPresenter: ((NSWindow?, NSAlert, @escaping (NSApplication.ModalResponse) -> Void) -> Void)?
     private let requestSettleInterval: TimeInterval
+    private let refreshCoordinator: (_ presentTapFailureAlert: Bool) -> Void
+    private let accessibilityAnnouncementPoster: (NSWindow, String) -> Void
     private let isTerminatingProvider: () -> Bool
     private let closeSheetPresenter: ((NSWindow, NSAlert, @escaping (NSApplication.ModalResponse) -> Void) -> Void)?
     private let defaults: UserDefaults
@@ -191,11 +193,11 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     private var cdHashLoadFinished = false
     private var cdHashWatchdog: DispatchWorkItem?
 
-    /// Single-flight for the post-Request settle. Double-clicking Request used to stack one
-    /// settle block per click, each calling `refresh(presentTapFailureAlert: true)` — which stacks
-    /// one modal Tap Failed alert per click on top of the wizard.
-    private var pendingRequestSettle: DispatchWorkItem?
-    private var requestInFlight = false
+    /// Single-flight state is owned by `presentationCoordinator` so focus-aware deferral and
+    /// reactivation resolution stay shared across Onboarding and Recovery.
+    private var requestInFlight: Bool {
+        presentationCoordinator.isRequestInFlight
+    }
 
     /// Set once the user has actually asked macOS for Input Monitoring. Lets that step advance
     /// even when the grant never materialises — see `canAdvanceFromInputMonitoring`.
@@ -250,7 +252,21 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         replaceConfirmationPresenter: ((NSWindow?, NSAlert, @escaping (NSApplication.ModalResponse) -> Void) -> Void)? = nil,
         dragCompanion: PermissionDragCompanionController? = nil,
         workspaceNotificationCenter: NotificationCenter = NSWorkspace.shared.notificationCenter,
+        isApplicationActiveProvider: @escaping () -> Bool = { NSApplication.shared.isActive },
         requestSettleInterval: TimeInterval = PermissionOnboardingController.requestSettleInterval,
+        refreshCoordinator: @escaping (_ presentTapFailureAlert: Bool) -> Void = {
+            PermissionCoordinator.shared.refresh(presentTapFailureAlert: $0)
+        },
+        accessibilityAnnouncementPoster: @escaping (NSWindow, String) -> Void = { window, announcement in
+            NSAccessibility.post(
+                element: window,
+                notification: .announcementRequested,
+                userInfo: [
+                    .announcement: announcement,
+                    .priority: NSAccessibilityPriorityLevel.medium.rawValue
+                ]
+            )
+        },
         isTerminatingProvider: @escaping () -> Bool = { (NSApp.delegate as? AppDelegate)?.isTerminating ?? false },
         closeSheetPresenter: ((NSWindow, NSAlert, @escaping (NSApplication.ModalResponse) -> Void) -> Void)? = nil,
         onDeferred: (() -> Void)? = nil,
@@ -281,13 +297,17 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         self.revealInFinderHandler = revealInFinderHandler
         self.replaceConfirmationPresenter = replaceConfirmationPresenter
         self.requestSettleInterval = requestSettleInterval
+        self.refreshCoordinator = refreshCoordinator
+        self.accessibilityAnnouncementPoster = accessibilityAnnouncementPoster
         self.isTerminatingProvider = isTerminatingProvider
         self.closeSheetPresenter = closeSheetPresenter
         // The default helper reads the same snapshot seam as the wizard, not live TCC.
         let resolvedCompanion = dragCompanion ?? PermissionDragCompanionController(probe: permissionSnapshotProvider)
         self.presentationCoordinator = PermissionRequestPresentationCoordinator(
             dragCompanion: resolvedCompanion,
-            workspaceNotificationCenter: workspaceNotificationCenter
+            workspaceNotificationCenter: workspaceNotificationCenter,
+            isApplicationActiveProvider: isApplicationActiveProvider,
+            requestSettleInterval: requestSettleInterval
         )
         let initialSnapshot = permissionSnapshotProvider()
         self.lastObservedSnapshot = initialSnapshot
@@ -668,6 +688,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     /// the current permissions instead of the step it was on when it was last closed, with no
     /// leftover hint, attempt state, or Back-navigation pause.
     func prepareForPresentation() {
+        presentationCoordinator.dismissImmediately()
         autoAdvancePausedStep = nil
         transientHint = nil
         didAttemptInputMonitoringRequest = false
@@ -698,9 +719,6 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         presentationCoordinator.dismissImmediately()
         settingsDeepLinker.cancelPendingOpen()
         stopLiveRefresh()
-        pendingRequestSettle?.cancel()
-        pendingRequestSettle = nil
-        requestInFlight = false
         cdHashWatchdog?.cancel()
         cdHashWatchdog = nil
     }
@@ -774,9 +792,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         DevTypeLog.permission.info(
             "[Permission] onboarding auto-advance \(String(describing: self.step), privacy: .public) → \(String(describing: next), privacy: .public)"
         )
-        pendingRequestSettle?.cancel()
-        pendingRequestSettle = nil
-        requestInFlight = false
+        presentationCoordinator.cancelPendingSettle()
         presentationCoordinator.handlePermissionSnapshot(snapshot)
         transientHint = nil
         if step == .inputMonitoring && next == .accessibilityAndPost {
@@ -813,8 +829,12 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     /// Called from AppDelegate when returning from System Settings.
     func refreshFromAppActivation() {
         DevTypeLog.permission.info("[Permission] onboarding refresh from app activation")
-        PermissionCoordinator.shared.refresh(presentTapFailureAlert: true)
-        autoAdvanceIfGranted(using: permissionSnapshotProvider())
+        let snapshot = permissionSnapshotProvider()
+        if presentationCoordinator.handleApplicationDidBecomeActive(snapshot: snapshot) {
+            return
+        }
+        refreshCoordinator(!presentationCoordinator.isRequestInFlight)
+        autoAdvanceIfGranted(using: snapshot)
         render()
     }
 
@@ -1192,19 +1212,17 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
             : lastStatusSummaryForVoiceOver
         let announcement = "\(titleLabel.stringValue). \(summary)"
         guard announcement != lastAnnouncedStatus else { return }
-        guard let window = view.window, window.isVisible else { return }
-        // Do not consume the announcement while the controller is still being laid out or is
-        // hidden. `viewDidAppear` renders again; retaining the pending value lets VoiceOver hear
-        // the first visible state instead of permanently losing it.
+        guard let window = view.window,
+              window.isVisible,
+              presentationCoordinator.isApplicationActive else {
+            return
+        }
+        // Do not consume the announcement while the controller is still being laid out, hidden,
+        // or backgrounded behind a macOS permission dialog or System Settings. `viewDidAppear`
+        // and `refreshFromAppActivation` render again; retaining the pending value lets VoiceOver
+        // hear the updated state once DevType is active again.
         lastAnnouncedStatus = announcement
-        NSAccessibility.post(
-            element: window,
-            notification: .announcementRequested,
-            userInfo: [
-                .announcement: announcement,
-                .priority: NSAccessibilityPriorityLevel.medium.rawValue
-            ]
-        )
+        accessibilityAnnouncementPoster(window, announcement)
     }
 
     /// Shows advice that survives the next `render()`.
@@ -1218,9 +1236,6 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         DevTypeLog.permission.info(
             "[Permission] onboarding back \(String(describing: self.step), privacy: .public) → \(String(describing: previous), privacy: .public)"
         )
-        pendingRequestSettle?.cancel()
-        pendingRequestSettle = nil
-        requestInFlight = false
         presentationCoordinator.dismissImmediately()
         transientHint = nil
         autoAdvancePausedStep = previous
@@ -1233,7 +1248,8 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         presentationCoordinator.handleActivatedApplication(bundleIdentifier: bundleIdentifier)
     }
 
-    /// Runs a TCC request and schedules exactly one settle pass.
+    /// Runs a TCC request and delegates single-flight, focus-aware settle tracking to
+    /// `presentationCoordinator`.
     ///
     /// Single-flight matters here: each settle ends in
     /// `refresh(presentTapFailureAlert: true)`, so N stacked settles meant N modal Tap Failed
@@ -1242,42 +1258,47 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         kind: PermissionKind,
         logLabel: String,
         request: () -> Void,
-        stillMissing: @escaping () -> Bool,
         stillMissingHint: @escaping () -> String
     ) {
-        guard !requestInFlight else {
+        guard !presentationCoordinator.isRequestInFlight else {
             DevTypeLog.permission.debug(
                 "[Permission] onboarding request already in flight — ignoring \(logLabel, privacy: .public)"
             )
             return
         }
         DevTypeLog.permission.info("[Permission] onboarding Request \(logLabel, privacy: .public)")
-        requestInFlight = true
-        pendingRequestSettle?.cancel()
         transientHint = nil
         presentationCoordinator.beginRequest(for: kind)
+        presentationCoordinator.scheduleRequestSettle(
+            for: kind,
+            snapshotProvider: permissionSnapshotProvider
+        ) { [weak self] outcome in
+            self?.handleRequestSettleOutcome(
+                outcome,
+                logLabel: logLabel,
+                stillMissingHint: stillMissingHint
+            )
+        }
         request()
         render()
+    }
 
-        let work = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            self.pendingRequestSettle = nil
-            self.requestInFlight = false
-            if stillMissing() {
-                DevTypeLog.permission.notice(
-                    "[Permission] onboarding \(logLabel, privacy: .public) still denied \(self.requestSettleInterval, privacy: .public)s after request"
-                )
-                self.setTransientHint(stillMissingHint(), color: DevTypeTheme.statusOrange)
-            } else {
-                let snapshot = self.permissionSnapshotProvider()
-                self.presentationCoordinator.handlePermissionSnapshot(snapshot)
-                self.autoAdvanceIfGranted(using: snapshot)
-                self.render()
-            }
-            PermissionCoordinator.shared.refresh(presentTapFailureAlert: true)
+    private func handleRequestSettleOutcome(
+        _ outcome: PermissionRequestPresentationCoordinator.SettleOutcome,
+        logLabel: String,
+        stillMissingHint: () -> String
+    ) {
+        switch outcome {
+        case .stillMissing:
+            DevTypeLog.permission.notice(
+                "[Permission] onboarding \(logLabel, privacy: .public) still denied \(self.requestSettleInterval, privacy: .public)s after request"
+            )
+            setTransientHint(stillMissingHint(), color: DevTypeTheme.statusOrange)
+        case .granted(_, let snapshot):
+            autoAdvanceIfGranted(using: snapshot)
+            render()
         }
-        pendingRequestSettle = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + requestSettleInterval, execute: work)
+        refreshCoordinator(true)
     }
 
     private func requestInputMonitoring() {
@@ -1296,7 +1317,6 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
                 }
             },
             // Offer Open after settle if still denied — do not auto-open.
-            stillMissing: { [weak self] in !(self?.permissionSnapshotProvider().canListenTap ?? false) },
             stillMissingHint: { [loc] in loc.s("onboarding.im.stillMissing") }
         )
     }
@@ -1316,7 +1336,6 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
                     )
                 }
             },
-            stillMissing: { [weak self] in !(self?.permissionSnapshotProvider().canUseAX ?? false) },
             stillMissingHint: { [loc] in loc.s("onboarding.ax.stillMissing") }
         )
     }
@@ -1334,7 +1353,6 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
                     _ = PermissionRequester.shared.requestPostEvent()
                 }
             },
-            stillMissing: { [weak self] in !(self?.permissionSnapshotProvider().canPostEvents ?? false) },
             stillMissingHint: { [loc] in loc.s("onboarding.post.stillMissing") }
         )
     }
@@ -2261,7 +2279,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
     }
 
     func setRequestInFlightForTesting(_ inFlight: Bool) {
-        requestInFlight = inFlight
+        presentationCoordinator.setRequestInFlightForTesting(inFlight)
         render()
     }
 }

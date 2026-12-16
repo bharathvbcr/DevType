@@ -114,16 +114,11 @@ final class PermissionRecoveryController: NSViewController {
     /// `PermissionOnboardingController.requestSettleInterval`.
     static let requestSettleInterval: TimeInterval = 1.0
 
-    /// Single-flight for the post-Request settle — same contract as Onboarding's
-    /// `performRequest` (see its doc comment): each settle ends in a refresh whose
-    /// tap-failure branch can raise a modal alert, so N stacked settles meant N
-    /// stacked alerts from nothing worse than an impatient double-click.
-    private var pendingRequestSettle: DispatchWorkItem?
-    private var requestInFlight = false
-    /// Invalidates a settle that was already dequeued when the window disappears. Cancelling a
-    /// DispatchWorkItem is best-effort; the generation check prevents a late callback from
-    /// clearing a newer request or presenting stale recovery state.
-    private var requestGeneration: UInt64 = 0
+    /// Single-flight state is owned by `presentationCoordinator` so focus-aware deferral and
+    /// reactivation resolution stay shared across Onboarding and Recovery.
+    private var requestInFlight: Bool {
+        presentationCoordinator.isRequestInFlight
+    }
 
     // Permission-facing labels are localized through LocalizationManager so recovery guidance
     // remains consistent with the selected app language.
@@ -141,6 +136,7 @@ final class PermissionRecoveryController: NSViewController {
         requestHandler: ((PermissionKind) -> Void)? = nil,
         dragCompanion: PermissionDragCompanionController? = nil,
         workspaceNotificationCenter: NotificationCenter = NSWorkspace.shared.notificationCenter,
+        isApplicationActiveProvider: @escaping () -> Bool = { NSApplication.shared.isActive },
         requestSettleInterval: TimeInterval = PermissionRecoveryController.requestSettleInterval,
         onStatusChanged: @escaping () -> Void = {},
         refreshCoordinatorStatus: @escaping (_ presentTapFailureAlert: Bool) -> PermissionCoordinator.Status = {
@@ -160,7 +156,9 @@ final class PermissionRecoveryController: NSViewController {
         let resolvedCompanion = dragCompanion ?? PermissionDragCompanionController(probe: permissionSnapshotProvider)
         self.presentationCoordinator = PermissionRequestPresentationCoordinator(
             dragCompanion: resolvedCompanion,
-            workspaceNotificationCenter: workspaceNotificationCenter
+            workspaceNotificationCenter: workspaceNotificationCenter,
+            isApplicationActiveProvider: isApplicationActiveProvider,
+            requestSettleInterval: requestSettleInterval
         )
         self.requestSettleInterval = requestSettleInterval
         self.onStatusChanged = onStatusChanged
@@ -490,15 +488,15 @@ final class PermissionRecoveryController: NSViewController {
         liveRefresh?.stop()
         presentationCoordinator.dismissImmediately()
         SettingsDeepLinker.shared.cancelPendingOpen()
-        requestGeneration &+= 1
-        pendingRequestSettle?.cancel()
-        pendingRequestSettle = nil
-        requestInFlight = false
     }
 
     /// Called from AppDelegate when returning from System Settings.
     func refreshFromAppActivation() {
         DevTypeLog.permission.info("[Permission] UI Recovery refresh from app activation")
+        let snapshot = permissionSnapshotProvider()
+        if presentationCoordinator.handleApplicationDidBecomeActive(snapshot: snapshot) {
+            return
+        }
         let status = latestCoordinatorStatusProvider() ?? refreshCoordinatorStatus(false)
         applyCoordinatorStatus(status)
     }
@@ -1233,8 +1231,8 @@ final class PermissionRecoveryController: NSViewController {
     }
 
     /// Shared shape for all three Request buttons: show the "not listed?" hint up
-    /// front, fire the real request, then re-check exactly once once TCC has had
-    /// time to settle.
+    /// front, fire the real request, and delegate single-flight, focus-aware settle
+    /// tracking to `presentationCoordinator`.
     ///
     /// Single-flight mirrors `PermissionOnboardingController.performRequest`: a
     /// second click while one settle is pending is ignored instead of stacking
@@ -1244,21 +1242,27 @@ final class PermissionRecoveryController: NSViewController {
         kind: PermissionKind,
         logLabel: String,
         perform: () -> Void,
-        stillMissing: @escaping () -> Bool,
         stillMissingHint: String
     ) {
-        guard !requestInFlight else {
+        guard !presentationCoordinator.isRequestInFlight else {
             DevTypeLog.permission.debug(
                 "[Permission] UI Recovery request already in flight — ignoring \(logLabel, privacy: .public)"
             )
             return
         }
         DevTypeLog.permission.info("[Permission] UI Recovery Request \(logLabel, privacy: .public)")
-        requestInFlight = true
-        requestGeneration &+= 1
-        let generation = requestGeneration
-        pendingRequestSettle?.cancel()
         presentationCoordinator.beginRequest(for: kind)
+        // Do NOT auto-open Settings. Offer Open if still denied after settle.
+        presentationCoordinator.scheduleRequestSettle(
+            for: kind,
+            snapshotProvider: permissionSnapshotProvider
+        ) { [weak self] outcome in
+            self?.handleRequestSettleOutcome(
+                outcome,
+                logLabel: logLabel,
+                stillMissingHint: stillMissingHint
+            )
+        }
 
         let identity = ProcessIdentity.shared
         settingsFallbackTargetKind = kind
@@ -1269,32 +1273,29 @@ final class PermissionRecoveryController: NSViewController {
             siblingPaths: identity.siblingPaths(),
             binaryPath: identity.executablePath
         )
-        settingsFallbackTargetKind = kind
         settingsFallbackLabel.isHidden = false
 
-        // Do NOT auto-open Settings. Offer Open if still denied after settle.
-        let work = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            guard self.requestGeneration == generation else { return }
-            self.pendingRequestSettle = nil
-            self.requestInFlight = false
-            if stillMissing() {
-                DevTypeLog.permission.notice(
-                    "[Permission] UI Recovery \(logLabel, privacy: .public) still denied \(self.requestSettleInterval, privacy: .public)s after request"
-                )
-                self.settingsFallbackTargetKind = kind
-                self.settingsFallbackLabel.stringValue += "\n" + stillMissingHint
-                self.settingsFallbackLabel.isHidden = false
-            } else {
-                self.presentationCoordinator.handlePermissionSnapshot(self.permissionSnapshotProvider())
-            }
-            self.refreshPermissions()
-        }
-        pendingRequestSettle = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + requestSettleInterval, execute: work)
-
         perform()
-        refreshPermissions()
+        refreshPermissions(presentTapFailureAlert: false)
+    }
+
+    private func handleRequestSettleOutcome(
+        _ outcome: PermissionRequestPresentationCoordinator.SettleOutcome,
+        logLabel: String,
+        stillMissingHint: String
+    ) {
+        switch outcome {
+        case .stillMissing(let kind, _):
+            DevTypeLog.permission.notice(
+                "[Permission] UI Recovery \(logLabel, privacy: .public) still denied \(self.requestSettleInterval, privacy: .public)s after request"
+            )
+            settingsFallbackTargetKind = kind
+            settingsFallbackLabel.stringValue += "\n" + stillMissingHint
+            settingsFallbackLabel.isHidden = false
+        case .granted:
+            break
+        }
+        refreshPermissions(presentTapFailureAlert: true)
     }
 
     private static var openSettingsThenRelaunchHint: String {
@@ -1315,7 +1316,6 @@ final class PermissionRecoveryController: NSViewController {
                     )
                 }
             },
-            stillMissing: { [weak self] in !(self?.permissionSnapshotProvider().canUseAX ?? false) },
             stillMissingHint: Self.openSettingsThenRelaunchHint
         )
     }
@@ -1334,7 +1334,6 @@ final class PermissionRecoveryController: NSViewController {
                     )
                 }
             },
-            stillMissing: { [weak self] in !(self?.permissionSnapshotProvider().canListenTap ?? false) },
             stillMissingHint: Self.openSettingsThenRelaunchHint
         )
     }
@@ -1350,7 +1349,6 @@ final class PermissionRecoveryController: NSViewController {
                     _ = PermissionRequester.shared.requestPostEvent()
                 }
             },
-            stillMissing: { [weak self] in !(self?.permissionSnapshotProvider().canPostEvents ?? false) },
             stillMissingHint: loc.s("recovery.stillMissingPost")
         )
     }
@@ -1410,8 +1408,10 @@ final class PermissionRecoveryController: NSViewController {
         presentOpenResult(result, kind: kind, didRequest: didRequest)
     }
 
+    var requestInFlightForTesting: Bool { presentationCoordinator.isRequestInFlight }
+
     func setRequestInFlightForTesting(_ inFlight: Bool) {
-        requestInFlight = inFlight
+        presentationCoordinator.setRequestInFlightForTesting(inFlight)
     }
 
     func refreshPermissionsForTesting() {
