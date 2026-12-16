@@ -94,6 +94,10 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
     )
     let bodyScrollView = NSScrollView()
     let bodyTextView = NSTextView()
+    /// Typing history for `bodyTextView`, owned by the inspector. Without it the text view
+    /// resolves its undo manager through the responder chain to the manager's snippet-level
+    /// `undoManager`, and clearing typing history on every load wiped committed snippet edits.
+    private let bodyUndoManager = UndoManager()
     let bodyErrorLabel = DevTypeTheme.makeLabel("", style: .micro, weight: .medium, color: DevTypeTheme.accentBright, wrapping: true)
 
     // Secret masked placeholder
@@ -682,7 +686,7 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
             macroPreviewCard.isHidden = false
             bodyTextView.string = snippet.replacementText
             bodyTextView.isEditable = editability.isEditable
-            bodyTextView.undoManager?.removeAllActions()
+            bodyUndoManager.removeAllActions()
             updateMacroPreview(for: snippet.replacementText)
         }
 
@@ -787,6 +791,10 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         guard !isApplyingModel else { return }
         updateDirtyAndValidationUI()
         onDraftStateChanged?()
+    }
+
+    func undoManager(for view: NSTextView) -> UndoManager? {
+        view === bodyTextView ? bodyUndoManager : nil
     }
 
     func textDidChange(_ notification: Notification) {
