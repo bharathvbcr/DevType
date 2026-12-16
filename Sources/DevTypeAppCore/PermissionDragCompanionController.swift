@@ -59,6 +59,10 @@ final class PermissionDragCompanionController: ThemeReactive {
 
     private var panel: NSPanel?
     private var glassContainer: GlassContainerView?
+    /// Holds the content at the scaled, screen-clamped width. Without it the borderless
+    /// panel settles at its content's compressed fitting width (the title yields), not at
+    /// the width `resizeAndPosition` asked for.
+    private var glassWidthConstraint: NSLayoutConstraint?
     private var rootStack: NSStackView?
     private var headerIconBadge: IconBadgeView?
     private var titleLabel: NSTextField?
@@ -246,6 +250,7 @@ final class PermissionDragCompanionController: ThemeReactive {
         guard let activePanel = panel else { return }
         panel = nil
         glassContainer = nil
+        glassWidthConstraint = nil
         rootStack = nil
         headerIconBadge = nil
         titleLabel = nil
@@ -336,6 +341,9 @@ final class PermissionDragCompanionController: ThemeReactive {
         glass.frame = NSRect(x: 0, y: 0, width: Self.panelWidth, height: Self.minimumPanelHeight)
         buildContent(in: glass.contentView)
         created.contentView = glass
+        let widthConstraint = glass.widthAnchor.constraint(equalToConstant: Self.panelWidth)
+        widthConstraint.isActive = true
+        glassWidthConstraint = widthConstraint
 
         panel = created
         glassContainer = glass
@@ -662,6 +670,7 @@ final class PermissionDragCompanionController: ThemeReactive {
             targetWidth = scaledWidth
         }
 
+        glassWidthConstraint?.constant = targetWidth
         instructionLabel?.preferredMaxLayoutWidth = max(120, targetWidth - 36)
         statusPill?.maximumWidth = max(120, targetWidth - 32)
         glassContainer?.frame = NSRect(
@@ -681,9 +690,12 @@ final class PermissionDragCompanionController: ThemeReactive {
         let targetSize = NSSize(width: targetWidth, height: targetHeight)
         glassContainer?.frame = NSRect(origin: .zero, size: targetSize)
         activePanel.setContentSize(targetSize)
+        // Apply the width constraint now so a live text-size change lands in this pass rather
+        // than on the next layout, and position from the size the panel actually settled at.
+        activePanel.layoutIfNeeded()
 
         if let visibleFrame {
-            let origin = Self.frameOrigin(panelSize: targetSize, visibleFrame: visibleFrame)
+            let origin = Self.frameOrigin(panelSize: activePanel.frame.size, visibleFrame: visibleFrame)
             activePanel.setFrameOrigin(origin)
         }
     }
