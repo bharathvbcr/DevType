@@ -1,6 +1,7 @@
 import AppKit
 import Carbon.HIToolbox
 import ExpanderEngine
+import SourceTreeTestSupport
 import XCTest
 @testable import DevTypeAppCore
 
@@ -102,10 +103,17 @@ final class ExpansionFeedbackCoordinatorTests: XCTestCase {
     func testHandleDeliveryOutcomeAnnouncesPostedUnverifiedWithoutRecordingUsage() {
         var posted: [(message: String, priority: NSAccessibilityPriorityLevel)] = []
         let announcer = ExpansionAccessibilityAnnouncer(
-            modeProvider: { .all },
-            poster: { message, priority in
-                posted.append((message, priority))
-            }
+            coordinator: VoiceOverAnnouncementCoordinator(
+                coalesceInterval: 0,
+                post: { message, priority, _ in
+                    posted.append((message, priority))
+                },
+                schedule: { _, block in
+                    block()
+                    return {}
+                }
+            ),
+            verbosityProvider: { .all }
         )
         let coordinator = ExpansionFeedbackCoordinator(
             announcer: announcer,
@@ -219,7 +227,7 @@ final class ExpansionFeedbackCoordinatorTests: XCTestCase {
         // Source contract: secret authentication failure in AppDelegate+Delivery routes through presentErrorToast.
         let deliverySource = try SourceTree.text("Sources/DevTypeAppCore/AppDelegate+Delivery.swift")
         let authArm = try XCTUnwrap(
-            deliverySource.components(separatedBy: "case .failure(.authenticationFailed):").dropFirst().first
+            deliverySource.components(separatedBy: "case .failure(.authenticationFailed").dropFirst().first
         )
         let authBody = authArm.components(separatedBy: "case .").first ?? ""
         XCTAssertTrue(authBody.contains("feedbackCoordinator.presentErrorToast("))
@@ -296,6 +304,7 @@ final class ExpansionFeedbackCoordinatorTests: XCTestCase {
                 kind: .aiTransform,
                 title: "First Task",
                 showsInFloatingHUD: true,
+                singleFlight: false,
                 onCancel: { cancelledIDs.append(UUID()) }
             )
         )
@@ -305,6 +314,7 @@ final class ExpansionFeedbackCoordinatorTests: XCTestCase {
                 kind: .aiTransform,
                 title: "Second Task",
                 showsInFloatingHUD: true,
+                singleFlight: false,
                 onCancel: { secondCancelled = true }
             )
         )
@@ -406,6 +416,7 @@ final class ExpansionFeedbackCoordinatorTests: XCTestCase {
                 kind: .aiTransform,
                 title: "Task One",
                 showsInFloatingHUD: true,
+                singleFlight: false,
                 onCancel: {}
             )
         )
@@ -414,6 +425,7 @@ final class ExpansionFeedbackCoordinatorTests: XCTestCase {
                 kind: .aiTransform,
                 title: "Task Two",
                 showsInFloatingHUD: true,
+                singleFlight: false,
                 onCancel: {}
             )
         )
