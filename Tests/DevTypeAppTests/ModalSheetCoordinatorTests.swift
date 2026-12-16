@@ -1830,8 +1830,10 @@ final class ModalSheetCoordinatorTests: XCTestCase {
                 source.contains(".keyboardPolicy ="),
                 "\(path) must declare its keyboard policy via ModalSheetKeyboardPolicy"
             )
+            // A panel either owns a KeyViewLoopCoordinator directly or (InlineSearchPanel since
+            // #414) inherits one from AccessiblePanelController through its WindowFocusManager.
             XCTAssertTrue(
-                source.contains("KeyViewLoopCoordinator()"),
+                source.contains("KeyViewLoopCoordinator()") || source.contains(": AccessiblePanelController"),
                 "\(path) must manage Tab traversal via KeyViewLoopCoordinator"
             )
             XCTAssertFalse(
@@ -1845,6 +1847,13 @@ final class ModalSheetCoordinatorTests: XCTestCase {
         }
 
         let inlineSearch = try SourceTree.text("Sources/DevTypeAppCore/InlineSearchPanel.swift")
+        if !inlineSearch.contains("KeyViewLoopCoordinator()") {
+            let panelBase = try SourceTree.text("Sources/DevTypeAppCore/AccessiblePanelController.swift")
+            XCTAssertTrue(panelBase.contains("var keyViewLoopCoordinator: KeyViewLoopCoordinator { focusManager.coordinator }"))
+            let focusManager = try SourceTree.text("Sources/DevTypeAppCore/WindowFocusManager.swift")
+            XCTAssertTrue(focusManager.contains("let coordinator = KeyViewLoopCoordinator()"))
+            XCTAssertTrue(inlineSearch.contains("override var keyViewLoopSections: [[NSView]]"))
+        }
         XCTAssertTrue(inlineSearch.contains("DTMakeKeyAndOrderFrontCatchingException(panel)"))
         XCTAssertTrue(inlineSearch.contains("setAccessibilityExpanded("))
         XCTAssertTrue(inlineSearch.contains("setAccessibilityRole(.menu)"))
@@ -1852,6 +1861,63 @@ final class ModalSheetCoordinatorTests: XCTestCase {
 
         let actionPanel = try SourceTree.text("Sources/DevTypeAppCore/AIActionPanel.swift")
         XCTAssertTrue(actionPanel.contains("VoiceOverAnnouncementCoordinator("))
+    }
+
+    func testAIPreviewPolicyRoutesToggleDiffAndToggleDiffModeShortcuts() throws {
+        XCTAssertTrue(ModalSheetKeyboardPolicy.aiPreview.supportedShortcuts.contains(.toggleDiff))
+        XCTAssertTrue(ModalSheetKeyboardPolicy.aiPreview.supportedShortcuts.contains(.toggleDiffMode))
+
+        let panel = FormKeyablePanel(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 200),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+
+        var triggered: [ModalSheetShortcut] = []
+        let handlers = ModalSheetKeyboardHandlers(
+            shortcut: { shortcut, _ in
+                triggered.append(shortcut)
+                return true
+            }
+        )
+
+        XCTAssertEqual(
+            ModalSheetKeyboardPolicy.aiPreview.resolveKeyEquivalent(
+                try keyEvent(keyCode: 2, characters: "d", modifiers: [.command, .capsLock]),
+                in: panel,
+                handlers: handlers
+            ),
+            .handled
+        )
+        XCTAssertEqual(
+            ModalSheetKeyboardPolicy.aiPreview.resolveKeyEquivalent(
+                try keyEvent(keyCode: 2, characters: "D", modifiers: [.command, .shift, .capsLock]),
+                in: panel,
+                handlers: handlers
+            ),
+            .handled
+        )
+        XCTAssertEqual(triggered, [.toggleDiff, .toggleDiffMode])
+
+        // Declining the shortcut from the handler passes through cleanly.
+        let decliningHandlers = ModalSheetKeyboardHandlers(shortcut: { _, _ in false })
+        XCTAssertEqual(
+            ModalSheetKeyboardPolicy.aiPreview.resolveKeyEquivalent(
+                try keyEvent(keyCode: 2, characters: "d", modifiers: .command),
+                in: panel,
+                handlers: decliningHandlers
+            ),
+            .passthrough
+        )
+        XCTAssertEqual(
+            ModalSheetKeyboardPolicy.aiPreview.resolveKeyEquivalent(
+                try keyEvent(keyCode: 2, characters: "D", modifiers: [.command, .shift]),
+                in: panel,
+                handlers: decliningHandlers
+            ),
+            .passthrough
+        )
     }
 
     // MARK: - PopoverFocusPresenter, VaultRecoverySheet, and SecretManager focus contracts

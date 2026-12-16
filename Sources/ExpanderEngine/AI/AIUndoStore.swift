@@ -1,6 +1,22 @@
 import AppKit
 import Foundation
 
+/// Typed undo target stored by `AIUndoStore`.
+public enum AIUndoEntry {
+    /// Restores the original text in an external macOS application via paste delivery.
+    case externalApp(originalText: String, sourcePID: pid_t?)
+    /// Restores the original text inside an in-app DevType editor (such as `AISandboxSheet`)
+    /// via a weak-capturing closure so `SourceAppDelivery` is never invoked for `.ownProcess`.
+    case inAppEditor(originalText: String, undoAction: () -> Void)
+
+    public var originalText: String {
+        switch self {
+        case .externalApp(let text, _), .inAppEditor(let text, _):
+            return text
+        }
+    }
+}
+
 /// Stashes the pre-transform selection for AI replaces so the palette and status menu
 /// can offer "Undo Last AI". Single-slot, process-local (not persisted).
 ///
@@ -17,6 +33,7 @@ public enum AIUndoStore {
     private static var originalText: String?
     private static var stashedAt: Date?
     private static var sourcePID: pid_t?
+    private static var inAppUndoAction: (() -> Void)?
     private static var stashGeneration: UInt64 = 0
     private static var ttlWorkItem: DispatchWorkItem?
     private static var _nowProvider: () -> Date = Date.init
@@ -98,6 +115,7 @@ public enum AIUndoStore {
         originalText = trimmed
         stashedAt = now
         Self.sourcePID = sourcePID
+        inAppUndoAction = nil
         let workItem = DispatchWorkItem {
             clearIfGenerationMatches(generation)
         }
@@ -107,15 +125,55 @@ public enum AIUndoStore {
         DispatchQueue.main.asyncAfter(deadline: .now() + ttl, execute: workItem)
     }
 
-    /// Returns and clears the stashed original, or `nil` when empty or expired.
-    public static func consume() -> String? {
+    /// Stashes an in-app editor transform (such as `AISandboxSheet`) so DevType's global
+    /// Undo Last AI action invokes the editor's undo closure instead of external paste delivery.
+    /// Callers must capture any sheet/window controller weakly inside `undoAction`.
+    public static func stashInAppEditor(_ text: String, undoAction: @escaping () -> Void) {
+        _ = lifecycleTokens
+        let trimmed = text
+        guard !trimmed.isEmpty else { return }
+
+        let now = currentDate()
+        lock.lock()
+        ttlWorkItem?.cancel()
+        stashGeneration &+= 1
+        let generation = stashGeneration
+        originalText = trimmed
+        stashedAt = now
+        sourcePID = nil
+        inAppUndoAction = undoAction
+        let workItem = DispatchWorkItem {
+            clearIfGenerationMatches(generation)
+        }
+        ttlWorkItem = workItem
+        lock.unlock()
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + ttl, execute: workItem)
+    }
+
+    /// Returns and clears the typed undo entry, or `nil` when empty or expired.
+    public static func consumeEntry() -> AIUndoEntry? {
         let now = currentDate()
         lock.lock()
         defer { lock.unlock() }
         clearIfExpiredLocked(now: now)
-        let value = originalText
+        guard let value = originalText else {
+            clearLocked()
+            return nil
+        }
+        let entry: AIUndoEntry
+        if let undoAction = inAppUndoAction {
+            entry = .inAppEditor(originalText: value, undoAction: undoAction)
+        } else {
+            entry = .externalApp(originalText: value, sourcePID: sourcePID)
+        }
         clearLocked()
-        return value
+        return entry
+    }
+
+    /// Returns and clears the stashed original, or `nil` when empty or expired.
+    public static func consume() -> String? {
+        consumeEntry()?.originalText
     }
 
     /// Non-consuming read of the stashed original, or `nil` when empty or expired.
@@ -137,6 +195,17 @@ public enum AIUndoStore {
     public static func clear() {
         lock.lock()
         clearLocked()
+        lock.unlock()
+    }
+
+    /// Clears the stash only when it holds an `.inAppEditor` entry so dismissing an
+    /// in-app editor never leaks or triggers stale undos while leaving external-app
+    /// undo entries untouched.
+    public static func clearInAppEditorUndo() {
+        lock.lock()
+        if inAppUndoAction != nil {
+            clearLocked()
+        }
         lock.unlock()
     }
 
@@ -184,6 +253,7 @@ public enum AIUndoStore {
         originalText = nil
         stashedAt = nil
         sourcePID = nil
+        inAppUndoAction = nil
         stashGeneration &+= 1
         ttlWorkItem?.cancel()
         ttlWorkItem = nil

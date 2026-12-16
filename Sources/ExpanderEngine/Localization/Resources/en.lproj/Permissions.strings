@@ -96,6 +96,8 @@
 "ax.searchRow.disabled" = "%@, %@, in group %@, disabled";
 "ax.searchRow.help" = "Press Return to expand. Press Command-%d to jump to this result.";
 "ax.searchRow.helpNoJump" = "Press Return to expand.";
+"ax.searchRow.copyHelp" = "Press Return to copy. Press Command-%d to jump to this result.";
+"ax.searchRow.copyHelpNoJump" = "Press Return to copy.";
 "ax.searchRow.image" = "image snippet";
 "ax.snippetsTable" = "Snippets";
 "ax.groupsTable" = "Snippet groups";
@@ -410,3 +412,13 @@
 "ax.editor.script.approve" = "Approve script command";
 "ax.editor.script.revoke" = "Revoke script approval";
 "ax.editor.script.testRun" = "Test run approved script macro";
+"ax.editor.script.testing" = "Testing script macro";
+
+/* Snippet Manager Accessibility Coordinator */
+"ax.sidebar.smartView" = "%@ smart view";
+"ax.sidebar.tag" = "Tag %@";
+"ax.announce.inspector.shown" = "Inspector shown";
+"ax.announce.inspector.hidden" = "Inspector hidden";
+"ax.announce.manager.mutationCommitted" = "%@ completed";
+"ax.announce.manager.undone" = "Undid %@";
+"ax.announce.manager.redone" = "Redid %@";

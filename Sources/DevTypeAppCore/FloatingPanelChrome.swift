@@ -286,7 +286,7 @@ final class FloatingPanelAccessibilityCoordinator {
         if let preferred = preferredInitialFirstResponder {
             let preferredEligible = active.contains { $0 === preferred }
             if preferredEligible {
-                if let pending = pendingPreferredResponder, pending === preferred {
+                if allowAsyncFocusHandoff, pendingPreferredResponder != nil {
                     pendingPreferredResponder = nil
                     let fallback = fallbackResponderAtDeferral
                     fallbackResponderAtDeferral = nil
@@ -303,14 +303,22 @@ final class FloatingPanelAccessibilityCoordinator {
         }
 
         // Hiding a focused view makes AppKit resign it, leaving the window itself as first
-        // responder; while a preferred view is pending that is the same lost focus.
+        // responder; recover to the preferred target when eligible, otherwise the first active view.
+        let recoveryTarget: NSView?
+        if let preferred = preferredInitialFirstResponder,
+           active.contains(where: { $0 === preferred }) {
+            recoveryTarget = preferred
+        } else {
+            recoveryTarget = active.first
+        }
         if let window,
-           let fallback = active.first,
+           let recoveryTarget,
            (window.firstResponder as? NSView)?.isHiddenOrHasHiddenAncestor == true
-            || (window.firstResponder === window && pendingPreferredResponder != nil) {
-            window.makeFirstResponder(fallback)
+            || (window.firstResponder === window
+                && (pendingPreferredResponder != nil || recoveryTarget === preferredInitialFirstResponder)) {
+            window.makeFirstResponder(recoveryTarget)
             if pendingPreferredResponder != nil {
-                fallbackResponderAtDeferral = fallback
+                fallbackResponderAtDeferral = recoveryTarget
             }
         }
 
@@ -441,17 +449,18 @@ final class PanelDismissWatchers {
 
 /// Presentation shared by the free-floating spotlight-style panels.
 enum FloatingPanelChrome {
-    /// Fades and settles the panel into its final frame, or lands it immediately when the
-    /// user has asked for reduced motion.
+    /// Fades and settles the panel into its final frame without changing its size, or lands
+    /// it immediately when the user has asked for reduced motion. Keeping frame size constant
+    /// prevents conflicts with required width/height constraints from `WindowContentSizeLock`.
     static func animateIn(_ panel: NSPanel) {
         let finalFrame = panel.frame
         guard !DevTypeAccessibility.reduceMotion else {
             panel.alphaValue = 1
-            panel.setFrame(finalFrame, display: true)
+            panel.setFrameOrigin(finalFrame.origin)
             return
         }
-        let startFrame = finalFrame.insetBy(dx: 12, dy: 8).offsetBy(dx: 0, dy: -10)
-        panel.setFrame(startFrame, display: false)
+        let startOrigin = NSPoint(x: finalFrame.origin.x, y: finalFrame.origin.y - 10)
+        panel.setFrameOrigin(startOrigin)
         panel.alphaValue = 0
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.16

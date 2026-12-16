@@ -30,6 +30,9 @@
 "fillin.builder.update" = "Update";
 "editor.fillin" = "Fill-In";
 "editor.hint.fillin" = "Insert or edit a fill-in field visually";
+"search.panel.title" = "Command Palette";
+"search.panel.title.copy" = "Command Palette — Copy";
+"search.panel.title.copySecrets" = "Copy Secret";
 "search.placeholder" = "Search snippets, AI tools, commands…";
 "search.hint.navigate" = "Navigate";
 "search.hint.expand" = "Run";

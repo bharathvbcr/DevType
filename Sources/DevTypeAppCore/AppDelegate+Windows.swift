@@ -198,11 +198,13 @@ extension AppDelegate {
                 }
             )
             let window = NSWindow(contentViewController: viewController)
-            window.styleMask = [.titled, .closable, .miniaturizable]
+            window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
             window.setContentSize(NSSize(width: 620, height: 640))
+            window.minSize = NSSize(width: 620, height: 640)
             DevTypeTheme.styleWindow(window, title: loc.s("window.setup"))
-            // Deliberately not frame-restoring: setup is a fixed-size, non-resizable, one-time
-            // flow, and centring is the right presentation every time it appears.
+            // Deliberately not frame-restoring: setup is a one-time flow and centring at the
+            // default 620x640 size is the right initial presentation every time it appears,
+            // while remaining resizable for 1.5x Dynamic Type.
             window.center()
             window.isReleasedWhenClosed = false
             window.delegate = viewController

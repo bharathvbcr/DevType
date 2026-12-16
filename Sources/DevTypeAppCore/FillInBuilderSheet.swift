@@ -31,6 +31,7 @@ enum FillInBuilderSheet {
         )
         panel.keyboardPolicy = .form
         DevTypeTheme.styleFloatingPanel(panel)
+        panel.configureTitle(loc.s(isEditing ? "fillin.builder.editTitle" : "fillin.builder.title"))
         if hostWindow != nil {
             panel.level = .normal
             panel.isMovableByWindowBackground = false
@@ -71,7 +72,7 @@ enum FillInBuilderSheet {
 
 // MARK: - Controller
 
-final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTextViewDelegate, ModalSheetDirtyStateChecking {
+final class FillInBuilderController: AccessiblePanelController, NSTextFieldDelegate, NSTextViewDelegate, ModalSheetDirtyStateChecking {
     private let initialSpec: FillInSpec
     private var initialSnapshot: FillInSpec?
     private let isEditing: Bool
@@ -91,7 +92,6 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
     let partContentView = FormMultilineTextView()
     let condBranchesView = FormMultilineTextView()
     let condDefaultField = GlassTextField()
-    let keyViewLoopCoordinator = KeyViewLoopCoordinator()
     let warningLabel = DevTypeTheme.makeLabel(
         "",
         style: .caption2, weight: .medium,
@@ -111,11 +111,27 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
     private var popupSection: NSView!
     private var partSection: NSView!
     private var conditionalSection: NSView!
-    let announcementCoordinator: VoiceOverAnnouncementCoordinator
     private lazy var validationFeedback = InlineValidationFeedback(
         label: warningLabel,
         coordinator: announcementCoordinator
     )
+
+    override var automaticallyFocusesOnAppear: Bool { false }
+
+    override var preferredInitialFocusView: NSView? { nameField }
+
+    override var keyViewLoopSections: [[NSView]] {
+        guard cancelButton != nil, saveButton != nil else { return [] }
+        return [
+            [kindControl, nameField],
+            [defaultTextField],
+            [defaultAreaView],
+            [popupOptionsView, popupDefaultField],
+            [partIncludeSwitch, partContentView],
+            [condBranchesView, condDefaultField],
+            [cancelButton, saveButton]
+        ]
+    }
 
     init(
         initial: FillInSpec = FillInSpec(),
@@ -128,11 +144,10 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
         self.initialSpec = initial
         self.isEditing = isEditing
         self.loc = loc
-        self.announcementCoordinator = announcementCoordinator
         self.onSave = onSave
         self.onCancel = onCancel
         self.selectedKind = initial.kind
-        super.init(nibName: nil, bundle: nil)
+        super.init(announcementCoordinator: announcementCoordinator)
     }
 
     @available(*, unavailable)
@@ -171,7 +186,7 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
         root.addSubview(headerStack)
 
         // Kind selector
-        let kindCaption = DevTypeTheme.makeFieldCaption(loc.s("fillin.builder.type"))
+        let kindCaption = makeHiddenCaption(loc.s("fillin.builder.type"))
         kindControl.translatesAutoresizingMaskIntoConstraints = false
         kindControl.segmentCount = FillInSpec.Kind.allCases.count
         kindControl.setLabel(loc.s("fillin.builder.type.text"), forSegment: 0)
@@ -190,7 +205,7 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
         root.addSubview(kindControl)
 
         // Field Name
-        let nameCaption = DevTypeTheme.makeFieldCaption(loc.s("fillin.builder.name"))
+        let nameCaption = makeHiddenCaption(loc.s("fillin.builder.name"))
         nameField.stringValue = initialSpec.name
         nameField.placeholderString = loc.s("fillin.builder.name.placeholder")
         nameField.delegate = self
@@ -332,7 +347,27 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
     func saveFromKeyboard() {
         if saveButton?.isEnabled == true {
             saveTapped()
+            return
         }
+        let activeError = warningLabel.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let message = activeError.isEmpty
+            ? loc.s("fillin.builder.partWarning", FillInBuilder.reservedContentMarkers.joined(separator: ", "))
+            : activeError
+        announceImmediate(message, priority: .high, deduplicate: false)
+        focusInvalidField()
+    }
+
+    private func focusInvalidField() {
+        let target: NSView
+        switch selectedKind {
+        case .part:
+            target = partContentView
+        case .conditional:
+            target = condBranchesView
+        case .text, .area, .popup:
+            target = nameField
+        }
+        view.window?.makeFirstResponder(target)
     }
 
     var hasUnsavedChanges: Bool {
@@ -393,9 +428,15 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
 
     // MARK: - Section builders
 
+    private func makeHiddenCaption(_ text: String) -> NSTextField {
+        let caption = DevTypeTheme.makeFieldCaption(text)
+        caption.dtSetAccessibilityElement(false)
+        return caption
+    }
+
     private func makeTextSection() -> NSView {
         let container = NSView()
-        let caption = DevTypeTheme.makeFieldCaption(loc.s("fillin.builder.default"))
+        let caption = makeHiddenCaption(loc.s("fillin.builder.default"))
         defaultTextField.stringValue = initialSpec.kind == .text ? initialSpec.defaultValue : ""
         defaultTextField.placeholderString = loc.s("fillin.builder.default.placeholder")
         defaultTextField.delegate = self
@@ -415,7 +456,7 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
 
     private func makeAreaSection() -> NSView {
         let container = NSView()
-        let caption = DevTypeTheme.makeFieldCaption(loc.s("fillin.builder.default"))
+        let caption = makeHiddenCaption(loc.s("fillin.builder.default"))
         let box = makeTextViewBox(
             textView: defaultAreaView,
             initialText: initialSpec.kind == .area ? initialSpec.defaultValue : "",
@@ -436,13 +477,13 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
 
     private func makePopupSection() -> NSView {
         let container = NSView()
-        let optionsCaption = DevTypeTheme.makeFieldCaption(loc.s("fillin.builder.options"))
+        let optionsCaption = makeHiddenCaption(loc.s("fillin.builder.options"))
         let box = makeTextViewBox(
             textView: popupOptionsView,
             initialText: initialSpec.options.joined(separator: "\n"),
             accessibilityLabel: loc.s("fillin.builder.options")
         )
-        let defaultCaption = DevTypeTheme.makeFieldCaption(loc.s("fillin.builder.default"))
+        let defaultCaption = makeHiddenCaption(loc.s("fillin.builder.default"))
         popupDefaultField.stringValue = initialSpec.kind == .popup ? initialSpec.defaultValue : ""
         popupDefaultField.placeholderString = loc.s("fillin.builder.default.placeholder")
         popupDefaultField.delegate = self
@@ -492,7 +533,7 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
         toggleRow.addSubview(toggleLabel)
         toggleRow.addSubview(partIncludeSwitch)
 
-        let contentCaption = DevTypeTheme.makeFieldCaption(loc.s("fillin.builder.partContent"))
+        let contentCaption = makeHiddenCaption(loc.s("fillin.builder.partContent"))
         let box = makeTextViewBox(
             textView: partContentView,
             initialText: initialSpec.content,
@@ -530,13 +571,13 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
 
     private func makeConditionalSection() -> NSView {
         let container = NSView()
-        let branchesCaption = DevTypeTheme.makeFieldCaption(loc.s("fillin.builder.branches"))
+        let branchesCaption = makeHiddenCaption(loc.s("fillin.builder.branches"))
         let box = makeTextViewBox(
             textView: condBranchesView,
             initialText: Self.formatBranches(initialSpec.branches),
             accessibilityLabel: loc.s("fillin.builder.branches")
         )
-        let defaultCaption = DevTypeTheme.makeFieldCaption(loc.s("fillin.builder.defaultBranch"))
+        let defaultCaption = makeHiddenCaption(loc.s("fillin.builder.defaultBranch"))
         condDefaultField.stringValue = initialSpec.kind == .conditional ? initialSpec.defaultValue : ""
         condDefaultField.placeholderString = loc.s("fillin.builder.default.placeholder")
         condDefaultField.delegate = self
@@ -600,31 +641,17 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
     // MARK: - State & validation
 
     private func applyKindVisibility() {
-        textSection.isHidden = selectedKind != .text
-        areaSection.isHidden = selectedKind != .area
-        popupSection.isHidden = selectedKind != .popup
-        partSection.isHidden = selectedKind != .part
-        conditionalSection.isHidden = selectedKind != .conditional
+        setViewVisibility(textSection, isHidden: selectedKind != .text)
+        setViewVisibility(areaSection, isHidden: selectedKind != .area)
+        setViewVisibility(popupSection, isHidden: selectedKind != .popup)
+        setViewVisibility(partSection, isHidden: selectedKind != .part)
+        setViewVisibility(conditionalSection, isHidden: selectedKind != .conditional)
         updateKeyViewLoop()
     }
 
     @discardableResult
     func updateKeyViewLoop(in window: NSWindow? = nil) -> [NSView] {
-        guard cancelButton != nil, saveButton != nil else { return [] }
-        let targetWindow = window ?? (isViewLoaded ? view.window : nil)
-        return keyViewLoopCoordinator.update(
-            sections: [
-                [kindControl, nameField],
-                [defaultTextField],
-                [defaultAreaView],
-                [popupOptionsView, popupDefaultField],
-                [partIncludeSwitch, partContentView],
-                [condBranchesView, condDefaultField],
-                [cancelButton, saveButton]
-            ],
-            in: targetWindow,
-            preferredInitialFirstResponder: nameField
-        )
+        rebuildKeyViewLoop(in: window)
     }
 
     func refreshState() {
@@ -644,7 +671,7 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
                 FillInBuilder.reservedContentMarkers.joined(separator: ", ")
             )
             validationFeedback.showError(warning, priority: .high, deduplicate: true)
-            saveButton.isEnabled = false
+            setControlEnabled(saveButton, isEnabled: false)
             tokenPreviewLabel.stringValue = warning
             tokenPreviewLabel.textColor = DevTypeTheme.accentBright
             updateKeyViewLoop()
@@ -652,7 +679,7 @@ final class FillInBuilderController: NSViewController, NSTextFieldDelegate, NSTe
         }
 
         validationFeedback.clear()
-        saveButton.isEnabled = true
+        setControlEnabled(saveButton, isEnabled: true)
         updateKeyViewLoop()
 
         if let token = try? spec.buildToken() {

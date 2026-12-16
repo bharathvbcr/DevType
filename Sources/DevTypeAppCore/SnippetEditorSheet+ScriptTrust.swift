@@ -127,10 +127,13 @@ extension SnippetEditorController {
 
         guard !commands.isEmpty, let hash = currentHash else {
             scriptStatusBadge.isHidden = true
-            scriptTrustCard?.isHidden = true
+            if let card = scriptTrustCard {
+                setViewVisibility(card, isHidden: true)
+            }
             scriptTrustHeightConstraint?.constant = 0
             scriptTrustHeightConstraint?.isActive = true
             scriptTrustTopConstraint?.constant = 0
+            setViewVisibility(stage.testRunButton, isHidden: true)
             stage.updateScriptState(
                 hasExecutable: false,
                 isApproved: false,
@@ -168,7 +171,7 @@ extension SnippetEditorController {
 
         // 2. Inline Trust Review card
         if let card = scriptTrustCard as? ThemedSurfaceView {
-            card.isHidden = false
+            setViewVisibility(card, isHidden: false)
             if isApproved {
                 card.backgroundColorProvider = { DevTypeTheme.statusGreen.withAlphaComponent(0.08) }
                 card.borderColorProvider = { DevTypeTheme.statusGreen.withAlphaComponent(0.32) }
@@ -212,13 +215,17 @@ extension SnippetEditorController {
             scriptTrustActionButton?.buttonStyle = .primary
             scriptTrustActionButton?.setAccessibilityLabel(loc.s("ax.editor.script.approve"))
         }
-        scriptTrustActionButton?.isEnabled = !isSaving && !isApprovingScript
+        if let actionButton = scriptTrustActionButton {
+            setControlEnabled(actionButton, isEnabled: !isSaving && !isApprovingScript)
+        }
 
         let summaryCommands = commands.map { "\($0.kind.rawValue): \($0.command)" }.joined(separator: "  •  ")
         scriptTrustCommandLabel?.stringValue = summaryCommands
         scriptTrustCommandLabel?.toolTip = summaryCommands
 
         // 3. Expansion Stage explicit Test Run button
+        setViewVisibility(stage.testRunButton, isHidden: false)
+        setControlEnabled(stage.testRunButton, isEnabled: isApproved && isGloballyEnabled && !isTestRunningScript)
         stage.updateScriptState(
             hasExecutable: true,
             isApproved: isApproved,
@@ -271,7 +278,9 @@ extension SnippetEditorController {
         // One approval path for saved and unsaved snippets: the ledger owns the biometric gate and
         // persists the hash when there is a snippet ID, or hands it back for the save to bind.
         isApprovingScript = true
-        scriptTrustActionButton?.isEnabled = false
+        if let actionButton = scriptTrustActionButton {
+            setControlEnabled(actionButton, isEnabled: false)
+        }
         rebuildKeyViewLoop()
         let title = titleField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         scriptApprovalHandler(

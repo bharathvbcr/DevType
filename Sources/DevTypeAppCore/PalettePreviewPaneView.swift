@@ -260,11 +260,15 @@ final class PalettePreviewPaneView: NSView {
         ])
 
         setAccessibilityRole(.group)
-        setAccessibilityLabel(LocalizationManager.shared.s("search.preview.axLabel"))
+        let previewLabel = LocalizationManager.shared.s("search.preview.axLabel")
+        setAccessibilityLabel(previewLabel)
+        bodyTextView.setAccessibilityLabel(previewLabel)
     }
 
     func configure(for row: PaletteListRow?, loc: LocalizationManager) {
-        setAccessibilityLabel(loc.s("search.preview.axLabel"))
+        let previewLabel = loc.s("search.preview.axLabel")
+        setAccessibilityLabel(previewLabel)
+        bodyTextView.setAccessibilityLabel(previewLabel)
         guard let row else {
             showEmpty(loc: loc)
             return

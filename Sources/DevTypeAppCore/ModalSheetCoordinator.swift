@@ -31,6 +31,8 @@ enum ModalSheetShortcut: Equatable {
     case duplicateItem
     case deleteItem
     case togglePreview
+    case toggleDiff
+    case toggleDiffMode
 }
 
 /// Shortcut families enabled on a `ModalSheetKeyboardPolicy`.
@@ -45,6 +47,8 @@ enum ModalSheetShortcutKind: Hashable {
     case duplicateItem
     case deleteItemInPopover
     case togglePreview
+    case toggleDiff
+    case toggleDiffMode
 }
 
 /// Callbacks wired by a modal sheet window or panel for `ModalSheetKeyboardPolicy`.
@@ -249,7 +253,7 @@ struct ModalSheetKeyboardPolicy: Equatable {
     )
 
     /// Floating AI preview panel: activable controls take Return natively, while `⌘R`, `⌘C`,
-    /// `⌥↩`, plain `↩`, and `⎋` route through the responder chain.
+    /// `⌘D`, `⇧⌘D`, `⌥↩`, plain `↩`, and `⎋` route through the responder chain.
     static let aiPreview = ModalSheetKeyboardPolicy(
         returnBehavior: .paletteCommit,
         multilineReturnInsertsNewline: false,
@@ -259,7 +263,7 @@ struct ModalSheetKeyboardPolicy: Equatable {
         escapeDismissesSheet: true,
         respectsIMEMarkedText: true,
         passthroughActivableControlReturn: true,
-        supportedShortcuts: [.retry, .copyAll, .optionReturnReplaceAndCopy]
+        supportedShortcuts: [.retry, .copyAll, .optionReturnReplaceAndCopy, .toggleDiff, .toggleDiffMode]
     )
 
     /// Floating AI action picker: IME-safe search & custom instruction fields, `⌘1`–`⌘9`
@@ -486,6 +490,20 @@ struct ModalSheetKeyboardPolicy: Equatable {
            significant == .command,
            Self.matchesKey(event, character: "d", keyCode: KeyCode.keyD),
            handlers.shortcut?(.duplicateItem, event) == true {
+            return .handled
+        }
+
+        if supportedShortcuts.contains(.toggleDiff),
+           significant == .command,
+           Self.matchesKey(event, character: "d", keyCode: KeyCode.keyD),
+           handlers.shortcut?(.toggleDiff, event) == true {
+            return .handled
+        }
+
+        if supportedShortcuts.contains(.toggleDiffMode),
+           significant == [.command, .shift],
+           Self.matchesKey(event, character: "d", keyCode: KeyCode.keyD),
+           handlers.shortcut?(.toggleDiffMode, event) == true {
             return .handled
         }
 

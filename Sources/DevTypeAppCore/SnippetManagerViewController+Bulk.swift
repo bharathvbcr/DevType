@@ -147,7 +147,7 @@ extension SnippetManagerViewController {
         bulkMoveSelected(bulkOverflowButton)
     }
 
-    @objc private func confirmBulkMove(_ sender: NSMenuItem) {
+    @objc func confirmBulkMove(_ sender: NSMenuItem) {
         guard let destID = sender.representedObject as? UUID else { return }
         let selectedRows = tableView.selectedRowIndexes
         let selectedIDs = Set(selectedRows.compactMap { $0 < snippets.count ? snippets[$0].id : nil })

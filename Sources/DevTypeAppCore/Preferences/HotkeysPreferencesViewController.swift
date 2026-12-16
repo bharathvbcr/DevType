@@ -751,7 +751,13 @@ final class HotkeysPreferencesViewController: PreferencesPaneViewController {
             }
         }
         let text = "\(shortcut.displayString)  ·  \(kindTitle)  ·  \(detail)"
-        let label = makeRowLabel(in: tableView, column: tableColumn, text: text)
+        let label = makeRowLabel(
+            in: tableView,
+            column: tableColumn,
+            text: text,
+            style: .caption2,
+            family: .monospaced
+        )
         if isStale {
             label.textColor = DevTypeTheme.statusOrange
         }

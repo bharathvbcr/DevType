@@ -424,8 +424,14 @@ private final class GroupRowView: NSView {
         // swiftlint:enable no_raw_layer_cgcolor
     }
 
-    func configure(symbol: String, name: String, count: Int?, tint: NSColor, enabled: Bool) {
-        let loc = LocalizationManager.shared
+    func configure(
+        symbol: String,
+        name: String,
+        count: Int?,
+        tint: NSColor,
+        enabled: Bool,
+        accessibilityDescriptor: RowAccessibilityDescriptor
+    ) {
         let effective = enabled ? tint : DevTypeTheme.textTertiary
         currentChipTint = effective
         applyChipAppearance()
@@ -452,16 +458,7 @@ private final class GroupRowView: NSView {
         }
 
         // §5.1: one labelled element instead of two anonymous text fields.
-        var value = loc.s(enabled ? "ax.enabled" : "ax.disabled")
-        if let count { value += ", " + loc.s("ax.groupRow.count", count) }
-        dtApplyRowAccessibility(
-            RowAccessibilityDescriptor(
-                role: .row,
-                label: loc.s("ax.groupRow", name),
-                value: value,
-                help: loc.s("ax.groupRow.help")
-            )
-        )
+        dtApplyRowAccessibility(accessibilityDescriptor)
     }
 }
 private final class SidebarSectionHeaderView: NSView {
@@ -614,34 +611,50 @@ extension SnippetManagerViewController {
         case .section:
             break
         case .allSnippets:
+            let allTitle = loc.s("manager.group.all")
+            // Summed rather than flattened: this runs per outline row render, and the
+            // flattened array was allocated and discarded to produce one integer.
+            let allCount = groups.reduce(0) { $0 + $1.snippets.count }
             row.configure(
                 symbol: "square.stack.3d.up.fill",
-                name: loc.s("manager.group.all"),
-                // Summed rather than flattened: this runs per outline row render, and the
-                // flattened array was allocated and discarded to produce one integer.
-                count: groups.reduce(0) { $0 + $1.snippets.count },
+                name: allTitle,
+                count: allCount,
                 tint: DevTypeTheme.accent,
-                enabled: true
+                enabled: true,
+                accessibilityDescriptor: SnippetManagerAccessibilityCoordinator.SidebarRowSemantics.descriptor(
+                    for: .allSnippets(name: allTitle, count: allCount),
+                    localization: loc
+                )
             )
         case .pinned:
+            let pinnedTitle = loc.s("manager.sidebar.pinned")
             let pinnedCount = groups.reduce(0) { partial, group in
                 partial + group.snippets.reduce(0) { $0 + ($1.isPinned ? 1 : 0) }
             }
             row.configure(
                 symbol: "pin.fill",
-                name: loc.s("manager.sidebar.pinned"),
+                name: pinnedTitle,
                 count: pinnedCount,
                 tint: DevTypeTheme.accent,
-                enabled: true
+                enabled: true,
+                accessibilityDescriptor: SnippetManagerAccessibilityCoordinator.SidebarRowSemantics.descriptor(
+                    for: .pinned(name: pinnedTitle, count: pinnedCount),
+                    localization: loc
+                )
             )
         case .group(let id):
             if let group = groupTree.group(for: id) {
+                let subtreeCount = groupTree.totalSnippetCount(inSubtreeOf: group.id)
                 row.configure(
                     symbol: group.symbol,
                     name: group.name,
-                    count: groupTree.totalSnippetCount(inSubtreeOf: group.id),
+                    count: subtreeCount,
                     tint: DevTypeTheme.tint(forGroupColorHex: group.colorHex),
-                    enabled: group.enabled
+                    enabled: group.enabled,
+                    accessibilityDescriptor: SnippetManagerAccessibilityCoordinator.SidebarRowSemantics.descriptor(
+                        for: .group(name: group.name, count: subtreeCount, enabled: group.enabled),
+                        localization: loc
+                    )
                 )
             }
         case .tag(let name):
@@ -653,7 +666,11 @@ extension SnippetManagerViewController {
                 name: "#\(name)",
                 count: tagCount,
                 tint: DevTypeTheme.textSecondary,
-                enabled: true
+                enabled: true,
+                accessibilityDescriptor: SnippetManagerAccessibilityCoordinator.SidebarRowSemantics.descriptor(
+                    for: .tag(name: name, count: tagCount),
+                    localization: loc
+                )
             )
         }
         return row
@@ -679,27 +696,21 @@ extension SnippetManagerViewController {
             return
         }
         guard nextSelection != sidebarSelection else { return }
-        if inspectorController.hasUnsavedChanges, !flushPendingInspectorEditIfValid() {
-            let previousSelection = lastCommittedSidebarSelection
-            confirmDiscardInvalidInspectorDraft(
-                onProceed: { [weak self] in
-                    guard let self else { return }
-                    self.sidebarSelection = nextSelection
-                    self.lastCommittedSidebarSelection = nextSelection
-                    self.applyFilterAndReloadTable()
-                },
-                onCancel: { [weak self] in
-                    guard let self else { return }
-                    self.isSyncingGroupOutline = true
-                    self.selectSidebarRow(for: previousSelection)
-                    self.isSyncingGroupOutline = false
-                }
-            )
-            return
-        }
-        sidebarSelection = nextSelection
-        lastCommittedSidebarSelection = nextSelection
-        applyFilterAndReloadTable()
+        let previousSelection = lastCommittedSidebarSelection
+        guardInspectorDraftBeforeProceeding(
+            onProceed: { [weak self] in
+                guard let self else { return }
+                self.sidebarSelection = nextSelection
+                self.lastCommittedSidebarSelection = nextSelection
+                self.applyFilterAndReloadTable()
+            },
+            onCancel: { [weak self] in
+                guard let self else { return }
+                self.isSyncingGroupOutline = true
+                self.selectSidebarRow(for: previousSelection)
+                self.isSyncingGroupOutline = false
+            }
+        )
     }
 
     // MARK: Group drag-to-reparent / reorder & snippet drop onto sidebar
@@ -990,33 +1001,24 @@ extension SnippetManagerViewController {
             return snippets[row].id
         }()
 
-        if inspectorController.hasUnsavedChanges,
-           selectedSingleID != inspectorController.inspectedSnippetID,
-           !flushPendingInspectorEditIfValid() {
-            let previousSelection = lastCommittedTableSelection
-            confirmDiscardInvalidInspectorDraft(
-                onProceed: { [weak self] in
-                    guard let self else { return }
-                    self.lastCommittedTableSelection = nextSelection
-                    self.updateBulkBar()
-                    self.syncInspectorToSelection(reconcilingExternalReload: false)
-                    self.rebuildKeyViewLoop()
-                },
-                onCancel: { [weak self] in
-                    guard let self else { return }
-                    self.isRestoringSelectionForInspectorGuard = true
-                    self.tableView.selectRowIndexes(previousSelection, byExtendingSelection: false)
-                    self.isRestoringSelectionForInspectorGuard = false
-                    self.updateBulkBar()
-                }
-            )
-            return
-        }
-
-        lastCommittedTableSelection = nextSelection
-        updateBulkBar()
-        syncInspectorToSelection(reconcilingExternalReload: false)
-        rebuildKeyViewLoop()
+        let previousSelection = lastCommittedTableSelection
+        guardInspectorDraftBeforeProceeding(
+            skipIfInspectingSnippetID: selectedSingleID,
+            onProceed: { [weak self] in
+                guard let self else { return }
+                self.lastCommittedTableSelection = nextSelection
+                self.updateBulkBar()
+                self.syncInspectorToSelection(reconcilingExternalReload: false)
+                self.rebuildKeyViewLoop()
+            },
+            onCancel: { [weak self] in
+                guard let self else { return }
+                self.isRestoringSelectionForInspectorGuard = true
+                self.tableView.selectRowIndexes(previousSelection, byExtendingSelection: false)
+                self.isRestoringSelectionForInspectorGuard = false
+                self.updateBulkBar()
+            }
+        )
     }
 
     @objc private func toggleSnippetEnabled(_ sender: NSSwitch) {

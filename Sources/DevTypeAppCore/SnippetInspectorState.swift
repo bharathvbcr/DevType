@@ -217,6 +217,13 @@ enum SnippetInspectorValidator {
     }
 }
 
+/// How the Snippet Manager hosts `SnippetInspectorPaneController` for the current window width.
+enum SnippetInspectorPresentationMode: Equatable {
+    case hidden
+    case docked
+    case popover
+}
+
 /// Layout and persistence constants for the Snippet Manager inspector column.
 enum SnippetInspectorLayoutPolicy {
     static let defaultsKey = "DevType.SnippetManager.inspectorVisible"
@@ -239,6 +246,14 @@ enum SnippetInspectorLayoutPolicy {
 
     static func shouldShowInspector(userWantsVisible: Bool, windowWidth: CGFloat) -> Bool {
         userWantsVisible && windowWidth >= autoCollapseThreshold
+    }
+
+    static func presentationMode(
+        userWantsVisible: Bool,
+        windowWidth: CGFloat
+    ) -> SnippetInspectorPresentationMode {
+        guard userWantsVisible else { return .hidden }
+        return windowWidth >= autoCollapseThreshold ? .docked : .popover
     }
 
     static func defaultWindowWidth(visibleScreenWidth: CGFloat?) -> CGFloat {
