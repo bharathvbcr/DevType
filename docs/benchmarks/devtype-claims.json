@@ -1,9 +1,9 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "version": "1.6.1",
   "tag": "v1.6.1",
   "commit": "a24ac6e1628e3da2427a56f9b1947bc09b7a6fdb",
-  "generatedAt": "2026-12-15T19:17:57Z",
+  "generatedAt": "2026-12-16T01:37:07Z",
   "minMacOS": "14.0",
   "aiModelMinMacOS": "26.0",
   "capabilities": {
@@ -66,6 +66,196 @@
       ]
     }
   },
+  "measurementCoverage": {
+    "microbenchmarks": {
+      "measured": true,
+      "source": "Scripts/run-benchmarks.sh",
+      "notes": "Release-mode XCTest microbenchmarks recorded in benchmarks.metrics."
+    },
+    "endToEndExpansionLatency": {
+      "measured": false,
+      "source": null,
+      "notes": "Live cross-app HID expansion latency awaits a verified self-hosted macOS GUI runner release artifact."
+    },
+    "memoryRss": {
+      "measured": false,
+      "source": null,
+      "notes": "No verified resident memory (RSS) measurement is recorded in this contract."
+    },
+    "aiLatencyQuality": {
+      "measured": false,
+      "source": null,
+      "notes": "Live Apple Foundation Models latency and quality evaluations are not recorded in this contract."
+    },
+    "dictationLatency": {
+      "measured": false,
+      "source": null,
+      "notes": "No verified end-to-end voice dictation latency measurement is recorded in this contract."
+    }
+  },
+  "retiredClaimPatterns": [
+    {
+      "id": "unmeasured-microseconds",
+      "pattern": "\\bin microseconds\\b",
+      "flags": "i",
+      "domain": "microbenchmarks",
+      "reason": "Unmeasured latency claim; AIMarkdownStripper speedup is recorded in devtype-claims.json"
+    },
+    {
+      "id": "zero-dropped-keystrokes",
+      "pattern": "\\bzero dropped keystrokes\\b",
+      "flags": "i",
+      "domain": "endToEndExpansionLatency",
+      "reason": "Unmeasured absolute guarantee; describe bounded latency and buffering instead"
+    },
+    {
+      "id": "zero-heap-allocations",
+      "pattern": "\\bzero heap allocations\\b",
+      "flags": "i",
+      "domain": "memoryRss",
+      "reason": "Contradicted by AudioBufferPool.swift, which copies tap buffers into owned Data chunks"
+    },
+    {
+      "id": "lock-free-ring-buffer-pool",
+      "pattern": "lock-free ring buffer pool\\s*\\(`AudioBufferPool`\\)",
+      "flags": "i",
+      "domain": "capabilities",
+      "reason": "Contradicted by AudioBufferPool.swift synchronization"
+    },
+    {
+      "id": "instant-zero-clipboard-pollution",
+      "pattern": "Instant,\\s*zero clipboard pollution",
+      "flags": "i",
+      "domain": "endToEndExpansionLatency",
+      "reason": "Unmeasured 'Instant' claim; describe direct in-place AX replacement instead"
+    },
+    {
+      "id": "totable-local-transform",
+      "pattern": "`toTable`\\s+is available to the local transform",
+      "flags": "i",
+      "domain": "capabilities",
+      "reason": "Contradicted by AITransformKind.requiresModel: toTable requires the on-device AI model"
+    },
+    {
+      "id": "unqualified-1-57s-measured",
+      "pattern": "\\(1\\.57 s measured\\)",
+      "flags": "i",
+      "domain": "microbenchmarks",
+      "reason": "Unqualified synthetic test figure; specify the 1.5 s blocked-main test context"
+    },
+    {
+      "id": "retired-permission-diagnostics-menu",
+      "pattern": "\\bPermission Diagnostics\\b",
+      "flags": "i",
+      "domain": "capabilities",
+      "reason": "Retired menu item; use Status Menu -> Troubleshooting -> Diagnostics\u2026 or Permission Recovery\u2026"
+    },
+    {
+      "id": "retired-onboarding-verify-step",
+      "pattern": "(?:\u2192|->)\\s*Verify\\s*(?:\u2192|->)",
+      "flags": "i",
+      "domain": "capabilities",
+      "reason": "Retired 5-step onboarding flow; PermissionOnboardingController.Step has 4 steps without Verify"
+    },
+    {
+      "id": "retired-unnotarized-artifacts",
+      "pattern": "ad-hoc signed,\\s*unnotarized artifacts",
+      "flags": "i",
+      "domain": "packaging",
+      "reason": "Contradicted by .github/workflows/release.yml: official releases are Developer ID signed and Apple notarized"
+    },
+    {
+      "id": "retired-no-update-install",
+      "pattern": "DevType never downloads or installs an update",
+      "flags": "i",
+      "domain": "capabilities",
+      "reason": "Contradicted by UpdateFlow.swift: DevType supports user-confirmed, SHA-256 and notarization verified in-app updates"
+    },
+    {
+      "id": "retired-auto-update-off-default",
+      "pattern": "Automatic update checks are off by default",
+      "flags": "i",
+      "domain": "capabilities",
+      "reason": "Contradicted by UpdatePreferences.swift: automaticCheckEnabled defaults to true (opt-out)"
+    },
+    {
+      "id": "retired-opt-in-update-check",
+      "pattern": "\\bopt-in update check\\b",
+      "flags": "i",
+      "domain": "capabilities",
+      "reason": "Contradicted by UpdatePreferences.swift: automatic update checks are on by default (opt-out)"
+    },
+    {
+      "id": "unmeasured-low-latency",
+      "pattern": "\\b(?:ultra-)?low[- ]latency\\b",
+      "flags": "i",
+      "domain": "endToEndExpansionLatency",
+      "reason": "Unmeasured latency claim; end-to-end expansion and dictation latency are not yet measured in this contract"
+    },
+    {
+      "id": "unmeasured-zero-latency",
+      "pattern": "\\bzero[- ]latency\\b",
+      "flags": "i",
+      "domain": "dictationLatency",
+      "reason": "Unmeasured zero-latency claim; describe deterministic in-process execution instead"
+    },
+    {
+      "id": "unmeasured-instant-claim",
+      "pattern": "\\binstant (?:expand-on-match|expansion|offline availability|fuzzy search)\\b",
+      "flags": "i",
+      "domain": "endToEndExpansionLatency",
+      "reason": "Unmeasured 'instant' speed claim; describe the mechanism without unmeasured latency adjectives"
+    },
+    {
+      "id": "unmeasured-fast-native",
+      "pattern": "\\bfast,\\s*(?:lightweight,\\s*)?native\\b",
+      "flags": "i",
+      "domain": "endToEndExpansionLatency",
+      "reason": "Unmeasured speed/weight claim; describe DevType as a native macOS app without unmeasured speed adjectives"
+    },
+    {
+      "id": "unsourced-60-120ms",
+      "pattern": "~?\\s*60\\s*[-\u2013\u2014]\\s*120\\s*ms",
+      "flags": "i",
+      "domain": "endToEndExpansionLatency",
+      "reason": "Unsourced code comment figure (~60-120 ms), not a verified benchmark"
+    },
+    {
+      "id": "unmeasured-120-wpm",
+      "pattern": "\\b120\\+\\s*(?:wpm|words per minute)\\b",
+      "flags": "i",
+      "domain": "endToEndExpansionLatency",
+      "reason": "Unmeasured WPM throughput claim; DevType has no 120+ WPM throughput benchmark"
+    },
+    {
+      "id": "contradicted-neural-engine-selection",
+      "pattern": "\\bapple (?:silicon )?neural engine\\b|\\bon (?:the )?(?:apple )?neural engine\\b",
+      "flags": "i",
+      "domain": "aiLatencyQuality",
+      "reason": "macOS owns execution and hardware selection; DevType does not target or guarantee Apple Neural Engine execution"
+    },
+    {
+      "id": "contradicted-o1-lookup",
+      "pattern": "\\bO\\(1\\)\\s+lookup\\b",
+      "flags": "i",
+      "domain": "microbenchmarks",
+      "reason": "Contradicted by AbbreviationMatcher.swift and CHANGELOG.md: parameterized (up to 128) and regex (up to 32) triggers scan after literal misses"
+    },
+    {
+      "id": "unmeasured-sub-millisecond",
+      "pattern": "\\bsub-millisecond\\s+(?:expand|keyword|snippet)\\b",
+      "flags": "i",
+      "domain": "endToEndExpansionLatency",
+      "reason": "Unmeasured sub-millisecond expansion latency claim"
+    },
+    {
+      "id": "contradicted-100-percent-offline",
+      "pattern": "\\b100%\\s+offline\\b",
+      "flags": "i",
+      "domain": "capabilities",
+      "reason": "Contradicted by README.md: optional Gemini dictation uploads audio after consent and update checks contact GitHub"
+    }
+  ],
   "benchmarks": {
     "configuration": "release",
     "recordedDate": "2026-12-15",

@@ -71,20 +71,41 @@ RETIRED_DOC_CLAIMS: list[tuple[re.Pattern[str], str]] = [
 ]
 
 
-def load_parse_requires_model():
+def load_emitter_module():
     emitter_path = Path(__file__).resolve().parent / "emit-devtype-claims.py"
     spec = importlib.util.spec_from_file_location("emit_devtype_claims", emitter_path)
     if spec is None or spec.loader is None:
         raise RuntimeError(f"Unable to load {emitter_path}")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.parse_requires_model
+    return module
+
+
+def load_parse_requires_model():
+    return load_emitter_module().parse_requires_model
+
+
+def compile_retired_patterns(entries: list[dict]) -> list[tuple[re.Pattern[str], str]]:
+    compiled: list[tuple[re.Pattern[str], str]] = []
+    for entry in entries:
+        flags_str = entry.get("flags", "")
+        re_flags = 0
+        if "i" in flags_str:
+            re_flags |= re.IGNORECASE
+        if "m" in flags_str:
+            re_flags |= re.MULTILINE
+        compiled.append((re.compile(entry["pattern"], re_flags), entry["reason"]))
+    return compiled
 
 
 def validate_claims_schema(claims: dict, release_tag: str | None = None) -> list[str]:
+    emitter = load_emitter_module()
+    expected_schema = emitter.SCHEMA_VERSION
+    required_domains = emitter.REQUIRED_MEASUREMENT_DOMAINS
+
     errors: list[str] = []
-    if claims.get("schemaVersion") != 1:
-        errors.append(f"schemaVersion must be 1 (got {claims.get('schemaVersion')!r})")
+    if claims.get("schemaVersion") != expected_schema:
+        errors.append(f"schemaVersion must be {expected_schema} (got {claims.get('schemaVersion')!r})")
 
     version = claims.get("version")
     tag = claims.get("tag")
@@ -123,6 +144,54 @@ def validate_claims_schema(claims: dict, release_tag: str | None = None) -> list
                 errors.append("capabilities.modelTransformCount does not match modelTransforms length")
             if caps.get("totalTransforms") != len(local_t) + len(model_t):
                 errors.append("capabilities.totalTransforms does not match sum of transform counts")
+
+    coverage = claims.get("measurementCoverage")
+    if not isinstance(coverage, dict):
+        errors.append("measurementCoverage must be an object")
+    else:
+        for domain in required_domains:
+            entry = coverage.get(domain)
+            if not isinstance(entry, dict):
+                errors.append(f"measurementCoverage.{domain} must be an object")
+                continue
+            if not isinstance(entry.get("measured"), bool):
+                errors.append(f"measurementCoverage.{domain}.measured must be a boolean")
+            source = entry.get("source")
+            if source is not None and (not isinstance(source, str) or not source):
+                errors.append(f"measurementCoverage.{domain}.source must be a non-empty string or null")
+            if not isinstance(entry.get("notes"), str) or not entry["notes"].strip():
+                errors.append(f"measurementCoverage.{domain}.notes must be a non-empty string")
+
+    retired_patterns = claims.get("retiredClaimPatterns")
+    if not isinstance(retired_patterns, list) or not retired_patterns:
+        errors.append("retiredClaimPatterns must be a non-empty array")
+    else:
+        seen_ids: set[str] = set()
+        for idx, entry in enumerate(retired_patterns):
+            if not isinstance(entry, dict):
+                errors.append(f"retiredClaimPatterns[{idx}] must be an object")
+                continue
+            pat_id = entry.get("id")
+            pattern = entry.get("pattern")
+            flags = entry.get("flags", "")
+            reason = entry.get("reason")
+            if not isinstance(pat_id, str) or not pat_id.strip():
+                errors.append(f"retiredClaimPatterns[{idx}].id must be a non-empty string")
+            elif pat_id in seen_ids:
+                errors.append(f"retiredClaimPatterns contains duplicate id '{pat_id}'")
+            else:
+                seen_ids.add(pat_id)
+            if not isinstance(pattern, str) or not pattern:
+                errors.append(f"retiredClaimPatterns[{idx}].pattern must be a non-empty string")
+            else:
+                try:
+                    re.compile(pattern)
+                except re.error as exc:
+                    errors.append(f"retiredClaimPatterns[{idx}] invalid regex {pattern!r}: {exc}")
+            if not isinstance(flags, str) or any(ch not in "im" for ch in flags):
+                errors.append(f"retiredClaimPatterns[{idx}].flags must only contain 'i' or 'm' (got {flags!r})")
+            if not isinstance(reason, str) or not reason.strip():
+                errors.append(f"retiredClaimPatterns[{idx}].reason must be a non-empty string")
 
     benchmarks = claims.get("benchmarks")
     if not isinstance(benchmarks, dict):
@@ -201,31 +270,48 @@ def verify_capabilities_agreement(repo_root: Path, claims: dict) -> list[str]:
     return errors
 
 
-def verify_docs(repo_root: Path) -> list[str]:
+PUBLIC_DOC_PATHS: tuple[str, ...] = (
+    "README.md",
+    "CHANGELOG.md",
+    "docs/USER_GUIDE.md",
+    "docs/PERMISSIONS_GUIDE.md",
+    "docs/index.html",
+    "docs/BENCHMARKS.md",
+    "docs/ARCHITECTURE.md",
+    "docs/DEVELOPMENT.md",
+    "SECURITY.md",
+)
+
+
+def resolve_doc_patterns(claims: dict | None = None) -> list[tuple[re.Pattern[str], str]]:
+    if isinstance(claims, dict):
+        raw_patterns = claims.get("retiredClaimPatterns")
+        if isinstance(raw_patterns, list) and raw_patterns:
+            try:
+                return compile_retired_patterns(raw_patterns)
+            except (KeyError, TypeError, re.error):
+                pass
+    emitter = load_emitter_module()
+    return compile_retired_patterns(emitter.CANONICAL_RETIRED_CLAIM_PATTERNS)
+
+
+def verify_docs(repo_root: Path, claims: dict | None = None) -> list[str]:
     errors: list[str] = []
     doc_paths: list[Path] = []
-    for rel_doc in (
-        "docs/ARCHITECTURE.md",
-        "docs/DEVELOPMENT.md",
-        "SECURITY.md",
-        "docs/index.html",
-        "docs/USER_GUIDE.md",
-    ):
+    for rel_doc in PUBLIC_DOC_PATHS:
         doc_path = repo_root / rel_doc
         if doc_path.is_file():
             doc_paths.append(doc_path)
-    permissions = repo_root / "docs/PERMISSIONS_GUIDE.md"
-    if permissions.is_file():
-        doc_paths.append(permissions)
     releases_dir = repo_root / "docs/releases"
     if releases_dir.is_dir():
         doc_paths.extend(sorted(releases_dir.glob("*.md")))
 
+    patterns = resolve_doc_patterns(claims)
     for path in doc_paths:
         rel = path.relative_to(repo_root)
         text = path.read_text(encoding="utf-8")
         for lineno, line in enumerate(text.splitlines(), start=1):
-            for pattern, reason in RETIRED_DOC_CLAIMS:
+            for pattern, reason in patterns:
                 if pattern.search(line):
                     errors.append(f"{rel}:{lineno}: retired claim matched {pattern.pattern!r} ({reason})")
     return errors
@@ -251,7 +337,7 @@ def verify_repo(repo_root: Path, release_tag: str | None = None) -> list[str]:
     errors.extend(validate_claims_schema(claims, release_tag=release_tag))
     errors.extend(verify_requires_model_parity(repo_root, claims))
     errors.extend(verify_capabilities_agreement(repo_root, claims))
-    errors.extend(verify_docs(repo_root))
+    errors.extend(verify_docs(repo_root, claims=claims))
     return errors
 
 
