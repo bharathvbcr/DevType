@@ -379,4 +379,34 @@ final class AppStringKeyCoverageTests: XCTestCase {
             )
         }
     }
+
+    func testSnippetManagerAccessibilityCoordinatorKeysResolve() {
+        for key in [
+            "ax.sidebar.smartView",
+            "ax.sidebar.tag",
+            "ax.announce.inspector.shown",
+            "ax.announce.inspector.hidden",
+            "ax.announce.manager.mutationCommitted",
+            "ax.announce.manager.undone",
+            "ax.announce.manager.redone"
+        ] {
+            assertResolves(key, origin: "SnippetManagerAccessibilityCoordinator")
+        }
+
+        for formatKey in [
+            "ax.sidebar.smartView",
+            "ax.sidebar.tag",
+            "ax.announce.manager.mutationCommitted",
+            "ax.announce.manager.undone",
+            "ax.announce.manager.redone"
+        ] {
+            for (language, table) in tables {
+                guard let format = table[formatKey] else { continue }
+                XCTAssertTrue(
+                    format.contains("%@"),
+                    "\(formatKey) in \(language.rawValue) must include a %@ placeholder"
+                )
+            }
+        }
+    }
 }

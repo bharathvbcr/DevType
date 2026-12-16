@@ -2161,4 +2161,70 @@ final class SourceContractTests: XCTestCase {
         XCTAssertEqual(callers, ["SecretVaultFlow.swift"])
     }
 
+    /// Snippet Manager accessibility contracts: alert banners conform to `AccessibleAlertBanner`,
+    /// context menus fall back to `selectedRow`, inline inspector errors use `InlineValidationFeedback`,
+    /// and mutations/Undo/Redo/inspector toggles route through `SnippetManagerAccessibilityCoordinator`.
+    func testSnippetManagerAccessibilityContracts() throws {
+        let support = try source("Sources/DevTypeAppCore/AccessibilitySupport.swift")
+        XCTAssertTrue(support.contains("protocol AccessibleAlertBanner: NSView"))
+        XCTAssertTrue(support.contains("var focusableBannerControls: [NSView] { get }"))
+        XCTAssertTrue(support.contains("var bannerAnnouncementText: String? { get }"))
+
+        let health = try source("Sources/DevTypeAppCore/LibraryHealth.swift")
+        XCTAssertTrue(
+            health.contains("final class LibraryHealthBannerView: NSView, AccessibleAlertBanner"),
+            "LibraryHealthBannerView must conform to AccessibleAlertBanner."
+        )
+
+        let inspector = try source("Sources/DevTypeAppCore/SnippetInspectorPaneController.swift")
+        XCTAssertTrue(
+            inspector.contains("final class InspectorConflictBannerView: ThemedSurfaceView, AccessibleAlertBanner"),
+            "Inspector external conflict banner must conform to AccessibleAlertBanner."
+        )
+        XCTAssertTrue(
+            inspector.contains("InlineValidationFeedback("),
+            "SnippetInspectorPaneController must use InlineValidationFeedback instead of raw error label updates."
+        )
+        XCTAssertTrue(
+            inspector.contains("externalConflictBanner.focusableBannerControls"),
+            "SnippetInspectorPaneController.keyLoopControls must read focusableBannerControls from externalConflictBanner."
+        )
+
+        let groupActions = try source("Sources/DevTypeAppCore/SnippetManagerViewController+GroupActions.swift")
+        XCTAssertTrue(
+            groupActions.contains("groupOutline.clickedRow >= 0 ? groupOutline.clickedRow : groupOutline.selectedRow"),
+            "buildGroupContextMenu must fall back to selectedRow when clickedRow is -1."
+        )
+        XCTAssertTrue(
+            groupActions.contains("tableView.clickedRow >= 0 ? tableView.clickedRow : tableView.selectedRow"),
+            "buildSnippetContextMenu must fall back to selectedRow when clickedRow is -1."
+        )
+
+        let state = try source("Sources/DevTypeAppCore/SnippetManagerViewController+State.swift")
+        XCTAssertTrue(
+            state.contains("healthBanner.focusableBannerControls"),
+            "focusSections() must include healthBanner.focusableBannerControls."
+        )
+        XCTAssertTrue(
+            state.contains("accessibilityCoordinator.syncAlertBanner(healthBanner)"),
+            "applyHealth must route healthBanner announcements through SnippetManagerAccessibilityCoordinator."
+        )
+        XCTAssertTrue(
+            state.contains("accessibilityCoordinator.announceInspectorVisibilityChanged("),
+            "toggleInspector must announce visibility transitions through SnippetManagerAccessibilityCoordinator."
+        )
+
+        let mutation = try source("Sources/DevTypeAppCore/SnippetManagerViewController+Mutation.swift")
+        XCTAssertTrue(
+            mutation.contains("accessibilityCoordinator.announceMutation("),
+            "Committed mutations and Undo/Redo must announce through SnippetManagerAccessibilityCoordinator."
+        )
+
+        let table = try source("Sources/DevTypeAppCore/SnippetManagerViewController+Table.swift")
+        XCTAssertTrue(
+            table.contains("SnippetManagerAccessibilityCoordinator.SidebarRowSemantics.descriptor("),
+            "Sidebar rows must derive accessibility descriptors from SidebarRowSemantics."
+        )
+    }
+
 }

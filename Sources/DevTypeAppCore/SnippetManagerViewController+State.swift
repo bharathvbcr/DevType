@@ -90,6 +90,7 @@ extension SnippetManagerViewController {
     }
 
     func applyHealth(_ condition: LibraryCondition?) {
+        let wasHidden = healthBanner.isHidden
         healthBanner.apply(
             condition,
             onAction: { [weak self] in
@@ -100,6 +101,10 @@ extension SnippetManagerViewController {
                 LibraryHealthMonitor.shared.dismiss()
             }
         )
+        accessibilityCoordinator.syncAlertBanner(healthBanner)
+        if wasHidden != healthBanner.isHidden {
+            rebuildKeyViewLoop()
+        }
     }
 
     @objc func densityChanged() {
@@ -148,6 +153,7 @@ extension SnippetManagerViewController {
                 chain.append(button)
             }
         }
+        chain.append(contentsOf: healthBanner.focusableBannerControls)
         chain.append(tableView)
         if let cta = emptyState.focusableCTAButton {
             chain.append(cta)
@@ -535,7 +541,13 @@ extension SnippetManagerViewController {
     // MARK: - Inline Inspector State & Layout
 
     @objc func toggleInspector() {
+        let wasVisible = isInspectorCurrentlyVisible
         setInspectorUserPreference(!userWantsInspectorVisible)
+        if isInspectorCurrentlyVisible != wasVisible {
+            accessibilityCoordinator.announceInspectorVisibilityChanged(
+                isVisible: isInspectorCurrentlyVisible
+            )
+        }
     }
 
     func setInspectorUserPreference(_ visible: Bool) {

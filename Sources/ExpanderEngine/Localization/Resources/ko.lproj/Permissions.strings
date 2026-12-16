@@ -404,3 +404,12 @@
 "ax.editor.script.revoke" = "스크립트 승인 취소";
 "ax.editor.script.testRun" = "승인된 스크립트 매크로 테스트 실행";
 "ax.editor.script.testing" = "스크립트 매크로 테스트 실행 중";
+
+/* Snippet Manager Accessibility Coordinator */
+"ax.sidebar.smartView" = "스마트 보기: %@";
+"ax.sidebar.tag" = "태그 %@";
+"ax.announce.inspector.shown" = "인스펙터 표시됨";
+"ax.announce.inspector.hidden" = "인스펙터 숨김";
+"ax.announce.manager.mutationCommitted" = "%@ 완료됨";
+"ax.announce.manager.undone" = "%@ 실행 취소됨";
+"ax.announce.manager.redone" = "%@ 다시 실행됨";
