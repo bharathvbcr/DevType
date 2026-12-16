@@ -1830,8 +1830,10 @@ final class ModalSheetCoordinatorTests: XCTestCase {
                 source.contains(".keyboardPolicy ="),
                 "\(path) must declare its keyboard policy via ModalSheetKeyboardPolicy"
             )
+            // A panel either owns a KeyViewLoopCoordinator directly or (InlineSearchPanel since
+            // #414) inherits one from AccessiblePanelController through its WindowFocusManager.
             XCTAssertTrue(
-                source.contains("KeyViewLoopCoordinator()"),
+                source.contains("KeyViewLoopCoordinator()") || source.contains(": AccessiblePanelController"),
                 "\(path) must manage Tab traversal via KeyViewLoopCoordinator"
             )
             XCTAssertFalse(
@@ -1845,6 +1847,13 @@ final class ModalSheetCoordinatorTests: XCTestCase {
         }
 
         let inlineSearch = try SourceTree.text("Sources/DevTypeAppCore/InlineSearchPanel.swift")
+        if !inlineSearch.contains("KeyViewLoopCoordinator()") {
+            let panelBase = try SourceTree.text("Sources/DevTypeAppCore/AccessiblePanelController.swift")
+            XCTAssertTrue(panelBase.contains("var keyViewLoopCoordinator: KeyViewLoopCoordinator { focusManager.coordinator }"))
+            let focusManager = try SourceTree.text("Sources/DevTypeAppCore/WindowFocusManager.swift")
+            XCTAssertTrue(focusManager.contains("let coordinator = KeyViewLoopCoordinator()"))
+            XCTAssertTrue(inlineSearch.contains("override var keyViewLoopSections: [[NSView]]"))
+        }
         XCTAssertTrue(inlineSearch.contains("DTMakeKeyAndOrderFrontCatchingException(panel)"))
         XCTAssertTrue(inlineSearch.contains("setAccessibilityExpanded("))
         XCTAssertTrue(inlineSearch.contains("setAccessibilityRole(.menu)"))
