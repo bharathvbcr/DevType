@@ -227,6 +227,9 @@ final class SnippetEditorMarkdownTests: XCTestCase {
             backing: .buffered,
             defer: false
         )
+        // A programmatic NSWindow defaults to isReleasedWhenClosed = true: close() would release
+        // it once more than ARC expects, and the test's autorelease pool pop then crashes.
+        window.isReleasedWhenClosed = false
         controller.containerView.isHidden = false
         controller.containerView.frame = NSRect(x: 0, y: 0, width: 480, height: 360)
         window.contentView = controller.containerView
@@ -267,6 +270,9 @@ final class SnippetEditorMarkdownTests: XCTestCase {
             backing: .buffered,
             defer: false
         )
+        // A programmatic NSWindow defaults to isReleasedWhenClosed = true: close() would release
+        // it once more than ARC expects, and the test's autorelease pool pop then crashes.
+        window.isReleasedWhenClosed = false
         controller.containerView.isHidden = false
         controller.containerView.frame = NSRect(x: 0, y: 0, width: 480, height: 360)
         window.contentView = controller.containerView
