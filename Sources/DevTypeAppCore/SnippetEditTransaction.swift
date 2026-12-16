@@ -526,13 +526,13 @@ enum SnippetTriggerAuthoringValidator {
         requireWordBoundary: Bool,
         isRegexTrigger: Bool = false,
         delimiterModeOverride: ExpansionDelimiterMode? = nil,
-        groupID: UUID? = nil,
+        groupID: UUID?,
         enabled: Bool = true,
         excludingID: UUID?,
         groups: [SnippetGroup],
         detectionEnabled: Bool = SnippetStore.isConflictDetectionEnabled,
         isParameterizedTrigger: Bool = false,
-        ignoreGroupAffixes: Bool = false
+        ignoreGroupAffixes: Bool
     ) -> SnippetStore.TriggerConflict? {
         let candidate = SnippetModel(
             id: excludingID ?? UUID(),
@@ -560,7 +560,7 @@ enum SnippetTriggerAuthoringValidator {
         for candidate: SnippetModel,
         excludingID: UUID?,
         groups: [SnippetGroup],
-        groupID: UUID? = nil,
+        groupID: UUID?,
         detectionEnabled: Bool = SnippetStore.isConflictDetectionEnabled
     ) -> SnippetStore.TriggerConflict? {
         guard detectionEnabled else { return nil }
@@ -607,12 +607,6 @@ enum SnippetLibraryEdit {
                 }
             }
             guard locations.count == 1, let source = locations.first else { return nil }
-            guard SnippetTriggerAuthoringValidator.conflict(
-                for: snippet,
-                excludingID: existingID,
-                groups: original,
-                detectionEnabled: conflictDetectionEnabled
-            ) == nil else { return nil }
 
             let destinationIndex: Int
             if let chosenGroupID {
@@ -621,6 +615,14 @@ enum SnippetLibraryEdit {
             } else {
                 destinationIndex = source.0
             }
+
+            guard SnippetTriggerAuthoringValidator.conflict(
+                for: snippet,
+                excludingID: existingID,
+                groups: groups,
+                groupID: groups[destinationIndex].id,
+                detectionEnabled: conflictDetectionEnabled
+            ) == nil else { return nil }
 
             if destinationIndex == source.0 {
                 groups[source.0].snippets[source.1] = snippet
@@ -632,12 +634,6 @@ enum SnippetLibraryEdit {
         }
 
         guard !document.snippets.contains(where: { $0.id == snippet.id }) else { return nil }
-        guard SnippetTriggerAuthoringValidator.conflict(
-            for: snippet,
-            excludingID: nil,
-            groups: original,
-            detectionEnabled: conflictDetectionEnabled
-        ) == nil else { return nil }
 
         let destinationIndex: Int
         if let chosenGroupID {
@@ -654,6 +650,15 @@ enum SnippetLibraryEdit {
         } else {
             destinationIndex = 0
         }
+
+        guard SnippetTriggerAuthoringValidator.conflict(
+            for: snippet,
+            excludingID: nil,
+            groups: groups,
+            groupID: groups[destinationIndex].id,
+            detectionEnabled: conflictDetectionEnabled
+        ) == nil else { return nil }
+
         groups[destinationIndex].snippets.append(snippet)
         return SnippetDocument(groups: groups, secrets: document.secrets).transactionGroups
     }
