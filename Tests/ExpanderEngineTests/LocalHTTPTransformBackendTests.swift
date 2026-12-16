@@ -663,6 +663,92 @@ final class LocalHTTPTransformBackendTests: XCTestCase {
         XCTAssertEqual(avail5, .unavailable(.unsupportedOS))
     }
 
+    // MARK: - Diagnostics telemetry
+
+    func testRecordsTransformRunForStreamingAndNonStreamingLocalTransforms() async throws {
+        let session = makeStubSession()
+        defer { session.invalidateAndCancel() }
+        let backend = try makeBackend(endpoint: "http://127.0.0.1:11434/api/chat", session: session)
+
+        // 1. Streaming transform records TransformRun with non-nil TTFT and character counts.
+        LocalTransformStubURLProtocol.setHandler { _ in
+            .stream(
+                statusCode: 200,
+                chunks: [
+                    Data("{\"message\":{\"content\":\"Clean \"},\"done\":false}\n".utf8),
+                    Data("{\"message\":{\"content\":\"streamed text.\"},\"done\":true}\n".utf8)
+                ],
+                chunkDelayNanoseconds: 5_000_000
+            )
+        }
+
+        let streamInput = "clen stremd txt."
+        let streamStartedAt = Date()
+        let streamResult: Result<String, AITransformError> = await withCheckedContinuation { continuation in
+            _ = backend.transformStreaming(
+                kind: .proofread,
+                input: streamInput,
+                customInstructions: nil,
+                after: nil,
+                onPartial: { _ in },
+                completionQueue: .global(qos: .userInitiated)
+            ) { result in
+                continuation.resume(returning: result)
+            }
+        }
+        let streamOutput = try streamResult.get()
+        XCTAssertEqual(streamOutput, "Clean streamed text.")
+
+        let streamRun = try XCTUnwrap(
+            AIDiagnosticsStore.shared.recentTransformRuns().last { run in
+                run.kind == AITransformKind.proofread.rawValue
+                    && run.outcome == "success"
+                    && run.inputCharacters == streamInput.count
+                    && run.at >= streamStartedAt
+            },
+            "Streaming LocalHTTPTransformBackend run must be recorded in AIDiagnosticsStore"
+        )
+        XCTAssertNotNil(streamRun.timeToFirstTokenMilliseconds)
+        XCTAssertEqual(streamRun.generationCalls, 1)
+        XCTAssertEqual(streamRun.chunkCount, 1)
+        XCTAssertEqual(streamRun.outputCharacters, streamOutput.count)
+
+        // 2. Non-streaming transform records TransformRun with nil TTFT.
+        LocalTransformStubURLProtocol.setHandler { _ in
+            .stream(
+                statusCode: 200,
+                chunks: [
+                    Data("{\"message\":{\"content\":\"Clean non-streaming text.\"},\"done\":true}".utf8)
+                ],
+                chunkDelayNanoseconds: 0
+            )
+        }
+
+        let nonStreamInput = "clen non streming txt."
+        let nonStreamStartedAt = Date()
+        let nonStreamResult = await backend.transform(
+            kind: .rewrite,
+            input: nonStreamInput,
+            customInstructions: nil
+        )
+        let nonStreamOutput = try nonStreamResult.get()
+        XCTAssertEqual(nonStreamOutput, "Clean non-streaming text.")
+
+        let nonStreamRun = try XCTUnwrap(
+            AIDiagnosticsStore.shared.recentTransformRuns().last { run in
+                run.kind == AITransformKind.rewrite.rawValue
+                    && run.outcome == "success"
+                    && run.inputCharacters == nonStreamInput.count
+                    && run.at >= nonStreamStartedAt
+            },
+            "Non-streaming LocalHTTPTransformBackend run must be recorded in AIDiagnosticsStore"
+        )
+        XCTAssertNil(nonStreamRun.timeToFirstTokenMilliseconds)
+        XCTAssertEqual(nonStreamRun.generationCalls, 1)
+        XCTAssertEqual(nonStreamRun.chunkCount, 1)
+        XCTAssertEqual(nonStreamRun.outputCharacters, nonStreamOutput.count)
+    }
+
     private func runRouter(_ router: AITransformRouter, input: String) async throws -> String {
         try await withCheckedThrowingContinuation { continuation in
             _ = router.transform(

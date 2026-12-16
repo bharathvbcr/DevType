@@ -17,7 +17,7 @@ public struct SnippetSpeechRenderer: Sendable {
     /// Renders raw snippet content into natural, prosody-friendly spoken text.
     ///
     /// Order of operations:
-    /// 1. Resolve `%snippet:...%` references through `MacroParser.resolveNested` when `snippetLookup` is provided.
+    /// 1. Resolve `%snippet:...%` and `{{snippet:...}}` references through `NestedSnippetResolver` when `snippetLookup` is provided.
     /// 2. Render macro tokens without side effects through `SpeechMacroRenderer`.
     /// 3. Strip Markdown formatting and list bullet prefixes through `SpeechMarkdownRenderer` when `isMarkdownFormatted` is `true`.
     /// 4. Trim surrounding whitespace and newlines (returning `""` when nothing speakable remains).
@@ -27,13 +27,31 @@ public struct SnippetSpeechRenderer: Sendable {
         snippetLookup: ((String) -> String?)? = nil,
         now: Date = Date()
     ) -> String {
+        renderWithinLimits(
+            content: content,
+            isMarkdownFormatted: isMarkdownFormatted,
+            snippetLookup: snippetLookup,
+            now: now
+        ) ?? ""
+    }
+
+    /// `render(content:...)`, but `nil` when the resolved content exceeds the macro template
+    /// size or work limit (see `SpeechMacroRenderer.renderWithinLimits`).
+    public func renderWithinLimits(
+        content: String,
+        isMarkdownFormatted: Bool = false,
+        snippetLookup: ((String) -> String?)? = nil,
+        now: Date = Date()
+    ) -> String? {
         let resolved: String
         if let snippetLookup {
-            resolved = MacroParser.resolveNested(content, lookup: snippetLookup)
+            resolved = NestedSnippetResolver.resolve(content, lookup: snippetLookup)
         } else {
             resolved = content
         }
-        let macroRendered = macroRenderer.render(resolved, now: now)
+        guard let macroRendered = macroRenderer.renderWithinLimits(resolved, now: now) else {
+            return nil
+        }
         let speechText = isMarkdownFormatted
             ? markdownRenderer.render(macroRendered)
             : macroRendered

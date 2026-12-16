@@ -156,6 +156,12 @@ importer_count = importers_cfg.get("count")
 if importer_count != len(importer_formats):
     fail(f"docs/capabilities.json: importers.count ({importer_count}) != len(formats) ({len(importer_formats)})")
 
+exporters_cfg = manifest.get("exporters", {})
+exporter_formats = exporters_cfg.get("formats", [])
+exporter_count = exporters_cfg.get("count")
+if exporter_count != len(exporter_formats):
+    fail(f"docs/capabilities.json: exporters.count ({exporter_count}) != len(formats) ({len(exporter_formats)})")
+
 onboarding_cfg = manifest.get("onboardingSteps", {})
 onboarding_steps = onboarding_cfg.get("steps", [])
 onboarding_count = onboarding_cfg.get("count")
@@ -271,6 +277,22 @@ if importer_src is not None:
                 f"{src_importers} ({len(src_importers)}), docs/capabilities.json has {manifest_importers} ({len(manifest_importers)})"
             )
 
+exporter_src = read_text("Sources/DevTypeAppCore/LibraryExporter.swift")
+if exporter_src is not None:
+    body = extract_enum_body(exporter_src, "Choice")
+    if body is not None:
+        src_exporters: list[str] = []
+        for line in top_level_lines(body):
+            m = re.match(r"^\s*case\s+([A-Za-z_][A-Za-z0-9_]*)\b", line)
+            if m:
+                src_exporters.append(m.group(1))
+        manifest_exporters = [f["id"] for f in exporter_formats]
+        if src_exporters != manifest_exporters:
+            fail(
+                "LibraryExporter.Choice mismatch: Swift source has "
+                f"{src_exporters} ({len(src_exporters)}), docs/capabilities.json has {manifest_exporters} ({len(manifest_exporters)})"
+            )
+
 onboarding_src = read_text("Sources/DevTypeAppCore/PermissionOnboardingController.swift")
 if onboarding_src is not None:
     body = extract_enum_body(onboarding_src, "Step")
@@ -380,6 +402,7 @@ if release_yml is not None and signing_cfg:
 
 # 3. Validate documentation files against manifest
 importer_names = [f["name"] for f in importer_formats]
+exporter_names = [f["name"] for f in exporter_formats]
 tab_titles = [c["title"] for c in tab_cases]
 hotkey_titles = [h["title"] for h in hotkey_items]
 # A hotkey with no default binding (defaultShortcut null) has no key caps to document,
@@ -392,6 +415,9 @@ if readme is not None:
     for name in importer_names:
         if name not in readme:
             fail(f"README.md omits declared importer '{name}'")
+    for name in exporter_names:
+        if name not in readme:
+            fail(f"README.md omits declared exporter '{name}'")
     for shortcut in hotkey_shortcuts:
         if shortcut not in readme:
             fail(f"README.md omits declared global hotkey '{shortcut}'")
@@ -413,6 +439,9 @@ if user_guide is not None:
     for name in importer_names:
         if name not in user_guide:
             fail(f"docs/USER_GUIDE.md omits declared importer '{name}'")
+    for name in exporter_names:
+        if name not in user_guide:
+            fail(f"docs/USER_GUIDE.md omits declared exporter '{name}'")
     for shortcut in hotkey_shortcuts:
         if shortcut not in user_guide:
             fail(f"docs/USER_GUIDE.md omits declared global hotkey '{shortcut}'")
@@ -485,6 +514,9 @@ if support is not None:
     for name in importer_names:
         if name not in support:
             fail(f"SUPPORT.md omits declared importer '{name}'")
+    for name in exporter_names:
+        if name not in support:
+            fail(f"SUPPORT.md omits declared exporter '{name}'")
     if "Preferences → Snippets" not in support:
         fail("SUPPORT.md omits 'Preferences → Snippets' import/export path")
 
@@ -539,6 +571,18 @@ if index_html is not None:
         for name in importer_names:
             if f"<li>{name}</li>" not in list_html:
                 fail(f"docs/index.html Supported import sources omits '<li>{name}</li>'")
+    export_list_match = re.search(
+        r'<ul[^>]*aria-label="Supported export formats"[^>]*>(.*?)</ul>',
+        index_html,
+        re.DOTALL,
+    )
+    if not export_list_match:
+        fail("docs/index.html missing 'Supported export formats' list")
+    else:
+        export_list_html = export_list_match.group(1)
+        for name in exporter_names:
+            if f"<li>{name}</li>" not in export_list_html:
+                fail(f"docs/index.html Supported export formats omits '<li>{name}</li>'")
     for title in hotkey_titles:
         if title.lower() not in index_lower:
             fail(f"docs/index.html omits declared global hotkey title '{title}'")
@@ -618,6 +662,6 @@ if errors:
 print(
     f"ok: release docs verified against docs/capabilities.json "
     f"(v{version}, {tab_count} tabs, {hotkey_count} global hotkeys, {importer_count} importers, "
-    f"{onboarding_count} onboarding steps, {param_max_compiled} max parameterized triggers)"
+    f"{exporter_count} exporters, {onboarding_count} onboarding steps, {param_max_compiled} max parameterized triggers)"
 )
 PY

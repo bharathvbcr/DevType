@@ -11,6 +11,7 @@
 "ai.availability.notEnabled" = "시스템 설정에서 Apple Intelligence를 켜세요";
 "ai.availability.modelNotReady" = "온디바이스 모델을 다운로드 중이거나 아직 준비되지 않았습니다";
 "ai.availability.localServerUnreachable" = "로컬 LLM 서버에 연결할 수 없습니다 — localhost에서 Ollama 또는 LM Studio를 실행하세요";
+"ai.availability.localServerStillChecking" = "로컬 LLM 서버를 확인하는 중입니다 — 잠시 후 다시 시도하세요";
 "ai.availability.localEndpointInvalid" = "로컬 LLM 엔드포인트는 localhost, 127.0.0.1 또는 [::1]의 HTTP/HTTPS URL이어야 합니다";
 "ai.alert.disabled.title" = "AI 꺼짐";
 "ai.alert.disabled.message" = "환경설정 → AI에서 온디바이스 AI 변환을 켜세요.";

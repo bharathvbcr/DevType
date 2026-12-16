@@ -109,10 +109,12 @@ final class SpeechTriggersAppTests: XCTestCase {
         }
 
         private(set) var spokenSelections: [SelectionReader.Result] = []
+        var onSpeakSelection: ((SelectionReader.Result) -> Void)?
 
         func speak(selection: SelectionReader.Result) {
             spokenSelections.append(selection)
             speak(selection.text)
+            onSpeakSelection?(selection)
         }
 
         func togglePause() {
@@ -474,12 +476,14 @@ final class SpeechTriggersAppTests: XCTestCase {
     func testToggleSpeakSelectionRefusesConcealedSelectionAndShowsErrorToast() {
         let speech = MockSpeechPlaybackController()
         var shownToasts: [(message: String, symbol: String)] = []
+        let toastShown = expectation(description: "Concealed selection toast shown")
 
         let delegate = AppDelegate()
         delegate.speechController = speech
         delegate.speechAdmissionGate = SpeechSynthesisAdmissionGate(isSecureContext: { false })
         delegate.speakSelectionToastPresenter = { message, symbol in
             shownToasts.append((message: message, symbol: symbol))
+            toastShown.fulfill()
         }
         delegate.speakSelectionReader = { completion in
             completion(.selection(SelectionReader.Result(
@@ -493,6 +497,7 @@ final class SpeechTriggersAppTests: XCTestCase {
         }
 
         delegate.toggleSpeakSelection(nil)
+        wait(for: [toastShown], timeout: 2.0)
 
         XCTAssertTrue(speech.spokenTexts.isEmpty, "Concealed selection must never reach speechController.speak")
         XCTAssertEqual(shownToasts.count, 1)
@@ -506,6 +511,7 @@ final class SpeechTriggersAppTests: XCTestCase {
     func testRetryPaletteSpeechSelectionAfterFocusRefusesConcealedSelectionAndShowsErrorToast() {
         let speech = MockSpeechPlaybackController()
         var shownToasts: [(message: String, symbol: String)] = []
+        let toastShown = expectation(description: "Palette retry concealed selection toast shown")
         let sourceApp = NSRunningApplication.current
 
         let delegate = AppDelegate()
@@ -514,6 +520,7 @@ final class SpeechTriggersAppTests: XCTestCase {
         delegate.frontmostPIDProvider = { sourceApp.processIdentifier }
         delegate.speakSelectionToastPresenter = { message, symbol in
             shownToasts.append((message: message, symbol: symbol))
+            toastShown.fulfill()
         }
         delegate.speakSelectionReader = { completion in
             completion(.selection(SelectionReader.Result(
@@ -527,6 +534,7 @@ final class SpeechTriggersAppTests: XCTestCase {
         }
 
         delegate.retryPaletteSpeechSelectionAfterFocus(sourceApp: sourceApp)
+        wait(for: [toastShown], timeout: 2.0)
 
         XCTAssertTrue(speech.spokenTexts.isEmpty, "Concealed selection must never reach speechController.speak")
         XCTAssertEqual(shownToasts.count, 1)
@@ -540,12 +548,18 @@ final class SpeechTriggersAppTests: XCTestCase {
     func testRunPaletteSpeakSelectionRefusesConcealedAndAdmitsNonConcealedSelection() {
         let speech = MockSpeechPlaybackController()
         var shownToasts: [(message: String, symbol: String)] = []
+        let toastShown = expectation(description: "Concealed palette selection toast shown")
+        let spokeAllowed = expectation(description: "Allowed palette selection spoken")
 
         let delegate = AppDelegate()
         delegate.speechController = speech
         delegate.speechAdmissionGate = SpeechSynthesisAdmissionGate(isSecureContext: { false })
         delegate.speakSelectionToastPresenter = { message, symbol in
             shownToasts.append((message: message, symbol: symbol))
+            toastShown.fulfill()
+        }
+        speech.onSpeakSelection = { _ in
+            spokeAllowed.fulfill()
         }
 
         let concealed = SelectionReader.Result(
@@ -557,6 +571,7 @@ final class SpeechTriggersAppTests: XCTestCase {
             clipboardPrivacyMarkers: [.concealed]
         )
         delegate.runPaletteSpeakSelection(sourceApp: nil, selection: .selection(concealed))
+        wait(for: [toastShown], timeout: 2.0)
         XCTAssertTrue(speech.spokenTexts.isEmpty)
         XCTAssertEqual(shownToasts.count, 1)
         XCTAssertEqual(
@@ -573,6 +588,7 @@ final class SpeechTriggersAppTests: XCTestCase {
             clipboardPrivacyMarkers: [.transient]
         )
         delegate.runPaletteSpeakSelection(sourceApp: nil, selection: .selection(allowed))
+        wait(for: [spokeAllowed], timeout: 2.0)
         XCTAssertEqual(speech.spokenTexts, ["Normal selection text"])
         XCTAssertEqual(shownToasts.count, 1)
     }
@@ -757,14 +773,140 @@ final class SpeechTriggersAppTests: XCTestCase {
             clipboardPrivacyMarkers: [.transient]
         )
         delegate.speakSelectionReader = { completion in completion(.selection(allowed)) }
+
+        let firstSpoken = expectation(description: "Hotkey selection spoken")
+        speech.onSpeakSelection = { _ in firstSpoken.fulfill() }
         delegate.toggleSpeakSelection(nil)
+        wait(for: [firstSpoken], timeout: 2.0)
+
+        let secondSpoken = expectation(description: "Palette selection spoken")
+        speech.onSpeakSelection = { _ in secondSpoken.fulfill() }
         delegate.runPaletteSpeakSelection(sourceApp: nil, selection: .selection(allowed))
+        wait(for: [secondSpoken], timeout: 2.0)
 
         XCTAssertEqual(
             speech.spokenSelections,
             [allowed, allowed],
             "Hotkey and palette Speak Selection must pass the selection itself, so the coordinator's speak(selection:) re-checks its privacy markers"
         )
+    }
+
+    func testToggleSpeakSelectionAllowsClipboardFallbackAndCancelsStaleAsyncValidation() {
+        final class ValidationProbeState: @unchecked Sendable {
+            private let lock = UnfairLock()
+            private var invocationCount = 0
+            private var offMainFlags: [Bool] = []
+            let firstEntered = DispatchSemaphore(value: 0)
+            let releaseFirst = DispatchSemaphore(value: 0)
+            let firstFinished = DispatchSemaphore(value: 0)
+
+            func recordAndGetInvocation(isOffMain: Bool) -> Int {
+                lock.withLock {
+                    invocationCount += 1
+                    offMainFlags.append(isOffMain)
+                    return invocationCount
+                }
+            }
+
+            var allInvocationsOffMain: Bool {
+                lock.withLock { !offMainFlags.isEmpty && offMainFlags.allSatisfy { $0 } }
+            }
+        }
+
+        let probe = ValidationProbeState()
+        let speech = MockSpeechPlaybackController()
+        var shownToasts: [(message: String, symbol: String)] = []
+
+        let delegate = AppDelegate()
+        delegate.speechController = speech
+        delegate.speakSelectionToastPresenter = { message, symbol in
+            shownToasts.append((message: message, symbol: symbol))
+        }
+        delegate.speechAdmissionGate = SpeechSynthesisAdmissionGate(
+            isSecureContext: {
+                let invocation = probe.recordAndGetInvocation(isOffMain: !Thread.isMainThread)
+                if invocation == 1 {
+                    probe.firstEntered.signal()
+                    _ = probe.releaseFirst.wait(timeout: .now() + 2.0)
+                    probe.firstFinished.signal()
+                }
+                return SpeechSynthesisAdmissionGate.isLiveSecureContext(
+                    secureEventInputEnabled: { false },
+                    focusedElementSecure: {
+                        AXContextChecker.isFocusedElementSecureForSpeechPolicy(
+                            axTrusted: true,
+                            focusedElementAvailable: true,
+                            role: "AXTextArea",
+                            subrole: nil
+                        )
+                    }
+                )
+            }
+        )
+
+        let staleSelection = SelectionReader.Result(
+            text: "Stale clipboard fallback",
+            bundleID: "com.example.custom",
+            isWeakAX: true,
+            source: .clipboard,
+            via: .clipboardCopy,
+            clipboardPrivacyMarkers: [.transient]
+        )
+        let latestSelection = SelectionReader.Result(
+            text: "Latest clipboard fallback",
+            bundleID: "com.example.custom",
+            isWeakAX: true,
+            source: .clipboard,
+            via: .clipboardCopy,
+            clipboardPrivacyMarkers: [.transient]
+        )
+
+        var currentSelection = staleSelection
+        delegate.speakSelectionReader = { completion in
+            completion(.selection(currentSelection))
+        }
+
+        // First trigger enters off-main gate validation and pauses there.
+        delegate.toggleSpeakSelection(nil)
+        XCTAssertEqual(
+            probe.firstEntered.wait(timeout: .now() + 2.0),
+            .success,
+            "First gate validation should run asynchronously off the main thread"
+        )
+
+        // Second trigger advances speechSelectionGeneration while the first validation is still in flight.
+        let latestSpoken = expectation(description: "Latest clipboard fallback selection spoken")
+        speech.onSpeakSelection = { selection in
+            if selection == latestSelection {
+                latestSpoken.fulfill()
+            }
+        }
+        currentSelection = latestSelection
+        delegate.toggleSpeakSelection(nil)
+        wait(for: [latestSpoken], timeout: 2.0)
+
+        // Release the stale validation and drain the main queue so its completion block executes.
+        probe.releaseFirst.signal()
+        XCTAssertEqual(probe.firstFinished.wait(timeout: .now() + 2.0), .success)
+
+        let mainDrained = expectation(description: "Main queue drained after stale validation")
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.05) {
+            DispatchQueue.main.async {
+                mainDrained.fulfill()
+            }
+        }
+        wait(for: [mainDrained], timeout: 2.0)
+
+        XCTAssertTrue(
+            probe.allInvocationsOffMain,
+            "Speech selection gate validation must execute off the main thread"
+        )
+        XCTAssertEqual(
+            speech.spokenSelections,
+            [latestSelection],
+            "Stale validation result must be discarded while the latest clipboard fallback selection plays"
+        )
+        XCTAssertTrue(shownToasts.isEmpty)
     }
 
     // MARK: - Pause / Resume Speech Hotkey, Menu, Catalog, and Preferences

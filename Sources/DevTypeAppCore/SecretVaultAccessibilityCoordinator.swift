@@ -237,6 +237,42 @@ final class SecretVaultAccessibilityCoordinator: ToastAnnouncementObserver {
 
     // MARK: - Focus Restoration
 
+    /// Weakly captures a triggering control (and its host window) before an asynchronous vault or
+    /// biometric operation disables or temporarily displaces focus, so completion can restore focus
+    /// cleanly without retaining AppKit objects.
+    final class FocusCheckpoint {
+        private weak var coordinator: SecretVaultAccessibilityCoordinator?
+        private weak var targetView: NSView?
+        private weak var hostWindow: NSWindow?
+
+        fileprivate init(
+            coordinator: SecretVaultAccessibilityCoordinator,
+            target: NSView
+        ) {
+            self.coordinator = coordinator
+            self.targetView = target
+            self.hostWindow = target.window
+        }
+
+        /// Restores keyboard/VoiceOver focus to the captured control when `shouldRestore` is `true`
+        /// and the control is still attached, visible, and enabled.
+        @discardableResult
+        func restore(if shouldRestore: Bool = true) -> Bool {
+            guard shouldRestore else { return false }
+            guard let coordinator, let targetView else { return false }
+            if let hostWindow, targetView.window !== hostWindow {
+                return false
+            }
+            return coordinator.restoreFocus(to: targetView)
+        }
+    }
+
+    /// Captures a weak focus checkpoint for `control` before an asynchronous biometric or vault
+    /// operation begins.
+    func captureFocusCheckpoint(for control: NSView) -> FocusCheckpoint {
+        FocusCheckpoint(coordinator: self, target: control)
+    }
+
     /// Restores keyboard/VoiceOver first responder to `view` when it is visible and enabled in its
     /// window.
     @discardableResult

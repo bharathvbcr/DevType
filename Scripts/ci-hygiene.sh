@@ -85,7 +85,7 @@ done
 echo "==> Release, installer, and publication fixtures"
 ./Scripts/ci-release-fixtures.sh
 
-echo "==> Doc claims and capability contract"
+echo "==> Doc claims, benchmark CI parity, and capability contract"
 python3 "${ROOT}/Scripts/verify-doc-claims.py"
 echo "==> Release documentation and capability manifest"
 ./Scripts/verify-release-docs.sh

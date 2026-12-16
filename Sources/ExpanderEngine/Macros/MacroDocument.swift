@@ -107,6 +107,56 @@ struct MacroDocument {
         !literals.contains { NSIntersectionRange($0, range).length > 0 }
     }
 
+    /// Compiles Mustache tags (when `resolveMustache` is true) and evaluates all pending
+    /// operations innermost-first under `maximumWork`, preserving literal provenance.
+    mutating func evaluate(
+        using evaluator: some MustacheTagEvaluator,
+        resolveMustache: Bool = true
+    ) {
+        if resolveMustache, failure == nil {
+            compileMustacheTags()
+        }
+        var work = 0
+        while failure == nil, !operations.isEmpty {
+            guard length <= Self.maximumWork - work else {
+                failure = .workLimit
+                break
+            }
+            work += length
+            guard let index = operations.indices.min(by: { left, right in
+                let a = operations[left], b = operations[right]
+                if a.range.length != b.range.length { return a.range.length < b.range.length }
+                if a.range.location != b.range.location { return a.range.location > b.range.location }
+                if case .tag = a.kind, case .transform = b.kind { return true }
+                return false
+            }) else { break }
+            let operation = operations.remove(at: index)
+            switch operation.kind {
+            case .transform(let transform):
+                let body = slice(operation.range).transformed(transform, locale: evaluator.locale)
+                replace(operation.range, with: body, mapsInteriorCursors: true)
+            case .tag:
+                let bodyRange = NSRange(location: operation.range.location + 2, length: operation.range.length - 4)
+                let body = (text as NSString).substring(with: bodyRange)
+                let name = MustacheTagParser.commandName(in: body)
+                guard isSource(NSRange(location: bodyRange.location, length: name.utf16.count)) else { continue }
+                let tag = MustacheTagParser.parse(
+                    body: body,
+                    bodyRange: bodyRange,
+                    captureNames: evaluator.captureNames
+                )
+                switch evaluator.evaluate(tag, in: self, occurrence: operation.occurrence) {
+                case .unchanged:
+                    break
+                case .replace(let replacement, let mapsInteriorCursors):
+                    replace(operation.range, with: replacement, mapsInteriorCursors: mapsInteriorCursors)
+                case .fail(let reason):
+                    failure = reason
+                }
+            }
+        }
+    }
+
     func slice(_ range: NSRange) -> MacroDocument {
         var result = MacroDocument((text as NSString).substring(with: range))
         let end = range.location + range.length

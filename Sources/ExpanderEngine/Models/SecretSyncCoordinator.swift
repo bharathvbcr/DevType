@@ -314,8 +314,10 @@ public final class SecretSyncCoordinator {
         in packageURL: URL,
         passphrase: String,
         secretStore: SecretStore? = nil,
+        iterations: Int? = nil,
         completion: @escaping (Result<SecretSyncVault.ReconciliationResult, Error>) -> Void
     ) {
+        let resolvedIterations = iterations ?? self.iterations
         cancelPendingDebouncedPush()
         syncQueue.async { [weak self] in
             guard let self else { return }
@@ -327,7 +329,7 @@ public final class SecretSyncCoordinator {
                     passphrase: passphrase,
                     snippetStore: self.store,
                     secretStore: secretStore,
-                    iterations: self.iterations,
+                    iterations: resolvedIterations,
                     now: self.nowProvider(),
                     additionalTombstones: tombstones
                 )
@@ -349,8 +351,10 @@ public final class SecretSyncCoordinator {
         in packageURL: URL,
         passphrase: String,
         secretStore: SecretStore? = nil,
+        iterations: Int? = nil,
         completion: @escaping (Result<SecretSyncVault.ReconciliationResult, Error>) -> Void
     ) {
+        let resolvedIterations = iterations ?? self.iterations
         cancelPendingDebouncedPush()
         syncQueue.async { [weak self] in
             guard let self else { return }
@@ -362,7 +366,7 @@ public final class SecretSyncCoordinator {
                     passphrase: passphrase,
                     snippetStore: self.store,
                     secretStore: secretStore,
-                    iterations: self.iterations,
+                    iterations: resolvedIterations,
                     now: self.nowProvider(),
                     additionalTombstones: tombstones
                 )
@@ -420,14 +424,16 @@ public final class SecretSyncCoordinator {
 
     public func disableSync(
         in packageURL: URL,
+        secretStore: SecretStore? = nil,
         completion: @escaping (Result<Void, Error>) -> Void
     ) {
+        let resolvedSecretStore = secretStore ?? store.secretStore
         cancelPendingDebouncedPush()
         syncQueue.async { [weak self] in
             guard let self else { return }
             self.publishState(.syncing)
             let outcome = Result<Void, Error> {
-                try SecretSyncVault.disableSync(in: packageURL)
+                try SecretSyncVault.disableSync(in: packageURL, secretStore: resolvedSecretStore)
             }
             switch outcome {
             case .success:

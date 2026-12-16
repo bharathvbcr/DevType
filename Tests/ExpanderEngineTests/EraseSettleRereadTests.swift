@@ -2,6 +2,7 @@ import CoreGraphics
 import SourceTreeTestSupport
 import XCTest
 @testable import ExpanderEngine
+@testable import InjectionTestSupport
 
 /// After the backspaces are all sent, a refusal means the user has lost the trigger *and* gets no
 /// expansion. WebKit makes three readings in that window that are not verdicts: focus momentarily

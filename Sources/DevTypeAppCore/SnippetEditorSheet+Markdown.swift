@@ -73,27 +73,19 @@ extension SnippetEditorController {
         return button
     }
 
-    /// Read-only styled text view pinned over the composer scroll area when `Preview` is active.
-    func makeMarkdownPreviewScroll() -> NSScrollView {
-        let (scroll, _) = FormMultilineTextView.makeScrollableEditor(
-            textView: markdownPreviewView,
-            accessibilityLabel: loc.s("ax.editor.markdownPreview"),
-            initialText: "",
-            isEditable: false,
-            isRichText: true,
-            fontStyle: .callout,
-            textContainerInset: NSSize(width: 6, height: 6),
-            initialContainerWidth: 400,
-            delegate: self
-        )
-        scroll.isHidden = true
-        markdownPreviewView.drawsBackground = false
-        return scroll
+    /// Configures accessibility metadata for the sandboxed `WKWebView` Markdown preview container.
+    func configureMarkdownPreview() {
+        markdownPreviewController.configureAccessibility(label: loc.s("ax.editor.markdownPreview"))
     }
 
-    func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
-        guard textView === markdownPreviewView else { return false }
-        return !MarkdownLinkPolicy.isAllowed(link: link)
+    var isDarkPreviewAppearance: Bool {
+        (isViewLoaded ? view.effectiveAppearance : NSAppearance.currentDrawing()).dtIsDark
+    }
+
+    func tearDownMarkdownPreview() {
+        previewRefreshWorkItem?.cancel()
+        previewRefreshWorkItem = nil
+        markdownPreviewController.tearDown()
     }
 
     func updateMarkdownBarVisibility() {
@@ -101,9 +93,13 @@ extension SnippetEditorController {
         markdownBar?.isHidden = !showMarkdown
         markdownBarRule?.isHidden = !showMarkdown
         markdownBarHeightConstraint?.constant = showMarkdown ? max(28, ThemeEngine.shared.snapshot.scaled(28)) : 0
-        if !showMarkdown, isMarkdownPreviewActive {
-            isMarkdownPreviewActive = false
-            applyMarkdownPreviewVisibility()
+        if !showMarkdown {
+            if isMarkdownPreviewActive {
+                isMarkdownPreviewActive = false
+                applyMarkdownPreviewVisibility()
+            } else {
+                markdownPreviewController.tearDown()
+            }
         }
         if isViewLoaded { view.layoutSubtreeIfNeeded() }
         rebuildKeyViewLoop()
@@ -112,10 +108,12 @@ extension SnippetEditorController {
     func applyMarkdownPreviewVisibility() {
         let showPreview = isMarkdownPreviewActive && !(plainChip?.isOn ?? true)
         markdownPreviewToggle?.isOn = showPreview
-        markdownPreviewScroll?.isHidden = !showPreview
+        markdownPreviewView.isHidden = !showPreview
         replacementScroll?.isHidden = showPreview
         if showPreview {
             refreshPreview()
+        } else if plainChip?.isOn ?? true {
+            markdownPreviewController.tearDown()
         }
         rebuildKeyViewLoop()
     }

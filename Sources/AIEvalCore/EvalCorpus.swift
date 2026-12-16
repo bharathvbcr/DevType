@@ -1,7 +1,7 @@
 import ExpanderEngine
 import Foundation
 
-/// Versioned evaluation corpus loaded from `corpus.v1.json` or an explicit file path.
+/// Versioned evaluation corpus loaded from `corpus.v2.json` (or `corpus.v1.json`) or an explicit file path.
 public struct EvalCorpus: Codable, Equatable, Sendable {
     public let schemaVersion: Int
     public let corpusVersion: String
@@ -44,16 +44,22 @@ public struct EvalCorpus: Codable, Equatable, Sendable {
         .gitCommitMessage
     ]
 
-    /// Loads the versioned corpus bundled with `AIEvalCore`.
+    /// Minimum stratified cases required per model-backed kind for schema v2+ corpora.
+    public static let minimumCasesPerKindV2 = 5
+
+    /// Loads the versioned corpus bundled with `AIEvalCore` (defaults to `corpus.v2.json`).
     public static func loadBundledDefault() throws -> EvalCorpus {
-        guard let url = Bundle.module.url(
-            forResource: "corpus.v1",
-            withExtension: "json",
-            subdirectory: "Resources"
-        ) ?? Bundle.module.url(forResource: "corpus.v1", withExtension: "json") else {
-            throw EvalCorpusError.missingBundledCorpus
+        let candidates = ["corpus.v2", "corpus.v1"]
+        for name in candidates {
+            if let url = Bundle.module.url(
+                forResource: name,
+                withExtension: "json",
+                subdirectory: "Resources"
+            ) ?? Bundle.module.url(forResource: name, withExtension: "json") {
+                return try load(from: url)
+            }
         }
-        return try load(from: url)
+        throw EvalCorpusError.missingBundledCorpus
     }
 
     /// Loads and decodes a corpus JSON file from disk.
@@ -63,9 +69,12 @@ public struct EvalCorpus: Codable, Equatable, Sendable {
         return try decoder.decode(EvalCorpus.self, from: data)
     }
 
-    /// Validates schema version, unique IDs, non-empty inputs, and 23-kind coverage.
-    public func validate(requireAllKinds: Bool = true) throws {
-        guard schemaVersion == 1 else {
+    /// Validates schema version, unique IDs, non-empty inputs, 23-kind coverage, and v2 stratification counts.
+    public func validate(
+        requireAllKinds: Bool = true,
+        minimumCasesPerKind: Int? = nil
+    ) throws {
+        guard schemaVersion == 1 || schemaVersion == 2 else {
             throw EvalCorpusError.unsupportedSchemaVersion(schemaVersion)
         }
         guard !cases.isEmpty else {
@@ -74,6 +83,7 @@ public struct EvalCorpus: Codable, Equatable, Sendable {
 
         var seenIDs = Set<String>()
         var coveredKinds = Set<AITransformKind>()
+        var countsByKind: [AITransformKind: Int] = [:]
 
         for item in cases {
             guard !item.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -85,11 +95,20 @@ public struct EvalCorpus: Codable, Equatable, Sendable {
             guard let kind = item.transformKind else {
                 throw EvalCorpusError.unknownTransformKind(caseID: item.id, rawKind: item.kind)
             }
-            guard kind.requiresModel, kind != .custom else {
+            guard kind.requiresModel else {
                 throw EvalCorpusError.invalidCase(
                     id: item.id,
-                    reason: "kind '\(item.kind)' is not a built-in model-backed transform"
+                    reason: "kind '\(item.kind)' is not a model-backed transform"
                 )
+            }
+            if kind == .custom {
+                guard let rawInstructions = item.customInstructions,
+                      AIActionSelection.normalized(rawInstructions) != nil else {
+                    throw EvalCorpusError.invalidCase(
+                        id: item.id,
+                        reason: "custom case must declare non-empty customInstructions"
+                    )
+                }
             }
             guard !item.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw EvalCorpusError.invalidCase(id: item.id, reason: "input is empty")
@@ -107,6 +126,7 @@ public struct EvalCorpus: Codable, Equatable, Sendable {
                 )
             }
             coveredKinds.insert(kind)
+            countsByKind[kind, default: 0] += 1
         }
 
         if requireAllKinds {
@@ -114,6 +134,16 @@ public struct EvalCorpus: Codable, Equatable, Sendable {
             let missing = expected.subtracting(coveredKinds).map(\.rawValue).sorted()
             if !missing.isEmpty {
                 throw EvalCorpusError.missingTransformKinds(missing)
+            }
+            let minRequired = minimumCasesPerKind ?? (schemaVersion >= 2 ? Self.minimumCasesPerKindV2 : 1)
+            if minRequired > 1 {
+                let undercovered = Self.allModelBackedKinds
+                    .filter { (countsByKind[$0] ?? 0) < minRequired }
+                    .map { "\($0.rawValue) (\(countsByKind[$0] ?? 0)/\(minRequired))" }
+                    .sorted()
+                if !undercovered.isEmpty {
+                    throw EvalCorpusError.insufficientCasesPerKind(undercovered)
+                }
             }
         }
     }
@@ -128,23 +158,29 @@ public struct EvalCorpus: Codable, Equatable, Sendable {
 public struct EvalCase: Codable, Equatable, Sendable {
     public let id: String
     public let kind: String
+    public let stratum: String?
     public let title: String
     public let input: String
+    public let customInstructions: String?
     public let expected: DeterministicExpectations
     public let judgeCriteria: JudgeExpectations?
 
     public init(
         id: String,
         kind: String,
+        stratum: String? = nil,
         title: String,
         input: String,
+        customInstructions: String? = nil,
         expected: DeterministicExpectations,
         judgeCriteria: JudgeExpectations? = nil
     ) {
         self.id = id
         self.kind = kind
+        self.stratum = stratum
         self.title = title
         self.input = input
+        self.customInstructions = customInstructions
         self.expected = expected
         self.judgeCriteria = judgeCriteria
     }
@@ -251,11 +287,12 @@ public enum EvalCorpusError: Error, LocalizedError, Equatable, Sendable {
     case unknownTransformKind(caseID: String, rawKind: String)
     case invalidCase(id: String, reason: String)
     case missingTransformKinds([String])
+    case insufficientCasesPerKind([String])
 
     public var errorDescription: String? {
         switch self {
         case .missingBundledCorpus:
-            return "Bundled corpus.v1.json resource not found in AIEvalCore."
+            return "Bundled corpus.v2.json resource not found in AIEvalCore."
         case .unsupportedSchemaVersion(let version):
             return "Unsupported corpus schemaVersion: \(version)."
         case .emptyCorpus:
@@ -268,6 +305,8 @@ public enum EvalCorpusError: Error, LocalizedError, Equatable, Sendable {
             return "Invalid evaluation case '\(id)': \(reason)."
         case .missingTransformKinds(let missing):
             return "Corpus is missing built-in model-backed kinds: \(missing.joined(separator: ", "))."
+        case .insufficientCasesPerKind(let undercovered):
+            return "Corpus has too few stratified cases for kinds: \(undercovered.joined(separator: ", "))."
         }
     }
 }

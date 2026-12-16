@@ -432,7 +432,7 @@ final class AdvancedPreferencesViewController: PreferencesPaneViewController {
         reload()
     }
 
-    @objc func copyAdvancedDiagnostics() {
+    @objc private func copyAdvancedDiagnostics() {
         let didWrite = DiagnosticReport.copyToPasteboard(advancedReadout.stringValue)
         let presentation = AdvancedDiagnosticsCopyPresentation.resolve(didWrite: didWrite)
         setMaintenanceStatus(

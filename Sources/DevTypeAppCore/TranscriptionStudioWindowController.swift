@@ -893,9 +893,7 @@ final class TranscriptionStudioWindowController: AccessibleWindowController {
     func showAndActivate() {
         guard let window else { return }
         populateProviderSelector()
-        rebuildKeyViewLoop()
-        WindowOrdering.makeKeyAndOrderFront(window, context: "TranscriptionStudio")
-        focusInitialControl()
+        orderFrontAndFocus(context: "TranscriptionStudio")
         NSApp.activate(ignoringOtherApps: true)
     }
 

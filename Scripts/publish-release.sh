@@ -26,12 +26,32 @@ LOCAL_DMG="$(sed -n 's/^dmg_path=//p' <<<"${SELECTION}")"
 EXPECTED_DMG="DevType-${TAG#v}.dmg"
 EXPECTED_CHECKSUM="${EXPECTED_DMG}.sha256"
 EXPECTED_CLAIMS="devtype-claims.json"
+EXPECTED_CLAIMS_CHECKSUM="${EXPECTED_CLAIMS}.sha256"
+EXPECTED_CAPABILITIES="devtype-capabilities.json"
+EXPECTED_CAPABILITIES_CHECKSUM="${EXPECTED_CAPABILITIES}.sha256"
+EXPECTED_BENCHMARK_REPORT="benchmark-report.json"
+EXPECTED_BENCHMARK_REPORT_CHECKSUM="${EXPECTED_BENCHMARK_REPORT}.sha256"
 EXPECTED_BENCHMARK="macos-text-replacement-baseline.json"
 EXPECTED_RESOURCE_SOAK="resource-soak-report.json"
-LOCAL_CHECKSUM="$(dirname "${LOCAL_DMG}")/${EXPECTED_CHECKSUM}"
-LOCAL_CLAIMS="${ROOT}/docs/benchmarks/${EXPECTED_CLAIMS}"
-LOCAL_BENCHMARK="$(dirname "${LOCAL_DMG}")/${EXPECTED_BENCHMARK}"
-LOCAL_RESOURCE_SOAK="$(dirname "${LOCAL_DMG}")/${EXPECTED_RESOURCE_SOAK}"
+EXPECTED_AI_EVAL_SCORECARD="ai-eval-scorecard.json"
+DIST_DIR="$(dirname "${LOCAL_DMG}")"
+LOCAL_CHECKSUM="${DIST_DIR}/${EXPECTED_CHECKSUM}"
+SOURCE_CLAIMS="${ROOT}/docs/benchmarks/${EXPECTED_CLAIMS}"
+SOURCE_CAPABILITIES="${ROOT}/docs/capabilities.json"
+LOCAL_CLAIMS="${DIST_DIR}/${EXPECTED_CLAIMS}"
+LOCAL_CLAIMS_CHECKSUM="${DIST_DIR}/${EXPECTED_CLAIMS_CHECKSUM}"
+LOCAL_CAPABILITIES="${DIST_DIR}/${EXPECTED_CAPABILITIES}"
+LOCAL_CAPABILITIES_CHECKSUM="${DIST_DIR}/${EXPECTED_CAPABILITIES_CHECKSUM}"
+LOCAL_BENCHMARK_REPORT="${DIST_DIR}/${EXPECTED_BENCHMARK_REPORT}"
+LOCAL_BENCHMARK_REPORT_CHECKSUM="${DIST_DIR}/${EXPECTED_BENCHMARK_REPORT_CHECKSUM}"
+LOCAL_BENCHMARK="${DIST_DIR}/${EXPECTED_BENCHMARK}"
+LOCAL_RESOURCE_SOAK="${DIST_DIR}/${EXPECTED_RESOURCE_SOAK}"
+LOCAL_AI_EVAL_SCORECARD="${DIST_DIR}/${EXPECTED_AI_EVAL_SCORECARD}"
+HAS_BENCHMARK_REPORT=0
+if [[ -f "${LOCAL_BENCHMARK_REPORT}" ]]; then
+  [[ -s "${LOCAL_BENCHMARK_REPORT}" ]] || die "benchmark report file is empty: ${LOCAL_BENCHMARK_REPORT}"
+  HAS_BENCHMARK_REPORT=1
+fi
 HAS_BENCHMARK=0
 if [[ -f "${LOCAL_BENCHMARK}" ]]; then
   [[ -s "${LOCAL_BENCHMARK}" ]] || die "benchmark file is empty: ${LOCAL_BENCHMARK}"
@@ -42,9 +62,36 @@ if [[ -f "${LOCAL_RESOURCE_SOAK}" ]]; then
   [[ -s "${LOCAL_RESOURCE_SOAK}" ]] || die "resource soak report is empty: ${LOCAL_RESOURCE_SOAK}"
   HAS_RESOURCE_SOAK=1
 fi
+HAS_AI_EVAL_SCORECARD=0
+if [[ -f "${LOCAL_AI_EVAL_SCORECARD}" ]]; then
+  [[ -s "${LOCAL_AI_EVAL_SCORECARD}" ]] || die "AI eval scorecard file is empty: ${LOCAL_AI_EVAL_SCORECARD}"
+  HAS_AI_EVAL_SCORECARD=1
+fi
 NOTES="${ROOT}/docs/releases/${TAG}.md"
 HEAD_COMMIT="$(git -C "${ROOT}" rev-parse HEAD)"
-[[ -s "${LOCAL_CLAIMS}" ]] || die "claims contract is missing or empty: ${LOCAL_CLAIMS}"
+[[ -s "${SOURCE_CLAIMS}" ]] || die "claims contract is missing or empty: ${SOURCE_CLAIMS}"
+[[ -s "${SOURCE_CAPABILITIES}" ]] || die "capabilities manifest is missing or empty: ${SOURCE_CAPABILITIES}"
+
+stage_contract_asset() {
+  local src="$1"
+  local dest_name="$2"
+  local dest_path="${DIST_DIR}/${dest_name}"
+  local checksum_path="${dest_path}.sha256"
+  if [[ ! -f "${dest_path}" ]]; then
+    cp "${src}" "${dest_path}"
+  else
+    cmp -s "${src}" "${dest_path}" || die "staged ${dest_name} differs from ${src}"
+  fi
+  if [[ ! -f "${checksum_path}" ]]; then
+    (cd "${DIST_DIR}" && shasum -a 256 "${dest_name}" > "${dest_name}.sha256")
+  fi
+}
+
+stage_contract_asset "${SOURCE_CLAIMS}" "${EXPECTED_CLAIMS}"
+stage_contract_asset "${SOURCE_CAPABILITIES}" "${EXPECTED_CAPABILITIES}"
+if [[ "${HAS_BENCHMARK_REPORT}" -eq 1 && ! -f "${LOCAL_BENCHMARK_REPORT_CHECKSUM}" ]]; then
+  (cd "${DIST_DIR}" && shasum -a 256 "${EXPECTED_BENCHMARK_REPORT}" > "${EXPECTED_BENCHMARK_REPORT_CHECKSUM}")
+fi
 
 verify_checksum_pair() {
   local dir="$1"
@@ -68,7 +115,12 @@ verify_checksum_pair() {
     shasum -a 256 -c "${checksum_name}" >/dev/null
   ) || die "shasum verification failed for ${checksum_name}"
 }
-verify_checksum_pair "$(dirname "${LOCAL_DMG}")" "${EXPECTED_DMG}" "${EXPECTED_CHECKSUM}"
+verify_checksum_pair "${DIST_DIR}" "${EXPECTED_DMG}" "${EXPECTED_CHECKSUM}"
+verify_checksum_pair "${DIST_DIR}" "${EXPECTED_CLAIMS}" "${EXPECTED_CLAIMS_CHECKSUM}"
+verify_checksum_pair "${DIST_DIR}" "${EXPECTED_CAPABILITIES}" "${EXPECTED_CAPABILITIES_CHECKSUM}"
+if [[ "${HAS_BENCHMARK_REPORT}" -eq 1 ]]; then
+  verify_checksum_pair "${DIST_DIR}" "${EXPECTED_BENCHMARK_REPORT}" "${EXPECTED_BENCHMARK_REPORT_CHECKSUM}"
+fi
 
 verify_remote_tag() {
   local refs="" remote_commit attempt
@@ -154,12 +206,25 @@ case "$(cat "${VERIFY_DIR}/draft-state")" in
   *) die "ambiguous release state for ${TAG}" ;;
 esac
 
-UPLOAD_FILES=("${LOCAL_DMG}" "${LOCAL_CHECKSUM}" "${LOCAL_CLAIMS}")
+UPLOAD_FILES=(
+  "${LOCAL_DMG}"
+  "${LOCAL_CHECKSUM}"
+  "${LOCAL_CLAIMS}"
+  "${LOCAL_CLAIMS_CHECKSUM}"
+  "${LOCAL_CAPABILITIES}"
+  "${LOCAL_CAPABILITIES_CHECKSUM}"
+)
+if [[ "${HAS_BENCHMARK_REPORT}" -eq 1 ]]; then
+  UPLOAD_FILES+=("${LOCAL_BENCHMARK_REPORT}" "${LOCAL_BENCHMARK_REPORT_CHECKSUM}")
+fi
 if [[ "${HAS_BENCHMARK}" -eq 1 ]]; then
   UPLOAD_FILES+=("${LOCAL_BENCHMARK}")
 fi
 if [[ "${HAS_RESOURCE_SOAK}" -eq 1 ]]; then
   UPLOAD_FILES+=("${LOCAL_RESOURCE_SOAK}")
+fi
+if [[ "${HAS_AI_EVAL_SCORECARD}" -eq 1 ]]; then
+  UPLOAD_FILES+=("${LOCAL_AI_EVAL_SCORECARD}")
 fi
 
 uploaded=0
@@ -226,11 +291,17 @@ for asset in assets:
     print(asset["name"])
 PY
   ASSET_VERIFY_FLAGS=()
+  if [[ "${HAS_BENCHMARK_REPORT}" -eq 1 ]]; then
+    ASSET_VERIFY_FLAGS+=(--with-benchmark-report)
+  fi
   if [[ "${HAS_BENCHMARK}" -eq 1 ]]; then
     ASSET_VERIFY_FLAGS+=(--with-benchmark)
   fi
   if [[ "${HAS_RESOURCE_SOAK}" -eq 1 ]]; then
     ASSET_VERIFY_FLAGS+=(--with-resource-soak)
+  fi
+  if [[ "${HAS_AI_EVAL_SCORECARD}" -eq 1 ]]; then
+    ASSET_VERIFY_FLAGS+=(--with-ai-eval-scorecard)
   fi
   if [[ ${#ASSET_VERIFY_FLAGS[@]} -gt 0 ]]; then
     "${ROOT}/Scripts/verify-release-asset-list.sh" "${EXPECTED_DMG}" "${ASSET_VERIFY_FLAGS[@]}" < "${VERIFY_DIR}/asset-names.txt"
@@ -238,10 +309,33 @@ PY
     "${ROOT}/Scripts/verify-release-asset-list.sh" "${EXPECTED_DMG}" < "${VERIFY_DIR}/asset-names.txt"
   fi
 
-  rm -f "${VERIFY_DIR}/${EXPECTED_DMG}" "${VERIFY_DIR}/${EXPECTED_CHECKSUM}" "${VERIFY_DIR}/${EXPECTED_CLAIMS}" "${VERIFY_DIR}/${EXPECTED_BENCHMARK}" "${VERIFY_DIR}/${EXPECTED_RESOURCE_SOAK}"
+  rm -f \
+    "${VERIFY_DIR}/${EXPECTED_DMG}" \
+    "${VERIFY_DIR}/${EXPECTED_CHECKSUM}" \
+    "${VERIFY_DIR}/${EXPECTED_CLAIMS}" \
+    "${VERIFY_DIR}/${EXPECTED_CLAIMS_CHECKSUM}" \
+    "${VERIFY_DIR}/${EXPECTED_CAPABILITIES}" \
+    "${VERIFY_DIR}/${EXPECTED_CAPABILITIES_CHECKSUM}" \
+    "${VERIFY_DIR}/${EXPECTED_BENCHMARK_REPORT}" \
+    "${VERIFY_DIR}/${EXPECTED_BENCHMARK_REPORT_CHECKSUM}" \
+    "${VERIFY_DIR}/${EXPECTED_BENCHMARK}" \
+    "${VERIFY_DIR}/${EXPECTED_RESOURCE_SOAK}" \
+    "${VERIFY_DIR}/${EXPECTED_AI_EVAL_SCORECARD}"
   download_release_asset "${EXPECTED_DMG}"
   download_release_asset "${EXPECTED_CHECKSUM}"
   download_release_asset "${EXPECTED_CLAIMS}"
+  download_release_asset "${EXPECTED_CLAIMS_CHECKSUM}"
+  download_release_asset "${EXPECTED_CAPABILITIES}"
+  download_release_asset "${EXPECTED_CAPABILITIES_CHECKSUM}"
+  if [[ "${HAS_BENCHMARK_REPORT}" -eq 1 ]]; then
+    download_release_asset "${EXPECTED_BENCHMARK_REPORT}"
+    download_release_asset "${EXPECTED_BENCHMARK_REPORT_CHECKSUM}"
+    cmp -s "${LOCAL_BENCHMARK_REPORT}" "${VERIFY_DIR}/${EXPECTED_BENCHMARK_REPORT}" \
+      || die "uploaded benchmark report JSON differs from the locally verified artifact"
+    cmp -s "${LOCAL_BENCHMARK_REPORT_CHECKSUM}" "${VERIFY_DIR}/${EXPECTED_BENCHMARK_REPORT_CHECKSUM}" \
+      || die "uploaded benchmark report checksum differs from the locally verified checksum"
+    verify_checksum_pair "${VERIFY_DIR}" "${EXPECTED_BENCHMARK_REPORT}" "${EXPECTED_BENCHMARK_REPORT_CHECKSUM}"
+  fi
   if [[ "${HAS_BENCHMARK}" -eq 1 ]]; then
     download_release_asset "${EXPECTED_BENCHMARK}"
     cmp -s "${LOCAL_BENCHMARK}" "${VERIFY_DIR}/${EXPECTED_BENCHMARK}" \
@@ -252,6 +346,11 @@ PY
     cmp -s "${LOCAL_RESOURCE_SOAK}" "${VERIFY_DIR}/${EXPECTED_RESOURCE_SOAK}" \
       || die "uploaded resource soak report differs from the locally verified artifact"
   fi
+  if [[ "${HAS_AI_EVAL_SCORECARD}" -eq 1 ]]; then
+    download_release_asset "${EXPECTED_AI_EVAL_SCORECARD}"
+    cmp -s "${LOCAL_AI_EVAL_SCORECARD}" "${VERIFY_DIR}/${EXPECTED_AI_EVAL_SCORECARD}" \
+      || die "uploaded AI eval scorecard JSON differs from the locally verified artifact"
+  fi
   "${ROOT}/Scripts/select-release-dmg.sh" "${VERIFY_DIR}" "${TAG#v}" >/dev/null
   cmp -s "${LOCAL_DMG}" "${VERIFY_DIR}/${EXPECTED_DMG}" \
     || die "uploaded DMG differs from the locally built artifact"
@@ -259,7 +358,15 @@ PY
     || die "uploaded checksum differs from the locally generated checksum"
   cmp -s "${LOCAL_CLAIMS}" "${VERIFY_DIR}/${EXPECTED_CLAIMS}" \
     || die "uploaded claims JSON differs from ${LOCAL_CLAIMS}"
+  cmp -s "${LOCAL_CLAIMS_CHECKSUM}" "${VERIFY_DIR}/${EXPECTED_CLAIMS_CHECKSUM}" \
+    || die "uploaded claims checksum differs from ${LOCAL_CLAIMS_CHECKSUM}"
+  cmp -s "${LOCAL_CAPABILITIES}" "${VERIFY_DIR}/${EXPECTED_CAPABILITIES}" \
+    || die "uploaded capabilities JSON differs from ${LOCAL_CAPABILITIES}"
+  cmp -s "${LOCAL_CAPABILITIES_CHECKSUM}" "${VERIFY_DIR}/${EXPECTED_CAPABILITIES_CHECKSUM}" \
+    || die "uploaded capabilities checksum differs from ${LOCAL_CAPABILITIES_CHECKSUM}"
   verify_checksum_pair "${VERIFY_DIR}" "${EXPECTED_DMG}" "${EXPECTED_CHECKSUM}"
+  verify_checksum_pair "${VERIFY_DIR}" "${EXPECTED_CLAIMS}" "${EXPECTED_CLAIMS_CHECKSUM}"
+  verify_checksum_pair "${VERIFY_DIR}" "${EXPECTED_CAPABILITIES}" "${EXPECTED_CAPABILITIES_CHECKSUM}"
 }
 
 if [[ "${REPUBLISH}" -eq 1 ]]; then

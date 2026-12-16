@@ -130,7 +130,7 @@ extension SnippetEditorController {
         guard !trimmed.isEmpty else {
             stage.updatePreview("", fillInsText: nil)
             if isMarkdownMode, isMarkdownPreviewActive {
-                markdownPreviewView.textStorage?.setAttributedString(NSAttributedString())
+                markdownPreviewController.clear()
             }
             return
         }
@@ -148,13 +148,16 @@ extension SnippetEditorController {
                     preResolvedStage: stageRendered,
                     lookup: lookup
                 )
-                let preview = MarkdownRichTextCompiler.compilePreview(
+                let preview = MarkdownRichTextCompiler.compilePreviewHTML(
                     previewInput.markdown,
-                    literalRanges: previewInput.literalRanges,
-                    baseFont: DevTypeTheme.font(.callout),
-                    textColor: DevTypeTheme.textPrimary
+                    literalRanges: previewInput.literalRanges
                 )
-                markdownPreviewView.textStorage?.setAttributedString(preview.attributedString)
+                markdownPreviewController.update(
+                    html: preview.html,
+                    plainText: preview.plainText,
+                    isDarkMode: isDarkPreviewAppearance,
+                    fontSize: DevTypeTheme.font(.callout).pointSize
+                )
                 if previewInput.literalRanges.isEmpty, previewInput.markdown == stageRendered {
                     stageText = preview.plainText
                 } else {

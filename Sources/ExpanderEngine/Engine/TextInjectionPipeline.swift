@@ -87,6 +87,7 @@ public final class TextInjectionPipeline {
     private let postPasteCoordinator: PostPasteActionCoordinator
     private let telemetry: InjectTelemetryLog
     private let policyStore: AppInjectionPolicyStore
+    private let imageStore: ImageAttachmentStore
 
     /// §2.4 + §3.1: the undo record, the input revision and the current operation. One owner,
     /// one lock — the pipeline holds none of that state itself.
@@ -165,7 +166,8 @@ public final class TextInjectionPipeline {
         hid: HIDKeyPoster = .shared,
         eraser: EraseExecutor = .shared,
         telemetry: InjectTelemetryLog = .shared,
-        policyStore: AppInjectionPolicyStore = .shared
+        policyStore: AppInjectionPolicyStore = .shared,
+        imageStore: ImageAttachmentStore = .shared
     ) {
         self.focusQuery = focusQuery
         self.deliveryTrust = deliveryTrust
@@ -180,6 +182,7 @@ public final class TextInjectionPipeline {
         postPasteCoordinator = PostPasteActionCoordinator(timing: timing, policyStore: policyStore)
         self.telemetry = telemetry
         self.policyStore = policyStore
+        self.imageStore = imageStore
         self.selectionConfirmer = selectionConfirmer
         self.keepRefusedReplacement = keepRefusedReplacement
     }
@@ -2499,7 +2502,10 @@ public final class TextInjectionPipeline {
             )
             return
         }
-        guard let image = ImageAttachmentStore.shared.loadImage(path: context.snippet.imagePath) else {
+        context.trace?.beginImageLoad()
+        let loadedImage = imageStore.loadImage(path: context.snippet.imagePath)
+        context.trace?.endImageLoad()
+        guard let image = loadedImage else {
             refuseInject(
                 "Image attachment missing or unreadable",
                 path: "imagePaste",
@@ -2508,6 +2514,7 @@ public final class TextInjectionPipeline {
             )
             return
         }
+        context.trace?.beginErase()
         eraser.performGuardedErase(
             plan: context.erasePlan,
             focus: focus,
@@ -2515,6 +2522,7 @@ public final class TextInjectionPipeline {
             postingContinue: postingContinue,
             elementAfterContinue: { context.focusedElement }
         ) { erased in
+            context.trace?.endErase()
             guard erased else {
                 self.refuseInject(
                     "Trigger erase did not complete — field may hold a partial trigger",
@@ -2555,6 +2563,7 @@ public final class TextInjectionPipeline {
                 }
             }
             let focus = FocusedElementSource.resolved(context.focusedElement)
+            context.trace?.beginPasteHold()
             self.clipboard.pasteImageViaClipboard(
                 image: image,
                 imagePath: context.snippet.imagePath,
@@ -2563,6 +2572,7 @@ public final class TextInjectionPipeline {
                 publicationGate: context.request.publicationGate,
                 shouldContinue: canProceedAfterMutation
             ) { result in
+                context.trace?.endPasteHold()
                 guard canProceedAfterMutation() else {
                     self.finishAbandonedPaste(result: result, path: "imagePasteAbandoned", completion: completion)
                     return
@@ -2583,6 +2593,20 @@ public final class TextInjectionPipeline {
                     refuseContext: nil,
                     path: "imagePaste"
                 )
+                if case .expansion = context.purpose,
+                   outcome == .succeeded || outcome == .postedUnverified,
+                   let durations = context.trace?.finishDelivery() {
+                    self.telemetry.recordStageLatency(durations, bundleID: context.frontBundleID)
+                    let safeBundle = DevTypeLog.boundedPublicIdentifier(context.frontBundleID, label: "bundleID")
+                    let totalMs = Int((durations.total * 1_000).rounded())
+                    let axGateMs = Int((durations.axGate * 1_000).rounded())
+                    let imageLoadMs = Int((durations.imageLoad * 1_000).rounded())
+                    let eraseMs = Int((durations.erase * 1_000).rounded())
+                    let pasteHoldMs = Int((durations.pasteHold * 1_000).rounded())
+                    DevTypeLog.inject.info(
+                        "[Inject] latency app=\(safeBundle, privacy: .public) path=imagePaste total=\(totalMs, privacy: .public)ms axGate=\(axGateMs, privacy: .public)ms imageLoad=\(imageLoadMs, privacy: .public)ms erase=\(eraseMs, privacy: .public)ms pasteHold=\(pasteHoldMs, privacy: .public)ms"
+                    )
+                }
                 completion(outcome)
             }
         }
@@ -3047,6 +3071,7 @@ public final class TextInjectionPipeline {
             recordDeferredConfirmation: deferredConfirm,
             logDeferredUnconfirmed: deferredUnconfirmed,
             finish: { outcome in
+                context.trace?.endPostPaste()
                 self.finishSucceeded(
                     outcome: outcome,
                     path: path,
@@ -3057,6 +3082,7 @@ public final class TextInjectionPipeline {
                 )
             }
         )
+        context.trace?.beginPostPaste()
         postPasteCoordinator.handlePostedPaste(report: report, request: actionRequest, hooks: hooks)
     }
 

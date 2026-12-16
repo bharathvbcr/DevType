@@ -911,6 +911,8 @@ public enum DiagnosticReport {
                 availability = "unavailable — modelNotReady (assets still downloading)"
             case .localServerUnreachable:
                 availability = "unavailable — localServerUnreachable (local LLM server not reachable)"
+            case .localServerStillChecking:
+                availability = "unavailable — localServerStillChecking (local LLM probe still running)"
             case .localEndpointInvalid:
                 availability = "unavailable — localEndpointInvalid (local LLM endpoint is invalid)"
             }

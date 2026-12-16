@@ -2,7 +2,7 @@
 
 [All documentation](README.md) · [Support](../SUPPORT.md)
 
-Welcome to the comprehensive user manual for **DevType** — the fast, native macOS text expander and on-device AI writing assistant.
+Welcome to the comprehensive user manual for **DevType** — the native macOS text expander and on-device AI writing assistant.
 
 ---
 
@@ -284,18 +284,21 @@ Easily migrate your entire snippet library:
 3. DevType automatically translates triggers, macro tags, image attachments (`image_path`), per-app filters, and case propagation. Unsupported constructs are reported cleanly rather than silently dropped.
 
 ### Exporting
-Use **Export…** in **Preferences → Snippets** (or the Snippet Manager / Command Palette) to save your library as:
-- **DevType JSON**: Snippet groups and their metadata; device preferences and secret values are not included.
-- **Espanso YAML**: Standard YAML configuration compatible with Espanso.
-- **Espanso folder**: A `match/`-style directory containing one YAML file per group, written atomically.
+Use **Export…** in **Preferences → Snippets** (or the Snippet Manager / Command Palette) to save your library in any of the 7 supported formats:
+- **DevType Package** (`.devtype`): Lossless macOS package bundle holding `snippets.json`, `Images/`, `muted-apps.json`, portable `preferences.json`, and `injection-policies.json`.
+- **DevType Package Archive** (`.devtype.zip`): Portable ZIP archive of a `.devtype` package bundle.
+- **DevType Archive** (`.devtypelib`): Lossless ZIP archive holding `library.json` and validated image attachments.
+- **DevType JSON**: Snippet groups and their metadata without bundled image files or device preferences.
+- **Espanso YAML**: Standard single-file YAML configuration compatible with Espanso.
+- **Espanso Folder**: A `match/`-style directory containing one YAML file per group plus referenced images, written atomically.
 - **CSV**: Spreadsheet-friendly export with columns for title, trigger, replacement, and group.
 
-Snippet exports omit secret records and values. DevType JSON is a snippet-library export, not a backup of your encrypted secret archive or its device-only Keychain key.
+Snippet exports exclude secret records and values. When secret sync is active, full-library **DevType Package** (`.devtype`) and **DevType Package Archive** (`.devtype.zip`) exports include the encrypted `secrets.syncvault` (still protected by your sync passphrase) by default, with a notice in the save panel and the export summary; untick the save-panel checkbox to omit it. Partial exports and all other formats never embed `secrets.syncvault`.
 
 Preferences → Snippets also shows the active library location. **Move Library…** copies the
 library to a folder such as iCloud Drive or Dropbox, **Link to Existing…** adopts an existing
-JSON library after backing up the local one, and **Stop Syncing** returns to the local store. A
-failed relocation is reported without changing the active library.
+`.devtype` package or JSON library after backing up the local one, and **Stop Syncing** returns to
+the local store. A failed relocation is reported without changing the active library.
 
 ---
 

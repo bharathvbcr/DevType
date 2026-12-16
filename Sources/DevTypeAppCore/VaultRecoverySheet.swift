@@ -805,6 +805,7 @@ final class VaultRecoveryViewController: NSViewController, NSTableViewDataSource
 // MARK: - Sheet / Window presenter
 
 enum VaultRecoverySheet {
+    private static let presenter = ModalSheetPresenter(context: "VaultRecovery")
     private static let recoveryKeyboardPolicy = ModalSheetKeyboardPolicy(
         returnBehavior: .controlDefault,
         multilineReturnInsertsNewline: false,
@@ -814,6 +815,12 @@ enum VaultRecoverySheet {
         escapeDismissesSheet: true,
         respectsIMEMarkedText: true
     )
+
+    static var isOpen: Bool { presenter.isOpen }
+
+    static func dismiss(afterDismiss: (() -> Void)? = nil) {
+        presenter.dismiss(afterDismiss: afterDismiss)
+    }
 
     /// Presents `VaultRecoveryViewController` as a sheet on `host` when a host window is available
     /// and not already presenting a sheet, or returns a standalone `NSWindowController` when
@@ -826,6 +833,7 @@ enum VaultRecoverySheet {
         loc: LocalizationManager = .shared
     ) -> NSWindowController? {
         if let host, host.attachedSheet == nil {
+            if presenter.isOpen { return nil }
             let panel = VaultRecoveryKeyablePanel(
                 contentRect: NSRect(x: 0, y: 0, width: 580, height: 520),
                 styleMask: [.titled, .resizable],
@@ -842,17 +850,25 @@ enum VaultRecoverySheet {
                 monitor: monitor,
                 store: store,
                 loc: loc
-            ) { [weak host, weak panel] in
-                guard let panel else { return }
-                host?.endSheet(panel)
-                panel.close()
+            ) {
+                presenter.dismiss()
             }
             panel.contentViewController = controller
             panel.cancelHandler = { [weak controller] in
                 controller?.doneTapped()
             }
-            _ = controller.rebuildKeyViewLoop(in: panel)
-            host.beginSheet(panel)
+            presenter.present(
+                window: panel,
+                controller: controller,
+                from: host,
+                initialFocus: { [weak controller, weak panel] in
+                    guard let controller, let panel else { return }
+                    let active = controller.rebuildKeyViewLoop(in: panel)
+                    if let first = panel.initialFirstResponder ?? active.first {
+                        panel.makeFirstResponder(first)
+                    }
+                }
+            )
             return nil
         }
 
