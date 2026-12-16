@@ -195,6 +195,80 @@ extension SnippetStore {
         }
     }
 
+    /// Selectively restores only the specified snippet IDs from a backup onto the active library,
+    /// leaving unrelated recent edits intact.
+    ///
+    /// Fails closed when `snippetIDs` is empty, when the file is not a backup in this store's
+    /// directory or cannot be decoded, or when the live store is latched (`blockedReason() != nil`),
+    /// in which case users must use full `restoreLibrary(fromBackup:)` to recover. Commits through
+    /// `commitGroupsSerialized` with `safetyKind: .preRestore` and `bypassLatch: false`, preserving
+    /// secret safety by rejecting restored secret metadata whose value is missing from `SecretStore`.
+    @discardableResult
+    public func restoreSnippets(fromBackup url: URL, snippetIDs: Set<UUID>) -> RestoreResult {
+        guard !snippetIDs.isEmpty else {
+            return RestoreResult(
+                outcome: .failed("No snippets were selected to restore."),
+                preRestoreBackupURL: nil
+            )
+        }
+        guard backups.entry(for: url) != nil else {
+            return RestoreResult(
+                outcome: .failed("That file is not a DevType library backup."),
+                preRestoreBackupURL: nil
+            )
+        }
+        let document: SnippetDocument
+        do {
+            document = try Self.decodeRestorableBackup(at: url)
+        } catch {
+            DevTypeLog.store.error(
+                "[Store] Refused to selectively restore an unreadable backup \(DevTypeLog.errorMetadata(error), privacy: .public)"
+            )
+            return RestoreResult(
+                outcome: .failed("The backup could not be read as a snippet library: \(error.localizedDescription)"),
+                preRestoreBackupURL: nil
+            )
+        }
+
+        return withRMWLock {
+            if let blocked = blockedReason() {
+                let outcome: SaveOutcome
+                switch blocked {
+                case .blockedByNewerSchema, .blockedByRemoteChange:
+                    outcome = blocked
+                case .failed:
+                    outcome = .failed(
+                        "The current library could not be read. Use full Restore to recover from a backup."
+                    )
+                case .saved, .savedWithoutBackup:
+                    outcome = blocked
+                }
+                return (RestoreResult(outcome: outcome, preRestoreBackupURL: nil), {})
+            }
+
+            let current = loadGroups()
+            let merged = LibraryDiff.applySelectedChanges(
+                from: document.transactionGroups,
+                onto: current,
+                selectedSnippetIDs: snippetIDs
+            )
+            let commit = commitGroupsSerialized(
+                merged,
+                safetyKind: .preRestore,
+                bypassLatch: false
+            )
+            if commit.write.outcome.didSave {
+                DevTypeLog.store.notice(
+                    "[Store] Selectively restored \(snippetIDs.count, privacy: .public) snippet(s) from \(url.lastPathComponent, privacy: .public)"
+                )
+            }
+            return (
+                RestoreResult(outcome: commit.write.outcome, preRestoreBackupURL: commit.write.backupURL),
+                commit.notify
+            )
+        }
+    }
+
     /// Retries writing a rolling backup of the active library after a `.savedWithoutBackup`
     /// warning. Clears `lastBackupWarning` on success, or updates it with the new error on failure.
     @discardableResult

@@ -507,6 +507,10 @@
 "library.diff.filter.announcement.other" = "%@, %d changes shown";
 "library.diff.row.groupHeader.one" = "%@, %d change";
 "library.diff.row.groupHeader.other" = "%@, %d changes";
+"library.diff.restore.selected" = "Restore Selected";
+"library.diff.restore.selected.count" = "Restore Selected (%d)";
+"library.diff.selectGroup.accessibility" = "Select group %@";
+"library.diff.selectSnippet.accessibility" = "Select snippet %@";
 "library.banner.details" = "Details…";
 "library.banner.dismiss" = "Dismiss";
 
