@@ -1,16 +1,10 @@
 #!/usr/bin/env python3
-"""Build and send a repository_dispatch event notifying Portfolio-VBCR of a DevType release.
-
-DevType never stores a Portfolio-VBCR Contents: write PAT. Instead, DevType publishes
-checksummed contract assets on the GitHub Release and dispatches a lightweight
-`devtype-release-published` event so Portfolio-VBCR pulls and verifies those assets
-using its own built-in GITHUB_TOKEN.
-"""
+"""Build or open a Portfolio-VBCR contract-sync pull request for a DevType release."""
 
 from __future__ import annotations
 
 import argparse
-import hashlib
+import base64
 import json
 import os
 import re
@@ -21,9 +15,10 @@ from pathlib import Path
 
 CLAIMS_REL = Path("docs/benchmarks/devtype-claims.json")
 CAPABILITIES_REL = Path("docs/capabilities.json")
-DEFAULT_SOURCE_REPO = "bharathvbcr/DevType"
 DEFAULT_TARGET_REPO = "bharathvbcr/Portfolio-VBCR"
-DISPATCH_EVENT_TYPE = "devtype-release-published"
+DEFAULT_BASE_BRANCH = "main"
+TARGET_CLAIMS_PATH = "src/data/devtypeClaims.json"
+TARGET_CAPABILITIES_PATH = "src/data/devtypeCapabilities.json"
 GITHUB_API_BASE = "https://api.github.com"
 
 
@@ -62,33 +57,60 @@ def load_contract_files(repo_root: Path, release_tag: str | None = None) -> tupl
     return claims, capabilities, claims_text, capabilities_text
 
 
-def build_dispatch_payload(
+def build_sync_payload(
     repo_root: Path,
     *,
     release_tag: str | None = None,
-    source_repo: str = DEFAULT_SOURCE_REPO,
     target_repo: str = DEFAULT_TARGET_REPO,
+    base_branch: str = DEFAULT_BASE_BRANCH,
 ) -> dict:
-    claims, _capabilities, claims_text, capabilities_text = load_contract_files(repo_root, release_tag=release_tag)
+    claims, capabilities, claims_text, capabilities_text = load_contract_files(repo_root, release_tag=release_tag)
     tag = claims["tag"]
     version = claims["version"]
     commit = claims["commit"]
-    claims_sha256 = hashlib.sha256(claims_text.encode("utf-8")).hexdigest()
-    capabilities_sha256 = hashlib.sha256(capabilities_text.encode("utf-8")).hexdigest()
+    caps = claims.get("capabilities", {})
+    total = caps.get("totalTransforms")
+    local_count = caps.get("localTransformCount")
+    model_count = caps.get("modelTransformCount")
+
+    branch = f"chore/sync-devtype-contracts-{tag}"
+    title = f"chore(devtype): sync contracts for {tag}"
+    body = (
+        f"Automated contract sync for DevType `{tag}` (`{commit[:12]}`).\n\n"
+        f"- Updates `{TARGET_CLAIMS_PATH}` (schema v{claims['schemaVersion']}: "
+        f"{total} transforms = {local_count} local + {model_count} model-backed, "
+        f"`measurementCoverage`, and `{len(claims.get('retiredClaimPatterns', []))}` shared `retiredClaimPatterns`).\n"
+        f"- Updates `{TARGET_CAPABILITIES_PATH}` (version `{capabilities['version']}`).\n\n"
+        "This pull request is intentionally **not** auto-merged and requires "
+        "`.github/workflows/frontend-ci.yml` to pass plus maintainer review.\n"
+    )
 
     return {
         "targetRepo": target_repo,
-        "eventType": DISPATCH_EVENT_TYPE,
-        "clientPayload": {
-            "sourceRepo": source_repo,
-            "releaseTag": tag,
-            "version": version,
-            "commit": commit,
-            "assets": {
-                "devtype-claims.json": claims_sha256,
-                "devtype-capabilities.json": capabilities_sha256,
-            },
+        "baseBranch": base_branch,
+        "headBranch": branch,
+        "releaseTag": tag,
+        "version": version,
+        "commit": commit,
+        "autoMerge": False,
+        "pullRequest": {
+            "title": title,
+            "body": body,
+            "base": base_branch,
+            "head": branch,
         },
+        "files": [
+            {
+                "source": str(CLAIMS_REL),
+                "target": TARGET_CLAIMS_PATH,
+                "content": claims_text,
+            },
+            {
+                "source": str(CAPABILITIES_REL),
+                "target": TARGET_CAPABILITIES_PATH,
+                "content": capabilities_text,
+            },
+        ],
     }
 
 
@@ -109,7 +131,7 @@ def github_request(
             "Accept": "application/vnd.github+json",
             "Authorization": f"Bearer {token}",
             "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "devtype-release-contract-dispatch",
+            "User-Agent": "devtype-release-contract-sync",
             **({"Content-Type": "application/json"} if data is not None else {}),
         },
     )
@@ -126,44 +148,98 @@ def github_request(
         return exc.code, parsed
 
 
-def send_repository_dispatch(payload: dict, token: str, *, api_base: str = GITHUB_API_BASE) -> dict:
+def open_or_update_sync_pr(payload: dict, token: str, *, api_base: str = GITHUB_API_BASE) -> dict:
     repo = payload["targetRepo"]
-    status, resp = github_request(
-        "POST",
-        f"repos/{repo}/dispatches",
+    base_branch = payload["baseBranch"]
+    head_branch = payload["headBranch"]
+    tag = payload["releaseTag"]
+
+    status, base_ref = github_request("GET", f"repos/{repo}/git/ref/heads/{base_branch}", token, api_base=api_base)
+    if status != 200 or not isinstance(base_ref, dict):
+        raise RuntimeError(f"Failed to read {repo} base branch '{base_branch}' (HTTP {status}): {base_ref}")
+    base_sha = base_ref["object"]["sha"]
+
+    head_status, _ = github_request("GET", f"repos/{repo}/git/ref/heads/{head_branch}", token, api_base=api_base)
+    if head_status == 404:
+        create_status, created = github_request(
+            "POST",
+            f"repos/{repo}/git/refs",
+            token,
+            body={"ref": f"refs/heads/{head_branch}", "sha": base_sha},
+            api_base=api_base,
+        )
+        if create_status not in (200, 201):
+            raise RuntimeError(f"Failed to create branch '{head_branch}' (HTTP {create_status}): {created}")
+    elif head_status != 200:
+        raise RuntimeError(f"Unexpected status checking branch '{head_branch}': HTTP {head_status}")
+
+    for file_spec in payload["files"]:
+        target_path = file_spec["target"]
+        encoded = base64.b64encode(file_spec["content"].encode("utf-8")).decode("ascii")
+        existing_status, existing = github_request(
+            "GET",
+            f"repos/{repo}/contents/{target_path}?ref={head_branch}",
+            token,
+            api_base=api_base,
+        )
+        put_body: dict = {
+            "message": f"chore(devtype): sync {target_path} for {tag}",
+            "content": encoded,
+            "branch": head_branch,
+        }
+        if existing_status == 200 and isinstance(existing, dict) and isinstance(existing.get("sha"), str):
+            put_body["sha"] = existing["sha"]
+        elif existing_status not in (200, 404):
+            raise RuntimeError(f"Failed to read {target_path} on {head_branch} (HTTP {existing_status}): {existing}")
+
+        put_status, put_resp = github_request(
+            "PUT",
+            f"repos/{repo}/contents/{target_path}",
+            token,
+            body=put_body,
+            api_base=api_base,
+        )
+        if put_status not in (200, 201):
+            raise RuntimeError(f"Failed to update {target_path} on {head_branch} (HTTP {put_status}): {put_resp}")
+
+    owner = repo.split("/", 1)[0]
+    list_status, existing_prs = github_request(
+        "GET",
+        f"repos/{repo}/pulls?state=open&base={base_branch}&head={owner}:{head_branch}",
         token,
-        body={
-            "event_type": payload["eventType"],
-            "client_payload": payload["clientPayload"],
-        },
         api_base=api_base,
     )
-    if status not in (200, 201, 204):
-        raise RuntimeError(f"Failed to send repository_dispatch to {repo} (HTTP {status}): {resp}")
-    return {
-        "action": "dispatched",
-        "targetRepo": repo,
-        "eventType": payload["eventType"],
-        "releaseTag": payload["clientPayload"]["releaseTag"],
-    }
+    if list_status == 200 and isinstance(existing_prs, list) and existing_prs:
+        pr = existing_prs[0]
+        return {"action": "updated", "url": pr.get("html_url"), "number": pr.get("number")}
+
+    pr_status, pr_resp = github_request(
+        "POST",
+        f"repos/{repo}/pulls",
+        token,
+        body=payload["pullRequest"],
+        api_base=api_base,
+    )
+    if pr_status not in (200, 201) or not isinstance(pr_resp, dict):
+        raise RuntimeError(f"Failed to open pull request on {repo} (HTTP {pr_status}): {pr_resp}")
+    return {"action": "created", "url": pr_resp.get("html_url"), "number": pr_resp.get("number")}
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Notify Portfolio-VBCR of a DevType release via repository_dispatch")
+    parser = argparse.ArgumentParser(description="Sync DevType release contracts to Portfolio-VBCR")
     parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--release-tag", default=None, help="Expected SemVer release tag (vMAJOR.MINOR.PATCH)")
-    parser.add_argument("--source-repo", default=DEFAULT_SOURCE_REPO)
     parser.add_argument("--target-repo", default=DEFAULT_TARGET_REPO)
-    parser.add_argument("--dry-run", action="store_true", help="Validate contracts and emit dispatch payload without network calls")
-    parser.add_argument("--dispatch", action="store_true", help="Send repository_dispatch event (default when not --dry-run)")
-    parser.add_argument("--payload-out", type=Path, default=None, help="Optional path to write the dispatch payload JSON")
+    parser.add_argument("--base-branch", default=DEFAULT_BASE_BRANCH)
+    parser.add_argument("--dry-run", action="store_true", help="Validate contracts and emit sync payload without network calls")
+    parser.add_argument("--payload-out", type=Path, default=None, help="Optional path to write the sync payload JSON")
     args = parser.parse_args(argv)
 
-    payload = build_dispatch_payload(
+    payload = build_sync_payload(
         args.repo_root.resolve(),
         release_tag=args.release_tag,
-        source_repo=args.source_repo,
         target_repo=args.target_repo,
+        base_branch=args.base_branch,
     )
 
     if args.payload_out is not None:
@@ -171,21 +247,29 @@ def main(argv: list[str] | None = None) -> int:
         args.payload_out.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
     if args.dry_run:
-        print(json.dumps({"mode": "dry-run", **payload}, indent=2))
+        summary = {
+            "mode": "dry-run",
+            "targetRepo": payload["targetRepo"],
+            "baseBranch": payload["baseBranch"],
+            "headBranch": payload["headBranch"],
+            "releaseTag": payload["releaseTag"],
+            "version": payload["version"],
+            "autoMerge": payload["autoMerge"],
+            "files": [f["target"] for f in payload["files"]],
+            "pullRequestTitle": payload["pullRequest"]["title"],
+        }
+        print(json.dumps(summary, indent=2))
         return 0
 
-    token = os.environ.get("PORTFOLIO_DISPATCH_TOKEN", "").strip()
+    token = os.environ.get("PORTFOLIO_SYNC_TOKEN", "").strip()
     if not token:
         print(
-            f"::notice::PORTFOLIO_DISPATCH_TOKEN is not configured; "
-            f"Portfolio-VBCR's scheduled pull workflow will ingest {payload['clientPayload']['releaseTag']}."
+            f"::notice::PORTFOLIO_SYNC_TOKEN is not configured; skipping automated Portfolio-VBCR PR for {payload['releaseTag']}."
         )
         return 0
 
-    result = send_repository_dispatch(payload, token)
-    print(
-        f"dispatched {result['eventType']} to {result['targetRepo']} for {result['releaseTag']}"
-    )
+    result = open_or_update_sync_pr(payload, token)
+    print(f"{result['action']} Portfolio-VBCR contract-sync PR for {payload['releaseTag']}: {result.get('url')}")
     return 0
 
 
