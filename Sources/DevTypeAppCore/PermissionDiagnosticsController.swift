@@ -277,8 +277,11 @@ final class PermissionDiagnosticsController: NSViewController {
             stack.leadingAnchor.constraint(equalTo: card.contentView.leadingAnchor, constant: 16),
             stack.trailingAnchor.constraint(equalTo: card.contentView.trailingAnchor, constant: -16),
             card.bottomAnchor.constraint(equalTo: stack.bottomAnchor, constant: 14),
-            cdHashLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            designatedRequirementLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            // A wrapping NSTextField's frame is its alignment rect plus 2pt on each side, and the
+            // stack lays out alignment rects. Equal widths left each label's frame 2pt past the
+            // stack's trailing edge; inset by those 4pt so the frame stays inside the card.
+            cdHashLabel.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -4),
+            designatedRequirementLabel.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -4),
             // Leading-aligned stack hugs its content, so the rule needs its own width.
             divider.widthAnchor.constraint(equalTo: stack.widthAnchor)
         ])
