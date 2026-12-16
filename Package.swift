@@ -1,5 +1,57 @@
 // swift-tools-version: 5.9
+import Foundation
 import PackageDescription
+
+// When `DEVTYPE_BENCH_ONLY=1` is set by `Scripts/run-benchmarks.sh`, omit unit test targets
+// that depend on `#if DEBUG` hooks so release benchmarks compile pure release binaries
+// without `-Xswiftc -DDEBUG`.
+let benchmarkOnly = ProcessInfo.processInfo.environment["DEVTYPE_BENCH_ONLY"] == "1"
+
+let nonBenchmarkTestTargets: [Target] = benchmarkOnly ? [] : [
+    .testTarget(
+        name: "ExpanderEngineTests",
+        dependencies: ["ExpanderEngine", "BenchmarkTestSupport", "SourceTreeTestSupport", "TestWindowShield"],
+        resources: [
+            .copy("Fixtures")
+        ]
+    ),
+    // ObjC-only: SwiftPM rejects mixed-language targets, and a Swift
+    // NSWindow subclass that raises aborts before `@catch` can run.
+    // The class name stays `DevTypeSafetyTestsRaisingWindow` so the
+    // DevTypeSafetyTests filter selects it.
+    .testTarget(
+        name: "DevTypeSafetyOrderFrontTests",
+        dependencies: ["DevTypeSafety", "TestWindowShield"]
+    ),
+    .testTarget(
+        name: "DevTypeAppTests",
+        dependencies: ["DevTypeAppCore", "SourceTreeTestSupport", "TestWindowShield"]
+    ),
+    .testTarget(
+        name: "SafariHarnessCoreTests",
+        dependencies: ["SafariHarnessCore", "SourceTreeTestSupport", "TestWindowShield"]
+    ),
+    .testTarget(
+        name: "BaselineBenchCoreTests",
+        dependencies: ["BaselineBenchCore", "TestWindowShield"]
+    ),
+    .testTarget(
+        name: "DevTypeCLITests",
+        dependencies: ["DevTypeCLI", "TestWindowShield"]
+    ),
+    .testTarget(
+        name: "AIEvalCoreTests",
+        dependencies: ["AIEvalCore", "ExpanderEngine", "TestWindowShield"]
+    ),
+    .testTarget(
+        name: "MarkdownEvalCoreTests",
+        dependencies: ["MarkdownEvalCore", "ExpanderEngine", "TestWindowShield"]
+    ),
+    .testTarget(
+        name: "ResourceSoakCoreTests",
+        dependencies: ["ResourceSoakCore", "ExpanderEngine", "TestWindowShield"]
+    )
+]
 
 let package = Package(
     name: "DevType",
@@ -215,7 +267,7 @@ let package = Package(
             path: "Tests/SourceTreeTestSupport"
         ),
         // Test support, not product code: shared benchmark timing, thread-CPU growth curves, and
-        // structured JSON metric emission used by both `ExpanderEngineTests` and `DevTypeAppTests`.
+        // structured JSON metric emission used by `DevTypeBenchmarkTests` and `ExpanderEngineTests`.
         .target(
             name: "BenchmarkTestSupport",
             path: "Tests/BenchmarkTestSupport"
@@ -231,48 +283,17 @@ let package = Package(
                 .linkedFramework("AppKit")
             ]
         ),
+        // Dedicated release-clean benchmark target containing all `DEVTYPE_BENCH`-gated suites
+        // so `Scripts/run-benchmarks.sh` builds pure release binaries without `-Xswiftc -DDEBUG`.
         .testTarget(
-            name: "ExpanderEngineTests",
-            dependencies: ["ExpanderEngine", "BenchmarkTestSupport", "SourceTreeTestSupport", "TestWindowShield"],
-            resources: [
-                .copy("Fixtures")
+            name: "DevTypeBenchmarkTests",
+            dependencies: [
+                "ExpanderEngine",
+                "DevTypeAppCore",
+                "BenchmarkTestSupport",
+                "SourceTreeTestSupport",
+                "TestWindowShield"
             ]
-        ),
-        // ObjC-only: SwiftPM rejects mixed-language targets, and a Swift
-        // NSWindow subclass that raises aborts before `@catch` can run.
-        // The class name stays `DevTypeSafetyTestsRaisingWindow` so the
-        // DevTypeSafetyTests filter selects it.
-        .testTarget(
-            name: "DevTypeSafetyOrderFrontTests",
-            dependencies: ["DevTypeSafety", "TestWindowShield"]
-        ),
-        .testTarget(
-            name: "DevTypeAppTests",
-            dependencies: ["DevTypeAppCore", "BenchmarkTestSupport", "SourceTreeTestSupport", "TestWindowShield"]
-        ),
-        .testTarget(
-            name: "SafariHarnessCoreTests",
-            dependencies: ["SafariHarnessCore", "SourceTreeTestSupport", "TestWindowShield"]
-        ),
-        .testTarget(
-            name: "BaselineBenchCoreTests",
-            dependencies: ["BaselineBenchCore", "TestWindowShield"]
-        ),
-        .testTarget(
-            name: "DevTypeCLITests",
-            dependencies: ["DevTypeCLI", "TestWindowShield"]
-        ),
-        .testTarget(
-            name: "AIEvalCoreTests",
-            dependencies: ["AIEvalCore", "ExpanderEngine", "TestWindowShield"]
-        ),
-        .testTarget(
-            name: "MarkdownEvalCoreTests",
-            dependencies: ["MarkdownEvalCore", "ExpanderEngine", "TestWindowShield"]
-        ),
-        .testTarget(
-            name: "ResourceSoakCoreTests",
-            dependencies: ["ResourceSoakCore", "ExpanderEngine", "TestWindowShield"]
         )
-    ]
+    ] + nonBenchmarkTestTargets
 )

@@ -16,6 +16,17 @@ CAPABILITIES_REL = Path("docs/capabilities.json")
 RELEASE_BASELINE_REL = Path("docs/benchmarks/release-baseline.json")
 RUN_BENCHMARKS_REL = Path("Scripts/run-benchmarks.sh")
 
+BENCHMARK_README_REL = Path("docs/benchmarks/README.md")
+CI_WORKFLOW_REL = Path(".github/workflows/ci.yml")
+
+UNMEASURED_PROVENANCE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\bnot\s+measured\b", re.IGNORECASE),
+    re.compile(r"\bunmeasured\b", re.IGNORECASE),
+    re.compile(r"\bestimate[ds]?\b", re.IGNORECASE),
+    re.compile(r"\bplaceholder\b", re.IGNORECASE),
+    re.compile(r"-DDEBUG", re.IGNORECASE),
+)
+
 # (regex, reason) blocked in DevType architecture and release docs.
 RETIRED_DOC_CLAIMS: list[tuple[re.Pattern[str], str]] = [
     (
@@ -436,6 +447,177 @@ def verify_docs(repo_root: Path, claims: dict | None = None) -> list[str]:
     return errors
 
 
+def _parse_workflow_jobs(workflow_text: str) -> dict[str, dict[str, str]]:
+    """Lightweight stdlib parser for top-level `jobs:` blocks in GitHub Actions YAML."""
+    jobs: dict[str, dict[str, str]] = {}
+    in_jobs = False
+    current_job: str | None = None
+    current_lines: list[str] = []
+
+    def _flush() -> None:
+        nonlocal current_job, current_lines
+        if current_job is None:
+            return
+        body = "\n".join(current_lines)
+        header = body.split("\n    steps:", 1)[0]
+        jobs[current_job] = {"header": header, "body": body}
+        current_job = None
+        current_lines = []
+
+    for line in workflow_text.splitlines():
+        if re.match(r"^jobs:\s*(#.*)?$", line):
+            in_jobs = True
+            continue
+        if in_jobs and line and not line[0].isspace() and not line.startswith("#"):
+            _flush()
+            in_jobs = False
+            continue
+        if not in_jobs:
+            continue
+        job_match = re.match(r"^  ([A-Za-z0-9_-]+):\s*(#.*)?$", line)
+        if job_match:
+            _flush()
+            current_job = job_match.group(1)
+            current_lines = [line]
+            continue
+        if current_job is not None:
+            current_lines.append(line)
+
+    _flush()
+    return jobs
+
+
+def _extract_job_if_condition(job_header: str) -> str:
+    lines = job_header.splitlines()
+    for idx, line in enumerate(lines):
+        match = re.match(r"^    if:\s*(.*)$", line)
+        if not match:
+            continue
+        first = match.group(1).strip()
+        if first in (">-", ">", "|-", "|"):
+            parts: list[str] = []
+            for cont in lines[idx + 1 :]:
+                if re.match(r"^      \S", cont):
+                    parts.append(cont.strip())
+                elif cont.strip() == "":
+                    continue
+                else:
+                    break
+            return " ".join(parts)
+        return first
+    return ""
+
+
+def _verify_baseline_provenance(repo_root: Path, baseline_rel: str) -> list[str]:
+    baseline_path = repo_root / baseline_rel
+    if not baseline_path.is_file():
+        return [f"CI references missing benchmark baseline: {baseline_rel}"]
+    try:
+        doc = json.loads(baseline_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        return [f"invalid JSON in benchmark baseline {baseline_rel}: {exc}"]
+    if not isinstance(doc, dict) or not isinstance(doc.get("metrics"), dict):
+        return [f"benchmark baseline {baseline_rel} missing 'metrics' object"]
+
+    errors: list[str] = []
+    calibration = doc.get("calibration")
+    if not isinstance(calibration, dict) or calibration.get("pure_release") is not True:
+        errors.append(
+            f"{baseline_rel} missing calibration metadata with pure_release=true"
+        )
+    env_text = str(doc.get("environment", ""))
+    for pat in UNMEASURED_PROVENANCE_PATTERNS:
+        if pat.search(env_text):
+            errors.append(
+                f"{baseline_rel}: environment contains unmeasured/debug marker {pat.pattern!r}"
+            )
+
+    for metric_id, entry in sorted(doc["metrics"].items()):
+        if not isinstance(entry, dict):
+            errors.append(f"{baseline_rel}: metric '{metric_id}' must be a JSON object")
+            continue
+        provenance = entry.get("provenance")
+        if not isinstance(provenance, str) or not provenance.strip():
+            errors.append(f"{baseline_rel}: metric '{metric_id}' missing measured provenance")
+            continue
+        for pat in UNMEASURED_PROVENANCE_PATTERNS:
+            if pat.search(provenance):
+                errors.append(
+                    f"{baseline_rel}: metric '{metric_id}' has unmeasured/debug provenance "
+                    f"matching {pat.pattern!r}"
+                )
+    return errors
+
+
+def verify_benchmark_ci_parity(repo_root: Path) -> list[str]:
+    """Ensure docs/benchmarks/README.md blocking claims match .github/workflows/ci.yml
+    and that referenced baselines carry measured pure-release provenance."""
+    readme_path = repo_root / BENCHMARK_README_REL
+    ci_path = repo_root / CI_WORKFLOW_REL
+    if not readme_path.is_file() or not ci_path.is_file():
+        return []
+
+    readme_text = readme_path.read_text(encoding="utf-8")
+    claims_blocking = bool(re.search(r"\bblocking\b", readme_text, re.IGNORECASE))
+    if not claims_blocking:
+        return []
+
+    ci_text = ci_path.read_text(encoding="utf-8")
+    jobs = _parse_workflow_jobs(ci_text)
+    benchmark_jobs = {
+        name: info for name, info in jobs.items() if name.startswith("benchmark")
+    }
+    errors: list[str] = []
+    if not benchmark_jobs:
+        errors.append(
+            f"{BENCHMARK_README_REL} claims blocking benchmark enforcement, "
+            f"but {CI_WORKFLOW_REL} defines no benchmark job"
+        )
+        return errors
+
+    has_unlabeled_pr_job = False
+    has_full_main_and_release_job = False
+    referenced_baselines: set[str] = set()
+
+    for job_name, info in sorted(benchmark_jobs.items()):
+        header = info["header"]
+        body = info["body"]
+        if re.search(r"^\s*continue-on-error:\s*true\b", body, re.MULTILINE):
+            errors.append(
+                f"{CI_WORKFLOW_REL} job '{job_name}' sets continue-on-error: true, "
+                f"contradicting blocking enforcement in {BENCHMARK_README_REL}"
+            )
+        if_cond = _extract_job_if_condition(header)
+        is_pr_job = "pull_request" in if_cond
+        gates_on_label = "labels" in if_cond or "run-benchmarks" in if_cond
+        if is_pr_job and not gates_on_label:
+            has_unlabeled_pr_job = True
+        if "refs/heads/main" in if_cond and "workflow_call" in if_cond:
+            has_full_main_and_release_job = True
+        for match in re.finditer(r"--baseline\s+([^\s'\"\\]+)", body):
+            referenced_baselines.add(match.group(1))
+
+    if not has_unlabeled_pr_job:
+        errors.append(
+            f"{CI_WORKFLOW_REL} has no blocking pull_request benchmark job without an opt-in "
+            f"label gate, contradicting {BENCHMARK_README_REL}"
+        )
+    if not has_full_main_and_release_job:
+        errors.append(
+            f"{CI_WORKFLOW_REL} has no blocking full benchmark job covering main pushes and "
+            f"workflow_call, contradicting {BENCHMARK_README_REL}"
+        )
+
+    for baseline_rel in sorted(referenced_baselines):
+        errors.extend(_verify_baseline_provenance(repo_root, baseline_rel))
+
+    release_baseline_rel = "docs/benchmarks/release-baseline.json"
+    if (repo_root / release_baseline_rel).is_file():
+        errors.extend(_verify_baseline_provenance(repo_root, release_baseline_rel))
+
+    return errors
+
+
 def verify_repo(repo_root: Path, release_tag: str | None = None) -> list[str]:
     errors: list[str] = []
     claims_path = repo_root / CLAIMS_REL
@@ -458,6 +640,7 @@ def verify_repo(repo_root: Path, release_tag: str | None = None) -> list[str]:
     errors.extend(verify_requires_model_parity(repo_root, claims))
     errors.extend(verify_capabilities_agreement(repo_root, claims))
     errors.extend(verify_docs(repo_root, claims=claims))
+    errors.extend(verify_benchmark_ci_parity(repo_root))
     return errors
 
 
