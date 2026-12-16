@@ -110,4 +110,171 @@ final class ResourceMetricBenchmarks: XCTestCase {
             }
         }
     }
+
+    func testMarkdownRichTextCompilerResourceMetrics() throws {
+        try requireXCTMetricMode()
+        let sections = (0..<24).map { index in
+            """
+            ## Section \(index + 1)
+
+            Standard **paragraph** with `inline` code, *emphasis*, ~~deprecated~~ text, and a [reference link](https://example.com/section/\(index + 1)).
+
+            - Bullet one for section \(index + 1)
+            - Bullet two with **bold** details
+
+            > Blockquote summary for section \(index + 1).
+            """
+        }
+        let document = sections.joined(separator: "\n\n")
+
+        measure(metrics: [XCTMemoryMetric(), XCTCPUMetric()], options: metricOptions()) {
+            for _ in 0..<6 {
+                let compiled = MarkdownRichTextCompiler.compile(document)
+                let preview = MarkdownRichTextCompiler.compilePreview(document)
+                XCTAssertFalse(compiled.html.isEmpty)
+                XCTAssertFalse(compiled.rtf.isEmpty)
+                XCTAssertFalse(preview.plainText.isEmpty)
+            }
+        }
+    }
+
+    func testSnippetStoreResourceMetrics() throws {
+        try requireXCTMetricMode()
+        let groups = makeLibrary(count: 500)
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-xctmetric-store-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let file = dir.appendingPathComponent("snippets.json")
+        let suite = "ResourceMetricBenchmarks.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: dir)
+        }
+
+        let writer = SnippetStore(
+            location: SnippetStore.Location(fileURL: file, expectsExistingLibrary: false),
+            deviceDefaults: defaults,
+            localSupportDirectory: dir
+        )
+
+        measure(metrics: [XCTMemoryMetric(), XCTCPUMetric()], options: metricOptions()) {
+            for _ in 0..<5 {
+                let outcome = writer.saveGroups(groups)
+                XCTAssertTrue(outcome.didSave)
+                let reader = SnippetStore(
+                    location: SnippetStore.Location(fileURL: file, expectsExistingLibrary: true),
+                    deviceDefaults: defaults,
+                    localSupportDirectory: dir
+                )
+                let loaded = reader.loadGroups()
+                XCTAssertEqual(loaded.first?.snippets.count, 500)
+            }
+        }
+    }
+
+    func testMacroRendererResourceMetrics() throws {
+        try requireXCTMetricMode()
+        let fixedDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let nestedSnippets: [String: String] = [
+            ";sig": "Best regards,\nDevType Engineering",
+            ";header": "Release Brief — %date:%Y-%m-%d%"
+        ]
+        let templates = [
+            "%snippet:;header%\n\nHi %filltext:name=recipient%,\n\nSummary: %clipboard%\n%|%snippet:;sig%",
+            "Ticket #{{date}} for %filltext:name=recipient% — {{clipboard}}\n\n{{snippet:;sig}}",
+            "Follow-up on %date:%Y-%m-%d%: %clipboard% (owner: %filltext:name=recipient%) %|"
+        ]
+        let fillValues = [0: "Engineering"]
+
+        measure(metrics: [XCTMemoryMetric(), XCTCPUMetric()], options: metricOptions()) {
+            var totalChars = 0
+            for index in 0..<240 {
+                let template = templates[index % templates.count]
+                let result = MacroRenderer.expand(
+                    content: template,
+                    fillValues: fillValues,
+                    lookup: { nestedSnippets[$0] },
+                    clipboardText: "Deterministic clipboard payload \(index)",
+                    now: fixedDate
+                )
+                XCTAssertNil(result.failure)
+                XCTAssertFalse(result.text.isEmpty)
+                totalChars += result.text.count
+            }
+            XCTAssertGreaterThan(totalChars, 0)
+        }
+    }
+}
+
+/// `XCTMemoryMetric` and `XCTCPUMetric` benchmark for the live voice streaming path
+/// (`VoiceInsertionService` + `VoiceTranscriptReconciler`), gated by `DEVTYPE_XCTMETRIC=1`.
+final class VoiceStreamingResourceMetricBenchmarks: XCTestCase {
+    private func requireXCTMetricMode() throws {
+        guard ProcessInfo.processInfo.environment["DEVTYPE_XCTMETRIC"] == "1" else {
+            throw XCTSkip("set DEVTYPE_XCTMETRIC=1 or run ResourceMetrics.xctestplan")
+        }
+    }
+
+    private func metricOptions(iterations: Int = 5) -> XCTMeasureOptions {
+        let options = XCTMeasureOptions.default
+        options.iterationCount = iterations
+        return options
+    }
+
+    private static func makeSegmentStream(segmentCount: Int = 150, revisionsPerSegment: Int = 3) -> [SpeechSegment] {
+        var out: [SpeechSegment] = []
+        out.reserveCapacity(segmentCount * revisionsPerSegment)
+        for index in 0..<segmentCount {
+            for revision in 1...revisionsPerSegment {
+                let words = (0..<(4 * revision)).map { "w\(index)x\($0)" }.joined(separator: " ")
+                out.append(
+                    SpeechSegment(
+                        segmentID: "s\(index)",
+                        revision: UInt64(revision),
+                        text: words,
+                        finality: revision == revisionsPerSegment ? .final : .volatile
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    @MainActor
+    func testVoiceStreamingResourceMetrics() throws {
+        try requireXCTMetricMode()
+        let stream = Self.makeSegmentStream()
+        let tracingKey = VoicePreferences.voiceTracingKey
+        let previousTracing = UserDefaults.standard.object(forKey: tracingKey)
+        VoicePreferences.isVoiceTracingEnabled = false
+        defer {
+            if let previousTracing {
+                UserDefaults.standard.set(previousTracing, forKey: tracingKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: tracingKey)
+            }
+        }
+
+        measure(metrics: [XCTMemoryMetric(), XCTCPUMetric()], options: metricOptions()) {
+            var sink = 0
+            let service = VoiceInsertionService(
+                submit: { _, completion in completion(.succeeded) },
+                liveMode: .previewInHUD
+            )
+            service.beginSession()
+            let reconciler = VoiceTranscriptReconciler(maxOwnedLength: Int.max)
+            for segment in stream {
+                service.applyLiveSegment(segment)
+                let target = service.recognizedText
+                let edit = reconciler.reconcile(target: target)
+                if segment.finality == .final {
+                    reconciler.sealPrefix(target)
+                }
+                sink &+= edit.textToInject.utf8.count &+ target.utf8.count
+            }
+            XCTAssertGreaterThan(sink, 0)
+            XCTAssertEqual(service.diagnosticsTextBuildCount, 0)
+        }
+    }
 }

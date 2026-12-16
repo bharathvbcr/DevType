@@ -241,3 +241,55 @@ jobs:
             .build/markdown-eval-scorecard.md
           retention-days: 30
           if-no-files-found: warn
+
+  resource-metrics-filter:
+    name: Detect runtime paths for XCTMetric
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      should_run: ${{ steps.filter.outputs.should_run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Check modified runtime paths
+        id: filter
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          changed="$(git diff --name-only "${BASE_SHA}...${HEAD_SHA}")"
+          should_run="false"
+          while IFS= read -r path; do
+            case "${path}" in
+              Sources/*|Tests/*|ResourceMetrics.xctestplan|Scripts/run-resource-metrics.sh|Scripts/extract-xctmetrics.py)
+                should_run="true"
+                break
+                ;;
+            esac
+          done <<< "${changed}"
+          echo "should_run=${should_run}" >> "${GITHUB_OUTPUT}"
+
+  resource-metrics:
+    needs: [resource-metrics-filter]
+    if: >-
+      always() &&
+      (
+        github.event_name == 'workflow_call' ||
+        github.event_name == 'workflow_dispatch' ||
+        (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+        (
+          github.event_name == 'pull_request' &&
+          needs.resource-metrics-filter.result == 'success' &&
+          needs.resource-metrics-filter.outputs.should_run == 'true'
+        )
+      )
+    uses: ./.github/workflows/resource-metrics.yml
+    with:
+      enforce_baselines: true
+    permissions:
+      contents: read

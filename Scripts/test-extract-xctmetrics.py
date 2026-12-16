@@ -183,6 +183,94 @@ class ExtractXCTMetricsTests(unittest.TestCase):
         self.assertNotIn("import subprocess", source)
         self.assertNotIn("subprocess.", source)
 
+    def test_committed_baselines_and_test_plan_cover_all_eight_benchmarks(self) -> None:
+        root = SCRIPT_PATH.parent.parent
+        baselines_path = root / "Tests" / "ResourceMetricsBaselines.json"
+        test_plan_path = root / "ResourceMetrics.xctestplan"
+
+        baselines_doc = json.loads(baselines_path.read_text(encoding="utf-8"))
+        test_plan = json.loads(test_plan_path.read_text(encoding="utf-8"))
+
+        expected_tests = {
+            "ResourceMetricBenchmarks/testSnippetSearchResourceMetrics",
+            "ResourceMetricBenchmarks/testKeystrokeRingBufferMatchingResourceMetrics",
+            "ResourceMetricBenchmarks/testWhisperAudioPayloadWAVConversionResourceMetrics",
+            "ResourceMetricBenchmarks/testMarkdownRichTextCompilerResourceMetrics",
+            "ResourceMetricBenchmarks/testSnippetStoreResourceMetrics",
+            "ResourceMetricBenchmarks/testMacroRendererResourceMetrics",
+            "VoiceStreamingResourceMetricBenchmarks/testVoiceStreamingResourceMetrics",
+            "ThumbnailResourceMetricBenchmarks/testThumbnailDecodingResourceMetrics",
+        }
+        baselines = baselines_doc.get("baselines", {})
+        self.assertEqual(set(baselines.keys()), expected_tests)
+        self.assertIn("calibration", baselines_doc)
+
+        selected_classes: set[str] = set()
+        for target in test_plan.get("testTargets", []):
+            selected_classes.update(target.get("selectedTests", []))
+        self.assertEqual(
+            selected_classes,
+            {
+                "ResourceMetricBenchmarks",
+                "VoiceStreamingResourceMetricBenchmarks",
+                "ThumbnailResourceMetricBenchmarks",
+            },
+        )
+
+        # Build a synthetic payload containing all 8 tests and verify --enforce-baselines passes.
+        full_payload = [
+            {
+                "testIdentifier": f"Target/{test_id}()",
+                "testRuns": [
+                    {
+                        "metrics": [
+                            {
+                                "identifier": "com.apple.dt.XCTMetric_Memory.physical",
+                                "displayName": "Memory Physical",
+                                "units": "kB",
+                                "measurements": [2048.0, 2100.0],
+                            },
+                            {
+                                "identifier": "com.apple.dt.XCTMetric_Memory.physical-peak",
+                                "displayName": "Memory Physical Peak",
+                                "units": "kB",
+                                "measurements": [32000.0, 32500.0],
+                            },
+                            {
+                                "identifier": "com.apple.dt.XCTMetric_CPU.time",
+                                "displayName": "CPU Time",
+                                "units": "s",
+                                "measurements": [0.25, 0.27],
+                            },
+                        ]
+                    }
+                ],
+            }
+            for test_id in sorted(expected_tests)
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            input_json = tmp_path / "full-metrics.json"
+            output_json = tmp_path / "trend.json"
+            input_json.write_text(json.dumps(full_payload), encoding="utf-8")
+
+            exit_code = MODULE.main(
+                [
+                    "--input-json",
+                    str(input_json),
+                    "--baselines",
+                    str(baselines_path),
+                    "--output",
+                    str(output_json),
+                    "--enforce-baselines",
+                ]
+            )
+            self.assertEqual(exit_code, 0)
+            written = json.loads(output_json.read_text(encoding="utf-8"))
+            self.assertEqual(written["metricCount"], 24)
+            self.assertEqual(written["regressionCount"], 0)
+            self.assertEqual(written["missingBaselineCount"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
