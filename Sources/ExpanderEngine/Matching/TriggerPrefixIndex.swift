@@ -56,19 +56,21 @@ public struct TriggerPrefixIndex: Equatable, Sendable {
             let scope = EffectiveAppScope(scoped: snippet)
             if scope.isEmpty { continue }
             if snippet.hasAppScope { hasScoped = true }
-            let key = snippet.isCaseSensitive
-                ? snippet.triggerKeyword
-                : snippet.triggerKeyword.lowercased()
-            let lower = key.lowercased()
-            entries.append(ScopedEntry(
-                key: key,
-                lower: lower,
-                caseSensitive: snippet.isCaseSensitive,
-                firesWithoutTerminator: snippet.resolvedDelimiterMode == .immediate,
-                scope: scope
-            ))
-            keys.append(key)
-            longest = max(longest, key.count)
+            for trigger in snippet.allTriggers {
+                let key = snippet.isCaseSensitive
+                    ? trigger
+                    : trigger.lowercased()
+                let lower = key.lowercased()
+                entries.append(ScopedEntry(
+                    key: key,
+                    lower: lower,
+                    caseSensitive: snippet.isCaseSensitive,
+                    firesWithoutTerminator: snippet.resolvedDelimiterMode(forTrigger: trigger) == .immediate,
+                    scope: scope
+                ))
+                keys.append(key)
+                longest = max(longest, key.count)
+            }
         }
 
         // One sorted view answers every query. The nested scan this replaces was O(n²) and

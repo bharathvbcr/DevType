@@ -176,11 +176,29 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
     /// Optional display label (TextExpander import). Falls back to `title` when empty.
     public var label: String
     public var triggerKeyword: String
+    /// Maximum number of secondary trigger aliases allowed per snippet.
+    public static let maxTriggerAliases = 16
+    /// Optional secondary literal triggers that expand this same snippet (for example from an
+    /// Espanso `triggers:` list). Backward-compatible via `decodeIfPresent` (defaults to `[]`) and
+    /// omitted on encode when empty. Disallowed and cleared for secrets, regex triggers, and
+    /// parameterized triggers.
+    public var triggerAliases: [String] {
+        didSet {
+            if (isSecret || isRegexTrigger || isParameterizedTrigger), !triggerAliases.isEmpty {
+                triggerAliases = []
+            }
+        }
+    }
     /// True when `triggerKeyword` uses structured parameterized placeholders (e.g. `:pr{num:digits}`).
     /// Backward-compatible via `decodeIfPresent` (defaults to `false`). Always `false` for secrets.
     /// Mutually exclusive with `isRegexTrigger`: setting either one on clears the other.
     public var isParameterizedTrigger: Bool {
-        didSet { if isParameterizedTrigger, isRegexTrigger { isRegexTrigger = false } }
+        didSet {
+            if isParameterizedTrigger {
+                if isRegexTrigger { isRegexTrigger = false }
+                if !triggerAliases.isEmpty { triggerAliases = [] }
+            }
+        }
     }
 
     public var replacementText: String
@@ -203,26 +221,43 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
     /// Transient group policy folded by `SnippetStore.expandableSnippets(in:)`. Never persisted
     /// and excluded from `Equatable`/`Hashable` so stored-model equality is unaffected by folding.
     public var foldedExpansionPolicy: ExpansionPolicy?
-    /// The trigger the user stored and the one `SnippetStore.expandableSnippets(in:)` composed
-    /// from it with the group's trigger affixes.
+    /// The trigger(s) the user stored and the ones `SnippetStore.expandableSnippets(in:)` composed
+    /// from them with the group's trigger affixes.
     public struct FoldedGroupAffixes: Hashable, Sendable {
         public let storedTrigger: String
         public let composedTrigger: String
+        public let storedAliases: [String]
+        public let composedAliases: [String]
+
+        public init(
+            storedTrigger: String,
+            composedTrigger: String,
+            storedAliases: [String] = [],
+            composedAliases: [String] = []
+        ) {
+            self.storedTrigger = storedTrigger
+            self.composedTrigger = composedTrigger
+            self.storedAliases = storedAliases
+            self.composedAliases = composedAliases
+        }
     }
-    /// Transient: set only on the matcher's copy whose `triggerKeyword` carries composed group
-    /// affixes. `triggerKeyword` is a persisted field, so encoding and `SnippetDocument` both
-    /// write the stored trigger back through `unfoldingGroupAffixes`; a composed copy that reached
+    /// Transient: set only on the matcher's copy whose `triggerKeyword` (and `triggerAliases`)
+    /// carries composed group affixes. Both are persisted fields, so encoding and `SnippetDocument`
+    /// write the stored triggers back through `unfoldingGroupAffixes`; a composed copy that reached
     /// a save would otherwise gain the prefix again on every load. Never persisted; excluded from
     /// equality.
     public var foldedGroupAffixes: FoldedGroupAffixes?
 
-    /// This snippet as stored: while `triggerKeyword` is still the composed trigger, the user's
-    /// own trigger. A trigger edited after folding is kept as edited.
+    /// This snippet as stored: while `triggerKeyword` (and `triggerAliases`) are still the composed
+    /// triggers, the user's own triggers. A trigger edited after folding is kept as edited.
     public var unfoldingGroupAffixes: SnippetModel {
         guard let folded = foldedGroupAffixes else { return self }
         var stored = self
         if stored.triggerKeyword == folded.composedTrigger {
             stored.triggerKeyword = folded.storedTrigger
+        }
+        if stored.triggerAliases == folded.composedAliases {
+            stored.triggerAliases = folded.storedAliases
         }
         stored.foldedGroupAffixes = nil
         return stored
@@ -284,7 +319,12 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
     /// Secret snippets (`isSecret == true`) are never eligible for regex triggers.
     /// Mutually exclusive with `isParameterizedTrigger`: setting either one on clears the other.
     public var isRegexTrigger: Bool {
-        didSet { if isRegexTrigger, isParameterizedTrigger { isParameterizedTrigger = false } }
+        didSet {
+            if isRegexTrigger {
+                if isParameterizedTrigger { isParameterizedTrigger = false }
+                if !triggerAliases.isEmpty { triggerAliases = [] }
+            }
+        }
     }
 
     /// When `true`, this snippet opts out of inherited group `triggerPrefix` and `triggerSuffix`
@@ -296,13 +336,38 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
     /// triggers can duplicate, case-shadow or prefix-shadow one another, or be nested by name.
     public var isLiteralTrigger: Bool { !isRegexTrigger && !isParameterizedTrigger }
 
+    /// Normalized list of all triggers for this snippet: `triggerKeyword` (when non-empty)
+    /// followed by unique non-empty aliases in stored order. Secrets, regex triggers, and
+    /// parameterized triggers never expose aliases.
+    public var allTriggers: [String] {
+        var result: [String] = []
+        var seen: Set<String> = []
+        if !triggerKeyword.isEmpty {
+            result.append(triggerKeyword)
+            seen.insert(triggerKeyword)
+        }
+        guard !isSecret, isLiteralTrigger else { return result }
+        for alias in triggerAliases {
+            let trimmed = alias.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }
+            result.append(trimmed)
+        }
+        return result
+    }
+
     /// The replacement text lives in the keychain (`SecretStore`), not in this struct.
     ///
     /// `replacementText` is empty for a secret both on disk and in memory: it is fetched at the
     /// moment of use and dropped. That is what keeps a password out of the library JSON, out of
     /// every export, out of the editor's text view, and out of the diagnostic report — none of
     /// which had to learn a new rule, because there is nothing there to leak.
-    public var isSecret: Bool
+    public var isSecret: Bool {
+        didSet {
+            if isSecret, !triggerAliases.isEmpty {
+                triggerAliases = []
+            }
+        }
+    }
 
     /// True when this snippet pastes an image instead of text.
     public var isImageSnippet: Bool { !isSecret && !imagePath.isEmpty }
@@ -340,26 +405,42 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
     /// Legacy fallback when neither a per-snippet override nor a group `ExpansionPolicy` is present:
     /// parameterized triggers always default to `.keepDelimiter`; punctuation-started static triggers
     /// fire immediately; bare-word triggers honor `requireWordBoundary`.
-    public var legacyDefaultDelimiterMode: ExpansionDelimiterMode {
+    public func legacyDefaultDelimiterMode(forTrigger trigger: String) -> ExpansionDelimiterMode {
         if isParameterizedTrigger { return .keepDelimiter }
-        let isPunctuationStarted = triggerKeyword.first.map { !AbbreviationMatcher.isWordCharacter($0) } ?? false
+        let isPunctuationStarted = trigger.first.map { !AbbreviationMatcher.isWordCharacter($0) } ?? false
         if isPunctuationStarted { return .immediate }
         return requireWordBoundary ? .abandonDelimiter : .immediate
+    }
+
+    /// Legacy fallback for the primary `triggerKeyword`.
+    public var legacyDefaultDelimiterMode: ExpansionDelimiterMode {
+        legacyDefaultDelimiterMode(forTrigger: triggerKeyword)
+    }
+
+    /// Effective delimiter mode for a specific trigger string (primary or alias).
+    /// Precedence: per-snippet override > folded group policy > legacy per-trigger default.
+    public func resolvedDelimiterMode(forTrigger trigger: String) -> ExpansionDelimiterMode {
+        if let override = delimiterModeOverride { return override }
+        if let folded = foldedExpansionPolicy { return folded.delimiterMode }
+        return legacyDefaultDelimiterMode(forTrigger: trigger)
     }
 
     /// Effective delimiter mode used by `AbbreviationMatcher`, `TriggerPrefixIndex`, and
     /// `TextInjectionPipeline`. Precedence: per-snippet override > folded group policy > legacy default.
     public var resolvedDelimiterMode: ExpansionDelimiterMode {
+        resolvedDelimiterMode(forTrigger: triggerKeyword)
+    }
+
+    /// Effective delimiter mode for a specific trigger string inside a `SnippetGroup` (before folding).
+    public func resolvedDelimiterMode(forTrigger trigger: String, in group: SnippetGroup?) -> ExpansionDelimiterMode {
         if let override = delimiterModeOverride { return override }
-        if let folded = foldedExpansionPolicy { return folded.delimiterMode }
-        return legacyDefaultDelimiterMode
+        if let policy = group?.expansionPolicy { return policy.delimiterMode }
+        return legacyDefaultDelimiterMode(forTrigger: trigger)
     }
 
     /// Effective delimiter mode when evaluated inside a specific `SnippetGroup` (before folding).
     public func resolvedDelimiterMode(in group: SnippetGroup?) -> ExpansionDelimiterMode {
-        if let override = delimiterModeOverride { return override }
-        if let policy = group?.expansionPolicy { return policy.delimiterMode }
-        return legacyDefaultDelimiterMode
+        resolvedDelimiterMode(forTrigger: triggerKeyword, in: group)
     }
 
     /// Effective delimiter character set inherited from the parent group (default `.allNonWord`).
@@ -372,6 +453,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         title: String,
         label: String = "",
         triggerKeyword: String,
+        triggerAliases: [String] = [],
         replacementText: String,
         isCaseSensitive: Bool = false,
         propagateCase: Bool = false,
@@ -408,7 +490,9 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         self.triggerKeyword = triggerKeyword
         // A trigger is literal, parameterized or regex — never two at once. The Regex chip is the
         // explicit choice, so it wins over a parameterized flag derived from brace syntax.
-        self.isParameterizedTrigger = isSecret || isRegexTrigger ? false : isParameterizedTrigger
+        let resolvedParameterized = isSecret || isRegexTrigger ? false : isParameterizedTrigger
+        self.isParameterizedTrigger = resolvedParameterized
+        self.triggerAliases = (isSecret || isRegexTrigger || resolvedParameterized) ? [] : triggerAliases
         self.replacementText = replacementText
         self.isCaseSensitive = isCaseSensitive
         self.propagateCase = propagateCase
@@ -457,6 +541,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
             // Secrets must never be eligible for regex triggers.
             self.isRegexTrigger = false
             self.isParameterizedTrigger = false
+            self.triggerAliases = []
         }
     }
 
@@ -465,6 +550,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
             && lhs.title == rhs.title
             && lhs.label == rhs.label
             && lhs.triggerKeyword == rhs.triggerKeyword
+            && lhs.triggerAliases == rhs.triggerAliases
             && lhs.isParameterizedTrigger == rhs.isParameterizedTrigger
             && lhs.replacementText == rhs.replacementText
             && lhs.isCaseSensitive == rhs.isCaseSensitive
@@ -501,6 +587,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         hasher.combine(title)
         hasher.combine(label)
         hasher.combine(triggerKeyword)
+        hasher.combine(triggerAliases)
         hasher.combine(isParameterizedTrigger)
         hasher.combine(replacementText)
         hasher.combine(isCaseSensitive)
@@ -564,6 +651,8 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         case isPinned
         // Per-snippet group affix opt-out — absent in every library written before it.
         case ignoreGroupAffixes
+        // Secondary literal trigger aliases — absent in every library written before them.
+        case triggerAliases
     }
 
     /// Encoding is where the guarantee is enforced, not at the call sites.
@@ -573,11 +662,15 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
     /// future writer cannot forget to, and `replacementText` for a secret is written as the empty
     /// string rather than omitted so a downgraded build still reads a well-formed snippet.
     public func encode(to encoder: Encoder) throws {
+        let unfolded = unfoldingGroupAffixes
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(id, forKey: .id)
         try c.encode(title, forKey: .title)
         try c.encode(label, forKey: .label)
-        try c.encode(unfoldingGroupAffixes.triggerKeyword, forKey: .triggerKeyword)
+        try c.encode(unfolded.triggerKeyword, forKey: .triggerKeyword)
+        if !isSecret, isLiteralTrigger, !unfolded.triggerAliases.isEmpty {
+            try c.encode(unfolded.triggerAliases, forKey: .triggerAliases)
+        }
         try c.encode(isSecret ? "" : replacementText, forKey: .replacementText)
         try c.encode(isCaseSensitive, forKey: .isCaseSensitive)
         try c.encode(propagateCase, forKey: .propagateCase)
@@ -675,8 +768,10 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         isParameterizedTrigger = try c.decodeIfPresent(Bool.self, forKey: .isParameterizedTrigger) ?? false
         isPinned = try c.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
         ignoreGroupAffixes = try c.decodeIfPresent(Bool.self, forKey: .ignoreGroupAffixes) ?? false
+        let decodedAliases = try c.decodeIfPresent([String].self, forKey: .triggerAliases) ?? []
         // A hand-edited or merged library can carry both flags; regex wins, as in `init`.
         if isRegexTrigger { isParameterizedTrigger = false }
+        triggerAliases = (isSecret || isRegexTrigger || isParameterizedTrigger) ? [] : decodedAliases
         // Belt and braces against a library written by a build that did not redact, or edited by
         // hand: a snippet that says it is secret never carries a value in memory either.
         if isSecret {
@@ -687,6 +782,7 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
             isRegexTrigger = false
             isParameterizedTrigger = false
             ignoreGroupAffixes = false
+            triggerAliases = []
         }
     }
 }

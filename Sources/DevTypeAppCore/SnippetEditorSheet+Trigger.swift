@@ -5,11 +5,14 @@ import UniformTypeIdentifiers
 extension SnippetEditorController {
 
     /// §1 / §3: one entry point for everything that reacts to the trigger — the
-    /// hero chip, the guide's live rule sentence, and validation.
+    /// hero chip, the guide's live rule sentence, alias strip visibility, and validation.
     func triggerDidChange() {
         let raw = triggerField.stringValue
         let effective = effectiveTriggerForDraft(rawTrigger: raw)
         let displayTrigger = effective.isEmpty ? raw : effective
+        let isRegex = regexChip?.isOn ?? false
+        let isParameterized = !isRegex && ParameterizedTriggerParser.containsPlaceholderSyntax(effective)
+        refreshAliasSectionVisibility(isAllowed: !isRegex && !isParameterized)
         refreshDelimiterModePopup()
         let effectiveMode = effectiveDelimiterModeForDraft()
         let effectiveSet = effectiveDelimiterSetForDraft()
@@ -19,12 +22,105 @@ extension SnippetEditorController {
         rebuildKeyViewLoop()
     }
 
+    // MARK: - Trigger aliases
+
+    /// Ordered trigger aliases currently present as chips in the editor.
+    var currentTriggerAliases: [String] {
+        aliasChips.map(\.title)
+    }
+
+    func configureAliasSection() {
+        newAliasField.translatesAutoresizingMaskIntoConstraints = false
+        newAliasField.placeholderString = loc.s("editor.aliases.add.placeholder")
+        newAliasField.dtBindFont(style: .caption2, weight: .medium, family: .monospaced)
+        newAliasField.isBordered = false
+        newAliasField.drawsBackground = false
+        newAliasField.focusRingType = .none
+        newAliasField.target = self
+        newAliasField.action = #selector(newAliasEntered)
+        newAliasField.setAccessibilityLabel(loc.s("editor.aliases.add.placeholder"))
+        newAliasField.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        newAliasField.widthAnchor.constraint(equalToConstant: 120).isActive = true
+
+        guard let aliasChipsRow else { return }
+        for alias in seed?.triggerAliases ?? [] {
+            let chip = makeAliasChip(alias)
+            aliasChips.append(chip)
+            aliasChipsRow.addArrangedSubview(chip)
+        }
+        aliasChipsRow.addArrangedSubview(newAliasField)
+    }
+
+    private func makeAliasChip(_ alias: String) -> ToggleChip {
+        ToggleChip(
+            title: alias,
+            symbol: "xmark.circle",
+            isOn: true,
+            help: loc.s("editor.aliases.chip.help"),
+            target: self,
+            action: #selector(aliasChipTapped(_:))
+        )
+    }
+
+    /// Return in the inline alias field. Adds the alias chip and runs live validation so
+    /// conflicts, duplicates, overlong triggers, or excess aliases immediately surface inline
+    /// and block Save until resolved.
+    @objc func newAliasEntered() {
+        let raw = newAliasField.stringValue
+        guard addTriggerAlias(raw) else {
+            NSSound.beep()
+            announcement(loc.s("ax.announce.editor.aliasRejected"))
+            return
+        }
+        newAliasField.stringValue = ""
+    }
+
+    @discardableResult
+    func addTriggerAlias(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let chip = makeAliasChip(trimmed)
+        aliasChips.append(chip)
+        if let row = aliasChipsRow, let index = row.arrangedSubviews.firstIndex(of: newAliasField) {
+            row.insertArrangedSubview(chip, at: index)
+        } else {
+            aliasChipsRow?.addArrangedSubview(chip)
+        }
+        triggerDidChange()
+        return true
+    }
+
+    func removeTriggerAlias(at index: Int) {
+        guard aliasChips.indices.contains(index) else { return }
+        let chip = aliasChips.remove(at: index)
+        aliasChipsRow?.removeArrangedSubview(chip)
+        chip.removeFromSuperview()
+        announcement(loc.s("ax.announce.editor.aliasRemoved", chip.title))
+        triggerDidChange()
+    }
+
+    @objc private func aliasChipTapped(_ sender: ToggleChip) {
+        guard let index = aliasChips.firstIndex(where: { $0 === sender }) else { return }
+        removeTriggerAlias(at: index)
+    }
+
+    func refreshAliasSectionVisibility(isAllowed: Bool) {
+        guard let aliasScrollView else { return }
+        aliasScrollView.isHidden = !isAllowed
+        let targetHeight = isAllowed
+            ? (aliasRowHeightConstraint?.constant ?? SnippetEditorSheet.chipRowHeight)
+            : 0
+        aliasScrollHeightConstraint?.constant = targetHeight
+        aliasTopConstraint?.constant = isAllowed ? 4 : 0
+    }
+
     /// Purely evaluates the current trigger field and behavior controls via the shared
     /// `SnippetTriggerAuthoringEvaluator` without mutating any views.
     func evaluateTriggerAuthoring() -> SnippetTriggerAuthoringEvaluator.Result {
         let effectiveMode = effectiveDelimiterModeForDraft()
         return SnippetTriggerAuthoringEvaluator.evaluate(
             rawTrigger: triggerField.stringValue,
+            triggerAliases: currentTriggerAliases,
             isCaseSensitive: caseChip?.isOn ?? false,
             requireWordBoundary: effectiveMode.requiresDelimiter,
             delimiterModeOverride: selectedDelimiterModeOverride,
@@ -227,6 +323,8 @@ extension SnippetEditorController {
         if let fillInButton { setControlEnabled(fillInButton, isEnabled: editable) }
         if let imageButton { setControlEnabled(imageButton, isEnabled: editable) }
         setControlEnabled(newTagField, isEnabled: editable)
+        setControlEnabled(newAliasField, isEnabled: editable)
+        for chip in aliasChips { setControlEnabled(chip, isEnabled: editable) }
         if let enabledChip { setControlEnabled(enabledChip, isEnabled: editable) }
         if let caseChip { setControlEnabled(caseChip, isEnabled: editable) }
         if let propagateCaseChip { setControlEnabled(propagateCaseChip, isEnabled: editable) }

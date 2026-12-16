@@ -174,6 +174,7 @@ enum SnippetInspectorValidator {
         let effectiveMode = baseline.resolvedDelimiterMode(in: group)
         let evaluation = SnippetTriggerAuthoringEvaluator.evaluate(
             rawTrigger: draft.triggerKeyword,
+            triggerAliases: baseline.triggerAliases,
             isCaseSensitive: baseline.isCaseSensitive,
             requireWordBoundary: effectiveMode.requiresDelimiter,
             delimiterModeOverride: baseline.delimiterModeOverride,

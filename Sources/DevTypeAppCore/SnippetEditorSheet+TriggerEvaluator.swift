@@ -42,6 +42,7 @@ enum SnippetTriggerAuthoringEvaluator {
     /// Purely evaluates a trigger draft against group affixes, syntax/length rules, and conflicts.
     static func evaluate(
         rawTrigger: String,
+        triggerAliases: [String] = [],
         isCaseSensitive: Bool,
         requireWordBoundary: Bool,
         delimiterModeOverride: ExpansionDelimiterMode? = nil,
@@ -131,8 +132,45 @@ enum SnippetTriggerAuthoringEvaluator {
             }
         }
 
+        let activeAliases: [String] = (isRegexTrigger || isParameterized) ? [] : triggerAliases
+        if activeAliases.count > SnippetModel.maxTriggerAliases {
+            return Result(
+                trimmedTrigger: trimmed,
+                effectiveTrigger: effective,
+                isParameterizedTrigger: isParameterized,
+                validation: .tooManyAliases(limit: SnippetModel.maxTriggerAliases)
+            )
+        }
+        var seenDraftTriggers: Set<String> = [effective]
+        for alias in activeAliases {
+            let effectiveAlias = effectiveTrigger(
+                rawTrigger: alias,
+                isRegexTrigger: isRegexTrigger,
+                ignoreGroupAffixes: ignoreGroupAffixes,
+                groupID: groupID,
+                groups: groups
+            )
+            if effectiveAlias.count > AbbreviationMatcher.matchableTriggerLimit {
+                return Result(
+                    trimmedTrigger: trimmed,
+                    effectiveTrigger: effective,
+                    isParameterizedTrigger: isParameterized,
+                    validation: .tooLong(limit: AbbreviationMatcher.matchableTriggerLimit)
+                )
+            }
+            if !seenDraftTriggers.insert(effectiveAlias).inserted {
+                return Result(
+                    trimmedTrigger: trimmed,
+                    effectiveTrigger: effective,
+                    isParameterizedTrigger: isParameterized,
+                    validation: .duplicate(trigger: effectiveAlias)
+                )
+            }
+        }
+
         if let conflict = SnippetTriggerAuthoringValidator.conflict(
             trigger: trimmed,
+            triggerAliases: activeAliases,
             caseSensitive: isCaseSensitive,
             requireWordBoundary: requireWordBoundary,
             isRegexTrigger: isRegexTrigger,

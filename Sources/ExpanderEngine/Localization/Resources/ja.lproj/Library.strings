@@ -888,3 +888,11 @@
 "inspector.revert.tooltip" = "未保存の編集を元に戻す (Esc)";
 "inspector.toggle.docked.tooltip" = "インスペクタサイドバーを切り替え (⌥⌘I)";
 "inspector.toggle.popover.tooltip" = "インスペクタポップオーバーを切り替え (⌥⌘I)";
+
+/* Trigger Aliases */
+"editor.aliases.add.placeholder" = "エイリアスを追加…";
+"editor.aliases.chip.help" = "このスニペットのトリガーエイリアスです。クリックすると削除されます。";
+"editor.error.tooManyAliases" = "1 つのスニペットに設定できるトリガーエイリアスは最大 %d 個です。";
+"ax.editor.aliases" = "トリガーエイリアス";
+"ax.announce.editor.aliasRejected" = "空でないトリガーエイリアスを入力してください。";
+"ax.announce.editor.aliasRemoved" = "トリガーエイリアス「%@」を削除しました。";

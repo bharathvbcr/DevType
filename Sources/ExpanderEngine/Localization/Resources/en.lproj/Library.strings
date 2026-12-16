@@ -924,3 +924,11 @@
 "inspector.revert.tooltip" = "Revert unsaved edits (Esc)";
 "inspector.toggle.docked.tooltip" = "Toggle Inspector Sidebar (⌥⌘I)";
 "inspector.toggle.popover.tooltip" = "Toggle Inspector Popover (⌥⌘I)";
+
+/* Trigger Aliases */
+"editor.aliases.add.placeholder" = "Add alias…";
+"editor.aliases.chip.help" = "Trigger alias for this snippet. Click to remove.";
+"editor.error.tooManyAliases" = "A snippet can have at most %d trigger aliases.";
+"ax.editor.aliases" = "Trigger aliases";
+"ax.announce.editor.aliasRejected" = "Enter a non-empty trigger alias.";
+"ax.announce.editor.aliasRemoved" = "Removed trigger alias %@.";

@@ -888,3 +888,11 @@
 "inspector.revert.tooltip" = "저장되지 않은 편집 되돌리기 (Esc)";
 "inspector.toggle.docked.tooltip" = "인스펙터 사이드바 전환 (⌥⌘I)";
 "inspector.toggle.popover.tooltip" = "인스펙터 팝오버 전환 (⌥⌘I)";
+
+/* Trigger Aliases */
+"editor.aliases.add.placeholder" = "별칭 추가…";
+"editor.aliases.chip.help" = "이 스니펫의 트리거 별칭입니다. 클릭하여 제거합니다.";
+"editor.error.tooManyAliases" = "스니펫당 최대 %d개의 트리거 별칭을 추가할 수 있습니다.";
+"ax.editor.aliases" = "트리거 별칭";
+"ax.announce.editor.aliasRejected" = "비어 있지 않은 트리거 별칭을 입력하세요.";
+"ax.announce.editor.aliasRemoved" = "트리거 별칭 “%@”을(를) 제거했습니다.";

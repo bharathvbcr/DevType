@@ -156,6 +156,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     private struct DraftSnapshot: Equatable {
         let title: String
         let trigger: String
+        let triggerAliases: [String]
         let groupID: UUID?
         let body: String
         let enabled: Bool
@@ -356,6 +357,15 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     /// Free-form tag entry. Lives at the end of the chip row, so it costs no vertical space in
     /// a panel whose height is fixed — the row already scrolls horizontally when it overflows.
     let newTagField = FocusRingTextField()
+    /// Inline trigger alias chips (ordered, excluding the primary trigger).
+    var aliasChips: [ToggleChip] = []
+    weak var aliasChipsRow: NSStackView?
+    weak var aliasScrollView: NSScrollView?
+    var aliasRowHeightConstraint: NSLayoutConstraint?
+    var aliasScrollHeightConstraint: NSLayoutConstraint?
+    var aliasTopConstraint: NSLayoutConstraint?
+    /// Free-form trigger alias entry sitting at the trailing end of the inline alias strip.
+    let newAliasField = FocusRingTextField()
     /// The group selected before the group chip was switched on, restored if it is switched
     /// back off — accepting a suggestion and then changing your mind must not strand you on it.
     var groupSelectionBeforeSuggestion: UUID?
@@ -550,6 +560,39 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         configureGroupPopup()
         root.addSubview(groupCaption)
         root.addSubview(groupPopup)
+
+        // Inline trigger aliases strip (literal triggers only; collapses on regex/parameterized)
+        let aliasChipsRow = NSStackView()
+        aliasChipsRow.orientation = .horizontal
+        aliasChipsRow.alignment = .centerY
+        aliasChipsRow.spacing = 6
+        aliasChipsRow.translatesAutoresizingMaskIntoConstraints = false
+        self.aliasChipsRow = aliasChipsRow
+        configureAliasSection()
+
+        let aliasScroll = NSScrollView()
+        aliasScroll.translatesAutoresizingMaskIntoConstraints = false
+        aliasScroll.hasHorizontalScroller = true
+        aliasScroll.hasVerticalScroller = false
+        aliasScroll.autohidesScrollers = true
+        aliasScroll.scrollerStyle = .overlay
+        aliasScroll.borderType = .noBorder
+        aliasScroll.drawsBackground = false
+        aliasScroll.horizontalScrollElasticity = .allowed
+        aliasScroll.verticalScrollElasticity = .none
+        aliasScroll.automaticallyAdjustsContentInsets = false
+        aliasScroll.documentView = aliasChipsRow
+        aliasScroll.setAccessibilityLabel(loc.s("ax.editor.aliases"))
+        self.aliasScrollView = aliasScroll
+        root.addSubview(aliasScroll)
+
+        let aliasRowHeight = aliasChipsRow.heightAnchor.constraint(equalToConstant: SnippetEditorSheet.chipRowHeight)
+        aliasRowHeightConstraint = aliasRowHeight
+        NSLayoutConstraint.activate([
+            aliasChipsRow.leadingAnchor.constraint(equalTo: aliasScroll.contentView.leadingAnchor),
+            aliasChipsRow.topAnchor.constraint(equalTo: aliasScroll.contentView.topAnchor),
+            aliasRowHeight
+        ])
 
         // Replacement — the macro palette and image picker live in the
         // composer's own toolbar, so the caption line stays quiet apart from the
@@ -852,15 +895,24 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         let editorMinHeight = editorContainer.heightAnchor.constraint(greaterThanOrEqualToConstant: 88)
         editorMinHeight.priority = NSLayoutConstraint.Priority(999)
 
-        // The rule sentence spans the full width, so it has to clear BOTH
-        // columns. The required `>=` pair does that; this low-priority spring
-        // pulls it snug against whichever column ends lower (the popup, today)
-        // so the position stays unambiguous.
-        let ruleTopSpring = triggerRuleLabel.topAnchor.constraint(
+        // The inline alias strip sits below BOTH trigger and group columns; this low-priority
+        // spring pulls it snug against whichever column ends lower.
+        let aliasTopSpring = aliasScroll.topAnchor.constraint(
             equalTo: groupPopup.bottomAnchor,
             constant: 6
         )
-        ruleTopSpring.priority = .defaultLow
+        aliasTopSpring.priority = .defaultLow
+
+        let aliasScrollHeight = aliasScroll.heightAnchor.constraint(
+            equalToConstant: SnippetEditorSheet.chipRowHeight
+        )
+        aliasScrollHeightConstraint = aliasScrollHeight
+
+        let ruleToAlias = triggerRuleLabel.topAnchor.constraint(
+            equalTo: aliasScroll.bottomAnchor,
+            constant: 4
+        )
+        aliasTopConstraint = ruleToAlias
 
         var extraConstraints: [NSLayoutConstraint] = []
         if let guide, let guideHeight {
@@ -895,7 +947,9 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             errorHeight,
             chipsToError,
             errorBottom,
-            ruleTopSpring,
+            aliasTopSpring,
+            aliasScrollHeight,
+            ruleToAlias,
             badge.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
             badge.topAnchor.constraint(equalTo: root.topAnchor, constant: 14),
             headerLabel.leadingAnchor.constraint(equalTo: badge.trailingAnchor, constant: 10),
@@ -921,10 +975,13 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             triggerField.leadingAnchor.constraint(equalTo: titleField.leadingAnchor),
             triggerField.trailingAnchor.constraint(equalTo: root.centerXAnchor, constant: -columnGap / 2),
 
-            // Sits below BOTH columns — as a half-width neighbour of the popup
-            // it used to be drawn straight through the AI Transform caption.
-            triggerRuleLabel.topAnchor.constraint(greaterThanOrEqualTo: triggerField.bottomAnchor, constant: 6),
-            triggerRuleLabel.topAnchor.constraint(greaterThanOrEqualTo: groupPopup.bottomAnchor, constant: 6),
+            // Inline trigger aliases strip sits below BOTH columns.
+            aliasScroll.topAnchor.constraint(greaterThanOrEqualTo: triggerField.bottomAnchor, constant: 6),
+            aliasScroll.topAnchor.constraint(greaterThanOrEqualTo: groupPopup.bottomAnchor, constant: 6),
+            aliasScroll.leadingAnchor.constraint(equalTo: titleField.leadingAnchor),
+            aliasScroll.trailingAnchor.constraint(equalTo: titleField.trailingAnchor),
+
+            // Sits below the alias strip — spans the full width of the sheet.
             triggerRuleLabel.leadingAnchor.constraint(equalTo: nameCaption.leadingAnchor),
             triggerRuleLabel.trailingAnchor.constraint(equalTo: titleField.trailingAnchor),
 
@@ -1020,6 +1077,10 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         let rowHeight = max(SnippetEditorSheet.chipRowHeight, chipLineHeight + 12)
         chipsRowHeightConstraint?.constant = rowHeight
         chipsScrollHeightConstraint?.constant = rowHeight + SnippetEditorSheet.chipScrollerBand
+        aliasRowHeightConstraint?.constant = rowHeight
+        if aliasScrollView?.isHidden == false {
+            aliasScrollHeightConstraint?.constant = rowHeight
+        }
         if !(plainChip?.isOn ?? true) {
             markdownBarHeightConstraint?.constant = max(28, snapshot.scaled(28))
             if isMarkdownPreviewActive {
@@ -1050,7 +1111,11 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
             guideSection.append(guideView.hideButton)
             guideSection.append(contentsOf: guideView.starterButtons)
         }
-        let formTopSection: [NSView] = [titleField, triggerField, groupPopup, aiTransformPopup]
+        var formTopSection: [NSView] = [titleField, triggerField]
+        if aliasScrollView?.isHidden == false, let aliasViews = aliasChipsRow?.arrangedSubviews {
+            formTopSection.append(contentsOf: aliasViews)
+        }
+        formTopSection.append(contentsOf: [groupPopup, aiTransformPopup])
         var composerSection: [NSView] = []
         composerSection.append(contentsOf: markdownFormatButtons)
         if let markdownPreviewToggle {
@@ -1258,6 +1323,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         DraftSnapshot(
             title: titleField.stringValue,
             trigger: triggerField.stringValue,
+            triggerAliases: currentTriggerAliases,
             groupID: selectedGroupID,
             body: replacementView.string,
             enabled: enabledChip.isOn,

@@ -12,6 +12,8 @@ enum SnippetEditorTriggerValidation: Equatable {
     case valid
     /// Trigger exceeds `AbbreviationMatcher.matchableTriggerLimit`.
     case tooLong(limit: Int)
+    /// Snippet has more trigger aliases than `SnippetModel.maxTriggerAliases`.
+    case tooManyAliases(limit: Int)
     /// Exact duplicate of an existing snippet trigger.
     case duplicate(trigger: String)
     /// Overlaps an existing trigger when case sensitivity is ignored.
@@ -35,7 +37,7 @@ enum SnippetEditorTriggerValidation: Equatable {
         switch self {
         case .empty, .valid:
             return false
-        case .emptySubmitted, .tooLong, .duplicate, .caseShadow, .prefixShadow,
+        case .emptySubmitted, .tooLong, .tooManyAliases, .duplicate, .caseShadow, .prefixShadow,
              .unsupportedRegexFeature, .invalidRegex,
              .invalidParameterizedTrigger, .parameterizedRequiresDelimiter:
             return true
@@ -50,6 +52,8 @@ enum SnippetEditorTriggerValidation: Equatable {
             return loc.s("editor.error.emptyTrigger")
         case .tooLong(let limit):
             return loc.s("editor.error.tooLong", limit)
+        case .tooManyAliases(let limit):
+            return loc.s("editor.error.tooManyAliases", limit)
         case .duplicate(let trigger):
             return loc.s("editor.error.conflict.duplicate", trigger)
         case .caseShadow(let trigger):
