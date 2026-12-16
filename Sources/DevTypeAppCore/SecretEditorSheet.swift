@@ -762,7 +762,7 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
                     case .secretWrite: key = "editor.transaction.secretWriteFailed"
                     case .rollback: key = "editor.transaction.rollbackFailed"
                     case .persistence: key = "secrets.save.failed"
-                    case .imageStaging, .commitCleanup: key = "editor.transaction.commitWarning.message"
+                    case .imageStaging, .rtfdStaging, .commitCleanup: key = "editor.transaction.commitWarning.message"
                     }
                     self.setError(self.loc.s(key))
                 }

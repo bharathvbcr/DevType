@@ -118,10 +118,10 @@ final class RTFDRichTextTests: XCTestCase {
             title: "Secret",
             triggerKeyword: ";sec",
             replacementText: "topsecret",
-            isSecret: true,
             isPlainText: false,
             contentFormat: .rtfd,
-            rtfdPath: "should-not-leak.rtfd"
+            rtfdPath: "should-not-leak.rtfd",
+            isSecret: true
         )
         let data = try JSONEncoder().encode(secret)
         let json = try XCTUnwrap(String(data: data, encoding: .utf8))
@@ -150,7 +150,7 @@ final class RTFDRichTextTests: XCTestCase {
         // Bold trait preserved on prefix.
         let prefixFont = loaded.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
         XCTAssertNotNil(prefixFont)
-        XCTAssertTrue(NSFontManager.shared.traitsOfFont(prefixFont!).contains(.boldFontMask))
+        XCTAssertTrue(NSFontManager.shared.traits(of: prefixFont!).contains(.boldFontMask))
     }
 
     func testRichTextDocumentStoreRejectsOversizedAndExcessiveDimensionAttachments() throws {
@@ -158,9 +158,9 @@ final class RTFDRichTextTests: XCTestCase {
         let store = RichTextDocumentStore(directory: dir)
 
         // 1. Oversized byte payload
-        let previousMaxBytes = ImageAttachmentStore.maxImageBytes
-        ImageAttachmentStore.maxImageBytes = 64
-        defer { ImageAttachmentStore.maxImageBytes = previousMaxBytes }
+        let previousMaxBytes = ImageAttachmentStore.maxImportedImageBytes
+        ImageAttachmentStore.maxImportedImageBytes = 64
+        defer { ImageAttachmentStore.maxImportedImageBytes = previousMaxBytes }
 
         let png = try makePNGData(width: 16, height: 16)
         XCTAssertGreaterThan(png.count, 64)
@@ -219,7 +219,7 @@ final class RTFDRichTextTests: XCTestCase {
         let store = RichTextDocumentStore(directory: dir)
         let png = try makePNGData()
         let doc = makeStyledDocumentWithAttachment(prefix: "Cloud ", suffix: "Sync", pngData: png)
-        let prepared = try RichTextDocumentStore.prepareDocument(from: doc).get()
+        let prepared = try RichTextDocumentStore.prepareDocument(from: doc)
 
         let packageName = "\(UUID().uuidString).rtfd"
         let placeholderURL = dir.appendingPathComponent(".\(packageName).icloud")
@@ -364,7 +364,7 @@ final class RTFDRichTextTests: XCTestCase {
         XCTAssertEqual(countAttachments(in: decoded), 1)
         let prefixFont = decoded.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
         XCTAssertNotNil(prefixFont)
-        XCTAssertTrue(NSFontManager.shared.traitsOfFont(prefixFont!).contains(.boldFontMask))
+        XCTAssertTrue(NSFontManager.shared.traits(of: prefixFont!).contains(.boldFontMask))
     }
 
     // MARK: - PasteboardBroker & TextInjectionPipeline

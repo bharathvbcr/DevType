@@ -2097,7 +2097,7 @@ public enum SnippetImporter {
                 diagnostics: result.diagnostics,
                 skippedOversized: result.skippedOversized,
                 appRuleProposals: result.appRuleProposals
-            ), [])
+            ), [], [])
 
         case .devTypePackage:
             let result: DevTypeJSONImporter.PackageImportResult

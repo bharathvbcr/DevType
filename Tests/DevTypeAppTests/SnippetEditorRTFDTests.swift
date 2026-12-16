@@ -138,10 +138,10 @@ final class SnippetEditorRTFDTests: XCTestCase {
             pendingRTFDDocument: NSAttributedString(string: "Will fail persist"),
             secretIntent: .remove,
             groupID: nil,
-            persist: receipt(resources, outcome: .writeFailed)
+            persist: receipt(resources, outcome: .failed("disk refused"))
         )
 
-        XCTAssertEqual(outcome, .failed(.libraryWriteFailed))
+        XCTAssertEqual(outcome, .failed(.persistence(.failed("disk refused"))))
         XCTAssertEqual(resources.rtfdPackages, ["old-rich.rtfd"])
         XCTAssertEqual(
             resources.events,
@@ -168,7 +168,7 @@ final class SnippetEditorRTFDTests: XCTestCase {
             persist: receipt(resources)
         )
 
-        XCTAssertEqual(outcome, .failed(.cleanupFailedRolledBack))
+        XCTAssertEqual(outcome, .failed(.commitCleanup))
         XCTAssertEqual(resources.rtfdPackages, ["old-rich.rtfd"])
         XCTAssertEqual(
             resources.events,
@@ -237,7 +237,7 @@ final class SnippetEditorRTFDTests: XCTestCase {
     func testSupportsModelOnlyUndoReturnsFalseForRTFDChanges() {
         let old = makeRTFDSnippet(rtfdPath: "a.rtfd")
         let updated = makeRTFDSnippet(id: old.id, rtfdPath: "b.rtfd")
-        XCTAssertFalse(SnippetEditTransaction.supportsModelOnlyUndo(existing: old, saved: updated))
-        XCTAssertFalse(SnippetEditTransaction.supportsModelOnlyUndo(existing: nil, saved: old))
+        XCTAssertFalse(SnippetLibraryEdit.supportsModelOnlyUndo(existing: old, candidate: updated))
+        XCTAssertFalse(SnippetLibraryEdit.supportsModelOnlyUndo(existing: nil, candidate: old))
     }
 }

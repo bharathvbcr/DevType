@@ -283,7 +283,7 @@ extension SnippetEditorController {
                 reportRejectedRichTextAttachment()
                 return true
             }
-            guard case .success = RichTextDocumentStore.prepareDocument(from: attributed) else {
+            guard (try? RichTextDocumentStore.prepareDocument(from: attributed)) != nil else {
                 reportRejectedRichTextAttachment()
                 return true
             }
@@ -296,7 +296,7 @@ extension SnippetEditorController {
             options: [.urlReadingFileURLsOnly: true]
         ) as? [URL], !urls.isEmpty {
             let imageURLs = urls.filter { url in
-                ImageAttachmentStore.allowedExtensions.contains(url.pathExtension.lowercased())
+                ImageAttachmentStore.supportedExtensions.contains(url.pathExtension.lowercased())
             }
             if !imageURLs.isEmpty {
                 var insertRange = range
@@ -327,7 +327,7 @@ extension SnippetEditorController {
     @discardableResult
     func embedValidatedImageFile(at url: URL, replacing range: NSRange) -> Bool {
         let ext = url.pathExtension.lowercased()
-        guard ImageAttachmentStore.allowedExtensions.contains(ext) else {
+        guard ImageAttachmentStore.supportedExtensions.contains(ext) else {
             reportRejectedRichTextAttachment()
             return false
         }

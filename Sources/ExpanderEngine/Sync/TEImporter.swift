@@ -442,15 +442,15 @@ public enum TEImporter {
                     if let richData,
                        let decoded = decodeRichTextPayload(richData),
                        decoded.isRTFD || decoded.hasAttachments || richTextStore != nil || stageRichTextDocuments {
-                        switch RichTextDocumentStore.prepareDocument(from: decoded.attributed) {
-                        case .success(let prepared):
+                        do {
+                            let prepared = try RichTextDocumentStore.prepareDocument(from: decoded.attributed)
                             pendingPreparedRTFD = prepared
                             replacementText = prepared.plainTextFallback.isEmpty
                                 ? plainText
                                 : prepared.plainTextFallback
                             isPlainText = false
                             contentFormat = .rtfd
-                        case .failure:
+                        } catch {
                             if snippetType == .richText,
                                let markdown = MarkdownImportConverter.rtfToMarkdown(richData) {
                                 replacementText = markdown
@@ -594,9 +594,9 @@ public enum TEImporter {
                     delimiterModeOverride: snippetModeOverride,
                     isPlainText: isPlainText,
                     contentFormat: contentFormat,
-                    rtfdPath: rtfdPath,
                     enabled: true,
                     imagePath: imagePath,
+                    rtfdPath: rtfdPath,
                     createdAt: created,
                     updatedAt: modified
                 ))

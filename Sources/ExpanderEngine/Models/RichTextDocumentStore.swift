@@ -38,10 +38,13 @@ public final class RichTextDocumentStore {
 
     /// Validates raw image bytes against `ImageAttachmentStore` byte, dimension, pixel, and frame limits.
     public static func validateAttachmentImageData(_ data: Data) -> Bool {
-        if case .success = ImageAttachmentStore.prepareImage(from: data) {
-            return true
-        }
-        return false
+        // Same checks `validateFileWrapper` applies to every embedded attachment.
+        guard data.count <= ImageAttachmentStore.maxImportedImageBytes else { return false }
+        guard (try? ImageAttachmentStore.validateDecodedImageSize(
+            data,
+            sourceDescription: "rich-text attachment"
+        )) != nil else { return false }
+        return NSImage(data: data) != nil
     }
 
     public enum StoreError: LocalizedError, Equatable {

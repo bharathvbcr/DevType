@@ -55,7 +55,7 @@ public enum RTFDRichTextCompiler {
         var offset = 0
         for segment in splitSegments(attributedString) {
             guard case .text(let chunk) = segment else { continue }
-            let parsed = FillInParser.parse(chunk.string)
+            let parsed = MacroParser.fillFields(in: MacroParser.parse(chunk.string))
             for field in parsed {
                 fields.append(renumber(field, by: offset))
             }
@@ -464,7 +464,7 @@ public enum RTFDRichTextCompiler {
         // treat it as a macro so newly added TextExpander directives work automatically.
         let tokens = MacroParser.parse(raw)
         guard tokens.count == 1 else { return true }
-        if case .literal(let literalText) = tokens[0] {
+        if case .text(let literalText) = tokens[0] {
             return literalText != raw
         }
         return true

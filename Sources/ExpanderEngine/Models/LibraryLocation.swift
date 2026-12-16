@@ -111,7 +111,7 @@ public enum LibraryLocation: Equatable, Hashable {
     /// The `RichText/` directory associated with this library location.
     public var richTextDirectory: URL {
         switch self {
-        case .package(let packageURL):
+        case .package(let packageURL, _):
             return LibraryPackage.richTextDirectoryURL(in: packageURL)
         case .monolithicFile, .directory:
             return rootDirectory.appendingPathComponent(LibraryPackage.richTextDirectoryName, isDirectory: true)
