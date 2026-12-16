@@ -1424,10 +1424,19 @@ class CapsuleButton: NSButton, ThemeReactive, AccessibleRadioChoiceControl {
         }
     }
 
+    /// Optional provider that derives the button's VoiceOver label from its `title`.
+    /// When set, updating `title` recomputes the accessibility label via this closure
+    /// instead of overwriting custom capability context with the bare button title.
+    var accessibilityLabelProvider: ((String) -> String)? {
+        didSet {
+            updateAccessibilityLabel()
+        }
+    }
+
     override var title: String {
         didSet {
-            // §5.1: keep the AX label strictly bound to the clean title.
-            setAccessibilityLabel(title)
+            // §5.1: keep the AX label bound to the provider (if any) or the clean title.
+            updateAccessibilityLabel()
             invalidateIntrinsicContentSize()
             needsDisplay = true
         }
@@ -1469,7 +1478,7 @@ class CapsuleButton: NSButton, ThemeReactive, AccessibleRadioChoiceControl {
         // §5.1: `CapsuleButton` draws its own title, so AppKit has no text to
         // report. Without an explicit label VoiceOver announces "button" only.
         setAccessibilityRole(NSAccessibility.Role.button)
-        setAccessibilityLabel(title)
+        updateAccessibilityLabel()
         updateShortcutAccessibilityHelp()
 
         setContentHuggingPriority(.required, for: .vertical)
@@ -1478,6 +1487,10 @@ class CapsuleButton: NSButton, ThemeReactive, AccessibleRadioChoiceControl {
         setContentCompressionResistancePriority(.required, for: .horizontal)
 
         ThemeEngine.shared.register(self)
+    }
+
+    private func updateAccessibilityLabel() {
+        setAccessibilityLabel(accessibilityLabelProvider?(title) ?? title)
     }
 
     private func updateShortcutAccessibilityHelp() {
