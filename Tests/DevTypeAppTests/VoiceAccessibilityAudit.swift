@@ -228,13 +228,22 @@ enum VoiceAccessibilityAudit {
 
         if let button = view as? NSButton {
             guard isEffectiveElement(button) else { return }
-            let expectedRole: NSAccessibility.Role = button is NSPopUpButton ? .popUpButton : .button
-            if effectiveRole(button) != expectedRole {
+            let role = effectiveRole(button)
+            let isValidRole: Bool
+            if button is NSPopUpButton {
+                isValidRole = role == .popUpButton
+            } else {
+                isValidRole = role == .button || role == .checkBox
+            }
+            if !isValidRole {
+                let expectedDescription = button is NSPopUpButton
+                    ? NSAccessibility.Role.popUpButton.rawValue
+                    : "AXButton or AXCheckBox"
                 violations.append(
                     Violation(
                         viewType: typeName,
                         identifier: id,
-                        reason: "expected role \(expectedRole.rawValue), got \(String(describing: effectiveRole(button)))"
+                        reason: "expected role \(expectedDescription), got \(String(describing: role))"
                     )
                 )
             }

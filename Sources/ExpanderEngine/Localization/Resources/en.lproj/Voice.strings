@@ -66,6 +66,7 @@
 "voice.hud.status.failed" = "Failed";
 "voice.hud.ax" = "Smart Dictation status";
 "voice.hud.ax.title" = "Voice Dictation";
+"voice.hud.ax.speakingText" = "Spoken text";
 
 /* Voice HUD Controls */
 "voice.hud.pin" = "Pin HUD";
