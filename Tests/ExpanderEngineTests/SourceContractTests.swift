@@ -1236,7 +1236,9 @@ final class SourceContractTests: XCTestCase {
                 return XCTFail("SecretStore no longer has the shape this contract describes.")
             }
             let body = consolidated[start.upperBound...]
-            guard let save = body.range(of: "saveArchive(entries)"),
+            // `saveArchive(entries` also matches `saveArchive(entries, syncTombstones:)`, the
+            // form that carries the sealed sync-deletion tombstones through the save (PR #394).
+            guard let save = body.range(of: "saveArchive(entries"),
                   let verify = body.range(of: "verifiedOnDisk(account:"),
                   let drop = body.range(of: "tier.delete(account:") else {
                 return XCTFail("\(function) no longer has the shape this contract describes.")

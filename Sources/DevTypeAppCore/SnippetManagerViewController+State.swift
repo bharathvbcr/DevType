@@ -576,6 +576,7 @@ extension SnippetManagerViewController {
         let changed = shouldShow != isInspectorCurrentlyVisible
         if isInspectorCurrentlyVisible && !shouldShow {
             _ = flushPendingInspectorEditIfValid()
+            inspectorController.stopSpeechPlayback()
         }
 
         if shouldShow {

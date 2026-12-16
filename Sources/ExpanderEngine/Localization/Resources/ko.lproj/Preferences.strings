@@ -95,6 +95,7 @@
 "prefs.snippets.library.done.body" = "현재 위치:\n%@";
 "prefs.snippets.library.done.backup" = "백업 저장 위치:\n%@";
 "prefs.snippets.library.done.images" = "이미지 첨부 파일 %d개를 새 위치로 복사했습니다.";
+"prefs.snippets.library.done.secretSyncVaultLocked" = "이 패키지에는 암호화된 비밀 동기화 보관함이 포함되어 있습니다. Touch ID와 동기화 암호구문으로 잠금을 해제해 이 Mac에 비밀을 동기화할 수 있습니다.";
 "prefs.snippets.library.failed.title" = "라이브러리 위치를 변경할 수 없음";
 "prefs.snippets.library.progress.title" = "라이브러리 위치 업데이트 중";
 "prefs.snippets.library.progress.preflight" = "라이브러리 상태를 확인하는 중…";
@@ -121,6 +122,7 @@
 "prefs.snippets.restore.reveal" = "백업 보기";
 "prefs.snippets.restore.done.title" = "라이브러리 복원됨";
 "prefs.snippets.restore.done.body" = "%@에 만든 백업에서 복원했습니다.";
+"prefs.snippets.restore.done.omittedSecrets" = "값이 삭제되어 비밀 스니펫 %d개를 복원하지 못했습니다.";
 "prefs.snippets.restore.failed.title" = "라이브러리를 복원할 수 없음";
 "prefs.snippets.restore.kind.save" = "편집 전";
 "prefs.snippets.restore.kind.pre-overwrite" = "기본값으로 대체 전";
@@ -449,6 +451,13 @@
 "prefs.voice.speech.hint" = "온디바이스 음성 출력에 사용할 로컬 macOS 음성과 말하기 속도를 설정합니다. 네트워크로 전송되는 데이터는 없습니다.";
 "prefs.voice.speech.voice" = "음성";
 "prefs.voice.speech.voice.systemDefault" = "시스템 기본값";
+"prefs.voice.speech.voice.unavailableItem" = "%@ (설치되지 않음)";
+"prefs.voice.speech.unavailable.notice" = "동기화된 음성 ‘%@’이(가) 이 Mac에 설치되어 있지 않습니다. 로컬 음성을 선택하거나 모든 Mac을 전환할 때까지 시스템 기본값으로 재생됩니다.";
+"prefs.voice.speech.unavailable.useLocalDefault" = "이 Mac에서 시스템 기본값 사용";
+"prefs.voice.speech.unavailable.switchAllMacs" = "모든 Mac을 시스템 기본값으로 전환";
+"prefs.voice.speech.localOverride.notice" = "이 Mac에서 로컬 음성 재정의를 사용 중입니다.";
+"prefs.voice.speech.localOverride.noticeWithSynced" = "이 Mac은 동기화된 음성 ‘%@’ 대신 로컬 음성 재정의를 사용 중입니다.";
+"prefs.voice.speech.localOverride.clear" = "동기화된 음성 따르기";
 "prefs.voice.speech.section.novelty" = "노벨티 음성";
 "prefs.voice.speech.quality.enhanced" = "향상됨";
 "prefs.voice.speech.quality.premium" = "프리미엄";

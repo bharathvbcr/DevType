@@ -44,9 +44,11 @@ final class VoiceRecoveryPopoverController: NSObject, NSPopoverDelegate {
     private let onDiscardAction: (@MainActor (RecoverableVoiceSession) -> Bool)?
     private let onRetryAction: (@MainActor () -> Void)?
     private let onDidClose: (@MainActor () -> Void)?
+    private let onDidCloseWithReason: (@MainActor (VoiceOverlayAccessibilityCoordinator.PopoverCloseReason) -> Void)?
 
     private var contentViewController: VoiceRecoveryPopoverViewController?
     private var capturedTargetApp: NSRunningApplication?
+    private var pendingCloseReason: VoiceOverlayAccessibilityCoordinator.PopoverCloseReason = .dismissed
 
     var isShown: Bool { popover.isShown }
     var capturedTargetAppForTesting: NSRunningApplication? { capturedTargetApp }
@@ -68,7 +70,8 @@ final class VoiceRecoveryPopoverController: NSObject, NSPopoverDelegate {
         onInsert: (@MainActor (RecoverableVoiceSession, String) -> Void)? = nil,
         onDiscard: (@MainActor (RecoverableVoiceSession) -> Bool)? = nil,
         onRetry: (@MainActor () -> Void)? = nil,
-        onDidClose: (@MainActor () -> Void)? = nil
+        onDidClose: (@MainActor () -> Void)? = nil,
+        onDidCloseWithReason: (@MainActor (VoiceOverlayAccessibilityCoordinator.PopoverCloseReason) -> Void)? = nil
     ) {
         self.clipboardWriter = clipboardWriter
         self.preflightEvaluator = preflightEvaluator
@@ -82,6 +85,7 @@ final class VoiceRecoveryPopoverController: NSObject, NSPopoverDelegate {
         self.onDiscardAction = onDiscard
         self.onRetryAction = onRetry
         self.onDidClose = onDidClose
+        self.onDidCloseWithReason = onDidCloseWithReason
         super.init()
         popover.delegate = self
         popover.behavior = .semitransient
@@ -115,21 +119,26 @@ final class VoiceRecoveryPopoverController: NSObject, NSPopoverDelegate {
                 self?.close()
             }
         )
+        pendingCloseReason = .dismissed
         contentViewController = vc
         popover.contentViewController = vc
         popover.animates = !DevTypeAccessibility.reduceMotion
         popover.show(relativeTo: positioningView.bounds, of: positioningView, preferredEdge: preferredEdge)
     }
 
-    func close() {
+    func close(reason: VoiceOverlayAccessibilityCoordinator.PopoverCloseReason = .dismissed) {
         guard popover.isShown else { return }
+        pendingCloseReason = reason
         popover.performClose(nil)
     }
 
     // MARK: - NSPopoverDelegate
 
     func popoverDidClose(_ notification: Notification) {
+        let reason = pendingCloseReason
+        pendingCloseReason = .dismissed
         contentViewController = nil
+        onDidCloseWithReason?(reason)
         onDidClose?()
     }
 
@@ -161,7 +170,7 @@ final class VoiceRecoveryPopoverController: NSObject, NSPopoverDelegate {
             return
         }
         announcer(loc.s("voice.recovery.announced.discarded"), .medium)
-        close()
+        close(reason: .discarded)
         VoiceHUDPanel.shared.hide()
     }
 
@@ -181,14 +190,14 @@ final class VoiceRecoveryPopoverController: NSObject, NSPopoverDelegate {
         }
 
         if let onInsertAction {
-            close()
+            close(reason: .inserted)
             onInsertAction(session, text)
             return
         }
 
         let targetApp = resolvedInsertTargetApplication()
 
-        close()
+        close(reason: .inserted)
         VoiceHUDPanel.shared.hide()
 
         if let targetApp, targetApp.processIdentifier != NSWorkspace.shared.frontmostApplication?.processIdentifier {
@@ -236,7 +245,7 @@ final class VoiceRecoveryPopoverController: NSObject, NSPopoverDelegate {
     }
 
     private func handleRetry() {
-        close()
+        close(reason: .retried)
         if let onRetryAction {
             onRetryAction()
         } else {
@@ -255,7 +264,7 @@ final class VoiceRecoveryPopoverController: NSObject, NSPopoverDelegate {
 // MARK: - Popover View Controller
 
 @MainActor
-final class VoiceRecoveryPopoverViewController: NSViewController {
+final class VoiceRecoveryPopoverViewController: NSViewController, ThemeReactive {
     private let content: VoiceRecoveryPopoverContent
     private let onCopy: (String) -> Void
     private let onInsert: (RecoverableVoiceSession, String) -> Void
@@ -269,6 +278,14 @@ final class VoiceRecoveryPopoverViewController: NSViewController {
     private var transcriptTextView: NSTextView?
     private var actionButtons: [NSButton] = []
     private var copiedFeedbackTask: Task<Void, Never>?
+    private var rootWidthConstraint: NSLayoutConstraint?
+    private var scrollHeightConstraint: NSLayoutConstraint?
+    private var lastLayoutMetrics = VoiceOverlayLayoutMetrics()
+
+    var layoutMetricsForTesting: VoiceOverlayLayoutMetrics { lastLayoutMetrics }
+    var rootWidthConstraintForTesting: NSLayoutConstraint? { rootWidthConstraint }
+    var scrollHeightConstraintForTesting: NSLayoutConstraint? { scrollHeightConstraint }
+    var transcriptTextViewForTesting: NSTextView? { transcriptTextView }
 
     init(
         content: VoiceRecoveryPopoverContent,
@@ -364,6 +381,9 @@ final class VoiceRecoveryPopoverViewController: NSViewController {
         headerStack.spacing = 2
         headerStack.translatesAutoresizingMaskIntoConstraints = false
 
+        let metrics = resolvedLayoutMetrics(for: ThemeEngine.shared.snapshot)
+        lastLayoutMetrics = metrics
+
         let textView = NSTextView()
         textView.string = bodyText
         textView.isEditable = false
@@ -382,7 +402,7 @@ final class VoiceRecoveryPopoverViewController: NSViewController {
         textView.isHorizontallyResizable = false
         textView.autoresizingMask = [.width]
         textView.textContainer?.containerSize = NSSize(
-            width: 364,
+            width: metrics.popoverTextContainerWidth,
             height: CGFloat.greatestFiniteMagnitude
         )
         textView.textContainer?.widthTracksTextView = true
@@ -477,17 +497,13 @@ final class VoiceRecoveryPopoverViewController: NSViewController {
         root.addSubview(scroll)
         root.addSubview(footerStack)
 
-        let scrollHeight: CGFloat = {
-            switch content {
-            case .recoveredTranscript(_, let text):
-                return text.count > 180 ? 140 : 96
-            case .aiFailure:
-                return 84
-            }
-        }()
+        let widthConstraint = root.widthAnchor.constraint(equalToConstant: metrics.popoverWidth)
+        let heightConstraint = scroll.heightAnchor.constraint(equalToConstant: scrollHeight(for: metrics))
+        rootWidthConstraint = widthConstraint
+        scrollHeightConstraint = heightConstraint
 
         NSLayoutConstraint.activate([
-            root.widthAnchor.constraint(equalToConstant: 400),
+            widthConstraint,
 
             headerStack.topAnchor.constraint(equalTo: root.topAnchor, constant: 16),
             headerStack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
@@ -496,7 +512,7 @@ final class VoiceRecoveryPopoverViewController: NSViewController {
             scroll.topAnchor.constraint(equalTo: headerStack.bottomAnchor, constant: 12),
             scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
             scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
-            scroll.heightAnchor.constraint(equalToConstant: scrollHeight),
+            heightConstraint,
 
             footerStack.topAnchor.constraint(equalTo: scroll.bottomAnchor, constant: 14),
             footerStack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
@@ -507,6 +523,37 @@ final class VoiceRecoveryPopoverViewController: NSViewController {
         root.refreshAppearanceColors()
         self.view = root
         configureKeyViewLoop(in: nil)
+        ThemeEngine.shared.register(self, applyImmediately: false)
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        let metrics = resolvedLayoutMetrics(for: snapshot)
+        lastLayoutMetrics = metrics
+        rootWidthConstraint?.constant = metrics.popoverWidth
+        scrollHeightConstraint?.constant = scrollHeight(for: metrics)
+        transcriptTextView?.textContainer?.containerSize = NSSize(
+            width: metrics.popoverTextContainerWidth,
+            height: CGFloat.greatestFiniteMagnitude
+        )
+        (viewIfLoaded as? RecoveryPopoverContainerView)?.refreshAppearanceColors()
+        viewIfLoaded?.needsLayout = true
+    }
+
+    private func resolvedLayoutMetrics(for snapshot: ThemeSnapshot) -> VoiceOverlayLayoutMetrics {
+        let screenSize = (viewIfLoaded?.window?.screen ?? NSScreen.main)?.visibleFrame.size
+        return VoiceOverlayLayoutMetrics(
+            textScale: snapshot.textScale,
+            visibleScreenSize: screenSize
+        )
+    }
+
+    private func scrollHeight(for metrics: VoiceOverlayLayoutMetrics) -> CGFloat {
+        switch content {
+        case .recoveredTranscript(_, let text):
+            return metrics.popoverScrollHeight(forRecoveredTranscriptCharacterCount: text.count)
+        case .aiFailure:
+            return metrics.popoverAIFailureScrollHeight
+        }
     }
 
     override func cancelOperation(_ sender: Any?) {
