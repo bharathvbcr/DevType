@@ -186,8 +186,27 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         didSet {
             if (isSecret || isRegexTrigger || isParameterizedTrigger), !triggerAliases.isEmpty {
                 triggerAliases = []
+                return
             }
+            let normalized = Self.normalizedTriggerAliases(triggerAliases, primary: triggerKeyword)
+            if normalized != triggerAliases { triggerAliases = normalized }
         }
+    }
+
+    /// The one normalizer for stored aliases (init, decode and every assignment): trimmed,
+    /// non-empty, distinct from the primary trigger and from one another, in stored order, and
+    /// capped at `maxTriggerAliases`. A hand-edited or imported library cannot carry more
+    /// aliases than the editor and matcher budget for.
+    public static func normalizedTriggerAliases(_ aliases: [String], primary: String) -> [String] {
+        var result: [String] = []
+        var seen: Set<String> = [primary]
+        for alias in aliases {
+            guard result.count < maxTriggerAliases else { break }
+            let trimmed = alias.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seen.insert(trimmed).inserted else { continue }
+            result.append(trimmed)
+        }
+        return result
     }
     /// True when `triggerKeyword` uses structured parameterized placeholders (e.g. `:pr{num:digits}`).
     /// Backward-compatible via `decodeIfPresent` (defaults to `false`). Always `false` for secrets.
@@ -504,7 +523,9 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         // explicit choice, so it wins over a parameterized flag derived from brace syntax.
         let resolvedParameterized = isSecret || isRegexTrigger ? false : isParameterizedTrigger
         self.isParameterizedTrigger = resolvedParameterized
-        self.triggerAliases = (isSecret || isRegexTrigger || resolvedParameterized) ? [] : triggerAliases
+        self.triggerAliases = (isSecret || isRegexTrigger || resolvedParameterized)
+            ? []
+            : Self.normalizedTriggerAliases(triggerAliases, primary: triggerKeyword)
         self.replacementText = replacementText
         self.isCaseSensitive = isCaseSensitive
         self.propagateCase = propagateCase
@@ -791,7 +812,9 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         let decodedAliases = try c.decodeIfPresent([String].self, forKey: .triggerAliases) ?? []
         // A hand-edited or merged library can carry both flags; regex wins, as in `init`.
         if isRegexTrigger { isParameterizedTrigger = false }
-        triggerAliases = (isSecret || isRegexTrigger || isParameterizedTrigger) ? [] : decodedAliases
+        triggerAliases = (isSecret || isRegexTrigger || isParameterizedTrigger)
+            ? []
+            : Self.normalizedTriggerAliases(decodedAliases, primary: triggerKeyword)
         // Belt and braces against a library written by a build that did not redact, or edited by
         // hand: a snippet that says it is secret never carries a value in memory either.
         if isSecret {

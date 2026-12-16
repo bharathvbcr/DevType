@@ -44,13 +44,13 @@ final class SnippetEditorTriggerAliasesTests: XCTestCase {
         let target = SnippetModel(
             title: "Signature",
             triggerKeyword: ":sig",
-            triggerAliases: [":signature"],
+            triggerAliases: [":regards"],
             replacementText: "Best regards"
         )
         let group = SnippetGroup(name: "General", snippets: [other, target])
         let controller = makeController(existing: target, groups: [group])
 
-        XCTAssertEqual(controller.currentTriggerAliases, [":signature"])
+        XCTAssertEqual(controller.currentTriggerAliases, [":regards"])
         XCTAssertEqual(controller.formState.triggerValidation, .valid)
         XCTAssertTrue(controller.formState.isSaveEnabled)
 
@@ -61,7 +61,7 @@ final class SnippetEditorTriggerAliasesTests: XCTestCase {
 
         // Removing the conflicting alias re-enables Save.
         controller.removeTriggerAlias(at: 1)
-        XCTAssertEqual(controller.currentTriggerAliases, [":signature"])
+        XCTAssertEqual(controller.currentTriggerAliases, [":regards"])
         XCTAssertEqual(controller.formState.triggerValidation, .valid)
         XCTAssertTrue(controller.formState.isSaveEnabled)
 
@@ -76,7 +76,7 @@ final class SnippetEditorTriggerAliasesTests: XCTestCase {
 
         // Removing the overlong alias and adding a valid alias persists cleanly.
         controller.removeTriggerAlias(at: 1)
-        controller.addTriggerAlias(":sign")
+        controller.addTriggerAlias(":thanks")
         XCTAssertEqual(controller.formState.triggerValidation, .valid)
         XCTAssertTrue(controller.formState.isSaveEnabled)
 
@@ -86,12 +86,12 @@ final class SnippetEditorTriggerAliasesTests: XCTestCase {
             persistedSnippet = snippet
             savedExpectation.fulfill()
         }
-        saveController.addTriggerAlias(":sign")
+        saveController.addTriggerAlias(":thanks")
         saveController.saveTapped()
 
         wait(for: [savedExpectation], timeout: 2.0)
         XCTAssertEqual(persistedSnippet?.triggerKeyword, ":sig")
-        XCTAssertEqual(persistedSnippet?.triggerAliases, [":signature", ":sign"])
+        XCTAssertEqual(persistedSnippet?.triggerAliases, [":regards", ":thanks"])
     }
 
     func testEditorRejectsTooManyAliasesAndClearsAliasesForRegexMode() {

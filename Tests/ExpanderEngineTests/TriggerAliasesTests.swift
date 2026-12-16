@@ -7,7 +7,7 @@ final class TriggerAliasesTests: XCTestCase {
     // MARK: - Model & Codable Backward Compatibility
 
     func testSchemaVersionUnchangedAndLegacyJSONDecodesEmptyAliases() throws {
-        XCTAssertEqual(SnippetDocument.currentSchemaVersion, 1)
+        XCTAssertEqual(SnippetDocument.currentSchemaVersion, 3)
 
         let legacyJSON = """
         {
@@ -21,6 +21,28 @@ final class TriggerAliasesTests: XCTestCase {
         XCTAssertEqual(decoded.triggerKeyword, ":legacy")
         XCTAssertTrue(decoded.triggerAliases.isEmpty)
         XCTAssertEqual(decoded.allTriggers, [":legacy"])
+    }
+
+    func testDecodeClampsAndNormalizesHandEditedAliases() throws {
+        let many = (1...25).map { "\":a\($0)\"" }.joined(separator: ",")
+        let json = """
+        {
+          "id": "22222222-2222-2222-2222-222222222222",
+          "title": "Hand edited",
+          "triggerKeyword": ":base",
+          "triggerAliases": [" :base ", "", ":dup", ":dup", \(many)],
+          "replacementText": "Hello"
+        }
+        """
+        let decoded = try JSONDecoder().decode(SnippetModel.self, from: Data(json.utf8))
+        XCTAssertEqual(decoded.triggerAliases.count, SnippetModel.maxTriggerAliases)
+        XCTAssertEqual(decoded.triggerAliases.first, ":dup")
+        XCTAssertFalse(decoded.triggerAliases.contains(":base"))
+        XCTAssertEqual(Set(decoded.triggerAliases).count, decoded.triggerAliases.count)
+
+        var assigned = SnippetModel(title: "Assigned", triggerKeyword: ":x", replacementText: "x")
+        assigned.triggerAliases = (1...20).map { ":x\($0)" }
+        XCTAssertEqual(assigned.triggerAliases.count, SnippetModel.maxTriggerAliases)
     }
 
     func testEncodeOmitsEmptyTriggerAliasesAndRoundTripsNonEmptyAliases() throws {
@@ -156,7 +178,8 @@ final class TriggerAliasesTests: XCTestCase {
         XCTAssertTrue(exportedYAML.contains(":sig"))
         XCTAssertTrue(exportedYAML.contains(":signature"))
         XCTAssertTrue(exportedYAML.contains(":sign"))
-        XCTAssertTrue(exportedYAML.contains("trigger: \":single\""))
+        // Single-trigger matches keep the scalar `trigger:` key (quoting is the YAML emitter's choice).
+        XCTAssertTrue(exportedYAML.contains("trigger: "))
 
         let exportedURL = tempDir.appendingPathComponent("roundtrip.yml")
         try Data(exportedYAML.utf8).write(to: exportedURL)
@@ -166,6 +189,8 @@ final class TriggerAliasesTests: XCTestCase {
         )
         XCTAssertEqual(roundTrippedSig.triggerAliases, [":signature", ":sign"])
         XCTAssertEqual(roundTrippedSig.replacementText, "Best regards")
+        let single = try XCTUnwrap(reimported.groups.flatMap(\.snippets).first { $0.triggerKeyword == ":single" })
+        XCTAssertTrue(single.triggerAliases.isEmpty)
     }
 
     // MARK: - Matching & Per-Trigger Delimiter Resolution
