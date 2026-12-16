@@ -1,8 +1,41 @@
 import AppKit
 import Carbon
+import CoreAudio
 import ExpanderEngine
 import XCTest
 @testable import DevTypeAppCore
+
+private final class TriggerStaticOutputInspector: OutputDeviceInspecting, @unchecked Sendable {
+    func defaultOutputDevice() -> AudioObjectID? { 10 }
+    func transportType(of device: AudioObjectID) -> UInt32? {
+        _ = device
+        return kAudioDeviceTransportTypeBuiltIn
+    }
+    func currentOutputRoute() -> AudioDeviceRoute {
+        AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+    }
+    func startObservingDefaultOutputChanges(_ onChange: @escaping @Sendable (AudioDeviceRoute) -> Void) {
+        _ = onChange
+    }
+    func stopObservingDefaultOutputChanges() {}
+}
+
+private struct TriggerNoOpCuePlayer: VoiceSoundCuePlaying {
+    func play(_ cue: VoiceSoundCue) async {
+        _ = cue
+    }
+}
+
+private func makeTriggerTestingArbitrator() -> VoiceAudioArbitrator {
+    VoiceAudioArbitrator(
+        outputInspector: TriggerStaticOutputInspector(),
+        readInputRoute: {
+            AudioDeviceRoute(deviceID: 11, transportType: kAudioDeviceTransportTypeBuiltIn)
+        },
+        soundPlayer: TriggerNoOpCuePlayer(),
+        startCueSettlingNanoseconds: 0
+    )
+}
 
 private final class TriggerTestSpeechBackend: SpeechSynthesizingBackend, @unchecked Sendable {
     private let lock = UnfairLock()
@@ -291,6 +324,7 @@ final class SpeechTriggersAppTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { true }),
+            audioArbitrator: makeTriggerTestingArbitrator(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
         )
@@ -435,6 +469,7 @@ final class SpeechTriggersAppTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makeTriggerTestingArbitrator(),
             speechRenderer: SnippetSpeechRenderer(
                 macroRenderer: SpeechMacroRenderer(
                     labels: SpeechMacroRenderer.Labels(clipboard: "clipboard", uuid: "UUID", random: "random value")
@@ -1268,6 +1303,7 @@ final class SpeechTriggersAppTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makeTriggerTestingArbitrator(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
         )

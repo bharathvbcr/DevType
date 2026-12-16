@@ -89,6 +89,7 @@ public actor VoiceAudioArbitrator {
     private var outputWaiters: [(id: UUID, continuation: CheckedContinuation<Bool, Never>)] = []
     private var isObservingOutput = false
     private var lastObservedOutputRoute: AudioDeviceRoute?
+    private var outputRouteObservers: [UUID: @Sendable (AudioDeviceRoute) async -> Void] = [:]
 
     public init(
         outputInspector: any OutputDeviceInspecting = OutputDeviceInspector.shared,
@@ -338,6 +339,28 @@ public actor VoiceAudioArbitrator {
 
     // MARK: - Output Route Observation
 
+    /// Returns the current system default output device route from `OutputDeviceInspecting`.
+    public func currentOutputRoute() -> AudioDeviceRoute {
+        outputInspector.currentOutputRoute()
+    }
+
+    /// Registers a persistent observer that receives system default output route changes even when
+    /// no capture or output lease is active, and starts Core Audio output observation.
+    @discardableResult
+    public func addOutputRouteObserver(
+        _ handler: @escaping @Sendable (AudioDeviceRoute) async -> Void
+    ) -> UUID {
+        let id = UUID()
+        outputRouteObservers[id] = handler
+        ensureOutputObservationStarted()
+        return id
+    }
+
+    /// Removes a previously registered persistent output route observer.
+    public func removeOutputRouteObserver(_ id: UUID) {
+        outputRouteObservers.removeValue(forKey: id)
+    }
+
     /// Starts Core Audio output observation if not already active. Safe to call repeatedly.
     public func startObservingOutputChanges() {
         ensureOutputObservationStarted()
@@ -373,6 +396,10 @@ public actor VoiceAudioArbitrator {
         }
         if isOutputting, let outputHandler = activeOutputLeaseRouteChangeHandler {
             await outputHandler(route)
+        }
+        let persistentObservers = Array(outputRouteObservers.values)
+        for observer in persistentObservers {
+            await observer(route)
         }
     }
 
@@ -581,10 +608,17 @@ public actor VoiceAudioArbitrator {
 // MARK: - Testing No-Op Doubles
 
 private final class NoOpOutputDeviceInspector: OutputDeviceInspecting, @unchecked Sendable {
-    func defaultOutputDevice() -> AudioObjectID? { nil }
-    func transportType(of device: AudioObjectID) -> UInt32? { nil }
+    private static let defaultDeviceID: AudioObjectID = 10
+
+    func defaultOutputDevice() -> AudioObjectID? { Self.defaultDeviceID }
+    func transportType(of device: AudioObjectID) -> UInt32? {
+        device == Self.defaultDeviceID ? kAudioDeviceTransportTypeBuiltIn : nil
+    }
     func currentOutputRoute() -> AudioDeviceRoute {
-        AudioDeviceRoute(deviceID: nil, transportType: nil)
+        AudioDeviceRoute(
+            deviceID: Self.defaultDeviceID,
+            transportType: kAudioDeviceTransportTypeBuiltIn
+        )
     }
     func startObservingDefaultOutputChanges(_ onChange: @escaping @Sendable (AudioDeviceRoute) -> Void) {
         _ = onChange

@@ -59,6 +59,10 @@ public actor SpeechSynthesisCoordinator {
     private var pendingLeaseTask: Task<VoiceAudioArbitrator.OutputLease, Error>?
     private var routeRecoveryTask: Task<Void, Never>?
     private var pendingRouteChange: AudioDeviceRoute?
+    private var idleRouteResetTask: Task<Void, Never>?
+    private var pendingIdleRouteChange: AudioDeviceRoute?
+    private var needsBackendResetBeforeNextSpeak = false
+    private var outputRouteObserverID: UUID?
     private var isBackendWired = false
 
     private var onStateChange: (@Sendable (SpeechSynthesisState, String) -> Void)?
@@ -96,6 +100,18 @@ public actor SpeechSynthesisCoordinator {
         self.routeRecoveryDebounceNanoseconds = routeRecoveryDebounceNanoseconds
         self.maximumRouteRecoveryAttempts = max(0, maximumRouteRecoveryAttempts)
         self.autoDetectLanguageProvider = autoDetectLanguageProvider
+    }
+
+    deinit {
+        idleRouteResetTask?.cancel()
+        routeRecoveryTask?.cancel()
+        pendingLeaseTask?.cancel()
+        if let observerID = outputRouteObserverID {
+            let arbitrator = audioArbitrator
+            Task {
+                await arbitrator.removeOutputRouteObserver(observerID)
+            }
+        }
     }
 
     public var currentState: SpeechSynthesisState { state }
@@ -290,7 +306,7 @@ public actor SpeechSynthesisCoordinator {
         privacyRoute: PrivacyRoute,
         utteranceID: UUID
     ) async throws -> SessionGeneration {
-        ensureBackendWired()
+        await ensureBackendWired()
 
         guard isEnabledProvider() else {
             recordFailure(.disabled)
@@ -331,6 +347,9 @@ public actor SpeechSynthesisCoordinator {
         routeRecoveryTask?.cancel()
         routeRecoveryTask = nil
         pendingRouteChange = nil
+        idleRouteResetTask?.cancel()
+        idleRouteResetTask = nil
+        pendingIdleRouteChange = nil
 
         // A persisted voice this Mac does not have (outcome.reason == .removedVoiceFallback) is not
         // cleared: the identifier is a synced preference, and clearing it here would write the
@@ -382,9 +401,6 @@ public actor SpeechSynthesisCoordinator {
                 for: activeGen,
                 onPreempt: { [weak self] in
                     await self?.handleArbitratorPreemption(for: activeGen)
-                },
-                onOutputRouteChange: { [weak self] route in
-                    await self?.handleOutputRouteChange(route)
                 }
             )
         }
@@ -433,6 +449,35 @@ public actor SpeechSynthesisCoordinator {
             await audioArbitrator.releaseOutputLease(lease)
             recordFailure(.disabled)
             throw SpeechSynthesisFailure.disabled
+        }
+
+        let currentRoute = await audioArbitrator.currentOutputRoute()
+        guard generation == activeGen, !Task.isCancelled else {
+            if generation == activeGen {
+                finishActiveUtterance(with: .finished)
+                clearVolatileState()
+                transition(to: .idle)
+            }
+            await audioArbitrator.releaseOutputLease(lease)
+            throw CancellationError()
+        }
+
+        guard currentRoute.deviceID != nil else {
+            diagnosticsRecorder.record(
+                "synthesis.outputDeviceMissing",
+                note: "transport=\(currentRoute.transportLabel)"
+            )
+            finishActiveUtterance(with: .failed(.outputDeviceUnavailable))
+            clearVolatileState()
+            transition(to: .idle)
+            await audioArbitrator.releaseOutputLease(lease)
+            recordFailure(.outputDeviceUnavailable)
+            throw SpeechSynthesisFailure.outputDeviceUnavailable
+        }
+
+        if needsBackendResetBeforeNextSpeak {
+            needsBackendResetBeforeNextSpeak = false
+            backend.resetForRouteChange()
         }
 
         activeOutputLease = lease
@@ -718,6 +763,37 @@ public actor SpeechSynthesisCoordinator {
     }
 
     private func handleOutputRouteChange(_ route: AudioDeviceRoute) {
+        if state == .idle {
+            diagnosticsRecorder.record(
+                "synthesis.idleRouteChangeReceived",
+                note: "transport=\(route.transportLabel) hasDevice=\(route.deviceID != nil)"
+            )
+            idleRouteResetTask?.cancel()
+            guard route.deviceID != nil else {
+                idleRouteResetTask = nil
+                pendingIdleRouteChange = nil
+                needsBackendResetBeforeNextSpeak = false
+                return
+            }
+
+            pendingIdleRouteChange = route
+            needsBackendResetBeforeNextSpeak = true
+            let debounceNanos = routeRecoveryDebounceNanoseconds
+            idleRouteResetTask = Task { [weak self] in
+                if debounceNanos > 0 {
+                    try? await Task.sleep(nanoseconds: debounceNanos)
+                }
+                guard !Task.isCancelled else { return }
+                await self?.performIdleRouteReset()
+            }
+            return
+        }
+
+        if case .preparing = state {
+            needsBackendResetBeforeNextSpeak = route.deviceID != nil
+            return
+        }
+
         guard state.isActive, activeUtterance != nil, activeOutputLease != nil else { return }
         pendingRouteChange = route
         routeRecoveryTask?.cancel()
@@ -735,6 +811,26 @@ public actor SpeechSynthesisCoordinator {
             guard !Task.isCancelled else { return }
             await self?.performRouteRecovery()
         }
+    }
+
+    private func performIdleRouteReset() {
+        idleRouteResetTask = nil
+        guard let route = pendingIdleRouteChange else { return }
+        pendingIdleRouteChange = nil
+        guard state == .idle, !state.isActive, activeUtterance == nil, activeOutputLease == nil else {
+            return
+        }
+        guard route.deviceID != nil else {
+            needsBackendResetBeforeNextSpeak = false
+            return
+        }
+
+        needsBackendResetBeforeNextSpeak = false
+        backend.resetForRouteChange()
+        diagnosticsRecorder.record(
+            "synthesis.idleRouteReset",
+            note: "transport=\(route.transportLabel)"
+        )
     }
 
     private func performRouteRecovery() async {
@@ -936,7 +1032,7 @@ public actor SpeechSynthesisCoordinator {
         observer?(.failed(failure))
     }
 
-    private func ensureBackendWired() {
+    private func ensureBackendWired() async {
         guard !isBackendWired else { return }
         isBackendWired = true
         backend.setEventHandler { [weak self] eventGeneration, event in
@@ -944,6 +1040,10 @@ public actor SpeechSynthesisCoordinator {
                 await self?.handleDelegateEvent(event, generation: eventGeneration)
             }
         }
+        outputRouteObserverID = await audioArbitrator.addOutputRouteObserver { [weak self] route in
+            await self?.handleOutputRouteChange(route)
+        }
+        await audioArbitrator.startObservingOutputChanges()
     }
 
     private func transition(to newState: SpeechSynthesisState) {
