@@ -904,3 +904,11 @@
 "inspector.error.scriptRequiresAdvanced" = "Shell and script macros must be authored and approved in Advanced Editor.";
 "inspector.error.fillInRequiresAdvanced" = "Fill-in macros must be authored in Advanced Editor.";
 "inspector.error.parameterizedRequiresAdvanced" = "Parameterized trigger placeholders must be configured in Advanced Editor.";
+
+/* Trigger Aliases */
+"editor.aliases.add.placeholder" = "Add alias…";
+"editor.aliases.chip.help" = "Trigger alias for this snippet. Click to remove.";
+"editor.error.tooManyAliases" = "A snippet can have at most %d trigger aliases.";
+"ax.editor.aliases" = "Trigger aliases";
+"ax.announce.editor.aliasRejected" = "Enter a non-empty trigger alias.";
+"ax.announce.editor.aliasRemoved" = "Removed trigger alias %@.";

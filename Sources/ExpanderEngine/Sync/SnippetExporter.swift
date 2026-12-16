@@ -491,11 +491,11 @@ public enum SnippetExporter {
             if !options.includeDisabled && !group.enabled { continue }
             for snippet in group.snippets {
                 if !options.includeDisabled && !snippet.enabled { continue }
-                let effectiveTrigger = tree.effectiveTrigger(for: snippet, in: group.id)
-                guard !effectiveTrigger.isEmpty else { continue }
+                let effectiveTriggers = tree.effectiveTriggers(for: snippet, in: group.id)
+                guard !effectiveTriggers.isEmpty else { continue }
                 matches.append(try matchNode(
                     for: snippet,
-                    effectiveTrigger: effectiveTrigger,
+                    effectiveTriggers: effectiveTriggers,
                     groupName: group.name,
                     options: options,
                     images: &images
@@ -514,14 +514,15 @@ public enum SnippetExporter {
 
     private static func matchNode(
         for snippet: SnippetModel,
-        effectiveTrigger: String,
+        effectiveTriggers: [String],
         groupName: String,
         options: Options,
         images: inout ImageExportPlan
     ) throws -> Node {
-        var pairs: [(Node, Node)] = [
-            (Node("trigger"), Node(effectiveTrigger)),
-        ]
+        let primaryTrigger = effectiveTriggers[0]
+        var pairs: [(Node, Node)] = effectiveTriggers.count > 1
+            ? [(Node("triggers"), Node(effectiveTriggers.map { Node($0) }, Tag(.seq)))]
+            : [(Node("trigger"), Node(primaryTrigger))]
 
         // `{{cursor}}` is DevType's marker; Espanso spells it `$|$`.
         let replacement = snippet.replacementText.replacingOccurrences(of: "{{cursor}}", with: "$|$")
@@ -532,7 +533,7 @@ public enum SnippetExporter {
         }
 
         let label = snippet.label.isEmpty ? snippet.title : snippet.label
-        if !label.isEmpty, label != effectiveTrigger {
+        if !label.isEmpty, label != primaryTrigger {
             pairs.append((Node("label"), Node(label)))
         }
         if snippet.requireWordBoundary {
@@ -553,7 +554,7 @@ public enum SnippetExporter {
         if snippet.isImageSnippet {
             let path = try images.relativePath(for: snippet, store: options.imageStore)
             guard isSafeImageRelativePath(path) else {
-                throw ExportError.imageUnavailable(effectiveTrigger)
+                throw ExportError.imageUnavailable(primaryTrigger)
             }
             pairs.append((Node("image_path"), Node(path)))
         }

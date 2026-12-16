@@ -39,7 +39,11 @@ extension SnippetEditorController {
         snippet.triggerKeyword = trigger
         // Literal, parameterized and regex are exclusive: with the Regex chip on, braces are
         // regex quantifiers, so brace syntax never makes a regex trigger parameterized.
+        snippet.isRegexTrigger = regexChip.isOn
         snippet.isParameterizedTrigger = !regexChip.isOn && ParameterizedTriggerParser.isValid(trigger)
+        snippet.triggerAliases = (snippet.isRegexTrigger || snippet.isParameterizedTrigger)
+            ? []
+            : currentTriggerAliases
 
         // Tags are rebuilt from the chips rather than appended to, so switching one off
         // actually removes it. Suggestions are then normalized against what survived, so an
@@ -76,7 +80,6 @@ extension SnippetEditorController {
 
         snippet.isCaseSensitive = caseSensitive
         snippet.propagateCase = !caseSensitive && propagateCaseChip.isOn
-        snippet.isRegexTrigger = regexChip.isOn
         snippet.ignoreGroupAffixes = ignoreGroupAffixesChip.isOn
         snippet.delimiterModeOverride = selectedDelimiterModeOverride
         snippet.requireWordBoundary = effectiveMode.requiresDelimiter

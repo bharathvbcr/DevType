@@ -522,6 +522,7 @@ final class SnippetEditTransaction {
 enum SnippetTriggerAuthoringValidator {
     static func conflict(
         trigger: String,
+        triggerAliases: [String] = [],
         caseSensitive: Bool,
         requireWordBoundary: Bool,
         isRegexTrigger: Bool = false,
@@ -538,6 +539,7 @@ enum SnippetTriggerAuthoringValidator {
             id: excludingID ?? UUID(),
             title: "Editor draft",
             triggerKeyword: trigger,
+            triggerAliases: triggerAliases,
             replacementText: "Editor draft",
             isCaseSensitive: caseSensitive,
             requireWordBoundary: requireWordBoundary,

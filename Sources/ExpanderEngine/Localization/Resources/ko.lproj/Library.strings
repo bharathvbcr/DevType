@@ -868,3 +868,11 @@
 "inspector.error.scriptRequiresAdvanced" = "셸 및 스크립트 매크로는 고급 편집기에서 작성하고 승인해야 합니다.";
 "inspector.error.fillInRequiresAdvanced" = "입력 필드 매크로는 고급 편집기에서 작성해야 합니다.";
 "inspector.error.parameterizedRequiresAdvanced" = "매개변수 트리거 자리 표시자는 고급 편집기에서 구성해야 합니다.";
+
+/* Trigger Aliases */
+"editor.aliases.add.placeholder" = "별칭 추가…";
+"editor.aliases.chip.help" = "이 스니펫의 트리거 별칭입니다. 클릭하여 제거합니다.";
+"editor.error.tooManyAliases" = "스니펫당 최대 %d개의 트리거 별칭을 추가할 수 있습니다.";
+"ax.editor.aliases" = "트리거 별칭";
+"ax.announce.editor.aliasRejected" = "비어 있지 않은 트리거 별칭을 입력하세요.";
+"ax.announce.editor.aliasRemoved" = "트리거 별칭 “%@”을(를) 제거했습니다.";

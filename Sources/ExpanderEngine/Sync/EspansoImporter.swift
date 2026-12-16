@@ -925,13 +925,7 @@ public enum EspansoImporter {
         into snippets: inout [SnippetModel],
         counters: inout Accumulator
     ) throws {
-        let declaredTriggerCount: Int
-        if let rawTriggers = match["triggers"] as? [Any] {
-            declaredTriggerCount = max(1, rawTriggers.count)
-        } else {
-            declaredTriggerCount = 1
-        }
-        try counters.budget.consumeSnippets(declaredTriggerCount)
+        try counters.budget.consumeSnippets()
 
         var rawTriggers = collectTriggers(from: match)
         var primaryTrigger = rawTriggers.first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -1189,6 +1183,8 @@ public enum EspansoImporter {
         let tags = stringList(match["search_terms"])
         let replacement = payload.replacingOccurrences(of: "$|$", with: "{{cursor}}")
 
+        var validTriggers: [String] = []
+        var seenTriggers: Set<String> = []
         for trigger in rawTriggers {
             let trimmed = trigger.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else {
@@ -1215,79 +1211,87 @@ public enum EspansoImporter {
                 ))
                 continue
             }
-            let title = label.isEmpty ? trimmed : label
-            snippets.append(SnippetModel(
-                title: title,
-                label: label,
-                triggerKeyword: trimmed,
-                replacementText: replacement,
-                isCaseSensitive: isRegexTrigger ? !propagateCase : false,
-                propagateCase: propagateCase,
-                requireWordBoundary: requireWordBoundary,
-                delimiterModeOverride: (isParameterizedTrigger || requireWordBoundary) ? .keepDelimiter : nil,
-                isPlainText: !isMarkdownFormatted,
-                contentFormat: isMarkdownFormatted ? .markdown : nil,
-                enabled: true,
-                tags: tags,
-                includeApps: includeApps,
-                excludeApps: excludeApps,
-                isRegexTrigger: isRegexTrigger,
-                isParameterizedTrigger: isParameterizedTrigger
-            ))
-            counters.snippetCount += 1
+            if seenTriggers.insert(trimmed).inserted {
+                validTriggers.append(trimmed)
+            }
+        }
+        guard let primary = validTriggers.first else { return }
+        let aliases: [String] = (isRegexTrigger || isParameterizedTrigger)
+            ? []
+            : Array(validTriggers.dropFirst().prefix(SnippetModel.maxTriggerAliases))
+        let title = label.isEmpty ? primary : label
+        snippets.append(SnippetModel(
+            title: title,
+            label: label,
+            triggerKeyword: primary,
+            triggerAliases: aliases,
+            replacementText: replacement,
+            isCaseSensitive: isRegexTrigger ? !propagateCase : false,
+            propagateCase: propagateCase,
+            requireWordBoundary: requireWordBoundary,
+            delimiterModeOverride: (isParameterizedTrigger || requireWordBoundary) ? .keepDelimiter : nil,
+            isPlainText: !isMarkdownFormatted,
+            contentFormat: isMarkdownFormatted ? .markdown : nil,
+            enabled: true,
+            tags: tags,
+            includeApps: includeApps,
+            excludeApps: excludeApps,
+            isRegexTrigger: isRegexTrigger,
+            isParameterizedTrigger: isParameterizedTrigger
+        ))
+        counters.snippetCount += 1
 
-            if hasUnadaptedUppercaseStyle {
-                counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
-                    trigger: trimmed,
-                    title: title,
-                    groupName: groupName,
-                    severity: .downgraded,
-                    reason: .uppercaseStyleNotAdapted
-                ))
-            }
-            if hasExecutableMacro || ScriptMacroExtractor.containsExecutableMacros(replacement) {
-                counters.executableCount += 1
-                counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
-                    trigger: trimmed,
-                    title: title,
-                    groupName: groupName,
-                    severity: .needsReview,
-                    reason: .executableRequiresApproval
-                ))
-            }
-            if translatedRegex {
-                counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
-                    trigger: trimmed,
-                    title: title,
-                    groupName: groupName,
-                    severity: .translated,
-                    reason: .regexTriggerTranslated
-                ))
-            } else if translatedForm {
-                counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
-                    trigger: trimmed,
-                    title: title,
-                    groupName: groupName,
-                    severity: .translated,
-                    reason: .formTranslated
-                ))
-            } else if translatedMatchRef {
-                counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
-                    trigger: trimmed,
-                    title: title,
-                    groupName: groupName,
-                    severity: .translated,
-                    reason: .matchReferenceTranslated
-                ))
-            } else if translatedVar {
-                counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
-                    trigger: trimmed,
-                    title: title,
-                    groupName: groupName,
-                    severity: .translated,
-                    reason: .variableTranslated
-                ))
-            }
+        if hasUnadaptedUppercaseStyle {
+            counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                trigger: primary,
+                title: title,
+                groupName: groupName,
+                severity: .downgraded,
+                reason: .uppercaseStyleNotAdapted
+            ))
+        }
+        if hasExecutableMacro || ScriptMacroExtractor.containsExecutableMacros(replacement) {
+            counters.executableCount += 1
+            counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                trigger: primary,
+                title: title,
+                groupName: groupName,
+                severity: .needsReview,
+                reason: .executableRequiresApproval
+            ))
+        }
+        if translatedRegex {
+            counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                trigger: primary,
+                title: title,
+                groupName: groupName,
+                severity: .translated,
+                reason: .regexTriggerTranslated
+            ))
+        } else if translatedForm {
+            counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                trigger: primary,
+                title: title,
+                groupName: groupName,
+                severity: .translated,
+                reason: .formTranslated
+            ))
+        } else if translatedMatchRef {
+            counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                trigger: primary,
+                title: title,
+                groupName: groupName,
+                severity: .translated,
+                reason: .matchReferenceTranslated
+            ))
+        } else if translatedVar {
+            counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                trigger: primary,
+                title: title,
+                groupName: groupName,
+                severity: .translated,
+                reason: .variableTranslated
+            ))
         }
     }
 
@@ -2122,25 +2126,31 @@ public enum EspansoImporter {
         if !includeApps.isEmpty || !excludeApps.isEmpty { counters.appScopedCount += 1 }
         let tags = stringList(match["search_terms"])
 
-        for trimmed in validTriggers {
-            let title = label.isEmpty ? trimmed : label
-            snippets.append(SnippetModel(
-                title: title,
-                label: label,
-                triggerKeyword: trimmed,
-                replacementText: "",
-                isCaseSensitive: false,
-                requireWordBoundary: requireWordBoundary,
-                delimiterModeOverride: requireWordBoundary ? .keepDelimiter : nil,
-                isPlainText: true,
-                enabled: true,
-                imagePath: staged.token,
-                tags: tags,
-                includeApps: includeApps,
-                excludeApps: excludeApps
-            ))
-            counters.snippetCount += 1
+        var uniqueTriggers: [String] = []
+        var seenTriggers: Set<String> = []
+        for trimmed in validTriggers where seenTriggers.insert(trimmed).inserted {
+            uniqueTriggers.append(trimmed)
         }
+        guard let primary = uniqueTriggers.first else { return }
+        let aliases = Array(uniqueTriggers.dropFirst().prefix(SnippetModel.maxTriggerAliases))
+        let title = label.isEmpty ? primary : label
+        snippets.append(SnippetModel(
+            title: title,
+            label: label,
+            triggerKeyword: primary,
+            triggerAliases: aliases,
+            replacementText: "",
+            isCaseSensitive: false,
+            requireWordBoundary: requireWordBoundary,
+            delimiterModeOverride: requireWordBoundary ? .keepDelimiter : nil,
+            isPlainText: true,
+            enabled: true,
+            imagePath: staged.token,
+            tags: tags,
+            includeApps: includeApps,
+            excludeApps: excludeApps
+        ))
+        counters.snippetCount += 1
         counters.imageCount += 1
     }
 

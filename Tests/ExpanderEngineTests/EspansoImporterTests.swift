@@ -32,9 +32,10 @@ final class EspansoImporterTests: XCTestCase {
         XCTAssertTrue(word.requireWordBoundary)
 
         let sig = try XCTUnwrap(byTrigger[":sig"])
-        let signature = try XCTUnwrap(byTrigger[":signature"])
+        XCTAssertNil(byTrigger[":signature"])
+        XCTAssertEqual(sig.triggerAliases, [":signature"])
+        XCTAssertEqual(sig.allTriggers, [":sig", ":signature"])
         XCTAssertEqual(sig.replacementText, "Best regards")
-        XCTAssertEqual(signature.replacementText, "Best regards")
 
         let cursor = try XCTUnwrap(byTrigger[":cursor"])
         XCTAssertEqual(cursor.replacementText, "code({{cursor}});")

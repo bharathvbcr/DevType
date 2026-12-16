@@ -226,27 +226,29 @@ public struct AbbreviationMatcher {
                 }
                 continue
             }
-            let length = snippet.triggerKeyword.count
-            maxLen = max(maxLen, length)
-            if length > AbbreviationMatcher.matchableTriggerLimit {
-                overlong.append(snippet.triggerKeyword)
-            }
-            literalTriggers.append((snippet.triggerKeyword, snippet.resolvedDelimiterMode.requiresDelimiter))
-            if snippet.isCaseSensitive {
-                // First wins on exact collisions (stable earlier-list preference).
-                if exact[snippet.triggerKeyword] == nil {
-                    exact[snippet.triggerKeyword] = snippet
-                    exactVariants[snippet.triggerKeyword] = [snippet]
-                } else {
-                    exactVariants[snippet.triggerKeyword, default: []].append(snippet)
+            for trigger in snippet.allTriggers {
+                let length = trigger.count
+                maxLen = max(maxLen, length)
+                if length > AbbreviationMatcher.matchableTriggerLimit {
+                    overlong.append(trigger)
                 }
-            } else {
-                let key = snippet.triggerKeyword.lowercased()
-                if insensitive[key] == nil {
-                    insensitive[key] = snippet
-                    insensitiveVariants[key] = [snippet]
+                literalTriggers.append((trigger, snippet.resolvedDelimiterMode(forTrigger: trigger).requiresDelimiter))
+                if snippet.isCaseSensitive {
+                    // First wins on exact collisions (stable earlier-list preference).
+                    if exact[trigger] == nil {
+                        exact[trigger] = snippet
+                        exactVariants[trigger] = [snippet]
+                    } else if !(exactVariants[trigger]?.contains(where: { $0.id == snippet.id }) ?? false) {
+                        exactVariants[trigger, default: []].append(snippet)
+                    }
                 } else {
-                    insensitiveVariants[key, default: []].append(snippet)
+                    let key = trigger.lowercased()
+                    if insensitive[key] == nil {
+                        insensitive[key] = snippet
+                        insensitiveVariants[key] = [snippet]
+                    } else if !(insensitiveVariants[key]?.contains(where: { $0.id == snippet.id }) ?? false) {
+                        insensitiveVariants[key, default: []].append(snippet)
+                    }
                 }
             }
         }
@@ -319,17 +321,17 @@ public struct AbbreviationMatcher {
         // hand-built matcher would silently stop matching.
         var triggers: [(trigger: String, requiresWordBoundary: Bool)] = []
         for (key, snippet) in exact {
-            let needsDelimiter = snippet.resolvedDelimiterMode.requiresDelimiter
+            let needsDelimiter = snippet.resolvedDelimiterMode(forTrigger: key).requiresDelimiter
             triggers.append((key, needsDelimiter))
             if key != snippet.triggerKeyword {
-                triggers.append((snippet.triggerKeyword, needsDelimiter))
+                triggers.append((snippet.triggerKeyword, snippet.resolvedDelimiterMode.requiresDelimiter))
             }
         }
         for (key, snippet) in insensitive {
-            let needsDelimiter = snippet.resolvedDelimiterMode.requiresDelimiter
+            let needsDelimiter = snippet.resolvedDelimiterMode(forTrigger: key).requiresDelimiter
             triggers.append((key, needsDelimiter))
             if key != snippet.triggerKeyword {
-                triggers.append((snippet.triggerKeyword, needsDelimiter))
+                triggers.append((snippet.triggerKeyword, snippet.resolvedDelimiterMode.requiresDelimiter))
             }
         }
         let indices = Self.makeLengthIndices(triggers)
@@ -507,7 +509,7 @@ public struct AbbreviationMatcher {
                 if trySuffix {
                     let suffixKey = String(chars[start..<n])
                     if let snippet = lookup(suffixKey, scopeContext: scopeContext),
-                       snippet.resolvedDelimiterMode == .immediate {
+                       snippet.resolvedDelimiterMode(forTrigger: suffixKey) == .immediate {
                         return AbbreviationMatch(
                             snippet: snippet,
                             backspaces: len,
@@ -534,7 +536,7 @@ public struct AbbreviationMatcher {
                     if leftBoundaryOK, hasCustomDelimiterSets || !Self.isWordCharacter(trailingChar) {
                         let innerKey = String(chars[abbrevStart..<abbrevEnd])
                         if let snippet = lookup(innerKey, scopeContext: scopeContext),
-                           snippet.resolvedDelimiterMode.requiresDelimiter,
+                           snippet.resolvedDelimiterMode(forTrigger: innerKey).requiresDelimiter,
                            isDelimiter(trailingChar, for: snippet) {
                             let terminator = String(trailingChar)
                             return AbbreviationMatch(
