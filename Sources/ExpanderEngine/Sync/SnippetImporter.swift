@@ -72,6 +72,7 @@ public enum SnippetImporter {
     public enum SourceKind: String, Equatable {
         case textExpander = "TextExpander"
         case espanso = "Espanso"
+        case typinator = "Typinator"
         case devTypePackage = "DevType Package"
         case devTypeArchive = "DevType Archive"
         case devTypeJSON = "DevType JSON"
@@ -825,7 +826,7 @@ public enum SnippetImporter {
             switch self {
             case .pathNotFound(let p): return "Path not found: \(p)"
             case .unrecognizedSource(let p):
-                return "Could not detect a snippet library at: \(p)\n\nChoose a DevType package (.devtype or .devtype.zip), a DevType archive (.devtypelib), a TextExpander settings folder (.textexpandersettings), an Espanso folder or .yml file, a DevType or Raycast .json file, a .csv file, an Alfred .alfredsnippets archive, or a macOS Text Replacement .plist file."
+                return "Could not detect a snippet library at: \(p)\n\nChoose a DevType package (.devtype or .devtype.zip), a DevType archive (.devtypelib), a TextExpander settings folder (.textexpandersettings), an Espanso folder or .yml file, a Typinator Sets folder or .tyset/.typinator file, a DevType or Raycast .json file, a .csv file, an Alfred .alfredsnippets archive, or a macOS Text Replacement .plist file."
             case .noImportableSnippets(let p):
                 return "No importable snippets were found at: \(p)"
             case .resourceLimitExceeded(.fileCount):
@@ -1028,6 +1029,9 @@ public enum SnippetImporter {
             .map { DetectedSource(kind: .textExpander, url: $0) }
         sources.append(contentsOf: EspansoImporter.detectConfigRoots()
             .map { DetectedSource(kind: .espanso, url: $0) })
+        if let typinatorSetsURL = TypinatorImporter.detectSetsFolder(homeDirectory: homeDirectory) {
+            sources.append(DetectedSource(kind: .typinator, url: typinatorSetsURL))
+        }
         if let macOSPrefsURL = MacOSTextReplacementImporter.detectGlobalPreferencesURL(homeDirectory: homeDirectory) {
             sources.append(DetectedSource(kind: .macOSTextReplacement, url: macOSPrefsURL))
         }
@@ -1054,6 +1058,8 @@ public enum SnippetImporter {
             switch ext {
             case "yml", "yaml":
                 return .espanso
+            case "tyset", "typinator":
+                return .typinator
             case "csv":
                 return .csv
             case "devtypelib":
@@ -1077,6 +1083,9 @@ public enum SnippetImporter {
         if ext == "textexpandersettings" || ext == "textexpanderbackup" {
             return .textExpander
         }
+        if ext == "tyset" || ext == "typinator" {
+            return .typinator
+        }
 
         // Espanso root (match/), package dir, or any folder containing YAML files.
         let hasMatchDir = fm.fileExists(atPath: url.appendingPathComponent("match").path)
@@ -1089,6 +1098,7 @@ public enum SnippetImporter {
             options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants]
         ) else { return nil }
         var foundTextExpander = false
+        var foundTypinator = false
         var foundEspanso = false
         for case let child as URL in enumerator {
             try budget.registerFile(child)
@@ -1097,11 +1107,15 @@ public enum SnippetImporter {
                 foundTextExpander = true
             }
             let childExtension = child.pathExtension.lowercased()
+            if childExtension == "tyset" || childExtension == "typinator" {
+                foundTypinator = true
+            }
             if childExtension == "yml" || childExtension == "yaml" {
                 foundEspanso = true
             }
         }
         if foundTextExpander { return .textExpander }
+        if foundTypinator { return .typinator }
         return foundEspanso ? .espanso : nil
     }
 
@@ -1916,6 +1930,30 @@ public enum SnippetImporter {
                 skippedOversized: result.skippedOversized,
                 appRuleProposals: result.appRuleProposals
             ), result.stagedAttachments)
+
+        case .typinator:
+            let result = try TypinatorImporter.importSource(url, budget: budget)
+            var notes = warningNotes(from: result.diagnostics)
+            if result.disabledGroupCount > 0 {
+                notes.append(.disabledGroupPreserved(result.disabledGroupCount))
+            }
+            if result.wordBoundaryCount > 0 {
+                notes.append(.wordBoundaryPreserved(result.wordBoundaryCount))
+            }
+            if result.appScopedCount > 0 {
+                notes.append(.appScopePreserved(result.appScopedCount))
+            }
+            return (ImportResult(
+                kind: .typinator,
+                groups: result.groups,
+                snippetCount: result.snippetCount,
+                imageCount: 0,
+                sourcePath: result.sourcePath,
+                notes: notes,
+                diagnostics: result.diagnostics,
+                skippedOversized: result.skippedOversized,
+                appRuleProposals: result.appRuleProposals
+            ), [])
 
         case .devTypePackage:
             let result: DevTypeJSONImporter.PackageImportResult

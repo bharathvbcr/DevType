@@ -287,4 +287,58 @@ final class DynamicPlaceholderAdapterTests: XCTestCase {
         XCTAssertTrue(adapted.nodes.isEmpty)
         XCTAssertFalse(adapted.hasUnadaptedDynamicPlaceholder)
     }
+
+    // MARK: - Typinator Dialect
+
+    func testTypinatorCursorClipboardDateAndFillInMacros() {
+        let basic = DynamicPlaceholderAdapter.adapt(
+            "Paste {clip} ({clip:upper}) on {YYYY}-{MM}-{DD+7} at {HH}:{mm} {^}",
+            dialect: .typinator
+        )
+        XCTAssertEqual(
+            basic.text,
+            "Paste {{clipboard}} ({{upper:{{clipboard}}}}) on {{date:year}}-{{date:MM}}-{{date:day:+7d}} at {{date:HH}}:{{date:mm}} {{cursor}}"
+        )
+        XCTAssertFalse(basic.hasUnadaptedDynamicPlaceholder)
+        XCTAssertFalse(basic.hasApproximatePlaceholder)
+        XCTAssertTrue(basic.nodes.allSatisfy { $0.confidence == .exact })
+
+        let fillIns = DynamicPlaceholderAdapter.adapt(
+            "Hi {?Name=Alex}, env={?Env|dev|*staging|prod}, pick={?(A|B)}, bare={?}",
+            dialect: .typinator
+        )
+        let expectedText = "Hi \(FillInBuilder.fillText(name: "Name", defaultValue: "Alex")), "
+            + "env=\(FillInBuilder.fillPopup(name: "Env", options: ["dev", "staging", "prod"], defaultValue: "staging")), "
+            + "pick=\(FillInBuilder.fillPopup(name: "Choice", options: ["A", "B"], defaultValue: "")), "
+            + "bare=\(FillInBuilder.fillText(name: "Input", defaultValue: ""))"
+        XCTAssertEqual(fillIns.text, expectedText)
+        XCTAssertFalse(fillIns.hasUnadaptedDynamicPlaceholder)
+
+        let temporal = DynamicPlaceholderAdapter.adapt(
+            "{shortdate} / {longdate} / {shorttime} / {longtime}",
+            dialect: .typinator
+        )
+        XCTAssertEqual(
+            temporal.text,
+            "{{date:short}} / {{date:long}} / {{date:timeshort}} / {{date:h:mm:ss a z}}"
+        )
+        XCTAssertTrue(temporal.hasApproximatePlaceholder)
+        XCTAssertEqual(temporal.approximateNodes.map(\.rawToken), ["{longtime}"])
+
+        let unsupported = DynamicPlaceholderAdapter.adapt(
+            "Run {/MyScript} wait {delay:1} count {#counter} keep {notAMacro}",
+            dialect: .typinator
+        )
+        XCTAssertEqual(unsupported.text, "Run {/MyScript} wait {delay:1} count {#counter} keep {notAMacro}")
+        XCTAssertTrue(unsupported.hasUnadaptedDynamicPlaceholder)
+        XCTAssertEqual(
+            unsupported.unsupportedNodes.map(\.rawToken),
+            ["{/MyScript}", "{delay:1}", "{#counter}"]
+        )
+
+        // Typinator-only sigils must stay untouched in other dialects.
+        let otherDialect = DynamicPlaceholderAdapter.adapt("Keep {^} and {?Name}", dialect: .alfred)
+        XCTAssertEqual(otherDialect.text, "Keep {^} and {?Name}")
+        XCTAssertTrue(otherDialect.nodes.isEmpty)
+    }
 }
