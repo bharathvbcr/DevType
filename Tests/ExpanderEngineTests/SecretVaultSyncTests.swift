@@ -478,7 +478,7 @@ final class SecretVaultSyncTests: XCTestCase {
         let (missingKeyStore, _) = makeStore(tier: InMemorySecretBackingStore())
         let missingSecretStore = SecretStore(backing: missingKeyStore)
         XCTAssertTrue(missingSecretStore.vaultHealth().isKeyLossOrMismatch)
-        XCTAssertFalse(missingSecretStore.recordSyncTombstone(id: UUID(), deletedAt: Date(timeIntervalSince1970: 1_700_000_050)))
+        XCTAssertFalse(missingSecretStore.updateSyncTombstones { $0["/tmp/A.devtype"] = [UUID(): Date(timeIntervalSince1970: 1_700_000_050)] })
         XCTAssertEqual(try Data(contentsOf: archiveURL), originalBytes)
 
         // Mismatched master key: must also fail safely and leave secrets.enc untouched.
@@ -489,7 +489,7 @@ final class SecretVaultSyncTests: XCTestCase {
         let (mismatchedStore, _) = makeStore(tier: tierB)
         let mismatchedSecretStore = SecretStore(backing: mismatchedStore)
         XCTAssertTrue(mismatchedSecretStore.vaultHealth().isKeyLossOrMismatch)
-        XCTAssertFalse(mismatchedSecretStore.recordSyncTombstone(id: UUID(), deletedAt: Date(timeIntervalSince1970: 1_700_000_060)))
+        XCTAssertFalse(mismatchedSecretStore.updateSyncTombstones { $0["/tmp/A.devtype"] = [UUID(): Date(timeIntervalSince1970: 1_700_000_060)] })
         XCTAssertEqual(try Data(contentsOf: archiveURL), originalBytes)
     }
 
@@ -545,7 +545,7 @@ final class SecretVaultSyncTests: XCTestCase {
             return true
         }
         _ = secretStoreBeforeRestart.remove(for: deletedSecret.id)
-        SecretSyncVault.recordLocalDeletion(id: deletedSecret.id, at: t2, secretStore: secretStoreBeforeRestart)
+        SecretSyncVault.recordLocalDeletion(id: deletedSecret.id, packageURL: pkg, at: t2, secretStore: secretStoreBeforeRestart)
 
         // Verify the tombstone is sealed inside secrets.enc with no plaintext UUID or separate tombstone file.
         let rawArchiveText = try XCTUnwrap(String(data: try Data(contentsOf: archiveURL), encoding: .utf8))
@@ -575,7 +575,7 @@ final class SecretVaultSyncTests: XCTestCase {
             secretStore: secretStoreAfterRestart
         )
 
-        XCTAssertEqual(secretStoreAfterRestart.loadSyncTombstones()[deletedSecret.id], t2)
+        XCTAssertEqual(secretStoreAfterRestart.loadSyncTombstones()[pkg.standardizedFileURL.path]?[deletedSecret.id], t2)
 
         // Unlock and reconcile: deletedSecret must NOT resurrect, tombstone must land in secrets.syncvault,
         // and the flushed tombstone must be pruned from secrets.enc.
@@ -604,5 +604,276 @@ final class SecretVaultSyncTests: XCTestCase {
         XCTAssertEqual(recordsByID[deletedSecret.id]?.isDeleted, true)
         XCTAssertEqual(recordsByID[keptSecret.id]?.isDeleted, false)
         XCTAssertEqual(recordsByID[keptSecret.id]?.value, "secret-to-keep")
+    }
+
+    // MARK: - Durable package-scoped tombstones (salvaged from PR #297)
+
+    private struct PackageFixture {
+        let packageURL: URL
+        let snippetStore: SnippetStore
+    }
+
+    private func makePackage(
+        named name: String,
+        secretStore: SecretStore,
+        secrets: [(SecretModel, String)]
+    ) throws -> PackageFixture {
+        let parent = directory.appendingPathComponent(name, isDirectory: true)
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        let pkg = LibraryPackage.packageURL(in: parent)
+        try LibraryPackage.ensurePackageStructure(at: pkg)
+        let snippetStore = SnippetStore(
+            location: .init(fileURL: LibraryPackage.snippetsFileURL(in: pkg), expectsExistingLibrary: false),
+            deviceDefaults: defaults,
+            localSupportDirectory: parent,
+            watcherFactory: { _ in nil },
+            secretStore: secretStore
+        )
+        for (secret, value) in secrets {
+            _ = secretStore.store(value, for: secret.id)
+        }
+        _ = snippetStore.mutateGroups { groups in
+            var doc = SnippetDocument(groups: groups)
+            doc.secrets = secrets.map(\.0)
+            groups = doc.transactionGroups
+            return true
+        }
+        return PackageFixture(packageURL: pkg, snippetStore: snippetStore)
+    }
+
+    private func deleteLocally(_ secret: SecretModel, from fixture: PackageFixture, secretStore: SecretStore) {
+        _ = fixture.snippetStore.mutateGroups { groups in
+            var doc = SnippetDocument(groups: groups)
+            doc.secrets.removeAll { $0.id == secret.id }
+            groups = doc.transactionGroups
+            return true
+        }
+        _ = secretStore.remove(for: secret.id)
+    }
+
+    func testTombstoneRecordedForOnePackageSurvivesReconcilingAnotherPackage() throws {
+        defer { SecretSyncVault.resetSessionForTesting() }
+        let secretStore = SecretStore(backing: InMemorySecretBackingStore())
+        let t1 = Date(timeIntervalSince1970: 1_700_000_000)
+        let t2 = Date(timeIntervalSince1970: 1_700_000_100)
+        let doomed = SecretModel(id: UUID(), title: "Doomed", label: "a", createdAt: t1, updatedAt: t1)
+        let other = SecretModel(id: UUID(), title: "Other", label: "b", createdAt: t1, updatedAt: t1)
+        let a = try makePackage(named: "A", secretStore: secretStore, secrets: [(doomed, "doomed-value")])
+        let b = try makePackage(named: "B", secretStore: secretStore, secrets: [(other, "other-value")])
+        let passphrase = "package-scoped-tombstones"
+        for fixture in [a, b] {
+            _ = try SecretSyncVault.enableSync(
+                in: fixture.packageURL,
+                passphrase: passphrase,
+                snippetStore: fixture.snippetStore,
+                secretStore: secretStore,
+                iterations: SecretSyncVault.minimumIterations,
+                now: t1
+            )
+        }
+        SecretSyncVault.lock()
+
+        // Delete in A while A is locked, then reconcile B first.
+        deleteLocally(doomed, from: a, secretStore: secretStore)
+        SecretSyncVault.recordLocalDeletion(id: doomed.id, packageURL: a.packageURL, at: t2, secretStore: secretStore)
+        _ = try SecretSyncVault.reconcileFromPackage(
+            at: b.packageURL,
+            passphrase: passphrase,
+            snippetStore: b.snippetStore,
+            secretStore: secretStore,
+            iterations: SecretSyncVault.minimumIterations,
+            now: t2
+        )
+        XCTAssertEqual(
+            SecretSyncVault.localTombstones(for: a.packageURL, secretStore: secretStore)[doomed.id],
+            t2,
+            "reconciling package B must not prune package A's pending deletion"
+        )
+        let vaultB = try SecretSyncVault.decrypt(try SecretSyncVault.readEncryptedVault(in: b.packageURL), passphrase: passphrase)
+        XCTAssertFalse(vaultB.records.contains { $0.id == doomed.id }, "A's deletion must not leak into B's vault")
+
+        // Reconciling A then publishes the deletion and prunes it.
+        _ = try SecretSyncVault.reconcileFromPackage(
+            at: a.packageURL,
+            passphrase: passphrase,
+            snippetStore: a.snippetStore,
+            secretStore: secretStore,
+            iterations: SecretSyncVault.minimumIterations,
+            now: t2
+        )
+        let vaultA = try SecretSyncVault.decrypt(try SecretSyncVault.readEncryptedVault(in: a.packageURL), passphrase: passphrase)
+        XCTAssertEqual(vaultA.records.first { $0.id == doomed.id }?.isDeleted, true)
+        XCTAssertNil(secretStore.secret(for: doomed.id))
+        XCTAssertTrue(SecretSyncVault.localTombstones(for: a.packageURL, secretStore: secretStore).isEmpty)
+    }
+
+    func testDeleteWhileLockedSurvivesDroppedSessionAndIsPushedOnUnlock() throws {
+        defer { SecretSyncVault.resetSessionForTesting() }
+        let secretStore = SecretStore(backing: InMemorySecretBackingStore())
+        let t1 = Date(timeIntervalSince1970: 1_700_000_000)
+        let t2 = Date(timeIntervalSince1970: 1_700_000_100)
+        let doomed = SecretModel(id: UUID(), title: "Doomed", label: "a", createdAt: t1, updatedAt: t1)
+        let kept = SecretModel(id: UUID(), title: "Kept", label: "b", createdAt: t1, updatedAt: t1)
+        let a = try makePackage(named: "A", secretStore: secretStore, secrets: [(doomed, "d"), (kept, "k")])
+        let passphrase = "locked-delete-regression"
+        _ = try SecretSyncVault.enableSync(
+            in: a.packageURL, passphrase: passphrase, snippetStore: a.snippetStore,
+            secretStore: secretStore, iterations: SecretSyncVault.minimumIterations, now: t1
+        )
+        SecretSyncVault.lock(packageURL: a.packageURL)
+
+        deleteLocally(doomed, from: a, secretStore: secretStore)
+        SecretSyncVault.recordLocalDeletion(id: doomed.id, packageURL: a.packageURL, at: t2, secretStore: secretStore)
+
+        // Drop every bit of in-memory sync state, as a relaunch would.
+        SecretSyncVault.resetSessionForTesting()
+        XCTAssertEqual(secretStore.loadSyncTombstones()[a.packageURL.standardizedFileURL.path]?[doomed.id], t2)
+
+        // Unlock (which caches the passphrase), then push through the unlocked path too.
+        _ = try SecretSyncVault.reconcileFromPackage(
+            at: a.packageURL, passphrase: passphrase, snippetStore: a.snippetStore,
+            secretStore: secretStore, iterations: SecretSyncVault.minimumIterations, now: t2
+        )
+        XCTAssertTrue(try SecretSyncVault.pushLocalChangesIfUnlocked(
+            in: a.packageURL, snippetStore: a.snippetStore, secretStore: secretStore,
+            iterations: SecretSyncVault.minimumIterations, now: t2
+        ))
+        XCTAssertEqual(a.snippetStore.loadSecrets().map(\.id), [kept.id], "the deleted secret must stay deleted")
+        XCTAssertNil(secretStore.secret(for: doomed.id))
+        let vault = try SecretSyncVault.decrypt(try SecretSyncVault.readEncryptedVault(in: a.packageURL), passphrase: passphrase)
+        XCTAssertEqual(vault.records.first { $0.id == doomed.id }?.isDeleted, true, "the tombstone must be pushed")
+        XCTAssertTrue(secretStore.loadSyncTombstones().isEmpty)
+    }
+
+    func testTombstoneIsPrunedWhenANewerLiveRecordSupersedesIt() throws {
+        defer { SecretSyncVault.resetSessionForTesting() }
+        let t1 = Date(timeIntervalSince1970: 1_700_000_000)
+        let t2 = Date(timeIntervalSince1970: 1_700_000_100)
+        let t3 = Date(timeIntervalSince1970: 1_700_000_200)
+        let secret = SecretModel(id: UUID(), title: "Revived", label: "a", createdAt: t1, updatedAt: t1)
+        let storeA = SecretStore(backing: InMemorySecretBackingStore())
+        let a = try makePackage(named: "A", secretStore: storeA, secrets: [(secret, "v1")])
+        let passphrase = "supersede-tombstone"
+        _ = try SecretSyncVault.enableSync(
+            in: a.packageURL, passphrase: passphrase, snippetStore: a.snippetStore,
+            secretStore: storeA, iterations: SecretSyncVault.minimumIterations, now: t1
+        )
+        SecretSyncVault.lock()
+
+        // This Mac deletes at t2 while locked; another Mac rewrites the same secret at t3.
+        deleteLocally(secret, from: a, secretStore: storeA)
+        SecretSyncVault.recordLocalDeletion(id: secret.id, packageURL: a.packageURL, at: t2, secretStore: storeA)
+        var newer = secret
+        newer.updatedAt = t3
+        let remoteBytes = try SecretSyncVault.encrypt(
+            records: [.live(secret: newer, value: "v2")],
+            passphrase: passphrase,
+            iterations: SecretSyncVault.minimumIterations,
+            now: t3
+        )
+        try SecretSyncVault.writeEncryptedVault(remoteBytes, in: a.packageURL)
+
+        _ = try SecretSyncVault.reconcileFromPackage(
+            at: a.packageURL, passphrase: passphrase, snippetStore: a.snippetStore,
+            secretStore: storeA, iterations: SecretSyncVault.minimumIterations, now: t3
+        )
+        XCTAssertEqual(storeA.secret(for: secret.id), "v2", "the newer live record wins over the older deletion")
+        XCTAssertTrue(
+            SecretSyncVault.localTombstones(for: a.packageURL, secretStore: storeA).isEmpty,
+            "a tombstone superseded by a newer live record is pruned"
+        )
+    }
+
+    func testRecordingATombstoneKeepsSecretsEncOwnerOnly() throws {
+        defer { SecretSyncVault.resetSessionForTesting() }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let tier = InMemorySecretBackingStore()
+        let (backing, archiveURL) = makeStore(tier: tier)
+        let secretStore = SecretStore(backing: backing)
+        XCTAssertEqual(backing.set("seed", account: UUID().uuidString), errSecSuccess)
+        let pkg = LibraryPackage.packageURL(in: directory)
+        let deletedAt = Date(timeIntervalSince1970: 1_700_000_300)
+        let id = UUID()
+
+        SecretSyncVault.recordLocalDeletion(id: id, packageURL: pkg, at: deletedAt, secretStore: secretStore)
+
+        let attributes = try FileManager.default.attributesOfItem(atPath: archiveURL.path)
+        XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+        let raw = try XCTUnwrap(String(data: try Data(contentsOf: archiveURL), encoding: .utf8))
+        XCTAssertFalse(raw.contains(id.uuidString))
+        XCTAssertFalse(raw.contains(pkg.lastPathComponent), "the package path is sealed too")
+        // Survives a "restart": a fresh backing over the same archive and key tier reads it back.
+        SecretSyncVault.resetSessionForTesting()
+        let (restarted, _) = makeStore(tier: tier)
+        XCTAssertEqual(SecretStore(backing: restarted).loadSyncTombstones()[pkg.standardizedFileURL.path]?[id], deletedAt)
+    }
+
+    func testTombstoneCapDropsExpiredAndOldestEntries() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let expiredID = UUID()
+        var entries: [UUID: Date] = [expiredID: now.addingTimeInterval(-SecretSyncVault.maximumTombstoneAge - 1)]
+        let overflow = SecretSyncVault.maximumTombstonesPerPackage + 3
+        var ordered: [(UUID, Date)] = []
+        for index in 0..<overflow {
+            let item = (UUID(), now.addingTimeInterval(-Double(index)))
+            ordered.append(item)
+            entries[item.0] = item.1
+        }
+        let bounded = SecretSyncVault.boundedTombstones(entries, now: now)
+        XCTAssertNil(bounded[expiredID])
+        XCTAssertEqual(bounded.count, SecretSyncVault.maximumTombstonesPerPackage)
+        XCTAssertNotNil(bounded[ordered[0].0], "the newest tombstone is kept")
+        XCTAssertNil(bounded[ordered[overflow - 1].0], "the oldest past the cap is dropped")
+    }
+
+    func testDisablingSyncClearsOnlyThatPackagesTombstones() throws {
+        defer { SecretSyncVault.resetSessionForTesting() }
+        let secretStore = SecretStore(backing: InMemorySecretBackingStore())
+        let a = try makePackage(named: "A", secretStore: secretStore, secrets: [])
+        let b = try makePackage(named: "B", secretStore: secretStore, secrets: [])
+        _ = try SecretSyncVault.enableSync(
+            in: a.packageURL, passphrase: "disable-clears", snippetStore: a.snippetStore,
+            secretStore: secretStore, iterations: SecretSyncVault.minimumIterations
+        )
+        let idA = UUID(), idB = UUID()
+        SecretSyncVault.lock()
+        SecretSyncVault.recordLocalDeletion(id: idA, packageURL: a.packageURL, secretStore: secretStore)
+        SecretSyncVault.recordLocalDeletion(id: idB, packageURL: b.packageURL, secretStore: secretStore)
+
+        try SecretSyncVault.disableSync(in: a.packageURL, secretStore: secretStore)
+
+        XCTAssertTrue(SecretSyncVault.localTombstones(for: a.packageURL, secretStore: secretStore).isEmpty)
+        XCTAssertNotNil(SecretSyncVault.localTombstones(for: b.packageURL, secretStore: secretStore)[idB])
+    }
+
+    func testVaultResetRestoreAndBlankLibraryLoadWriteNoTombstones() throws {
+        defer { SecretSyncVault.resetSessionForTesting() }
+        SecretSyncVault.resetSessionForTesting()
+        let secretStore = SecretStore(backing: InMemorySecretBackingStore())
+        let t1 = Date(timeIntervalSince1970: 1_700_000_000)
+        let existing = SecretModel(id: UUID(), title: "Existing", label: "a", createdAt: t1, updatedAt: t1)
+        let a = try makePackage(named: "A", secretStore: secretStore, secrets: [(existing, "e")])
+
+        // Restore from a .devtypevault payload (overwrite + insert).
+        let restored = SecretModel(id: UUID(), title: "Restored", label: "r", createdAt: t1, updatedAt: t1)
+        _ = try SecretVaultBackup.restore(
+            payload: SecretVaultBackup.VaultPayload(entries: [
+                .init(secret: existing, value: "e2"),
+                .init(secret: restored, value: "r")
+            ]),
+            conflictPolicy: .overwriteExisting,
+            snippetStore: a.snippetStore,
+            secretStore: secretStore
+        )
+        // Vault reset.
+        XCTAssertTrue(secretStore.resetVault())
+        // A blank library load: a fresh store over an empty package document.
+        let blank = try makePackage(named: "Blank", secretStore: secretStore, secrets: [])
+        _ = blank.snippetStore.loadSecrets()
+
+        XCTAssertTrue(secretStore.loadSyncTombstones().isEmpty)
+        for pkg in [a.packageURL, blank.packageURL] {
+            XCTAssertTrue(SecretSyncVault.localTombstones(for: pkg, secretStore: secretStore).isEmpty)
+        }
     }
 }

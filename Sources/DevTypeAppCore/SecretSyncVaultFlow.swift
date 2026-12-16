@@ -133,6 +133,7 @@ enum SecretSyncVaultFlow {
     static func beginDisable(
         in packageURL: URL,
         from window: NSWindow?,
+        secretStore: SecretStore,
         loc: LocalizationManager = .shared,
         onCompleted: @escaping () -> Void
     ) {
@@ -149,7 +150,7 @@ enum SecretSyncVaultFlow {
             onConfirm: {
                 DispatchQueue.global(qos: .userInitiated).async {
                     let outcome = Result<Void, Error> {
-                        try SecretSyncVault.disableSync(in: packageURL)
+                        try SecretSyncVault.disableSync(in: packageURL, secretStore: secretStore)
                     }
                     DispatchQueue.main.async {
                         switch outcome {

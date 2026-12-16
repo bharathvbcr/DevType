@@ -210,7 +210,7 @@ final class SecretVaultSyncUITests: XCTestCase {
             }
         }
         wait(for: [lockedDeleteExpectation], timeout: 5.0)
-        XCTAssertNotNil(SecretSyncVault.localTombstones()[lockedSecret.id])
+        XCTAssertNotNil(SecretSyncVault.localTombstones(for: pkg, secretStore: secretStore)[lockedSecret.id])
 
         // 2. Enable/unlock sync vault, then delete unlockedSecret: tombstone must be pushed to disk.
         let passphrase = "secret-manager-delete-passphrase"
@@ -231,7 +231,6 @@ final class SecretVaultSyncUITests: XCTestCase {
             }
         }
         wait(for: [unlockedDeleteExpectation], timeout: 5.0)
-        XCTAssertNotNil(SecretSyncVault.localTombstones()[unlockedSecret.id])
 
         // Drain mutationQueue so the async pushLocalChangesIfUnlocked finishes.
         let queueDrained = expectation(description: "mutationQueue drained")
@@ -244,8 +243,11 @@ final class SecretVaultSyncUITests: XCTestCase {
         let payload = try SecretSyncVault.decrypt(vaultData, passphrase: passphrase)
         let recordsByID = Dictionary(uniqueKeysWithValues: payload.records.map { ($0.id, $0) })
         XCTAssertEqual(recordsByID[unlockedSecret.id]?.isDeleted, true)
+        XCTAssertEqual(recordsByID[lockedSecret.id]?.isDeleted, true)
         XCTAssertEqual(recordsByID[survivor.id]?.isDeleted, false)
         XCTAssertEqual(recordsByID[survivor.id]?.value, "val-3")
+        // Both tombstones are now carried by secrets.syncvault, so they are pruned locally.
+        XCTAssertTrue(SecretSyncVault.localTombstones(for: pkg, secretStore: secretStore).isEmpty)
     }
 
     func testPreferencesSyncButtonShowsSyncNowWhenUnlockedAndManualSyncPushesChanges() throws {
@@ -835,7 +837,7 @@ final class SecretVaultSyncUITests: XCTestCase {
             syncNowHandler: { _, _, _, _, _, onFinished in
                 syncNowFinish = onFinished
             },
-            syncDisableHandler: { _, _, _, onFinished in
+            syncDisableHandler: { _, _, _, _, onFinished in
                 syncDisableFinish = onFinished
             }
         )

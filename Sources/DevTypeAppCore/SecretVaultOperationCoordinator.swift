@@ -211,6 +211,7 @@ final class SecretVaultOperationCoordinator {
     typealias SyncDisableFlowHandler = (
         _ packageURL: URL,
         _ window: NSWindow?,
+        _ secretStore: SecretStore,
         _ loc: LocalizationManager,
         _ onFinished: @escaping () -> Void
     ) -> Void
@@ -328,10 +329,11 @@ final class SecretVaultOperationCoordinator {
                 onCompleted: onFinished
             )
         },
-        syncDisableHandler: @escaping SyncDisableFlowHandler = { packageURL, window, loc, onFinished in
+        syncDisableHandler: @escaping SyncDisableFlowHandler = { packageURL, window, secretStore, loc, onFinished in
             SecretSyncVaultFlow.beginDisable(
                 in: packageURL,
                 from: window,
+                secretStore: secretStore,
                 loc: loc,
                 onCompleted: onFinished
             )
@@ -539,6 +541,7 @@ final class SecretVaultOperationCoordinator {
         syncDisableHandler(
             packageURL,
             window,
+            secretStore,
             loc,
             { [weak self] in
                 self?.state = .idle

@@ -643,7 +643,7 @@ final class LibraryPackageTests: XCTestCase {
             groups = doc.transactionGroups
             return true
         }
-        SecretSyncVault.recordLocalDeletion(id: secret2.id, at: t3)
+        SecretSyncVault.recordLocalDeletion(id: secret2.id, packageURL: pkg, at: t3, secretStore: secretStoreB)
         _ = try SecretSyncVault.reconcileFromPackage(
             at: pkg,
             passphrase: passphrase,
@@ -670,7 +670,7 @@ final class LibraryPackageTests: XCTestCase {
         XCTAssertEqual(storeA.loadSecrets().map(\.id), [secret1.id])
 
         // Disabling secret sync removes secrets.syncvault without deleting local secrets.
-        try SecretSyncVault.disableSync(in: pkg)
+        try SecretSyncVault.disableSync(in: pkg, secretStore: secretStoreA)
         XCTAssertFalse(SecretSyncVault.hasSyncVault(in: pkg))
         XCTAssertEqual(secretStoreA.secret(for: secret1.id), "value-v2")
         XCTAssertEqual(storeA.loadSecrets().map(\.id), [secret1.id])
@@ -1103,7 +1103,7 @@ final class LibraryPackageTests: XCTestCase {
             now: t2
         )
         XCTAssertEqual(SecretSyncVault.lastKnownVaultDigest(for: pkg), remoteDigest)
-        try SecretSyncVault.disableSync(in: pkg)
+        try SecretSyncVault.disableSync(in: pkg, secretStore: secretStore)
         XCTAssertNil(SecretSyncVault.lastKnownVaultDigest(for: pkg))
         XCTAssertFalse(SecretSyncVault.hasExternalVaultChange(in: pkg))
     }

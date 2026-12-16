@@ -1680,7 +1680,11 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
             self.pendingDeletionClampIDs.remove(secret.id)
             switch result {
             case .saved:
-                SecretSyncVault.recordLocalDeletion(id: secret.id, secretStore: self.secretStore)
+                SecretSyncVault.recordLocalDeletion(
+                    id: secret.id,
+                    packageURL: self.store.activePackageURL,
+                    secretStore: self.secretStore
+                )
                 self.listErgonomics.announceImmediate(
                     "\(self.loc.s("secrets.delete")): \(secret.displayTitle)",
                     priority: .medium,
