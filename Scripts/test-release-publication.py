@@ -118,10 +118,11 @@ class ReleaseWorkflowTests(unittest.TestCase):
     def test_publication_depends_on_full_ci(self):
         workflow = (ROOT / ".github/workflows/release.yml").read_text()
         release_job = workflow.split("\n  release:\n", 1)[1]
-        self.assertIn("needs: [ci, baseline-benchmark, resource-soak]", release_job)
+        self.assertIn("needs: [ci, baseline-benchmark, resource-soak, ai-eval]", release_job)
         self.assertIn("uses: ./.github/workflows/ci.yml", workflow)
         self.assertIn("uses: ./.github/workflows/baseline-benchmark.yml", workflow)
         self.assertIn("uses: ./.github/workflows/resource-soak.yml", workflow)
+        self.assertIn("uses: ./.github/workflows/ai-eval.yml", workflow)
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
         self.assertIn("workflow_call:", ci)
         # One matrix job, both images. `needs: [test]` waits for every leg, and
@@ -138,6 +139,22 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", ci)
         self.assertNotIn("cancel-in-progress: true", ci)
         self.assertIn("cancel-in-progress: false", workflow)
+
+    def test_ai_eval_is_mandatory_release_gate_and_attested(self):
+        """AI eval must not be bypassed by vars.AI_EVAL_RUNNER, must block tagged releases
+        unless it succeeds, must attest ai-eval-scorecard.json, and must alert on nightly drift."""
+        release_wf = (ROOT / ".github/workflows/release.yml").read_text()
+        ai_eval_wf = (ROOT / ".github/workflows/ai-eval.yml").read_text()
+        self.assertNotIn("AI_EVAL_RUNNER", release_wf)
+        self.assertNotIn("AI_EVAL_RUNNER", ai_eval_wf)
+        release_job = release_wf.split("\n  release:\n", 1)[1]
+        self.assertIn("needs.ai-eval.result == 'success'", release_job)
+        self.assertIn("dist/ai-eval-scorecard.json", release_job)
+        # External fork PR guard remains enforced on the self-hosted Mac.
+        self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", ai_eval_wf)
+        # Nightly schedule failures open or update an ai-drift GitHub issue.
+        self.assertIn("if: failure() && github.event_name == 'schedule'", ai_eval_wf)
+        self.assertIn("ai-drift", ai_eval_wf)
 
     def test_unregistered_baseline_runner_cannot_hold_or_break_a_release(self):
         """baseline-benchmark runs on a self-hosted GUI runner that may not exist. It must be

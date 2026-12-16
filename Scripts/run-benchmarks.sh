@@ -15,15 +15,17 @@ SWIFT_BIN="${DEVTYPE_SWIFT_BIN:-swift}"
 DEFAULT_FILTER='AuditBenchmarkTests|BenchmarkGateSelfTests|ExpansionHotPathBenchmarkTests|FollowThroughBenchmarkTests|MarkdownCompilerBenchmarkTests|PaletteSearchBenchmarkTests|SelectionMonitorBenchmarkTests|SnippetStoreAsyncMutationTests|TriggerConflictTests|VoiceStreamingBenchmarkTests|AIMarkdownStripperTests/testPrecomputedConstructsSpeedsUpRepeatedSnapshotsOnLargeInput'
 FILTER="${DEFAULT_FILTER}"
 CUSTOM_FILTER=0
+INCLUDE_AI_BENCHMARKS="${DEVTYPE_INCLUDE_AI_BENCH:-0}"
 
 usage() {
   cat <<'EOF'
-Usage: ./Scripts/run-benchmarks.sh [--output <path>] [--filter <regex>]
+Usage: ./Scripts/run-benchmarks.sh [--output <path>] [--filter <regex>] [--include-ai-benchmarks]
 
 Options:
-  --output <path>   Destination JSON report path (default: .build/benchmark-report.json).
-  --filter <regex>  Override the SwiftPM --filter regex (disables 8-suite completeness check).
-  -h, --help        Show this help message.
+  --output <path>          Destination JSON report path (default: .build/benchmark-report.json).
+  --filter <regex>         Override the SwiftPM --filter regex (disables 8-suite completeness check).
+  --include-ai-benchmarks  Include live Apple Intelligence AITransformBenchmarkTests (requires macOS 26+).
+  -h, --help               Show this help message.
 EOF
 }
 
@@ -55,6 +57,10 @@ while [[ $# -gt 0 ]]; do
       CUSTOM_FILTER=1
       shift
       ;;
+    --include-ai-benchmarks)
+      INCLUDE_AI_BENCHMARKS=1
+      shift
+      ;;
     -h|--help)
       usage
       exit 0
@@ -66,6 +72,10 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+if [[ "${CUSTOM_FILTER}" -eq 0 && "${INCLUDE_AI_BENCHMARKS}" == "1" ]]; then
+  FILTER="${FILTER}|AITransformBenchmarkTests"
+fi
 
 if [[ -z "${DEVELOPER_DIR:-}" ]]; then
   if [[ -d "/Applications/Xcode.app/Contents/Developer" ]]; then
@@ -91,7 +101,7 @@ fi
 
 GIT_SHA="$(git rev-parse HEAD 2>/dev/null || echo unknown)"
 
-python3 - "${LOG_FILE}" "${OUTPUT_PATH}" "${GIT_SHA}" "${CUSTOM_FILTER}" <<'PY'
+python3 - "${LOG_FILE}" "${OUTPUT_PATH}" "${GIT_SHA}" "${CUSTOM_FILTER}" "${INCLUDE_AI_BENCHMARKS}" <<'PY'
 import datetime
 import json
 import pathlib
@@ -102,6 +112,7 @@ log_path = pathlib.Path(sys.argv[1])
 output_path = pathlib.Path(sys.argv[2])
 git_sha = sys.argv[3]
 custom_filter = sys.argv[4] == "1"
+include_ai_benchmarks = sys.argv[5] == "1"
 
 output = log_path.read_text(errors="replace")
 
@@ -198,6 +209,8 @@ expected_suites = {
     "TriggerConflictTests",
     "VoiceStreamingBenchmarkTests",
 }
+if include_ai_benchmarks:
+    expected_suites.add("AITransformBenchmarkTests")
 if not custom_filter:
     missing_suites = sorted(expected_suites - suites_seen)
     if missing_suites:

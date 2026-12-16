@@ -27,7 +27,81 @@ public struct KindBaseline: Codable, Equatable, Sendable {
     }
 }
 
-/// Committed baseline file (`Eval/baseline.json`) used to enforce regression gates.
+/// Required measurement provenance stamped onto `Eval/baseline.json`.
+public struct BaselineProvenance: Codable, Equatable, Sendable {
+    public let gitSHA: String
+    public let measuredAtISO8601: String
+    public let osVersion: String
+    public let hardwareModel: String
+    public let trialsPerCase: Int
+
+    public init(
+        gitSHA: String,
+        measuredAtISO8601: String,
+        osVersion: String,
+        hardwareModel: String,
+        trialsPerCase: Int
+    ) {
+        self.gitSHA = gitSHA
+        self.measuredAtISO8601 = measuredAtISO8601
+        self.osVersion = osVersion
+        self.hardwareModel = hardwareModel
+        self.trialsPerCase = trialsPerCase
+    }
+}
+
+/// Quality and latency thresholds for non-transform AI pipelines
+/// (`paletteRouting`, `voiceCorrection`, `snippetTagging`).
+public struct PipelineBaseline: Codable, Equatable, Sendable {
+    public let minPassRate: Double
+    public let baselinePassRate: Double
+    public let maxRegression: Double?
+    public let maxDegradationRate: Double?
+    public let baselineP50LatencyMs: Double?
+    public let baselineP95LatencyMs: Double?
+    public let maxLatencyRegressionPercent: Double?
+
+    public init(
+        minPassRate: Double,
+        baselinePassRate: Double,
+        maxRegression: Double? = nil,
+        maxDegradationRate: Double? = nil,
+        baselineP50LatencyMs: Double? = nil,
+        baselineP95LatencyMs: Double? = nil,
+        maxLatencyRegressionPercent: Double? = nil
+    ) {
+        self.minPassRate = minPassRate
+        self.baselinePassRate = baselinePassRate
+        self.maxRegression = maxRegression
+        self.maxDegradationRate = maxDegradationRate
+        self.baselineP50LatencyMs = baselineP50LatencyMs
+        self.baselineP95LatencyMs = baselineP95LatencyMs
+        self.maxLatencyRegressionPercent = maxLatencyRegressionPercent
+    }
+}
+
+/// Baseline target and regression percentage for streaming latency & multi-line amplification benchmarks.
+public struct LatencyBenchmarkBaseline: Codable, Equatable, Sendable {
+    public let baselineMs: Double
+    public let maxRegressionPercent: Double
+    public let ceilingMs: Double?
+    public let maxGenerationCalls: Int?
+
+    public init(
+        baselineMs: Double,
+        maxRegressionPercent: Double,
+        ceilingMs: Double? = nil,
+        maxGenerationCalls: Int? = nil
+    ) {
+        self.baselineMs = baselineMs
+        self.maxRegressionPercent = maxRegressionPercent
+        self.ceilingMs = ceilingMs
+        self.maxGenerationCalls = maxGenerationCalls
+    }
+}
+
+/// Committed baseline file (`Eval/baseline.json`) used to enforce regression gates across
+/// all 23 transforms, 3 non-transform pipelines, and streaming latency benchmarks.
 public struct EvalBaseline: Codable, Equatable, Sendable {
     public let schemaVersion: Int
     public let corpusVersion: String
@@ -35,16 +109,22 @@ public struct EvalBaseline: Codable, Equatable, Sendable {
     public let defaultTrials: Int
     public let maxDeferralRetries: Int
     public let defaultMaxRegression: Double
+    public let provenance: BaselineProvenance?
     public let kinds: [String: KindBaseline]
+    public let pipelines: [String: PipelineBaseline]?
+    public let latencyBenchmarks: [String: LatencyBenchmarkBaseline]?
 
     public init(
-        schemaVersion: Int = 1,
-        corpusVersion: String = "1.0.0",
+        schemaVersion: Int = 2,
+        corpusVersion: String = "2.0.0",
         judgePromptVersion: String = JudgePrompt.version,
         defaultTrials: Int = 3,
         maxDeferralRetries: Int = 3,
         defaultMaxRegression: Double = 0.1,
-        kinds: [String: KindBaseline]
+        provenance: BaselineProvenance? = nil,
+        kinds: [String: KindBaseline],
+        pipelines: [String: PipelineBaseline]? = nil,
+        latencyBenchmarks: [String: LatencyBenchmarkBaseline]? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.corpusVersion = corpusVersion
@@ -52,12 +132,78 @@ public struct EvalBaseline: Codable, Equatable, Sendable {
         self.defaultTrials = defaultTrials
         self.maxDeferralRetries = maxDeferralRetries
         self.defaultMaxRegression = defaultMaxRegression
+        self.provenance = provenance
         self.kinds = kinds
+        self.pipelines = pipelines
+        self.latencyBenchmarks = latencyBenchmarks
     }
 
     public static func load(from url: URL) throws -> EvalBaseline {
         let data = try Data(contentsOf: url)
         return try JSONDecoder().decode(EvalBaseline.self, from: data)
+    }
+
+    public static var defaultPipelineBaselines: [String: PipelineBaseline] {
+        [
+            "paletteRouting": PipelineBaseline(
+                minPassRate: 0.75,
+                baselinePassRate: 0.83,
+                maxRegression: 0.10,
+                maxDegradationRate: 0.25,
+                baselineP50LatencyMs: 650.0,
+                baselineP95LatencyMs: 1_800.0,
+                maxLatencyRegressionPercent: 35.0
+            ),
+            "voiceCorrection": PipelineBaseline(
+                minPassRate: 0.80,
+                baselinePassRate: 0.88,
+                maxRegression: 0.10,
+                maxDegradationRate: 0.20,
+                baselineP50LatencyMs: 750.0,
+                baselineP95LatencyMs: 2_400.0,
+                maxLatencyRegressionPercent: 35.0
+            ),
+            "snippetTagging": PipelineBaseline(
+                minPassRate: 0.75,
+                baselinePassRate: 0.89,
+                maxRegression: 0.12,
+                maxDegradationRate: 0.20,
+                baselineP50LatencyMs: 420.0,
+                baselineP95LatencyMs: 1_200.0,
+                maxLatencyRegressionPercent: 35.0
+            )
+        ]
+    }
+
+    public static var defaultLatencyBaselines: [String: LatencyBenchmarkBaseline] {
+        [
+            StreamingLatencyMetricID.singleShotColdTTFT: LatencyBenchmarkBaseline(
+                baselineMs: 650.0,
+                maxRegressionPercent: 35.0,
+                ceilingMs: 2_500.0
+            ),
+            StreamingLatencyMetricID.singleShotColdTotal: LatencyBenchmarkBaseline(
+                baselineMs: 1_450.0,
+                maxRegressionPercent: 35.0,
+                ceilingMs: 5_000.0
+            ),
+            StreamingLatencyMetricID.singleShotPrewarmedTTFT: LatencyBenchmarkBaseline(
+                baselineMs: 280.0,
+                maxRegressionPercent: 35.0,
+                ceilingMs: 1_200.0
+            ),
+            StreamingLatencyMetricID.singleShotPrewarmedTotal: LatencyBenchmarkBaseline(
+                baselineMs: 950.0,
+                maxRegressionPercent: 35.0,
+                ceilingMs: 3_500.0
+            ),
+            StreamingLatencyMetricID.multiLineProofreadTotal: LatencyBenchmarkBaseline(
+                baselineMs: 2_600.0,
+                maxRegressionPercent: 35.0,
+                ceilingMs: 8_000.0,
+                maxGenerationCalls: 6
+            )
+        ]
     }
 
     /// Fallback baseline when no file path is passed (enforces 100% on strict objective kinds).
@@ -87,7 +233,20 @@ public struct EvalBaseline: Codable, Equatable, Sendable {
                 )
             }
         }
-        return EvalBaseline(kinds: map)
+        return EvalBaseline(
+            schemaVersion: 2,
+            corpusVersion: "2.0.0",
+            provenance: BaselineProvenance(
+                gitSHA: "0000000000000000000000000000000000000000",
+                measuredAtISO8601: "2026-12-15T00:00:00Z",
+                osVersion: "macOS 26.0",
+                hardwareModel: "Apple Silicon",
+                trialsPerCase: 3
+            ),
+            kinds: map,
+            pipelines: defaultPipelineBaselines,
+            latencyBenchmarks: defaultLatencyBaselines
+        )
     }
 
     public func threshold(for kind: AITransformKind) -> KindBaseline {
@@ -100,9 +259,37 @@ public struct EvalBaseline: Codable, Equatable, Sendable {
         return KindBaseline(minPassRate: 0.8, baselinePassRate: 0.9, maxRegression: defaultMaxRegression)
     }
 
-    /// Validates that every built-in model-backed kind has a baseline entry and strict kinds require 100%.
+    public func pipelineThreshold(
+        for feature: String,
+        fallbackMinPassRate: Double = 0.75
+    ) -> PipelineBaseline {
+        if let configured = pipelines?[feature] {
+            return configured
+        }
+        if let builtIn = Self.defaultPipelineBaselines[feature] {
+            return builtIn
+        }
+        return PipelineBaseline(
+            minPassRate: fallbackMinPassRate,
+            baselinePassRate: fallbackMinPassRate,
+            maxRegression: defaultMaxRegression
+        )
+    }
+
+    public func latencyThreshold(for metricID: String) -> LatencyBenchmarkBaseline {
+        if let configured = latencyBenchmarks?[metricID] {
+            return configured
+        }
+        if let builtIn = Self.defaultLatencyBaselines[metricID] {
+            return builtIn
+        }
+        return LatencyBenchmarkBaseline(baselineMs: 1_500.0, maxRegressionPercent: 35.0, ceilingMs: 5_000.0)
+    }
+
+    /// Validates that every built-in model-backed kind has a baseline entry, strict kinds require 100%,
+    /// and schema v2 baselines include valid provenance, all 3 non-transform pipelines, and all 5 latency metrics.
     public func validate() throws {
-        guard schemaVersion == 1 else {
+        guard schemaVersion == 1 || schemaVersion == 2 else {
             throw EvalBaselineError.unsupportedSchemaVersion(schemaVersion)
         }
         let missing = EvalCorpus.allModelBackedKinds
@@ -120,6 +307,54 @@ public struct EvalBaseline: Codable, Equatable, Sendable {
                 )
             }
         }
+
+        if schemaVersion >= 2 {
+            guard let provenance else {
+                throw EvalBaselineError.missingProvenance
+            }
+            try Self.validateProvenance(provenance)
+
+            let configuredPipelines = pipelines ?? [:]
+            let missingPipelines = NonTransformEvalRunner.allPipelineFeatures
+                .filter { configuredPipelines[$0] == nil }
+                .sorted()
+            if !missingPipelines.isEmpty {
+                throw EvalBaselineError.missingPipelines(missingPipelines)
+            }
+
+            let configuredLatency = latencyBenchmarks ?? [:]
+            let missingLatency = StreamingLatencyMetricID.all
+                .filter { configuredLatency[$0] == nil }
+                .sorted()
+            if !missingLatency.isEmpty {
+                throw EvalBaselineError.missingLatencyBenchmarks(missingLatency)
+            }
+            for (metricID, rule) in configuredLatency {
+                guard rule.baselineMs > 0, rule.maxRegressionPercent >= 0 else {
+                    throw EvalBaselineError.invalidLatencyBaseline(metricID)
+                }
+            }
+        }
+    }
+
+    private static func validateProvenance(_ provenance: BaselineProvenance) throws {
+        if provenance.gitSHA.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw EvalBaselineError.invalidProvenance("gitSHA must not be empty")
+        }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        if formatter.date(from: provenance.measuredAtISO8601) == nil {
+            throw EvalBaselineError.invalidProvenance("measuredAtISO8601 must be a valid ISO-8601 timestamp")
+        }
+        if provenance.osVersion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw EvalBaselineError.invalidProvenance("osVersion must not be empty")
+        }
+        if provenance.hardwareModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw EvalBaselineError.invalidProvenance("hardwareModel must not be empty")
+        }
+        if provenance.trialsPerCase < 1 {
+            throw EvalBaselineError.invalidProvenance("trialsPerCase must be >= 1")
+        }
     }
 }
 
@@ -127,6 +362,11 @@ public enum EvalBaselineError: Error, LocalizedError, Equatable, Sendable {
     case unsupportedSchemaVersion(Int)
     case missingKinds([String])
     case strictObjectiveThresholdTooLow(kind: String, minPassRate: Double)
+    case missingProvenance
+    case invalidProvenance(String)
+    case missingPipelines([String])
+    case missingLatencyBenchmarks([String])
+    case invalidLatencyBaseline(String)
 
     public var errorDescription: String? {
         switch self {
@@ -136,6 +376,16 @@ public enum EvalBaselineError: Error, LocalizedError, Equatable, Sendable {
             return "Baseline is missing model-backed kinds: \(missing.joined(separator: ", "))."
         case .strictObjectiveThresholdTooLow(let kind, let rate):
             return "Strict objective kind '\(kind)' must require minPassRate 1.0, found \(rate)."
+        case .missingProvenance:
+            return "Baseline schemaVersion 2 requires provenance metadata."
+        case .invalidProvenance(let reason):
+            return "Invalid baseline provenance: \(reason)."
+        case .missingPipelines(let missing):
+            return "Baseline is missing non-transform pipelines: \(missing.joined(separator: ", "))."
+        case .missingLatencyBenchmarks(let missing):
+            return "Baseline is missing latency benchmarks: \(missing.joined(separator: ", "))."
+        case .invalidLatencyBaseline(let metricID):
+            return "Invalid latency baseline thresholds for '\(metricID)'."
         }
     }
 }
@@ -160,13 +410,16 @@ public struct GateVerdict: Codable, Equatable, Sendable {
     }
 }
 
-/// Evaluates per-kind summaries against absolute thresholds, baseline regression limits,
-/// judge subscore floors, and unexpected `AITransformError` counts.
+/// Evaluates per-kind summaries, non-transform pipeline summaries, and streaming latency
+/// benchmarks against absolute thresholds, baseline regression limits, judge subscore floors,
+/// and unexpected `AITransformError` counts.
 public enum EvalGateEvaluator {
     private static let epsilon = 1e-9
 
     public static func evaluate(
         summaries: [KindScoreSummary],
+        pipelineSummaries: [PipelineScoreSummary] = [],
+        latencyBenchmarks: [StreamingLatencyMetricResult] = [],
         baseline: EvalBaseline,
         judgeEnabled: Bool
     ) -> GateVerdict {
@@ -247,6 +500,82 @@ public enum EvalGateEvaluator {
                     ))
                 }
             }
+        }
+
+        for pipeline in pipelineSummaries {
+            let rule = baseline.pipelineThreshold(for: pipeline.feature)
+            if pipeline.passRate + epsilon < rule.minPassRate {
+                failures.append(GateFailure(
+                    kind: pipeline.feature,
+                    reason: String(
+                        format: "Pass rate %.1f%% dropped below minimum threshold %.1f%%",
+                        pipeline.passRate * 100.0,
+                        rule.minPassRate * 100.0
+                    )
+                ))
+            }
+            let allowedDrop = rule.maxRegression ?? baseline.defaultMaxRegression
+            let regressionFloor = max(0.0, rule.baselinePassRate - allowedDrop)
+            if pipeline.passRate + epsilon < regressionFloor {
+                failures.append(GateFailure(
+                    kind: pipeline.feature,
+                    reason: String(
+                        format: "Pass rate %.1f%% regressed beyond allowed drop from baseline %.1f%% (floor %.1f%%)",
+                        pipeline.passRate * 100.0,
+                        rule.baselinePassRate * 100.0,
+                        regressionFloor * 100.0
+                    )
+                ))
+            }
+            if let maxDegradation = rule.maxDegradationRate,
+               pipeline.degradationRate > maxDegradation + epsilon {
+                failures.append(GateFailure(
+                    kind: pipeline.feature,
+                    reason: String(
+                        format: "Degradation rate %.1f%% exceeded ceiling %.1f%%",
+                        pipeline.degradationRate * 100.0,
+                        maxDegradation * 100.0
+                    )
+                ))
+            }
+            let maxLatencyPct = rule.maxLatencyRegressionPercent ?? 35.0
+            if let baseP50 = rule.baselineP50LatencyMs, baseP50 > 0 {
+                let allowedP50 = baseP50 * (1.0 + maxLatencyPct / 100.0)
+                if pipeline.p50LatencyMs > allowedP50 + epsilon {
+                    failures.append(GateFailure(
+                        kind: pipeline.feature,
+                        reason: String(
+                            format: "p50 latency %.1f ms regressed beyond allowed %.1f ms (baseline %.1f ms + %.0f%%)",
+                            pipeline.p50LatencyMs,
+                            allowedP50,
+                            baseP50,
+                            maxLatencyPct
+                        )
+                    ))
+                }
+            }
+            if let baseP95 = rule.baselineP95LatencyMs, baseP95 > 0 {
+                let allowedP95 = baseP95 * (1.0 + maxLatencyPct / 100.0)
+                if pipeline.p95LatencyMs > allowedP95 + epsilon {
+                    failures.append(GateFailure(
+                        kind: pipeline.feature,
+                        reason: String(
+                            format: "p95 latency %.1f ms regressed beyond allowed %.1f ms (baseline %.1f ms + %.0f%%)",
+                            pipeline.p95LatencyMs,
+                            allowedP95,
+                            baseP95,
+                            maxLatencyPct
+                        )
+                    ))
+                }
+            }
+        }
+
+        for metric in latencyBenchmarks where !metric.passed {
+            failures.append(GateFailure(
+                kind: metric.id,
+                reason: metric.failureReason ?? "Latency benchmark failed baseline gate"
+            ))
         }
 
         return GateVerdict(failures: failures)
