@@ -404,8 +404,12 @@ extension SnippetManagerViewController {
             )
             emptyAnnouncement = subtitle.isEmpty ? title : "\(title). \(subtitle)"
         }
-        tableView.reloadData()
+        // The guard spans `reloadData()` too: any selection change the table posts while it
+        // reloads belongs to this programmatic reconcile, not to a user row switch, so it must
+        // not flush or discard an inline inspector draft. `syncInspectorToSelection` below
+        // reconciles the draft once the selection is restored.
         isRestoringSelectionForInspectorGuard = true
+        tableView.reloadData()
         listErgonomics.restoreSelection(
             in: tableView,
             snapshot: selectionSnapshot,
