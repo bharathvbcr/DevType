@@ -85,6 +85,7 @@ final class ModalSheetCoordinatorTests: XCTestCase {
         SnippetConflictResolverSheet.dismiss()
         SnippetImportPreviewSheet.dismiss()
         SnippetTemplatePanel.dismiss()
+        VaultRecoverySheet.dismiss()
         super.tearDown()
     }
 
@@ -1641,7 +1642,9 @@ final class ModalSheetCoordinatorTests: XCTestCase {
             "Sources/DevTypeAppCore/MacroPalettePanel.swift",
             "Sources/DevTypeAppCore/SnippetImportPreviewSheet.swift",
             "Sources/DevTypeAppCore/SnippetTemplatePanel.swift",
-            "Sources/DevTypeAppCore/TestExpansionLab.swift"
+            "Sources/DevTypeAppCore/TestExpansionLab.swift",
+            "Sources/DevTypeAppCore/VaultPassphraseSheetController.swift",
+            "Sources/DevTypeAppCore/VaultRecoverySheet.swift"
         ]
 
         for path in modalSheetFiles {
@@ -1849,6 +1852,333 @@ final class ModalSheetCoordinatorTests: XCTestCase {
 
         let actionPanel = try SourceTree.text("Sources/DevTypeAppCore/AIActionPanel.swift")
         XCTAssertTrue(actionPanel.contains("VoiceOverAnnouncementCoordinator("))
+    }
+
+    // MARK: - PopoverFocusPresenter, VaultRecoverySheet, and SecretManager focus contracts
+
+    func testPopoverFocusPresenterFocusesFirstEnabledControlRestoresOnCloseAndSkipsOnHandoff() {
+        let triggerButton = NSButton(title: "Protection", target: nil, action: nil)
+        let otherButton = NSButton(title: "Other", target: nil, action: nil)
+        let host = makeHostWindow(withFocusView: triggerButton)
+        host.contentView?.addSubview(otherButton)
+        defer { host.close() }
+
+        let disabledButton = NSButton(title: "Disabled", target: nil, action: nil)
+        disabledButton.isEnabled = false
+        let enabledButton = NSButton(title: "Enabled", target: nil, action: nil)
+
+        let popoverVC = NSViewController()
+        let contentView = NSStackView(views: [disabledButton, enabledButton])
+        contentView.frame = NSRect(x: 0, y: 0, width: 220, height: 90)
+        popoverVC.view = contentView
+
+        let presenter = PopoverFocusPresenter()
+        var didCloseCount = 0
+        _ = presenter.present(
+            contentViewController: popoverVC,
+            relativeTo: triggerButton,
+            animates: false,
+            fallbackResponder: triggerButton,
+            focusCandidates: { [disabledButton, enabledButton] },
+            onDidClose: { didCloseCount += 1 }
+        )
+
+        XCTAssertTrue(presenter.isOpen)
+        XCTAssertTrue(
+            popoverVC.view.window?.firstResponder === enabledButton,
+            "PopoverFocusPresenter must focus the first enabled popover control on open"
+        )
+
+        // Simulate host focus moving off triggerButton; normal close restores it.
+        host.makeFirstResponder(otherButton)
+        presenter.close(handoffToAnotherWindow: false)
+        XCTAssertFalse(presenter.isOpen)
+        XCTAssertEqual(didCloseCount, 1)
+        XCTAssertTrue(
+            host.firstResponder === triggerButton,
+            "Normal popover close must restore the captured host firstResponder"
+        )
+
+        // Re-present and close as a window handoff (e.g. opening Preferences).
+        _ = presenter.present(
+            contentViewController: popoverVC,
+            relativeTo: triggerButton,
+            animates: false,
+            fallbackResponder: triggerButton,
+            focusCandidates: { [disabledButton, enabledButton] }
+        )
+        host.makeFirstResponder(otherButton)
+        presenter.close(handoffToAnotherWindow: true)
+        XCTAssertFalse(presenter.isOpen)
+        XCTAssertTrue(
+            host.firstResponder === otherButton,
+            "Window handoff close must suppress host focus restoration"
+        )
+    }
+
+    func testPopoverFocusPresenterWeaklyCapturesHostWindowAndResponder() {
+        let presenter = PopoverFocusPresenter()
+        weak var weakHost: NSWindow?
+        weak var weakView: NSView?
+
+        autoreleasepool {
+            let anchorView = WeakProbeFocusableView(frame: NSRect(x: 10, y: 10, width: 100, height: 32))
+            let host = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 300, height: 200),
+                styleMask: [.titled],
+                backing: .buffered,
+                defer: false
+            )
+            host.isReleasedWhenClosed = false
+            host.contentView?.addSubview(anchorView)
+            host.makeFirstResponder(anchorView)
+            weakHost = host
+            weakView = anchorView
+
+            let popoverVC = NSViewController()
+            let button = NSButton(title: "Action", target: nil, action: nil)
+            popoverVC.view = NSView(frame: NSRect(x: 0, y: 0, width: 160, height: 80))
+            popoverVC.view.addSubview(button)
+
+            _ = presenter.present(
+                contentViewController: popoverVC,
+                relativeTo: anchorView,
+                animates: false,
+                fallbackResponder: anchorView,
+                focusCandidates: { [button] }
+            )
+            presenter.close()
+            host.close()
+        }
+
+        XCTAssertNil(weakHost, "PopoverFocusPresenter must not retain hostWindow after close")
+        XCTAssertNil(weakView, "PopoverFocusPresenter must not retain captured firstResponder after close")
+    }
+
+    func testSecretProtectionPopoverFocusesFirstControlRestoresOnEscapeAndSkipsOnPreferencesHandoff() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+
+        let suite = "ModalSheetCoordinatorTests.popover.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+
+        let store = SnippetStore(
+            location: .init(fileURL: directory.appendingPathComponent("library.json"), expectsExistingLibrary: false),
+            deviceDefaults: defaults,
+            localSupportDirectory: directory,
+            secretStore: SecretStore(backing: InMemorySecretBackingStore())
+        )
+        let gate = BiometricGate(
+            authenticator: StubBiometricAuthenticator(availability: .biometry("Touch ID")),
+            defaults: defaults
+        )
+        var openPreferencesCount = 0
+        let manager = SecretManagerViewController(
+            store: store,
+            biometricGate: gate,
+            defaults: defaults,
+            secretClipboard: SecretClipboard(),
+            onCopy: { _ in },
+            onRepair: {},
+            onOpenPreferences: { openPreferencesCount += 1 }
+        )
+
+        let host = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        host.isReleasedWhenClosed = false
+        host.contentViewController = manager
+        defer { host.close() }
+
+        XCTAssertTrue(host.makeFirstResponder(manager.lockStatusButtonForTesting))
+        manager.lockStatusButtonForTesting.performClick(nil)
+
+        let popoverController = try XCTUnwrap(manager.protectionPopoverControllerForTesting)
+        XCTAssertTrue(
+            popoverController.view.window?.firstResponder === popoverController.toggleSwitchForTesting,
+            "Opening protection popover must focus its first enabled control"
+        )
+
+        // Pressing Escape dismisses the popover and restores host focus to lockStatusButton.
+        host.makeFirstResponder(host)
+        XCTAssertTrue(
+            popoverController.view.performKeyEquivalent(with: try keyEvent(keyCode: 53, characters: "\u{1b}"))
+        )
+        XCTAssertNil(manager.protectionPopoverControllerForTesting)
+        XCTAssertTrue(
+            host.firstResponder === manager.lockStatusButtonForTesting,
+            "Dismissing protection popover with Escape must return focus to lockStatusButton"
+        )
+
+        // Opening Preferences suppresses host focus restoration so Preferences stays active.
+        manager.lockStatusButtonForTesting.performClick(nil)
+        let secondPopover = try XCTUnwrap(manager.protectionPopoverControllerForTesting)
+        host.makeFirstResponder(host)
+        secondPopover.openPreferencesButtonForTesting.performClick(nil)
+        XCTAssertEqual(openPreferencesCount, 1)
+        XCTAssertNil(manager.protectionPopoverControllerForTesting)
+        XCTAssertFalse(
+            host.firstResponder === manager.lockStatusButtonForTesting,
+            "Preferences handoff must suppress focus return to lockStatusButton"
+        )
+    }
+
+    func testVaultRecoverySheetRestoresHostFocusOnDismissAndPreservesStandaloneWindowController() throws {
+        let focusView = WeakProbeFocusableView(frame: NSRect(x: 0, y: 0, width: 120, height: 32))
+        let host = makeHostWindow(withFocusView: focusView)
+        defer { host.close() }
+
+        let store = SecretStore(backing: InMemorySecretBackingStore())
+        let monitor = VaultHealthMonitor(store: store)
+
+        let sheetResult = VaultRecoverySheet.present(from: host, monitor: monitor, store: store)
+        XCTAssertNil(sheetResult)
+        XCTAssertTrue(VaultRecoverySheet.isOpen)
+        let panel = try XCTUnwrap(host.attachedSheet as? VaultRecoveryKeyablePanel)
+
+        host.makeFirstResponder(host)
+        XCTAssertTrue(panel.performKeyEquivalent(with: try keyEvent(keyCode: 53, characters: "\u{1b}")))
+        XCTAssertFalse(VaultRecoverySheet.isOpen)
+        XCTAssertTrue(
+            host.firstResponder === focusView,
+            "Dismissing VaultRecoverySheet must restore host window firstResponder"
+        )
+
+        let standaloneController = try XCTUnwrap(
+            VaultRecoverySheet.present(from: nil, monitor: monitor, store: store)
+        )
+        let standaloneWindow = try XCTUnwrap(standaloneController.window)
+        defer { standaloneWindow.close() }
+        XCTAssertEqual(standaloneWindow.title, LocalizationManager.shared.s("vault.recovery.title"))
+    }
+
+    func testSecretManagerDeleteSecretPassesHostWindowToDevTypeAlert() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+
+        let file = directory.appendingPathComponent("library.json")
+        let secret = SecretModel(title: "Staging Token")
+        try JSONEncoder().encode(
+            SnippetDocument(groups: [SnippetGroup(name: "General", snippets: [])], secrets: [secret])
+        ).write(to: file)
+
+        let store = SnippetStore(
+            location: .init(fileURL: file, expectsExistingLibrary: true),
+            localSupportDirectory: directory,
+            secretStore: SecretStore(backing: InMemorySecretBackingStore())
+        )
+        let manager = SecretManagerViewController(
+            store: store,
+            secretClipboard: SecretClipboard(),
+            onCopy: { _ in },
+            onRepair: {}
+        )
+        let host = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        host.isReleasedWhenClosed = false
+        host.contentViewController = manager
+        defer { host.close() }
+
+        manager.tableViewForTesting.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+
+        var alertCalled = false
+        var capturedWindow: NSWindow?
+        DevTypeAlert.presenterOverride = { _, _, _, _, window, handler in
+            alertCalled = true
+            capturedWindow = window
+            handler?(1) // Cancel
+        }
+
+        func allDescendants(_ view: NSView) -> [NSView] {
+            [view] + view.subviews.flatMap(allDescendants)
+        }
+        let deleteButton = try XCTUnwrap(
+            allDescendants(manager.view)
+                .compactMap { $0 as? NSButton }
+                .first { $0.action == NSSelectorFromString("deleteSecret") }
+        )
+        deleteButton.performClick(nil)
+
+        XCTAssertTrue(alertCalled)
+        XCTAssertTrue(
+            capturedWindow === host,
+            "SecretManagerViewController.deleteSecret() must pass view.window to DevTypeAlert.present"
+        )
+    }
+
+    func testVaultSheetsUseModalSheetPresenterAndSecretManagerAlertsPassWindow() throws {
+        let vaultSheetFiles = [
+            "Sources/DevTypeAppCore/SecretEditorSheet.swift",
+            "Sources/DevTypeAppCore/VaultPassphraseSheetController.swift",
+            "Sources/DevTypeAppCore/VaultRecoverySheet.swift"
+        ]
+        for path in vaultSheetFiles {
+            let source = try SourceTree.text(path)
+            XCTAssertTrue(
+                source.contains("ModalSheetPresenter("),
+                "\(path) must present sheets through ModalSheetPresenter"
+            )
+            XCTAssertFalse(
+                source.contains(".beginSheet("),
+                "\(path) must not call beginSheet directly outside ModalSheetPresenter"
+            )
+            XCTAssertFalse(
+                source.contains(".endSheet("),
+                "\(path) must not call endSheet directly outside ModalSheetPresenter"
+            )
+        }
+
+        let coordinator = try SourceTree.text("Sources/DevTypeAppCore/ModalSheetCoordinator.swift")
+        XCTAssertTrue(coordinator.contains("final class PopoverFocusPresenter"))
+
+        let secretManager = try SourceTree.text("Sources/DevTypeAppCore/SecretManagerViewController.swift")
+        XCTAssertTrue(
+            secretManager.contains("PopoverFocusPresenter()"),
+            "SecretManagerViewController must delegate protection popover focus to PopoverFocusPresenter"
+        )
+
+        func extractCallArguments(for prefix: String, in source: String) -> [String] {
+            var results: [String] = []
+            var searchStart = source.startIndex
+            while let range = source.range(of: prefix, range: searchStart..<source.endIndex) {
+                var depth = 1
+                var cursor = range.upperBound
+                while cursor < source.endIndex && depth > 0 {
+                    let ch = source[cursor]
+                    if ch == "(" {
+                        depth += 1
+                    } else if ch == ")" {
+                        depth -= 1
+                    }
+                    cursor = source.index(after: cursor)
+                }
+                results.append(String(source[range.upperBound..<cursor]))
+                searchStart = cursor
+            }
+            return results
+        }
+
+        let alertPresentCalls = extractCallArguments(for: "DevTypeAlert.present(", in: secretManager)
+        XCTAssertFalse(
+            alertPresentCalls.isEmpty,
+            "Expected DevTypeAlert.present calls in SecretManagerViewController.swift"
+        )
+        for callArgs in alertPresentCalls {
+            XCTAssertTrue(
+                callArgs.contains("window:"),
+                "Every DevTypeAlert.present call in SecretManagerViewController must pass window: explicitly (got: \(callArgs))"
+            )
+        }
     }
 }
 

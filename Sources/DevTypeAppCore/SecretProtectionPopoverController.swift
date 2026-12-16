@@ -21,7 +21,7 @@ final class SecretProtectionPopoverController: NSViewController {
     private let loc: LocalizationManager
     private let coordinator: SecretVaultOperationCoordinator
     private let onOpenPreferences: () -> Void
-    private let onDismiss: () -> Void
+    private let onDismiss: (_ handoffToAnotherWindow: Bool) -> Void
 
     private let requireBiometrySwitch = NSSwitch()
     private let descriptionLabel = DevTypeTheme.makeLabel(
@@ -39,6 +39,7 @@ final class SecretProtectionPopoverController: NSViewController {
     private let openPreferencesButton = DevTypeTheme.makeButton(title: "", target: nil, action: nil)
     private var coordinatorObserver: UUID?
 
+    var focusCandidates: [NSView] { [requireBiometrySwitch, openPreferencesButton] }
     var toggleSwitchForTesting: NSSwitch { requireBiometrySwitch }
     var openPreferencesButtonForTesting: NSButton { openPreferencesButton }
     var descriptionTextForTesting: String { descriptionLabel.stringValue }
@@ -50,7 +51,7 @@ final class SecretProtectionPopoverController: NSViewController {
         defaults: UserDefaults = .standard,
         loc: LocalizationManager = .shared,
         onOpenPreferences: @escaping () -> Void,
-        onDismiss: @escaping () -> Void
+        onDismiss: @escaping (_ handoffToAnotherWindow: Bool) -> Void
     ) {
         self.coordinator = coordinator
         self.biometricGate = biometricGate
@@ -74,7 +75,7 @@ final class SecretProtectionPopoverController: NSViewController {
         let root = PopoverRootView(frame: NSRect(x: 0, y: 0, width: 300, height: 196))
         root.translatesAutoresizingMaskIntoConstraints = false
         root.onEscape = { [weak self] in
-            self?.onDismiss()
+            self?.onDismiss(false)
         }
         view = root
 
@@ -158,7 +159,7 @@ final class SecretProtectionPopoverController: NSViewController {
     }
 
     override func cancelOperation(_ sender: Any?) {
-        onDismiss()
+        onDismiss(false)
     }
 
     func refreshState() {
@@ -190,7 +191,7 @@ final class SecretProtectionPopoverController: NSViewController {
     }
 
     @objc private func openPreferencesTapped() {
-        onDismiss()
+        onDismiss(true)
         onOpenPreferences()
     }
 }
