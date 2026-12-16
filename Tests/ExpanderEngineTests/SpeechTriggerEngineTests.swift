@@ -225,6 +225,10 @@ final class SpeechTriggerEngineTests: XCTestCase {
     // MARK: - CommandPaletteCatalog speech commands
 
     func testSpeechCommandsRegisteredWithoutDictationAliasCollision() {
+        let activeSpeechRuntime = PaletteRuntimeContext(
+            context: .none,
+            speechState: PaletteSpeechState(isEnabled: true, playback: .speaking)
+        )
         let speakHits = CommandPaletteCatalog.matchCommands(
             query: "speak", loc: .shared, context: .none
         )
@@ -237,8 +241,16 @@ final class SpeechTriggerEngineTests: XCTestCase {
         )
         XCTAssertEqual(readAloudHits.first?.command.id, "speech.speak")
 
-        let stopHits = CommandPaletteCatalog.matchCommands(
+        let idleStopHits = CommandPaletteCatalog.matchCommands(
             query: "stop speaking", loc: .shared, context: .none
+        )
+        XCTAssertFalse(
+            idleStopHits.contains { $0.command.id == "speech.stop" },
+            "Stop Speaking must remain hidden when speech playback is idle"
+        )
+
+        let stopHits = CommandPaletteCatalog.matchCommands(
+            query: "stop speaking", runtime: activeSpeechRuntime, loc: .shared
         )
         XCTAssertEqual(stopHits.first?.command.id, "speech.stop")
         XCTAssertEqual(stopHits.first?.command.action, .stopSpeaking)
@@ -251,26 +263,39 @@ final class SpeechTriggerEngineTests: XCTestCase {
     }
 
     func testPauseResumeSpeechPaletteCommandMatchesWithoutCollision() {
-        let pauseSpeechHits = CommandPaletteCatalog.matchCommands(
+        let activeSpeechRuntime = PaletteRuntimeContext(
+            context: .none,
+            speechState: PaletteSpeechState(isEnabled: true, playback: .speaking)
+        )
+
+        let idlePauseHits = CommandPaletteCatalog.matchCommands(
             query: "pause speaking", loc: .shared, context: .none
+        )
+        XCTAssertFalse(
+            idlePauseHits.contains { $0.command.id == "speech.togglePause" },
+            "Pause / Resume Speaking must remain hidden when speech playback is idle"
+        )
+
+        let pauseSpeechHits = CommandPaletteCatalog.matchCommands(
+            query: "pause speaking", runtime: activeSpeechRuntime, loc: .shared
         )
         XCTAssertEqual(pauseSpeechHits.first?.command.id, "speech.togglePause")
         XCTAssertEqual(pauseSpeechHits.first?.command.action, .togglePauseSpeaking)
         XCTAssertNil(pauseSpeechHits.first?.disabledReason)
 
         let resumeSpeechHits = CommandPaletteCatalog.matchCommands(
-            query: "resume speaking", loc: .shared, context: .none
+            query: "resume speaking", runtime: activeSpeechRuntime, loc: .shared
         )
         XCTAssertEqual(resumeSpeechHits.first?.command.id, "speech.togglePause")
         XCTAssertEqual(resumeSpeechHits.first?.command.action, .togglePauseSpeaking)
 
         let stopHits = CommandPaletteCatalog.matchCommands(
-            query: "stop speaking", loc: .shared, context: .none
+            query: "stop speaking", runtime: activeSpeechRuntime, loc: .shared
         )
         XCTAssertEqual(stopHits.first?.command.id, "speech.stop")
 
         let toggleExpansionHits = CommandPaletteCatalog.matchCommands(
-            query: "pause", loc: .shared, context: .none
+            query: "pause", runtime: activeSpeechRuntime, loc: .shared
         )
         XCTAssertEqual(
             toggleExpansionHits.first?.command.id,

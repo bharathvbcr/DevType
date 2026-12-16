@@ -871,6 +871,7 @@
 "manager.sidebar.section.tags" = "Tags";
 "manager.sidebar.pinned" = "Pinned";
 "manager.group.addSubgroup" = "New Subgroup…";
+"manager.snippet.listen" = "Listen";
 "manager.snippet.pin" = "Pin Snippet";
 "manager.snippet.unpin" = "Unpin Snippet";
 "manager.undo.pin" = "Pin Snippet";

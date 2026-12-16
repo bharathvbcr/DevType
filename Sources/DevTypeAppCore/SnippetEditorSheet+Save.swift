@@ -14,9 +14,10 @@ extension SnippetEditorController {
         let plainReplacement = isRTFD
             ? RTFDRichTextCompiler.plainTextFallback(from: replacementView.attributedString())
             : replacement
+        let triggerEvaluation = evaluateTriggerAuthoring()
         dispatch(
             .submitAttempted(
-                triggerValidation: evaluateTriggerValidation(),
+                triggerValidation: triggerEvaluation.validation,
                 hasImage: hasImage,
                 replacement: replacement,
                 aiTransformKind: aiTransformKind
@@ -43,7 +44,7 @@ extension SnippetEditorController {
         snippet.triggerKeyword = trigger
         // Literal, parameterized and regex are exclusive: with the Regex chip on, braces are
         // regex quantifiers, so brace syntax never makes a regex trigger parameterized.
-        snippet.isParameterizedTrigger = !regexChip.isOn && ParameterizedTriggerParser.isValid(trigger)
+        snippet.isParameterizedTrigger = triggerEvaluation.isParameterizedTrigger
 
         // Tags are rebuilt from the chips rather than appended to, so switching one off
         // actually removes it. Suggestions are then normalized against what survived, so an

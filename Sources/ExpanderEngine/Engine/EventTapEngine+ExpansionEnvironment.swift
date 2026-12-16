@@ -31,6 +31,11 @@ extension EventTapEngine {
 
         var secureInputActive: () -> Bool = { AXContextChecker.isSecureEventInputEnabledLive() }
         var clipboardString: () -> String? = { NSPasteboard.general.string(forType: .string) }
+        var isSelectionCachingEnabled: () -> Bool = { SelectionMonitor.shared.isFeatureEnabled }
+        var consumeCachedSelection: (_ focusedElement: AXUIElement?) -> String? = { focusedElement in
+            SelectionMonitor.shared.consumeSelection(focusedElement: focusedElement)?.text
+        }
+
         var frontmostPID: () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier }
         var isFrontmostShellLikeContext: (_ focus: FocusedElementSource) -> Bool = { focus in
             AXContextChecker.shared.isFrontmostShellLikeContext(focus: focus)

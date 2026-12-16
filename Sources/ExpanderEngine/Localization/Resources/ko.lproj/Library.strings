@@ -837,6 +837,7 @@
 "manager.sidebar.section.tags" = "태그";
 "manager.sidebar.pinned" = "고정됨";
 "manager.group.addSubgroup" = "새 하위 그룹…";
+"manager.snippet.listen" = "듣기";
 "manager.snippet.pin" = "스니펫 고정";
 "manager.snippet.unpin" = "스니펫 고정 해제";
 "manager.undo.pin" = "스니펫 고정";

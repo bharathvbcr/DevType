@@ -585,6 +585,29 @@ final class VoiceWindowAccessibilityCoordinatorTests: XCTestCase {
         XCTAssertEqual(violations.filter { $0.viewType == "NSImageView" }.count, 1)
     }
 
+    func testAuditAcceptsCheckBoxRoleOnlyOnTheHUDHeaderToggles() {
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
+
+        let stray = NSButton(title: "Stray", target: nil, action: nil)
+        stray.frame = NSRect(x: 0, y: 0, width: 80, height: 22)
+        stray.setAccessibilityLabel("Stray")
+        stray.setAccessibilityRole(.checkBox)
+        stray.cell?.setAccessibilityRole(.checkBox)
+        root.addSubview(stray)
+
+        let pin = NSButton(title: "", target: nil, action: nil)
+        pin.frame = NSRect(x: 100, y: 0, width: 22, height: 22)
+        pin.identifier = NSUserInterfaceItemIdentifier("voice.hud.pin")
+        pin.setAccessibilityLabel("Pin")
+        pin.setAccessibilityRole(.checkBox)
+        pin.cell?.setAccessibilityRole(.checkBox)
+        root.addSubview(pin)
+
+        let violations = VoiceAccessibilityAudit.audit(rootView: root)
+        XCTAssertEqual(violations.filter { $0.viewType == "NSButton" }.count, 1)
+        XCTAssertNil(violations.first { $0.identifier == "voice.hud.pin" })
+    }
+
     // MARK: - Localization Coverage
 
     func testVoiceAccessibilityLocalizationKeysResolveAcrossAllConcreteLanguages() {

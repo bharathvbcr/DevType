@@ -498,4 +498,86 @@ final class AppInjectionPolicyStoreTests: XCTestCase {
             .cursorOnly
         )
     }
+
+    func testV1FileWithoutForcePlainTextDefaultsToFalseAndStaysV1() throws {
+        let (dir, url) = try makeTempStoreURL()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let v1JSON = """
+        {
+          "version": 1,
+          "globalPolicy": {
+            "backend": "auto",
+            "postPasteActions": "cursorOnly"
+          },
+          "appPolicies": {
+            "com.apple.Terminal": {
+              "backend": "unicode"
+            }
+          }
+        }
+        """
+        try Data(v1JSON.utf8).write(to: url, options: .atomic)
+
+        let store = AppInjectionPolicyStore(fileURL: url)
+        XCTAssertNil(store.globalPolicy().forcePlainText)
+        XCTAssertFalse(store.resolvedPolicy(for: nil).forcePlainText)
+        XCTAssertNil(store.policy(for: "com.apple.Terminal")?.forcePlainText)
+        XCTAssertFalse(store.resolvedPolicy(for: "com.apple.Terminal").forcePlainText)
+
+        store.setPolicy(
+            AppInjectionPolicy(backend: .unicode, forcePlainText: true),
+            for: "com.apple.Terminal"
+        )
+        let writtenData = try Data(contentsOf: url)
+        let jsonObject = try JSONSerialization.jsonObject(with: writtenData) as? [String: Any]
+        XCTAssertEqual(jsonObject?["version"] as? Int, 1)
+
+        let reloaded = AppInjectionPolicyStore(fileURL: url)
+        XCTAssertEqual(reloaded.policy(for: "com.apple.Terminal")?.forcePlainText, true)
+        XCTAssertTrue(reloaded.resolvedPolicy(for: "com.apple.Terminal").forcePlainText)
+        XCTAssertFalse(reloaded.resolvedPolicy(for: "com.apple.TextEdit").forcePlainText)
+    }
+
+    func testGlobalAndPerAppForcePlainTextInheritanceAndOverrides() throws {
+        let (dir, url) = try makeTempStoreURL()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        XCTAssertTrue(AppInjectionPolicy.default.isDefault)
+        XCTAssertFalse(AppInjectionPolicy(forcePlainText: true).isDefault)
+        XCTAssertFalse(AppInjectionPolicy(forcePlainText: false).isDefault)
+
+        let store = AppInjectionPolicyStore(fileURL: url)
+        XCTAssertFalse(store.resolvedPolicy(for: nil).forcePlainText)
+        XCTAssertFalse(store.resolvedPolicy(for: "com.example.App").forcePlainText)
+
+        // Enable globally: unconfigured apps and per-app rules with nil inherit true.
+        store.setGlobalPolicy(AppInjectionPolicy(backend: .auto, forcePlainText: true))
+        store.setPolicy(
+            AppInjectionPolicy(backend: .unicode, forcePlainText: nil),
+            for: "com.utmapp.UTM"
+        )
+        store.setPolicy(
+            AppInjectionPolicy(backend: .auto, forcePlainText: false),
+            for: "com.google.Chrome"
+        )
+
+        XCTAssertTrue(store.resolvedPolicy(for: nil).forcePlainText)
+        XCTAssertTrue(store.resolvedPolicy(for: "com.tinyspeck.slackmacgap").forcePlainText)
+        XCTAssertTrue(store.resolvedPolicy(for: "com.utmapp.UTM").forcePlainText)
+        // Explicit per-app false overrides global true, including canonicalized Chromium PWAs.
+        XCTAssertFalse(store.resolvedPolicy(for: "com.google.Chrome").forcePlainText)
+        XCTAssertFalse(
+            store.resolvedPolicy(for: "com.google.Chrome.app.mjoklplbddabcmpepnokjaffbmgbkkgg").forcePlainText
+        )
+
+        // Disable globally: per-app true still forces plain text, nil inherits false.
+        store.setGlobalPolicy(AppInjectionPolicy(backend: .auto, forcePlainText: false))
+        store.setPolicy(
+            AppInjectionPolicy(backend: .unicode, forcePlainText: true),
+            for: "com.googlecode.iterm2"
+        )
+        XCTAssertFalse(store.resolvedPolicy(for: "com.utmapp.UTM").forcePlainText)
+        XCTAssertTrue(store.resolvedPolicy(for: "com.googlecode.iterm2").forcePlainText)
+    }
 }

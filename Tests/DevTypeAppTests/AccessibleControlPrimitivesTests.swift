@@ -397,11 +397,13 @@ final class AccessibleControlPrimitivesTests: XCTestCase {
             descendants(of: controller.view).compactMap { $0 as? ShortcutRecorderView }
         }
 
-        // 8 since PR #318 added the Toggle Expansion and Toggle Mute recorders to Hotkeys.
-        XCTAssertEqual(recorders.count, 8, "Expected 8 ShortcutRecorderView instances across Preferences")
+        // 8 since PR #318 added the Toggle Expansion and Toggle Mute recorders to Hotkeys; 12 since
+        // PR #385 added Snippet from Selection / Snippet from Clipboard / Edit Last Expanded Snippet
+        // and PR #411 added Cancel Active Task.
+        XCTAssertEqual(recorders.count, 12, "Expected 12 ShortcutRecorderView instances across Preferences")
         let labels = recorders.compactMap { $0.accessibilityLabel() }.filter { !$0.isEmpty }
-        XCTAssertEqual(labels.count, 8, "Every ShortcutRecorderView must expose a non-empty accessibilityLabel")
-        XCTAssertEqual(Set(labels).count, 8, "All 8 ShortcutRecorderView instances must expose distinct labels")
+        XCTAssertEqual(labels.count, 12, "Every ShortcutRecorderView must expose a non-empty accessibilityLabel")
+        XCTAssertEqual(Set(labels).count, 12, "All 12 ShortcutRecorderView instances must expose distinct labels")
     }
 
     @MainActor

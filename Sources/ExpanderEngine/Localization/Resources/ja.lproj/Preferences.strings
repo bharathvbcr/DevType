@@ -451,6 +451,13 @@
 "prefs.voice.speech.hint" = "オンデバイス音声出力に使用するローカル macOS 音声と話し方を設定します。ネットワークには何も送信されません。";
 "prefs.voice.speech.voice" = "音声";
 "prefs.voice.speech.voice.systemDefault" = "システムデフォルト";
+"prefs.voice.speech.voice.unavailableItem" = "%@（未インストール）";
+"prefs.voice.speech.unavailable.notice" = "同期された音声「%@」はこの Mac にインストールされていません。ローカル音声を選択するか、すべての Mac を切り替えるまでシステムデフォルトで読み上げます。";
+"prefs.voice.speech.unavailable.useLocalDefault" = "この Mac でシステムデフォルトを使用";
+"prefs.voice.speech.unavailable.switchAllMacs" = "すべての Mac をシステムデフォルトに切り替え";
+"prefs.voice.speech.localOverride.notice" = "この Mac ではローカルの音声上書きを使用しています。";
+"prefs.voice.speech.localOverride.noticeWithSynced" = "この Mac では同期された音声「%@」の代わりにローカルの音声上書きを使用しています。";
+"prefs.voice.speech.localOverride.clear" = "同期された音声に従う";
 "prefs.voice.speech.section.novelty" = "ノベルティ音声";
 "prefs.voice.speech.quality.enhanced" = "拡張";
 "prefs.voice.speech.quality.premium" = "プレミアム";
@@ -484,6 +491,14 @@
 "prefs.hotkeys.toggleExpansion.hint" = "テキスト展開をグローバルに一時停止または再開します。メニューバーから切り替える場合は未設定のままにしてください。";
 "prefs.hotkeys.toggleMuteFrontmostApp" = "最前面アプリのミュートを切り替え";
 "prefs.hotkeys.toggleMuteFrontmostApp.hint" = "アクティブな外部アプリのミュート状態を切り替えます。メニューバーから操作する場合は未設定のままにしてください。";
+"prefs.hotkeys.newSnippetFromSelection" = "選択テキストから新規スニペットを作成";
+"prefs.hotkeys.newSnippetFromSelection.hint" = "どのアプリでも選択中のテキストを取り込んで新規スニペットの下書きを開きます。サービスメニューや AI アクションパネルを使う場合は未設定のままにしてください。";
+"prefs.hotkeys.newSnippetFromClipboard" = "クリップボードから新規スニペットを作成";
+"prefs.hotkeys.newSnippetFromClipboard.hint" = "現在のクリップボードのテキストを入力した新規スニペットの下書きを開きます。コマンドパレットを使う場合は未設定のままにしてください。";
+"prefs.hotkeys.editLastExpandedSnippet" = "最後に展開したスニペットを編集";
+"prefs.hotkeys.editLastExpandedSnippet.hint" = "直前に展開したスニペットのエディタを開いてすぐに修正できます。コマンドパレットを使う場合は未設定のままにしてください。";
+"prefs.hotkeys.cancelActiveTask" = "実行中のタスクをキャンセル";
+"prefs.hotkeys.cancelActiveTask.hint" = "キーボード監視が一時停止中でも、どのアプリからでもフローティング HUD の最上位タスクをキャンセルします。Escape キーやキャンセルボタンを使う場合は未設定のままにしてください。";
 
 /* Voice History & Storage */
 "prefs.voice.history.card" = "ディクテーション履歴とストレージ";
@@ -562,3 +577,10 @@
 "prefs.general.deliveryRules.settleDelay.help" = "このアプリで貼り付け後の動作を実行する前の待機時間（30〜500 ms）。空欄にすると組み込みのホストデフォルトを使用します。";
 "prefs.general.deliveryRules.settleDelayValue" = "%d ms";
 "prefs.general.deliveryRules.error.invalidSettleDelay" = "待機時間には正の数値（30〜500 ms）を入力するか、自動にする場合は空欄にしてください。";
+"prefs.general.deliveryRules.forcePlainText" = "書式";
+"prefs.general.deliveryRules.globalForcePlainText" = "全体のプレーンテキスト強制";
+"prefs.general.deliveryRules.appForcePlainText" = "アプリのプレーンテキスト強制";
+"prefs.general.deliveryRules.forcePlainText.off" = "リッチテキストを許可";
+"prefs.general.deliveryRules.forcePlainText.on" = "プレーンテキストを強制";
+"prefs.general.deliveryRules.inheritForcePlainText" = "デフォルトを使用";
+"prefs.general.deliveryRules.forcePlainText.help" = "Markdown 書式付きスニペットを RTF や HTML のクリップボード書式なしでプレーンテキストとして展開し、アクセシビリティや Unicode 入力による配信を可能にします。";

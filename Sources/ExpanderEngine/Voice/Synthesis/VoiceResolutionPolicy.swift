@@ -129,6 +129,27 @@ public struct VoiceResolutionOutcome: Equatable, Hashable, Sendable {
     }
 }
 
+/// Which preference layer supplied the requested voice identifier for resolution.
+public enum VoicePreferenceSource: Equatable, Hashable, Sendable {
+    /// A caller explicitly passed a voice identifier for a single utterance.
+    case callerExplicit
+    /// The device-local override on this Mac took precedence over the synced preference.
+    case localOverride(VoicePreferences.LocalSpeechVoiceOverride)
+    /// The synced preference (or System Default when unset) was used.
+    case synced
+}
+
+/// Combined voice resolution outcome and the preference layer that supplied it.
+public struct ConfiguredVoiceResolution: Equatable, Hashable, Sendable {
+    public let outcome: VoiceResolutionOutcome
+    public let source: VoicePreferenceSource
+
+    public init(outcome: VoiceResolutionOutcome, source: VoicePreferenceSource) {
+        self.outcome = outcome
+        self.source = source
+    }
+}
+
 /// Shared on-device voice admission, quality ranking, language routing, and fallback policy.
 ///
 /// Used by both `SpeechSynthesisCoordinator` (live snippet playback) and `AVSpeechOutputService` /
@@ -309,6 +330,55 @@ public struct VoiceResolutionPolicy: Sendable {
             reason: .languageRouted,
             detectedLanguage: detectedLanguage
         ))
+    }
+
+    /// Resolves the effective voice across explicit caller overrides, the device-local override
+    /// layer, and the synced voice preference.
+    ///
+    /// Shared by `SpeechSynthesisCoordinator` (live playback) and `VoicePreferences+SpeechOutput`
+    /// (Preferences UI and preview playback) so voice precedence and Apple-only admission never
+    /// diverge across surfaces.
+    public func resolveConfiguredVoice(
+        explicitVoiceIdentifier: String? = nil,
+        localOverride: VoicePreferences.LocalSpeechVoiceOverride? = VoicePreferences.localSpeechVoiceOverride,
+        syncedVoiceIdentifier: String? = VoicePreferences.speechVoiceIdentifier,
+        text: String? = nil,
+        candidates: [SynthesisVoiceCandidate],
+        preferredLanguage: String = Locale.current.identifier,
+        autoDetectLanguage: Bool = false,
+        privacyRoute: PrivacyRoute = .onDeviceOnly,
+        descriptor: SynthesisProviderDescriptor = OnDeviceVoiceFilter.providerDescriptor
+    ) -> Result<ConfiguredVoiceResolution, SpeechSynthesisFailure> {
+        let requestedIdentifier: String?
+        let source: VoicePreferenceSource
+
+        if let explicitVoiceIdentifier {
+            requestedIdentifier = explicitVoiceIdentifier
+            source = .callerExplicit
+        } else if let localOverride {
+            switch localOverride {
+            case .systemDefault:
+                requestedIdentifier = nil
+            case .voice(let localVoiceID):
+                requestedIdentifier = localVoiceID
+            }
+            source = .localOverride(localOverride)
+        } else {
+            requestedIdentifier = syncedVoiceIdentifier
+            source = .synced
+        }
+
+        return resolveVoice(
+            preferredIdentifier: requestedIdentifier,
+            text: text,
+            candidates: candidates,
+            preferredLanguage: preferredLanguage,
+            autoDetectLanguage: autoDetectLanguage,
+            privacyRoute: privacyRoute,
+            descriptor: descriptor
+        ).map { outcome in
+            ConfiguredVoiceResolution(outcome: outcome, source: source)
+        }
     }
 
     // MARK: - Ranking & Language Matching Helpers

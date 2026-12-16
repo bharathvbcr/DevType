@@ -455,6 +455,13 @@
 "prefs.voice.speech.hint" = "Configure the local macOS voice and speaking cadence for on-device speech output. Nothing is sent over the network.";
 "prefs.voice.speech.voice" = "Voice";
 "prefs.voice.speech.voice.systemDefault" = "System Default";
+"prefs.voice.speech.voice.unavailableItem" = "%@ (Not Installed)";
+"prefs.voice.speech.unavailable.notice" = "Synced voice “%@” is not installed on this Mac. Playback will use System Default until you choose a local voice or switch all Macs.";
+"prefs.voice.speech.unavailable.useLocalDefault" = "Use System Default on This Mac";
+"prefs.voice.speech.unavailable.switchAllMacs" = "Switch All Macs to System Default";
+"prefs.voice.speech.localOverride.notice" = "Using a local voice override on this Mac.";
+"prefs.voice.speech.localOverride.noticeWithSynced" = "This Mac is using a local voice override instead of synced voice “%@”.";
+"prefs.voice.speech.localOverride.clear" = "Follow Synced Voice";
 "prefs.voice.speech.section.novelty" = "Novelty Voices";
 "prefs.voice.speech.quality.enhanced" = "Enhanced";
 "prefs.voice.speech.quality.premium" = "Premium";
@@ -488,6 +495,14 @@
 "prefs.hotkeys.toggleExpansion.hint" = "Globally pause or resume text expansion. Leave unset if you prefer toggling from the menu bar.";
 "prefs.hotkeys.toggleMuteFrontmostApp" = "Mute or Unmute Frontmost App";
 "prefs.hotkeys.toggleMuteFrontmostApp.hint" = "Toggle per-app mute for the active external application. Leave unset if you prefer using the menu bar.";
+"prefs.hotkeys.newSnippetFromSelection" = "New Snippet from Selection";
+"prefs.hotkeys.newSnippetFromSelection.hint" = "Capture the selected text from any app into a new snippet draft. Leave unset if you prefer Services or the AI Action Panel.";
+"prefs.hotkeys.newSnippetFromClipboard" = "New Snippet from Clipboard";
+"prefs.hotkeys.newSnippetFromClipboard.hint" = "Open a new snippet draft prefilled with the current clipboard text. Leave unset if you prefer the Command Palette.";
+"prefs.hotkeys.editLastExpandedSnippet" = "Edit Last Expanded Snippet";
+"prefs.hotkeys.editLastExpandedSnippet.hint" = "Open the editor for the snippet you most recently expanded so you can tweak it immediately. Leave unset if you prefer the Command Palette.";
+"prefs.hotkeys.cancelActiveTask" = "Cancel Active Task";
+"prefs.hotkeys.cancelActiveTask.hint" = "Cancel the topmost active task in the floating activity HUD from any app, even when keyboard listening is paused. Leave unset if you prefer using Escape or the Cancel button.";
 
 /* Voice History & Storage */
 "prefs.voice.history.card" = "Dictation History & Storage";
@@ -566,3 +581,10 @@
 "prefs.general.deliveryRules.settleDelay.help" = "Optional wait time in milliseconds (30–500 ms) before post-paste actions run in this app. Leave blank to use the built-in host default.";
 "prefs.general.deliveryRules.settleDelayValue" = "%d ms";
 "prefs.general.deliveryRules.error.invalidSettleDelay" = "Enter a positive settle delay in milliseconds (30–500 ms), or leave blank for Auto.";
+"prefs.general.deliveryRules.forcePlainText" = "Formatting";
+"prefs.general.deliveryRules.globalForcePlainText" = "Global plain-text override";
+"prefs.general.deliveryRules.appForcePlainText" = "App plain-text override";
+"prefs.general.deliveryRules.forcePlainText.off" = "Allow Rich Text";
+"prefs.general.deliveryRules.forcePlainText.on" = "Force Plain Text";
+"prefs.general.deliveryRules.inheritForcePlainText" = "Use Default";
+"prefs.general.deliveryRules.forcePlainText.help" = "Forces Markdown-formatted snippets to expand as plain text without RTF or HTML pasteboard formatting, allowing Accessibility and Unicode Typing delivery.";
