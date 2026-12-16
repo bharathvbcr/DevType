@@ -45,6 +45,7 @@ Voice recovery can retain audio and transcripts under `VoiceSessions` in the app
 ### 2. Keystroke Protection & Fail-Closed Safety
 - **Volatile Ring Buffer**: Intercepted keystrokes are temporarily held in an in-memory ring buffer solely for abbreviation prefix matching. Keystrokes are never logged, written to disk, or retained.
 - **Secure Text Fields**: Whenever a password field (`NSSecureTextField`) is active or macOS `IsSecureEventInputEnabled()` is true, DevType immediately pauses event tapping and prefix matching.
+- **Read Aloud (speech synthesis)**: Speaking a selection, snippet, or preview is refused while macOS Secure Event Input is on, and while the focused element is a secure field by role or subrole (`AXSecureTextField` or `AXSecureTextArea`). The check fails closed: when Accessibility is not trusted or no focused element can be read, speech is refused, the same as for expansion. Secrets (`SecretModel`, secret snippets) and clipboard captures carrying the concealed marker are always refused. Speak Selection runs this check off the main thread and discards a result that a newer request has superseded; the speech coordinator re-checks before any audio plays.
 - **App Muting**: Users can specify sensitive applications (e.g. password managers, financial software, terminal sessions) where DevType is completely deactivated.
 
 ### 3. Secrets Architecture

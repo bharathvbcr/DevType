@@ -30,17 +30,17 @@ public struct SpeechSynthesisAdmissionGate: Sendable {
 
     /// Pure production policy for speech secure-context blocking.
     ///
-    /// Checks OS Secure Event Input first so `focusedElementKnownSecure` is only consulted when
-    /// Secure Event Input is inactive. Untrusted Accessibility or missing focus reports `false`
-    /// from `focusedElementKnownSecure` and is allowed unless Secure Event Input is active.
+    /// Checks OS Secure Event Input first so `focusedElementSecure` is only consulted when
+    /// Secure Event Input is inactive. `focusedElementSecure` is fail-closed: untrusted
+    /// Accessibility or missing focus reports `true` and refuses speech, as on the expansion path.
     public static func isLiveSecureContext(
         secureEventInputEnabled: () -> Bool,
-        focusedElementKnownSecure: () -> Bool
+        focusedElementSecure: () -> Bool
     ) -> Bool {
         if secureEventInputEnabled() {
             return true
         }
-        return focusedElementKnownSecure()
+        return focusedElementSecure()
     }
 
     /// Production speech admission gate matching `SECURITY.md` secure input rules.
@@ -56,7 +56,7 @@ public struct SpeechSynthesisAdmissionGate: Sendable {
             isSecureContext: {
                 Self.isLiveSecureContext(
                     secureEventInputEnabled: { AXContextChecker.isSecureEventInputEnabledLive() },
-                    focusedElementKnownSecure: { AXContextChecker.shared.isFocusedElementKnownSecure() }
+                    focusedElementSecure: { AXContextChecker.shared.isFocusedElementSecureForSpeech() }
                 )
             }
         )

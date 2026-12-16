@@ -832,11 +832,11 @@ final class SpeechTriggersAppTests: XCTestCase {
                 }
                 return SpeechSynthesisAdmissionGate.isLiveSecureContext(
                     secureEventInputEnabled: { false },
-                    focusedElementKnownSecure: {
-                        AXContextChecker.isFocusedElementKnownSecurePolicy(
+                    focusedElementSecure: {
+                        AXContextChecker.isFocusedElementSecureForSpeechPolicy(
                             axTrusted: true,
-                            focusedElementAvailable: false,
-                            role: nil,
+                            focusedElementAvailable: true,
+                            role: "AXTextArea",
                             subrole: nil
                         )
                     }

@@ -480,12 +480,12 @@ final class SpeechSynthesisTests: XCTestCase {
         XCTAssertEqual(gate.validate(selection: transientOnly), .success("Hello from custom editor"))
     }
 
-    func testLiveSpeechSecureContextPolicyChecksSecureInputFirstAndAllowsUntrustedOrNilFocus() {
+    func testLiveSpeechSecureContextPolicyChecksSecureInputFirstAndRefusesUntrustedOrNilFocus() {
         var focusedChecks = 0
         XCTAssertTrue(
             SpeechSynthesisAdmissionGate.isLiveSecureContext(
                 secureEventInputEnabled: { true },
-                focusedElementKnownSecure: {
+                focusedElementSecure: {
                     focusedChecks += 1
                     return false
                 }
@@ -501,7 +501,7 @@ final class SpeechSynthesisTests: XCTestCase {
         XCTAssertFalse(
             SpeechSynthesisAdmissionGate.isLiveSecureContext(
                 secureEventInputEnabled: { false },
-                focusedElementKnownSecure: {
+                focusedElementSecure: {
                     focusedChecks += 1
                     return false
                 }
@@ -512,7 +512,7 @@ final class SpeechSynthesisTests: XCTestCase {
         XCTAssertTrue(
             SpeechSynthesisAdmissionGate.isLiveSecureContext(
                 secureEventInputEnabled: { false },
-                focusedElementKnownSecure: {
+                focusedElementSecure: {
                     focusedChecks += 1
                     return true
                 }
@@ -520,25 +520,26 @@ final class SpeechSynthesisTests: XCTestCase {
         )
         XCTAssertEqual(focusedChecks, 2)
 
-        // Untrusted Accessibility and nil focus return false for speech admission.
-        XCTAssertFalse(
-            AXContextChecker.isFocusedElementKnownSecurePolicy(
+        // Owner policy: speech admission stays fail-closed like main's isFocusedElementSecure.
+        // Untrusted Accessibility and nil focus refuse (true), whatever the role says.
+        XCTAssertTrue(
+            AXContextChecker.isFocusedElementSecureForSpeechPolicy(
                 axTrusted: false,
                 focusedElementAvailable: false,
                 role: nil,
                 subrole: nil
             )
         )
-        XCTAssertFalse(
-            AXContextChecker.isFocusedElementKnownSecurePolicy(
+        XCTAssertTrue(
+            AXContextChecker.isFocusedElementSecureForSpeechPolicy(
                 axTrusted: false,
                 focusedElementAvailable: true,
-                role: "AXSecureTextField",
+                role: "AXTextField",
                 subrole: nil
             )
         )
-        XCTAssertFalse(
-            AXContextChecker.isFocusedElementKnownSecurePolicy(
+        XCTAssertTrue(
+            AXContextChecker.isFocusedElementSecureForSpeechPolicy(
                 axTrusted: true,
                 focusedElementAvailable: false,
                 role: nil,
@@ -548,7 +549,7 @@ final class SpeechSynthesisTests: XCTestCase {
 
         // Focused secure fields (AXSecureTextField / AXSecureTextArea) by role or subrole return true.
         XCTAssertTrue(
-            AXContextChecker.isFocusedElementKnownSecurePolicy(
+            AXContextChecker.isFocusedElementSecureForSpeechPolicy(
                 axTrusted: true,
                 focusedElementAvailable: true,
                 role: "AXSecureTextField",
@@ -556,7 +557,7 @@ final class SpeechSynthesisTests: XCTestCase {
             )
         )
         XCTAssertTrue(
-            AXContextChecker.isFocusedElementKnownSecurePolicy(
+            AXContextChecker.isFocusedElementSecureForSpeechPolicy(
                 axTrusted: true,
                 focusedElementAvailable: true,
                 role: "AXSecureTextArea",
@@ -564,7 +565,7 @@ final class SpeechSynthesisTests: XCTestCase {
             )
         )
         XCTAssertTrue(
-            AXContextChecker.isFocusedElementKnownSecurePolicy(
+            AXContextChecker.isFocusedElementSecureForSpeechPolicy(
                 axTrusted: true,
                 focusedElementAvailable: true,
                 role: "AXTextField",
@@ -572,7 +573,7 @@ final class SpeechSynthesisTests: XCTestCase {
             )
         )
         XCTAssertTrue(
-            AXContextChecker.isFocusedElementKnownSecurePolicy(
+            AXContextChecker.isFocusedElementSecureForSpeechPolicy(
                 axTrusted: true,
                 focusedElementAvailable: true,
                 role: "AXTextArea",
@@ -582,7 +583,7 @@ final class SpeechSynthesisTests: XCTestCase {
 
         // Non-secure roles return false.
         XCTAssertFalse(
-            AXContextChecker.isFocusedElementKnownSecurePolicy(
+            AXContextChecker.isFocusedElementSecureForSpeechPolicy(
                 axTrusted: true,
                 focusedElementAvailable: true,
                 role: "AXTextField",
@@ -590,7 +591,7 @@ final class SpeechSynthesisTests: XCTestCase {
             )
         )
         XCTAssertFalse(
-            AXContextChecker.isFocusedElementKnownSecurePolicy(
+            AXContextChecker.isFocusedElementSecureForSpeechPolicy(
                 axTrusted: true,
                 focusedElementAvailable: true,
                 role: nil,
@@ -613,7 +614,7 @@ final class SpeechSynthesisTests: XCTestCase {
         )
     }
 
-    func testLiveSpeechAdmissionGatePolicyBlocksSecureContextAndSecretsWhileAllowingUntrustedAndNilFocus() {
+    func testLiveSpeechAdmissionGatePolicyBlocksSecureContextSecretsUntrustedAndNilFocus() {
         func makePolicyGate(
             secureEventInput: Bool,
             axTrusted: Bool,
@@ -625,8 +626,8 @@ final class SpeechSynthesisTests: XCTestCase {
                 isSecureContext: {
                     SpeechSynthesisAdmissionGate.isLiveSecureContext(
                         secureEventInputEnabled: { secureEventInput },
-                        focusedElementKnownSecure: {
-                            AXContextChecker.isFocusedElementKnownSecurePolicy(
+                        focusedElementSecure: {
+                            AXContextChecker.isFocusedElementSecureForSpeechPolicy(
                                 axTrusted: axTrusted,
                                 focusedElementAvailable: focusedElementAvailable,
                                 role: role,
@@ -690,11 +691,24 @@ final class SpeechSynthesisTests: XCTestCase {
             XCTAssertEqual(gate.validate(selection: clipboardFallback), .failure(.secureInputActive))
         }
 
-        // 3. Untrusted Accessibility and nil focus allow voice previews and clipboard fallback captures,
-        //    while still refusing SecretModel, secret snippets, and concealed clipboard markers.
-        let permissiveContextGates = [
+        // 3. Untrusted Accessibility and nil focus fail closed (owner policy, matching main's
+        //    isFocusedElementSecure): text, snippets and clipboard fallback captures are refused.
+        let unknownContextGates = [
             makePolicyGate(secureEventInput: false, axTrusted: false, focusedElementAvailable: false),
-            makePolicyGate(secureEventInput: false, axTrusted: true, focusedElementAvailable: false)
+            makePolicyGate(secureEventInput: false, axTrusted: true, focusedElementAvailable: false),
+            makePolicyGate(secureEventInput: false, axTrusted: false, focusedElementAvailable: true, role: "AXTextArea")
+        ]
+        for gate in unknownContextGates {
+            XCTAssertEqual(gate.validate(text: "Voice preview sample"), .failure(.secureInputActive))
+            XCTAssertEqual(gate.validate(snippet: normalSnippet), .failure(.secureInputActive))
+            XCTAssertEqual(gate.validate(selection: clipboardFallback), .failure(.secureInputActive))
+        }
+
+        // 4. A trusted, focused, non-secure field allows voice previews and clipboard fallback
+        //    captures, while still refusing SecretModel, secret snippets, and concealed clipboard markers.
+        let permissiveContextGates = [
+            makePolicyGate(secureEventInput: false, axTrusted: true, focusedElementAvailable: true, role: "AXTextArea"),
+            makePolicyGate(secureEventInput: false, axTrusted: true, focusedElementAvailable: true, role: "AXTextField", subrole: "AXSearchField")
         ]
         for gate in permissiveContextGates {
             XCTAssertEqual(gate.validate(text: "Voice preview sample"), .success("Voice preview sample"))
