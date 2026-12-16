@@ -437,8 +437,23 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
 
     @objc private func recoveryTapped() {
         guard let existing, let failure = pendingRecoveryFailure, !isAuthenticating, !isSaving else { return }
-        secretAccessCoordinator.recover(from: failure, for: existing.snippetAdapter) { [weak self] in
-            self?.authenticateThenReveal()
+        secretAccessCoordinator.recover(from: failure, for: existing.snippetAdapter) { [weak self] outcome in
+            guard let self else { return }
+            switch outcome {
+            case .recovered:
+                self.authenticateThenReveal()
+            case .cancelled:
+                // User dismissed the recovery alert; keep the inline recovery control without an error.
+                break
+            case .failed:
+                if let notice = AppDelegate.unrecoveredSecretAccessNotice(
+                    for: failure,
+                    snippet: existing.snippetAdapter,
+                    loc: self.loc
+                ) {
+                    self.setError(notice.message)
+                }
+            }
         }
     }
 

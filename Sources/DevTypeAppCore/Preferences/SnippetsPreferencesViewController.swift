@@ -9,10 +9,15 @@ import UniformTypeIdentifiers
 final class SnippetsPreferencesViewController: PreferencesPaneViewController {
 
     private let operationCenter: AsyncOperationCenter
+    private let vaultCoordinator: SecretVaultOperationCoordinator
+    private let biometricGate: BiometricGate
+    private let defaults: UserDefaults
+    private let notificationCenter: NotificationCenter
     private var operationObserverToken: UUID?
     let restoreProgressRow: AsyncProgressRowView
 
     private let requireBiometrySwitch = NSSwitch()
+    var requireBiometrySwitchForTesting: NSSwitch { requireBiometrySwitch }
     private let secretSyncVaultSwitch = NSSwitch()
     private let scriptMacrosEnabledSwitch = NSSwitch()
     private let scriptMacrosBiometrySwitch = NSSwitch()
@@ -46,8 +51,23 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         wrapping: true
     )
 
-    init(operationCenter: AsyncOperationCenter = .shared, store: SnippetStore = .shared) {
+    init(
+        operationCenter: AsyncOperationCenter = .shared,
+        store: SnippetStore = .shared,
+        vaultCoordinator: SecretVaultOperationCoordinator? = nil,
+        biometricGate: BiometricGate = .shared,
+        defaults: UserDefaults = .standard,
+        notificationCenter: NotificationCenter = .default
+    ) {
         self.operationCenter = operationCenter
+        self.biometricGate = biometricGate
+        self.defaults = defaults
+        self.notificationCenter = notificationCenter
+        self.vaultCoordinator = vaultCoordinator ?? SecretVaultOperationCoordinator(
+            store: store,
+            biometricGate: biometricGate,
+            defaults: defaults
+        )
         self.restoreProgressRow = AsyncProgressRowView(
             operationCenter: operationCenter,
             kind: .libraryBackupRestore,
@@ -225,11 +245,11 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     /// The note under the switch says what the check is *worth*, not just what it does. A security
     /// control whose limits are not stated invites the user to rely on it for more than it covers.
     private func buildSecretsCard(into stack: NSStackView) {
-        let availability = BiometricGate.shared.availability()
+        let availability = biometricGate.availability()
         let card = makeCard(title: loc.s("prefs.secrets.card"), symbol: "key.fill")
 
         requireBiometrySwitch.state =
-            SecretPreferences.requireBiometry(availability: availability) ? .on : .off
+            SecretPreferences.requireBiometry(defaults: defaults, availability: availability) ? .on : .off
         requireBiometrySwitch.isEnabled = availability.canGate
 
         let row = makeToggleRow(
@@ -283,10 +303,10 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     }
 
     func refreshSecretsCard() {
-        let availability = BiometricGate.shared.availability()
+        let availability = biometricGate.availability()
         requireBiometrySwitch.state =
-            SecretPreferences.requireBiometry(availability: availability) ? .on : .off
-        requireBiometrySwitch.isEnabled = availability.canGate
+            SecretPreferences.requireBiometry(defaults: defaults, availability: availability) ? .on : .off
+        requireBiometrySwitch.isEnabled = availability.canGate && !vaultCoordinator.isBusy
         refreshSecretSyncControls()
     }
 
@@ -368,13 +388,20 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     }
 
     @objc private func requireBiometryChanged() {
-        SecretPreferences.requestRequireBiometry(requireBiometrySwitch.state == .on) { [weak self] inForce in
+        guard !vaultCoordinator.isBusy else {
+            refreshSecretsCard()
+            return
+        }
+        let requested = requireBiometrySwitch.state == .on
+        requireBiometrySwitch.isEnabled = false
+        vaultCoordinator.requestRequireBiometry(requested) { [weak self] result in
             guard let self else { return }
             // The switch shows what is in force, not what was clicked: a downgrade the user
             // failed or declined has to spring back rather than sit there claiming the gate is
             // off while every read still prompts.
-            self.requireBiometrySwitch.state = inForce ? .on : .off
-            NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+            self.requireBiometrySwitch.state = result.inForce ? .on : .off
+            self.requireBiometrySwitch.isEnabled = self.biometricGate.availability().canGate
+            self.notificationCenter.post(name: .devTypePreferencesChanged, object: nil)
         }
     }
 
