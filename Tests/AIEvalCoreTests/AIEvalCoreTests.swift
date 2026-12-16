@@ -756,15 +756,14 @@ private final class StubEvalBackend: AITransformBackend, @unchecked Sendable {
         completionQueue: DispatchQueue,
         completion: @escaping @Sendable (Result<String, AITransformError>) -> Void
     ) -> AITransformDiscardHandle {
-        let once = AITransformOnceCompletion(queue: completionQueue, handler: completion)
-        let handle = AITransformDiscardHandle(once: once)
+        // AITransformOnceCompletion and AITransformDiscardHandle.init are internal to
+        // ExpanderEngine; this target imports it without @testable, so use the public stand-in.
         let output = response
-        let task = Task {
+        Task {
             await previous?.settled()
-            once.complete(output)
+            completionQueue.async { completion(output) }
         }
-        handle.attach(task)
-        return handle
+        return AITransformDiscardHandle.unattached()
     }
 }
 
