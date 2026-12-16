@@ -479,6 +479,12 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         } else {
             return nil
         }
-        return makeRowLabel(in: tableView, column: tableColumn, text: text, font: DevTypeTheme.font(.caption2))
+        return makeRowLabel(
+            in: tableView,
+            column: tableColumn,
+            text: text,
+            style: .caption2,
+            family: .system
+        )
     }
 }

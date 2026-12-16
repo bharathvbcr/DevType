@@ -779,8 +779,8 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
             label = NSTextField(labelWithString: "")
             label.identifier = identifier
             label.lineBreakMode = .byTruncatingTail
+            label.dtBindFont(style: .caption2, family: .monospaced)
         }
-        label.font = DevTypeTheme.mono(.caption2)
         label.stringValue = summary
         label.textColor = DevTypeTheme.textPrimary
         label.setAccessibilityLabel(summary)

@@ -9,7 +9,7 @@ import ExpanderEngine
 /// `DevType.app` icon carrying `Bundle.main.bundleURL`, polls live permission status, and
 /// auto-dismisses once the target permission turns granted.
 @MainActor
-final class PermissionDragCompanionController {
+final class PermissionDragCompanionController: ThemeReactive {
     static let panelWidth: CGFloat = 300
     static let minimumPanelHeight: CGFloat = 296
     static let defaultPollInterval: TimeInterval = 1.0
@@ -120,6 +120,12 @@ final class PermissionDragCompanionController {
         self.announcementCoordinator = announcementCoordinator
         self.visibleFrameProvider = visibleFrameProvider
         self.onPermissionGranted = onPermissionGranted
+        ThemeEngine.shared.register(self, applyImmediately: false)
+    }
+
+    func applyTheme(_ snapshot: ThemeSnapshot) {
+        guard let activePanel = panel else { return }
+        resizeAndPosition(activePanel, snapshot: snapshot)
     }
 
     deinit {
@@ -627,14 +633,10 @@ final class PermissionDragCompanionController {
         }
     }
 
-    private func resizeAndPosition(_ activePanel: NSPanel) {
-        glassContainer?.layoutSubtreeIfNeeded()
-        let contentHeight = rootStack?.fittingSize.height ?? Self.minimumPanelHeight
-        let targetHeight = max(Self.minimumPanelHeight, ceil(contentHeight + 32))
-        let targetSize = NSSize(width: Self.panelWidth, height: targetHeight)
-        glassContainer?.frame = NSRect(origin: .zero, size: targetSize)
-        activePanel.setContentSize(targetSize)
-
+    private func resizeAndPosition(
+        _ activePanel: NSPanel,
+        snapshot: ThemeSnapshot = ThemeEngine.shared.snapshot
+    ) {
         let visibleFrame: NSRect?
         if let pinnedScreen, NSScreen.screens.contains(where: { $0 === pinnedScreen }) {
             let currentFrame = pinnedScreen.visibleFrame
@@ -647,6 +649,35 @@ final class PermissionDragCompanionController {
             pinnedVisibleFrame = resolved
             visibleFrame = resolved
         }
+
+        let scaledWidth = snapshot.scaled(Self.panelWidth)
+        let horizontalInset: CGFloat = 24
+        let targetWidth: CGFloat
+        if let visibleFrame, visibleFrame.width > horizontalInset {
+            targetWidth = min(scaledWidth, floor(visibleFrame.width - horizontalInset))
+        } else {
+            targetWidth = scaledWidth
+        }
+
+        instructionLabel?.preferredMaxLayoutWidth = max(120, targetWidth - 36)
+        statusPill?.maximumWidth = max(120, targetWidth - 32)
+        glassContainer?.frame = NSRect(
+            origin: .zero,
+            size: NSSize(
+                width: targetWidth,
+                height: max(Self.minimumPanelHeight, glassContainer?.frame.height ?? Self.minimumPanelHeight)
+            )
+        )
+        glassContainer?.layoutSubtreeIfNeeded()
+
+        let contentHeight = rootStack?.fittingSize.height ?? Self.minimumPanelHeight
+        var targetHeight = max(Self.minimumPanelHeight, ceil(contentHeight + 32))
+        if let visibleFrame, visibleFrame.height > 24 {
+            targetHeight = min(targetHeight, floor(visibleFrame.height - 24))
+        }
+        let targetSize = NSSize(width: targetWidth, height: targetHeight)
+        glassContainer?.frame = NSRect(origin: .zero, size: targetSize)
+        activePanel.setContentSize(targetSize)
 
         if let visibleFrame {
             let origin = Self.frameOrigin(panelSize: targetSize, visibleFrame: visibleFrame)

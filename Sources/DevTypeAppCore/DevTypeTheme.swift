@@ -2714,6 +2714,12 @@ final class IconBadgeView: NSView, ThemeReactive {
     private func applyTint() {
         let highContrast = lastSnapshot.increaseContrast
         dtPerformWithEffectiveAppearance {
+            imageView.image = DevTypeTheme.tintedSymbol(
+                symbolName,
+                size: pointSize,
+                weight: .semibold,
+                color: tint
+            )
             layer?.backgroundColor = tint.withAlphaComponent(highContrast ? 0.22 : 0.16).cgColor
             layer?.borderWidth = lastSnapshot.borderWidth
             layer?.borderColor = tint.withAlphaComponent(highContrast ? 0.60 : 0.34).cgColor
@@ -2728,7 +2734,6 @@ final class IconBadgeView: NSView, ThemeReactive {
     func setSymbol(_ name: String, tint newTint: NSColor) {
         symbolName = name
         tint = newTint
-        imageView.image = DevTypeTheme.tintedSymbol(symbolName, size: pointSize, weight: .semibold, color: tint)
         // §5.1: an icon chip is decoration next to a labelled title in every
         // current call site — keep it out of the AX tree rather than announcing
         // an unlabeled image.
@@ -2737,6 +2742,71 @@ final class IconBadgeView: NSView, ThemeReactive {
         applyTint()
     }
 
+}
+
+// MARK: - Shared contrast-aware selection styling
+
+/// Resolved fill, border, and non-color indicator styling for custom selected rows.
+struct SelectionHighlightStyle {
+    static let leadingIndicatorBarWidth: CGFloat = 3
+
+    let fillColor: NSColor
+    let strokeColor: NSColor?
+    let strokeWidth: CGFloat
+    let showsLeadingIndicatorBar: Bool
+}
+
+extension DevTypeTheme {
+    /// Returns contrast- and Differentiate Without Color–aware selection styling shared by
+    /// `RoundedSelectionRowView` and custom controls such as `SidebarNavRow`.
+    static func selectionHighlightStyle(
+        for snapshot: ThemeSnapshot,
+        isEmphasized: Bool = true,
+        isHovering: Bool = false,
+        baseFillAlpha: CGFloat = 0.32
+    ) -> SelectionHighlightStyle {
+        let highContrast = snapshot.increaseContrast
+        if isEmphasized {
+            let fillAlpha: CGFloat
+            if highContrast {
+                fillAlpha = isHovering ? 0.46 : 0.42
+            } else {
+                fillAlpha = isHovering ? min(baseFillAlpha + 0.06, 0.38) : baseFillAlpha
+            }
+            return SelectionHighlightStyle(
+                fillColor: accent.withAlphaComponent(fillAlpha),
+                strokeColor: accent.withAlphaComponent(highContrast ? 0.85 : 0.45),
+                strokeWidth: snapshot.strongBorderWidth,
+                showsLeadingIndicatorBar: snapshot.differentiateWithoutColor
+            )
+        } else {
+            return SelectionHighlightStyle(
+                fillColor: contrastOverlay(highContrast ? 0.22 : 0.12),
+                strokeColor: highContrast ? contrastOverlay(0.48) : nil,
+                strokeWidth: snapshot.borderWidth,
+                showsLeadingIndicatorBar: false
+            )
+        }
+    }
+
+    /// Draws the 3pt leading non-color selection bar inside `rect` when
+    /// `ThemeSnapshot.differentiateWithoutColor` is active.
+    static func drawSelectionIndicatorBar(in rect: NSRect) {
+        let barHeight = max(0, rect.height - 8)
+        guard barHeight > 0 else { return }
+        let indicator = NSBezierPath(
+            roundedRect: NSRect(
+                x: rect.minX + 1,
+                y: rect.minY + 4,
+                width: SelectionHighlightStyle.leadingIndicatorBarWidth,
+                height: barHeight
+            ),
+            xRadius: 1.5,
+            yRadius: 1.5
+        )
+        accentBright.setFill()
+        indicator.fill()
+    }
 }
 
 // MARK: - Rounded table selection
@@ -2797,7 +2867,6 @@ final class RoundedSelectionRowView: NSTableRowView, ThemeReactive {
     }
 
     override func drawSelection(in dirtyRect: NSRect) {
-        let highContrast = lastSnapshot.increaseContrast
         let rect = NSRect(
             x: bounds.origin.x + selectionInset.left,
             y: bounds.origin.y + selectionInset.top,
@@ -2805,35 +2874,19 @@ final class RoundedSelectionRowView: NSTableRowView, ThemeReactive {
             height: bounds.height - selectionInset.top - selectionInset.bottom
         )
         let path = NSBezierPath(roundedRect: rect, xRadius: selectionRadius, yRadius: selectionRadius)
-        if isEmphasized {
-            DevTypeTheme.accent.withAlphaComponent(highContrast ? 0.42 : 0.32).setFill()
-            path.fill()
-            DevTypeTheme.accent.withAlphaComponent(highContrast ? 0.85 : 0.45).setStroke()
-            path.lineWidth = lastSnapshot.strongBorderWidth
+        let style = DevTypeTheme.selectionHighlightStyle(
+            for: lastSnapshot,
+            isEmphasized: isEmphasized
+        )
+        style.fillColor.setFill()
+        path.fill()
+        if let strokeColor = style.strokeColor {
+            strokeColor.setStroke()
+            path.lineWidth = style.strokeWidth
             path.stroke()
-            if lastSnapshot.differentiateWithoutColor {
-                let indicator = NSBezierPath(
-                    roundedRect: NSRect(
-                        x: rect.minX + 1,
-                        y: rect.minY + 4,
-                        width: 3,
-                        height: max(0, rect.height - 8)
-                    ),
-                    xRadius: 1.5,
-                    yRadius: 1.5
-                )
-                DevTypeTheme.accentBright.setFill()
-                indicator.fill()
-            }
-        } else {
-            // §5.3: dynamic so unemphasized selection stays visible in Light Mode.
-            DevTypeTheme.contrastOverlay(highContrast ? 0.22 : 0.12).setFill()
-            path.fill()
-            if highContrast {
-                DevTypeTheme.contrastOverlay(0.48).setStroke()
-                path.lineWidth = lastSnapshot.borderWidth
-                path.stroke()
-            }
+        }
+        if style.showsLeadingIndicatorBar {
+            DevTypeTheme.drawSelectionIndicatorBar(in: rect)
         }
     }
 
