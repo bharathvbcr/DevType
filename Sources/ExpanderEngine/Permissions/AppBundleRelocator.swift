@@ -223,8 +223,10 @@ public struct AppBundleRelocator {
             ))
         }
 
+        // The staging name keeps the bundle's `.app` extension: `isValidAppBundle` checks the
+        // staged copy before it is installed and only accepts `.app` paths.
         let stagingURL = destinationDirectory.appendingPathComponent(
-            ".\(bundleName).staging-\(UUID().uuidString)",
+            ".staging-\(UUID().uuidString)-\(bundleName)",
             isDirectory: true
         )
 
