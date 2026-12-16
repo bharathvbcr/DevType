@@ -22,11 +22,12 @@ final class MatchDropAbortTests: TapEventTestCase {
     private func finish(
         quiescence: InputQuiescenceGuard,
         armedFocusPID: pid_t? = nil,
-        resolved: MacroExpansionResult? = nil
+        resolved: MacroExpansionResult? = nil,
+        snippet: SnippetModel? = nil
     ) {
         XCTAssertTrue(engine.tryBeginExpansion())
         engine.finishDeferredInject(
-            snippet: prefixTriggerSnippet("`slm"),
+            snippet: snippet ?? prefixTriggerSnippet("`slm"),
             triggerUTF16Length: 4,
             lastEventUTF16Count: 1,
             swallowed: .notSwallowed,
@@ -72,14 +73,18 @@ final class MatchDropAbortTests: TapEventTestCase {
         XCTAssertEqual(engine.matchDropCounters.lastReason, "renderFailed")
     }
 
-    /// `MatchDropReason.inlineKeyRefused` is counted in its own telemetry bucket apart from
-    /// `renderFailed` so diagnostics never conflate it with a macro render failure.
+    /// A secret snippet that rendered with a `%key:` before its text is refused on purpose (a Tab
+    /// could carry the password into another field); it is counted as its own reason so telemetry
+    /// never reads it as a render failure. Ordinary snippets run their inline keys in order.
     func testAnInlineKeyRefusalIsCountedApartFromRenderFailures() {
-        engine.recordMatchDrop(
-            reason: EventTapEngine.MatchDropReason.inlineKeyRefused.rawValue,
-            trigger: ";form",
-            bundleID: "com.apple.Notes"
+        let armed = InputQuiescenceGuard(armedAt: .greatestFiniteMagnitude)
+        let inline = MacroExpansionResult(
+            text: "JaneDoe", cursorOffset: nil, trailingKeys: ["tab"], fillFields: [],
+            needsFillIn: false, hasInlineKey: true
         )
+        var secret = prefixTriggerSnippet("`slm")
+        secret.isSecret = true
+        finish(quiescence: armed, resolved: inline, snippet: secret)
 
         XCTAssertEqual(engine.matchDropCounters.inlineKeyRefused, 1)
         XCTAssertEqual(engine.matchDropCounters.renderFailed, 0)

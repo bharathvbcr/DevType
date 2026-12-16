@@ -44,6 +44,14 @@ extension TextInjectionPipeline {
         var shellLikeContext: (FocusedElementSource) -> Bool = {
             AXContextChecker.shared.isFrontmostShellLikeContext(focus: $0)
         }
+        /// Whether `element` is a password field (`AXSecureTextField` role or subrole).
+        var focusedElementSecure: (AXUIElement) -> Bool = {
+            AXContextChecker.shared.isFocusedElementSecure(element: $0)
+        }
+        /// Whether `element` advertises a settable text attribute; `nil` when AX cannot answer.
+        var acceptsTextMutation: (AXUIElement) -> Bool? = {
+            AXContextChecker.shared.acceptsTextMutation(element: $0)
+        }
         var inlineKeyFocusSettleDelay: () -> TimeInterval = { InjectTiming.effectiveInlineKeyFocusSettle }
         var inlineKeyPostDelay: () -> TimeInterval = { InjectTiming.inlineKeyPostDelay }
 

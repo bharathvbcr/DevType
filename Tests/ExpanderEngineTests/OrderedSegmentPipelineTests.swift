@@ -3,63 +3,60 @@ import Carbon.HIToolbox
 import CoreGraphics
 import XCTest
 @testable import ExpanderEngine
+@testable import InjectionTestSupport
 
 final class OrderedSegmentPipelineTests: XCTestCase {
 
     // MARK: - 1 & 2. MacroDocument key anchors & MacroRenderer ordered segments
 
-    func testMacroDocumentSegmentsPreserveInlineAndAdjacentKeys() {
-        let doc = MacroParser.renderDocument("Jane%key:tab%Doe%key:tab%%key:enter%")
-        XCTAssertEqual(doc.text, "JaneDoe")
-        XCTAssertEqual(doc.orderedKeyNames(), ["tab", "tab", "enter"])
+    private func document(_ pieces: [ExpansionSegment]) -> MacroDocument {
+        var doc = MacroDocument()
+        for piece in pieces {
+            switch piece {
+            case .text(let value, _): doc.append(value)
+            case .key(let name): doc.key(name)
+            }
+        }
+        return doc
+    }
+
+    func testRenderedSegmentsPreserveInlineAndAdjacentKeys() {
+        let result = MacroRenderer.expand(content: "Jane%key:tab%Doe%key:tab%%key:enter%", clipboardText: "")
+        XCTAssertEqual(result.text, "JaneDoe")
+        XCTAssertEqual(result.trailingKeys, ["tab", "tab", "enter"])
+        XCTAssertTrue(result.hasKeySegments)
         XCTAssertEqual(
-            doc.segments(),
-            [
-                .text("Jane"),
-                .key("tab"),
-                .text("Doe"),
-                .key("tab"),
-                .key("enter")
-            ]
+            result.segments,
+            [.text("Jane"), .key("tab"), .text("Doe"), .key("tab"), .key("enter")]
         )
     }
 
     func testMacroDocumentCaseTransformPreservesKeyAnchors() {
-        let result = MacroRenderer.expand("%case:upper%jane%key:tab%doe%caseend%")
-        XCTAssertEqual(result.text, "JANEDOE")
-        XCTAssertTrue(result.hasKeySegments)
-        XCTAssertEqual(result.trailingKeys, ["tab"])
-        XCTAssertEqual(
-            result.segments,
-            [
-                .text("JANE"),
-                .key("tab"),
-                .text("DOE")
-            ]
-        )
+        let upper = document([.text("jane"), .key("tab"), .text("doe")])
+            .transformed(.upper, locale: Locale(identifier: "en_US"))
+        XCTAssertEqual(upper.text, "JANEDOE")
+        XCTAssertEqual(upper.segments(), [.text("JANE", literalRanges: [NSRange(location: 0, length: 4)]),
+                                          .key("tab"),
+                                          .text("DOE", literalRanges: [NSRange(location: 0, length: 3)])])
     }
 
     func testMacroDocumentPropagatingCasePreservesKeyAnchors() {
-        let doc = MacroParser.renderDocument("hello%key:tab%world")
-        let upper = doc.propagatingCase(from: "SIG")
-        XCTAssertEqual(upper.segments(), [.text("HELLO"), .key("tab"), .text("WORLD")])
-
-        let cap = doc.propagatingCase(from: "Sig")
-        XCTAssertEqual(cap.segments(), [.text("Hello"), .key("tab"), .text("world")])
+        let doc = document([.text("hello"), .key("tab"), .text("world")])
+        let upper = doc.propagatingCase(.allUpper, locale: Locale(identifier: "en_US"))
+        XCTAssertEqual(upper.text, "HELLOWORLD")
+        XCTAssertEqual(upper.orderedKeyNames(), ["tab"])
+        XCTAssertEqual(upper.segments().filter(\.isKey), [.key("tab")])
+        XCTAssertEqual(upper.segments().count, 3, "the key stays between the two halves")
     }
 
     func testMacroDocumentSliceAndReplacePreserveKeyAnchorsWithoutDuplication() {
-        let doc = MacroParser.renderDocument("ab%key:tab%cd%key:enter%ef")
-        // Boundary key at offset 2 should only belong to one side when slicing adjacent pieces,
-        // and slice(in:) includes anchors within [location, upperBound].
-        let left = doc.slice(in: NSRange(location: 0, length: 2))
-        let right = doc.slice(in: NSRange(location: 2, length: 4))
-        XCTAssertEqual(left.text, "ab")
+        let doc = document([.text("ab"), .key("tab"), .text("cd"), .key("enter"), .text("ef")])
+        let right = doc.slice(NSRange(location: 2, length: 4))
         XCTAssertEqual(right.text, "cdef")
         XCTAssertEqual(right.orderedKeyNames(), ["tab", "enter"])
 
         var replaced = doc
-        replaced.replace(NSRange(location: 0, length: 2), with: "wxyz")
+        replaced.replace(NSRange(location: 0, length: 2), with: MacroDocument("wxyz"))
         XCTAssertEqual(replaced.text, "wxyzcdef")
         XCTAssertEqual(
             replaced.segments(),
@@ -67,44 +64,40 @@ final class OrderedSegmentPipelineTests: XCTestCase {
         )
     }
 
-    func testMacroDocumentKeyOnlyAndLeadingKeySegments() {
-        let keyOnly = MacroRenderer.expand("%key:tab%%key:shift-tab%")
+    func testRenderedKeyOnlyAndLeadingKeySegments() {
+        let keyOnly = MacroRenderer.expand(content: "%key:tab%%key:shift-tab%", clipboardText: "")
         XCTAssertEqual(keyOnly.text, "")
         XCTAssertTrue(keyOnly.hasKeySegments)
         XCTAssertEqual(keyOnly.segments, [.key("tab"), .key("shift-tab")])
 
-        let leading = MacroRenderer.expand("%key:home%prefix")
+        let leading = MacroRenderer.expand(content: "%key:home%prefix", clipboardText: "")
         XCTAssertEqual(leading.segments, [.key("home"), .text("prefix")])
     }
 
     func testMacroRendererKeyFreeSnippetProducesSingleTextSegment() {
-        let plain = MacroRenderer.expand("Hello, world!")
+        let plain = MacroRenderer.expand(content: "Hello, world!", clipboardText: "")
         XCTAssertFalse(plain.hasKeySegments)
         XCTAssertEqual(plain.segments, [.text("Hello, world!")])
     }
 
-    // MARK: - 3 & 4. HIDKeyPoster expanded key set, chords & guaranteed modifier cleanup
+    // MARK: - 3 & 4. HIDKeyPoster key set, Shift-Tab & guaranteed modifier cleanup
 
-    func testHIDKeyPosterParsesExpandedKeySetAndChords() {
+    func testHIDKeyPosterParsesTheUnmodifiedKeySetAndShiftTab() {
         let supportedNames = [
             "enter", "return", "tab", "escape", "esc", "space",
             "up", "down", "left", "right",
             "backspace", "delete", "forward-delete",
             "home", "end", "pageup", "pagedown",
-            "shift-tab", "cmd-a", "command+v", "ctrl-shift-left", "opt-backspace"
+            "shift-tab", "shift+tab"
         ]
         for name in supportedNames {
             XCTAssertTrue(HIDKeyPoster.isSupportedKeyName(name), "Expected supported key: \(name)")
-            XCTAssertNotNil(HIDKeyPoster.parseKeySpec(name), "Expected parsed chord for: \(name)")
+            XCTAssertNotNil(HIDKeyPoster.parseKeySpec(name), "Expected parsed key for: \(name)")
         }
 
         let shiftTab = HIDKeyPoster.parseKeySpec("shift-tab")
         XCTAssertEqual(shiftTab?.keyCode, CGKeyCode(kVK_Tab))
         XCTAssertEqual(shiftTab?.modifiers, [.maskShift])
-
-        let cmdA = HIDKeyPoster.parseKeySpec("cmd-a")
-        XCTAssertEqual(cmdA?.keyCode, CGKeyCode(kVK_ANSI_A))
-        XCTAssertEqual(cmdA?.modifiers, [.maskCommand])
 
         let forwardDelete = HIDKeyPoster.parseKeySpec("forward-delete")
         XCTAssertEqual(forwardDelete?.keyCode, CGKeyCode(kVK_ForwardDelete))
@@ -116,6 +109,28 @@ final class OrderedSegmentPipelineTests: XCTestCase {
         }
     }
 
+    /// An imported snippet must not be able to quit, select-all-and-delete, or lock whatever the
+    /// user is typing in: no Command/Control/Option/Fn chord parses, nor does a function key or a
+    /// bare letter, and posting one sends nothing.
+    func testHIDKeyPosterRejectsModifierChordsFunctionKeysAndLetters() {
+        let refused = [
+            "cmd-q", "cmd+q", "cmd-a", "command+v", "meta-w", "ctrl-shift-left", "control-c",
+            "opt-backspace", "alt-left", "option+delete", "fn-left", "cmd-shift-tab", "ctrl-tab",
+            "shift-a", "shift-enter", "f1", "f12", "f13", "f20", "a", "q", "1"
+        ]
+        var events: [CGEvent] = []
+        let poster = HIDKeyPoster(
+            commandEventIO: .init(canPost: { true }, post: { events.append($0) }, pause: {}),
+            layout: KeyboardLayoutState(provider: InjectionHarness.NoLayout())
+        )
+        for name in refused {
+            XCTAssertNil(HIDKeyPoster.parseKeySpec(name), "\(name) must not parse")
+            XCTAssertFalse(HIDKeyPoster.isSupportedKeyName(name), "\(name) must be unsupported")
+            XCTAssertFalse(poster.postKeySpec(name), "\(name) must not post")
+        }
+        XCTAssertTrue(events.isEmpty, "a refused key name posts no event at all")
+    }
+
     func testHIDKeyPosterFocusMovingKeyClassification() {
         for focusKey in ["tab", "shift-tab", "enter", "return", "escape", "esc"] {
             XCTAssertTrue(HIDKeyPoster.isFocusMovingKey(focusKey), "Expected focus-moving: \(focusKey)")
@@ -125,7 +140,7 @@ final class OrderedSegmentPipelineTests: XCTestCase {
         }
     }
 
-    func testHIDKeyPosterModifierChordPostsCleanLifecycleAndTagsEveryEvent() {
+    func testHIDKeyPosterShiftTabPostsCleanLifecycleAndTagsEveryEvent() {
         var events: [CGEvent] = []
         let poster = HIDKeyPoster(
             commandEventIO: .init(
@@ -156,7 +171,7 @@ final class OrderedSegmentPipelineTests: XCTestCase {
         }
     }
 
-    func testHIDKeyPosterModifierChordReleasesModifiersWhenCancelledMidFlight() {
+    func testHIDKeyPosterShiftTabReleasesShiftWhenCancelledMidFlight() {
         var events: [CGEvent] = []
         var checks = 0
         let poster = HIDKeyPoster(
@@ -183,84 +198,111 @@ final class OrderedSegmentPipelineTests: XCTestCase {
     // MARK: - 8. InjectionPlanner refusal without Post Events
 
     func testInjectionPlannerRefusesKeySegmentsWithoutPostEvents() {
-        let axOnlySnapshot = PermissionSnapshot(
-            canListenTap: true,
-            canUseAX: true,
-            canPostEvents: false
-        )
-        let capabilities = TargetCapabilities(
-            axReadable: true,
-            axSelectedTextWritable: true,
-            axSelectionReadable: true
-        )
+        let axOnlySnapshot = PermissionSnapshot(canListenTap: true, canUseAX: true, canPostEvents: false)
+        let planner = InjectionPlanner()
 
-        let keyPlan = InjectionPlanner.plan(
-            snapshot: axOnlySnapshot,
-            target: capabilities,
-            strategy: .direct,
-            requiresErase: false,
-            hasKeySegments: true
-        )
-        XCTAssertEqual(keyPlan.delivery, .refuse)
+        guard case .refuse = planner.plan(snapshot: axOnlySnapshot, isTerminal: false, hasKeySegments: true) else {
+            return XCTFail("key segments without Post Events must be refused")
+        }
+        XCTAssertEqual(planner.plan(snapshot: axOnlySnapshot, isTerminal: false, hasKeySegments: false), .axOnly)
 
-        let plainPlan = InjectionPlanner.plan(
-            snapshot: axOnlySnapshot,
-            target: capabilities,
-            strategy: .direct,
-            requiresErase: false,
-            hasKeySegments: false
+        XCTAssertEqual(
+            InjectionPlanner.emptyExpansionDecision(text: "", cursorOffset: nil, hasKeySegments: true),
+            .insert,
+            "a key-only snippet still runs"
         )
-        XCTAssertEqual(plainPlan.delivery, .axSelectedText)
-
-        let keyOnlyEmpty = InjectionPlanner.emptyExpansionDecision(
-            hasTrailingKeys: false,
-            hasKeySegments: true
+        XCTAssertEqual(
+            InjectionPlanner.emptyExpansionDecision(text: "", cursorOffset: nil, hasKeySegments: false),
+            .refuse
         )
-        XCTAssertEqual(keyOnlyEmpty, .proceed)
     }
 
     // MARK: - 9. ExpansionUndoPolicy disables undo when any key segment is present
 
     func testExpansionUndoPolicyRefusesUndoForKeySegmentsAndPreservesKeyFreeUndo() {
         XCTAssertFalse(
-            ExpansionUndoPolicy.undoPointAllowed(
-                replacesSelection: false,
-                hasKeySegments: true
-            )
+            ExpansionUndoPolicy.undoPointAllowed(trailingKeys: [], cursorOffset: nil, totalUTF16: 7, hasKeySegments: true)
         )
         XCTAssertFalse(
             ExpansionUndoPolicy.undoPointAllowed(
-                replacesSelection: false,
-                segments: [.text("Jane"), .key("tab"), .text("Doe")]
+                segments: [.text("Jane"), .key("tab"), .text("Doe")], cursorOffset: nil, totalUTF16: 7
             )
         )
         XCTAssertTrue(
-            ExpansionUndoPolicy.undoPointAllowed(
-                replacesSelection: false,
-                segments: [.text("Jane Doe")]
-            )
+            ExpansionUndoPolicy.undoPointAllowed(segments: [.text("Jane Doe")], cursorOffset: nil, totalUTF16: 8)
         )
         XCTAssertTrue(
-            ExpansionUndoPolicy.undoPointAllowed(
-                replacesSelection: false,
-                hasKeySegments: false
-            )
+            ExpansionUndoPolicy.undoPointAllowed(trailingKeys: [], cursorOffset: nil, totalUTF16: 8, hasKeySegments: false)
         )
     }
 
     // MARK: - 5, 6, 7. Sequential multi-segment execution via InjectionHarness
 
+    private func makeTempPolicyStore() throws -> (URL, AppInjectionPolicyStore) {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("OrderedSegmentPipelineTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return (dir, AppInjectionPolicyStore(fileURL: dir.appendingPathComponent("injection-policies.json")))
+    }
+
+    /// Readies `elsewhere` as an empty second field that a posted Tab moves focus to.
+    private func prepareSecondField(_ harness: InjectionHarness, role: String = "AXTextArea") {
+        let field2Key = harness.page.key(harness.elsewhere)
+        harness.page.values[field2Key] = ""
+        harness.page.selections[field2Key] = NSRange(location: 0, length: 0)
+        harness.page.roles[field2Key] = role
+        harness.onPostedKey = { h, code in
+            if code == kVK_Tab { h.page.focused = h.elsewhere }
+        }
+    }
+
+    private func runFormFill(
+        _ harness: InjectionHarness,
+        trigger: String,
+        segments: [ExpansionSegment] = [.text("Jane"), .key("tab"), .text("Doe")],
+        isSecret: Bool = false
+    ) -> PermissionCoordinator.InjectOutcome? {
+        harness.seed(trigger)
+        let snippet = SnippetModel(
+            title: "Form",
+            triggerKeyword: trigger,
+            replacementText: "Jane%key:tab%Doe",
+            isSecret: isSecret
+        )
+        let text = segments.compactMap { segment -> String? in
+            if case .text(let value, _) = segment { return value }
+            return nil
+        }.joined()
+        let keys = segments.compactMap { segment -> String? in
+            if case .key(let name) = segment { return name }
+            return nil
+        }
+        var outcome: PermissionCoordinator.InjectOutcome?
+        var finished = false
+        harness.pipeline.inject(
+            snippet: snippet,
+            triggerLength: (trigger as NSString).length,
+            swallowed: .notSwallowed,
+            erasePlan: ErasePlan(text: trigger),
+            preResolvedText: text,
+            preResolvedSegments: segments,
+            trailingKeys: keys,
+            targetFocus: .resolved(harness.field),
+            completion: {
+                outcome = $0
+                finished = true
+            }
+        )
+        harness.pump(in: self, timeout: 10, "multi-segment expansion \(trigger)") { finished }
+        return outcome
+    }
+
     func testMultiSegmentClipboardFormFillDeliversAcrossTwoFieldsAndRestoresClipboardOnce() throws {
         let harness = try InjectionHarness()
         let userClipboard = "original-user-clipboard"
         harness.seedUserClipboard(userClipboard)
-        harness.seed(";form")
-
-        let field2Key = harness.page.key(harness.elsewhere)
-        harness.page.values[field2Key] = ""
-        harness.page.selections[field2Key] = NSRange(location: 0, length: 0)
-
         var tabCount = 0
+        prepareSecondField(harness)
         harness.onPostedKey = { h, code in
             if code == kVK_Tab {
                 tabCount += 1
@@ -268,29 +310,7 @@ final class OrderedSegmentPipelineTests: XCTestCase {
             }
         }
 
-        let snippet = SnippetModel(
-            title: "Form",
-            triggerKeyword: ";form",
-            replacementText: "Jane%key:tab%Doe"
-        )
-        var outcome: PermissionCoordinator.InjectOutcome?
-        var finished = false
-        harness.pipeline.inject(
-            snippet: snippet,
-            triggerLength: 5,
-            swallowed: .notSwallowed,
-            erasePlan: ErasePlan(text: ";form"),
-            preResolvedText: "JaneDoe",
-            preResolvedSegments: [.text("Jane"), .key("tab"), .text("Doe")],
-            trailingKeys: ["tab"],
-            targetFocus: .resolved(harness.field),
-            completion: {
-                outcome = $0
-                finished = true
-            }
-        )
-
-        harness.pump(in: self, timeout: 10, "multi-segment clipboard expansion") { finished }
+        let outcome = runFormFill(harness, trigger: ";form")
 
         XCTAssertEqual(outcome, .succeeded)
         XCTAssertEqual(tabCount, 1)
@@ -305,74 +325,183 @@ final class OrderedSegmentPipelineTests: XCTestCase {
         XCTAssertEqual(harness.board.string(forType: .string), userClipboard)
     }
 
-    func testMultiSegmentUnicodeFormFillDeliversAcrossTwoFields() throws {
-        let harness = try InjectionHarness()
+    /// A Unicode post is never read back. With the app's post-paste actions at the default
+    /// (`.disabled`), the Tab after it is not pressed and the run stops as an abandoned partial
+    /// fill — the same rule `PostPasteActionCoordinator` applies to a trailing key after an
+    /// unverified paste.
+    func testAnUnconfirmedUnicodeSegmentStopsBeforeTheNextKeyByDefault() throws {
+        let (dir, store) = try makeTempPolicyStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let harness = try InjectionHarness(policyStore: store)
         harness.landUnicodeKeys = true
-        harness.seed(";uform")
+        let bundleID = try XCTUnwrap(harness.frontmostBundleID)
+        store.setPolicy(AppInjectionPolicy(backend: .unicode), for: bundleID)
+        prepareSecondField(harness)
 
-        let field2Key = harness.page.key(harness.elsewhere)
-        harness.page.values[field2Key] = ""
-        harness.page.selections[field2Key] = NSRange(location: 0, length: 0)
+        let outcome = runFormFill(harness, trigger: ";uform")
 
-        harness.onPostedKey = { h, code in
-            if code == kVK_Tab {
-                h.page.focused = h.elsewhere
-            }
-        }
+        XCTAssertEqual(outcome, .failedSilent, "a stop before the last segment is an abandoned partial fill")
+        XCTAssertEqual(harness.page.value(of: harness.field), "Jane")
+        XCTAssertEqual(harness.page.value(of: harness.elsewhere), "", "the key after an unverified segment is not pressed")
+        XCTAssertFalse(harness.log.contains(.key(kVK_Tab)), "no Tab may follow an unconfirmed segment")
+    }
 
-        let snippet = SnippetModel(
-            title: "Unicode Form",
-            triggerKeyword: ";uform",
-            replacementText: "Jane%key:tab%Doe"
+    /// Opting the app into `.cursorAndTrailingKeys` lets the key follow an unconfirmed segment,
+    /// after the host settle delay and a fresh continuation check.
+    func testAnUnconfirmedUnicodeSegmentContinuesWhenTheAppAllowsKeysAfterUnverifiedPastes() throws {
+        let (dir, store) = try makeTempPolicyStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let harness = try InjectionHarness(policyStore: store)
+        harness.landUnicodeKeys = true
+        let bundleID = try XCTUnwrap(harness.frontmostBundleID)
+        store.setPolicy(
+            AppInjectionPolicy(backend: .unicode, postPasteActions: .cursorAndTrailingKeys),
+            for: bundleID
         )
-        let unicodePlan = InjectionPlan(
-            erase: .hid,
-            delivery: .unicode,
-            cursor: .hid,
-            clipboardRestore: false,
-            fallbackOrder: [.unicode, .clipboard],
-            reason: "test unicode multi-segment"
-        )
-        var outcome: PermissionCoordinator.InjectOutcome?
-        var finished = false
-        harness.pipeline.inject(
-            snippet: snippet,
-            triggerLength: 6,
-            swallowed: .notSwallowed,
-            plan: unicodePlan,
-            erasePlan: ErasePlan(text: ";uform"),
-            preResolvedText: "JaneDoe",
-            preResolvedSegments: [.text("Jane"), .key("tab"), .text("Doe")],
-            trailingKeys: ["tab"],
-            targetFocus: .resolved(harness.field),
-            completion: {
-                outcome = $0
-                finished = true
-            }
-        )
+        prepareSecondField(harness)
 
-        harness.pump(in: self, timeout: 10, "multi-segment unicode expansion") { finished }
+        let outcome = runFormFill(harness, trigger: ";uform")
 
-        XCTAssertEqual(outcome, .postedUnverified)
+        XCTAssertEqual(outcome, .postedUnverified, "an unconfirmed segment never reports a confirmed success")
         XCTAssertEqual(harness.page.value(of: harness.field), "Jane")
         XCTAssertEqual(harness.page.value(of: harness.elsewhere), "Doe")
     }
 
-    func testMultiSegmentSecureClipboardPasteDeliversAcrossTwoFields() throws {
+    /// A Tab that lands on something that is not an editable text field ends the run: the next
+    /// segment is not pasted into a button.
+    func testATabThatLandsOnANonTextControlAbandonsTheRun() throws {
+        let harness = try InjectionHarness()
+        harness.seedUserClipboard("keep")
+        prepareSecondField(harness, role: "AXButton")
+
+        let outcome = runFormFill(harness, trigger: ";btn")
+
+        XCTAssertEqual(outcome, .failedSilent)
+        XCTAssertEqual(harness.page.value(of: harness.field), "Jane")
+        XCTAssertEqual(harness.page.value(of: harness.elsewhere), "", "nothing is pasted into a non-text control")
+        XCTAssertEqual(harness.chords, 1, "only the first segment's paste went out")
+    }
+
+    func testATabThatLandsOnAPasswordFieldAbandonsTheRun() throws {
+        let harness = try InjectionHarness()
+        harness.seedUserClipboard("keep")
+        prepareSecondField(harness, role: "AXSecureTextField")
+
+        let outcome = runFormFill(harness, trigger: ";pwd")
+
+        XCTAssertEqual(outcome, .failedSilent)
+        XCTAssertEqual(harness.page.value(of: harness.elsewhere), "", "nothing is typed into a password field")
+        XCTAssertEqual(harness.chords, 1)
+    }
+
+    func testATabThatLeavesNoFocusedElementAbandonsTheRun() throws {
+        let harness = try InjectionHarness()
+        harness.seedUserClipboard("keep")
+        prepareSecondField(harness)
+        harness.onPostedKey = { h, code in
+            if code == kVK_Tab { h.page.focused = nil }
+        }
+
+        let outcome = runFormFill(harness, trigger: ";nil")
+
+        XCTAssertEqual(outcome, .failedSilent)
+        XCTAssertEqual(harness.chords, 1)
+    }
+
+    func testTheTargetPolicyNeedsAnEditableNonSecureElement() {
+        typealias P = TextInjectionPipeline
+        XCTAssertTrue(P.multiSegmentTextTargetAllowed(
+            elementPresent: true, role: "AXTextField", isSecure: false, acceptsTextMutation: nil))
+        XCTAssertTrue(P.multiSegmentTextTargetAllowed(
+            elementPresent: true, role: "AXWebArea", isSecure: false, acceptsTextMutation: true))
+        XCTAssertFalse(P.multiSegmentTextTargetAllowed(
+            elementPresent: true, role: "AXTextField", isSecure: false, acceptsTextMutation: false),
+            "a read-only text field is not a target")
+        XCTAssertFalse(P.multiSegmentTextTargetAllowed(
+            elementPresent: true, role: "AXButton", isSecure: false, acceptsTextMutation: nil))
+        XCTAssertFalse(P.multiSegmentTextTargetAllowed(
+            elementPresent: true, role: nil, isSecure: false, acceptsTextMutation: nil))
+        XCTAssertFalse(P.multiSegmentTextTargetAllowed(
+            elementPresent: false, role: "AXTextField", isSecure: false, acceptsTextMutation: true))
+        XCTAssertFalse(P.multiSegmentTextTargetAllowed(
+            elementPresent: true, role: "AXTextField", isSecure: true, acceptsTextMutation: true))
+        XCTAssertFalse(P.multiSegmentTextTargetAllowed(
+            elementPresent: true, role: "AXSecureTextField", isSecure: false, acceptsTextMutation: true))
+    }
+
+    func testMultiSegmentAbortsImmediatelyOnAppSwitch() throws {
+        let harness = try InjectionHarness()
+        prepareSecondField(harness)
+        harness.onPostedKey = { h, code in
+            if code == kVK_Tab {
+                // Simulate user switching to another application right as Tab fires.
+                h.frontmostPID = InjectionHarness.hostPID + 42
+                h.page.focused = h.elsewhere
+            }
+        }
+
+        let outcome = runFormFill(harness, trigger: ";switch")
+
+        XCTAssertEqual(outcome, .failedSilent)
+        XCTAssertEqual(harness.page.value(of: harness.field), "Jane")
+        XCTAssertEqual(harness.page.value(of: harness.elsewhere), "", "Second segment must not be delivered after app switch")
+    }
+
+    // MARK: - Bounds and secrets
+
+    func testTheKeySegmentLimitIsThirtyTwo() {
+        let atLimit = Array(repeating: ExpansionSegment.key("tab"), count: 32)
+        let overLimit = atLimit + [.key("tab")]
+        XCTAssertFalse(TextInjectionPipeline.exceedsKeySegmentLimit(segments: atLimit, trailingKeys: []))
+        XCTAssertTrue(TextInjectionPipeline.exceedsKeySegmentLimit(segments: overLimit, trailingKeys: []))
+        XCTAssertTrue(TextInjectionPipeline.exceedsKeySegmentLimit(
+            segments: [.text("a")], trailingKeys: Array(repeating: "enter", count: 33)
+        ))
+    }
+
+    /// Over the limit, nothing is touched: the trigger stays, no key goes out, no paste.
+    func testAnExpansionOverTheKeyLimitIsRefusedBeforeAnyMutation() throws {
+        let harness = try InjectionHarness()
+        harness.seedUserClipboard("keep")
+        prepareSecondField(harness)
+        var segments: [ExpansionSegment] = [.text("A")]
+        for _ in 0..<33 { segments += [.key("tab"), .text("B")] }
+
+        let outcome = runFormFill(harness, trigger: ";many", segments: segments)
+
+        guard case .refused = outcome else { return XCTFail("expected a refusal, got \(String(describing: outcome))") }
+        XCTAssertEqual(harness.backspaces, 0, "the trigger is left in place")
+        XCTAssertEqual(harness.page.value(of: harness.field), ";many")
+        XCTAssertFalse(harness.log.contains(.key(kVK_Tab)))
+        XCTAssertEqual(harness.chords, 0)
+    }
+
+    /// A secret is never typed segment by segment.
+    func testASecretWithAnInlineKeyIsRefusedBeforeAnyMutation() throws {
+        let harness = try InjectionHarness()
+        harness.seedUserClipboard("keep")
+        prepareSecondField(harness)
+
+        let outcome = runFormFill(harness, trigger: ";sec", isSecret: true)
+
+        XCTAssertEqual(outcome, .refused(PermissionCoordinator.sanitizedRefusalReason(
+            TextInjectionPipeline.inlineKeyRefusalMessage,
+            path: InjectRefusalKind.inlineKeyRefusalPath
+        )))
+        XCTAssertEqual(harness.backspaces, 0)
+        XCTAssertEqual(harness.chords, 0)
+        XCTAssertFalse(harness.log.contains(.key(kVK_Tab)))
+        XCTAssertEqual(harness.board.string(forType: .string), "keep")
+    }
+
+    /// The secure paste path (Inline Search, palette, hotkeys) never runs inline keys: it pastes
+    /// with Secure Input allowed, so a key between two pieces could move a password.
+    func testTheSecureClipboardPastePathRefusesInlineKeys() throws {
         let harness = try InjectionHarness()
         let userClipboard = "secure-original-clipboard"
         harness.seedUserClipboard(userClipboard)
         harness.seed("")
-
-        let field2Key = harness.page.key(harness.elsewhere)
-        harness.page.values[field2Key] = ""
-        harness.page.selections[field2Key] = NSRange(location: 0, length: 0)
-
-        harness.onPostedKey = { h, code in
-            if code == kVK_Tab {
-                h.page.focused = h.elsewhere
-            }
-        }
+        prepareSecondField(harness)
 
         var outcome: PermissionCoordinator.InjectOutcome?
         var finished = false
@@ -393,67 +522,68 @@ final class OrderedSegmentPipelineTests: XCTestCase {
                 finished = true
             }
         )
+        harness.pump(in: self, timeout: 10, "secure multi-segment refusal") { finished }
 
-        harness.pump(in: self, timeout: 10, "secure multi-segment expansion") { finished }
-
-        XCTAssertEqual(outcome, .succeeded)
-        XCTAssertEqual(harness.page.value(of: harness.field), "Jane")
-        XCTAssertEqual(harness.page.value(of: harness.elsewhere), "Doe")
-
-        harness.pump(in: self, timeout: 5, "secure clipboard restoration") {
-            harness.board.string(forType: .string) == userClipboard
-        }
+        XCTAssertEqual(outcome, .refused(PermissionCoordinator.sanitizedRefusalReason(
+            TextInjectionPipeline.inlineKeyRefusalMessage,
+            path: InjectRefusalKind.inlineKeyRefusalPath
+        )))
+        XCTAssertEqual(harness.chords, 0)
+        XCTAssertFalse(harness.log.contains(.key(kVK_Tab)))
+        XCTAssertEqual(harness.page.value(of: harness.field), "")
         XCTAssertEqual(harness.board.string(forType: .string), userClipboard)
     }
 
-    func testMultiSegmentAbortsImmediatelyOnAppSwitch() throws {
-        let harness = try InjectionHarness()
-        harness.seed(";switch")
+    // MARK: - PostPasteActionCoordinator owns "keys after an unconfirmed segment"
 
-        let field2Key = harness.page.key(harness.elsewhere)
-        harness.page.values[field2Key] = ""
-        harness.page.selections[field2Key] = NSRange(location: 0, length: 0)
+    func testTheCoordinatorStopsAnUnconfirmedSegmentUnlessTheAppAllowsTrailingKeys() throws {
+        let (dir, store) = try makeTempPolicyStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var scheduled: [TimeInterval] = []
+        let coordinator = PostPasteActionCoordinator(
+            timing: InjectTimingStore(),
+            policyStore: store,
+            schedule: { delay, work in scheduled.append(delay); work() },
+            legacyActionsAfterUnverifiedPasteOverride: { nil }
+        )
 
-        harness.onPostedKey = { h, code in
-            if code == kVK_Tab {
-                // Simulate user switching to another application right as Tab fires.
-                h.frontmostPID = InjectionHarness.hostPID + 42
-                h.page.focused = h.elsewhere
-            }
+        for mode in [PostPasteActionMode.disabled, .cursorOnly] {
+            store.setPolicy(AppInjectionPolicy(postPasteActions: mode), for: "com.example.app")
+            var result: String?
+            coordinator.continueAfterUnverifiedSegment(
+                bundleID: "com.example.app",
+                canContinue: { true },
+                proceed: { result = "proceed" },
+                stop: { result = "stop" }
+            )
+            XCTAssertEqual(result, "stop", "\(mode) must not press a key after an unconfirmed segment")
         }
+        XCTAssertTrue(scheduled.isEmpty, "a refused continuation does not wait")
 
-        let snippet = SnippetModel(
-            title: "Switch Guard",
-            triggerKeyword: ";switch",
-            replacementText: "Jane%key:tab%Doe"
+        store.setPolicy(AppInjectionPolicy(postPasteActions: .cursorAndTrailingKeys), for: "com.example.app")
+        var allowed: String?
+        coordinator.continueAfterUnverifiedSegment(
+            bundleID: "com.example.app",
+            canContinue: { true },
+            proceed: { allowed = "proceed" },
+            stop: { allowed = "stop" }
         )
-        var outcome: PermissionCoordinator.InjectOutcome?
-        var finished = false
-        harness.pipeline.inject(
-            snippet: snippet,
-            triggerLength: 7,
-            swallowed: .notSwallowed,
-            erasePlan: ErasePlan(text: ";switch"),
-            preResolvedText: "JaneDoe",
-            preResolvedSegments: [.text("Jane"), .key("tab"), .text("Doe")],
-            trailingKeys: ["tab"],
-            targetFocus: .resolved(harness.field),
-            completion: {
-                outcome = $0
-                finished = true
-            }
+        XCTAssertEqual(allowed, "proceed")
+        XCTAssertEqual(scheduled.count, 1, "the key waits the host settle delay first")
+
+        var recheck: String?
+        coordinator.continueAfterUnverifiedSegment(
+            bundleID: "com.example.app",
+            canContinue: { false },
+            proceed: { recheck = "proceed" },
+            stop: { recheck = "stop" }
         )
-
-        harness.pump(in: self, timeout: 10, "app-switch abort") { finished }
-
-        XCTAssertEqual(outcome, .failedSilent)
-        XCTAssertEqual(harness.page.value(of: harness.field), "Jane")
-        XCTAssertEqual(harness.page.value(of: harness.elsewhere), "", "Second segment must not be delivered after app switch")
+        XCTAssertEqual(recheck, "stop", "the continuation is re-checked after the settle delay")
     }
 
     // MARK: - 10. TEImporter unsupported %key: diagnostic
 
-    func testTEImporterEmitsDiagnosticOnlyForUnsupportedKeyMacros() throws {
+    func testTEImporterFlagsChordsAndUnknownKeysAsUnsupported() throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("TEImporterKeyMacroTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -461,7 +591,8 @@ final class OrderedSegmentPipelineTests: XCTestCase {
 
         let plist: [String: Any] = [
             "name": "Key Macro Group",
-            "snippetsTE2": [
+            "uuidString": UUID().uuidString,
+            "snippetPlists": [
                 [
                     "uuidString": UUID().uuidString,
                     "abbreviation": ";supported",
@@ -481,6 +612,16 @@ final class OrderedSegmentPipelineTests: XCTestCase {
                     "abbreviationMode": 0,
                     "creationDate": Date(),
                     "modificationDate": Date()
+                ],
+                [
+                    "uuidString": UUID().uuidString,
+                    "abbreviation": ";quit",
+                    "plainText": "bye%key:cmd-q%",
+                    "label": "Chord",
+                    "snippetType": 0,
+                    "abbreviationMode": 0,
+                    "creationDate": Date(),
+                    "modificationDate": Date()
                 ]
             ]
         ]
@@ -489,16 +630,20 @@ final class OrderedSegmentPipelineTests: XCTestCase {
 
         let result = try TEImporter.importFolder(dir)
 
+        XCTAssertEqual(result.snippetCount, 3)
+        // Supported keys are never "unsupported"; the inline ones still carry the secure-paste
+        // warning, because Inline Search and the palette refuse inline keys.
         let supportedDiags = result.diagnostics.filter { $0.trigger == ";supported" }
-        XCTAssertTrue(supportedDiags.isEmpty, "Supported %key: macros should emit zero warnings")
+        XCTAssertEqual(supportedDiags.map(\.reason), [.inlineKeyMacro])
 
-        let unknownDiags = result.diagnostics.filter { $0.trigger == ";unknown" }
-        XCTAssertTrue(unknownDiags.contains {
-            $0.severity == .downgraded && $0.reason == .unsupportedKeyMacro
-        })
+        for trigger in [";unknown", ";quit"] {
+            XCTAssertTrue(result.diagnostics.contains {
+                $0.trigger == trigger && $0.severity == .downgraded && $0.reason == .unsupportedKeyMacro
+            }, "\(trigger) must be flagged unsupported")
+        }
     }
 
-    // MARK: - 11. PaletteMacros exposes expanded inline keys
+    // MARK: - 11. PaletteMacros exposes the supported inline keys
 
     func testPaletteMacrosExposesSupportedInlineKeyEntries() {
         let keyEntries = PaletteMacroTable.all.filter { $0.category == .keys }

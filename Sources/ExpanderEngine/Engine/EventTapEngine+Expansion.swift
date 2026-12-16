@@ -841,6 +841,19 @@ extension EventTapEngine {
             )
             return
         }
+        // A secret is never typed segment by segment: a Tab between two pieces could land the
+        // password in whatever field takes focus. Ordinary snippets run their inline keys in order.
+        if resolved.hasInlineKey, snippet.isSecret {
+            refuseAfterSwallow(
+                reason: TextInjectionPipeline.inlineKeyRefusalMessage,
+                drop: .inlineKeyRefused,
+                erasePlan: erasePlan,
+                swallowed: swallowed,
+                refusePath: InjectRefusalKind.inlineKeyRefusalPath,
+                trace: trace
+            )
+            return
+        }
         if case .abort = inputClock.decide(quiescence) {
             refuseAfterSwallow(
                 reason: "User input after arm — expand aborted",

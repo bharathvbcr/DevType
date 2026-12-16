@@ -391,6 +391,16 @@ extension AppDelegate {
             ToastPanel.show(failure.message, symbol: "exclamationmark.triangle.fill", preempt: true)
             return
         }
+        // Inline Search delivers through the secure clipboard paste, which never runs inline keys
+        // (the pipeline refuses them there too): say so before the source app is reactivated.
+        if resolved.hasInlineKey {
+            ToastPanel.show(
+                TextInjectionPipeline.inlineKeyRefusalMessage,
+                symbol: "exclamationmark.triangle.fill",
+                preempt: true
+            )
+            return
+        }
         if !authorizeSearchExpansionDelivery(for: snippet, sourceApp: sourceApp) {
             return
         }

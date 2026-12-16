@@ -64,11 +64,14 @@ final class SourceContractTests: XCTestCase {
             inject.contains("insertionPointFollowsExpectedText: context.eraseCaretVouched"),
             "The last gate before backspaces must honour the caller's caret vouch, not assume it"
         )
-        XCTAssertEqual(inject.components(separatedBy: "canProceed: canProceed").count - 1, 2,
-                       "Both image and text erases must keep the live input/focus guard")
+        // Three erase sites: image, text, and the ordered multi-segment run (#177). Every guard
+        // below is counted once per site, so a new site that drops one fails here.
+        XCTAssertEqual(inject.components(separatedBy: "eraser.performGuardedErase(").count - 1, 3)
+        XCTAssertEqual(inject.components(separatedBy: "canProceed: canProceed").count - 1, 3,
+                       "Image, text and multi-segment erases must keep the live input/focus guard")
         XCTAssertEqual(
-            inject.components(separatedBy: "postingContinue: postingContinue").count - 1, 2,
-            "Both image and text HID posts must use the during-erase continue closure"
+            inject.components(separatedBy: "postingContinue: postingContinue").count - 1, 3,
+            "Image, text and multi-segment HID posts must use the during-erase continue closure"
         )
         let continueClosure = try XCTUnwrap(inject.range(of: "let postingContinue: () -> Bool = {"))
         let imageBranch = try XCTUnwrap(inject.range(of: "if context.snippet.isImageSnippet"))
@@ -94,10 +97,10 @@ final class SourceContractTests: XCTestCase {
         )
         XCTAssertTrue(closure.contains("continuation: .duringErase"))
         XCTAssertEqual(
-            inject.components(separatedBy: "path: \"eraseIncomplete\"").count - 1, 2,
+            inject.components(separatedBy: "path: \"eraseIncomplete\"").count - 1, 3,
             "A short HID post must be a distinct refuse from a field mismatch"
         )
-        XCTAssertEqual(inject.components(separatedBy: "allowKeyReplay: canProceedAfterMutation()").count - 1, 2)
+        XCTAssertEqual(inject.components(separatedBy: "allowKeyReplay: canProceedAfterMutation()").count - 1, 3)
         XCTAssertTrue(inject.contains("if allowKeyReplay, swallowed.mustReinjectOnRefuse"))
         let eraser = try source("Sources/ExpanderEngine/Engine/EraseExecutor.swift")
         let finish = try XCTUnwrap(eraser.range(of: "func finishGuardedErase("))
@@ -132,8 +135,8 @@ final class SourceContractTests: XCTestCase {
         )
         XCTAssertEqual(
             pipeline.components(separatedBy: "elementAfterContinue:").count - 1,
-            2,
-            "both erases must read the element again after a continue-check that may have adopted one"
+            3,
+            "every erase (image, text, multi-segment) must read the element again after a continue-check that may have adopted one"
         )
         XCTAssertTrue(
             pipeline.contains("replacesSelection: replacingSelection != nil"),

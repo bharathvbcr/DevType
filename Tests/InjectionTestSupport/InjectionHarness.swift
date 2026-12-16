@@ -395,6 +395,13 @@ final class InjectionHarness {
             return harness.page.focused
         }
         environment.focusedRole = { element in box.harness?.page.roles[box.harness?.page.key(element) ?? ""] }
+        // A scripted element is a password field when its role says so; settability is "AX did not
+        // answer", so the role decides whether a multi-segment target is an editable text element.
+        environment.focusedElementSecure = { element in
+            guard let harness = box.harness else { return true }
+            return AXContextChecker.secureFieldRoles.contains(harness.page.roles[harness.page.key(element)] ?? "")
+        }
+        environment.acceptsTextMutation = { _ in nil }
         environment.imeMarkedText = { _ in false }
         environment.shellLikeContext = { _ in false }
         environment.expandGate = { canUseAX, _, focus in
