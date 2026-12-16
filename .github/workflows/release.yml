@@ -37,8 +37,9 @@ jobs:
 
   # Release-mode resource soak and live whisper-server profiling requires a registered
   # [self-hosted, macOS, ARM64, devtype-gui-bench] runner with whisper-cpp and the
-  # verified tiny.en GGML model installed. Tagged releases fail closed if this gate
-  # skips or fails.
+  # verified tiny.en GGML model installed. Until RESOURCE_SOAK_RUNNER is 'true' the job is
+  # skipped and the release publishes without resource-soak-report.json (publish-release.sh
+  # treats that asset as optional). Once enabled, a failed soak blocks the release.
   resource-soak:
     if: github.ref_type == 'tag' && vars.RESOURCE_SOAK_RUNNER == 'true'
     uses: ./.github/workflows/resource-soak.yml
@@ -78,16 +79,17 @@ jobs:
       attestations: write
     # Every step below assumes a strict tag ref (release name, notes file,
     # version assertion); a manual dispatch from a branch must skip instead of
-    # publishing a garbage-named release. Both ci and resource-soak must succeed
-    # (a skipped or failed soak gate blocks release publication). always() lets
-    # an unregistered optional baseline-benchmark or ai-eval skip through while
-    # still blocking if either runs and fails.
+    # publishing a garbage-named release. always() lets a skipped (runner not
+    # registered) baseline-benchmark, resource-soak or ai-eval through; ci must succeed,
+    # and any of the three that ran must have succeeded. resource-soak stays
+    # success-or-skipped while it is gated on vars.RESOURCE_SOAK_RUNNER, or every tag
+    # release would block on a runner that is not registered.
     if: >-
       always() &&
       github.ref_type == 'tag' &&
       needs.ci.result == 'success' &&
       (needs.baseline-benchmark.result == 'success' || needs.baseline-benchmark.result == 'skipped') &&
-      needs.resource-soak.result == 'success' &&
+      (needs.resource-soak.result == 'success' || needs.resource-soak.result == 'skipped') &&
       (needs.ai-eval.result == 'success' || needs.ai-eval.result == 'skipped')
     runs-on: macos-26
     timeout-minutes: 45

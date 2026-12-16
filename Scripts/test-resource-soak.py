@@ -259,7 +259,7 @@ class ResourceSoakWorkflowContractTests(unittest.TestCase):
         self.assertIn("--enforce-baselines", soak_yml)
         self.assertRegex(soak_yml, r"actions/upload-artifact@[0-9a-f]{40} # v7\.")
 
-    def test_release_workflow_fails_closed_on_resource_soak(self) -> None:
+    def test_release_workflow_blocks_on_a_failed_soak_but_lets_an_unregistered_runner_skip(self) -> None:
         release_yml = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
         self.assertIn("vars.RESOURCE_SOAK_RUNNER == 'true'", release_yml)
         soak_caller = release_yml.split("\n  resource-soak:\n", 1)[1].split("\n  ai-eval:\n", 1)[0]
@@ -267,8 +267,12 @@ class ResourceSoakWorkflowContractTests(unittest.TestCase):
         self.assertIn("require_whisper: true", soak_caller)
         release_job = release_yml.split("\n  release:\n", 1)[1]
         self.assertIn("needs: [ci, baseline-benchmark, resource-soak, ai-eval]", release_job)
-        self.assertIn("needs.resource-soak.result == 'success'", release_job)
-        self.assertNotIn("needs.resource-soak.result == 'skipped'", release_job)
+        # The soak job is gated on vars.RESOURCE_SOAK_RUNNER, so requiring 'success' alone
+        # would block every tag release while no soak runner is registered.
+        self.assertIn(
+            "(needs.resource-soak.result == 'success' || needs.resource-soak.result == 'skipped')",
+            release_job,
+        )
         self.assertIn("dist/resource-soak-report.json", release_job)
 
     def test_resource_metrics_enforces_baselines_and_supports_workflow_call(self) -> None:
@@ -286,7 +290,10 @@ class ResourceSoakWorkflowContractTests(unittest.TestCase):
         self.assertNotIn("resource-soak.yml", ci_yml)
         self.assertIn("resource-metrics-filter:", ci_yml)
         self.assertIn("uses: ./.github/workflows/resource-metrics.yml", ci_yml)
-        self.assertIn("enforce_baselines: true", ci_yml)
+        # Advisory from CI until hosted trend artifacts back the tightened ceilings.
+        resource_metrics_caller = ci_yml.split("\n  resource-metrics:\n", 1)[1]
+        self.assertIn("enforce_baselines: false", resource_metrics_caller)
+        self.assertNotIn("enforce_baselines: true", resource_metrics_caller)
         self.assertIn("Sources/*|Tests/*|ResourceMetrics.xctestplan|Scripts/run-resource-metrics.sh|Scripts/extract-xctmetrics.py", ci_yml)
 
     def test_baseline_includes_calibration_metadata(self) -> None:

@@ -289,7 +289,10 @@ jobs:
         )
       )
     uses: ./.github/workflows/resource-metrics.yml
+    # Advisory from CI: a reusable-workflow caller job cannot carry continue-on-error, so
+    # CI asks resource-metrics.yml not to enforce the tightened ceilings until macos-14
+    # trend artifacts back them. The weekly schedule and manual dispatch still enforce.
     with:
-      enforce_baselines: true
+      enforce_baselines: false
     permissions:
       contents: read
