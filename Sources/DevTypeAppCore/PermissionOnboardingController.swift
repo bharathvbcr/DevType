@@ -1427,7 +1427,7 @@ final class PermissionOnboardingController: NSViewController, NSTextFieldDelegat
         skippedInputMonitoringAutomatically = false
         step = Self.nextActionableStep(after: .inputMonitoring, snapshot: snapshot)
         lastObservedSnapshot = snapshot
-        clearDragCompanionTracking()
+        presentationCoordinator.dismissImmediately()
         transientHint = nil
         render()
         PermissionCoordinator.shared.refresh()

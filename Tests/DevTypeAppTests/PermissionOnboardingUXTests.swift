@@ -1370,6 +1370,9 @@ final class PermissionOnboardingUXTests: XCTestCase {
         XCTAssertFalse(controller.isObservingSystemSettingsActivationForTesting)
         XCTAssertFalse(companion.isVisible)
         XCTAssertTrue(controller.limitedModeBannerForTesting.isHidden)
+        guard case .idle = controller.presentationCoordinatorForTesting.state else {
+            return XCTFail("bypassing Input Monitoring must reset the shared presentation coordinator to idle")
+        }
     }
 
     func testFinishingOnboardingPersistsAcceptedPosture() throws {
