@@ -32,7 +32,7 @@ class AccessibleWindowController: NSWindowController {
     /// Falls back to the first eligible view in the active loop.
     var preferredInitialFocusView: NSView? { nil }
 
-    /// Whether `showWindow(_:)` should automatically assign initial focus.
+    /// Whether `orderFrontAndFocus(context:)` should automatically assign initial focus.
     var automaticallyFocusesOnShow: Bool { true }
 
     /// Set when `focusManager` repaired focus during the current rebuild.
@@ -66,8 +66,14 @@ class AccessibleWindowController: NSWindowController {
         rebuildKeyViewLoop()
     }
 
-    override func showWindow(_ sender: Any?) {
-        super.showWindow(sender)
+    /// Orders the window front through `WindowOrdering` (the ObjC `@catch` trampoline), then
+    /// rebuilds the key-view loop and assigns initial focus.
+    ///
+    /// `NSWindowController`'s own show entry point orders the window from the Swift caller, so
+    /// an exception raised while ordering would abort before any ObjC catch runs; subclasses
+    /// show through this method instead of overriding that one.
+    func orderFrontAndFocus(context: String) {
+        WindowOrdering.makeKeyAndOrderFront(window, context: context)
         rebuildKeyViewLoop()
         if automaticallyFocusesOnShow {
             focusInitialControl()
