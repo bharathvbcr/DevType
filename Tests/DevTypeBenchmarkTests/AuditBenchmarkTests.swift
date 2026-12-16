@@ -571,8 +571,11 @@ final class AuditBenchmarkTests: XCTestCase {
                 isCaseSensitive: false,
                 requireWordBoundary: false,
                 includeApps: [targetBundle],
-                includeExecPatterns: ["/Applications/ScopedApp.app/*"],
-                excludeExecPatterns: ["*/MacOS/ScopedApp"]
+                // Executable-path scopes are regular expressions (ScopePatternMatcher compiles
+                // them with LinearRegex), not globs: a glob-style "*/MacOS/ScopedApp" fails to
+                // compile, is dropped, and leaves this snippet unexcluded.
+                includeExecPatterns: [#"^/Applications/ScopedApp\.app/"#],
+                excludeExecPatterns: [#"/MacOS/ScopedApp$"#]
             ),
             SnippetModel(
                 title: "Scoped active non-matching trigger",
@@ -583,7 +586,7 @@ final class AuditBenchmarkTests: XCTestCase {
                 includeApps: [targetBundle],
                 includeWindowTitles: ["*DevType*"],
                 includeWindowTitleRegexes: [#"PR #\d+"#],
-                includeExecPatterns: ["/Applications/ScopedApp.app/Contents/MacOS/*"]
+                includeExecPatterns: [#"^/Applications/ScopedApp\.app/Contents/MacOS/"#]
             )
         ]
         engine.snippets = scopedSnippets
