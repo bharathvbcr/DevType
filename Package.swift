@@ -57,7 +57,8 @@ let package = Package(
                 .linkedFramework("ApplicationServices"),
                 .linkedFramework("Carbon"),
                 .linkedFramework("Metal"),
-                .linkedFramework("Security")
+                .linkedFramework("Security"),
+                .linkedLibrary("sqlite3")
             ]
         ),
         // ObjC-only: the `@try/@catch` trampoline Swift cannot express. See
@@ -74,6 +75,9 @@ let package = Package(
         .target(
             name: "DevTypeAppCore",
             dependencies: ["ExpanderEngine", "DevTypeSafety"],
+            resources: [
+                .process("Resources")
+            ],
             linkerSettings: [
                 .linkedFramework("AppKit"),
                 .linkedFramework("AVFoundation"),

@@ -76,9 +76,13 @@ public struct SpeechMacroRenderer: Sendable {
         }
         let labels = labelsProvider()
 
-        // Bracket-match `%fillpart...%` ... `%fillpartend%` pairs in one linear pass.
+        // Bracket-match `%fillpart...%` ... `%fillpartend%` and `%fillcond...%` ... `%fillcondend%`
+        // pairs in one linear pass.
         var endsByStart: [Int: Int] = [:]
         var openStarts: [Int] = []
+        var condEndsByStart: [Int: Int] = [:]
+        var openCondStarts: [Int] = []
+        var firstBranchByCondStart: [Int: String] = [:]
         for (index, token) in tokens.enumerated() {
             switch token {
             case .fillPartStart:
@@ -86,6 +90,16 @@ public struct SpeechMacroRenderer: Sendable {
             case .fillPartEnd:
                 if let start = openStarts.popLast() {
                     endsByStart[start] = index
+                }
+            case .fillCondStart:
+                openCondStarts.append(index)
+            case .fillBranch(let name):
+                if let start = openCondStarts.last, firstBranchByCondStart[start] == nil, !name.isEmpty {
+                    firstBranchByCondStart[start] = name
+                }
+            case .fillCondEnd:
+                if let start = openCondStarts.popLast() {
+                    condEndsByStart[start] = index
                 }
             case .text, .fillText, .fillArea, .fillPopup, .snippet, .clipboard,
                  .key, .cursor, .date, .uuid, .random, .counter, .caseStart, .caseEnd,
@@ -97,9 +111,68 @@ public struct SpeechMacroRenderer: Sendable {
         var document = MacroDocument()
         var i = 0
         var caseStack: [(transform: TextCaseTransform, start: Int)] = []
+        var condStack: [(selectedBranch: String, branchActive: Bool)] = []
 
         while i < tokens.count, document.failure == nil {
             let token = tokens[i]
+            switch token {
+            case .fillCondStart(_, let options, let defaultValue):
+                let parentActive = condStack.last?.branchActive ?? true
+                if !parentActive {
+                    if let end = condEndsByStart[i] {
+                        i = end + 1
+                    } else {
+                        i = tokens.count
+                    }
+                    continue
+                }
+                let selected = !defaultValue.isEmpty
+                    ? defaultValue
+                    : (options.first ?? firstBranchByCondStart[i] ?? "")
+                condStack.append((selectedBranch: selected, branchActive: false))
+                i += 1
+                continue
+
+            case .fillBranch(let name):
+                if !condStack.isEmpty {
+                    let idx = condStack.count - 1
+                    let parentActive = idx == 0 ? true : condStack[idx - 1].branchActive
+                    condStack[idx].branchActive = parentActive && name == condStack[idx].selectedBranch
+                }
+                i += 1
+                continue
+
+            case .fillCondEnd:
+                _ = condStack.popLast()
+                i += 1
+                continue
+
+            case .fillPartStart(_, let defaultOn):
+                let parentActive = condStack.last?.branchActive ?? true
+                if !parentActive || !defaultOn {
+                    if let end = endsByStart[i] {
+                        i = end + 1
+                    } else {
+                        i = tokens.count
+                    }
+                    continue
+                }
+                i += 1
+                continue
+
+            case .fillPartEnd:
+                i += 1
+                continue
+
+            default:
+                break
+            }
+
+            guard condStack.last?.branchActive ?? true else {
+                i += 1
+                continue
+            }
+
             switch token {
             case .text(let s):
                 document.append(s)
@@ -116,19 +189,7 @@ public struct SpeechMacroRenderer: Sendable {
                     document.append(name, literal: true)
                 }
 
-            case .fillPartStart(_, let defaultOn):
-                if !defaultOn {
-                    if let end = endsByStart[i] {
-                        i = end + 1
-                    } else {
-                        i = tokens.count
-                    }
-                    continue
-                }
-                i += 1
-                continue
-
-            case .fillPartEnd:
+            case .fillPartStart, .fillPartEnd, .fillCondStart, .fillBranch, .fillCondEnd:
                 break
 
             case .snippet(let abbreviation):

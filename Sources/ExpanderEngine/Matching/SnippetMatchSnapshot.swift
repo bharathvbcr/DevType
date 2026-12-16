@@ -38,6 +38,10 @@ public final class SnippetMatchSnapshot {
         return urlScopedBrowsers.contains(browser)
     }
 
+    /// Precompiled `LinearRegex` window-title and exec-path scope rules keyed by snippet ID.
+    /// Compiled once per snapshot so the `CGEventTap` keystroke path never compiles regexes.
+    public let compiledScopeRules: [UUID: CompiledScopeRules]
+
     /// `frontmostBundleID` is read when a nested reference resolves, not when this snapshot is
     /// built. App scope must not be baked in: one snapshot serves every frontmost app. The
     /// default leaves the bundle unknown.
@@ -47,9 +51,18 @@ public final class SnippetMatchSnapshot {
         frontmostBundleID: @escaping () -> String? = { nil }
     ) {
         self.snippets = snippets
-        let parameterized = ParameterizedTriggerMatcher(snippets: snippets)
+        let compiledScopes = CompiledScopeRules.buildTable(for: snippets)
+        self.compiledScopeRules = compiledScopes
+        let parameterized = ParameterizedTriggerMatcher(
+            snippets: snippets,
+            compiledScopeRules: compiledScopes
+        )
         self.parameterizedMatcher = parameterized
-        self.matcher = AbbreviationMatcher(snippets: snippets, parameterizedMatcher: parameterized)
+        self.matcher = AbbreviationMatcher(
+            snippets: snippets,
+            parameterizedMatcher: parameterized,
+            compiledScopeRules: compiledScopes
+        )
         self.prefixIndex = TriggerPrefixIndex(snippets: snippets)
         self.nestedResolver = NestedSnippetResolver(
             snippets: snippets,

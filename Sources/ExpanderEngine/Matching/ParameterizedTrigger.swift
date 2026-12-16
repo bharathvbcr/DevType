@@ -268,13 +268,18 @@ public struct ParameterizedTriggerMatcher {
     public let parameterizedTriggersOverBudget: [String]
 
     private let bucketsByTwoCharPrefix: [TwoCharKey: [CompiledTrigger]]
+    private let compiledScopeRules: [UUID: CompiledScopeRules]
     private let hasCustomDelimiterSets: Bool
     public let count: Int
     public var isEmpty: Bool { count == 0 }
 
     public static let empty = ParameterizedTriggerMatcher(snippets: [])
 
-    public init(snippets: [SnippetModel]) {
+    public init(
+        snippets: [SnippetModel],
+        compiledScopeRules: [UUID: CompiledScopeRules]? = nil
+    ) {
+        self.compiledScopeRules = compiledScopeRules ?? CompiledScopeRules.buildTable(for: snippets)
         var buckets: [TwoCharKey: [CompiledTrigger]] = [:]
         var hasCustomDelimiters = false
         var total = 0
@@ -387,7 +392,10 @@ public struct ParameterizedTriggerMatcher {
 
                 if leftBoundaryOK {
                     for compiled in candidates {
-                        guard compiled.snippet.appliesTo(context: scopeContext) else { continue }
+                        guard compiled.snippet.appliesTo(
+                            context: scopeContext,
+                            compiledScope: compiledScopeRules[compiled.snippet.id]
+                        ) else { continue }
                         guard Self.isDelimiter(trailingChar, for: compiled) else { continue }
                         if let captured = Self.evaluate(compiled, in: chars, start: start, end: abbrevEnd) {
                             let matchedText = String(chars[start..<abbrevEnd])

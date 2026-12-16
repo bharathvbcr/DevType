@@ -75,39 +75,19 @@ extension SnippetEditorController {
 
     /// Read-only styled text view pinned over the composer scroll area when `Preview` is active.
     func makeMarkdownPreviewScroll() -> NSScrollView {
-        let scroll = NSScrollView()
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.borderType = .noBorder
-        scroll.drawsBackground = false
+        let (scroll, _) = FormMultilineTextView.makeScrollableEditor(
+            textView: markdownPreviewView,
+            accessibilityLabel: loc.s("ax.editor.markdownPreview"),
+            initialText: "",
+            isEditable: false,
+            isRichText: true,
+            fontStyle: .callout,
+            textContainerInset: NSSize(width: 6, height: 6),
+            initialContainerWidth: 400,
+            delegate: self
+        )
         scroll.isHidden = true
-
-        markdownPreviewView.isRichText = true
-        markdownPreviewView.isEditable = false
-        markdownPreviewView.isSelectable = true
-        markdownPreviewView.delegate = self
         markdownPreviewView.drawsBackground = false
-        markdownPreviewView.backgroundColor = .clear
-        markdownPreviewView.textColor = DevTypeTheme.textPrimary
-        markdownPreviewView.dtBindFont(style: .callout)
-        markdownPreviewView.textContainerInset = NSSize(width: 6, height: 6)
-        markdownPreviewView.minSize = NSSize(width: 0, height: 0)
-        markdownPreviewView.maxSize = NSSize(
-            width: CGFloat.greatestFiniteMagnitude,
-            height: CGFloat.greatestFiniteMagnitude
-        )
-        markdownPreviewView.isVerticallyResizable = true
-        markdownPreviewView.isHorizontallyResizable = false
-        markdownPreviewView.autoresizingMask = [.width]
-        markdownPreviewView.textContainer?.containerSize = NSSize(
-            width: 400,
-            height: CGFloat.greatestFiniteMagnitude
-        )
-        markdownPreviewView.textContainer?.widthTracksTextView = true
-        markdownPreviewView.setAccessibilityLabel(loc.s("ax.editor.markdownPreview"))
-
-        scroll.documentView = markdownPreviewView
         return scroll
     }
 

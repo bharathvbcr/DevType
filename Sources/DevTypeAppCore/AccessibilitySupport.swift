@@ -1,5 +1,6 @@
 import AppKit
 import ExpanderEngine
+import ObjectiveC
 
 // MARK: - §5.1 / §5.2 — DevType's own accessibility surface
 //
@@ -254,13 +255,31 @@ enum EngineDisplayStatusKind {
     case needsPermissions
     case tapFailed
     case paused
+    case muted
     case secure
     case active
 }
 
 // MARK: - View labelling helper
 
+private var dtNonInteractiveRowAccessibilityKey: UInt8 = 0
+
 extension NSView {
+    /// Marks a view (such as a decorative `NSControl`) as intentionally non-interactive when
+    /// collapsed inside a composite row via `RowAccessibilityDescriptor`.
+    func dtMarkNonInteractiveForRowAccessibility(_ nonInteractive: Bool = true) {
+        objc_setAssociatedObject(
+            self,
+            &dtNonInteractiveRowAccessibilityKey,
+            nonInteractive ? NSNumber(value: true) : nil,
+            .OBJC_ASSOCIATION_RETAIN_NONATOMIC
+        )
+    }
+
+    var dtIsMarkedNonInteractiveForRowAccessibility: Bool {
+        (objc_getAssociatedObject(self, &dtNonInteractiveRowAccessibilityKey) as? NSNumber)?.boolValue ?? false
+    }
+
     /// §5.1: labels a custom composite view for VoiceOver in one call.
     ///
     /// Custom row views (`SearchHitCellView`, `SnippetRowView`, `GroupRowView`) are
@@ -275,17 +294,26 @@ extension NSView {
         help: String? = nil,
         isElement: Bool = true
     ) {
-        setAccessibilityElement(isElement)
+        dtSetAccessibilityElement(isElement)
         if let role { setAccessibilityRole(role) }
         if let label { setAccessibilityLabel(label) }
         if let value { setAccessibilityValue(value) }
         if let help { setAccessibilityHelp(help) }
     }
 
+    /// Sets accessibility-element status on the object that carries the semantics. An NSControl is
+    /// a proxy for its cell in the accessibility hierarchy, and setting the flag on the control
+    /// alone leaves the cell exposed (and an opted-in control's cell hidden), so a control gets the
+    /// flag on both.
+    func dtSetAccessibilityElement(_ isElement: Bool) {
+        setAccessibilityElement(isElement)
+        (self as? NSControl)?.cell?.setAccessibilityElement(isElement)
+    }
+
     /// Hides every descendant from AX so the container speaks as a single unit.
     func dtHideSubviewsFromAccessibility() {
         for subview in subviews {
-            subview.setAccessibilityElement(false)
+            subview.dtSetAccessibilityElement(false)
             subview.dtHideSubviewsFromAccessibility()
         }
     }
@@ -309,7 +337,7 @@ protocol AccessibleRadioChoiceControl: NSView {
 
 extension AccessibleRadioChoiceControl {
     func configureRadioChoiceAccessibility(label: String, isSelected: Bool = false) {
-        setAccessibilityElement(true)
+        dtSetAccessibilityElement(true)
         setAccessibilityRole(.radioButton)
         setAccessibilityLabel(label)
         updateRadioChoiceAccessibilitySelection(isSelected)
@@ -334,6 +362,53 @@ struct RowAccessibilityDescriptor {
     let help: String?
     let isEnabled: Bool?
     let interactiveChildren: [NSView]
+    let allowsHiddenInteractiveControls: Bool
+
+    #if DEBUG
+    /// Internal test hook invoked instead of `assertionFailure` when set, allowing unit tests
+    /// to verify that `apply(to:)` detects omitted interactive `NSControl` descendants.
+    static var debugAuditFailureHandlerForTesting: ((String) -> Void)?
+
+    /// Returns enabled interactive `NSControl` descendants of `view` that were collapsed
+    /// without being listed in `interactiveChildren` or explicitly marked non-interactive.
+    static func auditMissingInteractiveControls(
+        in view: NSView,
+        interactiveChildren: [NSView]
+    ) -> [NSControl] {
+        let allowedIDs = Set(interactiveChildren.map(ObjectIdentifier.init))
+        var missing: [NSControl] = []
+
+        func visit(_ subviews: [NSView]) {
+            for subview in subviews {
+                if allowedIDs.contains(ObjectIdentifier(subview)) {
+                    continue
+                }
+                if subview.isHidden || subview.dtIsMarkedNonInteractiveForRowAccessibility {
+                    continue
+                }
+                if let control = subview as? NSControl, isInteractiveControl(control) {
+                    missing.append(control)
+                    continue
+                }
+                visit(subview.subviews)
+            }
+        }
+
+        visit(view.subviews)
+        return missing
+    }
+
+    private static func isInteractiveControl(_ control: NSControl) -> Bool {
+        guard control.isEnabled else { return false }
+        if let textField = control as? NSTextField {
+            return textField.isEditable
+        }
+        if let imageView = control as? NSImageView {
+            return imageView.isEditable
+        }
+        return true
+    }
+    #endif
 
     init(
         role: NSAccessibility.Role = .row,
@@ -341,7 +416,8 @@ struct RowAccessibilityDescriptor {
         value: String? = nil,
         help: String? = nil,
         isEnabled: Bool? = nil,
-        interactiveChildren: [NSView] = []
+        interactiveChildren: [NSView] = [],
+        allowsHiddenInteractiveControls: Bool = false
     ) {
         self.role = role
         self.label = label
@@ -349,6 +425,7 @@ struct RowAccessibilityDescriptor {
         self.help = help
         self.isEnabled = isEnabled
         self.interactiveChildren = interactiveChildren
+        self.allowsHiddenInteractiveControls = allowsHiddenInteractiveControls
     }
 
     func apply(to view: NSView) {
@@ -372,10 +449,30 @@ struct RowAccessibilityDescriptor {
             view.setAccessibilityChildren(nil)
         } else {
             for child in interactiveChildren {
-                child.setAccessibilityElement(true)
+                child.dtSetAccessibilityElement(true)
             }
             view.setAccessibilityChildren(interactiveChildren)
         }
+
+        #if DEBUG
+        if !allowsHiddenInteractiveControls {
+            let missing = Self.auditMissingInteractiveControls(
+                in: view,
+                interactiveChildren: interactiveChildren
+            )
+            if !missing.isEmpty {
+                let controlNames = missing
+                    .map { String(describing: type(of: $0)) }
+                    .joined(separator: ", ")
+                let message = "RowAccessibilityDescriptor hid enabled interactive control(s) [\(controlNames)] inside \(type(of: view)) without listing them in interactiveChildren."
+                if let handler = Self.debugAuditFailureHandlerForTesting {
+                    handler(message)
+                } else {
+                    assertionFailure(message)
+                }
+            }
+        }
+        #endif
     }
 }
 

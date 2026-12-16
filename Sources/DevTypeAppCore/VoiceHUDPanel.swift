@@ -37,9 +37,12 @@ public final class VoiceHUDPanel: NSPanel {
     private let fluidWaveView = FluidWaveVisualizerView()
     private let micImageView: NSImageView
     private let stateLabel: NSTextField
+    private let voiceNameLabel: NSTextField
     private let modeBadgeView: PillBadgeView
     private let timerLabel: NSTextField
     private let transcriptLabel: NSTextField
+    private let speakingScrollView: NSScrollView
+    private let speakingTextView: NonFocusableSpeakingTextView
     private let keyViewLoopCoordinator = KeyViewLoopCoordinator()
     private enum AnnouncedState: Equatable {
         case listening
@@ -56,6 +59,7 @@ public final class VoiceHUDPanel: NSPanel {
     private let announcer: (String, NSAccessibilityPriorityLevel, Bool, Bool) -> Void
     private let frontmostApplicationProvider: () -> NSRunningApplication?
     private let appActivator: (NSRunningApplication) -> Void
+    private let isEscapeTapAvailableProvider: () -> Bool
     private var lastAnnouncedState: AnnouncedState?
     private var isExplicitFocusActive = false
     private var isTerminalState = false
@@ -63,6 +67,11 @@ public final class VoiceHUDPanel: NSPanel {
     /// Full user-authored/result text. The label is only a bounded visual preview and may
     /// truncate or render a diff, so user actions must never read their payload back from it.
     private var canonicalTranscript = ""
+    private var loadedSpeakingText: String?
+    private var lastHighlightedRange: NSRange?
+    private(set) var keyViewLoopUpdateCountForTesting = 0
+    private(set) var scheduledResizeCountForTesting = 0
+    private(set) var speakingTextLoadCountForTesting = 0
     private var dismissWorkItem: DispatchWorkItem?
     private var dismissGeneration: UInt64 = 0
     /// Non-nil only while the HUD represents a terminal state eligible for auto-dismiss.
@@ -184,6 +193,9 @@ public final class VoiceHUDPanel: NSPanel {
         },
         appActivator: @escaping (NSRunningApplication) -> Void = {
             $0.activate()
+        },
+        isEscapeTapAvailableProvider: @escaping () -> Bool = {
+            EventTapEngine.shared.isTapRunning
         }
     ) {
         let loc = LocalizationManager.shared
@@ -191,6 +203,7 @@ public final class VoiceHUDPanel: NSPanel {
         self.announcer = announcer
         self.frontmostApplicationProvider = frontmostApplicationProvider
         self.appActivator = appActivator
+        self.isEscapeTapAvailableProvider = isEscapeTapAvailableProvider
         self.stateLabel = DevTypeTheme.makeLabel(
             loc.s("voice.hud.status.listening"),
             style: .caption2,
@@ -199,6 +212,17 @@ public final class VoiceHUDPanel: NSPanel {
         )
         self.stateLabel.maximumNumberOfLines = 1
         self.stateLabel.cell?.lineBreakMode = .byTruncatingTail
+
+        self.voiceNameLabel = DevTypeTheme.makeLabel(
+            "",
+            style: .micro,
+            weight: .medium,
+            color: DevTypeTheme.textTertiary
+        )
+        self.voiceNameLabel.maximumNumberOfLines = 1
+        self.voiceNameLabel.cell?.lineBreakMode = .byTruncatingTail
+        self.voiceNameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        self.voiceNameLabel.isHidden = true
 
         self.modeBadgeView = PillBadgeView(
             text: loc.s("voice.hud.mode.handsFree"),
@@ -228,6 +252,8 @@ public final class VoiceHUDPanel: NSPanel {
         self.transcriptLabel.maximumNumberOfLines = 5
         self.transcriptLabel.cell?.wraps = true
         self.transcriptLabel.cell?.lineBreakMode = .byWordWrapping
+        self.speakingScrollView = NSScrollView()
+        self.speakingTextView = NonFocusableSpeakingTextView()
         self.blobContainer = LiquidGlassBlobHUDView()
 
         let micIcon = DevTypeTheme.tintedSymbol(
@@ -239,7 +265,7 @@ public final class VoiceHUDPanel: NSPanel {
         self.micImageView = NSImageView(image: micIcon ?? NSImage())
         self.micImageView.translatesAutoresizingMaskIntoConstraints = false
         self.micImageView.setContentHuggingPriority(.required, for: .horizontal)
-        self.micImageView.setAccessibilityElement(false)
+        self.micImageView.dtSetAccessibilityElement(false)
 
         super.init(
             contentRect: NSRect(x: 0, y: 0, width: Self.baseWidth, height: Self.baseHeight),
@@ -335,6 +361,7 @@ public final class VoiceHUDPanel: NSPanel {
 
         headerStack.addArrangedSubview(micImageView)
         headerStack.addArrangedSubview(stateLabel)
+        headerStack.addArrangedSubview(voiceNameLabel)
         headerStack.addArrangedSubview(modeBadgeView)
         headerStack.addArrangedSubview(timerLabel)
         headerStack.addArrangedSubview(spacer)
@@ -351,12 +378,50 @@ public final class VoiceHUDPanel: NSPanel {
         transcriptLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
         transcriptLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
+        speakingScrollView.translatesAutoresizingMaskIntoConstraints = false
+        speakingScrollView.borderType = .noBorder
+        speakingScrollView.drawsBackground = false
+        speakingScrollView.backgroundColor = .clear
+        speakingScrollView.contentView.drawsBackground = false
+        speakingScrollView.hasVerticalScroller = true
+        speakingScrollView.hasHorizontalScroller = false
+        speakingScrollView.autohidesScrollers = true
+        speakingScrollView.scrollerStyle = .overlay
+        speakingScrollView.isHidden = true
+        speakingScrollView.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        speakingScrollView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        speakingScrollView.setContentHuggingPriority(.defaultLow, for: .vertical)
+        speakingScrollView.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+
+        speakingTextView.isEditable = false
+        speakingTextView.isSelectable = false
+        speakingTextView.isRichText = true
+        speakingTextView.drawsBackground = false
+        speakingTextView.backgroundColor = .clear
+        speakingTextView.textContainerInset = NSSize(width: 0, height: 1)
+        speakingTextView.minSize = .zero
+        speakingTextView.maxSize = NSSize(
+            width: CGFloat.greatestFiniteMagnitude,
+            height: CGFloat.greatestFiniteMagnitude
+        )
+        speakingTextView.isVerticallyResizable = true
+        speakingTextView.isHorizontallyResizable = false
+        speakingTextView.autoresizingMask = [.width]
+        speakingTextView.textContainer?.lineFragmentPadding = 0
+        speakingTextView.textContainer?.widthTracksTextView = true
+        speakingTextView.textContainer?.containerSize = NSSize(
+            width: Self.maxWidth - 32,
+            height: CGFloat.greatestFiniteMagnitude
+        )
+        speakingScrollView.documentView = speakingTextView
+
         fluidWaveView.translatesAutoresizingMaskIntoConstraints = false
         fluidWaveView.widthAnchor.constraint(equalToConstant: 38).isActive = true
         fluidWaveView.heightAnchor.constraint(equalToConstant: 14).isActive = true
 
         rootStack.addArrangedSubview(headerStack)
         rootStack.addArrangedSubview(transcriptLabel)
+        rootStack.addArrangedSubview(speakingScrollView)
 
         NSLayoutConstraint.activate([
             rootStack.topAnchor.constraint(equalTo: blobContainer.contentHost.topAnchor, constant: 10),
@@ -364,7 +429,8 @@ public final class VoiceHUDPanel: NSPanel {
             rootStack.trailingAnchor.constraint(equalTo: blobContainer.contentHost.trailingAnchor, constant: -16),
             rootStack.bottomAnchor.constraint(equalTo: blobContainer.contentHost.bottomAnchor, constant: -10),
             headerStack.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
-            transcriptLabel.widthAnchor.constraint(equalTo: rootStack.widthAnchor)
+            transcriptLabel.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
+            speakingScrollView.widthAnchor.constraint(equalTo: rootStack.widthAnchor)
         ])
 
         updateKeyViewLoop()
@@ -438,7 +504,7 @@ public final class VoiceHUDPanel: NSPanel {
         )
         container.identifier = NSUserInterfaceItemIdentifier("voice.hud.escHint")
         container.translatesAutoresizingMaskIntoConstraints = false
-        container.setAccessibilityElement(false)
+        container.dtSetAccessibilityElement(false)
 
         let label = DevTypeTheme.makeLabel(
             text,
@@ -448,7 +514,7 @@ public final class VoiceHUDPanel: NSPanel {
             color: DevTypeTheme.textTertiary
         )
         label.translatesAutoresizingMaskIntoConstraints = false
-        label.setAccessibilityElement(false)
+        label.dtSetAccessibilityElement(false)
         container.addSubview(label)
         NSLayoutConstraint.activate([
             label.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 5),
@@ -470,6 +536,7 @@ public final class VoiceHUDPanel: NSPanel {
         guard isVisible else { return false }
         capturePriorFrontmostApplicationIfNeeded()
         isExplicitFocusActive = true
+        refreshSpeakingEscHintIfNeeded()
         cancelAutoDismiss()
         updateKeyViewLoop()
         // Explicit keyboard focus is the one time the HUD takes key (PR #272). Order it front and
@@ -486,6 +553,7 @@ public final class VoiceHUDPanel: NSPanel {
     public override func becomeKey() {
         capturePriorFrontmostApplicationIfNeeded()
         super.becomeKey()
+        refreshSpeakingEscHintIfNeeded()
         cancelAutoDismiss()
         updateKeyViewLoop()
         if firstResponder == nil || firstResponder === self, let initial = initialFirstResponder {
@@ -496,6 +564,7 @@ public final class VoiceHUDPanel: NSPanel {
     public override func resignKey() {
         super.resignKey()
         isExplicitFocusActive = false
+        refreshSpeakingEscHintIfNeeded()
         // Key moved away from the HUD. If the user has since switched to another app, the
         // captured app is no longer the one to give focus back to: forget it so hide()/close()
         // cannot pull the user back out of the app they chose.
@@ -511,6 +580,10 @@ public final class VoiceHUDPanel: NSPanel {
     public override func cancelOperation(_ sender: Any?) {
         if let existing = recoveryPopoverController, existing.isShown {
             existing.close()
+            return
+        }
+        if isSpeakingMode {
+            cancelRecording()
             return
         }
         releaseKeyFocusAndRestorePriorApp()
@@ -532,6 +605,7 @@ public final class VoiceHUDPanel: NSPanel {
 
     private func releaseKeyFocusAndRestorePriorApp() {
         isExplicitFocusActive = false
+        refreshSpeakingEscHintIfNeeded()
         if isKeyWindow {
             resignKey()
         }
@@ -553,6 +627,7 @@ public final class VoiceHUDPanel: NSPanel {
     }
 
     private func updateKeyViewLoop() {
+        keyViewLoopUpdateCountForTesting += 1
         let preferred: NSView? = !recoverBtn.isHidden ? recoverBtn : nil
         keyViewLoopCoordinator.update(
             sections: [[recoverBtn, lockBtn, copyBtn, compactBtn, pinBtn, pauseBtn, cancelBtn]],
@@ -587,7 +662,7 @@ public final class VoiceHUDPanel: NSPanel {
 
     @objc private func toggleCompact() {
         isCompactMode.toggle()
-        transcriptLabel.isHidden = isCompactMode
+        updateTranscriptSurfaceVisibility()
         compactBtn.image = DevTypeTheme.tintedSymbol(
             isCompactMode ? "rectangle.expand.vertical" : "rectangle.compress.vertical",
             size: 11,
@@ -601,7 +676,8 @@ public final class VoiceHUDPanel: NSPanel {
         compactBtn.setAccessibilityLabel(actionTitle)
         compactBtn.setAccessibilityValue(isCompactMode ? 1 : 0)
         postAnnouncement(actionTitle, priority: .medium, allowDuringVoiceCapture: true)
-        scheduleSize(forText: isCompactMode ? "" : transcriptLabel.stringValue)
+        let activeText = isSpeakingMode ? canonicalTranscript : transcriptLabel.stringValue
+        scheduleSize(forText: isCompactMode ? "" : activeText)
     }
 
     @objc private func copyTranscript() {
@@ -776,6 +852,7 @@ public final class VoiceHUDPanel: NSPanel {
             closeRecoveryPopover()
             configureHeaderAction(nil, localization: loc)
             isSpeakingMode = false
+            clearSpeakingPresentation()
             DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
             canonicalTranscript = ""
             currentModelName = modelName
@@ -801,6 +878,7 @@ public final class VoiceHUDPanel: NSPanel {
             closeRecoveryPopover()
             configureHeaderAction(nil, localization: loc)
             isSpeakingMode = false
+            clearSpeakingPresentation()
             DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
             canonicalTranscript = transcript
             currentModelName = modelName
@@ -825,6 +903,7 @@ public final class VoiceHUDPanel: NSPanel {
             closeRecoveryPopover()
             configureHeaderAction(nil, localization: loc)
             isSpeakingMode = false
+            clearSpeakingPresentation()
             DevTypeAccessibility.isVoiceCaptureActive = false
             DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
             currentModelName = modelName
@@ -844,13 +923,14 @@ public final class VoiceHUDPanel: NSPanel {
         case .speaking(let text, let progress, let isPaused, let voiceName):
             isTerminalState = false
             isSpeakingMode = true
+            updateTranscriptSurfaceVisibility()
             DevTypeAccessibility.isVoiceCaptureActive = false
             DevTypeAccessibility.setSpeechPlaybackActive(!isPaused, source: Self.accessibilityPlaybackSource)
             closeRecoveryPopover()
             configureHeaderAction(nil, localization: loc)
-            applyModePresentation(isCaptureActive: false, showEscHint: true)
+            applyModePresentation(isCaptureActive: false, showEscHint: shouldShowSpeakingEscHint())
             canonicalTranscript = text
-            currentModelName = voiceName
+            updateVoiceNameLabel(voiceName)
             stopTimer()
             let statusText = loc.s(isPaused ? "voice.hud.status.paused" : "voice.hud.status.speaking")
             let statusColor = isPaused ? DevTypeTheme.textSecondary : DevTypeTheme.accent
@@ -858,13 +938,15 @@ public final class VoiceHUDPanel: NSPanel {
             updateStatus(statusText, color: statusColor, symbol: symbolName)
             updatePauseButton(isSpeaking: true, isPaused: isPaused, loc: loc)
             updateCancelButton(isSpeaking: true, loc: loc)
-            transcriptLabel.attributedStringValue = Self.highlightedSpokenText(text, progress: progress)
+            loadSpeakingTextIfNeeded(text)
+            fluidWaveView.isHidden = false
             fluidWaveView.isTranscribing = false
             updateAudioLevel(isPaused ? 0 : 0.35)
             blobContainer.setActive(!isPaused)
             scheduleSize(forText: isCompactMode ? "" : text)
             updateAccessibility(status: stateLabel.stringValue, transcript: text)
             showOnScreen()
+            applySpeakingHighlight(progress: progress)
             if isPaused {
                 announceIfChanged(.paused, message: statusText, priority: .medium)
             } else {
@@ -881,6 +963,7 @@ public final class VoiceHUDPanel: NSPanel {
             closeRecoveryPopover()
             configureHeaderAction(nil, localization: loc)
             isSpeakingMode = false
+            clearSpeakingPresentation()
             DevTypeAccessibility.isVoiceCaptureActive = false
             DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
             canonicalTranscript = text
@@ -939,6 +1022,7 @@ public final class VoiceHUDPanel: NSPanel {
             )
             applyModePresentation(isCaptureActive: false, showEscHint: false)
             isSpeakingMode = false
+            clearSpeakingPresentation()
             DevTypeAccessibility.isVoiceCaptureActive = false
             DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
             stopTimer()
@@ -974,7 +1058,6 @@ public final class VoiceHUDPanel: NSPanel {
         activeAction = action
         guard let action else {
             recoverBtn.isHidden = true
-            updateKeyViewLoop()
             return
         }
         let title: String
@@ -988,7 +1071,6 @@ public final class VoiceHUDPanel: NSPanel {
         recoverBtn.toolTip = title
         recoverBtn.setAccessibilityLabel(title)
         recoverBtn.isHidden = false
-        updateKeyViewLoop()
     }
 
     private func updateStatus(_ text: String, color: NSColor, symbol: String = "mic.fill") {
@@ -1022,24 +1104,174 @@ public final class VoiceHUDPanel: NSPanel {
         cancelBtn.setAccessibilityLabel(title)
     }
 
-    private static func highlightedSpokenText(
-        _ text: String,
-        progress: SpeechSynthesisProgress
-    ) -> NSAttributedString {
-        let baseAttrs: [NSAttributedString.Key: Any] = [
+    /// Updates the active word highlight and auto-scrolls the speaking text view during
+    /// steady-state playback without rebuilding the attributed string, key-view loop, or
+    /// scheduling HUD frame resizes.
+    public func updateSpeakingProgress(_ progress: SpeechSynthesisProgress) {
+        guard isSpeakingMode else { return }
+        applySpeakingHighlight(progress: progress)
+    }
+
+    func isShowingSpeakingUtterance(_ text: String) -> Bool {
+        isSpeakingMode && !isSpeechPaused && loadedSpeakingText == text && isVisible
+    }
+
+    private func shouldShowSpeakingEscHint() -> Bool {
+        isEscapeTapAvailableProvider() || isKeyWindow || isExplicitFocusActive
+    }
+
+    private func refreshSpeakingEscHintIfNeeded() {
+        guard isSpeakingMode else { return }
+        escHintBadge.isHidden = !shouldShowSpeakingEscHint()
+    }
+
+    private func updateTranscriptSurfaceVisibility() {
+        transcriptLabel.isHidden = isCompactMode || isSpeakingMode
+        speakingScrollView.isHidden = isCompactMode || !isSpeakingMode
+    }
+
+    private func updateVoiceNameLabel(_ voiceName: String) {
+        let trimmed = voiceName.trimmingCharacters(in: .whitespacesAndNewlines)
+        voiceNameLabel.stringValue = trimmed
+        voiceNameLabel.isHidden = trimmed.isEmpty
+    }
+
+    private func clearSpeakingPresentation() {
+        voiceNameLabel.stringValue = ""
+        voiceNameLabel.isHidden = true
+        loadedSpeakingText = nil
+        lastHighlightedRange = nil
+        if let textStorage = speakingTextView.textStorage, textStorage.length > 0 {
+            textStorage.beginEditing()
+            textStorage.setAttributedString(NSAttributedString())
+            textStorage.endEditing()
+        }
+        updateTranscriptSurfaceVisibility()
+    }
+
+    private func loadSpeakingTextIfNeeded(_ text: String) {
+        guard loadedSpeakingText != text else { return }
+        let baseAttrs = Self.speakingBaseAttributes()
+        if let textStorage = speakingTextView.textStorage {
+            textStorage.beginEditing()
+            textStorage.setAttributedString(NSAttributedString(string: text, attributes: baseAttrs))
+            textStorage.endEditing()
+        }
+        loadedSpeakingText = text
+        lastHighlightedRange = nil
+        speakingTextLoadCountForTesting += 1
+        speakingScrollView.contentView.scroll(to: .zero)
+        speakingScrollView.reflectScrolledClipView(speakingScrollView.contentView)
+    }
+
+    private func applySpeakingHighlight(progress: SpeechSynthesisProgress) {
+        guard let textStorage = speakingTextView.textStorage else { return }
+        let nsLength = textStorage.length
+        let newRange = Self.validHighlightRange(progress.nsRange, length: nsLength)
+
+        if lastHighlightedRange != newRange {
+            let baseAttrs = Self.speakingBaseAttributes()
+            let highlightAttrs = Self.speakingHighlightAttributes()
+
+            textStorage.beginEditing()
+            if let previous = lastHighlightedRange,
+               let validPrevious = Self.validHighlightRange(previous, length: nsLength) {
+                textStorage.setAttributes(baseAttrs, range: validPrevious)
+            }
+            if let newRange {
+                textStorage.addAttributes(highlightAttrs, range: newRange)
+            }
+            textStorage.endEditing()
+
+            lastHighlightedRange = newRange
+        }
+
+        if let newRange {
+            scrollSpeakingRangeIntoViewIfNeeded(newRange)
+        }
+    }
+
+    private func scrollSpeakingRangeIntoViewIfNeeded(_ range: NSRange) {
+        guard !isCompactMode,
+              let layoutManager = speakingTextView.layoutManager,
+              let textContainer = speakingTextView.textContainer else {
+            return
+        }
+
+        contentView?.layoutSubtreeIfNeeded()
+
+        let containerWidth = speakingScrollView.contentSize.width
+        if containerWidth > 0, abs(speakingTextView.frame.width - containerWidth) > 0.5 {
+            speakingTextView.setFrameSize(NSSize(width: containerWidth, height: speakingTextView.frame.height))
+            textContainer.containerSize = NSSize(width: containerWidth, height: .greatestFiniteMagnitude)
+        }
+
+        layoutManager.ensureLayout(for: textContainer)
+        let glyphRange = layoutManager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+        guard glyphRange.length > 0 else { return }
+
+        let usedRect = layoutManager.usedRect(for: textContainer)
+        let requiredHeight = max(
+            speakingScrollView.contentSize.height,
+            ceil(usedRect.height + speakingTextView.textContainerInset.height * 2)
+        )
+        if speakingTextView.frame.height < requiredHeight {
+            speakingTextView.setFrameSize(NSSize(width: speakingTextView.frame.width, height: requiredHeight))
+        }
+
+        var targetRect = layoutManager.boundingRect(forGlyphRange: glyphRange, in: textContainer)
+        targetRect.origin.x += speakingTextView.textContainerOrigin.x
+        targetRect.origin.y += speakingTextView.textContainerOrigin.y
+
+        let visibleRect = speakingScrollView.documentVisibleRect
+        guard visibleRect.height > 0 else { return }
+
+        if visibleRect.contains(targetRect) {
+            return
+        }
+
+        let maxOriginY = max(0, speakingTextView.bounds.height - visibleRect.height)
+        let centeredY = targetRect.midY - (visibleRect.height / 2)
+        let clampedY = min(max(0, centeredY), maxOriginY)
+        let newOrigin = NSPoint(x: 0, y: clampedY)
+
+        if DevTypeAccessibility.reduceMotion {
+            speakingScrollView.contentView.scroll(to: newOrigin)
+            speakingScrollView.reflectScrolledClipView(speakingScrollView.contentView)
+        } else {
+            NSAnimationContext.runAnimationGroup({ context in
+                context.duration = 0.18
+                context.allowsImplicitAnimation = true
+                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                self.speakingScrollView.contentView.animator().setBoundsOrigin(newOrigin)
+            }, completionHandler: { [weak self] in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.speakingScrollView.reflectScrolledClipView(self.speakingScrollView.contentView)
+                }
+            })
+        }
+    }
+
+    private static func validHighlightRange(_ range: NSRange, length: Int) -> NSRange? {
+        guard range.length > 0, range.location >= 0, range.location + range.length <= length else {
+            return nil
+        }
+        return range
+    }
+
+    private static func speakingBaseAttributes() -> [NSAttributedString.Key: Any] {
+        [
             .font: DevTypeTheme.font(.subheadline, .regular),
             .foregroundColor: DevTypeTheme.textPrimary
         ]
-        let attributed = NSMutableAttributedString(string: text, attributes: baseAttrs)
-        let nsLength = (text as NSString).length
-        let range = progress.nsRange
-        if range.length > 0, range.location >= 0, range.location + range.length <= nsLength {
-            attributed.addAttributes([
-                .font: DevTypeTheme.font(.subheadline, .semibold),
-                .foregroundColor: DevTypeTheme.accent
-            ], range: range)
-        }
-        return attributed
+    }
+
+    private static func speakingHighlightAttributes() -> [NSAttributedString.Key: Any] {
+        [
+            .font: DevTypeTheme.font(.subheadline, .semibold),
+            .foregroundColor: DevTypeTheme.accent
+        ]
     }
 
     private func updateAccessibility(status: String, transcript: String) {
@@ -1131,6 +1363,7 @@ public final class VoiceHUDPanel: NSPanel {
             pendingMeasureText = nil
         }
         isResizeScheduled = true
+        scheduledResizeCountForTesting += 1
         DispatchQueue.main.async { [weak self] in
             self?.flushPendingResize()
         }
@@ -1145,6 +1378,9 @@ public final class VoiceHUDPanel: NSPanel {
         guard let size = pendingTargetSize else { return }
         pendingTargetSize = nil
         applyFrame(size: size, animated: true)
+        if isSpeakingMode, let range = lastHighlightedRange {
+            scrollSpeakingRangeIntoViewIfNeeded(range)
+        }
     }
 
     private func applyFrame(size: CGSize, animated: Bool) {
@@ -1296,6 +1532,7 @@ public final class VoiceHUDPanel: NSPanel {
         isSpeakingMode = false
         isSpeechPaused = false
         pauseBtn.isHidden = true
+        clearSpeakingPresentation()
         canonicalTranscript = ""
         copyBtn.isEnabled = false
         transcriptLabel.setAccessibilityValue(nil)
@@ -1320,9 +1557,19 @@ public final class VoiceHUDPanel: NSPanel {
     var recoverButtonForTesting: NSButton { recoverBtn }
     var fluidWaveViewForTesting: NSView { fluidWaveView }
     var transcriptLabelForTesting: NSTextField { transcriptLabel }
+    var speakingScrollViewForTesting: NSScrollView { speakingScrollView }
+    var speakingTextViewForTesting: NSTextView { speakingTextView }
+    var voiceNameLabelForTesting: NSTextField { voiceNameLabel }
+    var stateLabelForTesting: NSTextField { stateLabel }
+    var currentModelNameForTesting: String { currentModelName }
     var keyViewLoopCoordinatorForTesting: KeyViewLoopCoordinator { keyViewLoopCoordinator }
     var priorFrontmostApplicationForTesting: NSRunningApplication? { priorFrontmostApplication }
     var hasScheduledAutoDismissForTesting: Bool { dismissWorkItem != nil }
+}
+
+/// Read-only, non-focusable text view used to render auto-scrolling spoken passages inside `VoiceHUDPanel`.
+private final class NonFocusableSpeakingTextView: NSTextView {
+    override var acceptsFirstResponder: Bool { false }
 }
 
 /// Compact amber pill button rendered inside the Voice HUD header for Recover / Details triggers.
@@ -1690,7 +1937,7 @@ final class FluidWaveVisualizerView: NSView, ThemeReactive {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
-        setAccessibilityElement(false)
+        dtSetAccessibilityElement(false)
         ThemeEngine.shared.register(self, applyImmediately: false)
     }
 

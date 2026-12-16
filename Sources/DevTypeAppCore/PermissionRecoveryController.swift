@@ -210,7 +210,7 @@ final class PermissionRecoveryController: NSViewController {
             logoSize: 40
         )
 
-        let tabs = NSSegmentedControl(
+        let tabs = DevTypeTheme.makeSegmentedControl(
             labels: [loc.s("recovery.tab.status"), loc.s("recovery.tab.diagnostics")],
             trackingMode: .selectOne,
             target: self,

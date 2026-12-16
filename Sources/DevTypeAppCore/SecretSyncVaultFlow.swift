@@ -76,6 +76,53 @@ enum SecretSyncVaultFlow {
         }
     }
 
+    /// Reconciles and pushes local secret changes for an already-unlocked `secrets.syncvault`
+    /// off the main thread. When the vault is no longer unlocked or present, completes without
+    /// prompting.
+    static func beginSyncNow(
+        in packageURL: URL,
+        from window: NSWindow?,
+        store: SnippetStore = .shared,
+        secretStore: SecretStore? = nil,
+        iterations: Int = SecretSyncVault.defaultIterations,
+        loc: LocalizationManager = .shared,
+        presentToast: @escaping (String, String) -> Void = { ToastPanel.show($0, symbol: $1) },
+        presentWarning: @escaping (String, String, NSWindow?) -> Void = { title, message, window in
+            DevTypeAlert.warn(title: title, message: message, window: window)
+        },
+        onCompleted: @escaping () -> Void
+    ) {
+        let resolvedSecretStore = secretStore ?? store.secretStore
+        DispatchQueue.global(qos: .userInitiated).async {
+            let outcome = Result<Bool, Error> {
+                try SecretSyncVault.pushLocalChangesIfUnlocked(
+                    in: packageURL,
+                    snippetStore: store,
+                    secretStore: resolvedSecretStore,
+                    iterations: iterations
+                )
+            }
+            DispatchQueue.main.async {
+                switch outcome {
+                case .success(let didSync):
+                    if didSync {
+                        presentToast(
+                            loc.s("secrets.syncVault.syncNow.toast"),
+                            "arrow.triangle.2.circlepath"
+                        )
+                    }
+                case .failure(let error):
+                    presentWarning(
+                        loc.s("secrets.syncVault.title"),
+                        errorMessage(for: error, loc: loc),
+                        window
+                    )
+                }
+                onCompleted()
+            }
+        }
+    }
+
     /// Disables encrypted secret sync by removing `secrets.syncvault` from `packageURL` after
     /// user confirmation. Local secrets remain untouched.
     static func beginDisable(

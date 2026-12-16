@@ -53,6 +53,7 @@ final class SnippetManagerViewController:
     NSOutlineViewDataSource,
     NSOutlineViewDelegate,
     NSMenuDelegate,
+    NSWindowDelegate,
     ThemeReactive {
     /// Tests point the manager at a temporary library. Production leaves this nil.
     static var libraryOverride: SnippetStore?
@@ -75,21 +76,26 @@ final class SnippetManagerViewController:
     var groupScroll = NSScrollView()
     var tableView = KeyCommandTableView()
     var scrollView = NSScrollView()
-    var filterField = NSSearchField()
+    var filterField = DevTypeTheme.makeSearchField()
     var searchFieldHandoff: SearchFieldTableHandoffDelegate?
     let listErgonomics = ManagerListErgonomics()
+    let focusManager = WindowFocusManager()
     var announcementCoordinator: VoiceOverAnnouncementCoordinator { listErgonomics.announcementCoordinator }
     var hasCompletedInitialLoad = false
     var pendingMutationSelectionClamp = false
     var keyLoopSecretsButton: NSView?
+    var keyLoopInspectorToggleButton: NSView?
     var keyLoopSettingsButton: NSView?
     var keyLoopAddGroupButton: NSView?
     private var addGroupCaptionButtonWidthConstraint: NSLayoutConstraint?
     private var addGroupCaptionButtonHeightConstraint: NSLayoutConstraint?
     var keyLoopNewGroupButton: NSView?
-    var keyLoopAddSnippetButton: NSView?
-    var keyLoopEditSnippetButton: NSView?
-    var keyLoopDeleteSnippetButton: NSView?
+    var keyLoopAddSnippetButton: SplitCapsuleButton?
+    var keyLoopEditSnippetButton: CapsuleButton?
+    var keyLoopDeleteSnippetButton: CapsuleButton?
+    var singleSelectionActionControls: [NSControl] {
+        [keyLoopEditSnippetButton, keyLoopDeleteSnippetButton].compactMap { $0 }
+    }
     var keyLoopStatsButton: NSView?
     var keyLoopUtilityOverflowButton: NSView?
     var keyLoopBulkSelectAllButton: NSView?
@@ -142,7 +148,7 @@ final class SnippetManagerViewController:
     // Density & Filter Chips
     var activeFilter: SnippetListFilter = .all
     var isCompactDensity: Bool = false
-    let densityControl = NSSegmentedControl()
+    let densityControl = DevTypeTheme.makeSegmentedControl()
     private let filterChipsStack = NSStackView()
     private let filterOverflow = NSScrollView()
     var filterChipButtons: [SnippetFilterChip: CapsuleButton] = [:]
@@ -154,8 +160,22 @@ final class SnippetManagerViewController:
     var utilityActionBar: NSStackView?
     weak var bulkOverflowButton: NSPopUpButton?
 
+    // Inline Inspector (third column)
+    let inspectorCard = GlassCardView(tint: DevTypeTheme.accent.withAlphaComponent(0.05))
+    lazy var inspectorController = SnippetInspectorPaneController(loc: loc)
+    var userWantsInspectorVisible: Bool
+    private(set) var isInspectorCurrentlyVisible = false
+    var inspectorToggleButton: GlassIconButton?
+    var listCardTrailingToMainConstraint: NSLayoutConstraint?
+    var listCardTrailingToInspectorConstraint: NSLayoutConstraint?
+    var inspectorWidthConstraint: NSLayoutConstraint?
+    var inspectorTrailingConstraint: NSLayoutConstraint?
+    var isRestoringSelectionForInspectorGuard = false
+    var lastCommittedTableSelection = IndexSet()
+    var lastCommittedSidebarSelection: SnippetManagerSidebarSelection = .allSnippets
+
     // §4.6: sorting + undo.
-    var sortPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    var sortPopup = DevTypeTheme.makePopUpButton()
     var sortMode: SnippetSortMode = {
         let raw = UserDefaults.standard.integer(forKey: SnippetSortMode.defaultsKey)
         return SnippetSortMode(rawValue: raw) ?? .manual
@@ -193,6 +213,8 @@ final class SnippetManagerViewController:
         self.snippetUndoManager = snippetUndoManager
         self.snippetUndoTarget = snippetUndoTarget
         self.hasResolvedInitialGroupSelection = restorationState != nil
+        self.userWantsInspectorVisible = restorationState?.isInspectorVisible
+            ?? SnippetInspectorLayoutPolicy.loadPersistedVisibility()
         super.init(nibName: nil, bundle: nil)
         snippetUndoTarget.owner = self
 
@@ -214,6 +236,7 @@ final class SnippetManagerViewController:
         snippetUndoManager = UndoManager()
         snippetUndoTarget = SnippetManagerUndoTarget()
         hasResolvedInitialGroupSelection = false
+        userWantsInspectorVisible = SnippetInspectorLayoutPolicy.loadPersistedVisibility()
         super.init(coder: coder)
         snippetUndoTarget.owner = self
     }
@@ -239,6 +262,19 @@ final class SnippetManagerViewController:
             }
             if KeyboardNavigation.isNewItemShortcut(event) {
                 self.addSnippet()
+                return true
+            }
+            let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            if flags == [.option, .command],
+               event.keyCode == UInt16(kVK_ANSI_I) || event.charactersIgnoringModifiers?.lowercased() == "i" {
+                self.toggleInspector()
+                return true
+            }
+            if flags == [.command],
+               event.keyCode == UInt16(kVK_ANSI_S) || event.charactersIgnoringModifiers?.lowercased() == "s",
+               self.isInspectorCurrentlyVisible,
+               self.inspectorController.hasUnsavedChanges {
+                self.inspectorController.saveTapped()
                 return true
             }
             return false
@@ -310,6 +346,16 @@ final class SnippetManagerViewController:
         secretsButton.toolTip = loc.s("manager.secrets.tooltip")
         secretsButton.setAccessibilityHelp(loc.s("manager.secrets.tooltip"))
 
+        let inspectorToggle = GlassIconButton(
+            symbol: "sidebar.right",
+            accessibilityLabel: loc.s("inspector.toggle"),
+            target: self,
+            action: #selector(toggleInspector)
+        )
+        inspectorToggle.identifier = NSUserInterfaceItemIdentifier("manager.inspectorToggleButton")
+        inspectorToggle.toolTip = loc.s("inspector.toggle")
+        inspectorToggleButton = inspectorToggle
+
         let settingsButton = GlassIconButton(
             symbol: "gearshape",
             accessibilityLabel: loc.s("manager.settings"),
@@ -318,6 +364,7 @@ final class SnippetManagerViewController:
         )
         settingsButton.toolTip = loc.s("manager.settings")
         keyLoopSecretsButton = secretsButton
+        keyLoopInspectorToggleButton = inspectorToggle
         keyLoopSettingsButton = settingsButton
 
         mainView.addSubview(logo)
@@ -327,6 +374,7 @@ final class SnippetManagerViewController:
         mainView.addSubview(sortPopup)
         mainView.addSubview(filterField)
         mainView.addSubview(secretsButton)
+        mainView.addSubview(inspectorToggle)
         mainView.addSubview(settingsButton)
 
         // MARK: Sidebar (groups) — glass card
@@ -353,7 +401,7 @@ final class SnippetManagerViewController:
         addGroupCaptionButton.imageScaling = .scaleProportionallyUpOrDown
         addGroupCaptionButton.imagePosition = .imageOnly
         addGroupCaptionButton.toolTip = loc.s("manager.group.add")
-        addGroupCaptionButton.setAccessibilityElement(true)
+        addGroupCaptionButton.dtSetAccessibilityElement(true)
         addGroupCaptionButton.setAccessibilityRole(.button)
         addGroupCaptionButton.setAccessibilityLabel(loc.s("manager.group.add"))
         addGroupCaptionButton.target = self
@@ -516,6 +564,36 @@ final class SnippetManagerViewController:
         emptyState.isHidden = true
         listContent.addSubview(emptyState)
         mainView.addSubview(listCard)
+
+        // MARK: Inline Inspector — collapsible third glass card
+        inspectorCard.identifier = NSUserInterfaceItemIdentifier("manager.inspectorCard")
+        inspectorCard.translatesAutoresizingMaskIntoConstraints = false
+        inspectorCard.isHidden = true
+        addChild(inspectorController)
+        let inspectorView = inspectorController.view
+        inspectorView.translatesAutoresizingMaskIntoConstraints = false
+        inspectorCard.contentView.addSubview(inspectorView)
+        mainView.addSubview(inspectorCard)
+
+        inspectorController.groupsProvider = { [weak self] in self?.groups ?? [] }
+        inspectorController.onRequestSave = { [weak self] original, updated, done in
+            self?.commitInlineInspectorEdit(original: original, updated: updated) { _ in
+                done?()
+            }
+        }
+        inspectorController.onRequestAdvancedEditor = { [weak self] snippet in
+            self?.openAdvancedEditorFromInspector(for: snippet)
+        }
+        inspectorController.onDraftStateChanged = { [weak self] in
+            self?.rebuildKeyViewLoop()
+        }
+
+        NSLayoutConstraint.activate([
+            inspectorView.topAnchor.constraint(equalTo: inspectorCard.contentView.topAnchor),
+            inspectorView.leadingAnchor.constraint(equalTo: inspectorCard.contentView.leadingAnchor),
+            inspectorView.trailingAnchor.constraint(equalTo: inspectorCard.contentView.trailingAnchor),
+            inspectorView.bottomAnchor.constraint(equalTo: inspectorCard.contentView.bottomAnchor)
+        ])
 
         NSLayoutConstraint.activate([
             filterOverflow.topAnchor.constraint(equalTo: listContent.topAnchor, constant: 8),
@@ -680,6 +758,15 @@ final class SnippetManagerViewController:
         let preferredFilterWidth = filterField.widthAnchor.constraint(equalToConstant: 200)
         preferredFilterWidth.priority = .defaultHigh
 
+        let listTrailingMain = listCard.trailingAnchor.constraint(equalTo: mainView.trailingAnchor, constant: -16)
+        let listTrailingInspector = listCard.trailingAnchor.constraint(equalTo: inspectorCard.leadingAnchor, constant: -12)
+        let inspectorWidth = inspectorCard.widthAnchor.constraint(equalToConstant: SnippetInspectorLayoutPolicy.inspectorWidth)
+        let inspectorTrailing = inspectorCard.trailingAnchor.constraint(equalTo: mainView.trailingAnchor, constant: -16)
+        listCardTrailingToMainConstraint = listTrailingMain
+        listCardTrailingToInspectorConstraint = listTrailingInspector
+        inspectorWidthConstraint = inspectorWidth
+        inspectorTrailingConstraint = inspectorTrailing
+
         NSLayoutConstraint.activate([
             logo.leadingAnchor.constraint(equalTo: mainView.leadingAnchor, constant: 20),
             logo.topAnchor.constraint(equalTo: mainView.topAnchor, constant: 40),
@@ -695,7 +782,10 @@ final class SnippetManagerViewController:
             settingsButton.trailingAnchor.constraint(equalTo: mainView.trailingAnchor, constant: -20),
             settingsButton.centerYAnchor.constraint(equalTo: logo.centerYAnchor),
 
-            secretsButton.trailingAnchor.constraint(equalTo: settingsButton.leadingAnchor, constant: -8),
+            inspectorToggle.trailingAnchor.constraint(equalTo: settingsButton.leadingAnchor, constant: -8),
+            inspectorToggle.centerYAnchor.constraint(equalTo: logo.centerYAnchor),
+
+            secretsButton.trailingAnchor.constraint(equalTo: inspectorToggle.leadingAnchor, constant: -8),
             secretsButton.centerYAnchor.constraint(equalTo: logo.centerYAnchor),
 
             filterField.trailingAnchor.constraint(equalTo: secretsButton.leadingAnchor, constant: -8),
@@ -717,8 +807,11 @@ final class SnippetManagerViewController:
 
             listCard.topAnchor.constraint(equalTo: sidebarCard.topAnchor),
             listCard.leadingAnchor.constraint(equalTo: sidebarCard.trailingAnchor, constant: 12),
-            listCard.trailingAnchor.constraint(equalTo: mainView.trailingAnchor, constant: -16),
+            listTrailingMain,
             listCard.bottomAnchor.constraint(equalTo: sidebarCard.bottomAnchor),
+
+            inspectorCard.topAnchor.constraint(equalTo: sidebarCard.topAnchor),
+            inspectorCard.bottomAnchor.constraint(equalTo: sidebarCard.bottomAnchor),
 
             primaryStack.leadingAnchor.constraint(equalTo: mainView.leadingAnchor, constant: 20),
             primaryStack.bottomAnchor.constraint(equalTo: mainView.bottomAnchor, constant: -16),
@@ -740,9 +833,21 @@ final class SnippetManagerViewController:
         )
         searchFieldHandoff = handoff
         filterField.delegate = handoff
-        rebuildKeyViewLoop()
+        mainView.onDidMoveToWindow = { [weak self] window in
+            guard let self else { return }
+            if let window {
+                self.attachFocusManager(to: window)
+            } else {
+                self.focusManager.detach()
+            }
+        }
+        listErgonomics.updateSelectionActionControls(
+            singleSelectionActionControls,
+            isEnabled: tableView.selectedRowIndexes.count == 1
+        )
 
         self.view = mainView
+        rebuildKeyViewLoop()
     }
 
     /// A compact pull-down preserves every secondary action without forcing translated
@@ -754,12 +859,11 @@ final class SnippetManagerViewController:
         symbol: String,
         actions: [(title: String, action: Selector)]
     ) -> NSPopUpButton {
-        let popup = NSPopUpButton(frame: .zero, pullsDown: true)
+        let popup = DevTypeTheme.makePopUpButton(pullsDown: true, style: .caption2, weight: .semibold)
         popup.identifier = NSUserInterfaceItemIdentifier(identifier)
         popup.translatesAutoresizingMaskIntoConstraints = false
         popup.controlSize = .small
         popup.bezelStyle = .rounded
-        popup.dtBindFont(style: .caption2, weight: .semibold)
         popup.addItem(withTitle: title)
         popup.item(at: 0)?.image = DevTypeTheme.tintedSymbol(
             symbol,
@@ -800,6 +904,7 @@ final class SnippetManagerViewController:
                       !path.isEmpty else { return }
                 SnippetThumbnailCache.shared.invalidate(path: path)
                 self.tableView.reloadData()
+                self.syncInspectorToSelection(reconcilingExternalReload: true)
             }
         }
         // §0.3: subscribe to library health so the banner reflects a blocked
@@ -811,6 +916,7 @@ final class SnippetManagerViewController:
             }
         }
         reloadGroups()
+        updateInspectorLayoutForCurrentWidth()
         hasCompletedInitialLoad = true
         restoreLocalizationStateWhenLaidOut()
         ThemeEngine.shared.register(self)
@@ -824,12 +930,54 @@ final class SnippetManagerViewController:
 
     override func viewWillAppear() {
         super.viewWillAppear()
+        if let window = view.window {
+            attachFocusManager(to: window)
+        }
         // §4.5: `incrementUsage` no longer fires store listeners, so the `×N`
         // column is refreshed on appearance rather than waiting for a push.
         applyFilterAndReloadTable()
     }
 
+    override func viewDidAppear() {
+        super.viewDidAppear()
+        if let window = view.window, window.delegate == nil {
+            window.delegate = self
+        }
+        updateInspectorLayoutForCurrentWidth()
+    }
+
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        updateInspectorLayoutForCurrentWidth()
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        updateInspectorLayoutForCurrentWidth()
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard inspectorController.hasUnsavedChanges else { return true }
+        if flushPendingInspectorEditIfValid() {
+            return true
+        }
+        confirmDiscardInvalidInspectorDraft(
+            onProceed: {
+                sender.close()
+            },
+            onCancel: {}
+        )
+        return false
+    }
+
+    func setInspectorVisibleState(_ visible: Bool) {
+        isInspectorCurrentlyVisible = visible
+    }
+
     deinit {
+        if let window = viewIfLoaded?.window, window.delegate === self {
+            window.delegate = nil
+        }
+        focusManager.detach()
         filterDebounce?.cancel()
         listErgonomics.resetAnnouncements()
         if let token = listenerToken {

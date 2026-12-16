@@ -295,4 +295,86 @@ final class ClipboardCopyUXTests: XCTestCase {
         XCTAssertEqual(resolve(ToastPanel.Tone.warning.accentColor), resolve(DevTypeTheme.statusOrange))
         XCTAssertEqual(resolve(ToastPanel.Tone.info.accentColor), resolve(DevTypeTheme.accent))
     }
+
+    func testToastPanelAnnouncementPriorityAndVoiceSpeechPlaybackGate() {
+        let previousObserver = DevTypeAccessibility.announcementObserverForTesting
+        let previousVoiceCapture = DevTypeAccessibility.isVoiceCaptureActive
+        defer {
+            DevTypeAccessibility.announcementObserverForTesting = previousObserver
+            DevTypeAccessibility.isVoiceCaptureActive = previousVoiceCapture
+            DevTypeAccessibility.setSpeechPlaybackActive(false, source: "ClipboardCopyUXTests")
+        }
+
+        var observed: [(message: String, priority: NSAccessibilityPriorityLevel)] = []
+        DevTypeAccessibility.announcementObserverForTesting = { message, priority in
+            observed.append((message, priority))
+        }
+        DevTypeAccessibility.isVoiceCaptureActive = true
+        DevTypeAccessibility.setSpeechPlaybackActive(true, source: "ClipboardCopyUXTests")
+
+        ToastPanel.dismiss()
+        ToastPanel.show("Routine info toast", tone: .info, preempt: false)
+        ToastPanel.show("Critical error toast", tone: .error, preempt: false)
+        ToastPanel.show("Preemptive warning toast", tone: .warning, preempt: true)
+
+        XCTAssertEqual(observed.count, 3)
+        XCTAssertEqual(observed[0].message, "Routine info toast")
+        XCTAssertEqual(observed[0].priority, .medium)
+        XCTAssertFalse(
+            DevTypeAccessibility.shouldPostAnnouncement(
+                observed[0].message,
+                priority: observed[0].priority,
+                isVoiceOverEnabled: true,
+                isVoiceCaptureActive: DevTypeAccessibility.isVoiceCaptureActive,
+                isSpeechPlaybackActive: DevTypeAccessibility.isSpeechPlaybackActive
+            )
+        )
+
+        XCTAssertEqual(observed[1].message, "Critical error toast")
+        XCTAssertEqual(observed[1].priority, .high)
+        XCTAssertTrue(
+            DevTypeAccessibility.shouldPostAnnouncement(
+                observed[1].message,
+                priority: observed[1].priority,
+                isVoiceOverEnabled: true,
+                isVoiceCaptureActive: true,
+                isSpeechPlaybackActive: false
+            )
+        )
+        XCTAssertTrue(
+            DevTypeAccessibility.shouldPostAnnouncement(
+                observed[1].message,
+                priority: observed[1].priority,
+                isVoiceOverEnabled: true,
+                isVoiceCaptureActive: false,
+                isSpeechPlaybackActive: true
+            )
+        )
+
+        XCTAssertEqual(observed[2].message, "Preemptive warning toast")
+        XCTAssertEqual(observed[2].priority, .high)
+        XCTAssertTrue(
+            DevTypeAccessibility.shouldPostAnnouncement(
+                observed[2].message,
+                priority: observed[2].priority,
+                isVoiceOverEnabled: true,
+                isVoiceCaptureActive: DevTypeAccessibility.isVoiceCaptureActive,
+                isSpeechPlaybackActive: DevTypeAccessibility.isSpeechPlaybackActive
+            )
+        )
+    }
+
+    func testToastPanelHidesDecorativeIconFromAccessibility() throws {
+        ToastPanel.dismiss()
+        ToastPanel.show("Icon check toast", symbol: "exclamationmark.triangle.fill", tone: .error, preempt: true)
+        let toast = try XCTUnwrap(visibleToast(message: "Icon check toast"))
+        let glass = try XCTUnwrap(toast.contentView as? GlassContainerView)
+        let icon = try XCTUnwrap(
+            descendants(of: glass.contentView).compactMap { $0 as? NSImageView }.first
+        )
+        XCTAssertFalse(
+            icon.isAccessibilityElement(),
+            "Decorative toast icon must be hidden from VoiceOver."
+        )
+    }
 }

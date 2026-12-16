@@ -16,13 +16,13 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     private let secretSyncVaultSwitch = NSSwitch()
     private let scriptMacrosEnabledSwitch = NSSwitch()
     private let scriptMacrosBiometrySwitch = NSSwitch()
-    private let scriptMacrosTimeoutPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let scriptMacrosTimeoutPopup = DevTypeTheme.makePopUpButton()
     private let repetitionSwitch = NSSwitch()
     private static let scriptTimeoutOptions: [TimeInterval] = [1, 2, 5, 10, 15, 30]
     /// Only meaningful while the library lives somewhere the user chose; disabled otherwise.
     private var libraryStopSyncButton: CapsuleButton?
     private var libraryMigratePackageButton: CapsuleButton?
-    private var secretSyncVaultUnlockButton: CapsuleButton?
+    private(set) var secretSyncVaultUnlockButton: CapsuleButton?
     private let secretSyncVaultNoteLabel = DevTypeTheme.makeLabel(
         "",
         style: .micro,
@@ -46,14 +46,14 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         wrapping: true
     )
 
-    init(operationCenter: AsyncOperationCenter = .shared) {
+    init(operationCenter: AsyncOperationCenter = .shared, store: SnippetStore = .shared) {
         self.operationCenter = operationCenter
         self.restoreProgressRow = AsyncProgressRowView(
             operationCenter: operationCenter,
             kind: .libraryBackupRestore,
             symbol: "clock.arrow.circlepath"
         )
-        super.init()
+        super.init(store: store)
         operationObserverToken = operationCenter.addObserver(deliverInitial: false) { [weak self] _ in
             self?.refreshRestoreButtonState()
         }
@@ -303,12 +303,16 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         let isUnlocked = SecretSyncVault.isUnlocked(for: packageURL)
         secretSyncVaultSwitch.state = hasVault ? .on : .off
         secretSyncVaultSwitch.isEnabled = availability.canGate
-        secretSyncVaultUnlockButton?.isHidden = !(hasVault && !isUnlocked)
+        secretSyncVaultUnlockButton?.isHidden = !hasVault
         if !hasVault {
             secretSyncVaultNoteLabel.stringValue = loc.s("secrets.syncVault.note.off")
         } else if isUnlocked {
+            secretSyncVaultUnlockButton?.title = loc.s("secrets.syncVault.syncNowButton")
+            secretSyncVaultUnlockButton?.setSymbol("arrow.triangle.2.circlepath")
             secretSyncVaultNoteLabel.stringValue = loc.s("secrets.syncVault.note.unlocked")
         } else {
+            secretSyncVaultUnlockButton?.title = loc.s("secrets.syncVault.unlockButton")
+            secretSyncVaultUnlockButton?.setSymbol("lock.open")
             secretSyncVaultNoteLabel.stringValue = loc.s("secrets.syncVault.note.locked")
         }
     }
@@ -340,6 +344,19 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
 
     @objc private func secretSyncVaultUnlockClicked() {
         guard let packageURL = store.activePackageURL else { return }
+        if SecretSyncVault.isUnlocked(for: packageURL) {
+            secretSyncVaultUnlockButton?.isEnabled = false
+            SecretSyncVaultFlow.beginSyncNow(
+                in: packageURL,
+                from: view.window,
+                store: store,
+                loc: loc
+            ) { [weak self] in
+                self?.secretSyncVaultUnlockButton?.isEnabled = true
+                self?.refreshSecretSyncControls()
+            }
+            return
+        }
         SecretSyncVaultFlow.beginEnableOrUnlock(
             in: packageURL,
             from: view.window,
@@ -759,7 +776,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
             )
             return
         }
-        let popup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 420, height: 26), pullsDown: false)
+        let popup = DevTypeTheme.makePopUpButton(frame: NSRect(x: 0, y: 0, width: 420, height: 26))
         for backup in backups {
             popup.addItem(withTitle: restoreItemTitle(for: backup))
             popup.lastItem?.isEnabled = backup.snippetCount != nil
@@ -1069,7 +1086,7 @@ private final class RelocationProgressSheet: NSObject {
     }
 
     func present(on window: NSWindow?) {
-        spinner.startAnimation(nil)
+        spinner.dtBindIndeterminateProgress(isRunning: true)
         guard let window else { return }
         hostWindow = window
         window.beginSheet(panel, completionHandler: nil)
@@ -1080,7 +1097,7 @@ private final class RelocationProgressSheet: NSObject {
     }
 
     func dismiss() {
-        spinner.stopAnimation(nil)
+        spinner.dtBindIndeterminateProgress(isRunning: false)
         if let hostWindow, panel.isSheet {
             hostWindow.endSheet(panel)
         }
