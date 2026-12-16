@@ -35,6 +35,8 @@ seed_fixture() {
      "${dest}/Sources/DevTypeAppCore/ShortcutRecorder.swift"
   cp "${ROOT}/Sources/DevTypeAppCore/PermissionOnboardingController.swift" \
      "${dest}/Sources/DevTypeAppCore/PermissionOnboardingController.swift"
+  cp "${ROOT}/Sources/DevTypeAppCore/LibraryExporter.swift" \
+     "${dest}/Sources/DevTypeAppCore/LibraryExporter.swift"
   cp "${ROOT}/Sources/ExpanderEngine/Sync/SnippetImporter.swift" \
      "${dest}/Sources/ExpanderEngine/Sync/SnippetImporter.swift"
   cp "${ROOT}/Sources/ExpanderEngine/Matching/ParameterizedTrigger.swift" \
@@ -322,6 +324,55 @@ p = pathlib.Path(sys.argv[1])
 p.write_text(p.read_text(encoding="utf-8").replace("opt-out in Preferences → General", "opt-in in Preferences → General"), encoding="utf-8")
 PY
 expect_fail "docs/USER_GUIDE.md updater opt-out regression rejected" "${FIXTURE}"
+
+# 7r. Drift: new LibraryExporter.Choice case missing from manifest
+seed_fixture "${FIXTURE}"
+python3 - "${FIXTURE}/Sources/DevTypeAppCore/LibraryExporter.swift" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+text = p.read_text(encoding="utf-8")
+p.write_text(
+    text.replace("        case csv\n", "        case csv\n        case markdown\n"),
+    encoding="utf-8",
+)
+PY
+expect_fail "undeclared LibraryExporter.Choice case rejected" "${FIXTURE}"
+
+# 7s. Drift: exporter omitted from README.md
+seed_fixture "${FIXTURE}"
+python3 - "${FIXTURE}/README.md" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+p.write_text(p.read_text(encoding="utf-8").replace("DevType Package Archive", "Other Export"), encoding="utf-8")
+PY
+expect_fail "README.md omitting exporter rejected" "${FIXTURE}"
+
+# 7t. Drift: exporter omitted from SUPPORT.md
+seed_fixture "${FIXTURE}"
+python3 - "${FIXTURE}/SUPPORT.md" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+p.write_text(p.read_text(encoding="utf-8").replace("Espanso Folder", "Other Folder"), encoding="utf-8")
+PY
+expect_fail "SUPPORT.md omitting exporter rejected" "${FIXTURE}"
+
+# 7u. Drift: exporter omitted from docs/USER_GUIDE.md
+seed_fixture "${FIXTURE}"
+python3 - "${FIXTURE}/docs/USER_GUIDE.md" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+p.write_text(p.read_text(encoding="utf-8").replace("DevType Package Archive", "Other Export"), encoding="utf-8")
+PY
+expect_fail "docs/USER_GUIDE.md omitting exporter rejected" "${FIXTURE}"
+
+# 7v. Drift: exporter omitted from docs/index.html Supported export formats list
+seed_fixture "${FIXTURE}"
+python3 - "${FIXTURE}/docs/index.html" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+p.write_text(p.read_text(encoding="utf-8").replace("<li>Espanso Folder</li>", ""), encoding="utf-8")
+PY
+expect_fail "docs/index.html omitting exporter rejected" "${FIXTURE}"
 
 # 8. End-to-end release-preflight.sh integration check
 harness_subject "${ROOT}/Scripts/release-preflight.sh" "${TMP_ROOT}"

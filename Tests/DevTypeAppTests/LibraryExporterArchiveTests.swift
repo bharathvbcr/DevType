@@ -205,37 +205,107 @@ final class LibraryExporterArchiveTests: XCTestCase {
         )
         try SecretSyncVault.writeEncryptedVault(vaultBytes, in: pkg)
 
-        // Full-library package exports include secrets.syncvault.
-        let fullPackageVault = try LibraryExporter.encryptedSyncVaultForExport(
+        // Full-library package exports include secrets.syncvault by default (the standing
+        // contract the export summary reports); unticking the save-panel checkbox omits it.
+        XCTAssertEqual(try LibraryExporter.encryptedSyncVaultForExport(
             choice: .devTypePackage,
             store: store,
             restrictedTo: nil
+        ), vaultBytes)
+        XCTAssertEqual(try LibraryExporter.encryptedSyncVaultForExport(
+            choice: .devTypePackageZip,
+            store: store,
+            restrictedTo: nil
+        ), vaultBytes)
+        XCTAssertNil(try LibraryExporter.encryptedSyncVaultForExport(
+            choice: .devTypePackage,
+            store: store,
+            restrictedTo: nil,
+            includeEncryptedSyncVault: false
+        ))
+        XCTAssertNil(try LibraryExporter.encryptedSyncVaultForExport(
+            choice: .devTypePackageZip,
+            store: store,
+            restrictedTo: nil,
+            includeEncryptedSyncVault: false
+        ))
+
+        // An explicit true (the checkbox left ticked) carries the vault too.
+        let fullPackageVault = try LibraryExporter.encryptedSyncVaultForExport(
+            choice: .devTypePackage,
+            store: store,
+            restrictedTo: nil,
+            includeEncryptedSyncVault: true
         )
         XCTAssertEqual(fullPackageVault, vaultBytes)
 
         let fullZipVault = try LibraryExporter.encryptedSyncVaultForExport(
             choice: .devTypePackageZip,
             store: store,
-            restrictedTo: nil
+            restrictedTo: nil,
+            includeEncryptedSyncVault: true
         )
         XCTAssertEqual(fullZipVault, vaultBytes)
 
-        // Partial exports must never carry the full encrypted secret vault.
+        // Partial and non-package exports must never carry the encrypted secret vault, even when ticked.
         let partialIDs: Set<UUID> = [snippetA.id]
         XCTAssertNil(try LibraryExporter.encryptedSyncVaultForExport(
             choice: .devTypePackage,
             store: store,
-            restrictedTo: partialIDs
+            restrictedTo: partialIDs,
+            includeEncryptedSyncVault: true
         ))
         XCTAssertNil(try LibraryExporter.encryptedSyncVaultForExport(
             choice: .devTypePackageZip,
             store: store,
-            restrictedTo: partialIDs
+            restrictedTo: partialIDs,
+            includeEncryptedSyncVault: true
         ))
-        XCTAssertNil(try LibraryExporter.encryptedSyncVaultForExport(
-            choice: .json,
-            store: store,
-            restrictedTo: nil
+        for nonPackageChoice in [
+            LibraryExporter.Choice.devTypeArchive,
+            .json,
+            .espansoYAML,
+            .espansoDirectory,
+            .csv
+        ] {
+            XCTAssertNil(try LibraryExporter.encryptedSyncVaultForExport(
+                choice: nonPackageChoice,
+                store: store,
+                restrictedTo: nil,
+                includeEncryptedSyncVault: true
+            ))
+            XCTAssertFalse(LibraryExporter.canOfferEncryptedSyncVault(
+                choice: nonPackageChoice,
+                restrictedTo: nil,
+                hasActiveSyncVault: true
+            ))
+        }
+
+        // Verify checkbox visibility predicate for full vs partial exports and active vault presence.
+        XCTAssertTrue(LibraryExporter.canOfferEncryptedSyncVault(
+            choice: .devTypePackage,
+            restrictedTo: nil,
+            hasActiveSyncVault: true
+        ))
+        XCTAssertTrue(LibraryExporter.canOfferEncryptedSyncVault(
+            choice: .devTypePackageZip,
+            restrictedTo: nil,
+            hasActiveSyncVault: true
+        ))
+        XCTAssertFalse(LibraryExporter.canOfferEncryptedSyncVault(
+            choice: .devTypePackage,
+            restrictedTo: nil,
+            hasActiveSyncVault: false
+        ))
+        XCTAssertFalse(LibraryExporter.canOfferEncryptedSyncVault(
+            choice: .devTypePackage,
+            restrictedTo: partialIDs,
+            hasActiveSyncVault: true
+        ))
+        XCTAssertFalse(LibraryExporter.canOfferEncryptedSyncVault(
+            choice: .devTypePackageZip,
+            restrictedTo: partialIDs,
+            hasActiveSyncVault: true
         ))
 
         let exportImageStore = ImageAttachmentStore(

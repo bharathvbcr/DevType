@@ -96,6 +96,8 @@ cp "${ROOT}/Sources/DevTypeAppCore/ShortcutRecorder.swift" \
    "${PARITY_REPO}/Sources/DevTypeAppCore/ShortcutRecorder.swift"
 cp "${ROOT}/Sources/DevTypeAppCore/PermissionOnboardingController.swift" \
    "${PARITY_REPO}/Sources/DevTypeAppCore/PermissionOnboardingController.swift"
+cp "${ROOT}/Sources/DevTypeAppCore/LibraryExporter.swift" \
+   "${PARITY_REPO}/Sources/DevTypeAppCore/LibraryExporter.swift"
 cp "${ROOT}/Sources/ExpanderEngine/Sync/SnippetImporter.swift" \
    "${PARITY_REPO}/Sources/ExpanderEngine/Sync/SnippetImporter.swift"
 cp "${ROOT}/Sources/ExpanderEngine/Matching/ParameterizedTrigger.swift" \
