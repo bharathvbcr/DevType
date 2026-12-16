@@ -270,6 +270,7 @@
 /* Speech Triggers */
 "palette.speech.speak" = "선택 항목 말하기";
 "palette.speech.speak.detail" = "선택한 텍스트를 음성으로 읽기";
+"palette.speech.disabled" = "음성 환경설정에서 소리 내어 읽기가 꺼져 있습니다";
 "palette.speech.togglePause" = "말하기 일시정지 / 재개";
 "palette.speech.togglePause.detail" = "재생 중인 말하기를 일시정지하거나 이어서 재생";
 "palette.speech.stop" = "말하기 중지";
