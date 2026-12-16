@@ -99,6 +99,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
     private var pendingHandles: [UUID: SpeechPlaybackHandle] = [:]
     private var activeGeneration: SessionGeneration?
     private var isPlaybackPaused = false
+    private var shouldSuppressVoiceOver = false
     /// What the Voice HUD last presented for the active handle, so steady-state `.speaking`
     /// progress patches the highlight in place instead of re-laying out the HUD.
     private var hudPresentedHandleID: UUID?
@@ -423,6 +424,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
                     self.clearHUDPresentationLocked()
                     self.activeGeneration = generation
                     self.isPlaybackPaused = false
+                    self.shouldSuppressVoiceOver = true
                     let after = self.currentPlaybackStateLocked
                     return (previous, after != before ? after : nil)
                 }
@@ -466,11 +468,11 @@ public final class VoiceSpeechController: @unchecked Sendable {
             guard let self else { return }
             let state = await self.coordinator.currentState
             switch state {
-            case .speaking:
+            case .speaking, .resuming:
                 _ = await self.coordinator.pause()
-            case .paused:
+            case .paused, .pausing:
                 _ = await self.coordinator.resume()
-            default:
+            case .idle, .preparing, .stopping:
                 break
             }
         }
@@ -496,6 +498,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
             clearHUDPresentationLocked()
             activeGeneration = nil
             isPlaybackPaused = false
+            shouldSuppressVoiceOver = false
             return current
         }
         guard let stoppedHandle else { return false }
@@ -550,6 +553,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
             pendingHandles.removeAll()
             activeGeneration = nil
             isPlaybackPaused = false
+            shouldSuppressVoiceOver = false
             return (current, pending)
         }
         for pending in cancelledPending {
@@ -588,6 +592,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
             clearHUDPresentationLocked()
             activeGeneration = nil
             isPlaybackPaused = false
+            shouldSuppressVoiceOver = false
             return (true, hideHUD, removedPending)
         }
 
@@ -635,6 +640,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
             pendingHandles.removeAll()
             activeGeneration = nil
             isPlaybackPaused = false
+            shouldSuppressVoiceOver = false
             return (current, pending, hideHUD)
         }
         for pending in cancelledPending {
@@ -785,6 +791,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
                     && hudPresentedVoiceName == voiceName
                 activeGeneration = generation
                 isPlaybackPaused = false
+                shouldSuppressVoiceOver = true
                 if !current.suppressHUD {
                     hudPresentedHandleID = current.id
                     hudPresentedGeneration = generation
@@ -802,7 +809,8 @@ public final class VoiceSpeechController: @unchecked Sendable {
             // preview is still audio that announcements would talk over.
             Task { @MainActor [weak self, weak handle] in
                 guard let self, let handle, self.isCurrentActiveHandle(handle) else { return }
-                DevTypeAccessibility.setSpeechPlaybackActive(true, source: Self.accessibilityPlaybackSource)
+                let suppress = self.lock.withLock { self.shouldSuppressVoiceOver }
+                DevTypeAccessibility.setSpeechPlaybackActive(suppress, source: Self.accessibilityPlaybackSource)
             }
             if !handle.suppressHUD {
                 let text = handle.displayText
@@ -824,6 +832,35 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 }
             }
 
+        case .pausing(let generation, let progress):
+            let handle = lock.withLock { () -> SpeechPlaybackHandle? in
+                guard let current = activeHandle else { return nil }
+                if let utteranceID, current.id != utteranceID {
+                    return nil
+                }
+                activeGeneration = generation
+                isPlaybackPaused = false
+                // Audio may still be draining until `.didPause` confirms; keep VoiceOver suppressed.
+                shouldSuppressVoiceOver = true
+                return current
+            }
+            guard let handle else { return }
+            Task { @MainActor [weak self, weak handle] in
+                guard let self, let handle, self.isCurrentActiveHandle(handle) else { return }
+                let suppress = self.lock.withLock { self.shouldSuppressVoiceOver }
+                DevTypeAccessibility.setSpeechPlaybackActive(suppress, source: Self.accessibilityPlaybackSource)
+            }
+            if !handle.suppressHUD {
+                let text = handle.displayText
+                Task { @MainActor [weak self, weak handle] in
+                    guard let self, let handle, self.isCurrentActiveHandle(handle) else { return }
+                    guard let hud = self.hudProvider() else { return }
+                    if hud.isShowingSpeakingUtterance(text) {
+                        hud.updateSpeakingProgress(progress)
+                    }
+                }
+            }
+
         case .paused(let generation, let progress):
             let (handle, didPause) = lock.withLock { () -> (SpeechPlaybackHandle?, Bool) in
                 guard let current = activeHandle else { return (nil, false) }
@@ -833,6 +870,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 let wasPaused = isPlaybackPaused
                 activeGeneration = generation
                 isPlaybackPaused = true
+                shouldSuppressVoiceOver = false
                 if !current.suppressHUD {
                     hudPresentedHandleID = current.id
                     hudPresentedGeneration = generation
@@ -848,7 +886,8 @@ public final class VoiceSpeechController: @unchecked Sendable {
             }
             Task { @MainActor [weak self, weak handle] in
                 guard let self, let handle, self.isCurrentActiveHandle(handle) else { return }
-                DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
+                let suppress = self.lock.withLock { self.shouldSuppressVoiceOver }
+                DevTypeAccessibility.setSpeechPlaybackActive(suppress, source: Self.accessibilityPlaybackSource)
             }
             if !handle.suppressHUD {
                 let text = handle.displayText
@@ -866,6 +905,35 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 }
             }
 
+        case .resuming(let generation, let progress):
+            let handle = lock.withLock { () -> SpeechPlaybackHandle? in
+                guard let current = activeHandle else { return nil }
+                if let utteranceID, current.id != utteranceID {
+                    return nil
+                }
+                activeGeneration = generation
+                // Re-engage VoiceOver suppression immediately as audio resumes, while waiting
+                // for `.didContinue` to commit `.speaking` to playback state and HUD controls.
+                shouldSuppressVoiceOver = true
+                return current
+            }
+            guard let handle else { return }
+            Task { @MainActor [weak self, weak handle] in
+                guard let self, let handle, self.isCurrentActiveHandle(handle) else { return }
+                let suppress = self.lock.withLock { self.shouldSuppressVoiceOver }
+                DevTypeAccessibility.setSpeechPlaybackActive(suppress, source: Self.accessibilityPlaybackSource)
+            }
+            if !handle.suppressHUD {
+                let text = handle.displayText
+                Task { @MainActor [weak self, weak handle] in
+                    guard let self, let handle, self.isCurrentActiveHandle(handle) else { return }
+                    guard let hud = self.hudProvider() else { return }
+                    if hud.isShowingSpeakingUtterance(text) {
+                        hud.updateSpeakingProgress(progress)
+                    }
+                }
+            }
+
         case .stopping:
             break
 
@@ -877,6 +945,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 clearHUDPresentationLocked()
                 activeGeneration = nil
                 isPlaybackPaused = false
+                shouldSuppressVoiceOver = false
                 return (current, hideHUD)
             }
             if let finishedHandle {
@@ -904,6 +973,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
             clearHUDPresentationLocked()
             activeGeneration = nil
             isPlaybackPaused = false
+            shouldSuppressVoiceOver = false
             return (current, !current.suppressHUD)
         }
         guard let failedHandle else { return }
@@ -927,6 +997,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
             clearHUDPresentationLocked()
             activeGeneration = nil
             isPlaybackPaused = false
+            shouldSuppressVoiceOver = false
             return true
         }
         handle.transition(to: handle.isStopRequested ? .finished : .preempted)
@@ -952,6 +1023,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 clearHUDPresentationLocked()
                 activeGeneration = nil
                 isPlaybackPaused = false
+                shouldSuppressVoiceOver = false
             }
             return (owned, !handle.suppressHUD && !hasOtherActiveHandle)
         }
