@@ -27,6 +27,8 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
     var onRequestSave: ((SnippetModel, SnippetModel, (() -> Void)?) -> Void)?
     var onRequestAdvancedEditor: ((SnippetModel) -> Void)?
     var onDraftStateChanged: (() -> Void)?
+    var onRequestDismissPopover: (() -> Void)?
+    var onRequestToggleInspector: (() -> Void)?
     var groupsProvider: (() -> [SnippetGroup])?
 
     private let loc: LocalizationManager
@@ -83,6 +85,14 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
     let titleField = GlassTextField(style: .callout, weight: .semibold)
     private let triggerCaption = DevTypeTheme.makeLabel("", style: .tiny, weight: .bold, color: DevTypeTheme.textTertiary)
     let triggerField = GlassTextField(style: .callout, weight: .semibold, family: .monospaced)
+    let effectiveTriggerLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .micro,
+        weight: .medium,
+        family: .monospaced,
+        color: DevTypeTheme.textSecondary,
+        wrapping: true
+    )
     let triggerErrorLabel = DevTypeTheme.makeLabel("", style: .micro, weight: .medium, color: DevTypeTheme.accentBright, wrapping: true)
 
     private let bodyCaption = DevTypeTheme.makeLabel("", style: .tiny, weight: .bold, color: DevTypeTheme.textTertiary)
@@ -168,6 +178,10 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         return views
     }
 
+    func configurePopoverKeyViewLoop() {
+        _ = KeyViewLoop.connect(keyLoopControls)
+    }
+
     init(loc: LocalizationManager = .shared) {
         self.loc = loc
         super.init(nibName: nil, bundle: nil)
@@ -177,8 +191,24 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     override func loadView() {
-        let root = NSView()
+        let root = ThemedSurfaceView(background: { .clear })
         root.translatesAutoresizingMaskIntoConstraints = false
+        root.onPerformKeyEquivalent = { [weak self] event in
+            guard let self else { return false }
+            let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            if flags == [.option, .command],
+               event.keyCode == UInt16(kVK_ANSI_I) || event.charactersIgnoringModifiers?.lowercased() == "i" {
+                self.onRequestToggleInspector?()
+                return true
+            }
+            if flags == [.command],
+               event.keyCode == UInt16(kVK_ANSI_S) || event.charactersIgnoringModifiers?.lowercased() == "s",
+               self.hasUnsavedChanges {
+                self.saveTapped()
+                return true
+            }
+            return false
+        }
 
         setupEmptyState(in: root)
         setupInspectorContent(in: root)
@@ -239,14 +269,18 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         saveButton.target = self
         saveButton.action = #selector(saveTapped)
         saveButton.isHidden = true
+        saveButton.toolTip = loc.s("inspector.save.tooltip")
         saveButton.setAccessibilityLabel(loc.s("editor.save"))
+        saveButton.setAccessibilityHelp(loc.s("inspector.save.tooltip"))
 
         revertButton.title = loc.s("inspector.revert")
         revertButton.controlSize = .small
         revertButton.target = self
         revertButton.action = #selector(revertTapped)
         revertButton.isHidden = true
+        revertButton.toolTip = loc.s("inspector.revert.tooltip")
         revertButton.setAccessibilityLabel(loc.s("inspector.revert"))
+        revertButton.setAccessibilityHelp(loc.s("inspector.revert.tooltip"))
 
         advancedEditorButton.title = loc.s("inspector.advancedEditor")
         advancedEditorButton.controlSize = .small
@@ -329,6 +363,9 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         triggerField.setThemedPlaceholder(loc.s("editor.trigger.placeholder"))
         triggerField.delegate = self
         triggerField.setAccessibilityLabel(loc.s("editor.trigger"))
+
+        effectiveTriggerLabel.translatesAutoresizingMaskIntoConstraints = false
+        effectiveTriggerLabel.isHidden = true
 
         triggerErrorLabel.translatesAutoresizingMaskIntoConstraints = false
         triggerErrorLabel.isHidden = true
@@ -459,6 +496,7 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
             titleField,
             triggerCaption,
             triggerField,
+            effectiveTriggerLabel,
             triggerErrorLabel,
             bodyCaption,
             bodyContainer,
@@ -501,6 +539,7 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
             readOnlyBanner.widthAnchor.constraint(equalTo: formStack.widthAnchor),
             titleField.widthAnchor.constraint(equalTo: formStack.widthAnchor),
             triggerField.widthAnchor.constraint(equalTo: formStack.widthAnchor),
+            effectiveTriggerLabel.widthAnchor.constraint(equalTo: formStack.widthAnchor),
             triggerErrorLabel.widthAnchor.constraint(equalTo: formStack.widthAnchor),
             bodyContainer.widthAnchor.constraint(equalTo: formStack.widthAnchor),
             secretCard.widthAnchor.constraint(equalTo: formStack.widthAnchor),
@@ -520,6 +559,8 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
             baselineContext = nil
             hasExternalConflict = false
             currentImagePath = ""
+            effectiveTriggerLabel.stringValue = ""
+            effectiveTriggerLabel.isHidden = true
             contentScroll.isHidden = true
             emptyContainer.isHidden = false
             emptyLabel.stringValue = loc.s("inspector.empty.title")
@@ -528,6 +569,8 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
             baselineContext = nil
             hasExternalConflict = false
             currentImagePath = ""
+            effectiveTriggerLabel.stringValue = ""
+            effectiveTriggerLabel.isHidden = true
             contentScroll.isHidden = true
             emptyContainer.isHidden = false
             emptyLabel.stringValue = loc.s("manager.bulk.selected", count)
@@ -554,6 +597,7 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
                 externalConflictBanner.isHidden = false
             }
             groupBadge.update(text: context.groupName, tint: DevTypeTheme.accent)
+            updateEffectiveTriggerPreview()
             return
         }
         loadContext(context, forceReload: true)
@@ -652,10 +696,17 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         // Fields
         titleField.stringValue = snippet.title
         triggerField.stringValue = snippet.triggerKeyword
+        if let fieldEditor = titleField.currentEditor() {
+            fieldEditor.string = snippet.title
+        }
+        if let fieldEditor = triggerField.currentEditor() {
+            fieldEditor.string = snippet.triggerKeyword
+        }
         titleField.isEditable = editability.isEditable
         triggerField.isEditable = editability.isEditable
         titleField.isEnabled = editability.isEditable
         triggerField.isEnabled = editability.isEditable
+        updateEffectiveTriggerPreview()
 
         if snippet.isSecret {
             currentImagePath = ""
@@ -713,6 +764,37 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
                 color: DevTypeTheme.textTertiary
             )
         }
+    }
+
+    private func updateEffectiveTriggerPreview() {
+        guard let context = baselineContext,
+              let groupID = context.groupID,
+              !context.snippet.isSecret,
+              !context.snippet.isRegexTrigger,
+              !context.snippet.ignoreGroupAffixes else {
+            effectiveTriggerLabel.stringValue = ""
+            effectiveTriggerLabel.isHidden = true
+            return
+        }
+        let groups = groupsProvider?() ?? []
+        let tree = SnippetGroupTree(groups: groups)
+        let affixes = tree.resolvedAffixes(for: groupID)
+        guard !affixes.prefix.isEmpty || !affixes.suffix.isEmpty else {
+            effectiveTriggerLabel.stringValue = ""
+            effectiveTriggerLabel.isHidden = true
+            return
+        }
+        let rawTrigger = triggerField.stringValue.trimmingCharacters(in: .whitespaces)
+        guard !rawTrigger.isEmpty else {
+            effectiveTriggerLabel.stringValue = ""
+            effectiveTriggerLabel.isHidden = true
+            return
+        }
+        var draftSnippet = context.snippet
+        draftSnippet.triggerKeyword = rawTrigger
+        let effective = tree.effectiveTrigger(for: draftSnippet, in: groupID)
+        effectiveTriggerLabel.stringValue = loc.s("groupeditor.affixes.effectivePreview", effective)
+        effectiveTriggerLabel.isHidden = false
     }
 
     private func updateMacroPreview(for text: String) {
@@ -785,12 +867,37 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         onRequestAdvancedEditor?(snippet)
     }
 
+    override func cancelOperation(_ sender: Any?) {
+        _ = handleEscapeCommand()
+    }
+
+    @discardableResult
+    func handleEscapeCommand() -> Bool {
+        if hasUnsavedChanges {
+            revertTapped()
+            return true
+        }
+        if let onRequestDismissPopover {
+            onRequestDismissPopover()
+            return true
+        }
+        return false
+    }
+
     // MARK: - Delegates
 
     func controlTextDidChange(_ obj: Notification) {
         guard !isApplyingModel else { return }
+        updateEffectiveTriggerPreview()
         updateDirtyAndValidationUI()
         onDraftStateChanged?()
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+            return handleEscapeCommand()
+        }
+        return false
     }
 
     func undoManager(for view: NSTextView) -> UndoManager? {
@@ -805,6 +912,9 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
     }
 
     func textView(_ textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
-        ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(commandSelector, in: textView)
+        if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+            return handleEscapeCommand()
+        }
+        return ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(commandSelector, in: textView)
     }
 }

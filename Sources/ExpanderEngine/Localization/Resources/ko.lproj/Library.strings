@@ -868,3 +868,7 @@
 "inspector.error.scriptRequiresAdvanced" = "셸 및 스크립트 매크로는 고급 편집기에서 작성하고 승인해야 합니다.";
 "inspector.error.fillInRequiresAdvanced" = "입력 필드 매크로는 고급 편집기에서 작성해야 합니다.";
 "inspector.error.parameterizedRequiresAdvanced" = "매개변수 트리거 자리 표시자는 고급 편집기에서 구성해야 합니다.";
+"inspector.save.tooltip" = "인라인 편집 저장 (⌘S)";
+"inspector.revert.tooltip" = "저장되지 않은 편집 되돌리기 (Esc)";
+"inspector.toggle.docked.tooltip" = "인스펙터 사이드바 전환 (⌥⌘I)";
+"inspector.toggle.popover.tooltip" = "인스펙터 팝오버 전환 (⌥⌘I)";

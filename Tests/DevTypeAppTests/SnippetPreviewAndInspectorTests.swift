@@ -32,15 +32,43 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
     }
 
     private func makeStore(snippets: [SnippetModel]) throws -> SnippetStore {
+        var group = SnippetGroup(name: "General")
+        group.snippets = snippets
+        return try makeStore(groups: [group])
+    }
+
+    private func makeStore(groups: [SnippetGroup]) throws -> SnippetStore {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("DevTypeInspectorTests-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         tempDirectories.append(directory)
         let file = directory.appendingPathComponent("library.json")
-        var group = SnippetGroup(name: "General")
-        group.snippets = snippets
-        try JSONEncoder().encode(SnippetDocument(groups: [group])).write(to: file)
+        try JSONEncoder().encode(SnippetDocument(groups: groups)).write(to: file)
         return SnippetStore(fileURL: file)
+    }
+
+    private func makeHostedManager(
+        store: SnippetStore,
+        width: CGFloat,
+        height: CGFloat = 600,
+        initiallyVisible: Bool = true
+    ) -> (NSWindow, SnippetManagerViewController) {
+        UserDefaults.standard.set(initiallyVisible, forKey: SnippetInspectorLayoutPolicy.defaultsKey)
+        SnippetManagerViewController.libraryOverride = store
+        let controller = SnippetManagerViewController()
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: width, height: height),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentViewController = controller
+        window.setContentSize(NSSize(width: width, height: height))
+        controller.view.frame = NSRect(x: 0, y: 0, width: width, height: height)
+        controller.view.layoutSubtreeIfNeeded()
+        window.orderBack(nil)
+        controller.updateInspectorLayoutForCurrentWidth()
+        return (window, controller)
     }
 
     private func spinMainLoop(until condition: () -> Bool, timeout: TimeInterval = 3.0) {
@@ -469,5 +497,334 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
         XCTAssertFalse(controller.userWantsInspectorVisible)
         XCTAssertFalse(SnippetInspectorLayoutPolicy.loadPersistedVisibility())
         XCTAssertFalse(controller.localizationState().isInspectorVisible)
+    }
+
+    // MARK: - 4. Adaptive Popover Inspector Below 940pt
+
+    func testInspectorPresentationPolicyCoversHiddenDockedAndPopoverModes() {
+        XCTAssertEqual(
+            SnippetInspectorLayoutPolicy.presentationMode(userWantsVisible: false, windowWidth: 1080),
+            .hidden
+        )
+        XCTAssertEqual(
+            SnippetInspectorLayoutPolicy.presentationMode(userWantsVisible: false, windowWidth: 700),
+            .hidden
+        )
+        XCTAssertEqual(
+            SnippetInspectorLayoutPolicy.presentationMode(userWantsVisible: true, windowWidth: 700),
+            .popover
+        )
+        XCTAssertEqual(
+            SnippetInspectorLayoutPolicy.presentationMode(userWantsVisible: true, windowWidth: 920),
+            .popover
+        )
+        XCTAssertEqual(
+            SnippetInspectorLayoutPolicy.presentationMode(userWantsVisible: true, windowWidth: 939),
+            .popover
+        )
+        XCTAssertEqual(
+            SnippetInspectorLayoutPolicy.presentationMode(userWantsVisible: true, windowWidth: 940),
+            .docked
+        )
+        XCTAssertEqual(
+            SnippetInspectorLayoutPolicy.presentationMode(userWantsVisible: true, windowWidth: 1080),
+            .docked
+        )
+    }
+
+    func testInspectorPresentsInPopoverBelow940ptAndUpdatesFocusAndTooltips() throws {
+        let first = SnippetModel(title: "Alpha", triggerKeyword: ":alpha", replacementText: "Alpha body")
+        let store = try makeStore(snippets: [first])
+        let (window, controller) = makeHostedManager(store: store, width: 920, initiallyVisible: false)
+        defer {
+            controller.inspectorPopover.close()
+            window.orderOut(nil)
+        }
+
+        let loc = LocalizationManager.shared
+        XCTAssertFalse(controller.isInspectorCurrentlyVisible)
+        XCTAssertFalse(controller.isInspectorPopoverShown)
+        XCTAssertTrue(controller.inspectorCard.isHidden)
+        XCTAssertEqual(controller.inspectorToggleButton?.toolTip, loc.s("inspector.toggle.popover.tooltip"))
+
+        // Toggling at 920pt opens the inspector in an anchored popover with 310pt width.
+        controller.toggleInspector()
+        XCTAssertTrue(controller.userWantsInspectorVisible)
+        XCTAssertTrue(controller.isInspectorPopoverShown)
+        XCTAssertFalse(controller.isInspectorDocked)
+        XCTAssertTrue(controller.isInspectorCurrentlyVisible)
+        XCTAssertTrue(controller.inspectorCard.isHidden)
+        XCTAssertTrue(controller.inspectorPopover.isShown)
+        XCTAssertTrue(controller.inspectorPopover.contentViewController === controller.inspectorController)
+        XCTAssertEqual(
+            controller.inspectorPopover.contentSize.width,
+            SnippetInspectorLayoutPolicy.inspectorWidth,
+            accuracy: 1.0
+        )
+
+        // Popover mode keeps inspector controls out of the main window's focus loop.
+        controller.tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        let mainFocusViews = controller.focusSections().flatMap { $0 }
+        XCTAssertFalse(mainFocusViews.contains(controller.inspectorController.titleField))
+        XCTAssertEqual(
+            controller.inspectorToggleButton?.accessibilityValue() as? String,
+            loc.s("ax.selected")
+        )
+
+        // Narrowing further to 700pt keeps popover mode functional via Option-Command-I.
+        window.setContentSize(NSSize(width: 700, height: 460))
+        controller.view.frame = NSRect(x: 0, y: 0, width: 700, height: 460)
+        controller.view.layoutSubtreeIfNeeded()
+        controller.updateInspectorLayoutForCurrentWidth()
+        XCTAssertTrue(controller.isInspectorPopoverShown)
+
+        let toggleEvent = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: [.option, .command],
+                timestamp: 0,
+                windowNumber: window.windowNumber,
+                context: nil,
+                characters: "i",
+                charactersIgnoringModifiers: "i",
+                isARepeat: false,
+                keyCode: UInt16(kVK_ANSI_I)
+            )
+        )
+        XCTAssertTrue(controller.view.performKeyEquivalent(with: toggleEvent))
+        XCTAssertFalse(controller.isInspectorPopoverShown)
+        XCTAssertFalse(controller.isInspectorCurrentlyVisible)
+    }
+
+    func testInspectorReparentsAcross940ptPreservingDraftAndBodyUndoHistory() throws {
+        let first = SnippetModel(title: "Alpha", triggerKeyword: ":alpha", replacementText: "Original Alpha")
+        let store = try makeStore(snippets: [first])
+        let (window, controller) = makeHostedManager(store: store, width: 1080, initiallyVisible: true)
+        defer {
+            controller.inspectorPopover.close()
+            window.orderOut(nil)
+        }
+
+        XCTAssertTrue(controller.isInspectorDocked)
+        XCTAssertFalse(controller.isInspectorPopoverShown)
+
+        controller.tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        let bodyUndo = try XCTUnwrap(controller.inspectorController.bodyTextView.undoManager)
+        bodyUndo.registerUndo(withTarget: controller.inspectorController.bodyTextView) { textView in
+            textView.string = "Original Alpha"
+        }
+        controller.inspectorController.titleField.stringValue = "Alpha Draft"
+        controller.inspectorController.bodyTextView.string = "Unsaved Draft Body"
+        controller.inspectorController.textDidChange(
+            Notification(name: NSText.didChangeNotification, object: controller.inspectorController.bodyTextView)
+        )
+        XCTAssertTrue(controller.inspectorController.hasUnsavedChanges)
+        XCTAssertTrue(bodyUndo.canUndo)
+
+        // Narrow below 940pt: moves into popover without discarding unsaved text or undo history.
+        window.setContentSize(NSSize(width: 820, height: 600))
+        controller.view.frame = NSRect(x: 0, y: 0, width: 820, height: 600)
+        controller.view.layoutSubtreeIfNeeded()
+        controller.updateInspectorLayoutForCurrentWidth()
+
+        XCTAssertTrue(controller.isInspectorPopoverShown)
+        XCTAssertFalse(controller.isInspectorDocked)
+        XCTAssertTrue(controller.inspectorCard.isHidden)
+        XCTAssertEqual(controller.inspectorController.titleField.stringValue, "Alpha Draft")
+        XCTAssertEqual(controller.inspectorController.bodyTextView.string, "Unsaved Draft Body")
+        XCTAssertTrue(controller.inspectorController.bodyTextView.undoManager === bodyUndo)
+        XCTAssertTrue(bodyUndo.canUndo)
+
+        // Widen back to >= 940pt: closes popover and re-docks inside inspectorCard intact.
+        window.setContentSize(NSSize(width: 1080, height: 600))
+        controller.view.frame = NSRect(x: 0, y: 0, width: 1080, height: 600)
+        controller.view.layoutSubtreeIfNeeded()
+        controller.updateInspectorLayoutForCurrentWidth()
+
+        XCTAssertTrue(controller.isInspectorDocked)
+        XCTAssertFalse(controller.isInspectorPopoverShown)
+        XCTAssertFalse(controller.inspectorCard.isHidden)
+        XCTAssertTrue(controller.inspectorController.view.superview === controller.inspectorCard.contentView)
+        XCTAssertEqual(controller.inspectorController.titleField.stringValue, "Alpha Draft")
+        XCTAssertEqual(controller.inspectorController.bodyTextView.string, "Unsaved Draft Body")
+        XCTAssertTrue(controller.inspectorController.bodyTextView.undoManager === bodyUndo)
+        XCTAssertTrue(bodyUndo.canUndo)
+        XCTAssertTrue(controller.focusSections().flatMap { $0 }.contains(controller.inspectorController.titleField))
+    }
+
+    func testInvalidDraftGuardsPopoverCloseNavigationAndWindowClose() throws {
+        let first = SnippetModel(title: "Alpha", triggerKeyword: ":alpha", replacementText: "Alpha body")
+        let second = SnippetModel(title: "Beta", triggerKeyword: ":beta", replacementText: "Beta body")
+        let store = try makeStore(snippets: [first, second])
+        let (window, controller) = makeHostedManager(store: store, width: 920, initiallyVisible: true)
+        defer {
+            controller.inspectorPopover.close()
+            window.orderOut(nil)
+        }
+
+        XCTAssertTrue(controller.isInspectorPopoverShown)
+        controller.tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        XCTAssertEqual(controller.inspectorController.inspectedSnippetID, first.id)
+
+        // Make the draft invalid (empty trigger).
+        controller.inspectorController.triggerField.stringValue = ""
+        controller.inspectorController.controlTextDidChange(
+            Notification(name: NSControl.textDidChangeNotification, object: controller.inspectorController.triggerField)
+        )
+        XCTAssertTrue(controller.inspectorController.hasUnsavedChanges)
+        XCTAssertEqual(controller.inspectorController.validateCurrentDraft()?.isValid, false)
+
+        var promptCount = 0
+        var nextButtonIndex = 1 // Cancel ("Keep Editing")
+        DevTypeAlert.presenterOverride = { _, _, _, _, _, handler in
+            promptCount += 1
+            handler?(nextButtonIndex)
+        }
+
+        // 1. Popover dismissal attempt with invalid draft keeps popover open and prompts.
+        XCTAssertFalse(controller.popoverShouldClose(controller.inspectorPopover))
+        XCTAssertEqual(promptCount, 1)
+        XCTAssertTrue(controller.isInspectorPopoverShown)
+        XCTAssertTrue(controller.inspectorController.hasUnsavedChanges)
+
+        // 2. setInspectorUserPreference(false) routes through the same guard.
+        controller.setInspectorUserPreference(false)
+        XCTAssertEqual(promptCount, 2)
+        XCTAssertTrue(controller.userWantsInspectorVisible)
+        XCTAssertTrue(controller.isInspectorPopoverShown)
+
+        // 3. showAllSnippets(filteredBy:) routes through the same guard.
+        controller.showAllSnippets(filteredBy: .enabled)
+        XCTAssertEqual(promptCount, 3)
+        XCTAssertEqual(controller.activeFilter, .all)
+        XCTAssertTrue(controller.isInspectorPopoverShown)
+
+        // 4. selectSnippet(withID:) routes through the same guard.
+        controller.selectSnippet(withID: second.id)
+        XCTAssertEqual(promptCount, 4)
+        XCTAssertEqual(controller.inspectorController.inspectedSnippetID, first.id)
+        XCTAssertTrue(controller.isInspectorPopoverShown)
+
+        // 5. windowShouldClose(_:) blocks close and keeps inspector visible.
+        XCTAssertFalse(controller.windowShouldClose(window))
+        XCTAssertEqual(promptCount, 5)
+        XCTAssertTrue(controller.isInspectorPopoverShown)
+
+        // 6. Confirming discard allows navigation to proceed and clears the invalid draft.
+        nextButtonIndex = 0 // Confirm ("Discard Edits")
+        controller.showAllSnippets(filteredBy: .enabled)
+        XCTAssertEqual(promptCount, 6)
+        XCTAssertFalse(controller.inspectorController.hasUnsavedChanges)
+        XCTAssertEqual(controller.activeFilter, .enabled)
+    }
+
+    func testInspectorDisplaysInheritedGroupAffixesLiveAndValidatesComposedLength() throws {
+        let snippet = SnippetModel(title: "Sig", triggerKeyword: "sig", replacementText: "Best regards")
+        let parent = SnippetGroup(name: "Work", snippets: [], triggerPrefix: ":work.")
+        let child = SnippetGroup(
+            name: "Engineering",
+            snippets: [snippet],
+            parentID: parent.id,
+            triggerPrefix: "eng.",
+            triggerSuffix: "!"
+        )
+        let groups = [parent, child]
+
+        let inspector = SnippetInspectorPaneController(loc: .shared)
+        inspector.groupsProvider = { groups }
+        _ = inspector.view
+        inspector.display(
+            .single(
+                SnippetInspectorPaneController.Context(
+                    snippet: snippet,
+                    groupName: child.name,
+                    groupID: child.id
+                )
+            )
+        )
+
+        XCTAssertFalse(inspector.effectiveTriggerLabel.isHidden)
+        XCTAssertTrue(inspector.effectiveTriggerLabel.stringValue.contains(":work.eng.sig!"))
+
+        // Typing updates the effective trigger preview live.
+        inspector.triggerField.stringValue = "mail"
+        inspector.controlTextDidChange(
+            Notification(name: NSControl.textDidChangeNotification, object: inspector.triggerField)
+        )
+        XCTAssertFalse(inspector.effectiveTriggerLabel.isHidden)
+        XCTAssertTrue(inspector.effectiveTriggerLabel.stringValue.contains(":work.eng.mail!"))
+
+        // Composed trigger length exceeding AbbreviationMatcher.matchableTriggerLimit fails validation
+        // even when the raw trigger alone is shorter than the limit.
+        let affixOverhead = ":work.eng.".count + "!".count
+        let rawLength = AbbreviationMatcher.matchableTriggerLimit - affixOverhead + 1
+        let longRawTrigger = String(repeating: "a", count: rawLength)
+        XCTAssertLessThanOrEqual(longRawTrigger.count, AbbreviationMatcher.matchableTriggerLimit)
+        let tooLongDraft = SnippetInspectorDraft(
+            title: "Sig",
+            triggerKeyword: longRawTrigger,
+            replacementText: "Best regards"
+        )
+        let validation = SnippetInspectorValidator.validate(
+            draft: tooLongDraft,
+            baseline: snippet,
+            groupID: child.id,
+            groups: groups
+        )
+        XCTAssertFalse(validation.isValid)
+        XCTAssertEqual(
+            validation.triggerValidation,
+            .tooLong(limit: AbbreviationMatcher.matchableTriggerLimit)
+        )
+    }
+
+    func testInspectorEscapeRevertsDirtyDraftBeforeDismissingPopoverAndSetsShortcutTooltips() throws {
+        let first = SnippetModel(title: "Alpha", triggerKeyword: ":alpha", replacementText: "Original Body")
+        let store = try makeStore(snippets: [first])
+        let (window, controller) = makeHostedManager(store: store, width: 920, initiallyVisible: true)
+        defer {
+            controller.inspectorPopover.close()
+            window.orderOut(nil)
+        }
+
+        let loc = LocalizationManager.shared
+        XCTAssertEqual(controller.inspectorController.saveButton.toolTip, loc.s("inspector.save.tooltip"))
+        XCTAssertEqual(controller.inspectorController.revertButton.toolTip, loc.s("inspector.revert.tooltip"))
+
+        controller.tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        XCTAssertTrue(controller.isInspectorPopoverShown)
+
+        controller.inspectorController.bodyTextView.string = "Dirty Body"
+        controller.inspectorController.textDidChange(
+            Notification(name: NSText.didChangeNotification, object: controller.inspectorController.bodyTextView)
+        )
+        XCTAssertTrue(controller.inspectorController.hasUnsavedChanges)
+
+        // First Escape reverts dirty edits without closing the popover.
+        controller.inspectorController.cancelOperation(nil)
+        XCTAssertFalse(controller.inspectorController.hasUnsavedChanges)
+        XCTAssertEqual(controller.inspectorController.bodyTextView.string, "Original Body")
+        XCTAssertTrue(controller.isInspectorPopoverShown)
+
+        // Second Escape while clean dismisses the popover.
+        controller.inspectorController.cancelOperation(nil)
+        XCTAssertFalse(controller.isInspectorPopoverShown)
+        XCTAssertFalse(controller.isInspectorCurrentlyVisible)
+    }
+
+    func testAdaptiveInspectorLocalizationKeysExistInAllLanguages() {
+        let keys = [
+            "inspector.save.tooltip",
+            "inspector.revert.tooltip",
+            "inspector.toggle.docked.tooltip",
+            "inspector.toggle.popover.tooltip"
+        ]
+        for language in AppLanguage.concreteCases {
+            let table = LocalizationManager.stringTable(for: language)
+            for key in keys {
+                XCTAssertNotNil(table[key], "Missing \(key) in \(language.rawValue)")
+            }
+        }
     }
 }

@@ -170,14 +170,25 @@ enum SnippetInspectorValidator {
         groups: [SnippetGroup]
     ) -> SnippetInspectorValidationResult {
         let trigger = draft.trimmedTrigger()
+        let effectiveTrigger: String
+        if let groupID, !trigger.isEmpty {
+            var candidate = baseline
+            candidate.triggerKeyword = trigger
+            effectiveTrigger = SnippetGroupTree(groups: groups).effectiveTrigger(
+                for: candidate,
+                in: groupID
+            )
+        } else {
+            effectiveTrigger = trigger
+        }
         let triggerValidation: SnippetEditorTriggerValidation
         var bodyIssue: SnippetInspectorValidationResult.InlineBodyIssue?
 
         if trigger.isEmpty {
             triggerValidation = .emptySubmitted
-        } else if trigger.count > AbbreviationMatcher.matchableTriggerLimit {
+        } else if effectiveTrigger.count > AbbreviationMatcher.matchableTriggerLimit {
             triggerValidation = .tooLong(limit: AbbreviationMatcher.matchableTriggerLimit)
-        } else if ParameterizedTriggerParser.containsPlaceholderSyntax(trigger) {
+        } else if ParameterizedTriggerParser.containsPlaceholderSyntax(effectiveTrigger) {
             triggerValidation = .valid
             bodyIssue = .requiresAdvancedEditorForParameterizedTrigger
         } else {
@@ -193,11 +204,12 @@ enum SnippetInspectorValidator {
                 enabled: baseline.enabled,
                 excludingID: baseline.id,
                 groups: groups,
-                isParameterizedTrigger: false
+                isParameterizedTrigger: false,
+                ignoreGroupAffixes: baseline.ignoreGroupAffixes
             ) {
                 triggerValidation = SnippetEditorTriggerValidation.fromConflict(
                     conflict,
-                    fallbackTrigger: draft.triggerKeyword
+                    fallbackTrigger: effectiveTrigger
                 )
             } else {
                 triggerValidation = .valid
@@ -219,6 +231,13 @@ enum SnippetInspectorValidator {
             bodyIssue: bodyIssue
         )
     }
+}
+
+/// How the Snippet Manager hosts `SnippetInspectorPaneController` for the current window width.
+enum SnippetInspectorPresentationMode: Equatable {
+    case hidden
+    case docked
+    case popover
 }
 
 /// Layout and persistence constants for the Snippet Manager inspector column.
@@ -243,6 +262,14 @@ enum SnippetInspectorLayoutPolicy {
 
     static func shouldShowInspector(userWantsVisible: Bool, windowWidth: CGFloat) -> Bool {
         userWantsVisible && windowWidth >= autoCollapseThreshold
+    }
+
+    static func presentationMode(
+        userWantsVisible: Bool,
+        windowWidth: CGFloat
+    ) -> SnippetInspectorPresentationMode {
+        guard userWantsVisible else { return .hidden }
+        return windowWidth >= autoCollapseThreshold ? .docked : .popover
     }
 
     static func defaultWindowWidth(visibleScreenWidth: CGFloat?) -> CGFloat {

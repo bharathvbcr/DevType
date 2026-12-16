@@ -54,6 +54,7 @@ final class SnippetManagerViewController:
     NSOutlineViewDelegate,
     NSMenuDelegate,
     NSWindowDelegate,
+    NSPopoverDelegate,
     ThemeReactive {
     /// Tests point the manager at a temporary library. Production leaves this nil.
     static var libraryOverride: SnippetStore?
@@ -160,12 +161,18 @@ final class SnippetManagerViewController:
     var utilityActionBar: NSStackView?
     weak var bulkOverflowButton: NSPopUpButton?
 
-    // Inline Inspector (third column)
+    // Inline Inspector (third column or adaptive popover below 940pt)
     let inspectorCard = GlassCardView(tint: DevTypeTheme.accent.withAlphaComponent(0.05))
+    let inspectorPopover = NSPopover()
     lazy var inspectorController = SnippetInspectorPaneController(loc: loc)
     var userWantsInspectorVisible: Bool
     private(set) var isInspectorCurrentlyVisible = false
+    private(set) var isInspectorDocked = false
+    private(set) var isInspectorPopoverShown = false
+    var isTransitioningInspectorHost = false
+    var isConfirmingInspectorDiscard = false
     var inspectorToggleButton: GlassIconButton?
+    var inspectorDockedConstraints: [NSLayoutConstraint] = []
     var listCardTrailingToMainConstraint: NSLayoutConstraint?
     var listCardTrailingToInspectorConstraint: NSLayoutConstraint?
     var inspectorWidthConstraint: NSLayoutConstraint?
@@ -565,10 +572,12 @@ final class SnippetManagerViewController:
         listContent.addSubview(emptyState)
         mainView.addSubview(listCard)
 
-        // MARK: Inline Inspector — collapsible third glass card
+        // MARK: Inline Inspector — collapsible third glass card or adaptive popover
         inspectorCard.identifier = NSUserInterfaceItemIdentifier("manager.inspectorCard")
         inspectorCard.translatesAutoresizingMaskIntoConstraints = false
         inspectorCard.isHidden = true
+        inspectorPopover.delegate = self
+        inspectorPopover.behavior = .semitransient
         addChild(inspectorController)
         let inspectorView = inspectorController.view
         inspectorView.translatesAutoresizingMaskIntoConstraints = false
@@ -584,16 +593,30 @@ final class SnippetManagerViewController:
         inspectorController.onRequestAdvancedEditor = { [weak self] snippet in
             self?.openAdvancedEditorFromInspector(for: snippet)
         }
+        inspectorController.onRequestToggleInspector = { [weak self] in
+            self?.toggleInspector()
+        }
+        inspectorController.onRequestDismissPopover = { [weak self] in
+            guard let self, self.isInspectorPopoverShown else { return }
+            self.setInspectorUserPreference(false)
+        }
         inspectorController.onDraftStateChanged = { [weak self] in
-            self?.rebuildKeyViewLoop()
+            guard let self else { return }
+            self.updateInspectorToggleAppearance()
+            if self.isInspectorPopoverShown {
+                self.inspectorController.configurePopoverKeyViewLoop()
+            } else {
+                self.rebuildKeyViewLoop()
+            }
         }
 
-        NSLayoutConstraint.activate([
+        inspectorDockedConstraints = [
             inspectorView.topAnchor.constraint(equalTo: inspectorCard.contentView.topAnchor),
             inspectorView.leadingAnchor.constraint(equalTo: inspectorCard.contentView.leadingAnchor),
             inspectorView.trailingAnchor.constraint(equalTo: inspectorCard.contentView.trailingAnchor),
             inspectorView.bottomAnchor.constraint(equalTo: inspectorCard.contentView.bottomAnchor)
-        ])
+        ]
+        NSLayoutConstraint.activate(inspectorDockedConstraints)
 
         NSLayoutConstraint.activate([
             filterOverflow.topAnchor.constraint(equalTo: listContent.topAnchor, constant: 8),
@@ -960,6 +983,7 @@ final class SnippetManagerViewController:
         if flushPendingInspectorEditIfValid() {
             return true
         }
+        ensureInspectorVisibleForInvalidDraft()
         confirmDiscardInvalidInspectorDraft(
             onProceed: {
                 sender.close()
@@ -973,7 +997,17 @@ final class SnippetManagerViewController:
         isInspectorCurrentlyVisible = visible
     }
 
+    func setInspectorHostingState(docked: Bool, popoverShown: Bool) {
+        isInspectorDocked = docked
+        isInspectorPopoverShown = popoverShown
+        isInspectorCurrentlyVisible = docked || popoverShown
+    }
+
     deinit {
+        inspectorPopover.delegate = nil
+        if inspectorPopover.isShown {
+            inspectorPopover.close()
+        }
         if let window = viewIfLoaded?.window, window.delegate === self {
             window.delegate = nil
         }
