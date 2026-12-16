@@ -190,6 +190,12 @@
 "home.try.placeholder.single" = "ここに %@ と入力してライブ展開をテスト…";
 "home.try.placeholder.inactive" = "ライブ入力を試すにはキーボード監視を有効にしてください…";
 "home.try.action.enableListening" = "監視を有効にする";
+"home.try.chip.fillIn" = "このスタータースニペットには入力項目が必要です。トリガーを入力するか別のスターターチップを選んでください。";
+"home.try.chip.macroFailed" = "マクロの処理に失敗したため、このスタータースニペットを展開できませんでした。";
+"home.try.chip.empty" = "このスタータースニペットの展開結果が空でした。別のスターターチップを試してください。";
+"home.try.chip.refused" = "macOS の権限によりテキスト置換が拒否されました。下の「監視を有効にする」から権限を復旧してもう一度お試しください。";
+"home.try.chip.unverified" = "展開を自動で確認できませんでした。下の入力欄を確認するか、トリガーを直接入力してみてください。";
+"home.try.chip.missingText" = "展開後のテキストがスクラッチパッドに表示されませんでした。入力欄をクリックしてもう一度お試しください。";
 "home.try.aiAction" = "テキストに AI を試す";
 "home.try.aiSample" = "**DevType** はスニペットとオンデバイス文章作成ツールを高速・プライベートにローカルで実行します。";
 "home.aiSandbox.title" = "AI 変換サンドボックス";

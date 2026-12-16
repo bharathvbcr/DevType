@@ -250,6 +250,12 @@
 "onboarding.sandbox.placeholder.single" = "Type %@ here to watch it expand live…";
 "onboarding.sandbox.inactivePlaceholder" = "Enable Keyboard Listening to test live typing…";
 "onboarding.sandbox.verified" = "Expansion verified!";
+"onboarding.sandbox.chip.fillIn" = "This starter snippet needs fill-in values. Type its trigger or pick another starter chip.";
+"onboarding.sandbox.chip.macroFailed" = "Could not expand this starter snippet because one of its macros failed.";
+"onboarding.sandbox.chip.empty" = "This starter snippet expanded to empty text. Try another starter chip.";
+"onboarding.sandbox.chip.refused" = "Text replacement was refused by macOS permissions. Use the recovery actions below, then try again.";
+"onboarding.sandbox.chip.unverified" = "Expansion could not be verified automatically. Check the field below or try typing the trigger.";
+"onboarding.sandbox.chip.missingText" = "Expanded text did not appear in the sandbox field. Click the field and try again.";
 "onboarding.identity.bundleID" = "Bundle ID: %@";
 "onboarding.identity.path" = "Path: %@";
 "onboarding.identity.cdHash" = "CDHash: %@";

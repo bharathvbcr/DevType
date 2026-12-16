@@ -199,6 +199,12 @@
 "home.try.placeholder.single" = "Type %@ here to test live expansion…";
 "home.try.placeholder.inactive" = "Enable Keyboard Listening to test live typing…";
 "home.try.action.enableListening" = "Enable Listening";
+"home.try.chip.fillIn" = "This starter snippet needs fill-in values. Type its trigger or pick another starter chip.";
+"home.try.chip.macroFailed" = "Could not expand this starter snippet because one of its macros failed.";
+"home.try.chip.empty" = "This starter snippet expanded to empty text. Try another starter chip.";
+"home.try.chip.refused" = "Text replacement was refused by macOS permissions. Click Enable Listening below to recover permissions, then try again.";
+"home.try.chip.unverified" = "Expansion could not be verified automatically. Check the field below or try typing the trigger.";
+"home.try.chip.missingText" = "Expanded text did not appear in the scratchpad. Click the field and try again.";
 "home.try.aiAction" = "Try AI on text";
 "home.try.aiSample" = "**DevType** keeps your snippets and on-device writing tools fast, private, and local.";
 "home.aiSandbox.title" = "AI Transform Sandbox";
