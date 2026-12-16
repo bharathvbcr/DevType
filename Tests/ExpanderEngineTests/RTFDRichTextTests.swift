@@ -113,6 +113,51 @@ final class RTFDRichTextTests: XCTestCase {
         XCTAssertFalse(legacyDecoded.isRTFDFormatted)
     }
 
+    func testRTFDSnippetEncodesSoOlderBuildsStillDecodeTheLibrary() throws {
+        // Builds before RTFD decode `contentFormat` as this closed enum; an unknown raw value
+        // fails the snippet and with it the whole library.
+        enum PreRTFDContentFormat: String, Decodable { case plainText, markdown }
+        struct PreRTFDSnippet: Decodable {
+            let isPlainText: Bool
+            let contentFormat: PreRTFDContentFormat?
+            let replacementText: String
+        }
+        let rich = SnippetModel(
+            title: "Rich",
+            triggerKeyword: ";rich",
+            replacementText: "Plain fallback",
+            isPlainText: false,
+            contentFormat: .rtfd,
+            rtfdPath: "doc.rtfd"
+        )
+        let data = try JSONEncoder().encode(SnippetDocument(groups: [SnippetGroup(name: "G", snippets: [rich])]))
+        let json = try XCTUnwrap(String(data: data, encoding: .utf8))
+        XCTAssertFalse(json.contains("\"rtfd\""))
+
+        struct PreRTFDDocument: Decodable {
+            struct Group: Decodable { let snippets: [PreRTFDSnippet] }
+            let groups: [Group]
+        }
+        let old = try JSONDecoder().decode(PreRTFDDocument.self, from: data)
+        let oldSnippet = try XCTUnwrap(old.groups.first?.snippets.first)
+        XCTAssertNil(oldSnippet.contentFormat)
+        XCTAssertEqual(oldSnippet.replacementText, "Plain fallback")
+
+        let reread = try JSONDecoder().decode(SnippetDocument.self, from: data)
+        let restored = try XCTUnwrap(reread.groups.first?.snippets.first)
+        XCTAssertEqual(restored.contentFormat, .rtfd)
+        XCTAssertEqual(restored.rtfdPath, "doc.rtfd")
+        XCTAssertTrue(restored.isRTFDFormatted)
+
+        // A library written while `.rtfd` was a raw format value still reads.
+        let legacyRich = """
+        {"id":"33333333-3333-3333-3333-333333333333","title":"R","triggerKeyword":";r",
+         "replacementText":"x","isPlainText":false,"contentFormat":"rtfd","rtfdPath":"a.rtfd"}
+        """
+        let legacy = try JSONDecoder().decode(SnippetModel.self, from: Data(legacyRich.utf8))
+        XCTAssertEqual(legacy.contentFormat, .rtfd)
+    }
+
     func testSecretSnippetRedactsRTFDPathOnEncode() throws {
         let secret = SnippetModel(
             title: "Secret",

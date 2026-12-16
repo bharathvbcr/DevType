@@ -715,13 +715,17 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         try c.encode(delimiterModeOverride?.requiresDelimiter ?? requireWordBoundary, forKey: .requireWordBoundary)
         try c.encodeIfPresent(delimiterModeOverride, forKey: .delimiterModeOverride)
         try c.encode(isPlainText, forKey: .isPlainText)
-        try c.encodeIfPresent(isSecret ? nil : contentFormat, forKey: .contentFormat)
+        // `.rtfd` is never written as a `contentFormat` value: builds before RTFD decode that key
+        // as a closed enum and would fail the whole library on an unknown case. An RTFD snippet is
+        // written as a non-plain snippet with no format (older builds expand its plain-text
+        // fallback) plus `rtfdPath`, an extra key they ignore; `init(from:)` restores `.rtfd`.
+        try c.encodeIfPresent((isSecret || contentFormat == .rtfd) ? nil : contentFormat, forKey: .contentFormat)
         try c.encode(enabled, forKey: .enabled)
         // Same reasoning as `replacementText`: a snippet that is both a secret and an image is
         // an ambiguous state every consumer would resolve differently — the copy path reads the
         // keychain, `isImageSnippet` says to paste a file. Make it unrepresentable on disk.
         try c.encode(isSecret ? "" : imagePath, forKey: .imagePath)
-        if !isSecret, !rtfdPath.isEmpty {
+        if !isSecret, contentFormat == .rtfd, !rtfdPath.isEmpty {
             try c.encode(rtfdPath, forKey: .rtfdPath)
         }
         try c.encode(createdAt, forKey: .createdAt)
@@ -784,6 +788,10 @@ public struct SnippetModel: Codable, Identifiable, Hashable {
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
         imagePath = try c.decodeIfPresent(String.self, forKey: .imagePath) ?? ""
         rtfdPath = try c.decodeIfPresent(String.self, forKey: .rtfdPath) ?? ""
+        // See `encode(to:)`: an RTFD snippet is stored without a format plus its `rtfdPath`.
+        if contentFormat == nil, !isPlainText, !rtfdPath.isEmpty {
+            contentFormat = .rtfd
+        }
         createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
         updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? createdAt
         usageCount = try c.decodeIfPresent(Int.self, forKey: .usageCount) ?? 0
