@@ -156,7 +156,7 @@ enum LibraryExporter {
 
         let vaultHelperLabel = DevTypeTheme.makeLabel(
             loc.s("export.includeSyncVault.help"),
-            style: .caption1,
+            style: .caption,
             weight: .regular,
             color: .secondaryLabelColor,
             wrapping: true
