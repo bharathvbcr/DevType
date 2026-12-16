@@ -491,6 +491,12 @@
 "prefs.hotkeys.toggleExpansion.hint" = "テキスト展開をグローバルに一時停止または再開します。メニューバーから切り替える場合は未設定のままにしてください。";
 "prefs.hotkeys.toggleMuteFrontmostApp" = "最前面アプリのミュートを切り替え";
 "prefs.hotkeys.toggleMuteFrontmostApp.hint" = "アクティブな外部アプリのミュート状態を切り替えます。メニューバーから操作する場合は未設定のままにしてください。";
+"prefs.hotkeys.newSnippetFromSelection" = "選択テキストから新規スニペットを作成";
+"prefs.hotkeys.newSnippetFromSelection.hint" = "どのアプリでも選択中のテキストを取り込んで新規スニペットの下書きを開きます。サービスメニューや AI アクションパネルを使う場合は未設定のままにしてください。";
+"prefs.hotkeys.newSnippetFromClipboard" = "クリップボードから新規スニペットを作成";
+"prefs.hotkeys.newSnippetFromClipboard.hint" = "現在のクリップボードのテキストを入力した新規スニペットの下書きを開きます。コマンドパレットを使う場合は未設定のままにしてください。";
+"prefs.hotkeys.editLastExpandedSnippet" = "最後に展開したスニペットを編集";
+"prefs.hotkeys.editLastExpandedSnippet.hint" = "直前に展開したスニペットのエディタを開いてすぐに修正できます。コマンドパレットを使う場合は未設定のままにしてください。";
 
 /* Voice History & Storage */
 "prefs.voice.history.card" = "ディクテーション履歴とストレージ";

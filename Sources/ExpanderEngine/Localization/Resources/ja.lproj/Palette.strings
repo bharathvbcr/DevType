@@ -233,6 +233,8 @@
 "palette.command.createSnippet" = "スニペットを作成";
 "palette.command.createSnippetFromClipboard" = "クリップボードからスニペットを作成";
 "palette.command.createSnippetFromClipboard.detail" = "現在のクリップボードのテキストを新しいスニペットとして保存";
+"palette.command.editLastExpandedSnippet" = "最後に展開したスニペットを編集";
+"palette.command.editLastExpandedSnippet.detail" = "直前に展開したスニペットのエディタを開く";
 "palette.action.run" = "スニペットを実行";
 "palette.action.copy" = "クリップボードにコピー";
 "palette.action.readAloud" = "読み上げ";

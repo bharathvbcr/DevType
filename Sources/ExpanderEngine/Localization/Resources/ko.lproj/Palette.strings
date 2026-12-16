@@ -233,6 +233,8 @@
 "palette.command.createSnippet" = "스니펫 만들기";
 "palette.command.createSnippetFromClipboard" = "클립보드에서 스니펫 만들기";
 "palette.command.createSnippetFromClipboard.detail" = "현재 클립보드 텍스트를 새 스니펫으로 저장";
+"palette.command.editLastExpandedSnippet" = "마지막으로 확장한 스니펫 편집";
+"palette.command.editLastExpandedSnippet.detail" = "가장 최근에 확장한 스니펫의 편집기 열기";
 "palette.action.run" = "스니펫 실행";
 "palette.action.copy" = "클립보드에 복사";
 "palette.action.readAloud" = "소리 내어 읽기";

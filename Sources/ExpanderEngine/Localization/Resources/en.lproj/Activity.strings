@@ -373,6 +373,10 @@
 "home.hotkeys.pauseResumeSpeech" = "Pause or Resume Speech";
 "home.hotkeys.toggleExpansion" = "Pause or Resume Expansion";
 "home.hotkeys.toggleMuteFrontmostApp" = "Mute or Unmute Frontmost App";
+"home.hotkeys.newSnippetFromSelection" = "New Snippet from Selection";
+"home.hotkeys.newSnippetFromClipboard" = "New Snippet from Clipboard";
+"home.hotkeys.editLastExpandedSnippet" = "Edit Last Expanded Snippet";
+"toast.recentSnippet.none" = "No recently expanded snippet to edit yet.";
 
 /* Async Activity Coordinator */
 "activity.ops.header" = "Active Tasks";

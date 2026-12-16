@@ -115,6 +115,28 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var speakSelectionToastPresenter: (_ message: String, _ symbol: String) -> Void = { message, symbol in
         ToastPanel.show(message, symbol: symbol)
     }
+    /// The selection-capture hotkey trigger whose async selection read may still act. Main-thread only.
+    var snippetCaptureSelectionGeneration: UInt64 = 0
+    /// Selection reader closure used by the New Snippet from Selection hotkey (injectable for tests).
+    var snippetCaptureSelectionReader: (@escaping (SelectionReader.Outcome) -> Void) -> Void = { completion in
+        SelectionReader.readSelectionForExplicitUserAction(completion: completion)
+    }
+    /// Plain-text clipboard provider used by the New Snippet from Clipboard hotkey (injectable for tests).
+    var snippetCaptureClipboardProvider: () -> String? = {
+        NSPasteboard.general.string(forType: .string)
+    }
+    /// Live snippet group loader used by Edit Last Expanded Snippet (injectable for tests).
+    var snippetCaptureGroupsProvider: () -> [SnippetGroup] = {
+        SnippetStore.shared.loadGroups()
+    }
+    /// Non-blocking toast presenter used by snippet capture and edit-last-expanded hotkeys (injectable for tests).
+    var snippetCaptureToastPresenter: (_ message: String, _ symbol: String) -> Void = { message, symbol in
+        ToastPanel.show(message, symbol: symbol, preempt: true)
+    }
+    /// Optional draft presenter override used by tests to intercept `presentNewSnippet(draft:)`.
+    var snippetCaptureDraftPresenter: ((SnippetModel) -> Void)?
+    /// Optional snippet editor override used by tests to intercept `editSnippetFromPalette(_:)`.
+    var snippetEditPresenter: ((SnippetModel) -> Void)?
     /// Per-app mute store used by menu bar and global mute toggle actions (injectable for tests).
     var appMuteStore: AppMuteStore = .shared
     /// Last external app tracker consulted when DevType itself is frontmost (injectable for tests).

@@ -364,6 +364,10 @@
 "home.hotkeys.pauseResumeSpeech" = "말하기 일시정지 또는 재개";
 "home.hotkeys.toggleExpansion" = "확장 일시정지 또는 재개";
 "home.hotkeys.toggleMuteFrontmostApp" = "최상위 앱 음소거 전환";
+"home.hotkeys.newSnippetFromSelection" = "선택 항목에서 새 스니펫 만들기";
+"home.hotkeys.newSnippetFromClipboard" = "클립보드에서 새 스니펫 만들기";
+"home.hotkeys.editLastExpandedSnippet" = "마지막으로 확장한 스니펫 편집";
+"toast.recentSnippet.none" = "아직 편집할 최근 확장 스니펫이 없습니다.";
 
 /* Async Activity Coordinator */
 "activity.ops.header" = "실행 중인 작업";
