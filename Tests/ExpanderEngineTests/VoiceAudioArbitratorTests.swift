@@ -868,6 +868,351 @@ final class VoiceAudioArbitratorTests: XCTestCase {
         XCTAssertTrue(captureFinished, "Capture must not wait forever on a stranded output lease")
     }
 
+    // MARK: - Channel State Machine Invariants
+
+    func testOutputLeaseWaitsDuringStartCueAndSettlingAndCaptureRetainsOwnership() async throws {
+        let timeline = EventTimeline()
+        let startCueGate = AsyncGate()
+        let inspector = MockOutputDeviceInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let player = SpySoundCuePlayer(
+            timeline: timeline,
+            onPlay: { cue in
+                if cue == .start {
+                    await startCueGate.enterAndWait()
+                }
+            }
+        )
+        let arbitrator = VoiceAudioArbitrator(
+            outputInspector: inspector,
+            readInputRoute: {
+                AudioDeviceRoute(deviceID: 11, transportType: kAudioDeviceTransportTypeBuiltIn)
+            },
+            soundPlayer: player,
+            diagnosticsRecorder: try makeDiagnosticsRecorder(),
+            startCueSettlingNanoseconds: 40_000_000
+        )
+
+        let captureTask = Task {
+            let lease = try await arbitrator.acquireCaptureLease(
+                for: SessionGeneration(rawValue: 1),
+                playStartCue: true
+            )
+            timeline.record("capture.granted")
+            return lease
+        }
+
+        await startCueGate.waitUntilEntered()
+
+        let outputTask = Task {
+            let lease = try await arbitrator.acquireOutputLease(for: SessionGeneration(rawValue: 2))
+            timeline.record("output.granted")
+            return lease
+        }
+
+        try await Task.sleep(nanoseconds: 20_000_000)
+        let outputActiveDuringStartCue = await arbitrator.isOutputLeaseActive
+        let captureActiveDuringStartCue = await arbitrator.isCaptureLeaseActive
+        XCTAssertFalse(
+            outputActiveDuringStartCue,
+            "Speech output lease must wait while dictation is playing its start cue"
+        )
+        XCTAssertFalse(
+            captureActiveDuringStartCue,
+            "Capture lease must not be reported active before start cue and settling complete"
+        )
+
+        await startCueGate.open()
+        let captureLease = try await captureTask.value
+        let captureActiveAfterStartCue = await arbitrator.isCaptureLeaseActive
+        let outputActiveDuringCapture = await arbitrator.isOutputLeaseActive
+        XCTAssertTrue(
+            captureActiveAfterStartCue,
+            "Capture must transition straight from start cue into active capture without losing ownership"
+        )
+        XCTAssertFalse(
+            outputActiveDuringCapture,
+            "Speech output lease must not acquire ownership during settling or active capture"
+        )
+
+        try await Task.sleep(nanoseconds: 20_000_000)
+        let outputStillDeferred = await arbitrator.isOutputLeaseActive
+        XCTAssertFalse(outputStillDeferred)
+
+        timeline.record("capture.releasing")
+        await arbitrator.releaseCaptureLease(captureLease)
+
+        let outputLease = try await outputTask.value
+        XCTAssertEqual(outputLease.generation, SessionGeneration(rawValue: 2))
+        XCTAssertEqual(
+            timeline.events,
+            ["cue.start", "capture.granted", "capture.releasing", "output.granted"]
+        )
+        await arbitrator.releaseOutputLease(outputLease)
+    }
+
+    func testDeferredOutputLeaseWaitsUntilFinishCueCompletes() async throws {
+        let timeline = EventTimeline()
+        let finishCueGate = AsyncGate()
+        let inspector = MockOutputDeviceInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let player = SpySoundCuePlayer(
+            timeline: timeline,
+            onPlay: { cue in
+                if cue == .finish {
+                    await finishCueGate.enterAndWait()
+                }
+            }
+        )
+        let arbitrator = VoiceAudioArbitrator(
+            outputInspector: inspector,
+            readInputRoute: {
+                AudioDeviceRoute(deviceID: 11, transportType: kAudioDeviceTransportTypeBuiltIn)
+            },
+            soundPlayer: player,
+            diagnosticsRecorder: try makeDiagnosticsRecorder(),
+            startCueSettlingNanoseconds: 0
+        )
+
+        let captureLease = try await arbitrator.acquireCaptureLease(
+            for: SessionGeneration(rawValue: 1),
+            playStartCue: false
+        )
+        timeline.record("capture.active")
+
+        let deferredOutputTask = Task {
+            let lease = try await arbitrator.acquireOutputLease(for: SessionGeneration(rawValue: 2))
+            timeline.record("output.granted")
+            return lease
+        }
+
+        try await Task.sleep(nanoseconds: 20_000_000)
+        let outputActiveDuringCapture = await arbitrator.isOutputLeaseActive
+        XCTAssertFalse(outputActiveDuringCapture)
+
+        let releaseTask = Task {
+            await arbitrator.releaseCaptureLease(captureLease, playFinishCue: true)
+        }
+        await finishCueGate.waitUntilEntered()
+        try await Task.sleep(nanoseconds: 20_000_000)
+
+        let captureActiveDuringFinishCue = await arbitrator.isCaptureLeaseActive
+        let outputActiveDuringFinishCue = await arbitrator.isOutputLeaseActive
+        XCTAssertFalse(captureActiveDuringFinishCue)
+        XCTAssertFalse(
+            outputActiveDuringFinishCue,
+            "Deferred output lease must wait until the capture finish cue completes"
+        )
+
+        timeline.record("cue.finish.completing")
+        await finishCueGate.open()
+        await releaseTask.value
+
+        let outputLease = try await deferredOutputTask.value
+        XCTAssertEqual(outputLease.generation, SessionGeneration(rawValue: 2))
+        XCTAssertEqual(
+            timeline.events,
+            ["capture.active", "cue.finish", "cue.finish.completing", "output.granted"]
+        )
+        await arbitrator.releaseOutputLease(outputLease)
+
+        // Verify the generation-based releaseCaptureLease overload also holds the channel during finish cue.
+        let generationFinishGate = AsyncGate()
+        let generationTimeline = EventTimeline()
+        let generationArbitrator = VoiceAudioArbitrator(
+            outputInspector: inspector,
+            readInputRoute: {
+                AudioDeviceRoute(deviceID: 11, transportType: kAudioDeviceTransportTypeBuiltIn)
+            },
+            soundPlayer: SpySoundCuePlayer(
+                timeline: generationTimeline,
+                onPlay: { cue in
+                    if cue == .finish {
+                        await generationFinishGate.enterAndWait()
+                    }
+                }
+            ),
+            diagnosticsRecorder: try makeDiagnosticsRecorder(),
+            startCueSettlingNanoseconds: 0
+        )
+
+        let gen = SessionGeneration(rawValue: 3)
+        _ = try await generationArbitrator.acquireCaptureLease(for: gen, playStartCue: false)
+        generationTimeline.record("capture.active")
+
+        let genOutputTask = Task {
+            let lease = try await generationArbitrator.acquireOutputLease(
+                for: SessionGeneration(rawValue: 4)
+            )
+            generationTimeline.record("output.granted")
+            return lease
+        }
+
+        try await Task.sleep(nanoseconds: 20_000_000)
+        let genReleaseTask = Task {
+            await generationArbitrator.releaseCaptureLease(for: gen, playFinishCue: true)
+        }
+        await generationFinishGate.waitUntilEntered()
+        try await Task.sleep(nanoseconds: 20_000_000)
+
+        let genOutputActiveDuringFinish = await generationArbitrator.isOutputLeaseActive
+        XCTAssertFalse(
+            genOutputActiveDuringFinish,
+            "Generation-based releaseCaptureLease must hold the channel until finish cue completes"
+        )
+
+        generationTimeline.record("cue.finish.completing")
+        await generationFinishGate.open()
+        await genReleaseTask.value
+
+        let genOutputLease = try await genOutputTask.value
+        XCTAssertEqual(
+            generationTimeline.events,
+            ["capture.active", "cue.finish", "cue.finish.completing", "output.granted"]
+        )
+        await generationArbitrator.releaseOutputLease(genOutputLease)
+    }
+
+    func testCancellingDuringStartCuePlaybackUnwindsToIdleForWaitingOutputLease() async throws {
+        let cueGate = AsyncGate()
+        let inspector = MockOutputDeviceInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let player = SpySoundCuePlayer(onPlay: { _ in
+            await cueGate.enterAndWait()
+        })
+        let arbitrator = VoiceAudioArbitrator(
+            outputInspector: inspector,
+            readInputRoute: {
+                AudioDeviceRoute(deviceID: 11, transportType: kAudioDeviceTransportTypeBuiltIn)
+            },
+            soundPlayer: player,
+            diagnosticsRecorder: try makeDiagnosticsRecorder(),
+            startCueSettlingNanoseconds: 0
+        )
+
+        let cancelledCapture = Task {
+            try await arbitrator.acquireCaptureLease(
+                for: SessionGeneration(rawValue: 1),
+                playStartCue: true
+            )
+        }
+        await cueGate.waitUntilEntered()
+
+        let waitingOutput = Task {
+            try await arbitrator.acquireOutputLease(for: SessionGeneration(rawValue: 2))
+        }
+        try await Task.sleep(nanoseconds: 20_000_000)
+        let outputActiveBeforeCancel = await arbitrator.isOutputLeaseActive
+        XCTAssertFalse(
+            outputActiveBeforeCancel,
+            "Waiting output lease must not start while capture startup cue is active"
+        )
+
+        cancelledCapture.cancel()
+        await cueGate.open()
+
+        do {
+            _ = try await cancelledCapture.value
+            XCTFail("Cancelled capture startup must throw CancellationError")
+        } catch is CancellationError {
+            // Expected.
+        }
+
+        let outputLease = try await waitingOutput.value
+        XCTAssertEqual(outputLease.generation, SessionGeneration(rawValue: 2))
+        let outputActiveAfterCancel = await arbitrator.isOutputLeaseActive
+        XCTAssertTrue(outputActiveAfterCancel)
+        await arbitrator.releaseOutputLease(outputLease)
+
+        let nextCaptureLease = try await arbitrator.acquireCaptureLease(
+            for: SessionGeneration(rawValue: 3),
+            playStartCue: false
+        )
+        XCTAssertEqual(nextCaptureLease.generation, SessionGeneration(rawValue: 3))
+        await arbitrator.releaseCaptureLease(nextCaptureLease)
+    }
+
+    func testStandaloneRequestAudioOutputAndPlayCueDeferDuringCaptureAndExecuteAfterRelease() async throws {
+        let timeline = EventTimeline()
+        let standaloneGate = AsyncGate()
+        let inspector = MockOutputDeviceInspector(
+            route: AudioDeviceRoute(deviceID: 10, transportType: kAudioDeviceTransportTypeBuiltIn)
+        )
+        let player = SpySoundCuePlayer(timeline: timeline)
+        let arbitrator = VoiceAudioArbitrator(
+            outputInspector: inspector,
+            readInputRoute: {
+                AudioDeviceRoute(deviceID: 11, transportType: kAudioDeviceTransportTypeBuiltIn)
+            },
+            soundPlayer: player,
+            diagnosticsRecorder: try makeDiagnosticsRecorder(),
+            startCueSettlingNanoseconds: 0
+        )
+
+        let captureLease = try await arbitrator.acquireCaptureLease(
+            for: SessionGeneration(rawValue: 1),
+            playStartCue: false
+        )
+        timeline.record("capture.active")
+
+        let standaloneTask = Task {
+            await arbitrator.requestAudioOutput(label: "standalone.test") {
+                timeline.record("standalone.begin")
+                await standaloneGate.enterAndWait()
+                timeline.record("standalone.end")
+            }
+        }
+        let cueTask = Task {
+            await arbitrator.playCue(.finish)
+        }
+
+        try await Task.sleep(nanoseconds: 20_000_000)
+        XCTAssertEqual(
+            timeline.events,
+            ["capture.active"],
+            "Standalone audio output and playCue must both defer while capture is active"
+        )
+
+        timeline.record("capture.releasing")
+        await arbitrator.releaseCaptureLease(captureLease)
+
+        await standaloneGate.waitUntilEntered()
+        // While standalone output holds the channel, a new output lease must wait until it finishes.
+        let outputAfterStandaloneTask = Task {
+            let lease = try await arbitrator.acquireOutputLease(for: SessionGeneration(rawValue: 2))
+            timeline.record("output.granted")
+            return lease
+        }
+        try await Task.sleep(nanoseconds: 20_000_000)
+        let outputActiveDuringStandalone = await arbitrator.isOutputLeaseActive
+        XCTAssertFalse(
+            outputActiveDuringStandalone,
+            "Speech output lease must not overlap standalone audio output"
+        )
+
+        await standaloneGate.open()
+        await standaloneTask.value
+        await cueTask.value
+        let outputLease = try await outputAfterStandaloneTask.value
+        await arbitrator.releaseOutputLease(outputLease)
+
+        let events = timeline.events
+        let releaseIndex = try XCTUnwrap(events.firstIndex(of: "capture.releasing"))
+        let standaloneBeginIndex = try XCTUnwrap(events.firstIndex(of: "standalone.begin"))
+        let standaloneEndIndex = try XCTUnwrap(events.firstIndex(of: "standalone.end"))
+        let cueIndex = try XCTUnwrap(events.firstIndex(of: "cue.finish"))
+        let outputIndex = try XCTUnwrap(events.firstIndex(of: "output.granted"))
+
+        XCTAssertLessThan(releaseIndex, standaloneBeginIndex)
+        XCTAssertLessThan(releaseIndex, cueIndex)
+        XCTAssertLessThan(standaloneBeginIndex, standaloneEndIndex)
+        XCTAssertLessThan(standaloneEndIndex, outputIndex)
+        XCTAssertEqual(player.cues, [.finish])
+    }
+
     private final class StrandedLeaseFlag: @unchecked Sendable {
         private let lock = NSLock()
         private var value = false
