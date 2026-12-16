@@ -449,6 +449,13 @@
 "prefs.voice.speech.hint" = "オンデバイス音声出力に使用するローカル macOS 音声と話し方を設定します。ネットワークには何も送信されません。";
 "prefs.voice.speech.voice" = "音声";
 "prefs.voice.speech.voice.systemDefault" = "システムデフォルト";
+"prefs.voice.speech.voice.unavailableItem" = "%@（未インストール）";
+"prefs.voice.speech.unavailable.notice" = "同期された音声「%@」はこの Mac にインストールされていません。ローカル音声を選択するか、すべての Mac を切り替えるまでシステムデフォルトで読み上げます。";
+"prefs.voice.speech.unavailable.useLocalDefault" = "この Mac でシステムデフォルトを使用";
+"prefs.voice.speech.unavailable.switchAllMacs" = "すべての Mac をシステムデフォルトに切り替え";
+"prefs.voice.speech.localOverride.notice" = "この Mac ではローカルの音声上書きを使用しています。";
+"prefs.voice.speech.localOverride.noticeWithSynced" = "この Mac では同期された音声「%@」の代わりにローカルの音声上書きを使用しています。";
+"prefs.voice.speech.localOverride.clear" = "同期された音声に従う";
 "prefs.voice.speech.section.novelty" = "ノベルティ音声";
 "prefs.voice.speech.quality.enhanced" = "拡張";
 "prefs.voice.speech.quality.premium" = "プレミアム";

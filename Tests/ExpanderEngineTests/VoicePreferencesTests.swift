@@ -344,6 +344,59 @@ final class VoicePreferencesTests: XCTestCase {
         XCTAssertNil(UserDefaults.standard.object(forKey: VoicePreferences.ttsVoiceIdentifierKey))
     }
 
+    func testLocalSpeechVoiceOverridePersistenceValidationPrecedenceAndReset() {
+        VoicePreferences.resetAllForTesting()
+        XCTAssertNil(VoicePreferences.localSpeechVoiceOverride)
+        XCTAssertNil(VoicePreferences.effectiveSpeechVoiceIdentifier)
+
+        // Synced voice applies when no local override is set.
+        VoicePreferences.speechVoiceIdentifier = "com.apple.voice.premium.en-US.Ava"
+        XCTAssertNil(VoicePreferences.localSpeechVoiceOverride)
+        XCTAssertEqual(VoicePreferences.effectiveSpeechVoiceIdentifier, "com.apple.voice.premium.en-US.Ava")
+
+        // Device-local System Default overrides synced voice without clearing it.
+        VoicePreferences.localSpeechVoiceOverride = .systemDefault
+        XCTAssertEqual(VoicePreferences.localSpeechVoiceOverride, .systemDefault)
+        XCTAssertEqual(UserDefaults.standard.string(forKey: VoicePreferences.ttsLocalVoiceOverrideKey), "")
+        XCTAssertNil(VoicePreferences.effectiveSpeechVoiceIdentifier)
+        XCTAssertEqual(VoicePreferences.speechVoiceIdentifier, "com.apple.voice.premium.en-US.Ava")
+        XCTAssertNil(SpeechOutputConfiguration.current.voiceIdentifier)
+
+        // Device-local pinned Apple voice trims whitespace and overrides synced voice.
+        VoicePreferences.localSpeechVoiceOverride = .voice("  com.apple.voice.compact.en-US.Samantha  ")
+        XCTAssertEqual(VoicePreferences.localSpeechVoiceOverride, .voice("com.apple.voice.compact.en-US.Samantha"))
+        XCTAssertEqual(VoicePreferences.effectiveSpeechVoiceIdentifier, "com.apple.voice.compact.en-US.Samantha")
+        XCTAssertEqual(SpeechOutputConfiguration.current.voiceIdentifier, "com.apple.voice.compact.en-US.Samantha")
+        XCTAssertEqual(VoicePreferences.speechVoiceIdentifier, "com.apple.voice.premium.en-US.Ava")
+
+        // Strict Apple-only admission rejects third-party and malformed local override writes.
+        VoicePreferences.localSpeechVoiceOverride = .voice("com.example.thirdparty.Voice")
+        XCTAssertNil(VoicePreferences.localSpeechVoiceOverride)
+        XCTAssertNil(UserDefaults.standard.object(forKey: VoicePreferences.ttsLocalVoiceOverrideKey))
+        XCTAssertEqual(VoicePreferences.effectiveSpeechVoiceIdentifier, "com.apple.voice.premium.en-US.Ava")
+
+        VoicePreferences.localSpeechVoiceOverride = .voice("com.apple.")
+        XCTAssertNil(VoicePreferences.localSpeechVoiceOverride)
+        XCTAssertNil(UserDefaults.standard.object(forKey: VoicePreferences.ttsLocalVoiceOverrideKey))
+
+        VoicePreferences.localSpeechVoiceOverride = .voice("   ")
+        XCTAssertNil(VoicePreferences.localSpeechVoiceOverride)
+        XCTAssertNil(UserDefaults.standard.object(forKey: VoicePreferences.ttsLocalVoiceOverrideKey))
+
+        // Legacy or externally written third-party values in UserDefaults are sanitized on read.
+        UserDefaults.standard.set("com.vendor.audiounit.Voice", forKey: VoicePreferences.ttsLocalVoiceOverrideKey)
+        XCTAssertNil(VoicePreferences.localSpeechVoiceOverride)
+        XCTAssertNil(UserDefaults.standard.object(forKey: VoicePreferences.ttsLocalVoiceOverrideKey))
+
+        // Resetting speech output defaults clears both the local override and the synced voice.
+        VoicePreferences.localSpeechVoiceOverride = .systemDefault
+        VoicePreferences.resetSpeechOutputDefaults()
+        XCTAssertNil(VoicePreferences.localSpeechVoiceOverride)
+        XCTAssertNil(UserDefaults.standard.object(forKey: VoicePreferences.ttsLocalVoiceOverrideKey))
+        XCTAssertNil(VoicePreferences.speechVoiceIdentifier)
+        XCTAssertNil(VoicePreferences.effectiveSpeechVoiceIdentifier)
+    }
+
     func testResolveVoiceIdentifierRejectsUnpermittedVoicesEvenFromUnfilteredSynthesizer() {
         final class UnfilteredStubSynthesizer: SpeechSynthesizing {
             var isSpeaking: Bool = false

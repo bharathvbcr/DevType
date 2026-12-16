@@ -421,6 +421,51 @@ final class LibraryPackageTests: XCTestCase {
         XCTAssertNil(defaults.string(forKey: VoicePreferences.ttsVoiceIdentifierKey))
     }
 
+    func testSyncedPreferencesStoreExcludesLocalVoiceOverrideFromExportAndImport() throws {
+        XCTAssertTrue(
+            SyncedPreferencesStore.excludedDeviceLocalKeys.contains(VoicePreferences.ttsLocalVoiceOverrideKey)
+        )
+        XCTAssertFalse(
+            SyncedPreferencesStore.portableDefaultsKeys.contains(VoicePreferences.ttsLocalVoiceOverrideKey)
+        )
+
+        let pkg = LibraryPackage.packageURL(in: try makeSubdir("local-voice-override-pkg"))
+        try LibraryPackage.ensurePackageStructure(at: pkg)
+
+        defaults.set("com.apple.voice.premium.en-US.Ava", forKey: VoicePreferences.ttsVoiceIdentifierKey)
+        defaults.set("", forKey: VoicePreferences.ttsLocalVoiceOverrideKey)
+
+        let store = SyncedPreferencesStore(defaults: defaults, localDirectory: try makeSubdir("local-voice-override-local"))
+        store.adoptLibraryDirectory(pkg, migrateExisting: true)
+
+        let snapshot = store.currentSnapshot()
+        XCTAssertEqual(snapshot.speechVoiceIdentifier, "com.apple.voice.premium.en-US.Ava")
+
+        let persistedData = try Data(contentsOf: store.activeFileURL)
+        let persistedJSON = try XCTUnwrap(String(data: persistedData, encoding: .utf8))
+        XCTAssertFalse(persistedJSON.contains("localVoiceOverride"))
+
+        // Applying a remote synced voice updates the synced key while leaving the local override untouched.
+        store.applySnapshot(
+            SyncedPreferencesSnapshot(speechVoiceIdentifier: "com.apple.voice.enhanced.ja-JP.Otoya"),
+            persistToDisk: false
+        )
+        XCTAssertEqual(
+            defaults.string(forKey: VoicePreferences.ttsVoiceIdentifierKey),
+            "com.apple.voice.enhanced.ja-JP.Otoya"
+        )
+        XCTAssertEqual(defaults.string(forKey: VoicePreferences.ttsLocalVoiceOverrideKey), "")
+
+        // Applying a remote pinned voice also preserves a pinned local voice override.
+        defaults.set("com.apple.voice.compact.en-US.Samantha", forKey: VoicePreferences.ttsLocalVoiceOverrideKey)
+        store.applySnapshot(SyncedPreferencesSnapshot(speechVoiceIdentifier: ""), persistToDisk: false)
+        XCTAssertNil(defaults.string(forKey: VoicePreferences.ttsVoiceIdentifierKey))
+        XCTAssertEqual(
+            defaults.string(forKey: VoicePreferences.ttsLocalVoiceOverrideKey),
+            "com.apple.voice.compact.en-US.Samantha"
+        )
+    }
+
     // MARK: - 4. ImageAttachmentStore Evicted iCloud Prefetch
 
     func testPrefetchReferencedImagesTriggersUbiquitousDownloadForEvictedPlaceholders() throws {

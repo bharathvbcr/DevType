@@ -154,6 +154,24 @@ final class VoicePreferencesViewController: PreferencesPaneViewController, NSTex
         wrapping: true
     )
     let voiceSpeechVoicePopup = DevTypeTheme.makePopUpButton()
+    let voiceSpeechUnavailableContainer = NSStackView()
+    let voiceSpeechUnavailableLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .micro,
+        weight: .medium,
+        color: DevTypeTheme.statusOrange,
+        wrapping: true
+    )
+    var voiceSpeechUseLocalDefaultButton: CapsuleButton?
+    var voiceSpeechSwitchAllMacsDefaultButton: CapsuleButton?
+    let voiceSpeechLocalOverrideContainer = NSStackView()
+    let voiceSpeechLocalOverrideLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .micro,
+        color: DevTypeTheme.textSecondary,
+        wrapping: true
+    )
+    var voiceSpeechClearLocalOverrideButton: CapsuleButton?
     let voiceSpeechAutoDetectLanguageSwitch = NSSwitch()
     var voiceSpeechAvailableVoices: [SpeechVoiceDescriptor] = []
     let voiceSpeechRatePresetsControl = DevTypeTheme.makeSegmentedControl()

@@ -304,11 +304,11 @@ public actor SpeechSynthesisCoordinator {
             throw SpeechSynthesisFailure.privacyRouteDenied
         }
 
-        let persistedVoiceID = VoicePreferences.speechSynthesisVoiceIdentifier
-        let requestedVoiceID = voiceIdentifier ?? persistedVoiceID
         let outcome: VoiceResolutionOutcome
-        switch voiceResolutionPolicy.resolveVoice(
-            preferredIdentifier: requestedVoiceID,
+        switch voiceResolutionPolicy.resolveConfiguredVoice(
+            explicitVoiceIdentifier: voiceIdentifier,
+            localOverride: VoicePreferences.localSpeechVoiceOverride,
+            syncedVoiceIdentifier: VoicePreferences.speechSynthesisVoiceIdentifier,
             text: text,
             candidates: backend.availableVoices(),
             preferredLanguage: preferredLanguageProvider(),
@@ -318,8 +318,8 @@ public actor SpeechSynthesisCoordinator {
             privacyRoute: privacyRoute,
             descriptor: providerDescriptor
         ) {
-        case .success(let resolved):
-            outcome = resolved
+        case .success(let resolution):
+            outcome = resolution.outcome
         case .failure(let failure):
             recordFailure(failure)
             failUtterance(utteranceID, failure: failure)

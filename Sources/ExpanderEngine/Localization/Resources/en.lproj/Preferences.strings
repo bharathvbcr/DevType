@@ -453,6 +453,13 @@
 "prefs.voice.speech.hint" = "Configure the local macOS voice and speaking cadence for on-device speech output. Nothing is sent over the network.";
 "prefs.voice.speech.voice" = "Voice";
 "prefs.voice.speech.voice.systemDefault" = "System Default";
+"prefs.voice.speech.voice.unavailableItem" = "%@ (Not Installed)";
+"prefs.voice.speech.unavailable.notice" = "Synced voice “%@” is not installed on this Mac. Playback will use System Default until you choose a local voice or switch all Macs.";
+"prefs.voice.speech.unavailable.useLocalDefault" = "Use System Default on This Mac";
+"prefs.voice.speech.unavailable.switchAllMacs" = "Switch All Macs to System Default";
+"prefs.voice.speech.localOverride.notice" = "Using a local voice override on this Mac.";
+"prefs.voice.speech.localOverride.noticeWithSynced" = "This Mac is using a local voice override instead of synced voice “%@”.";
+"prefs.voice.speech.localOverride.clear" = "Follow Synced Voice";
 "prefs.voice.speech.section.novelty" = "Novelty Voices";
 "prefs.voice.speech.quality.enhanced" = "Enhanced";
 "prefs.voice.speech.quality.premium" = "Premium";

@@ -1,6 +1,11 @@
 import AppKit
 import ExpanderEngine
 
+/// Marker stored as `NSMenuItem.representedObject` for an uninstalled voice shown in the Speech Output popup.
+struct UnavailableSpeechVoiceMarker: Equatable {
+    let identifier: String
+}
+
 // MARK: - Speech Output card
 
 extension VoicePreferencesViewController {
@@ -55,6 +60,8 @@ extension VoicePreferencesViewController {
             style: .footnote,
             weight: .semibold
         )
+        let unavailableSection = makeSpeechUnavailableNoticeSection()
+        let localOverrideSection = makeSpeechLocalOverrideSection()
         let autoDetectLanguageRow = makeToggleRow(
             title: loc.s("prefs.voice.speech.autoDetectLanguage"),
             toggle: voiceSpeechAutoDetectLanguageSwitch,
@@ -125,10 +132,13 @@ extension VoicePreferencesViewController {
         speechControlsContainer.orientation = .vertical
         speechControlsContainer.alignment = .width
         speechControlsContainer.spacing = 8
+        speechControlsContainer.detachesHiddenViews = true
         speechControlsContainer.translatesAutoresizingMaskIntoConstraints = false
         for subview in [
             speechHint,
             voiceRow,
+            unavailableSection,
+            localOverrideSection,
             autoDetectLanguageRow,
             autoDetectLanguageHint,
             rateSection,
@@ -155,6 +165,81 @@ extension VoicePreferencesViewController {
 
         applySpeechEnabledPresentation(isEnabled: isSpeechSynthesisEnabledForPreview)
         return speechCard
+    }
+
+    private func makeSpeechUnavailableNoticeSection() -> NSView {
+        voiceSpeechUnavailableLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let useLocalDefaultButton = CapsuleButton(
+            title: loc.s("prefs.voice.speech.unavailable.useLocalDefault"),
+            style: .secondary,
+            target: self,
+            action: #selector(voiceSpeechUseLocalDefaultButtonTapped)
+        )
+        useLocalDefaultButton.setAccessibilityLabel(loc.s("prefs.voice.speech.unavailable.useLocalDefault"))
+        voiceSpeechUseLocalDefaultButton = useLocalDefaultButton
+
+        let switchAllMacsButton = CapsuleButton(
+            title: loc.s("prefs.voice.speech.unavailable.switchAllMacs"),
+            style: .secondary,
+            target: self,
+            action: #selector(voiceSpeechSwitchAllMacsDefaultButtonTapped)
+        )
+        switchAllMacsButton.setAccessibilityLabel(loc.s("prefs.voice.speech.unavailable.switchAllMacs"))
+        voiceSpeechSwitchAllMacsDefaultButton = switchAllMacsButton
+
+        let trailingSpacer = NSView()
+        trailingSpacer.translatesAutoresizingMaskIntoConstraints = false
+        trailingSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        let buttonRow = NSStackView(views: [useLocalDefaultButton, switchAllMacsButton, trailingSpacer])
+        buttonRow.orientation = .horizontal
+        buttonRow.alignment = .centerY
+        buttonRow.spacing = 8
+        buttonRow.translatesAutoresizingMaskIntoConstraints = false
+
+        voiceSpeechUnavailableContainer.orientation = .vertical
+        voiceSpeechUnavailableContainer.alignment = .leading
+        voiceSpeechUnavailableContainer.spacing = 6
+        voiceSpeechUnavailableContainer.translatesAutoresizingMaskIntoConstraints = false
+        for subview in [voiceSpeechUnavailableLabel, buttonRow] {
+            voiceSpeechUnavailableContainer.addArrangedSubview(subview)
+        }
+        voiceSpeechUnavailableContainer.isHidden = true
+        return voiceSpeechUnavailableContainer
+    }
+
+    private func makeSpeechLocalOverrideSection() -> NSView {
+        voiceSpeechLocalOverrideLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let clearOverrideButton = CapsuleButton(
+            title: loc.s("prefs.voice.speech.localOverride.clear"),
+            style: .secondary,
+            target: self,
+            action: #selector(voiceSpeechClearLocalOverrideButtonTapped)
+        )
+        clearOverrideButton.setAccessibilityLabel(loc.s("prefs.voice.speech.localOverride.clear"))
+        voiceSpeechClearLocalOverrideButton = clearOverrideButton
+
+        let trailingSpacer = NSView()
+        trailingSpacer.translatesAutoresizingMaskIntoConstraints = false
+        trailingSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        let buttonRow = NSStackView(views: [clearOverrideButton, trailingSpacer])
+        buttonRow.orientation = .horizontal
+        buttonRow.alignment = .centerY
+        buttonRow.spacing = 8
+        buttonRow.translatesAutoresizingMaskIntoConstraints = false
+
+        voiceSpeechLocalOverrideContainer.orientation = .vertical
+        voiceSpeechLocalOverrideContainer.alignment = .leading
+        voiceSpeechLocalOverrideContainer.spacing = 6
+        voiceSpeechLocalOverrideContainer.translatesAutoresizingMaskIntoConstraints = false
+        for subview in [voiceSpeechLocalOverrideLabel, buttonRow] {
+            voiceSpeechLocalOverrideContainer.addArrangedSubview(subview)
+        }
+        voiceSpeechLocalOverrideContainer.isHidden = true
+        return voiceSpeechLocalOverrideContainer
     }
 
     private func makeSpeechRateSection() -> NSView {
@@ -260,23 +345,51 @@ extension VoicePreferencesViewController {
             }
         }
 
-        let storedVoiceID = VoicePreferences.speechVoiceIdentifier
-        switch VoiceResolutionPolicy.shared.resolveVoice(
-            preferredIdentifier: storedVoiceID,
+        let localOverride = VoicePreferences.localSpeechVoiceOverride
+        let syncedVoiceID = VoicePreferences.speechVoiceIdentifier
+        let resolutionResult = VoiceResolutionPolicy.shared.resolveConfiguredVoice(
+            localOverride: localOverride,
+            syncedVoiceIdentifier: syncedVoiceID,
             candidates: voices.map(\.asSynthesisCandidate),
             autoDetectLanguage: false
-        ) {
-        case .success(let outcome) where outcome.reason == .explicit:
+        )
+
+        var missingSyncedVoiceID: String?
+        switch resolutionResult {
+        case .success(let resolution) where resolution.outcome.reason == .explicit:
             if let matchItem = voiceSpeechVoicePopup.itemArray.first(where: {
-                ($0.representedObject as? String) == outcome.voice.identifier
+                ($0.representedObject as? String) == resolution.outcome.voice.identifier
             }) {
                 voiceSpeechVoicePopup.select(matchItem)
+            } else {
+                voiceSpeechVoicePopup.selectItem(at: 0)
+            }
+        case .success(let resolution) where resolution.outcome.reason == .removedVoiceFallback:
+            if let removedID = resolution.outcome.removedVoiceIdentifier {
+                let unavailableName = Self.displayName(forUnavailableVoiceIdentifier: removedID)
+                let unavailableTitle = loc.s("prefs.voice.speech.voice.unavailableItem", unavailableName)
+                voiceSpeechVoicePopup.menu?.addItem(NSMenuItem.separator())
+                let unavailableItem = NSMenuItem(title: unavailableTitle, action: nil, keyEquivalent: "")
+                unavailableItem.isEnabled = false
+                unavailableItem.representedObject = UnavailableSpeechVoiceMarker(identifier: removedID)
+                voiceSpeechVoicePopup.menu?.addItem(unavailableItem)
+                voiceSpeechVoicePopup.select(unavailableItem)
+                if resolution.source == .synced {
+                    missingSyncedVoiceID = removedID
+                }
             } else {
                 voiceSpeechVoicePopup.selectItem(at: 0)
             }
         case .success, .failure:
             voiceSpeechVoicePopup.selectItem(at: 0)
         }
+
+        applySpeechVoiceScopePresentation(
+            localOverride: localOverride,
+            syncedVoiceIdentifier: syncedVoiceID,
+            missingSyncedVoiceIdentifier: missingSyncedVoiceID,
+            availableVoices: voices
+        )
 
         voiceSpeechAutoDetectLanguageSwitch.state = VoicePreferences.isAutoDetectSpeechLanguageEnabled ? .on : .off
 
@@ -285,6 +398,53 @@ extension VoicePreferencesViewController {
         applySpeechVolumePresentation(VoicePreferences.speechVolume)
 
         updateSpeechPreviewButton(isSpeaking: speechSynthesizer.isSpeaking)
+    }
+
+    private func applySpeechVoiceScopePresentation(
+        localOverride: VoicePreferences.LocalSpeechVoiceOverride?,
+        syncedVoiceIdentifier: String?,
+        missingSyncedVoiceIdentifier: String?,
+        availableVoices: [SpeechVoiceDescriptor]
+    ) {
+        if let missingSyncedVoiceIdentifier {
+            let missingName = Self.displayName(forUnavailableVoiceIdentifier: missingSyncedVoiceIdentifier)
+            voiceSpeechUnavailableLabel.stringValue = loc.s("prefs.voice.speech.unavailable.notice", missingName)
+            voiceSpeechUnavailableLabel.toolTip = missingSyncedVoiceIdentifier
+            voiceSpeechUnavailableContainer.isHidden = false
+            voiceSpeechLocalOverrideContainer.isHidden = true
+        } else if localOverride != nil {
+            voiceSpeechUnavailableContainer.isHidden = true
+            if let syncedVoiceIdentifier {
+                let syncedDisplayName = availableVoices.first(where: { $0.identifier == syncedVoiceIdentifier })?
+                    .displayName(localization: loc)
+                    ?? Self.displayName(forUnavailableVoiceIdentifier: syncedVoiceIdentifier)
+                voiceSpeechLocalOverrideLabel.stringValue = loc.s(
+                    "prefs.voice.speech.localOverride.noticeWithSynced",
+                    syncedDisplayName
+                )
+                voiceSpeechLocalOverrideLabel.toolTip = syncedVoiceIdentifier
+            } else {
+                voiceSpeechLocalOverrideLabel.stringValue = loc.s("prefs.voice.speech.localOverride.notice")
+                voiceSpeechLocalOverrideLabel.toolTip = nil
+            }
+            voiceSpeechLocalOverrideContainer.isHidden = false
+        } else {
+            voiceSpeechUnavailableContainer.isHidden = true
+            voiceSpeechLocalOverrideContainer.isHidden = true
+        }
+
+        if isViewLoaded {
+            view.needsLayout = true
+        }
+    }
+
+    static func displayName(forUnavailableVoiceIdentifier identifier: String) -> String {
+        let trimmed = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return identifier }
+        if let lastComponent = trimmed.split(separator: ".").last, !lastComponent.isEmpty {
+            return String(lastComponent)
+        }
+        return trimmed
     }
 
     func applySpeechEnabledPresentation(isEnabled: Bool) {
@@ -351,18 +511,15 @@ extension VoicePreferencesViewController {
         speechPreviewRestartWorkItem?.cancel()
         speechPreviewRestartWorkItem = nil
 
-        let storedVoiceID = VoicePreferences.speechVoiceIdentifier
         let resolvedVoiceID: String?
-        switch VoiceResolutionPolicy.shared.resolveVoice(
-            preferredIdentifier: storedVoiceID,
+        switch VoiceResolutionPolicy.shared.resolveConfiguredVoice(
+            localOverride: VoicePreferences.localSpeechVoiceOverride,
+            syncedVoiceIdentifier: VoicePreferences.speechVoiceIdentifier,
             candidates: voiceSpeechAvailableVoices.map(\.asSynthesisCandidate),
             autoDetectLanguage: false
         ) {
-        case .success(let outcome) where outcome.reason == .explicit:
-            resolvedVoiceID = outcome.voice.identifier
-        case .success(let outcome) where outcome.shouldClearPersistedPreference:
-            voiceSpeechVoicePopup.selectItem(at: 0)
-            resolvedVoiceID = nil
+        case .success(let resolution) where resolution.outcome.reason == .explicit:
+            resolvedVoiceID = resolution.outcome.voice.identifier
         case .success:
             resolvedVoiceID = nil
         case .failure(.voiceNotPermitted), .failure(.privacyRouteDenied):
@@ -459,18 +616,49 @@ extension VoicePreferencesViewController {
 
     @objc func voiceSpeechVoicePopupChanged(_ sender: NSPopUpButton) {
         let selectedIdentifier = sender.selectedItem?.representedObject as? String
-        if let resolvedID = speechSynthesizer.resolveVoiceIdentifier(
+        let resolvedID = speechSynthesizer.resolveVoiceIdentifier(
             selectedIdentifier,
             in: voiceSpeechAvailableVoices
-        ) {
+        )
+
+        if VoicePreferences.localSpeechVoiceOverride != nil {
+            if let resolvedID {
+                VoicePreferences.localSpeechVoiceOverride = .voice(resolvedID)
+            } else {
+                VoicePreferences.localSpeechVoiceOverride = .systemDefault
+            }
+            reloadSpeechOutputControls()
+            restartSpeechPreviewIfActive(debounced: false)
+            return
+        }
+
+        if let resolvedID {
             VoicePreferences.speechVoiceIdentifier = resolvedID
         } else {
             VoicePreferences.speechVoiceIdentifier = nil
-            if sender.numberOfItems > 0 {
-                sender.selectItem(at: 0)
-            }
         }
+        reloadSpeechOutputControls()
         NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+        restartSpeechPreviewIfActive(debounced: false)
+    }
+
+    @objc func voiceSpeechUseLocalDefaultButtonTapped() {
+        VoicePreferences.localSpeechVoiceOverride = .systemDefault
+        reloadSpeechOutputControls()
+        restartSpeechPreviewIfActive(debounced: false)
+    }
+
+    @objc func voiceSpeechSwitchAllMacsDefaultButtonTapped() {
+        VoicePreferences.localSpeechVoiceOverride = nil
+        VoicePreferences.speechVoiceIdentifier = nil
+        reloadSpeechOutputControls()
+        NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+        restartSpeechPreviewIfActive(debounced: false)
+    }
+
+    @objc func voiceSpeechClearLocalOverrideButtonTapped() {
+        VoicePreferences.localSpeechVoiceOverride = nil
+        reloadSpeechOutputControls()
         restartSpeechPreviewIfActive(debounced: false)
     }
 

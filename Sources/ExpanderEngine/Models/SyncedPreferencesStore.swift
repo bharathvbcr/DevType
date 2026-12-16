@@ -108,6 +108,7 @@ public final class SyncedPreferencesStore {
         VoicePreferences.cloudAudioConsentKey,
         VoicePreferences.localLLMEndpointKey,
         VoicePreferences.whisperEndpointKey,
+        VoicePreferences.ttsLocalVoiceOverrideKey,
         TypedRepetitionPreferences.consentKey,
         ScriptMacroPreferences.enabledKey,
         ScriptMacroPreferences.requireBiometryKey
