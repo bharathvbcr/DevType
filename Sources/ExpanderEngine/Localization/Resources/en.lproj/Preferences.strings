@@ -72,6 +72,17 @@
 "prefs.snippets.library.migratePackage" = "Convert to Package…";
 "prefs.snippets.library.migratePackage.title" = "Convert to .devtype Package?";
 "prefs.snippets.library.migratePackage.message" = "DevType will create a unified DevTypeLibrary.devtype package beside your legacy snippets file, bundling snippets, images, muted apps, and portable preferences. A pre-save-as backup is saved first.";
+"prefs.snippets.library.layout.label" = "Package layout:";
+"prefs.snippets.library.layout.singleFile" = "Single file (snippets.json)";
+"prefs.snippets.library.layout.perGroup" = "Per-group files (Git-friendly)";
+"prefs.snippets.library.convertToPerGroup" = "Split by Group…";
+"prefs.snippets.library.convertToPerGroup.title" = "Switch Package to Per-Group Files?";
+"prefs.snippets.library.convertToPerGroup.message" = "DevType will save a backup first, then split snippets.json into manifest.json, secrets.json, and one JSON file per group under groups/ inside this .devtype package. Images, preferences, muted apps, injection policies, and secrets.syncvault stay in place.\n\nCompatibility warning: older versions of DevType expect snippets.json inside .devtype packages and will not be able to open this shared package until updated.";
+"prefs.snippets.library.convertToPerGroup.confirm" = "Switch to Per-Group Files";
+"prefs.snippets.library.convertToSingleFile" = "Use Single File…";
+"prefs.snippets.library.convertToSingleFile.title" = "Switch Package to Single File?";
+"prefs.snippets.library.convertToSingleFile.message" = "DevType will save a backup first, then combine manifest.json, secrets.json, and groups/*.json back into a single snippets.json file inside this .devtype package and remove the per-group files. Images, preferences, muted apps, injection policies, and secrets.syncvault stay in place.";
+"prefs.snippets.library.convertToSingleFile.confirm" = "Switch to Single File";
 "secrets.syncVault.title" = "Encrypted Secret Sync";
 "secrets.syncVault.toggle" = "Sync Secrets in Package (Passphrase-Encrypted)";
 "secrets.syncVault.unlockButton" = "Unlock & Sync Secrets…";

@@ -132,7 +132,7 @@ extension SnippetStore {
 
     private func resolveConflictsSerialized(keeping choice: ConflictChoice) -> ConflictResolutionOutcome {
         let detected = unresolvedConflicts()
-        let isDirectory = LibraryDirectoryFormat.isDirectoryLibrary(at: fileURL)
+        let isDirectory = libraryLocation.isDirectory || LibraryDirectoryFormat.isDirectoryLibrary(at: fileURL)
         let hasOnlyMonolithicICloud = !isDirectory
             && !detected.isEmpty
             && detected.allSatisfy { $0.source == .iCloud }
@@ -306,7 +306,7 @@ extension SnippetStore {
 
         // Persist the chosen/merged document.
         do {
-            if LibraryDirectoryFormat.isDirectoryLibrary(at: fileURL) {
+            if libraryLocation.isDirectory || LibraryDirectoryFormat.isDirectoryLibrary(at: fileURL) {
                 let writeResult = try LibraryDirectoryFormat.writeDirectory(at: fileURL, document: targetDoc)
                 setLastKnownDigest(writeResult.compositeDigest)
                 setLastKnownFileDigests(writeResult.fileDigests)
@@ -621,10 +621,15 @@ extension SnippetStore {
             }
         }
 
-        // Also check provider conflict copies for manifest.json / secrets.json in root.
+        // Also check provider conflict copies for manifest.json / secrets.json in root
+        // (ignoring package sidecars such as muted-apps.json, preferences.json, injection-policies.json).
         if let rootEntries = try? fm.contentsOfDirectory(atPath: root.path) {
+            let manifestStem = (LibraryDirectoryFormat.manifestFileName as NSString).deletingPathExtension.lowercased()
+            let secretsStem = (LibraryDirectoryFormat.secretsFileName as NSString).deletingPathExtension.lowercased()
             for name in rootEntries.sorted() {
+                let lowered = name.lowercased()
                 guard name.hasSuffix(".json"),
+                      lowered.hasPrefix(manifestStem) || lowered.hasPrefix(secretsStem),
                       let source = LibraryDirectoryFormat.detectConflictSource(inFileName: name) else { continue }
                 let copyURL = root.appendingPathComponent(name)
                 let modDate = (try? copyURL.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate

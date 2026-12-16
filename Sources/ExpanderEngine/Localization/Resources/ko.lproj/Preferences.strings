@@ -70,6 +70,17 @@
 "prefs.snippets.library.migratePackage" = "패키지로 변환…";
 "prefs.snippets.library.migratePackage.title" = ".devtype 패키지로 변환할까요?";
 "prefs.snippets.library.migratePackage.message" = "DevType이 기존 스니펫 파일 옆에 스니펫, 이미지, 음소거 앱, 이동식 환경설정을 담은 통합 DevTypeLibrary.devtype 패키지를 생성합니다. 먼저 pre-save-as 백업이 저장됩니다.";
+"prefs.snippets.library.layout.label" = "패키지 레이아웃:";
+"prefs.snippets.library.layout.singleFile" = "단일 파일 (snippets.json)";
+"prefs.snippets.library.layout.perGroup" = "그룹별 파일 (Git 친화적)";
+"prefs.snippets.library.convertToPerGroup" = "그룹별로 분할…";
+"prefs.snippets.library.convertToPerGroup.title" = "패키지를 그룹별 파일로 전환할까요?";
+"prefs.snippets.library.convertToPerGroup.message" = "DevType이 먼저 백업을 저장한 뒤 이 .devtype 패키지 안의 snippets.json을 manifest.json, secrets.json, 그리고 groups/ 아래의 그룹별 JSON 파일로 분할합니다. 이미지, 환경설정, 음소거 앱, 주입 정책, secrets.syncvault는 그대로 유지됩니다.\n\n호환성 경고: 이전 버전의 DevType은 .devtype 패키지 안에 snippets.json이 있어야 하므로 업데이트하기 전까지 이 공유 패키지를 열 수 없습니다.";
+"prefs.snippets.library.convertToPerGroup.confirm" = "그룹별 파일로 전환";
+"prefs.snippets.library.convertToSingleFile" = "단일 파일 사용…";
+"prefs.snippets.library.convertToSingleFile.title" = "패키지를 단일 파일로 전환할까요?";
+"prefs.snippets.library.convertToSingleFile.message" = "DevType이 먼저 백업을 저장한 뒤 이 .devtype 패키지 안의 manifest.json, secrets.json, groups/*.json을 하나의 snippets.json 파일로 합치고 그룹별 파일을 제거합니다. 이미지, 환경설정, 음소거 앱, 주입 정책, secrets.syncvault는 그대로 유지됩니다.";
+"prefs.snippets.library.convertToSingleFile.confirm" = "단일 파일로 전환";
 "secrets.syncVault.title" = "암호화된 비밀 동기화";
 "secrets.syncVault.toggle" = "패키지에서 비밀 동기화 (암호구문 암호화)";
 "secrets.syncVault.unlockButton" = "비밀 잠금 해제 및 동기화…";

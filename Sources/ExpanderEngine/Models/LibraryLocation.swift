@@ -6,22 +6,35 @@ import Foundation
 /// directory libraries so callers never infer the library root or `Images/` folder
 /// by calling `deletingLastPathComponent()` on an untyped URL.
 public enum LibraryLocation: Equatable, Hashable {
+    /// Storage layout used inside a `.devtype` package bundle.
+    public enum PackageLayout: Equatable, Hashable {
+        /// Single `snippets.json` file inside the package (default, compatible with older builds).
+        case monolithicFile
+        /// Deterministic per-group files (`manifest.json`, `secrets.json`, `groups/*.json`) inside the package.
+        case perGroup
+    }
+
     /// A standalone JSON file (the default local `snippets.json` or a legacy loose synced `.json`).
     case monolithicFile(URL)
-    /// A `.devtype` macOS package bundle (`<packageURL>/snippets.json`, `<packageURL>/Images/`, sidecars).
-    case package(packageURL: URL)
+    /// A `.devtype` macOS package bundle (`<packageURL>/snippets.json` or `manifest.json` + `groups/`,
+    /// `<packageURL>/Images/`, and package sidecars).
+    case package(packageURL: URL, layout: PackageLayout = .monolithicFile)
     /// A per-group plain-text library directory (`<rootDirectory>/manifest.json`, `groups/`, `Images/`).
     case directory(URL)
 
     /// Resolves a raw library URL into its typed `LibraryLocation`.
     ///
-    /// - `.devtype` package directories and files inside a `.devtype` package resolve to `.package`.
+    /// - `.devtype` package directories and files inside a `.devtype` package resolve to `.package`,
+    ///   using `.perGroup` when `manifest.json` or `groups/` is present inside the package.
     /// - Existing per-group directory libraries (detected by `LibraryDirectoryFormat.isDirectoryLibrary`)
     ///   resolve to `.directory`.
     /// - All other URLs resolve to `.monolithicFile`.
     public static func resolve(from rawURL: URL) -> LibraryLocation {
         if let packageURL = LibraryPackage.packageURL(forLibraryFile: rawURL) {
-            return .package(packageURL: packageURL)
+            let layout: PackageLayout = LibraryDirectoryFormat.hasPerGroupMarkers(at: packageURL)
+                ? .perGroup
+                : .monolithicFile
+            return .package(packageURL: packageURL, layout: layout)
         }
         if LibraryDirectoryFormat.isDirectoryLibrary(at: rawURL) {
             return .directory(rawURL)
@@ -31,14 +44,20 @@ public enum LibraryLocation: Equatable, Hashable {
 
     /// Primary storage URL read and written by `SnippetStore`:
     /// - `.monolithicFile`: the JSON file URL itself.
-    /// - `.package`: `<packageURL>/snippets.json`.
+    /// - `.package(..., .monolithicFile)`: `<packageURL>/snippets.json`.
+    /// - `.package(..., .perGroup)`: the `.devtype` package directory root itself.
     /// - `.directory`: the library directory root itself.
     public var storageURL: URL {
         switch self {
         case .monolithicFile(let fileURL):
             return fileURL
-        case .package(let packageURL):
-            return LibraryPackage.snippetsFileURL(in: packageURL)
+        case .package(let packageURL, let layout):
+            switch layout {
+            case .monolithicFile:
+                return LibraryPackage.snippetsFileURL(in: packageURL)
+            case .perGroup:
+                return packageURL
+            }
         case .directory(let directoryURL):
             return directoryURL
         }
@@ -52,7 +71,7 @@ public enum LibraryLocation: Equatable, Hashable {
         switch self {
         case .monolithicFile(let fileURL):
             return fileURL.deletingLastPathComponent()
-        case .package(let packageURL):
+        case .package(let packageURL, _):
             return packageURL
         case .directory(let directoryURL):
             return directoryURL
@@ -62,7 +81,7 @@ public enum LibraryLocation: Equatable, Hashable {
     /// The `Images/` directory associated with this library location.
     public var imagesDirectory: URL {
         switch self {
-        case .package(let packageURL):
+        case .package(let packageURL, _):
             return LibraryPackage.imagesDirectoryURL(in: packageURL)
         case .monolithicFile, .directory:
             return rootDirectory.appendingPathComponent(LibraryPackage.imagesDirectoryName, isDirectory: true)
@@ -91,7 +110,7 @@ public enum LibraryLocation: Equatable, Hashable {
 
     /// The `.devtype` package bundle URL when this location is a package, or `nil` otherwise.
     public var packageURL: URL? {
-        if case .package(let packageURL) = self {
+        if case .package(let packageURL, _) = self {
             return packageURL
         }
         return nil
@@ -99,9 +118,9 @@ public enum LibraryLocation: Equatable, Hashable {
 
     /// Backward-compatible path persisted in `SnippetStore.DeviceStateKey.storeLocationPath`.
     ///
-    /// For `.package`, this is `<packageURL>/snippets.json` so pre-package builds keep opening
-    /// the same library; for `.directory`, it is the directory path itself; for `.monolithicFile`,
-    /// it is the JSON file path.
+    /// For monolithic `.package`, this is `<packageURL>/snippets.json` so pre-package builds keep
+    /// opening the same library; for per-group `.package` and `.directory`, it is the directory path
+    /// itself; for `.monolithicFile`, it is the JSON file path.
     public var persistedPath: String {
         storageURL.path
     }
@@ -111,13 +130,26 @@ public enum LibraryLocation: Equatable, Hashable {
         packageURL ?? storageURL
     }
 
+    /// True when the active library uses the per-group directory layout (`manifest.json` + `groups/`),
+    /// whether standalone or inside a `.devtype` package.
     public var isDirectory: Bool {
-        if case .directory = self { return true }
-        return false
+        switch self {
+        case .directory:
+            return true
+        case .package(_, let layout):
+            return layout == .perGroup
+        case .monolithicFile:
+            return false
+        }
     }
 
     public var isPackage: Bool {
         packageURL != nil
+    }
+
+    public var isPerGroupPackage: Bool {
+        if case .package(_, .perGroup) = self { return true }
+        return false
     }
 
     public var isLegacyLooseSnippetsLocation: Bool {
