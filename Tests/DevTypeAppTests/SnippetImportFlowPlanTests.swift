@@ -340,7 +340,8 @@ final class SnippetImportFlowPlanTests: XCTestCase {
             .brokenSnippetReference,
             .secretSnippetSkipped,
             .externalImageCleared,
-            .dynamicPlaceholderNotAdapted
+            .dynamicPlaceholderNotAdapted,
+            .triggerAliasesDropped
         ]
         var renderedByLanguage: [AppLanguage: [String]] = [:]
 

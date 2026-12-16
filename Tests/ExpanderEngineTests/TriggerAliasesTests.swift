@@ -147,6 +147,26 @@ final class TriggerAliasesTests: XCTestCase {
 
     // MARK: - Espanso Import & Export Round-Trip
 
+    func testEspansoTriggersBeyondTheAliasCapAreReportedNotSilentlyDropped() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("devtype-aliases-cap-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let triggers = (0...(SnippetModel.maxTriggerAliases + 2)).map { "\":t\($0)\"" }.joined(separator: ", ")
+        let yaml = """
+        matches:
+          - triggers: [\(triggers)]
+            replace: "Many"
+        """
+        let inputURL = tempDir.appendingPathComponent("many.yml")
+        try Data(yaml.utf8).write(to: inputURL)
+
+        let imported = try EspansoImporter.importFrom(inputURL)
+        let snippet = try XCTUnwrap(imported.groups.first?.snippets.first)
+        XCTAssertEqual(snippet.triggerAliases.count, SnippetModel.maxTriggerAliases)
+        XCTAssertTrue(imported.diagnostics.contains { $0.reason == .triggerAliasesDropped && $0.severity == .downgraded })
+    }
+
     func testEspansoMultiTriggerImportSingleModelAndBudgetAndExportRoundTrip() throws {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("devtype-aliases-\(UUID().uuidString)", isDirectory: true)

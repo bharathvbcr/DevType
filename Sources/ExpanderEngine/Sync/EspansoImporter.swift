@@ -1220,6 +1220,15 @@ public enum EspansoImporter {
             ? []
             : Array(validTriggers.dropFirst().prefix(SnippetModel.maxTriggerAliases))
         let title = label.isEmpty ? primary : label
+        if validTriggers.count - 1 > aliases.count {
+            counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                trigger: primary,
+                title: title,
+                groupName: groupName,
+                severity: .downgraded,
+                reason: .triggerAliasesDropped
+            ))
+        }
         snippets.append(SnippetModel(
             title: title,
             label: label,
@@ -2145,6 +2154,15 @@ public enum EspansoImporter {
         guard let primary = uniqueTriggers.first else { return }
         let aliases = Array(uniqueTriggers.dropFirst().prefix(SnippetModel.maxTriggerAliases))
         let title = label.isEmpty ? primary : label
+        if uniqueTriggers.count - 1 > aliases.count {
+            counters.diagnostics.append(SnippetImporter.ImportDiagnostic(
+                trigger: primary,
+                title: title,
+                groupName: groupName,
+                severity: .downgraded,
+                reason: .triggerAliasesDropped
+            ))
+        }
         snippets.append(SnippetModel(
             title: title,
             label: label,

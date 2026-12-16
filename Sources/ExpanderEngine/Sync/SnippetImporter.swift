@@ -201,6 +201,9 @@ public enum SnippetImporter {
         case brokenSnippetReference
         case externalImageCleared
         case dynamicPlaceholderNotAdapted
+        /// A match listed more trigger spellings than DevType keeps (`SnippetModel.maxTriggerAliases`
+        /// aliases, or none on a regex/parameterized trigger); the extra spellings were not imported.
+        case triggerAliasesDropped
         // Translated
         case formTranslated
         case variableTranslated
@@ -239,6 +242,7 @@ public enum SnippetImporter {
             case .brokenSnippetReference: return "import.diagnostic.reason.brokenSnippetReference"
             case .externalImageCleared: return "import.diagnostic.reason.externalImageCleared"
             case .dynamicPlaceholderNotAdapted: return "import.diagnostic.reason.dynamicPlaceholderNotAdapted"
+            case .triggerAliasesDropped: return "import.diagnostic.reason.triggerAliasesDropped"
             case .formTranslated: return "import.diagnostic.reason.formTranslated"
             case .variableTranslated: return "import.diagnostic.reason.variableTranslated"
             case .matchReferenceTranslated: return "import.diagnostic.reason.matchReferenceTranslated"
@@ -1882,7 +1886,8 @@ public enum SnippetImporter {
                  .formTranslated, .variableTranslated,
                  .matchReferenceTranslated, .caseAdaptationPreserved,
                  .regexTriggerTranslated, .placeholderTranslated,
-                 .placeholderApproximate, .brokenSnippetReference:
+                 .placeholderApproximate, .brokenSnippetReference,
+                 .triggerAliasesDropped:
                 // Informational, or added after parsing (nested-reference validation), like
                 // the key-macro diagnostics: no aggregate note.
                 break
@@ -1980,7 +1985,8 @@ public enum SnippetImporter {
                  .regexTriggerTranslated,
                  .placeholderTranslated,
                  .placeholderApproximate,
-                 .brokenSnippetReference:
+                 .brokenSnippetReference,
+                 .triggerAliasesDropped:
                 return total
             }
         }

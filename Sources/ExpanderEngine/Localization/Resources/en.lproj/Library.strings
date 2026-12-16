@@ -736,6 +736,7 @@
 "import.diagnostic.reason.unsupportedKeyMacro" = "Downgraded: Unsupported key macro";
 "import.diagnostic.reason.externalImageCleared" = "Downgraded: External image reference cleared";
 "import.diagnostic.reason.dynamicPlaceholderNotAdapted" = "Downgraded: Dynamic placeholder imported literally";
+"import.diagnostic.reason.triggerAliasesDropped" = "Downgraded: Extra trigger spellings not imported";
 "import.diagnostic.reason.formTranslated" = "Translated: Form fill-in";
 "import.diagnostic.reason.variableTranslated" = "Translated: Built-in variable";
 "import.diagnostic.reason.matchReferenceTranslated" = "Translated: Nested snippet";
