@@ -394,7 +394,7 @@ class PublicationTests(unittest.TestCase):
                         "source": "Scripts/run-benchmarks.sh",
                         "provenance": {
                             "gitSha": "0" * 40,
-                            "executedTests": 10,
+                            "executedTests": 11,
                             "suites": [
                                 "AuditBenchmarkTests",
                                 "ExpansionHotPathBenchmarkTests",
@@ -402,6 +402,7 @@ class PublicationTests(unittest.TestCase):
                                 "LocalAITransformBenchmarkTests",
                                 "MarkdownCompilerBenchmarkTests",
                                 "PaletteSearchBenchmarkTests",
+                                "PostPasteActionCoordinatorTests",
                                 "SelectionMonitorBenchmarkTests",
                                 "SnippetStoreAsyncMutationTests",
                                 "TriggerConflictTests",
@@ -426,6 +427,7 @@ class PublicationTests(unittest.TestCase):
                                 "LocalAITransformBenchmarkTests",
                                 "MarkdownCompilerBenchmarkTests",
                                 "PaletteSearchBenchmarkTests",
+                                "PostPasteActionCoordinatorTests",
                                 "SelectionMonitorBenchmarkTests",
                                 "SnippetStoreAsyncMutationTests",
                                 "TriggerConflictTests",

@@ -347,7 +347,7 @@ def parse_expected_benchmark_suites(run_benchmarks_path: Path) -> set[str]:
 
 
 def verify_benchmark_parity(repo_root: Path, claims: dict) -> list[str]:
-    """Enforce 10-suite parity against Scripts/run-benchmarks.sh and exact metric-key parity
+    """Enforce required-suite parity against Scripts/run-benchmarks.sh and exact metric-key parity
     against docs/benchmarks/release-baseline.json when those repository files are present."""
     errors: list[str] = []
     benchmarks = claims.get("benchmarks")
