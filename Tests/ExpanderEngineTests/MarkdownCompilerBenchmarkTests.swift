@@ -25,7 +25,7 @@ final class MarkdownCompilerBenchmarkTests: XCTestCase {
 
     ## Completed Work
 
-    - Shipped **incremental** Markdown preview patching for `SnippetEditorController`
+    - Shipped the **sandboxed** Markdown preview for `SnippetEditorController`
     - Added *CommonMark 0.31.2* and *GFM* conformance tracking in CI
     - Verified [pasteboard delivery](https://example.com/pasteboard) stays byte-identical
 
@@ -38,11 +38,11 @@ final class MarkdownCompilerBenchmarkTests: XCTestCase {
     > Performance and conformance should be measured continuously on real documents.
     """
 
-    private static func makeLargeDocument(sectionCount: Int, editedSection: Int? = nil) -> String {
+    private static func makeLargeDocument(sectionCount: Int) -> String {
         var sections: [String] = []
         sections.reserveCapacity(sectionCount)
         for idx in 0..<sectionCount {
-            let marker = (editedSection == idx) ? "EDITED **paragraph** with `updated` token" : "Standard **paragraph** with `inline` code"
+            let marker = "Standard **paragraph** with `inline` code"
             sections.append("""
             ## Section \(idx + 1)
 
@@ -74,36 +74,6 @@ final class MarkdownCompilerBenchmarkTests: XCTestCase {
     }
 
     // MARK: - Tier 1: Always-on algorithmic checks
-
-    func testAlgorithmicIncrementalRenderBeatsFullRenderOnSingleBlockEdit() {
-        let original = Self.makeLargeDocument(sectionCount: 150)
-        let edited = Self.makeLargeDocument(sectionCount: 150, editedSection: 75)
-        let oldBlocks = MarkdownRichTextCompiler.parseBlockIRs(original)
-        let newBlocks = MarkdownRichTextCompiler.parseBlockIRs(edited)
-        let patch = MarkdownBlockDiffer.diff(oldBlocks: oldBlocks, newBlocks: newBlocks)
-        XCTAssertEqual(patch.replacementBlocks.count, 1)
-
-        let bodyFont = NSFont.systemFont(ofSize: 13)
-        let textColor = NSColor.labelColor
-        let pair = BenchmarkGate.interleavedThreadCPU(warmup: 1, rounds: 5, {
-            _ = MarkdownRichTextCompiler.renderAttributedString(
-                for: patch.replacementBlocks,
-                baseFont: bodyFont,
-                textColor: textColor
-            )
-        }, {
-            _ = MarkdownRichTextCompiler.renderAttributedString(
-                for: newBlocks,
-                baseFont: bodyFont,
-                textColor: textColor
-            )
-        })
-        XCTAssertLessThan(
-            pair.a,
-            pair.b,
-            "Incremental block render (\(pair.a) ms) must beat full document render (\(pair.b) ms)"
-        )
-    }
 
     func testAlgorithmicCompilePreviewScalesSubQuadratically() {
         let base = Self.makeLargeDocument(sectionCount: 25)

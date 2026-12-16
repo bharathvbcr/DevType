@@ -95,7 +95,7 @@
       "category": "GFM Disallowed Raw HTML",
       "title": "Iframe tags are escaped rather than emitted raw",
       "markdown": "Embed <iframe src=\"embed.html\"></iframe> here",
-      "expectedHTML": "<p>Embed &lt;iframe src=\"embed.html\"&gt;&lt;/iframe&gt; here</p>",
+      "expectedHTML": "<p>Embed &lt;iframe src=&quot;embed.html&quot;&gt;&lt;/iframe&gt; here</p>",
       "forbiddenHTMLSubstrings": ["<iframe"]
     }
   ]

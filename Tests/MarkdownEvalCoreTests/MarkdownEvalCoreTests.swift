@@ -36,6 +36,21 @@ final class MarkdownEvalCoreTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(mermaid.cases.count, 5)
     }
 
+    /// The bundled Mermaid fixtures describe the shipped compiler: every case compiles to its
+    /// expected HTML, so a fixture naming a type or HTML shape the compiler no longer has fails here
+    /// rather than silently lowering the committed conformance baseline.
+    func testBundledMermaidFixturesMatchTheShippedCompiler() throws {
+        let mermaid = try MarkdownEvalCorpus.loadBundledMermaidFixtures()
+        let scorecard = MarkdownEvalRunner.run(
+            commonMarkCases: [],
+            gfmCases: [],
+            mermaidCases: mermaid.cases,
+            baseline: MarkdownEvalBaseline(categories: [:])
+        )
+        XCTAssertEqual(scorecard.overall.totalCases, mermaid.cases.count)
+        XCTAssertEqual(scorecard.overall.passedCases, mermaid.cases.count)
+    }
+
     // MARK: - Baseline Validation & Scorecard Diffing
 
     func testGateEvaluatorPassesWhenAtOrAboveBaselineAndFailsOnRegression() {
