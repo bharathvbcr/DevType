@@ -7,6 +7,7 @@ import Foundation
 public enum MustacheTag: Equatable, Sendable {
     case cursor
     case clipboard
+    case selection
     case date(spec: String?)
     case time
     case calc(expression: String?)
@@ -66,6 +67,8 @@ public enum MustacheTagParser {
             return .cursor
         case "clipboard" where spec == nil:
             return .clipboard
+        case "selection" where spec == nil:
+            return .selection
         case "date":
             return .date(spec: spec)
         case "time" where spec == nil:

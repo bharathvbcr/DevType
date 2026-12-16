@@ -270,6 +270,7 @@ final class VoicePreferencesTests: XCTestCase {
         final class StubSynthesizer: SpeechSynthesizing {
             var isSpeaking: Bool = false
             var onSpeakingStateChanged: ((Bool) -> Void)?
+            var onLifecycleStateChanged: ((SpeechUtteranceLifecycleState) -> Void)?
             let voices: [SpeechVoiceDescriptor]
             init(voices: [SpeechVoiceDescriptor]) { self.voices = voices }
             func availableVoices() -> [SpeechVoiceDescriptor] { voices }
@@ -344,10 +345,64 @@ final class VoicePreferencesTests: XCTestCase {
         XCTAssertNil(UserDefaults.standard.object(forKey: VoicePreferences.ttsVoiceIdentifierKey))
     }
 
+    func testLocalSpeechVoiceOverridePersistenceValidationPrecedenceAndReset() {
+        VoicePreferences.resetAllForTesting()
+        XCTAssertNil(VoicePreferences.localSpeechVoiceOverride)
+        XCTAssertNil(VoicePreferences.effectiveSpeechVoiceIdentifier)
+
+        // Synced voice applies when no local override is set.
+        VoicePreferences.speechVoiceIdentifier = "com.apple.voice.premium.en-US.Ava"
+        XCTAssertNil(VoicePreferences.localSpeechVoiceOverride)
+        XCTAssertEqual(VoicePreferences.effectiveSpeechVoiceIdentifier, "com.apple.voice.premium.en-US.Ava")
+
+        // Device-local System Default overrides synced voice without clearing it.
+        VoicePreferences.localSpeechVoiceOverride = .systemDefault
+        XCTAssertEqual(VoicePreferences.localSpeechVoiceOverride, .systemDefault)
+        XCTAssertEqual(UserDefaults.standard.string(forKey: VoicePreferences.ttsLocalVoiceOverrideKey), "")
+        XCTAssertNil(VoicePreferences.effectiveSpeechVoiceIdentifier)
+        XCTAssertEqual(VoicePreferences.speechVoiceIdentifier, "com.apple.voice.premium.en-US.Ava")
+        XCTAssertNil(SpeechOutputConfiguration.current.voiceIdentifier)
+
+        // Device-local pinned Apple voice trims whitespace and overrides synced voice.
+        VoicePreferences.localSpeechVoiceOverride = .voice("  com.apple.voice.compact.en-US.Samantha  ")
+        XCTAssertEqual(VoicePreferences.localSpeechVoiceOverride, .voice("com.apple.voice.compact.en-US.Samantha"))
+        XCTAssertEqual(VoicePreferences.effectiveSpeechVoiceIdentifier, "com.apple.voice.compact.en-US.Samantha")
+        XCTAssertEqual(SpeechOutputConfiguration.current.voiceIdentifier, "com.apple.voice.compact.en-US.Samantha")
+        XCTAssertEqual(VoicePreferences.speechVoiceIdentifier, "com.apple.voice.premium.en-US.Ava")
+
+        // Strict Apple-only admission rejects third-party and malformed local override writes.
+        VoicePreferences.localSpeechVoiceOverride = .voice("com.example.thirdparty.Voice")
+        XCTAssertNil(VoicePreferences.localSpeechVoiceOverride)
+        XCTAssertNil(UserDefaults.standard.object(forKey: VoicePreferences.ttsLocalVoiceOverrideKey))
+        XCTAssertEqual(VoicePreferences.effectiveSpeechVoiceIdentifier, "com.apple.voice.premium.en-US.Ava")
+
+        VoicePreferences.localSpeechVoiceOverride = .voice("com.apple.")
+        XCTAssertNil(VoicePreferences.localSpeechVoiceOverride)
+        XCTAssertNil(UserDefaults.standard.object(forKey: VoicePreferences.ttsLocalVoiceOverrideKey))
+
+        VoicePreferences.localSpeechVoiceOverride = .voice("   ")
+        XCTAssertNil(VoicePreferences.localSpeechVoiceOverride)
+        XCTAssertNil(UserDefaults.standard.object(forKey: VoicePreferences.ttsLocalVoiceOverrideKey))
+
+        // Legacy or externally written third-party values in UserDefaults are sanitized on read.
+        UserDefaults.standard.set("com.vendor.audiounit.Voice", forKey: VoicePreferences.ttsLocalVoiceOverrideKey)
+        XCTAssertNil(VoicePreferences.localSpeechVoiceOverride)
+        XCTAssertNil(UserDefaults.standard.object(forKey: VoicePreferences.ttsLocalVoiceOverrideKey))
+
+        // Resetting speech output defaults clears both the local override and the synced voice.
+        VoicePreferences.localSpeechVoiceOverride = .systemDefault
+        VoicePreferences.resetSpeechOutputDefaults()
+        XCTAssertNil(VoicePreferences.localSpeechVoiceOverride)
+        XCTAssertNil(UserDefaults.standard.object(forKey: VoicePreferences.ttsLocalVoiceOverrideKey))
+        XCTAssertNil(VoicePreferences.speechVoiceIdentifier)
+        XCTAssertNil(VoicePreferences.effectiveSpeechVoiceIdentifier)
+    }
+
     func testResolveVoiceIdentifierRejectsUnpermittedVoicesEvenFromUnfilteredSynthesizer() {
         final class UnfilteredStubSynthesizer: SpeechSynthesizing {
             var isSpeaking: Bool = false
             var onSpeakingStateChanged: ((Bool) -> Void)?
+            var onLifecycleStateChanged: ((SpeechUtteranceLifecycleState) -> Void)?
             let voices: [SpeechVoiceDescriptor]
             init(voices: [SpeechVoiceDescriptor]) { self.voices = voices }
             func availableVoices() -> [SpeechVoiceDescriptor] { voices }
@@ -424,6 +479,94 @@ final class VoicePreferencesTests: XCTestCase {
 
         XCTAssertEqual(premium.qualityTier, .premium)
         XCTAssertTrue(premium.displayName(localization: loc).contains(loc.s("prefs.voice.speech.quality.premium")))
+    }
+
+    func testDisambiguatedDisplayNamesPreservesUniqueTitlesAndDisambiguatesCollisions() {
+        let savedLanguage = LanguageDefaultsFixture.current()
+        defer { LanguageDefaultsFixture.restore(savedLanguage) }
+
+        let loc = LocalizationManager(pseudolocalize: false)
+        loc.language = .en
+
+        let samantha = SpeechVoiceDescriptor(
+            identifier: "com.apple.voice.compact.en-US.Samantha",
+            name: "Samantha",
+            language: "en-US",
+            quality: 1
+        )
+        let ava = SpeechVoiceDescriptor(
+            identifier: "com.apple.voice.premium.en-US.Ava",
+            name: "Ava",
+            language: "en-US",
+            quality: 3
+        )
+
+        // Non-colliding voices keep their exact base displayName.
+        let uniqueTitles = SpeechVoiceDescriptor.disambiguatedDisplayNames(
+            for: [samantha, ava],
+            localization: loc
+        )
+        XCTAssertEqual(uniqueTitles[samantha.identifier], samantha.displayName(localization: loc))
+        XCTAssertEqual(uniqueTitles[ava.identifier], ava.displayName(localization: loc))
+
+        // Duplicate descriptors with the same identifier do not falsely self-collide.
+        let duplicateIDTitles = SpeechVoiceDescriptor.disambiguatedDisplayNames(
+            for: [samantha, samantha],
+            localization: loc
+        )
+        XCTAssertEqual(duplicateIDTitles[samantha.identifier], samantha.displayName(localization: loc))
+
+        // Colliding voices across families append their distinguishing family token.
+        let eloquenceEddy = SpeechVoiceDescriptor(
+            identifier: "com.apple.eloquence.en-US.Eddy",
+            name: "Eddy",
+            language: "en-US",
+            quality: 1
+        )
+        let voiceEddy = SpeechVoiceDescriptor(
+            identifier: "com.apple.voice.compact.en-US.Eddy",
+            name: "Eddy",
+            language: "en-US",
+            quality: 1
+        )
+        let crossFamilyTitles = SpeechVoiceDescriptor.disambiguatedDisplayNames(
+            for: [eloquenceEddy, voiceEddy, ava],
+            localization: loc
+        )
+        XCTAssertEqual(
+            crossFamilyTitles[eloquenceEddy.identifier],
+            "\(eloquenceEddy.displayName(localization: loc)) [eloquence]"
+        )
+        XCTAssertEqual(
+            crossFamilyTitles[voiceEddy.identifier],
+            "\(voiceEddy.displayName(localization: loc)) [voice]"
+        )
+        XCTAssertEqual(crossFamilyTitles[ava.identifier], ava.displayName(localization: loc))
+
+        // Colliding voices with matching family tokens fall back deterministically regardless of order.
+        let superCompactSamantha = SpeechVoiceDescriptor(
+            identifier: "com.apple.voice.super-compact.en-US.Samantha",
+            name: "Samantha",
+            language: "en-US",
+            quality: 1
+        )
+        let sameFamilyForward = SpeechVoiceDescriptor.disambiguatedDisplayNames(
+            for: [samantha, superCompactSamantha],
+            localization: loc
+        )
+        let sameFamilyReversed = SpeechVoiceDescriptor.disambiguatedDisplayNames(
+            for: [superCompactSamantha, samantha],
+            localization: loc
+        )
+        XCTAssertEqual(sameFamilyForward, sameFamilyReversed)
+        XCTAssertEqual(
+            sameFamilyForward[samantha.identifier],
+            "\(samantha.displayName(localization: loc)) [voice.compact]"
+        )
+        XCTAssertEqual(
+            sameFamilyForward[superCompactSamantha.identifier],
+            "\(superCompactSamantha.displayName(localization: loc)) [voice.super-compact]"
+        )
     }
 
     func testSpeechRatePresetMappingAnchorsDefaultRateAndRoundTrips() {

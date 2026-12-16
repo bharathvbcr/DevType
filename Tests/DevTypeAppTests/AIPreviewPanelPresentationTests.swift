@@ -21,6 +21,9 @@ final class AIPreviewPanelPresentationTests: XCTestCase {
 
     override func tearDown() {
         AIPreviewPanel.close()
+        WindowContentSizeLock.visibleFrameOverride = nil
+        DevTypeAccessibility.reduceMotionOverride = nil
+        ThemeEngine.shared.resetSimulation()
         LocalizationManager.shared.language = previousLanguage
         super.tearDown()
     }
@@ -470,29 +473,36 @@ final class AIPreviewPanelPresentationTests: XCTestCase {
                 )
             }
 
-            let visibleTextViews = descendants(of: content).compactMap { $0 as? NSTextView }
-                .filter { !$0.isHiddenOrHasHiddenAncestor }
+            let splitTable = try XCTUnwrap(
+                visibleSplitDiffTable(in: content),
+                "\(language.rawValue): Side by Side mode must display AIPreviewSplitDiffTableView"
+            )
             XCTAssertEqual(
-                visibleTextViews.count,
+                splitTable.tableView.tableColumns.count,
                 2,
-                "\(language.rawValue): Side by Side mode must display two visible text panes"
+                "\(language.rawValue): Side by Side table must render Original and Transformed columns"
             )
-
-            let labels = Set(visibleTextViews.compactMap { $0.accessibilityLabel() })
             XCTAssertEqual(
-                labels,
-                Set([loc.s("ai.preview.diff.original"), loc.s("ai.preview.diff.transformed")]),
-                "\(language.rawValue): Side by Side panes must expose distinct VoiceOver labels"
+                splitTable.tableView.tableColumns.map(\.title),
+                [loc.s("ai.preview.diff.original"), loc.s("ai.preview.diff.transformed")],
+                "\(language.rawValue): Side by Side columns must carry localized titles"
             )
-
-            let originalPane = try XCTUnwrap(
-                visibleTextViews.first { $0.accessibilityLabel() == loc.s("ai.preview.diff.original") }
+            XCTAssertGreaterThan(
+                splitTable.tableView.numberOfRows,
+                0,
+                "\(language.rawValue): Side by Side table must render aligned hunk rows"
             )
-            let transformedPane = try XCTUnwrap(
-                visibleTextViews.first { $0.accessibilityLabel() == loc.s("ai.preview.diff.transformed") }
+            XCTAssertEqual(
+                splitTable.tableView.accessibilityLabel(),
+                loc.s("ai.preview.diff.splitAccessibilityLabel")
             )
-            XCTAssertEqual(originalPane.string, input)
-            XCTAssertEqual(transformedPane.string, "Heading\n\nbold body")
+            let firstRow = try XCTUnwrap(splitTable.tableView(splitTable.tableView, rowViewForRow: 0))
+            XCTAssertEqual(firstRow.accessibilityRole(), .row)
+            XCTAssertEqual(
+                firstRow.accessibilityLabel(),
+                AIPreviewWordDiff.accessibilityDescription(for: splitTable.hunks[0], loc: loc),
+                "\(language.rawValue): Side by Side row must expose localized VoiceOver hunk description"
+            )
 
             // Toggle diff off -> back to single normal preview with no diff chrome
             diffButton.performClick(nil)
@@ -545,6 +555,12 @@ final class AIPreviewPanelPresentationTests: XCTestCase {
             .first { !$0.isHiddenOrHasHiddenAncestor }
     }
 
+    private func visibleSplitDiffTable(in content: NSView) -> AIPreviewSplitDiffTableView? {
+        descendants(of: content)
+            .compactMap { $0 as? AIPreviewSplitDiffTableView }
+            .first { !$0.isHiddenOrHasHiddenAncestor }
+    }
+
     /// Unified diff mode presents the structured change-hunk table labeled as the diff view,
     /// while leaving diff mode restores the plain result text view labeled "Transformed text".
     func testResultViewAccessibilityLabelFollowsDiffMode() throws {
@@ -584,52 +600,116 @@ final class AIPreviewPanelPresentationTests: XCTestCase {
         fixture.panel.makeFirstResponder(diffList.tableView)
 
         selectMode(1, on: fixture.modeControl, in: fixture.content)
-        let splitResponder = try XCTUnwrap(fixture.panel.firstResponder as? NSTextView)
+        let splitDiff = try XCTUnwrap(visibleSplitDiffTable(in: fixture.content))
+        let splitResponder = try XCTUnwrap(fixture.panel.firstResponder as? NSTableView)
         XCTAssertFalse(splitResponder.isHiddenOrHasHiddenAncestor, "focus left in the hidden unified view")
-        XCTAssertTrue(visibleTextViews(in: fixture.content).contains { $0 === splitResponder })
+        XCTAssertTrue(splitResponder === splitDiff.tableView)
 
         selectMode(0, on: fixture.modeControl, in: fixture.content)
         let unifiedResponder = try XCTUnwrap(fixture.panel.firstResponder as? NSTableView)
         XCTAssertTrue(unifiedResponder === diffList.tableView, "focus left in a hidden side-by-side pane")
     }
 
-    /// In side-by-side mode ⌘C reads the focused pane's selection: a selection left in the
-    /// other pane must not stop ⌘C from copying the whole result.
-    func testCommandCInSideBySideModeReadsTheFocusedPaneSelection() throws {
+    /// In side-by-side hunk-table mode ⌘C copies the full transformed result (matching Unified Diff).
+    func testCommandCInSideBySideModeCopiesFullTransformedResult() throws {
         LocalizationManager.shared.language = .en
-        let loc = LocalizationManager.shared
         let fixture = try diffFixture()
         fixture.diffButton.performClick(nil)
         fixture.content.layoutSubtreeIfNeeded()
         selectMode(1, on: fixture.modeControl, in: fixture.content)
 
-        let panes = visibleTextViews(in: fixture.content)
-        let original = try XCTUnwrap(panes.first { $0.accessibilityLabel() == loc.s("ai.preview.diff.original") })
-        let transformed = try XCTUnwrap(panes.first { $0.accessibilityLabel() == loc.s("ai.preview.diff.transformed") })
+        let splitDiff = try XCTUnwrap(visibleSplitDiffTable(in: fixture.content))
+        XCTAssertTrue(fixture.panel.makeFirstResponder(splitDiff.tableView))
 
-        func commandC() throws {
-            let event = try XCTUnwrap(NSEvent.keyEvent(
-                with: .keyDown, location: .zero, modifierFlags: .command,
-                timestamp: ProcessInfo.processInfo.systemUptime,
-                windowNumber: fixture.panel.windowNumber, context: nil, characters: "c",
-                charactersIgnoringModifiers: "c", isARepeat: false, keyCode: 8
-            ))
-            NSApp.sendEvent(event)
-        }
-
-        original.setSelectedRange(NSRange(location: 0, length: 3))
-        transformed.setSelectedRange(NSRange(location: 0, length: 0))
-        fixture.panel.makeFirstResponder(transformed)
-        try commandC()
+        let event = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .command,
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: fixture.panel.windowNumber, context: nil, characters: "c",
+            charactersIgnoringModifiers: "c", isARepeat: false, keyCode: 8
+        ))
+        NSApp.sendEvent(event)
         XCTAssertEqual(
             fixture.copied(),
             ["Heading\n\nbold body"],
-            "the focused pane has no selection, so ⌘C copies the whole result"
+            "⌘C in Side by Side hunk-table mode must copy the full transformed result"
         )
+    }
 
-        transformed.setSelectedRange(NSRange(location: 0, length: 3))
-        try commandC()
-        XCTAssertEqual(fixture.copied().count, 1, "a selection in the focused pane goes to the text system's copy")
+    /// Split Diff hunk table announces each hunk via VoiceOver when selection changes.
+    func testSplitDiffTableAnnouncesHunkOnSelection() throws {
+        LocalizationManager.shared.language = .en
+        let loc = LocalizationManager.shared
+        var announcements: [String] = []
+
+        // A model-backed kind: .removeMarkdown runs AILocalTransform and never calls the runner,
+        // which would leave the result identical to the input and the diff unavailable.
+        AIPreviewPanel.present(
+            input: "The quick brown fox jumps over the lazy dog",
+            kind: .rewrite,
+            sourceApp: nil,
+            clipboardWriter: { _ in true },
+            onReplace: { _, _ in XCTFail("Presenting a preview must never replace on its own") },
+            generationRunner: { _, _, _, _, _, _, completion in
+                completion(.success("The fast red fox leaps over the sleepy dog"))
+                return AITransformDiscardHandle.unattached()
+            },
+            onAnnouncement: { message, _ in announcements.append(message) }
+        )
+        let panel = try openPanel()
+        let content = try XCTUnwrap(panel.contentView)
+        let diffButton = try button(action: "diffTapped", in: panel)
+        let deadline = Date().addingTimeInterval(3)
+        while !diffButton.isEnabled && Date() < deadline {
+            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01))
+        }
+        diffButton.performClick(nil)
+        content.layoutSubtreeIfNeeded()
+
+        let modeControl = try XCTUnwrap(descendants(of: content).compactMap { $0 as? NSSegmentedControl }.first)
+        selectMode(1, on: modeControl, in: content)
+
+        let splitDiff = try XCTUnwrap(visibleSplitDiffTable(in: content))
+        XCTAssertGreaterThanOrEqual(splitDiff.hunks.count, 2)
+        announcements.removeAll()
+        XCTAssertTrue(splitDiff.moveSelection(delta: 1))
+        let expected = AIPreviewWordDiff.accessibilityDescription(for: splitDiff.hunks[1], loc: loc)
+        XCTAssertTrue(
+            announcements.contains(expected),
+            "Moving selection in Split Diff must announce hunk description: expected \(expected), got \(announcements)"
+        )
+    }
+
+    /// `AIPreviewPanel` uses `WindowContentSizeLock` to scale live up to 1.5× text scale, and
+    /// `FloatingPanelChrome.animateIn` animates origin/opacity without mutating frame size.
+    func testPreviewPanelScalesWithWindowContentSizeLockAndAnimateInPreservesFrameSize() throws {
+        WindowContentSizeLock.visibleFrameOverride = NSRect(x: 0, y: 0, width: 1_440, height: 900)
+        DevTypeAccessibility.reduceMotionOverride = false
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.0))
+
+        let panel = try present("# Heading\n\n**bold** body")
+        let content = try XCTUnwrap(panel.contentView)
+        XCTAssertEqual(content.frame.size.width, AIPreviewPanel.panelSize.width, accuracy: 1)
+        XCTAssertEqual(content.frame.size.height, AIPreviewPanel.panelSize.height, accuracy: 1)
+
+        let expectedSizeBeforeAnimate = panel.frame.size
+        FloatingPanelChrome.animateIn(panel)
+        XCTAssertEqual(panel.frame.size.width, expectedSizeBeforeAnimate.width, accuracy: 0.5)
+        XCTAssertEqual(panel.frame.size.height, expectedSizeBeforeAnimate.height, accuracy: 0.5)
+
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: ThemeSnapshot.maximumTextScale))
+        content.layoutSubtreeIfNeeded()
+        XCTAssertEqual(
+            content.frame.size.width,
+            ceil(AIPreviewPanel.panelSize.width * ThemeSnapshot.maximumTextScale),
+            accuracy: 1,
+            "AIPreviewPanel width must scale live to 1.5x through WindowContentSizeLock"
+        )
+        XCTAssertEqual(
+            content.frame.size.height,
+            ceil(AIPreviewPanel.panelSize.height * ThemeSnapshot.maximumTextScale),
+            accuracy: 1,
+            "AIPreviewPanel height must scale live to 1.5x through WindowContentSizeLock"
+        )
     }
 
     /// In plain mode ⌘C must also require first-responder focus on the result text view: a

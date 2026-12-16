@@ -1669,4 +1669,422 @@ final class KeyboardVoiceOverErgonomicsTests: XCTestCase {
             "SecretEditorSheet footer must stay pinned inside the panel bounds when clamped"
         )
     }
+
+    // MARK: - Snippet Manager Accessibility Coordinator & Keyboard Commands
+
+    private func makeKeyEvent(
+        character: String,
+        keyCode: Int,
+        modifiers: NSEvent.ModifierFlags,
+        windowNumber: Int = 0
+    ) throws -> NSEvent {
+        try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: modifiers,
+                timestamp: 0,
+                windowNumber: windowNumber,
+                context: nil,
+                characters: character,
+                charactersIgnoringModifiers: character,
+                isARepeat: false,
+                keyCode: UInt16(keyCode)
+            )
+        )
+    }
+
+    @MainActor
+    private func makeManagerWithTwoGroups() throws -> (
+        SnippetManagerViewController,
+        NSWindow,
+        SnippetGroup,
+        SnippetGroup
+    ) {
+        let firstSnippet = SnippetModel(
+            title: "Greeting",
+            triggerKeyword: ";hi",
+            replacementText: "Hello there",
+            tags: ["work"]
+        )
+        let secondSnippet = SnippetModel(
+            title: "Signoff",
+            triggerKeyword: ";bye",
+            replacementText: "Best regards",
+            isPinned: true
+        )
+        let groupA = SnippetGroup(name: "Work", snippets: [firstSnippet])
+        let groupB = SnippetGroup(name: "Personal", snippets: [secondSnippet])
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ManagerAccessibilityTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let file = dir.appendingPathComponent("snippets.json")
+        let suite = "ManagerAccessibilityTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let store = SnippetStore(
+            location: SnippetStore.Location(fileURL: file, expectsExistingLibrary: false),
+            deviceDefaults: defaults,
+            localSupportDirectory: dir
+        )
+        let saveOutcome = store.saveGroups([groupA, groupB])
+        XCTAssertTrue(saveOutcome.didSave)
+
+        SnippetManagerViewController.libraryOverride = store
+        let controller = SnippetManagerViewController(restorationState: nil)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1180, height: 740),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        // The callers close this window in a defer; a Swift-owned NSWindow must not also be
+        // released by AppKit on close, or the test's autorelease pool over-releases it.
+        window.isReleasedWhenClosed = false
+        window.contentViewController = controller
+        // Assigning contentViewController sizes the window to the controller's fitting
+        // size; restore the 1180pt this helper asks for so the inspector stays docked
+        // (below 940pt it moves into the compact popover).
+        window.setContentSize(NSSize(width: 1180, height: 740))
+        window.layoutIfNeeded()
+        controller.attachFocusManager(to: window)
+        controller.reloadGroups()
+        return (controller, window, groupA, groupB)
+    }
+
+    @MainActor
+    func testLibraryHealthBannerConformsToAccessibleAlertBannerAndJoinsKeyViewLoop() throws {
+        defer {
+            SnippetManagerViewController.libraryOverride = nil
+            DevTypeAccessibility.announcementObserverForTesting = nil
+        }
+
+        let (controller, window, _, _) = try makeManagerWithTwoGroups()
+        defer { window.close() }
+
+        var announced: [(String, NSAccessibilityPriorityLevel)] = []
+        DevTypeAccessibility.announcementObserverForTesting = { message, priority in
+            announced.append((message, priority))
+        }
+
+        XCTAssertTrue(controller.healthBanner.focusableBannerControls.isEmpty)
+        XCTAssertNil(controller.healthBanner.bannerAnnouncementText)
+
+        controller.applyHealth(.readBlocked(reason: "disk unreadable"))
+        let bannerControls = controller.healthBanner.focusableBannerControls
+        XCTAssertEqual(bannerControls.count, 2)
+        for control in bannerControls {
+            XCTAssertTrue(
+                controller.focusManager.activeViews.contains(where: { $0 === control }),
+                "Visible LibraryHealthBannerView controls must join WindowFocusManager.activeViews"
+            )
+        }
+        let expectedText = try XCTUnwrap(controller.healthBanner.bannerAnnouncementText)
+        XCTAssertEqual(announced.count, 1)
+        XCTAssertEqual(announced[0].0, expectedText)
+        XCTAssertEqual(announced[0].1, .high)
+
+        // Repeating the same banner text must not double-announce.
+        controller.applyHealth(.readBlocked(reason: "disk unreadable"))
+        XCTAssertEqual(announced.count, 1)
+
+        // Hiding removes banner controls from the key-view loop and resets deduplication.
+        controller.applyHealth(nil)
+        XCTAssertTrue(controller.healthBanner.focusableBannerControls.isEmpty)
+        for control in bannerControls {
+            XCTAssertFalse(
+                controller.focusManager.activeViews.contains(where: { $0 === control }),
+                "Hidden LibraryHealthBannerView controls must leave WindowFocusManager.activeViews"
+            )
+        }
+
+        controller.applyHealth(.readBlocked(reason: "disk unreadable"))
+        XCTAssertEqual(announced.count, 2)
+    }
+
+    @MainActor
+    func testInspectorExternalConflictBannerConformsToAccessibleAlertBannerAndJoinsKeyViewLoop() throws {
+        defer { DevTypeAccessibility.announcementObserverForTesting = nil }
+
+        let coordinator = SnippetManagerAccessibilityCoordinator()
+        let inspector = SnippetInspectorPaneController(
+            loc: LocalizationManager.shared,
+            accessibilityCoordinator: coordinator
+        )
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 640),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentViewController = inspector
+        window.layoutIfNeeded()
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+
+        let snippet = SnippetModel(title: "Alpha", triggerKeyword: ";a", replacementText: "Original")
+        let groupID = UUID()
+        inspector.display(.single(.init(snippet: snippet, groupName: "General", groupID: groupID)))
+        XCTAssertTrue(inspector.externalConflictBanner.focusableBannerControls.isEmpty)
+
+        var announced: [(String, NSAccessibilityPriorityLevel)] = []
+        DevTypeAccessibility.announcementObserverForTesting = { message, priority in
+            announced.append((message, priority))
+        }
+
+        // Edit the inline draft so an external update surfaces the conflict banner.
+        inspector.bodyTextView.string = "Local edit"
+        inspector.textDidChange(Notification(name: NSText.didChangeNotification, object: inspector.bodyTextView))
+
+        var external = snippet
+        external.replacementText = "Remote edit"
+        inspector.reconcileExternalUpdate(.init(snippet: external, groupName: "General", groupID: groupID))
+
+        let bannerControls = inspector.externalConflictBanner.focusableBannerControls
+        XCTAssertEqual(bannerControls.count, 1)
+        XCTAssertTrue(bannerControls[0] === inspector.externalConflictBanner.reloadButton)
+        XCTAssertTrue(inspector.keyLoopControls.contains(where: { $0 === inspector.externalConflictBanner.reloadButton }))
+        XCTAssertEqual(announced.count, 1)
+        XCTAssertEqual(announced[0].0, LocalizationManager.shared.s("inspector.externalConflict"))
+        XCTAssertEqual(announced[0].1, .high)
+    }
+
+    @MainActor
+    func testContextMenusFallbackToSelectedRowWhenClickedRowIsNegative() throws {
+        defer { SnippetManagerViewController.libraryOverride = nil }
+
+        let (controller, window, groupA, _) = try makeManagerWithTwoGroups()
+        defer { window.close() }
+
+        // Select groupA in the sidebar outline without a right-click (`clickedRow == -1`).
+        controller.selectSidebarRow(for: .group(groupA.id))
+        XCTAssertEqual(controller.groupOutline.clickedRow, -1)
+        XCTAssertGreaterThanOrEqual(controller.groupOutline.selectedRow, 0)
+
+        controller.menuNeedsUpdate(controller.groupContextMenu)
+        XCTAssertFalse(
+            controller.groupContextMenu.items.isEmpty,
+            "Group context menu must populate for selectedRow when clickedRow is -1"
+        )
+        let addSubItem = controller.groupContextMenu.items.first {
+            $0.title == LocalizationManager.shared.s("manager.group.addSubgroup")
+        }
+        XCTAssertNotNil(addSubItem)
+        XCTAssertEqual(addSubItem?.keyEquivalent, "n")
+        XCTAssertEqual(addSubItem?.keyEquivalentModifierMask, [.shift, .command])
+
+        // Select a snippet row in the table without a right-click (`clickedRow == -1`).
+        controller.selectSidebarRow(for: .allSnippets)
+        controller.tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        XCTAssertEqual(controller.tableView.clickedRow, -1)
+        XCTAssertEqual(controller.tableView.selectedRow, 0)
+
+        controller.menuNeedsUpdate(controller.snippetContextMenu)
+        XCTAssertFalse(
+            controller.snippetContextMenu.items.isEmpty,
+            "Snippet context menu must populate for selectedRow when clickedRow is -1"
+        )
+        let moveItem = controller.snippetContextMenu.items.first {
+            $0.title == LocalizationManager.shared.s("manager.moveToGroup")
+        }
+        XCTAssertNotNil(moveItem?.submenu)
+        XCTAssertEqual(moveItem?.submenu?.items.count, 1)
+    }
+
+    @MainActor
+    func testDirectKeyboardCommandsForAddSubgroupAndMoveToGroup() throws {
+        defer { SnippetManagerViewController.libraryOverride = nil }
+
+        let (controller, window, groupA, groupB) = try makeManagerWithTwoGroups()
+        defer { window.close() }
+
+        // Shift+Cmd+N triggers Add Subgroup for the selected group.
+        controller.selectSidebarRow(for: .group(groupA.id))
+        var capturedParentID: UUID?
+        controller.presentAddSubgroupOverrideForTesting = { parentID in
+            capturedParentID = parentID
+        }
+
+        let addSubEvent = try makeKeyEvent(
+            character: "n",
+            keyCode: kVK_ANSI_N,
+            modifiers: [.shift, .command],
+            windowNumber: window.windowNumber
+        )
+        XCTAssertTrue(controller.handleGroupKeyDown(addSubEvent))
+        XCTAssertEqual(capturedParentID, groupA.id)
+
+        // Ctrl+Cmd+M pops up Move to Group menu anchored to the selected table row.
+        controller.selectSidebarRow(for: .group(groupA.id))
+        controller.tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+
+        var presentedMenu: NSMenu?
+        var presentedHost: NSView?
+        controller.presentMoveToGroupMenuOverrideForTesting = { menu, _, host in
+            presentedMenu = menu
+            presentedHost = host
+        }
+
+        let moveEvent = try makeKeyEvent(
+            character: "m",
+            keyCode: kVK_ANSI_M,
+            modifiers: [.control, .command],
+            windowNumber: window.windowNumber
+        )
+        XCTAssertTrue(controller.handleSnippetKeyDown(moveEvent))
+        XCTAssertTrue(presentedHost === controller.tableView)
+        XCTAssertEqual(presentedMenu?.items.count, 1)
+        XCTAssertEqual(presentedMenu?.items.first?.title, groupB.name)
+    }
+
+    @MainActor
+    func testInspectorInvalidCmdSAnnouncesErrorAndFocusesFirstInvalidField() throws {
+        defer { DevTypeAccessibility.announcementObserverForTesting = nil }
+
+        let coordinator = SnippetManagerAccessibilityCoordinator()
+        let inspector = SnippetInspectorPaneController(
+            loc: LocalizationManager.shared,
+            accessibilityCoordinator: coordinator
+        )
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 640),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentViewController = inspector
+        window.makeKeyAndOrderFront(nil)
+        window.layoutIfNeeded()
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+
+        let snippetA = SnippetModel(title: "Alpha", triggerKeyword: ";a", replacementText: "Body A")
+        let snippetB = SnippetModel(title: "Beta", triggerKeyword: ";b", replacementText: "Body B")
+        let group = SnippetGroup(name: "General", snippets: [snippetA, snippetB])
+        inspector.groupsProvider = { [group] }
+        inspector.display(.single(.init(snippet: snippetA, groupName: group.name, groupID: group.id)))
+
+        var announced: [(String, NSAccessibilityPriorityLevel)] = []
+        DevTypeAccessibility.announcementObserverForTesting = { message, priority in
+            announced.append((message, priority))
+        }
+
+        // Duplicate trigger should announce the trigger error and focus triggerField.
+        inspector.triggerField.stringValue = ";b"
+        inspector.controlTextDidChange(
+            Notification(name: NSControl.textDidChangeNotification, object: inspector.triggerField)
+        )
+        inspector.saveTapped()
+
+        XCTAssertFalse(inspector.triggerErrorLabel.isHidden)
+        XCTAssertEqual(announced.count, 1)
+        XCTAssertEqual(announced[0].0, inspector.triggerErrorLabel.stringValue)
+        XCTAssertEqual(announced[0].1, .high)
+        if let responder = window.firstResponder as? NSView {
+            XCTAssertTrue(
+                responder === inspector.triggerField || responder.isDescendant(of: inspector.triggerField),
+                "Invalid trigger save must focus triggerField"
+            )
+        } else {
+            XCTFail("Expected triggerField to become first responder on invalid trigger save")
+        }
+
+        // Fix trigger, empty body -> should announce body error and focus bodyTextView.
+        announced.removeAll()
+        inspector.triggerField.stringValue = ";a"
+        inspector.controlTextDidChange(
+            Notification(name: NSControl.textDidChangeNotification, object: inspector.triggerField)
+        )
+        inspector.bodyTextView.string = ""
+        inspector.textDidChange(Notification(name: NSText.didChangeNotification, object: inspector.bodyTextView))
+        inspector.saveTapped()
+
+        XCTAssertFalse(inspector.bodyErrorLabel.isHidden)
+        XCTAssertEqual(announced.count, 1)
+        XCTAssertEqual(announced[0].0, inspector.bodyErrorLabel.stringValue)
+        XCTAssertEqual(announced[0].1, .high)
+        XCTAssertTrue(window.firstResponder === inspector.bodyTextView)
+    }
+
+    @MainActor
+    func testSidebarRowSemanticsOmitEditHelpForSmartViewsAndTags() {
+        let loc = LocalizationManager.shared
+
+        let allDescriptor = SnippetManagerAccessibilityCoordinator.SidebarRowSemantics.descriptor(
+            for: .allSnippets(name: loc.s("manager.group.all"), count: 12),
+            localization: loc
+        )
+        XCTAssertNil(allDescriptor.help)
+        XCTAssertEqual(allDescriptor.label, loc.s("ax.sidebar.smartView", loc.s("manager.group.all")))
+        XCTAssertEqual(allDescriptor.value, loc.s("ax.groupRow.count", 12))
+
+        let pinnedDescriptor = SnippetManagerAccessibilityCoordinator.SidebarRowSemantics.descriptor(
+            for: .pinned(name: loc.s("manager.sidebar.pinned"), count: 3),
+            localization: loc
+        )
+        XCTAssertNil(pinnedDescriptor.help)
+        XCTAssertEqual(pinnedDescriptor.label, loc.s("ax.sidebar.smartView", loc.s("manager.sidebar.pinned")))
+        XCTAssertEqual(pinnedDescriptor.value, loc.s("ax.groupRow.count", 3))
+
+        let tagDescriptor = SnippetManagerAccessibilityCoordinator.SidebarRowSemantics.descriptor(
+            for: .tag(name: "work", count: 4),
+            localization: loc
+        )
+        XCTAssertNil(tagDescriptor.help)
+        XCTAssertEqual(tagDescriptor.label, loc.s("ax.sidebar.tag", "work"))
+        XCTAssertEqual(tagDescriptor.value, loc.s("ax.groupRow.count", 4))
+
+        let groupDescriptor = SnippetManagerAccessibilityCoordinator.SidebarRowSemantics.descriptor(
+            for: .group(name: "Work", count: 5, enabled: true),
+            localization: loc
+        )
+        XCTAssertEqual(groupDescriptor.help, loc.s("ax.groupRow.help"))
+        XCTAssertEqual(groupDescriptor.label, loc.s("ax.groupRow", "Work"))
+        XCTAssertTrue(groupDescriptor.value?.contains(loc.s("ax.enabled")) == true)
+    }
+
+    @MainActor
+    func testManagerAccessibilityCoordinatorAnnouncesMutationsUndoRedoAndInspectorToggle() throws {
+        defer {
+            SnippetManagerViewController.libraryOverride = nil
+            DevTypeAccessibility.announcementObserverForTesting = nil
+        }
+
+        let (controller, window, _, _) = try makeManagerWithTwoGroups()
+        defer { window.close() }
+
+        var announced: [(String, NSAccessibilityPriorityLevel)] = []
+        DevTypeAccessibility.announcementObserverForTesting = { message, priority in
+            announced.append((message, priority))
+        }
+
+        let loc = LocalizationManager.shared
+        controller.accessibilityCoordinator.announceMutation(.committed(actionName: "Delete Snippet"))
+        controller.accessibilityCoordinator.announceMutation(.undone(actionName: "Delete Snippet"))
+        controller.accessibilityCoordinator.announceMutation(.redone(actionName: "Delete Snippet"))
+
+        XCTAssertEqual(announced.count, 3)
+        XCTAssertEqual(announced[0].0, loc.s("ax.announce.manager.mutationCommitted", "Delete Snippet"))
+        XCTAssertEqual(announced[0].1, .medium)
+        XCTAssertEqual(announced[1].0, loc.s("ax.announce.manager.undone", "Delete Snippet"))
+        XCTAssertEqual(announced[1].1, .medium)
+        XCTAssertEqual(announced[2].0, loc.s("ax.announce.manager.redone", "Delete Snippet"))
+        XCTAssertEqual(announced[2].1, .medium)
+
+        announced.removeAll()
+        let wasVisible = controller.isInspectorCurrentlyVisible
+        controller.toggleInspector()
+        XCTAssertEqual(controller.isInspectorCurrentlyVisible, !wasVisible)
+        XCTAssertEqual(announced.count, 1)
+        let toggleAnnouncement = try XCTUnwrap(announced.first)
+        XCTAssertEqual(
+            toggleAnnouncement.0,
+            loc.s(controller.isInspectorCurrentlyVisible ? "ax.announce.inspector.shown" : "ax.announce.inspector.hidden")
+        )
+        XCTAssertEqual(toggleAnnouncement.1, .medium)
+    }
 }

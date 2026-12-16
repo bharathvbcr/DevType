@@ -260,4 +260,114 @@ extension SnippetStore {
             }
         }
     }
+
+    // MARK: - RTFD package housekeeping
+
+    /// Outcome of checked, backup-aware orphan `.rtfd` package collection.
+    public enum OrphanRTFDCleanupResult: Equatable {
+        case completed(RichTextDocumentStore.OrphanCollectionReport)
+        case deferredRemoteChange
+        case refusedUnhealthy
+        case refusedUnreadableBackup
+        case refusedUnsupportedBackup
+    }
+
+    /// Deletes stored `.rtfd` packages referenced by neither the live library nor any retained
+    /// backup, subject to the same health and authority gates as orphan image collection.
+    @discardableResult
+    public func collectOrphanedRTFDPackagesChecked(
+        dryRun: Bool = false,
+        richTextStore: RichTextDocumentStore = .shared
+    ) -> OrphanRTFDCleanupResult {
+        collectOrphanedRTFDPackagesChecked(dryRun: dryRun, richTextStore: richTextStore, modifiedBefore: nil)
+    }
+
+    @discardableResult
+    func collectDeferredOrphanedRTFDPackages(
+        richTextStore: RichTextDocumentStore = .shared,
+        now: Date = Date()
+    ) -> OrphanRTFDCleanupResult {
+        collectOrphanedRTFDPackagesChecked(
+            dryRun: false,
+            richTextStore: richTextStore,
+            modifiedBefore: now.addingTimeInterval(-Self.deferredImageCollectionGracePeriod)
+        )
+    }
+
+    private func collectOrphanedRTFDPackagesChecked(
+        dryRun: Bool,
+        richTextStore: RichTextDocumentStore,
+        modifiedBefore cutoff: Date?
+    ) -> OrphanRTFDCleanupResult {
+        let groups = loadGroups()
+        let knownDigest = lastKnownDigest()
+        let candidates: OrphanRTFDCleanupResult
+        var backupPaths: Set<String> = []
+        var livePaths: Set<String> = []
+        switch orphanImageCollectionGate(knownDigest: knownDigest) {
+        case .refuse(let refusal, let notify):
+            if notify { externalChangeDetected() }
+            return mapOrphanRefusal(refusal)
+        case .proceed:
+            switch backups.referencedRTFDPaths() {
+            case .failedUnreadableBackup:
+                return .refusedUnreadableBackup
+            case .failedUnsupportedBackup:
+                return .refusedUnsupportedBackup
+            case .scanned(let paths):
+                backupPaths = paths
+                livePaths = Set(groups.flatMap(\.snippets).map(\.rtfdPath).filter { !$0.isEmpty })
+                candidates = .completed(richTextStore.collectOrphans(
+                    liveReferencedPaths: livePaths,
+                    backupReferencedPaths: backupPaths,
+                    dryRun: true,
+                    modifiedBefore: cutoff
+                ))
+            }
+        }
+        guard !dryRun, case .completed(let preview) = candidates, !preview.removed.isEmpty else {
+            return candidates
+        }
+
+        rmwLock.lock()
+        let result: OrphanRTFDCleanupResult
+        var shouldNotifyExternalChange = false
+        if lastKnownDigest() != knownDigest {
+            result = .deferredRemoteChange
+        } else {
+            switch orphanImageCollectionGate(knownDigest: knownDigest) {
+            case .refuse(let refusal, let notify):
+                result = mapOrphanRefusal(refusal)
+                shouldNotifyExternalChange = notify
+            case .proceed:
+                result = .completed(richTextStore.collectOrphans(
+                    liveReferencedPaths: livePaths,
+                    backupReferencedPaths: backupPaths,
+                    dryRun: false,
+                    modifiedBefore: cutoff
+                ))
+            }
+        }
+        rmwLock.unlock()
+
+        if shouldNotifyExternalChange {
+            externalChangeDetected()
+        }
+        return result
+    }
+
+    private func mapOrphanRefusal(_ refusal: OrphanImageCleanupResult) -> OrphanRTFDCleanupResult {
+        switch refusal {
+        case .completed:
+            return .refusedUnhealthy
+        case .deferredRemoteChange:
+            return .deferredRemoteChange
+        case .refusedUnhealthy:
+            return .refusedUnhealthy
+        case .refusedUnreadableBackup:
+            return .refusedUnreadableBackup
+        case .refusedUnsupportedBackup:
+            return .refusedUnsupportedBackup
+        }
+    }
 }

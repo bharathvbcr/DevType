@@ -271,7 +271,7 @@ extension InjectRefusalKind {
         case InjectRefusalKind.inlineKeyRefusalPath:
             return InjectRefusal(
                 kind: .inlineKeyMacro,
-                sentence: "Inline key macro refused — only trailing %key: macros are supported"
+                sentence: "Inline key macro refused — secret snippets and secure paste press keys only at the end"
             )
         case "aiResultPlanRefused", "searchExpansionPlanRefused":
             return reason.localizedCaseInsensitiveContains("post events")

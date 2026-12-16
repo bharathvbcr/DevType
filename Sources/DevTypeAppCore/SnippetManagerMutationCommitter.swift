@@ -23,6 +23,7 @@ enum SnippetManagerMutationCommitter {
         let id: UUID
         let isSecret: Bool
         let imagePath: String
+        let rtfdPath: String
     }
 
     static func finish(
@@ -50,16 +51,18 @@ enum SnippetManagerMutationCommitter {
 
     private static func resourceProjection(in groups: [SnippetGroup]) -> [ResourceIdentity] {
         groups.flatMap(\.snippets).compactMap { snippet in
-            guard snippet.isSecret || !snippet.imagePath.isEmpty else { return nil }
+            guard snippet.isSecret || !snippet.imagePath.isEmpty || !snippet.rtfdPath.isEmpty else { return nil }
             return ResourceIdentity(
                 id: snippet.id,
                 isSecret: snippet.isSecret,
-                imagePath: snippet.imagePath
+                imagePath: snippet.imagePath,
+                rtfdPath: snippet.rtfdPath
             )
         }.sorted { left, right in
             if left.id != right.id { return left.id.uuidString < right.id.uuidString }
             if left.isSecret != right.isSecret { return !left.isSecret && right.isSecret }
-            return left.imagePath < right.imagePath
+            if left.imagePath != right.imagePath { return left.imagePath < right.imagePath }
+            return left.rtfdPath < right.rtfdPath
         }
     }
 

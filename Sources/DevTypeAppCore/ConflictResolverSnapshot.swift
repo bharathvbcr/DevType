@@ -17,6 +17,9 @@ struct ConflictResolverSnapshot: Equatable {
         let groupID: UUID
         let groupName: String
         let effectiveTrigger: String
+        /// The alias this snippet takes part in the conflict through, when it is not the primary
+        /// trigger. `effectiveTrigger` then shows that alias, so the row names what collides.
+        var conflictingAlias: String? = nil
         let target: SnippetStore.TriggerConflictTarget
         let isWinner: Bool
     }
@@ -78,11 +81,20 @@ struct ConflictResolverSnapshot: Equatable {
                     return nil
                 }
                 let located = candidates[occurrence]
+                let primary = tree.effectiveTrigger(for: located.snippet, in: located.groupID)
+                let alias = Self.conflictingAlias(
+                    of: located.snippet,
+                    in: located.groupID,
+                    primaryEffectiveTrigger: primary,
+                    conflict: conflict,
+                    tree: tree
+                )
                 return Item(
                     snippet: located.snippet,
                     groupID: located.groupID,
                     groupName: located.groupName,
-                    effectiveTrigger: tree.effectiveTrigger(for: located.snippet, in: located.groupID),
+                    effectiveTrigger: alias?.effective ?? primary,
+                    conflictingAlias: alias?.alias,
                     target: SnippetStore.TriggerConflictTarget(
                         groupID: located.groupID,
                         snippet: located.snippet,
@@ -114,6 +126,29 @@ struct ConflictResolverSnapshot: Equatable {
     var emptyState: EmptyState? {
         guard rows.isEmpty else { return nil }
         return detectionEnabled ? .noConflicts : .detectionDisabled
+    }
+
+    /// The alias that places `snippet` in `conflict` when its primary trigger does not.
+    private static func conflictingAlias(
+        of snippet: SnippetModel,
+        in groupID: UUID,
+        primaryEffectiveTrigger: String,
+        conflict: SnippetStore.TriggerConflict,
+        tree: SnippetGroupTree
+    ) -> (alias: String, effective: String)? {
+        let key = conflict.trigger.lowercased()
+        func takesPart(_ trigger: String) -> Bool {
+            let folded = trigger.lowercased()
+            return conflict.kind == .prefixShadow ? folded.hasPrefix(key) : folded == key
+        }
+        guard !takesPart(primaryEffectiveTrigger) else { return nil }
+        for alias in snippet.triggerAliases {
+            var aliased = snippet
+            aliased.triggerKeyword = alias
+            let effective = tree.effectiveTrigger(for: aliased, in: groupID)
+            if takesPart(effective) { return (alias, effective) }
+        }
+        return nil
     }
 
     private static func isWinner(
@@ -172,6 +207,7 @@ enum ConflictInlineRenameValidator {
         }
         if let conflict = SnippetTriggerAuthoringValidator.conflict(
             trigger: trimmed,
+            triggerAliases: snippet.triggerAliases,
             caseSensitive: snippet.isCaseSensitive,
             requireWordBoundary: snippet.requireWordBoundary,
             isRegexTrigger: snippet.isRegexTrigger,

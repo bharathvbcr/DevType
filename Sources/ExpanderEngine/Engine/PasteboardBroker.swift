@@ -195,6 +195,32 @@ public final class PasteboardBroker {
         var targetChangeCount: Int
     }
 
+    /// One outer clipboard save/restore session spanning multiple sequential text segments.
+    /// Captures the user's clipboard once before the first segment and restores it once when
+    /// `endClipboardSession` runs after the final segment (or on cancellation).
+    final class ClipboardSession {
+        fileprivate let userSnapshot: PasteboardSnapshot?
+        fileprivate var lastTicket: ClipboardTicket?
+        fileprivate var lastResidency: PayloadResidency?
+        fileprivate var lastResult: PasteDeliveryResult = .notPosted
+        fileprivate var isEnded = false
+
+        fileprivate init(userSnapshot: PasteboardSnapshot?) {
+            self.userSnapshot = userSnapshot
+        }
+
+        fileprivate func record(
+            ticket: ClipboardTicket,
+            result: PasteDeliveryResult,
+            residency: PayloadResidency?
+        ) {
+            guard !isEnded else { return }
+            lastTicket = ticket
+            lastResult = result
+            lastResidency = residency
+        }
+    }
+
     /// §8.12: everything the release decision needs, captured at the moment ⌘V was posted.
     ///
     /// Residency is a property of the *keystroke*, not of whichever code path happens to finish
@@ -394,6 +420,42 @@ public final class PasteboardBroker {
 
     public func calculateImageRestoreDelay(payloadBytes: Int) -> TimeInterval {
         InjectTimingStore.imageRestoreDelay(payloadBytes: payloadBytes)
+    }
+
+    internal static func hasBinaryAttachmentRepresentation(
+        _ representations: [(NSPasteboard.PasteboardType, Data)]
+    ) -> Bool {
+        representations.contains { type, _ in
+            type == .rtfd || type == .png || type == .tiff
+        }
+    }
+
+    internal static func effectiveRestoreDelay(
+        for representations: [(NSPasteboard.PasteboardType, Data)],
+        baseDelay: TimeInterval
+    ) -> TimeInterval {
+        guard hasBinaryAttachmentRepresentation(representations) else { return baseDelay }
+        let payloadBytes = representations.reduce(0) { $0 + $1.1.count }
+        return max(baseDelay, InjectTimingStore.imageRestoreDelay(payloadBytes: payloadBytes))
+    }
+
+    internal static func effectiveHoldTimeout(
+        for representations: [(NSPasteboard.PasteboardType, Data)],
+        baseHoldTimeout: TimeInterval,
+        restoreDelay: TimeInterval
+    ) -> TimeInterval {
+        let floor = hasBinaryAttachmentRepresentation(representations)
+            ? max(restoreDelay, InjectTiming.imageDeliveryHoldTimeout)
+            : restoreDelay
+        return max(baseHoldTimeout, floor)
+    }
+
+    internal static func effectiveUnverifiedResidencyFloor(
+        for representations: [(NSPasteboard.PasteboardType, Data)],
+        restoreDelay: TimeInterval
+    ) -> TimeInterval {
+        guard hasBinaryAttachmentRepresentation(representations) else { return restoreDelay }
+        return max(restoreDelay, InjectTiming.unverifiedPayloadResidencyFloor)
     }
 
     // MARK: - Hold policy
@@ -1101,6 +1163,36 @@ public final class PasteboardBroker {
         DevTypeLog.inject.error("\(prefix, privacy: .public) — \(suffix, privacy: .public)")
     }
 
+    // MARK: - Multi-segment clipboard session
+
+    /// Starts an outer clipboard save/restore session for a multi-segment expansion, snapshotting
+    /// the user's clipboard once before any segment publishes.
+    func beginClipboardSession() -> ClipboardSession {
+        let pasteboard = environment.pasteboard()
+        let snapshot = acquireUserClipboardSnapshot(pasteboard: pasteboard)
+        return ClipboardSession(userSnapshot: snapshot)
+    }
+
+    /// Ends an outer clipboard session, restoring the user's original clipboard once after the
+    /// final segment completes (or immediately if no clipboard segment ever published).
+    func endClipboardSession(_ session: ClipboardSession, completion: (() -> Void)? = nil) {
+        guard !session.isEnded else {
+            completion?()
+            return
+        }
+        session.isEnded = true
+        guard let ticket = session.lastTicket else {
+            completion?()
+            return
+        }
+        releaseOwnership(
+            ticket,
+            result: session.lastResult,
+            residency: session.lastResidency,
+            onReleased: completion
+        )
+    }
+
     // MARK: - Text paste
 
     public func pasteViaClipboard(text: String, completion: ((Bool) -> Void)? = nil) {
@@ -1150,6 +1242,7 @@ public final class PasteboardBroker {
         publicationGate: PublicationGate = .wait,
         residencyAfterHold: TimeInterval = 0,
         additionalRepresentations: [(NSPasteboard.PasteboardType, Data)] = [],
+        clipboardSession: ClipboardSession? = nil,
         shouldContinue: @escaping () -> Bool = { true },
         completion: @escaping (PasteDeliveryResult) -> Void
     ) {
@@ -1168,6 +1261,7 @@ public final class PasteboardBroker {
             publicationGate: publicationGate,
             residencyAfterHold: residencyAfterHold,
             additionalRepresentations: additionalRepresentations,
+            clipboardSession: clipboardSession,
             shouldContinue: shouldContinue,
             completion: { completion($0.result) }
         )
@@ -1188,6 +1282,7 @@ public final class PasteboardBroker {
         publicationGate: PublicationGate = .wait,
         residencyAfterHold: TimeInterval = 0,
         additionalRepresentations: [(NSPasteboard.PasteboardType, Data)] = [],
+        clipboardSession: ClipboardSession? = nil,
         shouldContinue: @escaping () -> Bool = { true },
         completion: @escaping (PasteDeliveryReport) -> Void
     ) {
@@ -1242,6 +1337,7 @@ public final class PasteboardBroker {
                 publicationGate: publicationGate,
                 residencyAfterHold: residencyAfterHold,
                 additionalRepresentations: additionalRepresentations,
+                clipboardSession: clipboardSession,
                 shouldContinue: shouldContinue,
                 completion: completion
             )
@@ -1258,23 +1354,39 @@ public final class PasteboardBroker {
             reps.append((.string, Data(text.utf8)))
             representations = reps
         }
-        guard let ticket = publishPayload(on: pasteboard, representations: representations) else {
+        guard let ticket = publishPayload(
+            on: pasteboard,
+            representations: representations,
+            sessionSnapshot: clipboardSession?.userSnapshot,
+            useSessionSnapshot: clipboardSession != nil
+        ) else {
             completion(PasteDeliveryReport(result: .notPosted))
             return
         }
 
         let payloadBytes = representations.reduce(0) { $0 + $1.1.count }
-        let restoreDelayValue = holdTimeoutOverride
-            ?? restoreDelay(bundleID: bundleID, payloadBytes: payloadBytes)
+        let baseRestoreDelay = Self.effectiveRestoreDelay(
+            for: representations,
+            baseDelay: restoreDelay(bundleID: bundleID, payloadBytes: payloadBytes)
+        )
+        let restoreDelayValue = holdTimeoutOverride ?? baseRestoreDelay
         let holdTimeoutValue = holdTimeoutOverride
-            ?? max(timing.holdTimeout(bundleID: bundleID), restoreDelayValue)
+            ?? Self.effectiveHoldTimeout(
+                for: representations,
+                baseHoldTimeout: timing.holdTimeout(bundleID: bundleID),
+                restoreDelay: restoreDelayValue
+            )
         // §8.12: the board must stay readable for the *host*, which is a different and longer
         // question than how long we keep interrogating AX. `atLeast` keeps an explicit caller
         // override (the 8 s secure-clipboard window) from being clamped down to the ceiling.
+        let unverifiedHoldFloor = Self.effectiveUnverifiedResidencyFloor(
+            for: representations,
+            restoreDelay: restoreDelayValue
+        )
         let unverifiedHold = timing.unverifiedPayloadResidency(
             bundleID: bundleID,
             payloadBytes: payloadBytes,
-            atLeast: restoreDelayValue
+            atLeast: unverifiedHoldFloor
         )
         // The ⌘V goes to whoever is frontmost when it is posted; resolving the pid here rather
         // than at release time means a later app switch cannot re-point the stall probe at an
@@ -1301,14 +1413,18 @@ public final class PasteboardBroker {
                         checkElement: checkElement, follower: follower,
                         allowSecureInput: allowSecureInput, shouldContinue: shouldContinue
                     )
-                    self.releaseOwnership(
-                        ticket,
-                        result: .notPosted,
-                        residency: nil,
-                        notBefore: leaveClipboardOnFailure
-                            ? (self.now() + restoreDelayValue)
-                            : nil
-                    )
+                    if let clipboardSession {
+                        clipboardSession.record(ticket: ticket, result: .notPosted, residency: nil)
+                    } else {
+                        self.releaseOwnership(
+                            ticket,
+                            result: .notPosted,
+                            residency: nil,
+                            notBefore: leaveClipboardOnFailure
+                                ? (self.now() + restoreDelayValue)
+                                : nil
+                        )
+                    }
                     completion(PasteDeliveryReport(result: .notPosted))
                     return
                 }
@@ -1328,7 +1444,10 @@ public final class PasteboardBroker {
                     // Nothing to verify, so this paste can never produce read evidence: it always
                     // owes the full residency.
                     let report = PasteDeliveryReport(result: .unavailable, unverifiedReason: .axUnreadable)
-                    if completeBeforeRestore {
+                    if let clipboardSession {
+                        clipboardSession.record(ticket: ticket, result: .unavailable, residency: residency)
+                        completion(report)
+                    } else if completeBeforeRestore {
                         completion(report)
                         self.releaseOwnership(ticket, result: .unavailable, residency: residency)
                     } else {
@@ -1353,6 +1472,7 @@ public final class PasteboardBroker {
                     observedReadableMiss: false,
                     ticket: ticket,
                     residency: residency,
+                    clipboardSession: clipboardSession,
                     shouldContinue: {
                         self.pasteContinuation(ticket: ticket, target: target, checkRange: false,
                                                checkElement: checkElement, follower: follower,
@@ -1375,13 +1495,18 @@ public final class PasteboardBroker {
         observedReadableMiss: Bool,
         ticket: ClipboardTicket,
         residency: PayloadResidency,
+        clipboardSession: ClipboardSession? = nil,
         shouldContinue: @escaping () -> Bool,
         completion: @escaping (PasteDeliveryReport) -> Void
     ) {
         DispatchQueue.main.asyncAfter(deadline: .now() + InjectTiming.pasteDeliverySettleDelay) {
             guard shouldContinue() else {
                 let reason: UnverifiedPasteReason = observedReadableMiss ? .axReadableMiss : .axUnreadable
-                self.releaseOwnership(ticket, result: .unavailable, residency: residency)
+                if let clipboardSession {
+                    clipboardSession.record(ticket: ticket, result: .unavailable, residency: residency)
+                } else {
+                    self.releaseOwnership(ticket, result: .unavailable, residency: residency)
+                }
                 completion(PasteDeliveryReport(result: .unavailable, unverifiedReason: reason))
                 return
             }
@@ -1406,8 +1531,13 @@ public final class PasteboardBroker {
                     bundleID: bundleID,
                     role: focusedRole
                 )
-                // §8.12: the one outcome that proves the host read the board. Restore at once.
-                self.releaseOwnership(ticket, result: .delivered, residency: residency)
+                // §8.12: the one outcome that proves the host read the board. Restore at once
+                // (or defer to the outer multi-segment session).
+                if let clipboardSession {
+                    clipboardSession.record(ticket: ticket, result: .delivered, residency: residency)
+                } else {
+                    self.releaseOwnership(ticket, result: .delivered, residency: residency)
+                }
                 completion(PasteDeliveryReport(result: .delivered))
 
             case .giveUpUnverified, .failConfirmed, .retryPaste:
@@ -1417,7 +1547,11 @@ public final class PasteboardBroker {
                     lastDelivery: delivery,
                     observedReadableMiss: sawReadableMiss
                 )
-                self.releaseOwnership(ticket, result: .unavailable, residency: residency)
+                if let clipboardSession {
+                    clipboardSession.record(ticket: ticket, result: .unavailable, residency: residency)
+                } else {
+                    self.releaseOwnership(ticket, result: .unavailable, residency: residency)
+                }
                 completion(PasteDeliveryReport(result: .unavailable, unverifiedReason: reason))
 
             case .waitMore:
@@ -1432,6 +1566,7 @@ public final class PasteboardBroker {
                     observedReadableMiss: sawReadableMiss,
                     ticket: ticket,
                     residency: residency,
+                    clipboardSession: clipboardSession,
                     shouldContinue: shouldContinue,
                     completion: completion
                 )
@@ -1671,11 +1806,15 @@ public final class PasteboardBroker {
     /// paste rather than spinning.
     func publishPayload(
         on pasteboard: NSPasteboard,
-        representations: [(NSPasteboard.PasteboardType, Data)]
+        representations: [(NSPasteboard.PasteboardType, Data)],
+        sessionSnapshot: PasteboardSnapshot? = nil,
+        useSessionSnapshot: Bool = false
     ) -> ClipboardTicket? {
         for attempt in 1...Self.maxPublicationAttempts {
             let boardBefore = pasteboard.changeCount
-            let oldItems = acquireUserClipboardSnapshot(pasteboard: pasteboard)
+            let oldItems = useSessionSnapshot
+                ? sessionSnapshot
+                : acquireUserClipboardSnapshot(pasteboard: pasteboard)
             let generation = beginRestoreGeneration()
             let publication = Self.publishClipboard(
                 clearContents: { pasteboard.clearContents() },

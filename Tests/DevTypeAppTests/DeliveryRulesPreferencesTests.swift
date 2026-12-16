@@ -153,6 +153,67 @@ final class DeliveryRulesPreferencesTests: XCTestCase {
         XCTAssertNil(timingStore.persistedPostPasteSettleProfile(forBundleID: "com.microsoft.VSCode"))
     }
 
+    func testGlobalAndPerAppForcePlainTextPersistenceAndSummary() throws {
+        _ = NSApplication.shared
+        let (dir, store) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let editor = DeliveryRulesEditorView(
+            policyStore: store,
+            excludedSelfBundleID: { "com.devtype.DevType" },
+            announcement: { _ in },
+            feedbackSound: {}
+        )
+
+        // Global default starts on Allow Rich Text (false).
+        XCTAssertEqual(editor.globalForcePlainTextPopup.selectedItem?.representedObject as? Bool, false)
+        // Per-app default starts on Use Default (nil).
+        XCTAssertNil(editor.appForcePlainTextPopup.selectedItem?.representedObject)
+
+        // Switching global popup to Force Plain Text persists to the store.
+        editor.globalForcePlainTextPopup.selectItem(at: 1) // true
+        editor.globalForcePlainTextChanged()
+        XCTAssertEqual(store.globalPolicy().forcePlainText, true)
+        XCTAssertTrue(store.resolvedPolicy(for: nil).forcePlainText)
+
+        // Save per-app rule with explicit Force Plain Text (index 2).
+        editor.bundleIDField.stringValue = "com.apple.Terminal"
+        editor.appForcePlainTextPopup.selectItem(at: 2) // true
+        editor.saveRuleTapped()
+
+        XCTAssertEqual(store.policy(for: "com.apple.Terminal")?.forcePlainText, true)
+        // After saving, per-app popup resets to Use Default (nil).
+        XCTAssertNil(editor.appForcePlainTextPopup.selectedItem?.representedObject)
+
+        // Table summary includes Force Plain Text label.
+        let rowLabel = try XCTUnwrap(
+            editor.tableView(editor.rulesTableView, viewFor: nil, row: 0) as? NSTextField
+        )
+        XCTAssertTrue(
+            rowLabel.stringValue.contains(
+                LocalizationManager.shared.s("prefs.general.deliveryRules.forcePlainText.on")
+            )
+        )
+
+        // Selecting the saved row loads Force Plain Text into the editor popup.
+        editor.rulesTableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        editor.tableViewSelectionDidChange(Notification(name: NSTableView.selectionDidChangeNotification))
+        XCTAssertEqual(editor.appForcePlainTextPopup.selectedItem?.representedObject as? Bool, true)
+
+        // Updating the rule to Allow Rich Text (index 1) overrides global true with false.
+        editor.appForcePlainTextPopup.selectItem(at: 1) // false
+        editor.saveRuleTapped()
+        XCTAssertEqual(store.policy(for: "com.apple.Terminal")?.forcePlainText, false)
+        XCTAssertFalse(store.resolvedPolicy(for: "com.apple.Terminal").forcePlainText)
+
+        // Updating the rule back to Use Default (index 0) restores nil inheritance.
+        editor.bundleIDField.stringValue = "com.apple.Terminal"
+        editor.appForcePlainTextPopup.selectItem(at: 0) // nil
+        editor.saveRuleTapped()
+        XCTAssertNil(store.policy(for: "com.apple.Terminal")?.forcePlainText)
+        XCTAssertTrue(store.resolvedPolicy(for: "com.apple.Terminal").forcePlainText)
+    }
+
     func testPasteShortcutConversionRejectsModifierLessShortcut() {
         let bareV = DevTypeShortcut(keyCode: UInt32(kVK_ANSI_V), carbonModifiers: 0)
         XCTAssertNil(PasteShortcut(shortcut: bareV))
@@ -222,7 +283,14 @@ final class DeliveryRulesPreferencesTests: XCTestCase {
             "prefs.general.deliveryRules.settleDelayPlaceholder",
             "prefs.general.deliveryRules.settleDelay.help",
             "prefs.general.deliveryRules.settleDelayValue",
-            "prefs.general.deliveryRules.error.invalidSettleDelay"
+            "prefs.general.deliveryRules.error.invalidSettleDelay",
+            "prefs.general.deliveryRules.forcePlainText",
+            "prefs.general.deliveryRules.globalForcePlainText",
+            "prefs.general.deliveryRules.appForcePlainText",
+            "prefs.general.deliveryRules.forcePlainText.off",
+            "prefs.general.deliveryRules.forcePlainText.on",
+            "prefs.general.deliveryRules.inheritForcePlainText",
+            "prefs.general.deliveryRules.forcePlainText.help"
         ]
         for language in AppLanguage.concreteCases {
             let table = LocalizationManager.stringTable(for: language)

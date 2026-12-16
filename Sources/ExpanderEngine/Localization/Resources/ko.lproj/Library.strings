@@ -31,6 +31,7 @@
 "secrets.ax.vaultUnlocked" = "비밀 보관함이 %@초 동안 잠금 해제되었습니다.";
 "secrets.ax.vaultLocked" = "비밀 보관함이 잠겼습니다.";
 "secrets.protection.title" = "보관함 보호";
+"secrets.protection.lockNow" = "지금 잠그기";
 "secrets.protection.openPreferences" = "환경설정 열기…";
 "secrets.setup.title" = "보관함 설정 완료";
 "secrets.setup.step.biometry" = "1. %@ 보호 켜기";
@@ -118,10 +119,18 @@
 "secrets.vault.busy.authorizingExport" = "암호화된 보관함을 내보내기 위해 인증하는 중";
 "secrets.vault.busy.authorizingRestore" = "암호화된 보관함을 복원하기 위해 인증하는 중";
 "secrets.vault.busy.authorizingReset" = "비밀 보관함을 재설정하기 위해 인증하는 중";
+"secrets.vault.busy.authorizingSyncEnable" = "암호화된 비밀 동기화를 활성화하기 위해 인증하는 중";
+"secrets.vault.busy.authorizingSyncUnlock" = "암호화된 비밀 동기화 잠금을 해제하기 위해 인증하는 중";
+"secrets.vault.busy.authorizingSyncNow" = "암호화된 비밀을 동기화하기 위해 인증하는 중";
+"secrets.vault.busy.authorizingSyncDisable" = "암호화된 비밀 동기화를 비활성화하기 위해 인증하는 중";
 "secrets.vault.busy.updatingBiometry" = "비밀 보호 설정을 업데이트하는 중";
 "secrets.vault.busy.exporting" = "암호화된 보관함을 내보내는 중";
 "secrets.vault.busy.restoring" = "암호화된 보관함을 복원하는 중";
 "secrets.vault.busy.resetting" = "비밀 보관함을 재설정하는 중";
+"secrets.vault.busy.enablingSync" = "암호화된 비밀 동기화를 활성화하는 중";
+"secrets.vault.busy.unlockingSync" = "암호화된 비밀 동기화 잠금을 해제하는 중";
+"secrets.vault.busy.syncingNow" = "암호화된 비밀을 동기화하는 중";
+"secrets.vault.busy.disablingSync" = "암호화된 비밀 동기화를 비활성화하는 중";
 "secrets.vault.error.authFailed" = "암호 문구가 올바르지 않거나 보관함 파일이 변조되었습니다. 로컬 보관함은 변경되지 않았습니다.";
 "secrets.vault.error.invalidFormat" = "올바른 DevType 암호화 보관함 파일이 아닙니다.";
 "secrets.vault.error.unsupportedVersion" = "이 보관함은 더 최신 버전의 DevType에서 생성되었습니다.";
@@ -316,6 +325,7 @@
 "editor.error.conflict.caseShadow" = "대소문자를 무시하면 “%@”이(가) 기존 트리거와 겹칩니다. 트리거를 변경하거나 서로 다른 정확한 대소문자 표기를 사용하세요.";
 "editor.error.conflict.prefixShadow" = "“%@”이(가) “%@” 입력이 끝나기 전에 실행됩니다. 접두 트리거를 피하거나, 단어로 시작하는 짧은 트리거에서 단어 경계를 켜세요.";
 "editor.transaction.imageStageFailed" = "이미지를 준비하지 못했습니다. 아무것도 저장되지 않았습니다.";
+"editor.transaction.rtfdStageFailed" = "리치 텍스트 문서를 저장하지 못했습니다. 아무것도 저장되지 않았습니다.";
 "editor.transaction.secretReadFailed" = "기존 키체인 값을 읽지 못해 아무것도 변경되지 않았습니다.";
 "editor.transaction.secretWriteFailed" = "키체인 값을 저장하지 못했습니다. 라이브러리는 변경되지 않았습니다.";
 "editor.transaction.newerSchema" = "이 라이브러리는 더 최신 DevType 버전에서 생성되었습니다. 편집기는 열린 상태로 유지됩니다. 저장하려면 DevType을 업데이트하세요.";
@@ -405,6 +415,16 @@
 "editor.propagateCase.help" = "켜면 트리거를 첫 글자만 대문자로 또는 모두 대문자로 입력할 때 확장 결과도 같은 형태가 됩니다. 채우기 값과 클립보드 텍스트는 원래 대소문자를 유지합니다.";
 "editor.wordBoundary.help" = "켜면 일반 단어 트리거는 공백, 문장 부호, Return, Tab 뒤에만 실행됩니다. 끄면 마지막 글자를 입력하는 즉시 확장됩니다. 문장 부호로 시작하는 트리거는 항상 즉시 실행됩니다.";
 "editor.plainText.help" = "켜면 일반 텍스트 그대로 확장합니다. 끄면 Markdown으로 서식이 있는 텍스트를 작성할 수 있습니다.";
+"editor.richText" = "리치 텍스트";
+"editor.richText.help" = "인라인 이미지가 포함된 서식 있는 리치 텍스트를 작성하고 자체 포함된 RTFD 패키지로 저장합니다.";
+"editor.richtext.bold" = "굵게";
+"editor.richtext.italic" = "기울임꼴";
+"editor.richtext.underline" = "밑줄";
+"editor.richtext.smaller" = "작게";
+"editor.richtext.larger" = "크게";
+"editor.richtext.color" = "텍스트 색상";
+"editor.richtext.insertImage" = "이미지 삽입";
+"editor.richtext.imageRejected" = "지원되지 않거나 DevType 첨부 파일 제한을 초과하여 이 이미지를 삽입할 수 없습니다.";
 "editor.markdown.bold" = "굵게";
 "editor.markdown.italic" = "기울임꼴";
 "editor.markdown.link" = "링크";
@@ -480,11 +500,17 @@
 "library.diff.filter.accessibility" = "변경 필터";
 "library.diff.filter.announcement.other" = "%@, 변경 %d개 표시 중";
 "library.diff.row.groupHeader.other" = "%@, 변경 %d개";
+"library.diff.restore.selected" = "선택 항목 복원";
+"library.diff.restore.selected.count" = "선택 항목 복원 (%d)";
+"library.diff.selectGroup.accessibility" = "그룹 %@ 선택";
+"library.diff.selectSnippet.accessibility" = "스니펫 %@ 선택";
 "library.banner.details" = "자세히…";
 "library.banner.dismiss" = "닫기";
 "export.title" = "스니펫 내보내기";
 "export.prompt" = "내보내기";
 "export.format" = "형식";
+"export.includeSyncVault" = "암호화된 비밀 보관함(secrets.syncvault) 포함";
+"export.includeSyncVault.help" = "기본적으로 포함되며 동기화 암호로 계속 암호화됩니다. 이 내보내기에서 제외하려면 선택을 해제하세요.";
 "export.package" = "DevType 패키지 (.devtype)";
 "export.package.file" = "DevTypeLibrary.devtype";
 "export.packageZip" = "DevType 패키지 아카이브 (.devtype.zip)";
@@ -505,6 +531,7 @@
 "export.failed.space" = "%@ 형식을 저장할 공간이 부족합니다. 공간을 확보하거나 다른 위치를 선택하세요.";
 "export.failed.encoding" = "%@ 형식을 준비할 수 없습니다. 다른 내보내기 형식을 선택한 후 재시도하세요.";
 "export.failed.imageUnavailable" = "첨부된 이미지 중 하나 이상이 없거나 사용할 수 없어 %@ 형식을 준비할 수 없습니다.";
+"export.failed.richTextUnavailable" = "리치 텍스트 문서 중 하나 이상이 없거나 사용할 수 없어 %@ 형식을 준비할 수 없습니다.";
 "export.failed.generic" = "%@ 내보내기를 완료할 수 없습니다. 선택한 위치를 확인한 후 재시도하세요.";
 "export.done.title" = "내보내기 완료";
 "export.done.body" = "스니펫 %d개를 %@ 형식으로 저장했습니다.";
@@ -673,10 +700,11 @@
 "import.diagnostic.reason.scriptImportedLiterally" = "축소 변환: 스크립트를 일반 텍스트로";
 "import.diagnostic.reason.markdownImportedLiterally" = "축소 변환: Markdown을 일반 텍스트로";
 "import.diagnostic.reason.uppercaseStyleNotAdapted" = "축소 변환: 기본 대소문자 형식";
-"import.diagnostic.reason.inlineKeyMacro" = "축소 변환: 본문 중간 키 매크로(끝 위치만 지원)";
+"import.diagnostic.reason.inlineKeyMacro" = "축소 변환: 본문 중간 키 매크로(약어 입력 시에만 실행, 인라인 검색과 팔레트에서는 거부)";
 "import.diagnostic.reason.unsupportedKeyMacro" = "축소 변환: 지원되지 않는 키 매크로";
 "import.diagnostic.reason.externalImageCleared" = "축소 변환: 외부 이미지 참조 제거됨";
 "import.diagnostic.reason.dynamicPlaceholderNotAdapted" = "축소 변환: 동적 자리 표시자를 일반 텍스트로 가져옴";
+"import.diagnostic.reason.triggerAliasesDropped" = "축소 변환: 추가 트리거 표기를 가져오지 않음";
 "import.diagnostic.reason.formTranslated" = "자동 변환: 폼 입력 필드";
 "import.diagnostic.reason.variableTranslated" = "자동 변환: 내장 변수";
 "import.diagnostic.reason.matchReferenceTranslated" = "자동 변환: 중첩 스니펫";
@@ -815,6 +843,7 @@
 "manager.sidebar.section.tags" = "태그";
 "manager.sidebar.pinned" = "고정됨";
 "manager.group.addSubgroup" = "새 하위 그룹…";
+"manager.snippet.listen" = "듣기";
 "manager.snippet.pin" = "스니펫 고정";
 "manager.snippet.unpin" = "스니펫 고정 해제";
 "manager.undo.pin" = "스니펫 고정";
@@ -868,3 +897,15 @@
 "inspector.error.scriptRequiresAdvanced" = "셸 및 스크립트 매크로는 고급 편집기에서 작성하고 승인해야 합니다.";
 "inspector.error.fillInRequiresAdvanced" = "입력 필드 매크로는 고급 편집기에서 작성해야 합니다.";
 "inspector.error.parameterizedRequiresAdvanced" = "매개변수 트리거 자리 표시자는 고급 편집기에서 구성해야 합니다.";
+"inspector.save.tooltip" = "인라인 편집 저장 (⌘S)";
+"inspector.revert.tooltip" = "저장되지 않은 편집 되돌리기 (Esc)";
+"inspector.toggle.docked.tooltip" = "인스펙터 사이드바 전환 (⌥⌘I)";
+"inspector.toggle.popover.tooltip" = "인스펙터 팝오버 전환 (⌥⌘I)";
+
+/* Trigger Aliases */
+"editor.aliases.add.placeholder" = "별칭 추가…";
+"editor.aliases.chip.help" = "이 스니펫의 트리거 별칭입니다. 클릭하여 제거합니다.";
+"editor.error.tooManyAliases" = "스니펫당 최대 %d개의 트리거 별칭을 추가할 수 있습니다.";
+"ax.editor.aliases" = "트리거 별칭";
+"ax.announce.editor.aliasRejected" = "비어 있지 않은 트리거 별칭을 입력하세요.";
+"ax.announce.editor.aliasRemoved" = "트리거 별칭 “%@”을(를) 제거했습니다.";

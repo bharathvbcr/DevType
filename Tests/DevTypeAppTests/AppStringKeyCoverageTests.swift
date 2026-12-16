@@ -170,6 +170,19 @@ final class AppStringKeyCoverageTests: XCTestCase {
             "search.hint.actions",
             "palette.command.createSnippetFromClipboard",
             "palette.command.createSnippetFromClipboard.detail",
+            "palette.command.editLastExpandedSnippet",
+            "palette.command.editLastExpandedSnippet.detail",
+            "prefs.hotkeys.newSnippetFromSelection",
+            "prefs.hotkeys.newSnippetFromSelection.hint",
+            "prefs.hotkeys.newSnippetFromClipboard",
+            "prefs.hotkeys.newSnippetFromClipboard.hint",
+            "prefs.hotkeys.editLastExpandedSnippet",
+            "prefs.hotkeys.editLastExpandedSnippet.hint",
+            "home.hotkeys.newSnippetFromSelection",
+            "home.hotkeys.newSnippetFromClipboard",
+            "home.hotkeys.editLastExpandedSnippet",
+            "toast.recentSnippet.none",
+            "toast.clipboard.private",
             "palette.action.run",
             "palette.action.copy",
             "palette.action.edit",
@@ -253,7 +266,9 @@ final class AppStringKeyCoverageTests: XCTestCase {
             "home.aiSandbox.action.openPreferences",
             "home.aiSandbox.status.transformed",
             "home.aiSandbox.status.copied",
+            "home.aiSandbox.status.reset",
             "home.aiSandbox.editor.axLabel",
+            "ai.preview.diff.splitAccessibilityLabel",
             "home.checklist.action.setUp",
             "home.checklist.action.openAIPreferences",
             "home.checklist.step.aiTransform",
@@ -362,6 +377,36 @@ final class AppStringKeyCoverageTests: XCTestCase {
                 format.contains("%1$d") && format.contains("%2$d"),
                 "manager.bulk.prefixSuffix.previewTitle in \(language.rawValue) must include %1$d and %2$d"
             )
+        }
+    }
+
+    func testSnippetManagerAccessibilityCoordinatorKeysResolve() {
+        for key in [
+            "ax.sidebar.smartView",
+            "ax.sidebar.tag",
+            "ax.announce.inspector.shown",
+            "ax.announce.inspector.hidden",
+            "ax.announce.manager.mutationCommitted",
+            "ax.announce.manager.undone",
+            "ax.announce.manager.redone"
+        ] {
+            assertResolves(key, origin: "SnippetManagerAccessibilityCoordinator")
+        }
+
+        for formatKey in [
+            "ax.sidebar.smartView",
+            "ax.sidebar.tag",
+            "ax.announce.manager.mutationCommitted",
+            "ax.announce.manager.undone",
+            "ax.announce.manager.redone"
+        ] {
+            for (language, table) in tables {
+                guard let format = table[formatKey] else { continue }
+                XCTAssertTrue(
+                    format.contains("%@"),
+                    "\(formatKey) in \(language.rawValue) must include a %@ placeholder"
+                )
+            }
         }
     }
 }

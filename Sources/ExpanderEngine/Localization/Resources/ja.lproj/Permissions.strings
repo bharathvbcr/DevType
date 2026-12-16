@@ -92,6 +92,8 @@
 "ax.searchRow.disabled" = "%@、%@、グループ %@、無効";
 "ax.searchRow.help" = "Return で展開します。Command-%d でこの結果にジャンプします。";
 "ax.searchRow.helpNoJump" = "Return で展開します。";
+"ax.searchRow.copyHelp" = "Return でコピーします。Command-%d でこの結果にジャンプします。";
+"ax.searchRow.copyHelpNoJump" = "Return でコピーします。";
 "ax.searchRow.image" = "画像スニペット";
 "ax.snippetsTable" = "スニペット";
 "ax.groupsTable" = "スニペットグループ";
@@ -112,17 +114,20 @@
 "ax.announce.expansion.succeeded" = "スニペットを展開しました";
 "ax.announce.expansion.succeededWithTitle" = "%@ を展開しました";
 "ax.announce.expansion.secretSucceeded" = "シークレットスニペットを展開しました";
+"ax.announce.expansion.postedUnverified" = "スニペットのペーストを送信しました";
+"ax.announce.expansion.postedUnverifiedWithTitle" = "%@ のペーストを送信しました";
+"ax.announce.expansion.secretPostedUnverified" = "シークレットスニペットのペーストを送信しました";
 "ax.announce.expansion.refused.secureInput" = "展開を一時停止しました：セキュア入力が有効です";
 "ax.announce.expansion.refused.gate" = "このフィールドでは展開がブロックされました";
 "ax.announce.expansion.refused.focusMoved" = "展開をキャンセルしました：フォーカスが移動しました";
 "ax.announce.expansion.refused.renderFailed" = "展開に失敗しました：スニペットを生成できませんでした";
 "ax.announce.expansion.refused.permissions" = "展開がブロックされました：アクセシビリティ権限が必要です";
 "ax.announce.expansion.refused.aiTransform" = "AI 変換の展開を完了できませんでした";
-"ax.announce.expansion.refused.inlineKey" = "展開がブロックされました：テキスト途中のキーマクロは挿入できません";
+"ax.announce.expansion.refused.inlineKey" = "展開がブロックされました：ここでは本文中のキーマクロを実行できません";
 "ax.announce.expansion.refused.userInput" = "展開をキャンセルしました：入力が続いています";
 "ax.announce.expansion.refused.fillInAborted" = "展開をキャンセルしました";
 "ax.announce.expansion.refused.pipelineRefused" = "展開が拒否されました：対象フィールドにテキストを挿入できませんでした";
-"ax.announce.expansion.refused.pipelineFailedSilent" = "展開に失敗しました：テキストを挿入できませんでした";
+"ax.announce.expansion.refused.pipelineFailedSilent" = "展開を中止しました：テキストを最後まで挿入できませんでした";
 "ax.announce.expansion.undoSucceeded" = "展開を取り消しました";
 "ax.announce.expansion.undoFailed" = "展開を取り消せませんでした";
 "ax.announce.expansion.secureInputPaused" = "セキュア入力のため展開を一時停止しました";
@@ -354,7 +359,7 @@
 "recovery.refuse.undo" = "元の挿入を確認できなかったため、取り消しを拒否しました。代わりにアプリ側で ⌘Z を使ってください — DevType は自分が行ったと証明できない編集を元に戻しません。";
 "recovery.refuse.selectionSource" = "元のフィールドが利用できなくなったため、生成テキストを配信できませんでした。そのフィールドをクリックし直してから再試行してください。";
 "recovery.refuse.selectionReplace" = "置き換える予定のテキストが選択されていなかったため、結果は貼り付けられませんでした（貼り付けると元のテキストの横に追加されていました）。結果はクリップボードにあります。元のテキストを選択して ⌘V を押してください。";
-"recovery.refuse.inlineKey" = "このスニペットは本文より前でキーを押します。DevType がキーを押せるのはスニペットの末尾だけなので、展開しませんでした。キーマクロを末尾に移すか、スニペットを分けてください。";
+"recovery.refuse.inlineKey" = "このスニペットは本文より前でキーを押します。シークレットスニペット、インライン検索、パレットではキーをスニペットの末尾でしか押せないため、展開しませんでした。略語を入力して展開するか、キーマクロを末尾に移すか、スニペットを分けてください。";
 "inject.selectionReplaceRefused" = "選択範囲が変わりました — 結果をコピーしました。元のテキストを選択して ⌘V を押してください。";
 "inject.selectionReplaceRefusedNoCopy" = "選択範囲が変わりました — 何も貼り付けず、結果もコピーできませんでした。";
 "inject.replaceNotLanded" = "結果が貼り付けられたか確認できませんでした — 結果をコピーしました。入っていなければ、元のテキストを選択して ⌘V を押してください。";
@@ -398,3 +403,13 @@
 "ax.editor.script.approve" = "スクリプトコマンドを承認";
 "ax.editor.script.revoke" = "スクリプトの承認を取り消す";
 "ax.editor.script.testRun" = "承認済みスクリプトマクロをテスト実行";
+"ax.editor.script.testing" = "スクリプトマクロをテスト実行中";
+
+/* Snippet Manager Accessibility Coordinator */
+"ax.sidebar.smartView" = "スマートビュー: %@";
+"ax.sidebar.tag" = "タグ %@";
+"ax.announce.inspector.shown" = "インスペクタを表示しました";
+"ax.announce.inspector.hidden" = "インスペクタを非表示にしました";
+"ax.announce.manager.mutationCommitted" = "%@を完了しました";
+"ax.announce.manager.undone" = "%@を取り消しました";
+"ax.announce.manager.redone" = "%@をやり直しました";

@@ -192,9 +192,10 @@ public final class ImageAttachmentStore {
                 .appendingPathComponent("Images", isDirectory: true)
         }
         if let active = SnippetStore.activeLibraryDirectory {
-            // A per-group directory library may still keep its images in the pre-`LibraryLocation`
-            // place beside the directory; see `LibraryLocation.effectiveImagesDirectory`.
-            if LibraryDirectoryFormat.isDirectoryLibrary(at: active) {
+            // A standalone per-group directory library may still keep its images in the
+            // pre-`LibraryLocation` place beside the directory; see `LibraryLocation.effectiveImagesDirectory`.
+            // `.devtype` packages always own their own `<package>/Images/` folder.
+            if !LibraryPackage.isPackageURL(active), LibraryDirectoryFormat.isDirectoryLibrary(at: active) {
                 return LibraryLocation.directory(active).effectiveImagesDirectory
             }
             return active.appendingPathComponent("Images", isDirectory: true)

@@ -132,8 +132,10 @@ extension SnippetStore {
     /// newer schema, or when the current library cannot first be kept as a `pre-restore` backup.
     /// The commit goes through the same serialized save as any edit, so listeners, the search
     /// index and the event tap pick up the restored library without a relaunch. Secret values are
-    /// never in a backup: on the store that owns secrets (`shared`), a restored secret whose value
-    /// is no longer stored is refused by that save rather than restored as an empty secret.
+    /// never in a backup: on the store that owns secrets (`shared`), a backup secret whose value
+    /// is no longer stored (purged or deleted since) is left out, counted in
+    /// `omittedMissingSecretCount`, rather than failing the whole restore or coming back empty.
+    /// A purged value is never resurrected: only metadata is in the backup.
     @discardableResult
     public func restoreLibrary(fromBackup url: URL) -> RestoreResult {
         guard backups.entry(for: url) != nil else {
@@ -159,21 +161,166 @@ extension SnippetStore {
             // (raw bytes, or a hard link / copy when unreadable), or nothing is written. The live
             // path keeps its bytes until that copy exists and the replacement commits.
             let latched = blockedReason() != nil
+            var restorable = document
+            var omittedMissingSecretCount = 0
+            if secretPurgeEnabled, !restorable.secrets.isEmpty {
+                let liveSecretIDs = committedLiveSecretIDs() ?? []
+                let kept = restorable.secrets.filter { secret in
+                    liveSecretIDs.contains(secret.id) || secretStore.hasSecret(for: secret.id)
+                }
+                omittedMissingSecretCount = restorable.secrets.count - kept.count
+                if omittedMissingSecretCount > 0 {
+                    restorable.secrets = kept
+                }
+            }
             let commit = commitGroupsSerialized(
-                document.transactionGroups,
+                restorable.transactionGroups,
                 safetyKind: .preRestore,
                 bypassLatch: latched
             )
-            if commit.write.outcome.didSave {
+            let saved = commit.write.outcome.didSave
+            if saved {
                 DevTypeLog.store.notice(
-                    "[Store] Restored library from \(url.lastPathComponent, privacy: .public)"
+                    "[Store] Restored library from \(url.lastPathComponent, privacy: .public), omitting \(omittedMissingSecretCount, privacy: .public) secret(s) whose values are gone"
                 )
             }
             return (
-                RestoreResult(outcome: commit.write.outcome, preRestoreBackupURL: commit.write.backupURL),
+                RestoreResult(
+                    outcome: commit.write.outcome,
+                    preRestoreBackupURL: commit.write.backupURL,
+                    omittedMissingSecretCount: saved ? omittedMissingSecretCount : 0
+                ),
                 commit.notify
             )
         }
+    }
+
+    /// Selectively restores only the specified snippet IDs from a backup onto the active library,
+    /// leaving unrelated recent edits intact.
+    ///
+    /// Fails closed when `snippetIDs` is empty, when the file is not a backup in this store's
+    /// directory or cannot be decoded, or when the live store is latched (`blockedReason() != nil`),
+    /// in which case users must use full `restoreLibrary(fromBackup:)` to recover. Commits through
+    /// `commitGroupsSerialized` with `safetyKind: .preRestore` and `bypassLatch: false`, preserving
+    /// secret safety by rejecting restored secret metadata whose value is missing from `SecretStore`.
+    @discardableResult
+    public func restoreSnippets(
+        fromBackup url: URL,
+        snippetIDs: Set<UUID>,
+        imageStore: ImageAttachmentStore = .shared,
+        richTextStore: RichTextDocumentStore = .shared
+    ) -> RestoreResult {
+        guard !snippetIDs.isEmpty else {
+            return RestoreResult(
+                outcome: .failed("No snippets were selected to restore."),
+                preRestoreBackupURL: nil
+            )
+        }
+        guard backups.entry(for: url) != nil else {
+            return RestoreResult(
+                outcome: .failed("That file is not a DevType library backup."),
+                preRestoreBackupURL: nil
+            )
+        }
+        let document: SnippetDocument
+        do {
+            document = try Self.decodeRestorableBackup(at: url)
+        } catch {
+            DevTypeLog.store.error(
+                "[Store] Refused to selectively restore an unreadable backup \(DevTypeLog.errorMetadata(error), privacy: .public)"
+            )
+            return RestoreResult(
+                outcome: .failed("The backup could not be read as a snippet library: \(error.localizedDescription)"),
+                preRestoreBackupURL: nil
+            )
+        }
+
+        return withRMWLock {
+            if let blocked = blockedReason() {
+                let outcome: SaveOutcome
+                switch blocked {
+                case .blockedByNewerSchema, .blockedByRemoteChange:
+                    outcome = blocked
+                case .failed:
+                    outcome = .failed(
+                        "The current library could not be read. Use full Restore to recover from a backup."
+                    )
+                case .saved, .savedWithoutBackup:
+                    outcome = blocked
+                }
+                return (RestoreResult(outcome: outcome, preRestoreBackupURL: nil), {})
+            }
+
+            let current = loadGroups()
+            let merged = LibraryDiff.applySelectedChanges(
+                from: document.transactionGroups,
+                onto: current,
+                selectedSnippetIDs: snippetIDs
+            )
+
+            // A restored image or rich-text snippet is only whole with its sidecar. If the
+            // file is gone (orphan-collected since the backup), restoring the model would
+            // leave a snippet that cannot expand, so refuse rather than half-restore it.
+            let restored = document.transactionGroups.flatMap(\.snippets).filter { snippetIDs.contains($0.id) }
+            let missingSidecars = restored.filter { snippet in
+                if !snippet.imagePath.isEmpty, !snippet.imagePath.hasPrefix("/"),
+                   !Self.sidecarIsPresent(at: imageStore.url(forImagePath: snippet.imagePath)) {
+                    return true
+                }
+                if !snippet.rtfdPath.isEmpty,
+                   !richTextStore.packageExists(path: snippet.rtfdPath),
+                   !richTextStore.isPackageEvicted(path: snippet.rtfdPath) {
+                    return true
+                }
+                return false
+            }
+            guard missingSidecars.isEmpty else {
+                return (
+                    RestoreResult(
+                        outcome: .failed(
+                            "\(missingSidecars.count) selected snippet(s) need an image or rich-text file that is no longer in the library, so nothing was restored."
+                        ),
+                        preRestoreBackupURL: nil
+                    ),
+                    {}
+                )
+            }
+
+            // Restoring can bring back a trigger or alias that a newer snippet now uses.
+            let conflictKey: (TriggerConflict) -> String = { "\($0.kind):\($0.trigger)" }
+            let existingConflicts = Set(Self.triggerConflicts(in: current).map(conflictKey))
+            let introducedConflicts = Self.triggerConflicts(in: merged).filter { conflict in
+                !existingConflicts.contains(conflictKey(conflict))
+                    && conflict.snippetIDs.contains(where: snippetIDs.contains)
+            }
+
+            let commit = commitGroupsSerialized(
+                merged,
+                safetyKind: .preRestore,
+                bypassLatch: false
+            )
+            if commit.write.outcome.didSave {
+                DevTypeLog.store.notice(
+                    "[Store] Selectively restored \(snippetIDs.count, privacy: .public) snippet(s) from \(url.lastPathComponent, privacy: .public)"
+                )
+            }
+            return (
+                RestoreResult(
+                    outcome: commit.write.outcome,
+                    preRestoreBackupURL: commit.write.backupURL,
+                    introducedTriggerConflictCount: commit.write.outcome.didSave ? introducedConflicts.count : 0
+                ),
+                commit.notify
+            )
+        }
+    }
+
+    /// A sidecar file is present, or waiting in iCloud as its `.name.icloud` placeholder.
+    static func sidecarIsPresent(at url: URL) -> Bool {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: url.path) { return true }
+        let placeholder = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).icloud")
+        return fm.fileExists(atPath: placeholder.path)
     }
 
     /// Retries writing a rolling backup of the active library after a `.savedWithoutBackup`

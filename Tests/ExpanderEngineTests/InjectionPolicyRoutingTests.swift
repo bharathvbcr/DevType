@@ -3,6 +3,7 @@ import Carbon.HIToolbox
 import CoreGraphics
 import XCTest
 @testable import ExpanderEngine
+@testable import InjectionTestSupport
 
 final class InjectionPolicyRoutingTests: XCTestCase {
 
@@ -349,5 +350,172 @@ final class InjectionPolicyRoutingTests: XCTestCase {
             postedEvents.map { Int($0.getIntegerValueField(.keyboardEventKeycode)) },
             [kVK_Control, kVK_Shift, kVK_ANSI_V, kVK_ANSI_V, kVK_Shift, kVK_Control]
         )
+    }
+
+    // MARK: - Plain-text override routing
+
+    func testCompilePlainTextWithOffsetMapPreservesLiteralRangesAndProjectsCursor() {
+        let source = "**Bold** *literal* and tail"
+        let literalRange = (source as NSString).range(of: "*literal*")
+        let rawCursor = (source as NSString).range(of: "and tail").location
+
+        let full = MarkdownRichTextCompiler.compile(source, literalRanges: [literalRange])
+        let plain = MarkdownRichTextCompiler.compilePlainTextWithOffsetMap(
+            source,
+            literalRanges: [literalRange]
+        )
+
+        XCTAssertEqual(plain.plainText, full.plainText)
+        XCTAssertEqual(plain.plainText, "Bold *literal* and tail")
+        XCTAssertEqual(plain.offsetMap, full.offsetMap)
+        XCTAssertEqual(plain.projectCursorOffset(rawCursor), full.projectCursorOffset(rawCursor))
+        XCTAssertEqual(plain.projectCursorOffset(rawCursor), ("Bold *literal* " as NSString).length)
+    }
+
+    func testForcePlainTextRoutesMarkdownThroughUnicodeWithProjectedCursor() throws {
+        let (dir, store) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let harness = try InjectionHarness(policyStore: store)
+        harness.landUnicodeKeys = true
+        harness.seedUserClipboard("keep-me")
+        let bundleID = try XCTUnwrap(harness.frontmostBundleID)
+        store.setPolicy(
+            AppInjectionPolicy(backend: .unicode, forcePlainText: true),
+            for: bundleID
+        )
+
+        let trigger = ";md"
+        harness.seed("say: " + trigger)
+        let snippet = SnippetModel(
+            title: "Markdown Cursor",
+            triggerKeyword: trigger,
+            replacementText: "**Hello** {{cursor}}World",
+            isPlainText: false,
+            contentFormat: .markdown
+        )
+
+        var outcome: PermissionCoordinator.InjectOutcome?
+        var finished = false
+        harness.pipeline.inject(
+            snippet: snippet,
+            triggerLength: (trigger as NSString).length,
+            swallowed: .notSwallowed,
+            erasePlan: ErasePlan(text: trigger),
+            targetFocus: .resolved(harness.field),
+            completion: { outcome = $0; finished = true }
+        )
+        harness.pump(in: self, timeout: 10, "plain-text markdown unicode expansion") { finished }
+
+        XCTAssertNotNil(outcome)
+        XCTAssertEqual(harness.chords, 0, "forcePlainText + .unicode must not paste via clipboard")
+        XCTAssertEqual(harness.page.value(of: harness.field), "say: Hello World")
+        XCTAssertEqual(
+            harness.log.filter { $0 == .key(kVK_LeftArrow) }.count,
+            5,
+            "projected cursor after 'Hello ' must move left past 'World' (5 chars)"
+        )
+        XCTAssertEqual(harness.board.string(forType: .string), "keep-me")
+        XCTAssertNil(harness.board.data(forType: .rtf))
+        XCTAssertNil(harness.board.data(forType: .html))
+    }
+
+    func testMarkdownWithoutForcePlainTextStillPastesRichViaClipboardEvenWithUnicodeBackend() throws {
+        let (dir, store) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let harness = try InjectionHarness(policyStore: store)
+        harness.landUnicodeKeys = true
+        harness.seedUserClipboard("keep-me")
+        let bundleID = try XCTUnwrap(harness.frontmostBundleID)
+        store.setPolicy(
+            AppInjectionPolicy(backend: .unicode, forcePlainText: false),
+            for: bundleID
+        )
+
+        let trigger = ";md"
+        harness.seed("say: " + trigger)
+        let snippet = SnippetModel(
+            title: "Rich Markdown",
+            triggerKeyword: trigger,
+            replacementText: "**Hello** World",
+            isPlainText: false,
+            contentFormat: .markdown
+        )
+
+        var finished = false
+        harness.pipeline.inject(
+            snippet: snippet,
+            triggerLength: (trigger as NSString).length,
+            swallowed: .notSwallowed,
+            erasePlan: ErasePlan(text: trigger),
+            targetFocus: .resolved(harness.field),
+            completion: { _ in finished = true }
+        )
+        harness.pump(in: self, timeout: 10, "rich markdown clipboard expansion") { finished }
+
+        XCTAssertEqual(harness.chords, 1, "rich Markdown without forcePlainText must still paste via clipboard")
+        XCTAssertEqual(harness.page.value(of: harness.field), "say: Hello World")
+    }
+
+    func testSecureClipboardPasteRespectsForcePlainTextOverride() throws {
+        let (dir, store) = try makeTempStore()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let harness = try InjectionHarness(policyStore: store)
+        let bundleID = try XCTUnwrap(harness.frontmostBundleID)
+        let snippet = SnippetModel(
+            title: "Secure Markdown",
+            triggerKeyword: "",
+            replacementText: "**Hello** World",
+            isPlainText: false,
+            contentFormat: .markdown
+        )
+
+        // With forcePlainText enabled, secure clipboard paste omits RTF and HTML payloads.
+        store.setPolicy(AppInjectionPolicy(backend: .auto, forcePlainText: true), for: bundleID)
+        harness.seedUserClipboard()
+        var plainDone = false
+        harness.pipeline.injectSecureClipboardPasteOnMain(
+            snippet: snippet,
+            clipboardOverride: nil,
+            swallowed: .notSwallowed,
+            preResolvedText: nil,
+            trailingKeys: [],
+            snippetLookup: nil,
+            focus: .resolved(harness.field),
+            replacesSelection: false,
+            shouldContinue: { true },
+            operationIsCurrent: { true },
+            completion: { _ in plainDone = true }
+        )
+        harness.pump(in: self, timeout: 10, "secure paste with forcePlainText") { plainDone }
+
+        XCTAssertEqual(harness.board.string(forType: .string), "Hello World")
+        XCTAssertNil(harness.board.data(forType: .rtf))
+        XCTAssertNil(harness.board.data(forType: .html))
+
+        // With forcePlainText disabled, secure clipboard paste keeps RTF and HTML payloads.
+        store.setPolicy(AppInjectionPolicy(backend: .auto, forcePlainText: false), for: bundleID)
+        harness.seedUserClipboard()
+        var richDone = false
+        harness.pipeline.injectSecureClipboardPasteOnMain(
+            snippet: snippet,
+            clipboardOverride: nil,
+            swallowed: .notSwallowed,
+            preResolvedText: nil,
+            trailingKeys: [],
+            snippetLookup: nil,
+            focus: .resolved(harness.field),
+            replacesSelection: false,
+            shouldContinue: { true },
+            operationIsCurrent: { true },
+            completion: { _ in richDone = true }
+        )
+        harness.pump(in: self, timeout: 10, "secure paste without forcePlainText") { richDone }
+
+        XCTAssertEqual(harness.board.string(forType: .string), "Hello World")
+        XCTAssertNotNil(harness.board.data(forType: .rtf))
+        XCTAssertNotNil(harness.board.data(forType: .html))
     }
 }

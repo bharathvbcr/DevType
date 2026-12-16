@@ -199,6 +199,7 @@ extension SnippetStore {
 
         if libraryLocation.packageURL != nil {
             ImageAttachmentStore.shared.prefetchReferencedImages(in: loaded.groups)
+            RichTextDocumentStore.shared.prefetchReferencedPackages(in: loaded.groups)
         }
 
         let flat = Self.expandableSnippets(in: loaded.groups)

@@ -81,8 +81,10 @@ final class RecoveredDictationWindowController: NSWindowController {
     private let announcer: (String, NSAccessibilityPriorityLevel) -> Void
     private let discardHandler: (RecoverableVoiceSession) -> Bool
     private let removeActivityEventHandler: (UUID) -> Void
+    private var footerButtonBar: AdaptiveButtonBar?
 
     var keyViewLoopCoordinatorForTesting: KeyViewLoopCoordinator { keyViewLoopCoordinator }
+    var buttonBarForTesting: AdaptiveButtonBar? { footerButtonBar }
 
     /// Internal so the AppKit contract can be exercised without scanning or mutating the real
     /// recovery directory. Production construction remains centralized in `show`.
@@ -137,6 +139,11 @@ final class RecoveredDictationWindowController: NSWindowController {
             wrapping: true
         )
         guidance.translatesAutoresizingMaskIntoConstraints = false
+        // A wrapping label still reports its one-line width as its intrinsic width. At the
+        // default 750 compression resistance (above the window's 500 stay-put priority) the
+        // guidance sentence held the window content at that width (1032pt at 1.5x), so the
+        // window could not narrow and the button bar never wrapped. Let it wrap instead.
+        guidance.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let textView = NSTextView()
         textView.string = text
@@ -206,10 +213,11 @@ final class RecoveredDictationWindowController: NSWindowController {
             target: nil,
             action: nil
         )
-        let buttons = NSStackView(views: [delete, close, insert, copy])
-        buttons.orientation = .horizontal
-        buttons.spacing = 8
-        buttons.translatesAutoresizingMaskIntoConstraints = false
+        let buttons = AdaptiveButtonBar(
+            trailingButtons: [delete, close, insert, copy],
+            horizontalSpacing: 8,
+            rowSpacing: 8
+        )
 
         root.addSubview(header)
         root.addSubview(guidance)
@@ -226,6 +234,7 @@ final class RecoveredDictationWindowController: NSWindowController {
             scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 22),
             scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -22),
             scroll.bottomAnchor.constraint(equalTo: buttons.topAnchor, constant: -14),
+            buttons.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 22),
             buttons.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -22),
             buttons.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -18)
         ])
@@ -240,6 +249,7 @@ final class RecoveredDictationWindowController: NSWindowController {
         window.isReleasedWhenClosed = false
 
         super.init(window: window)
+        footerButtonBar = buttons
         copy.target = self
         copy.action = #selector(copyTranscript)
         copy.keyEquivalent = "\r"

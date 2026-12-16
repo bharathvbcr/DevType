@@ -75,7 +75,11 @@ enum ShortcutReferenceCatalog {
         speakSelection: DevTypeShortcut? = HotkeyPreferences.speakSelectionShortcut,
         pauseResumeSpeech: DevTypeShortcut? = HotkeyPreferences.pauseResumeSpeechShortcut,
         toggleExpansion: DevTypeShortcut? = HotkeyPreferences.toggleExpansionShortcut,
-        toggleMuteFrontmostApp: DevTypeShortcut? = HotkeyPreferences.toggleMuteFrontmostAppShortcut
+        toggleMuteFrontmostApp: DevTypeShortcut? = HotkeyPreferences.toggleMuteFrontmostAppShortcut,
+        newSnippetFromSelection: DevTypeShortcut? = HotkeyPreferences.newSnippetFromSelectionShortcut,
+        newSnippetFromClipboard: DevTypeShortcut? = HotkeyPreferences.newSnippetFromClipboardShortcut,
+        editLastExpandedSnippet: DevTypeShortcut? = HotkeyPreferences.editLastExpandedSnippetShortcut,
+        cancelActiveTask: DevTypeShortcut? = HotkeyPreferences.cancelActiveTaskShortcut
     ) -> [ShortcutReferenceEntry] {
         let noneCap = [loc.s("shortcut.none")]
         return [
@@ -86,6 +90,10 @@ enum ShortcutReferenceCatalog {
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.global"), title: loc.s("home.hotkeys.pauseResumeSpeech"), keyCaps: pauseResumeSpeech?.keyCaps ?? noneCap, note: nil),
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.global"), title: loc.s("home.hotkeys.toggleExpansion"), keyCaps: toggleExpansion?.keyCaps ?? noneCap, note: nil),
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.global"), title: loc.s("home.hotkeys.toggleMuteFrontmostApp"), keyCaps: toggleMuteFrontmostApp?.keyCaps ?? noneCap, note: nil),
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.global"), title: loc.s("home.hotkeys.newSnippetFromSelection"), keyCaps: newSnippetFromSelection?.keyCaps ?? noneCap, note: nil),
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.global"), title: loc.s("home.hotkeys.newSnippetFromClipboard"), keyCaps: newSnippetFromClipboard?.keyCaps ?? noneCap, note: nil),
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.global"), title: loc.s("home.hotkeys.editLastExpandedSnippet"), keyCaps: editLastExpandedSnippet?.keyCaps ?? noneCap, note: nil),
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.global"), title: loc.s("home.hotkeys.cancelActiveTask"), keyCaps: cancelActiveTask?.keyCaps ?? noneCap, note: nil),
 
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.manager"), title: loc.s("common.edit"), keyCaps: ["↩"], note: nil),
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.manager"), title: loc.s("manager.context.duplicate"), keyCaps: ["⌘", "D"], note: nil),
@@ -93,6 +101,8 @@ enum ShortcutReferenceCatalog {
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.manager"), title: loc.s("edit.undo"), keyCaps: ["⌘", "Z"], note: nil),
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.manager"), title: loc.s("edit.redo"), keyCaps: ["⇧", "⌘", "Z"], note: nil),
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.manager"), title: loc.s("manager.bulk.selectAll"), keyCaps: ["⌘", "A"], note: nil),
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.manager"), title: loc.s("manager.group.addSubgroup"), keyCaps: ["⇧", "⌘", "N"], note: nil),
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.manager"), title: loc.s("manager.moveToGroup"), keyCaps: ["⌃", "⌘", "M"], note: nil),
 
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.palette"), title: loc.s("search.hint.navigate"), keyCaps: ["↑", "↓"], note: nil),
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.palette"), title: loc.s("search.hint.expand"), keyCaps: ["↩"], note: nil),
@@ -356,7 +366,11 @@ final class ShortcutReferenceViewController: NSViewController, NSTableViewDataSo
             speakSelection: HotkeyPreferences.speakSelectionShortcut,
             pauseResumeSpeech: HotkeyPreferences.pauseResumeSpeechShortcut,
             toggleExpansion: HotkeyPreferences.toggleExpansionShortcut,
-            toggleMuteFrontmostApp: HotkeyPreferences.toggleMuteFrontmostAppShortcut
+            toggleMuteFrontmostApp: HotkeyPreferences.toggleMuteFrontmostAppShortcut,
+            newSnippetFromSelection: HotkeyPreferences.newSnippetFromSelectionShortcut,
+            newSnippetFromClipboard: HotkeyPreferences.newSnippetFromClipboardShortcut,
+            editLastExpandedSnippet: HotkeyPreferences.editLastExpandedSnippetShortcut,
+            cancelActiveTask: HotkeyPreferences.cancelActiveTaskShortcut
         )
     }
 

@@ -22,17 +22,28 @@ enum KeyboardNavigation {
         chordModifiers(of: event).isEmpty
     }
 
-    /// Returns `true` when `event` is a pure Command-modified keystroke matching `character`
+    /// Returns `true` when `event` matches exact chord-forming `modifiers` and `character`
     /// (with `keyCode` fallback when `charactersIgnoringModifiers` is unavailable).
-    static func matchesCommandKey(_ event: NSEvent, character: String, keyCode: Int) -> Bool {
+    static func matchesKey(
+        _ event: NSEvent,
+        modifiers: NSEvent.ModifierFlags,
+        character: String,
+        keyCode: Int
+    ) -> Bool {
         // Only the chord-forming modifiers count: `.deviceIndependentFlagsMask` also carries
-        // Caps Lock (and the numeric-pad / function bits), so ⌘F with Caps Lock on would
+        // Caps Lock (and the numeric-pad / function bits), so shortcuts with Caps Lock on would
         // otherwise stop matching.
-        guard chordModifiers(of: event) == .command else { return false }
+        guard chordModifiers(of: event) == modifiers else { return false }
         if let chars = event.charactersIgnoringModifiers?.lowercased(), !chars.isEmpty {
             return chars == character.lowercased()
         }
         return Int(event.keyCode) == keyCode
+    }
+
+    /// Returns `true` when `event` is a pure Command-modified keystroke matching `character`
+    /// (with `keyCode` fallback when `charactersIgnoringModifiers` is unavailable).
+    static func matchesCommandKey(_ event: NSEvent, character: String, keyCode: Int) -> Bool {
+        matchesKey(event, modifiers: .command, character: character, keyCode: keyCode)
     }
 
     /// Returns `true` when `event` has no chord modifiers and matches one of `keyCodes`.
@@ -72,6 +83,16 @@ enum KeyboardNavigation {
     /// Returns `true` when `event` matches `Command-N`.
     static func isNewItemShortcut(_ event: NSEvent) -> Bool {
         matchesCommandKey(event, character: "n", keyCode: kVK_ANSI_N)
+    }
+
+    /// Returns `true` when `event` matches `Shift-Command-N` (Add Subgroup).
+    static func isAddSubgroupShortcut(_ event: NSEvent) -> Bool {
+        matchesKey(event, modifiers: [.shift, .command], character: "n", keyCode: kVK_ANSI_N)
+    }
+
+    /// Returns `true` when `event` matches `Control-Command-M` (Move to Group).
+    static func isMoveToGroupShortcut(_ event: NSEvent) -> Bool {
+        matchesKey(event, modifiers: [.control, .command], character: "m", keyCode: kVK_ANSI_M)
     }
 
     /// Returns `true` when `event` matches `Command-C`.

@@ -20,6 +20,7 @@ public enum LibraryPackage {
 
     public static let snippetsFileName = "snippets.json"
     public static let imagesDirectoryName = "Images"
+    public static let richTextDirectoryName = "RichText"
     public static let mutedAppsFileName = "muted-apps.json"
     public static let preferencesFileName = "preferences.json"
     public static let injectionPoliciesFileName = "injection-policies.json"
@@ -72,6 +73,10 @@ public enum LibraryPackage {
 
     public static func imagesDirectoryURL(in packageURL: URL) -> URL {
         packageURL.appendingPathComponent(imagesDirectoryName, isDirectory: true)
+    }
+
+    public static func richTextDirectoryURL(in packageURL: URL) -> URL {
+        packageURL.appendingPathComponent(richTextDirectoryName, isDirectory: true)
     }
 
     public static func mutedAppsFileURL(in packageURL: URL) -> URL {

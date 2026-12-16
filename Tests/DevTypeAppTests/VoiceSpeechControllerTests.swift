@@ -7,12 +7,15 @@ import ExpanderEngine
 
 private final class AppTestSpeechBackend: SpeechSynthesizingBackend, @unchecked Sendable {
     private let lock = UnfairLock()
-    private var handler: (@Sendable (SessionGeneration, SpeechSynthesisDelegateEvent) -> Void)?
+    private var handler: (@Sendable (SessionGeneration, UInt64, SpeechSynthesisDelegateEvent) -> Void)?
+    private var lastGeneration: SessionGeneration?
+    private var generationSequences: [SessionGeneration: UInt64] = [:]
     private var speakCountStorage = 0
     private var pauseCountStorage = 0
     private var resumeCountStorage = 0
     private var stopCountStorage = 0
     private var speakShouldSucceedStorage = true
+    private var autoEmitPauseResumeCallbacksStorage = true
 
     var speakCount: Int { lock.withLock { speakCountStorage } }
     var pauseCount: Int { lock.withLock { pauseCountStorage } }
@@ -22,8 +25,12 @@ private final class AppTestSpeechBackend: SpeechSynthesizingBackend, @unchecked 
         get { lock.withLock { speakShouldSucceedStorage } }
         set { lock.withLock { speakShouldSucceedStorage = newValue } }
     }
+    var autoEmitPauseResumeCallbacks: Bool {
+        get { lock.withLock { autoEmitPauseResumeCallbacksStorage } }
+        set { lock.withLock { autoEmitPauseResumeCallbacksStorage = newValue } }
+    }
 
-    func setEventHandler(_ handler: (@Sendable (SessionGeneration, SpeechSynthesisDelegateEvent) -> Void)?) {
+    func setEventHandler(_ handler: (@Sendable (SessionGeneration, UInt64, SpeechSynthesisDelegateEvent) -> Void)?) {
         lock.withLock { self.handler = handler }
     }
 
@@ -47,17 +54,33 @@ private final class AppTestSpeechBackend: SpeechSynthesizingBackend, @unchecked 
     ) -> Bool {
         return lock.withLock {
             speakCountStorage += 1
+            lastGeneration = generation
+            if generationSequences[generation] == nil {
+                generationSequences[generation] = 0
+            }
             return speakShouldSucceedStorage
         }
     }
 
     func pause() -> Bool {
-        lock.withLock { pauseCountStorage += 1 }
+        let genToEmit: SessionGeneration? = lock.withLock {
+            pauseCountStorage += 1
+            return autoEmitPauseResumeCallbacksStorage ? lastGeneration : nil
+        }
+        if let genToEmit {
+            emit(.didPause, generation: genToEmit)
+        }
         return true
     }
 
     func resume() -> Bool {
-        lock.withLock { resumeCountStorage += 1 }
+        let genToEmit: SessionGeneration? = lock.withLock {
+            resumeCountStorage += 1
+            return autoEmitPauseResumeCallbacksStorage ? lastGeneration : nil
+        }
+        if let genToEmit {
+            emit(.didContinue, generation: genToEmit)
+        }
         return true
     }
 
@@ -67,9 +90,25 @@ private final class AppTestSpeechBackend: SpeechSynthesizingBackend, @unchecked 
         return true
     }
 
-    func emit(_ event: SpeechSynthesisDelegateEvent, generation: SessionGeneration) {
-        let cb = lock.withLock { handler }
-        cb?(generation, event)
+    func emit(
+        _ event: SpeechSynthesisDelegateEvent,
+        generation: SessionGeneration,
+        sequence: UInt64? = nil
+    ) {
+        let resolved: (UInt64, (@Sendable (SessionGeneration, UInt64, SpeechSynthesisDelegateEvent) -> Void)?) = lock.withLock {
+            let nextSeq: UInt64
+            if let sequence {
+                nextSeq = sequence
+                if sequence > (generationSequences[generation] ?? 0) {
+                    generationSequences[generation] = sequence
+                }
+            } else {
+                nextSeq = (generationSequences[generation] ?? 0) &+ 1
+                generationSequences[generation] = nextSeq
+            }
+            return (nextSeq, handler)
+        }
+        resolved.1?(generation, resolved.0, event)
     }
 }
 
@@ -370,6 +409,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makeArbitrator(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
         )
@@ -411,6 +451,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makeArbitrator(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
         )
@@ -447,6 +488,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makeArbitrator(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
         )
@@ -470,6 +512,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makeArbitrator(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
         )
@@ -514,6 +557,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makeArbitrator(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
         )
@@ -543,6 +587,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makeArbitrator(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
         )
@@ -578,6 +623,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makeArbitrator(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
         )
@@ -637,6 +683,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makeArbitrator(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
         )
@@ -684,6 +731,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makeArbitrator(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
         )
@@ -742,6 +790,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makeArbitrator(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
         )
@@ -775,6 +824,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makeArbitrator(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
         )
@@ -804,6 +854,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: AppTestSpeechBackend(),
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makeArbitrator(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
         )
@@ -836,6 +887,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: AppTestSpeechBackend(),
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makeArbitrator(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
         )
@@ -863,6 +915,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makeArbitrator(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
         )
@@ -900,6 +953,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makeArbitrator(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
         )
@@ -979,6 +1033,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: AppTestSpeechBackend(),
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makeArbitrator(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
         )
@@ -1007,6 +1062,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makeArbitrator(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
         )
@@ -1350,6 +1406,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: AppTestSpeechBackend(),
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makeArbitrator(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
         )
@@ -1391,6 +1448,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makeArbitrator(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
         )
@@ -1441,12 +1499,89 @@ final class VoiceSpeechControllerTests: XCTestCase {
         await speechController.stopForDictationHandoff()
     }
 
+    func testPreviewSynthesizerForwardsFullLifecycleStatesOnMainThreadWithSuppressedHUD() async {
+        _ = NSApplication.shared
+        let backend = AppTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+
+        var lifecycleStates: [SpeechUtteranceLifecycleState] = []
+        var allDeliveredOnMainThread = true
+        let preview = speechController.makePreviewSynthesizer(
+            availableVoicesProvider: { backend.availableVoices() }
+        )
+        preview.onLifecycleStateChanged = { state in
+            if !Thread.isMainThread {
+                allDeliveredOnMainThread = false
+            }
+            lifecycleStates.append(state)
+        }
+
+        XCTAssertTrue(preview.speak("Preferences voice preview", configuration: .defaults))
+        await yieldMainActor(for: 0.08)
+        XCTAssertFalse(hud.isVisible)
+        XCTAssertTrue(lifecycleStates.contains(.pending))
+        XCTAssertTrue(lifecycleStates.contains(.speaking))
+
+        // Live speech preempts the preview with .preempted rather than collapsing to false.
+        let liveHandle = speechController.startPlayback("Live speech preempts preview")
+        await liveHandle.startupTask.value
+        await yieldMainActor(for: 0.08)
+        XCTAssertEqual(lifecycleStates.last, .preempted)
+        XCTAssertFalse(preview.isSpeaking)
+        await speechController.stopForDictationHandoff()
+        hud.hide()
+
+        // A startup failure forwards .failed(failure) without showing the HUD.
+        let failingCoordinator = SpeechSynthesisCoordinator(
+            backend: AppTestSpeechBackend(),
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { true }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let failingController = VoiceSpeechController(
+            coordinator: failingCoordinator,
+            hudProvider: { hud }
+        )
+        var failureStates: [SpeechUtteranceLifecycleState] = []
+        let failingPreview = failingController.makePreviewSynthesizer(
+            availableVoicesProvider: { backend.availableVoices() }
+        )
+        failingPreview.onLifecycleStateChanged = { state in
+            if !Thread.isMainThread {
+                allDeliveredOnMainThread = false
+            }
+            failureStates.append(state)
+        }
+
+        XCTAssertTrue(failingPreview.speak("Blocked preview", configuration: .defaults))
+        await yieldMainActor(for: 0.08)
+
+        XCTAssertTrue(allDeliveredOnMainThread)
+        XCTAssertEqual(failureStates.first, .pending)
+        XCTAssertEqual(failureStates.last, .failed(.secureInputActive))
+        XCTAssertFalse(failingPreview.isSpeaking)
+        XCTAssertFalse(hud.isVisible, "HUD must remain suppressed when preview fails")
+    }
+
     func testValidationFailureWhileActiveIsolatesFailedHandleAndPreservesActivePlaybackAndHUD() async {
         _ = NSApplication.shared
         let backend = AppTestSpeechBackend()
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makeArbitrator(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
         )
@@ -1510,6 +1645,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makeArbitrator(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
         )
@@ -1612,6 +1748,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: AppTestSpeechBackend(),
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makeArbitrator(),
             isEnabledProvider: { flag.isEnabled },
             preferredLanguageProvider: { "en-US" }
         )
@@ -1753,6 +1890,7 @@ final class VoiceSpeechControllerTests: XCTestCase {
         let coordinator = SpeechSynthesisCoordinator(
             backend: backend,
             admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            audioArbitrator: makeArbitrator(),
             isEnabledProvider: { true },
             preferredLanguageProvider: { "en-US" }
         )
@@ -1784,5 +1922,276 @@ final class VoiceSpeechControllerTests: XCTestCase {
         XCTAssertEqual(hud.speakingTextLoadCountForTesting, 1)
         XCTAssertEqual(hud.keyViewLoopUpdateCountForTesting, keyLoopCountAfterStart)
         XCTAssertEqual(hud.scheduledResizeCountForTesting, resizeCountAfterStart)
+    }
+
+    func testTogglePauseDuringPausingAndResumingQueuesIntentAndPreservesVoiceOverSuppression() async {
+        _ = NSApplication.shared
+        DevTypeAccessibility.setSpeechPlaybackActive(false, source: "voiceSpeechController")
+        defer { DevTypeAccessibility.setSpeechPlaybackActive(false, source: "voiceSpeechController") }
+
+        let backend = AppTestSpeechBackend()
+        backend.autoEmitPauseResumeCallbacks = false
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" },
+            transitionTimeoutNanoseconds: 5_000_000_000
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+
+        await speechController.speak("Rapid pause and resume voiceover suppression test").value
+        let gen = await coordinator.currentGeneration
+        await yieldMainActor(for: 0.08)
+
+        XCTAssertEqual(speechController.playbackState, .speaking)
+        XCTAssertTrue(DevTypeAccessibility.isSpeechPlaybackActive)
+
+        // First togglePause -> enters `.pausing`, VoiceOver suppression stays active.
+        speechController.togglePause()
+        await yieldMainActor(for: 0.08)
+
+        let stateWhilePausing = await coordinator.currentState
+        guard case .pausing = stateWhilePausing else {
+            return XCTFail("Expected .pausing, got \(stateWhilePausing)")
+        }
+        XCTAssertEqual(backend.pauseCount, 1)
+        XCTAssertEqual(backend.resumeCount, 0)
+        XCTAssertTrue(
+            DevTypeAccessibility.isSpeechPlaybackActive,
+            "VoiceOver suppression must stay active while pausing until didPause confirms"
+        )
+
+        // Second togglePause while `.pausing` -> queues resume without calling backend.resume() yet.
+        speechController.togglePause()
+        await yieldMainActor(for: 0.08)
+
+        XCTAssertEqual(
+            backend.resumeCount,
+            0,
+            "togglePause() during .pausing must not call backend.resume() before .didPause confirms"
+        )
+
+        // Backend confirms `.didPause` -> coordinator immediately transitions to `.resuming` and calls backend.resume().
+        backend.emit(.didPause, generation: gen)
+        await yieldMainActor(for: 0.08)
+
+        XCTAssertEqual(backend.resumeCount, 1)
+        let stateWhileResuming = await coordinator.currentState
+        guard case .resuming = stateWhileResuming else {
+            return XCTFail("Expected .resuming, got \(stateWhileResuming)")
+        }
+        XCTAssertTrue(
+            DevTypeAccessibility.isSpeechPlaybackActive,
+            "VoiceOver suppression must be active while resuming audio"
+        )
+
+        // Backend confirms `.didContinue` -> coordinator commits `.speaking`.
+        backend.emit(.didContinue, generation: gen)
+        await yieldMainActor(for: 0.08)
+
+        XCTAssertEqual(speechController.playbackState, .speaking)
+        XCTAssertTrue(DevTypeAccessibility.isSpeechPlaybackActive)
+
+        speechController.stop()
+        await yieldMainActor(for: 0.08)
+    }
+
+    func testStopDetachesActiveHandleSynchronouslyAndNotifiesObserversOnce() async {
+        _ = NSApplication.shared
+        let backend = AppTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+        var observedStates: [SpeechPlaybackState] = []
+        let token = speechController.addStateObserver { observedStates.append($0) }
+        defer { speechController.removeStateObserver(token) }
+
+        let handle = speechController.startPlayback("Stop synchronously")
+        await handle.startupTask.value
+        await yieldMainActor(for: 0.05)
+
+        XCTAssertTrue(speechController.isSpeaking)
+        XCTAssertEqual(speechController.playbackState, .speaking)
+        XCTAssertTrue(hud.isVisible)
+        XCTAssertEqual(observedStates, [.speaking])
+
+        speechController.stop()
+
+        // Checked before any suspension so rapid hotkey toggles immediately observe idle state.
+        XCTAssertFalse(speechController.isSpeaking)
+        XCTAssertEqual(speechController.playbackState, .idle)
+        XCTAssertEqual(handle.state, .finished)
+        XCTAssertEqual(observedStates, [.speaking, .idle])
+
+        // Repeated stop() while idle must not emit duplicate .idle notifications.
+        speechController.stop()
+        await yieldMainActor(for: 0.1)
+
+        let state = await coordinator.currentState
+        XCTAssertEqual(state, .idle)
+        XCTAssertEqual(backend.stopCount, 1)
+        XCTAssertFalse(hud.isVisible)
+        XCTAssertEqual(observedStates, [.speaking, .idle])
+    }
+
+    func testHUDCancelIgnoresInFlightSpeakingProgressAndStaysHidden() async throws {
+        _ = NSApplication.shared
+        let backend = AppTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+
+        let speakTask = speechController.speak("HUD cancel ignores late speaking ticks")
+        await speakTask.value
+        let gen = await coordinator.currentGeneration
+        await yieldMainActor(for: 0.05)
+        XCTAssertTrue(hud.isVisible)
+
+        let cancelBtn = try XCTUnwrap(
+            descendants(of: try XCTUnwrap(hud.contentView))
+                .compactMap { $0 as? NSButton }
+                .first { $0.action == NSSelectorFromString("cancelRecording") }
+        )
+
+        // Enqueue an in-flight .speaking HUD update before clicking Cancel so it lands after hide().
+        await coordinator.handleDelegateEvent(.willSpeak(utf16Location: 0, utf16Length: 3), generation: gen)
+        cancelBtn.performClick(nil)
+
+        XCTAssertFalse(speechController.isSpeaking)
+        XCTAssertFalse(hud.isVisible)
+
+        // Emit another late .willSpeak event before coordinator cleanup drains.
+        await coordinator.handleDelegateEvent(.willSpeak(utf16Location: 4, utf16Length: 6), generation: gen)
+        await yieldMainActor(for: 0.1)
+
+        XCTAssertFalse(hud.isVisible, "In-flight .speaking callbacks must not reopen a dismissed HUD")
+        XCTAssertFalse(speechController.isSpeaking)
+        let state = await coordinator.currentState
+        XCTAssertEqual(state, .idle)
+        XCTAssertEqual(backend.stopCount, 1)
+    }
+
+    func testRapidStopThenSpeakStartsNewUtteranceWithoutBeingCancelledByDelayedStop() async {
+        _ = NSApplication.shared
+        let backend = AppTestSpeechBackend()
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" }
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+
+        let firstHandle = speechController.startPlayback("First utterance")
+        await firstHandle.startupTask.value
+        await yieldMainActor(for: 0.05)
+        XCTAssertEqual(firstHandle.state, .speaking)
+        XCTAssertTrue(speechController.isSpeaking)
+        XCTAssertTrue(hud.isVisible)
+
+        speechController.stop()
+        XCTAssertFalse(speechController.isSpeaking)
+
+        // Immediately start a new utterance before stop()'s async cleanup task runs.
+        let secondHandle = speechController.startPlayback("Second utterance")
+        await secondHandle.startupTask.value
+        await yieldMainActor(for: 0.1)
+
+        XCTAssertEqual(firstHandle.state, .finished)
+        XCTAssertEqual(secondHandle.state, .speaking)
+        XCTAssertTrue(speechController.isSpeaking)
+        XCTAssertEqual(speechController.playbackState, .speaking)
+        XCTAssertTrue(hud.isVisible)
+        XCTAssertEqual(hud.accessibilityValue() as? String, "Second utterance")
+        let coordState = await coordinator.currentState
+        XCTAssertTrue(coordState.isActive)
+        XCTAssertEqual(backend.speakCount, 2)
+
+        await speechController.stopForDictationHandoff()
+    }
+
+    func testLateDidPauseAfterResumeDoesNotRevertHUDOrDropVoiceOverSuppression() async {
+        _ = NSApplication.shared
+        DevTypeAccessibility.setSpeechPlaybackActive(false, source: "voiceSpeechController")
+        defer { DevTypeAccessibility.setSpeechPlaybackActive(false, source: "voiceSpeechController") }
+
+        let backend = AppTestSpeechBackend()
+        backend.autoEmitPauseResumeCallbacks = false
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" },
+            transitionTimeoutNanoseconds: 5_000_000_000
+        )
+        let hud = VoiceHUDPanel()
+        defer { hud.hide() }
+
+        let speechController = VoiceSpeechController(
+            coordinator: coordinator,
+            hudProvider: { hud }
+        )
+
+        await speechController.speak("Verify late didPause cannot desync HUD").value
+        let gen = await coordinator.currentGeneration
+        await yieldMainActor(for: 0.08)
+
+        // Pause -> confirm -> resume -> confirm.
+        speechController.togglePause()
+        await yieldMainActor(for: 0.06)
+        backend.emit(.didPause, generation: gen)
+        await yieldMainActor(for: 0.06)
+        XCTAssertEqual(speechController.playbackState, .paused)
+        XCTAssertFalse(DevTypeAccessibility.isSpeechPlaybackActive)
+
+        speechController.togglePause()
+        await yieldMainActor(for: 0.06)
+        backend.emit(.didContinue, generation: gen)
+        await yieldMainActor(for: 0.06)
+        XCTAssertEqual(speechController.playbackState, .speaking)
+        XCTAssertTrue(DevTypeAccessibility.isSpeechPlaybackActive)
+
+        // A late `.didPause` arriving while speaking must be ignored.
+        backend.emit(.didPause, generation: gen)
+        await yieldMainActor(for: 0.08)
+
+        XCTAssertEqual(speechController.playbackState, .speaking)
+        XCTAssertTrue(DevTypeAccessibility.isSpeechPlaybackActive)
+
+        speechController.stop()
+        await yieldMainActor(for: 0.08)
     }
 }

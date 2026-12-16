@@ -270,7 +270,7 @@ extension SnippetStore {
         var changed = false
         func appendCaseInsensitive(_ values: [String], to destination: inout [String]) {
             for value in values
-            where !destination.contains(where: { $0.caseInsensitiveCompare(value) == .orderedSame }) {
+                where !destination.contains(where: { $0.caseInsensitiveCompare(value) == .orderedSame }) {
                 destination.append(value)
                 changed = true
             }
@@ -365,6 +365,11 @@ extension SnippetStore {
                 title: candidate.title.isEmpty ? localSnippet.title : candidate.title,
                 label: candidate.label.isEmpty ? localSnippet.label : candidate.label,
                 triggerKeyword: localSnippet.triggerKeyword,
+                // A source that carries no aliases (most formats cannot) must not erase the ones
+                // the user added locally.
+                triggerAliases: candidate.triggerAliases.isEmpty
+                    ? localSnippet.triggerAliases
+                    : candidate.triggerAliases,
                 replacementText: candidate.replacementText,
                 isCaseSensitive: candidate.isCaseSensitive,
                 propagateCase: candidate.propagateCase,
@@ -374,6 +379,7 @@ extension SnippetStore {
                 contentFormat: candidate.contentFormat,
                 enabled: localSnippet.enabled,
                 imagePath: candidate.imagePath.isEmpty ? localSnippet.imagePath : candidate.imagePath,
+                rtfdPath: candidate.rtfdPath.isEmpty ? localSnippet.rtfdPath : candidate.rtfdPath,
                 createdAt: localSnippet.createdAt,
                 updatedAt: Date(),
                 usageCount: localSnippet.usageCount,
@@ -393,6 +399,7 @@ extension SnippetStore {
 
             let identical = localSnippet.title == merged.title
                 && localSnippet.label == merged.label
+                && localSnippet.triggerAliases == merged.triggerAliases
                 && localSnippet.replacementText == merged.replacementText
                 && localSnippet.isCaseSensitive == merged.isCaseSensitive
                 && localSnippet.propagateCase == merged.propagateCase
@@ -401,6 +408,7 @@ extension SnippetStore {
                 && localSnippet.isPlainText == merged.isPlainText
                 && localSnippet.contentFormat == merged.contentFormat
                 && localSnippet.imagePath == merged.imagePath
+                && localSnippet.rtfdPath == merged.rtfdPath
                 && localSnippet.tags == merged.tags
                 && localSnippet.includeApps == merged.includeApps
                 && localSnippet.excludeApps == merged.excludeApps

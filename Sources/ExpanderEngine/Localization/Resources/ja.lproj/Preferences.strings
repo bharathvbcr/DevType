@@ -70,6 +70,17 @@
 "prefs.snippets.library.migratePackage" = "パッケージに変換…";
 "prefs.snippets.library.migratePackage.title" = ".devtype パッケージに変換しますか？";
 "prefs.snippets.library.migratePackage.message" = "DevType は従来のスニペットファイルの隣に、スニペット・画像・ミュートアプリ・ポータブル環境設定をまとめた DevTypeLibrary.devtype パッケージを作成します。最初に pre-save-as バックアップが保存されます。";
+"prefs.snippets.library.layout.label" = "パッケージレイアウト:";
+"prefs.snippets.library.layout.singleFile" = "単一ファイル (snippets.json)";
+"prefs.snippets.library.layout.perGroup" = "グループ別ファイル (Git 向け)";
+"prefs.snippets.library.convertToPerGroup" = "グループ別に分割…";
+"prefs.snippets.library.convertToPerGroup.title" = "パッケージをグループ別ファイルに切り替えますか？";
+"prefs.snippets.library.convertToPerGroup.message" = "DevType は最初にバックアップを保存し、この .devtype パッケージ内の snippets.json を manifest.json、secrets.json、および groups/ 配下のグループごとの JSON ファイルに分割します。画像、環境設定、ミュートアプリ、注入ポリシー、secrets.syncvault はそのまま保持されます。\n\n互換性の警告: 古いバージョンの DevType は .devtype パッケージ内に snippets.json を必要とするため、アップデートするまでこの共有パッケージを開けません。";
+"prefs.snippets.library.convertToPerGroup.confirm" = "グループ別ファイルに切り替え";
+"prefs.snippets.library.convertToSingleFile" = "単一ファイルを使用…";
+"prefs.snippets.library.convertToSingleFile.title" = "パッケージを単一ファイルに切り替えますか？";
+"prefs.snippets.library.convertToSingleFile.message" = "DevType は最初にバックアップを保存し、この .devtype パッケージ内の manifest.json、secrets.json、groups/*.json を 1 つの snippets.json に統合してグループ別ファイルを削除します。画像、環境設定、ミュートアプリ、注入ポリシー、secrets.syncvault はそのまま保持されます。";
+"prefs.snippets.library.convertToSingleFile.confirm" = "単一ファイルに切り替え";
 "secrets.syncVault.title" = "暗号化シークレット同期";
 "secrets.syncVault.toggle" = "パッケージ内でシークレットを同期（パスフレーズ暗号化）";
 "secrets.syncVault.unlockButton" = "シークレットをロック解除して同期…";
@@ -95,6 +106,7 @@
 "prefs.snippets.library.done.body" = "現在の場所:\n%@";
 "prefs.snippets.library.done.backup" = "バックアップの保存先:\n%@";
 "prefs.snippets.library.done.images" = "画像添付ファイル %d 件を新しい場所にコピーしました。";
+"prefs.snippets.library.done.secretSyncVaultLocked" = "このパッケージには暗号化シークレット同期ボールトが含まれています。Touch ID と同期パスフレーズでロック解除して、この Mac にシークレットを調整できます。";
 "prefs.snippets.library.failed.title" = "ライブラリの場所を変更できませんでした";
 "prefs.snippets.library.progress.title" = "ライブラリの場所を更新中";
 "prefs.snippets.library.progress.preflight" = "ライブラリの状態を確認しています…";
@@ -121,6 +133,8 @@
 "prefs.snippets.restore.reveal" = "バックアップを表示";
 "prefs.snippets.restore.done.title" = "ライブラリを復元しました";
 "prefs.snippets.restore.done.body" = "%@ に作成したバックアップから復元しました。";
+"prefs.snippets.restore.done.omittedSecrets" = "値が削除されているため、%d 件のシークレットスニペットは復元されませんでした。";
+"prefs.snippets.restore.done.newConflicts" = "復元したスニペットで %d 件のトリガーの競合が生じました。「競合」で確認してください。";
 "prefs.snippets.restore.failed.title" = "ライブラリを復元できませんでした";
 "prefs.snippets.restore.kind.save" = "編集前";
 "prefs.snippets.restore.kind.pre-overwrite" = "デフォルトで置き換える前";
@@ -449,6 +463,13 @@
 "prefs.voice.speech.hint" = "オンデバイス音声出力に使用するローカル macOS 音声と話し方を設定します。ネットワークには何も送信されません。";
 "prefs.voice.speech.voice" = "音声";
 "prefs.voice.speech.voice.systemDefault" = "システムデフォルト";
+"prefs.voice.speech.voice.unavailableItem" = "%@（未インストール）";
+"prefs.voice.speech.unavailable.notice" = "同期された音声「%@」はこの Mac にインストールされていません。ローカル音声を選択するか、すべての Mac を切り替えるまでシステムデフォルトで読み上げます。";
+"prefs.voice.speech.unavailable.useLocalDefault" = "この Mac でシステムデフォルトを使用";
+"prefs.voice.speech.unavailable.switchAllMacs" = "すべての Mac をシステムデフォルトに切り替え";
+"prefs.voice.speech.localOverride.notice" = "この Mac ではローカルの音声上書きを使用しています。";
+"prefs.voice.speech.localOverride.noticeWithSynced" = "この Mac では同期された音声「%@」の代わりにローカルの音声上書きを使用しています。";
+"prefs.voice.speech.localOverride.clear" = "同期された音声に従う";
 "prefs.voice.speech.section.novelty" = "ノベルティ音声";
 "prefs.voice.speech.quality.enhanced" = "拡張";
 "prefs.voice.speech.quality.premium" = "プレミアム";
@@ -482,6 +503,14 @@
 "prefs.hotkeys.toggleExpansion.hint" = "テキスト展開をグローバルに一時停止または再開します。メニューバーから切り替える場合は未設定のままにしてください。";
 "prefs.hotkeys.toggleMuteFrontmostApp" = "最前面アプリのミュートを切り替え";
 "prefs.hotkeys.toggleMuteFrontmostApp.hint" = "アクティブな外部アプリのミュート状態を切り替えます。メニューバーから操作する場合は未設定のままにしてください。";
+"prefs.hotkeys.newSnippetFromSelection" = "選択テキストから新規スニペットを作成";
+"prefs.hotkeys.newSnippetFromSelection.hint" = "どのアプリでも選択中のテキストを取り込んで新規スニペットの下書きを開きます。サービスメニューや AI アクションパネルを使う場合は未設定のままにしてください。";
+"prefs.hotkeys.newSnippetFromClipboard" = "クリップボードから新規スニペットを作成";
+"prefs.hotkeys.newSnippetFromClipboard.hint" = "現在のクリップボードのテキストを入力した新規スニペットの下書きを開きます。コマンドパレットを使う場合は未設定のままにしてください。";
+"prefs.hotkeys.editLastExpandedSnippet" = "最後に展開したスニペットを編集";
+"prefs.hotkeys.editLastExpandedSnippet.hint" = "直前に展開したスニペットのエディタを開いてすぐに修正できます。コマンドパレットを使う場合は未設定のままにしてください。";
+"prefs.hotkeys.cancelActiveTask" = "実行中のタスクをキャンセル";
+"prefs.hotkeys.cancelActiveTask.hint" = "キーボード監視が一時停止中でも、どのアプリからでもフローティング HUD の最上位タスクをキャンセルします。Escape キーやキャンセルボタンを使う場合は未設定のままにしてください。";
 
 /* Voice History & Storage */
 "prefs.voice.history.card" = "ディクテーション履歴とストレージ";
@@ -560,3 +589,10 @@
 "prefs.general.deliveryRules.settleDelay.help" = "このアプリで貼り付け後の動作を実行する前の待機時間（30〜500 ms）。空欄にすると組み込みのホストデフォルトを使用します。";
 "prefs.general.deliveryRules.settleDelayValue" = "%d ms";
 "prefs.general.deliveryRules.error.invalidSettleDelay" = "待機時間には正の数値（30〜500 ms）を入力するか、自動にする場合は空欄にしてください。";
+"prefs.general.deliveryRules.forcePlainText" = "書式";
+"prefs.general.deliveryRules.globalForcePlainText" = "全体のプレーンテキスト強制";
+"prefs.general.deliveryRules.appForcePlainText" = "アプリのプレーンテキスト強制";
+"prefs.general.deliveryRules.forcePlainText.off" = "リッチテキストを許可";
+"prefs.general.deliveryRules.forcePlainText.on" = "プレーンテキストを強制";
+"prefs.general.deliveryRules.inheritForcePlainText" = "デフォルトを使用";
+"prefs.general.deliveryRules.forcePlainText.help" = "Markdown 書式付きスニペットを RTF や HTML のクリップボード書式なしでプレーンテキストとして展開し、アクセシビリティや Unicode 入力による配信を可能にします。";

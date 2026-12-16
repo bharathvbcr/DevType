@@ -185,7 +185,7 @@ final class AccessibleFilterChipBarAndRowAuditTests: XCTestCase {
 
         let payload = """
         [
-          { "name": "Selection Snippet", "text": "Wrap {selection}", "keyword": ":sel" },
+          { "name": "Script Snippet", "text": "Run {applescript}", "keyword": ":sel" },
           { "name": "Plain Snippet", "text": "Hello", "keyword": ":plain" }
         ]
         """
@@ -305,7 +305,11 @@ final class AccessibleFilterChipBarAndRowAuditTests: XCTestCase {
         XCTAssertTrue(groupHeaderRow.isAccessibilityElement())
         XCTAssertEqual(groupHeaderRow.accessibilityRole(), .staticText)
         XCTAssertFalse((groupHeaderRow.accessibilityLabel() ?? "").isEmpty)
-        for subview in descendants(of: groupHeaderRow).dropFirst() {
+        let groupChildren = try XCTUnwrap(groupHeaderRow.accessibilityChildren() as? [NSView])
+        XCTAssertEqual(groupChildren.count, 1)
+        XCTAssertTrue(groupChildren[0] is NSButton)
+        XCTAssertTrue(groupChildren[0].isAccessibilityElement())
+        for subview in descendants(of: groupHeaderRow).dropFirst() where !groupChildren.contains(where: { $0 === subview }) {
             XCTAssertFalse(subview.isAccessibilityElement())
         }
 
@@ -315,7 +319,11 @@ final class AccessibleFilterChipBarAndRowAuditTests: XCTestCase {
             XCTAssertEqual(diffRow.accessibilityRole(), .row)
             XCTAssertFalse((diffRow.accessibilityLabel() ?? "").isEmpty)
             XCTAssertFalse(((diffRow.accessibilityValue() as? String) ?? "").isEmpty)
-            for subview in descendants(of: diffRow).dropFirst() {
+            let rowChildren = try XCTUnwrap(diffRow.accessibilityChildren() as? [NSView])
+            XCTAssertEqual(rowChildren.count, 1)
+            XCTAssertTrue(rowChildren[0] is NSButton)
+            XCTAssertTrue(rowChildren[0].isAccessibilityElement())
+            for subview in descendants(of: diffRow).dropFirst() where !rowChildren.contains(where: { $0 === subview }) {
                 XCTAssertFalse(subview.isAccessibilityElement())
             }
         }

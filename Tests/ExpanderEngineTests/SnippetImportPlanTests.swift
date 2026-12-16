@@ -441,4 +441,33 @@ final class SnippetImportPlanTests: XCTestCase {
         XCTAssertEqual(previewSet.intoNewGroup.newCount, 2)
         XCTAssertEqual(previewSet.intoNewGroup.createdGroupNames, ["\(groupName) 2"])
     }
+
+    func testReimportUpdatingMatchesKeepsLocalAliasesAndAppliesIncomingOnes() throws {
+        let directory = try makeTemporaryDirectory("aliases")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = makeStore(in: directory, name: "aliases")
+        let local = SnippetModel(title: "Sig", triggerKeyword: ":sig", triggerAliases: [":signature"], replacementText: "old")
+        XCTAssertTrue(store.saveGroups([SnippetGroup(name: "Imported", snippets: [local])]).didSave)
+
+        // A source without aliases updates the body but keeps the local aliases.
+        _ = store.importGroups(
+            [SnippetGroup(name: "Imported", snippets: [SnippetModel(title: "Sig", triggerKeyword: ":sig", replacementText: "new")])],
+            mode: .merge
+        )
+        var merged = try XCTUnwrap(store.loadSnippetGroups().flatMap(\.snippets).first { $0.triggerKeyword == ":sig" })
+        XCTAssertEqual(merged.replacementText, "new")
+        XCTAssertEqual(merged.triggerAliases, [":signature"])
+
+        // A source whose only change is its aliases is an update, not "unchanged".
+        let summary = store.importGroups(
+            [SnippetGroup(name: "Imported", snippets: [
+                SnippetModel(title: "Sig", triggerKeyword: ":sig", triggerAliases: [":sg"], replacementText: "new")
+            ])],
+            mode: .merge
+        )
+        merged = try XCTUnwrap(store.loadSnippetGroups().flatMap(\.snippets).first { $0.triggerKeyword == ":sig" })
+        XCTAssertEqual(merged.triggerAliases, [":sg"])
+        XCTAssertEqual(summary.snippetsUpdated, 1)
+    }
 }
+

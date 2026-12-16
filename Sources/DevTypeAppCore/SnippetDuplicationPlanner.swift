@@ -77,6 +77,9 @@ struct SnippetDuplicationPlanner {
             contentFormat: isSecretDraft ? nil : source.contentFormat,
             enabled: isSecretDraft ? false : source.enabled,
             imagePath: imagePath,
+            // Packages are immutable once stored (an edit stages a new one) and orphan collection
+            // only removes unreferenced ones, so the copy can share the source's package.
+            rtfdPath: isSecretDraft ? "" : source.rtfdPath,
             createdAt: timestamp,
             updatedAt: timestamp,
             usageCount: 0,

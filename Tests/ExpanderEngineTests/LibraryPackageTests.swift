@@ -421,6 +421,144 @@ final class LibraryPackageTests: XCTestCase {
         XCTAssertNil(defaults.string(forKey: VoicePreferences.ttsVoiceIdentifierKey))
     }
 
+    func testSyncedPreferencesChangeReportsOnlyEffectiveKeyChangesAndPreservesLegacyListeners() throws {
+        let store = SyncedPreferencesStore(defaults: defaults, localDirectory: try makeSubdir("diff-local"))
+        var receivedChanges: [SyncedPreferencesChange] = []
+        var legacyFireCount = 0
+
+        let typedToken = store.addChangeListener { change in
+            receivedChanges.append(change)
+        }
+        let legacyToken = store.addListener {
+            legacyFireCount += 1
+        }
+
+        // `ttsEnabledKey` defaults to `true` when absent, so applying `true` must not mark it changed.
+        let matchingDefaultsSnapshot = SyncedPreferencesSnapshot(
+            expansionUndoEnabled: true,
+            conflictDetectionEnabled: true,
+            speechSynthesisEnabled: true,
+            speechVoiceIdentifier: "",
+            speechAutoDetectLanguage: true,
+            speechRate: VoicePreferences.defaultSpeechRate,
+            speechPitch: VoicePreferences.defaultSpeechPitch,
+            speechVolume: VoicePreferences.defaultSpeechVolume
+        )
+        store.applySnapshot(matchingDefaultsSnapshot, persistToDisk: false)
+
+        XCTAssertEqual(legacyFireCount, 1)
+        XCTAssertEqual(receivedChanges.count, 1)
+        XCTAssertEqual(receivedChanges[0].snapshot, matchingDefaultsSnapshot)
+        XCTAssertTrue(
+            receivedChanges[0].changedKeys.isEmpty,
+            "Applying values identical to effective defaults must produce an empty changedKeys set"
+        )
+
+        // Disabling Read Aloud changes the effective value of `ttsEnabledKey` from true to false.
+        let disableSpeechSnapshot = SyncedPreferencesSnapshot(speechSynthesisEnabled: false)
+        store.applySnapshot(disableSpeechSnapshot, persistToDisk: false)
+
+        XCTAssertEqual(legacyFireCount, 2)
+        XCTAssertEqual(receivedChanges.count, 2)
+        XCTAssertEqual(receivedChanges[1].snapshot, disableSpeechSnapshot)
+        XCTAssertEqual(receivedChanges[1].changedKeys, [VoicePreferences.ttsEnabledKey])
+
+        // Re-applying `false` (or `nil`) must not report `ttsEnabledKey` as changed again.
+        store.applySnapshot(SyncedPreferencesSnapshot(speechSynthesisEnabled: false), persistToDisk: false)
+        XCTAssertEqual(receivedChanges.count, 3)
+        XCTAssertTrue(receivedChanges[2].changedKeys.isEmpty)
+
+        store.applySnapshot(SyncedPreferencesSnapshot(), persistToDisk: false)
+        XCTAssertEqual(receivedChanges.count, 4)
+        XCTAssertTrue(receivedChanges[3].changedKeys.isEmpty)
+
+        // Updating unrelated portable keys reports only those keys, never `ttsEnabledKey`.
+        store.applySnapshot(
+            SyncedPreferencesSnapshot(
+                expansionUndoEnabled: false,
+                conflictDetectionEnabled: false,
+                speechVoiceIdentifier: "com.apple.voice.compact.en-US.Samantha",
+                speechRate: 9.5,
+                macroCounters: ["Invoice": 3]
+            ),
+            persistToDisk: false
+        )
+        XCTAssertEqual(receivedChanges.count, 5)
+        XCTAssertEqual(
+            receivedChanges[4].changedKeys,
+            [
+                TextInjectionPipeline.expansionUndoEnabledDefaultsKey,
+                SnippetStore.conflictDetectionDisabledDefaultsKey,
+                VoicePreferences.ttsVoiceIdentifierKey,
+                VoicePreferences.ttsRateKey,
+                MacroCounterStore.defaultDefaultsKey
+            ]
+        )
+
+        // Clamped equivalent rate and normalized equivalent counters report no changes.
+        store.applySnapshot(
+            SyncedPreferencesSnapshot(
+                speechRate: VoicePreferences.clampSpeechRate(9.5),
+                macroCounters: ["invoice": 3]
+            ),
+            persistToDisk: false
+        )
+        XCTAssertEqual(receivedChanges.count, 6)
+        XCTAssertTrue(receivedChanges[5].changedKeys.isEmpty)
+
+        // Removing listeners stops further callbacks for both typed and legacy registrations.
+        store.removeListener(typedToken)
+        store.removeListener(legacyToken)
+        store.applySnapshot(SyncedPreferencesSnapshot(speechSynthesisEnabled: true), persistToDisk: false)
+        XCTAssertEqual(receivedChanges.count, 6)
+        XCTAssertEqual(legacyFireCount, 6)
+    }
+
+    func testSyncedPreferencesStoreExcludesLocalVoiceOverrideFromExportAndImport() throws {
+        XCTAssertTrue(
+            SyncedPreferencesStore.excludedDeviceLocalKeys.contains(VoicePreferences.ttsLocalVoiceOverrideKey)
+        )
+        XCTAssertFalse(
+            SyncedPreferencesStore.portableDefaultsKeys.contains(VoicePreferences.ttsLocalVoiceOverrideKey)
+        )
+
+        let pkg = LibraryPackage.packageURL(in: try makeSubdir("local-voice-override-pkg"))
+        try LibraryPackage.ensurePackageStructure(at: pkg)
+
+        defaults.set("com.apple.voice.premium.en-US.Ava", forKey: VoicePreferences.ttsVoiceIdentifierKey)
+        defaults.set("", forKey: VoicePreferences.ttsLocalVoiceOverrideKey)
+
+        let store = SyncedPreferencesStore(defaults: defaults, localDirectory: try makeSubdir("local-voice-override-local"))
+        store.adoptLibraryDirectory(pkg, migrateExisting: true)
+
+        let snapshot = store.currentSnapshot()
+        XCTAssertEqual(snapshot.speechVoiceIdentifier, "com.apple.voice.premium.en-US.Ava")
+
+        let persistedData = try Data(contentsOf: store.activeFileURL)
+        let persistedJSON = try XCTUnwrap(String(data: persistedData, encoding: .utf8))
+        XCTAssertFalse(persistedJSON.contains("localVoiceOverride"))
+
+        // Applying a remote synced voice updates the synced key while leaving the local override untouched.
+        store.applySnapshot(
+            SyncedPreferencesSnapshot(speechVoiceIdentifier: "com.apple.voice.enhanced.ja-JP.Otoya"),
+            persistToDisk: false
+        )
+        XCTAssertEqual(
+            defaults.string(forKey: VoicePreferences.ttsVoiceIdentifierKey),
+            "com.apple.voice.enhanced.ja-JP.Otoya"
+        )
+        XCTAssertEqual(defaults.string(forKey: VoicePreferences.ttsLocalVoiceOverrideKey), "")
+
+        // Applying a remote pinned voice also preserves a pinned local voice override.
+        defaults.set("com.apple.voice.compact.en-US.Samantha", forKey: VoicePreferences.ttsLocalVoiceOverrideKey)
+        store.applySnapshot(SyncedPreferencesSnapshot(speechVoiceIdentifier: ""), persistToDisk: false)
+        XCTAssertNil(defaults.string(forKey: VoicePreferences.ttsVoiceIdentifierKey))
+        XCTAssertEqual(
+            defaults.string(forKey: VoicePreferences.ttsLocalVoiceOverrideKey),
+            "com.apple.voice.compact.en-US.Samantha"
+        )
+    }
+
     // MARK: - 4. ImageAttachmentStore Evicted iCloud Prefetch
 
     func testPrefetchReferencedImagesTriggersUbiquitousDownloadForEvictedPlaceholders() throws {
@@ -550,7 +688,7 @@ final class LibraryPackageTests: XCTestCase {
             groups = doc.transactionGroups
             return true
         }
-        SecretSyncVault.recordLocalDeletion(id: secret2.id, at: t3)
+        SecretSyncVault.recordLocalDeletion(id: secret2.id, packageURL: pkg, at: t3, secretStore: secretStoreB)
         _ = try SecretSyncVault.reconcileFromPackage(
             at: pkg,
             passphrase: passphrase,
@@ -577,7 +715,7 @@ final class LibraryPackageTests: XCTestCase {
         XCTAssertEqual(storeA.loadSecrets().map(\.id), [secret1.id])
 
         // Disabling secret sync removes secrets.syncvault without deleting local secrets.
-        try SecretSyncVault.disableSync(in: pkg)
+        try SecretSyncVault.disableSync(in: pkg, secretStore: secretStoreA)
         XCTAssertFalse(SecretSyncVault.hasSyncVault(in: pkg))
         XCTAssertEqual(secretStoreA.secret(for: secret1.id), "value-v2")
         XCTAssertEqual(storeA.loadSecrets().map(\.id), [secret1.id])
@@ -1010,7 +1148,7 @@ final class LibraryPackageTests: XCTestCase {
             now: t2
         )
         XCTAssertEqual(SecretSyncVault.lastKnownVaultDigest(for: pkg), remoteDigest)
-        try SecretSyncVault.disableSync(in: pkg)
+        try SecretSyncVault.disableSync(in: pkg, secretStore: secretStore)
         XCTAssertNil(SecretSyncVault.lastKnownVaultDigest(for: pkg))
         XCTAssertFalse(SecretSyncVault.hasExternalVaultChange(in: pkg))
     }
@@ -1260,5 +1398,422 @@ final class LibraryPackageTests: XCTestCase {
             passphrase: "correct-horse-battery-staple"
         )
         XCTAssertEqual(Set(payload.records.map(\.id)), Set(secrets.map(\.id)))
+    }
+
+    func testRelocationLocksPreviousPackageAndReportsLockedSecretSyncVault() throws {
+        let fastIterations = SecretSyncVault.minimumIterations
+        let passphrase = "relocation-secret-sync-passphrase"
+
+        let dirA = try makeSubdir("pkg-a-host")
+        let dirB = try makeSubdir("pkg-b-host")
+        let dirC = try makeSubdir("pkg-c-host")
+
+        let pkgA = LibraryPackage.packageURL(in: dirA)
+        let pkgB = LibraryPackage.packageURL(in: dirB)
+        let pkgC = LibraryPackage.packageURL(in: dirC)
+        try LibraryPackage.ensurePackageStructure(at: pkgA)
+        try LibraryPackage.ensurePackageStructure(at: pkgB)
+        try LibraryPackage.ensurePackageStructure(at: pkgC)
+
+        // Seed pkgB and pkgC with valid snippets.json files, and put a secrets.syncvault only in pkgB.
+        let emptyLibrary = try SnippetStore.encodeLibrary([])
+        try emptyLibrary.write(to: LibraryPackage.snippetsFileURL(in: pkgB))
+        try emptyLibrary.write(to: LibraryPackage.snippetsFileURL(in: pkgC))
+        let remoteSecret = SecretModel(id: UUID(), title: "Remote", label: "r")
+        let vaultBBytes = try SecretSyncVault.encrypt(
+            records: [.live(secret: remoteSecret, value: "remote-val")],
+            passphrase: passphrase,
+            iterations: fastIterations
+        )
+        try SecretSyncVault.writeEncryptedVault(vaultBBytes, in: pkgB)
+
+        let secretStore = SecretStore(backing: InMemorySecretBackingStore())
+        let store = SnippetStore(
+            location: .init(fileURL: LibraryPackage.snippetsFileURL(in: pkgA), expectsExistingLibrary: false),
+            deviceDefaults: defaults,
+            localSupportDirectory: root,
+            watcherFactory: { _ in nil },
+            secretStore: secretStore
+        )
+        let localSecret = SecretModel(id: UUID(), title: "Local", label: "l")
+        _ = secretStore.store("local-val", for: localSecret.id)
+        _ = store.mutateGroups { groups in
+            var doc = SnippetDocument(groups: groups)
+            doc.secrets = [localSecret]
+            groups = doc.transactionGroups
+            return true
+        }
+
+        _ = try SecretSyncVault.enableSync(
+            in: pkgA,
+            passphrase: passphrase,
+            snippetStore: store,
+            secretStore: secretStore,
+            iterations: fastIterations
+        )
+        XCTAssertTrue(SecretSyncVault.isUnlocked(for: pkgA))
+
+        // Link to pkgB (contains a locked secrets.syncvault): pkgA must be locked and flag must be true.
+        let linkBResult = store.linkToSnippets(at: pkgB)
+        XCTAssertTrue(linkBResult.success)
+        XCTAssertFalse(SecretSyncVault.isUnlocked(for: pkgA), "Previous package must be locked on relocation")
+        XCTAssertFalse(SecretSyncVault.isUnlocked(for: pkgB), "Passphrase must never carry across packages")
+        XCTAssertTrue(linkBResult.hasLockedSecretSyncVault)
+
+        // Link to pkgC (no secrets.syncvault): flag must be false.
+        let linkCResult = store.linkToSnippets(at: pkgC)
+        XCTAssertTrue(linkCResult.success)
+        XCTAssertFalse(linkCResult.hasLockedSecretSyncVault)
+    }
+
+    // MARK: - Per-Group Package Layout
+
+    func testPerGroupPackageCreationSidecarsAndSecretSyncVault() throws {
+        let fm = FileManager.default
+        let home = try makeSubdir("pergroup-pkg-home")
+        try JSONEncoder().encode(["com.example.Muted"])
+            .write(to: home.appendingPathComponent(LibraryPackage.mutedAppsFileName))
+        try AppInjectionPolicyStore.encodeSnapshot(
+            AppInjectionPolicySnapshot(
+                globalPolicy: AppInjectionPolicy(backend: .clipboard),
+                appPolicies: ["com.example.Term": AppInjectionPolicy(backend: .unicode)]
+            )
+        ).write(to: home.appendingPathComponent(LibraryPackage.injectionPoliciesFileName))
+
+        let previous = SnippetStore.activeLibraryDirectory
+        defer { SnippetStore.setActiveLibraryDirectory(previous) }
+        SnippetStore.setActiveLibraryDirectory(home)
+
+        let muteStore = AppMuteStore(localDirectory: home)
+        let prefsStore = SyncedPreferencesStore(defaults: defaults, localDirectory: home)
+        let policyStore = AppInjectionPolicyStore(localDirectory: home)
+        let secretStore = SecretStore(backing: InMemorySecretBackingStore())
+        let store = SnippetStore(
+            location: .init(fileURL: home.appendingPathComponent("snippets.json"), expectsExistingLibrary: false),
+            deviceDefaults: defaults,
+            localSupportDirectory: home,
+            watcherFactory: { _ in nil },
+            secretStore: secretStore,
+            muteStore: muteStore,
+            preferencesStore: prefsStore,
+            injectionPolicyStore: policyStore
+        )
+
+        let groupA = SnippetGroup(name: "Work", snippets: [
+            SnippetModel(title: "Greeting", triggerKeyword: ":work", replacementText: "Hello team")
+        ])
+        let groupB = SnippetGroup(name: "Personal", snippets: [
+            SnippetModel(title: "Sign-off", triggerKeyword: ":bye", replacementText: "Cheers")
+        ])
+        XCTAssertTrue(store.saveGroups([groupA, groupB]).didSave)
+
+        let cloud = try makeSubdir("pergroup-pkg-cloud")
+        let moveResult = store.saveSnippetsAs(toDirectory: cloud, layout: .perGroup)
+        XCTAssertTrue(moveResult.success, "per-group move failed: \(moveResult.message ?? "no message")")
+
+        let pkg = LibraryPackage.packageURL(in: cloud)
+        defer { SecretSyncVault.lock(packageURL: pkg) }
+
+        XCTAssertEqual(store.activePackageURL?.standardizedFileURL, pkg.standardizedFileURL)
+        XCTAssertEqual(store.activeLibraryLocation, .package(packageURL: pkg, layout: .perGroup))
+        XCTAssertTrue(store.activeLibraryLocation.isPerGroupPackage)
+        XCTAssertTrue(store.activeLibraryLocation.isDirectory)
+        XCTAssertTrue(fm.fileExists(atPath: LibraryDirectoryFormat.manifestURL(in: pkg).path))
+        XCTAssertTrue(fm.fileExists(atPath: LibraryDirectoryFormat.secretsURL(in: pkg).path))
+        XCTAssertTrue(fm.fileExists(atPath: LibraryDirectoryFormat.groupsDirectoryURL(in: pkg).path))
+        XCTAssertFalse(
+            fm.fileExists(atPath: LibraryPackage.snippetsFileURL(in: pkg).path),
+            "per-group package must not also contain an active snippets.json"
+        )
+
+        // All sidecar stores follow the .devtype package automatically.
+        XCTAssertTrue(muteStore.isFollowingLibraryPackage)
+        XCTAssertTrue(prefsStore.isFollowingLibraryPackage)
+        XCTAssertTrue(policyStore.isFollowingLibraryPackage)
+        XCTAssertEqual(
+            AppMuteStore(fileURL: LibraryPackage.mutedAppsFileURL(in: pkg)).allMuted(),
+            ["com.example.Muted"]
+        )
+        XCTAssertEqual(
+            AppInjectionPolicyStore(fileURL: LibraryPackage.injectionPoliciesFileURL(in: pkg))
+                .policy(for: "com.example.Term")?.backend,
+            .unicode
+        )
+
+        // SecretSyncVault works identically inside a per-group .devtype package.
+        let t1 = Date(timeIntervalSince1970: 1_700_000_000)
+        let secret = SecretModel(id: UUID(), title: "API Token", label: "tok", createdAt: t1, updatedAt: t1)
+        _ = secretStore.store("super-secret", for: secret.id)
+        _ = store.mutateGroups { groups in
+            var doc = SnippetDocument(groups: groups)
+            doc.secrets = [secret]
+            groups = doc.transactionGroups
+            return true
+        }
+        let vaultResult = try SecretSyncVault.enableSync(
+            in: pkg,
+            passphrase: "correct-horse-battery-staple",
+            snippetStore: store,
+            secretStore: secretStore,
+            iterations: SecretSyncVault.minimumIterations,
+            now: t1
+        )
+        XCTAssertEqual(vaultResult.totalRecords, 1)
+        XCTAssertTrue(SecretSyncVault.hasSyncVault(in: pkg))
+
+        // Re-opening from persisted defaults resolves back to the per-group package.
+        let resolved = SnippetStore.resolveLocation(environment: [:], defaults: defaults)
+        XCTAssertEqual(LibraryLocation.resolve(from: resolved.fileURL), .package(packageURL: pkg, layout: .perGroup))
+        let reopened = SnippetStore(
+            location: resolved,
+            deviceDefaults: defaults,
+            localSupportDirectory: home,
+            watcherFactory: { _ in nil }
+        )
+        let loadedTriggers = Set(reopened.loadSnippetGroups().flatMap(\.snippets).map(\.triggerKeyword))
+        XCTAssertEqual(loadedTriggers, [":work", ":bye"])
+    }
+
+    func testConvertPerGroupToSingleFileRefusesWhenDiskDiffersFromTheLoadedLibrary() throws {
+        let home = try makeSubdir("convert-disk-home")
+        let cloud = try makeSubdir("convert-disk-cloud")
+        let previous = SnippetStore.activeLibraryDirectory
+        defer { SnippetStore.setActiveLibraryDirectory(previous) }
+        SnippetStore.setActiveLibraryDirectory(home)
+        let store = SnippetStore(
+            location: .init(fileURL: home.appendingPathComponent("snippets.json"), expectsExistingLibrary: false),
+            deviceDefaults: defaults,
+            localSupportDirectory: home,
+            watcherFactory: { _ in nil }
+        )
+        XCTAssertTrue(store.saveGroups([
+            SnippetGroup(name: "Loaded", snippets: [
+                SnippetModel(title: "A", triggerKeyword: ":a", replacementText: "A")
+            ])
+        ]).didSave)
+        XCTAssertTrue(store.saveSnippetsAs(toDirectory: cloud, layout: .perGroup).success)
+        let pkg = LibraryPackage.packageURL(in: cloud)
+        _ = store.loadSnippetGroups()
+
+        // Another Mac adds a group behind this store's back (the watcher is off).
+        let synced = SnippetGroup(name: "Synced", snippets: [
+            SnippetModel(title: "B", triggerKeyword: ":b", replacementText: "B")
+        ])
+        let onDisk = try XCTUnwrap(LibraryDirectoryFormat.readDirectory(at: pkg).document)
+        _ = try LibraryDirectoryFormat.writeDirectory(
+            at: pkg,
+            document: SnippetDocument(groups: onDisk.groups + [synced], secrets: onDisk.secrets)
+        )
+
+        let result = store.convertPackageLayout(to: .monolithicFile)
+        XCTAssertFalse(result.success, "converting from a stale cache would drop the synced group")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: LibraryDirectoryFormat.manifestURL(in: pkg).path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: LibraryPackage.snippetsFileURL(in: pkg).path))
+    }
+
+    func testInterruptedLayoutSwitchResolvesToTheCompleteSingleFileAndBothLayoutsBlockSaves() throws {
+        let fm = FileManager.default
+        let root = try makeSubdir("layout-resolve")
+        let pkg = LibraryPackage.packageURL(in: root)
+        try LibraryPackage.ensurePackageStructure(at: pkg)
+        let document = SnippetDocument(groups: [SnippetGroup(name: "G", snippets: [
+            SnippetModel(title: "A", triggerKeyword: ":a", replacementText: "A")
+        ])])
+        try SnippetStore.encodeLibrary(document.groups).write(to: LibraryPackage.snippetsFileURL(in: pkg))
+        _ = try LibraryDirectoryFormat.writeDirectory(at: pkg, document: document)
+
+        // Both layouts present: read as per-group, but saving is refused.
+        XCTAssertTrue(LibraryLocation.packageHasBothLayouts(at: pkg))
+        let both = SnippetStore.loadFrom(
+            .init(libraryLocation: LibraryLocation.resolve(from: pkg), expectsExistingLibrary: true),
+            backups: LibraryBackupStore(directory: try makeSubdir("layout-resolve-backups"))
+        )
+        XCTAssertNotNil(both.blocked)
+
+        // A switch interrupted after manifest.json moved aside leaves groups/ behind:
+        // the complete snippets.json is the library.
+        try fm.removeItem(at: LibraryDirectoryFormat.manifestURL(in: pkg))
+        XCTAssertTrue(fm.fileExists(atPath: LibraryDirectoryFormat.groupsDirectoryURL(in: pkg).path))
+        XCTAssertEqual(LibraryLocation.resolve(from: pkg), .package(packageURL: pkg, layout: .monolithicFile))
+
+        // Retiring the per-group files moves them aside first and leaves nothing behind.
+        _ = try LibraryDirectoryFormat.writeDirectory(at: pkg, document: document)
+        try SnippetStore.removePerGroupLayoutFilesThrowing(in: pkg)
+        XCTAssertFalse(LibraryDirectoryFormat.hasPerGroupMarkers(at: pkg))
+        let leftovers = try fm.contentsOfDirectory(atPath: pkg.path).filter { $0.hasPrefix(".devtype-layout-aside") }
+        XCTAssertTrue(leftovers.isEmpty)
+    }
+
+    func testPackageImportReadsOnlyGroupFilesTheManifestLists() throws {
+        let root = try makeSubdir("import-unlisted")
+        let pkg = LibraryPackage.packageURL(in: root)
+        try LibraryPackage.ensurePackageStructure(at: pkg)
+        let listed = SnippetGroup(name: "Listed", snippets: [
+            SnippetModel(title: "A", triggerKeyword: ":a", replacementText: "A")
+        ])
+        _ = try LibraryDirectoryFormat.writeDirectory(at: pkg, document: SnippetDocument(groups: [listed]))
+        let stray = SnippetGroup(name: "Stray", snippets: [
+            SnippetModel(title: "S", triggerKeyword: ":s", replacementText: "S")
+        ])
+        try JSONEncoder().encode(stray).write(
+            to: LibraryDirectoryFormat.groupsDirectoryURL(in: pkg).appendingPathComponent("stray-leftover.json")
+        )
+
+        let imported = try DevTypeJSONImporter.importPackage(
+            pkg,
+            imageStore: ImageAttachmentStore(directory: try makeSubdir("import-unlisted-images")),
+            richTextStore: RichTextDocumentStore(directory: try makeSubdir("import-unlisted-rich"))
+        )
+        XCTAssertEqual(imported.groups.map(\.name), ["Listed"])
+    }
+
+    func testConvertPackageLayoutRoundTripPreservesSidecarsAndAvoidsDualSources() throws {
+        let fm = FileManager.default
+        let home = try makeSubdir("convert-pkg-home")
+        let cloud = try makeSubdir("convert-pkg-cloud")
+        let previous = SnippetStore.activeLibraryDirectory
+        defer { SnippetStore.setActiveLibraryDirectory(previous) }
+        SnippetStore.setActiveLibraryDirectory(home)
+
+        let muteStore = AppMuteStore(localDirectory: home)
+        let prefsStore = SyncedPreferencesStore(defaults: defaults, localDirectory: home)
+        let policyStore = AppInjectionPolicyStore(localDirectory: home)
+        let store = SnippetStore(
+            location: .init(fileURL: home.appendingPathComponent("snippets.json"), expectsExistingLibrary: false),
+            deviceDefaults: defaults,
+            localSupportDirectory: home,
+            watcherFactory: { _ in nil },
+            muteStore: muteStore,
+            preferencesStore: prefsStore,
+            injectionPolicyStore: policyStore
+        )
+
+        let groups = [
+            SnippetGroup(name: "Engineering", snippets: [
+                SnippetModel(title: "PR", triggerKeyword: ":pr", replacementText: "Pull Request")
+            ]),
+            SnippetGroup(name: "Support", snippets: [
+                SnippetModel(title: "Thanks", triggerKeyword: ":ty", replacementText: "Thank you")
+            ])
+        ]
+        XCTAssertTrue(store.saveGroups(groups).didSave)
+        XCTAssertTrue(store.saveSnippetsAs(toDirectory: cloud, layout: .monolithicFile).success)
+
+        let pkg = LibraryPackage.packageURL(in: cloud)
+        muteStore.mute("com.example.KeepMuted")
+        policyStore.setPolicy(AppInjectionPolicy(backend: .unicode), for: "com.example.KeepPolicy")
+        let imgFile = LibraryPackage.imagesDirectoryURL(in: pkg).appendingPathComponent("sample.png")
+        try makeSamplePNGData().write(to: imgFile)
+
+        // 1. Convert monolithic -> per-group.
+        let toPerGroup = store.convertPackageLayout(to: .perGroup)
+        XCTAssertTrue(toPerGroup.success, "monolithic -> perGroup failed: \(toPerGroup.message ?? "no message")")
+        XCTAssertNotNil(toPerGroup.backupURL, "layout conversion must save a pre-migration backup")
+        XCTAssertEqual(store.activeLibraryLocation, .package(packageURL: pkg, layout: .perGroup))
+        XCTAssertTrue(fm.fileExists(atPath: LibraryDirectoryFormat.manifestURL(in: pkg).path))
+        XCTAssertTrue(fm.fileExists(atPath: LibraryDirectoryFormat.groupsDirectoryURL(in: pkg).path))
+        XCTAssertFalse(
+            fm.fileExists(atPath: LibraryPackage.snippetsFileURL(in: pkg).path),
+            "snippets.json must be removed after converting to per-group layout"
+        )
+        XCTAssertTrue(fm.fileExists(atPath: imgFile.path), "Images/ must remain untouched")
+        XCTAssertEqual(muteStore.allMuted(), ["com.example.KeepMuted"])
+        XCTAssertEqual(policyStore.policy(for: "com.example.KeepPolicy")?.backend, .unicode)
+        XCTAssertEqual(
+            Set(store.loadSnippetGroups().flatMap(\.snippets).map(\.triggerKeyword)),
+            [":pr", ":ty"]
+        )
+
+        // 2. Convert per-group -> monolithic.
+        let toSingle = store.convertPackageLayout(to: .monolithicFile)
+        XCTAssertTrue(toSingle.success, "perGroup -> monolithic failed: \(toSingle.message ?? "no message")")
+        XCTAssertNotNil(toSingle.backupURL, "layout conversion must save a pre-migration backup")
+        XCTAssertEqual(store.activeLibraryLocation, .package(packageURL: pkg, layout: .monolithicFile))
+        XCTAssertTrue(fm.fileExists(atPath: LibraryPackage.snippetsFileURL(in: pkg).path))
+        XCTAssertFalse(
+            fm.fileExists(atPath: LibraryDirectoryFormat.manifestURL(in: pkg).path),
+            "manifest.json must be removed after converting to single-file layout"
+        )
+        XCTAssertFalse(
+            fm.fileExists(atPath: LibraryDirectoryFormat.groupsDirectoryURL(in: pkg).path),
+            "groups/ must be removed after converting to single-file layout"
+        )
+        XCTAssertTrue(fm.fileExists(atPath: imgFile.path), "Images/ must remain untouched")
+        XCTAssertEqual(muteStore.allMuted(), ["com.example.KeepMuted"])
+        XCTAssertEqual(policyStore.policy(for: "com.example.KeepPolicy")?.backend, .unicode)
+        XCTAssertEqual(
+            Set(store.loadSnippetGroups().flatMap(\.snippets).map(\.triggerKeyword)),
+            [":pr", ":ty"]
+        )
+    }
+
+    func testPerGroupPackageExportAndImportRoundTrip() throws {
+        let fm = FileManager.default
+        let srcImagesDir = try makeSubdir("pergroup-export-src-img")
+        let srcImageStore = ImageAttachmentStore(directory: srcImagesDir)
+        let savedImageName = try srcImageStore.save(
+            prepared: try srcImageStore.prepareImage(
+                data: try makeSamplePNGData(),
+                preferredExtension: "png",
+                sourceDescription: "logo.png"
+            )
+        )
+
+        let groups = [
+            SnippetGroup(name: "General", snippets: [
+                SnippetModel(title: "Hello", triggerKeyword: ":hi", replacementText: "Hello!"),
+                SnippetModel(title: "Logo", triggerKeyword: ":logo", replacementText: "", imagePath: savedImageName)
+            ]),
+            SnippetGroup(name: "Code", snippets: [
+                SnippetModel(title: "Guard", triggerKeyword: ":grd", replacementText: "guard let self else { return }")
+            ])
+        ]
+        let mutedApps = ["com.example.Terminal"]
+        let policies = AppInjectionPolicySnapshot(
+            globalPolicy: AppInjectionPolicy(backend: .clipboard),
+            appPolicies: ["com.example.IDE": AppInjectionPolicy(backend: .unicode)]
+        )
+        let exportOptions = SnippetExporter.Options(includeDisabled: true, imageStore: srcImageStore)
+
+        // 1. Directory `.devtype` package export & import
+        let exportedPkg = root.appendingPathComponent("ExportedPerGroup.devtype", isDirectory: true)
+        try SnippetExporter.writeDevTypePackage(
+            from: groups,
+            to: exportedPkg,
+            mutedApps: mutedApps,
+            injectionPolicies: policies,
+            layout: .perGroup,
+            options: exportOptions
+        )
+        XCTAssertTrue(fm.fileExists(atPath: LibraryDirectoryFormat.manifestURL(in: exportedPkg).path))
+        XCTAssertTrue(fm.fileExists(atPath: LibraryDirectoryFormat.groupsDirectoryURL(in: exportedPkg).path))
+        XCTAssertFalse(fm.fileExists(atPath: LibraryPackage.snippetsFileURL(in: exportedPkg).path))
+
+        let dstImages1 = ImageAttachmentStore(directory: try makeSubdir("pergroup-import-img-1"))
+        let importedPkg = try DevTypeJSONImporter.importPackage(exportedPkg, imageStore: dstImages1)
+        XCTAssertEqual(importedPkg.groups.map(\.name), ["General", "Code"])
+        XCTAssertEqual(importedPkg.snippetCount, 3)
+        XCTAssertEqual(importedPkg.imageCount, 1)
+        XCTAssertEqual(importedPkg.mutedApps, mutedApps)
+        XCTAssertEqual(importedPkg.injectionPolicies?.appPolicies["com.example.IDE"]?.backend, .unicode)
+
+        // 2. `.devtype.zip` archive export & import
+        let zipData = try SnippetExporter.devTypePackageZipData(
+            from: groups,
+            mutedApps: mutedApps,
+            injectionPolicies: policies,
+            layout: .perGroup,
+            options: exportOptions
+        )
+        let zipURL = root.appendingPathComponent("ExportedPerGroup.devtype.zip")
+        try zipData.write(to: zipURL)
+
+        let dstImages2 = ImageAttachmentStore(directory: try makeSubdir("pergroup-import-img-2"))
+        let importedZip = try DevTypeJSONImporter.importPackageZip(zipURL, imageStore: dstImages2)
+        XCTAssertEqual(importedZip.groups.map(\.name), ["General", "Code"])
+        XCTAssertEqual(importedZip.snippetCount, 3)
+        XCTAssertEqual(importedZip.imageCount, 1)
+        XCTAssertEqual(importedZip.mutedApps, mutedApps)
+        XCTAssertEqual(importedZip.injectionPolicies?.appPolicies["com.example.IDE"]?.backend, .unicode)
     }
 }

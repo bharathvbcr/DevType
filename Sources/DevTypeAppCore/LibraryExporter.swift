@@ -129,13 +129,41 @@ enum LibraryExporter {
         popup.selectItem(at: 0)
         popup.setAccessibilityLabel(loc.s("export.format"))
 
-        // Accessory view: a labelled format picker plus a concise lossy-format notice when needed.
+        // Accessory view: a labelled format picker, a vault checkbox (on by default, untick to
+        // omit) for full-library package exports when secret sync is active, and a concise
+        // lossy-format notice.
         let previewGroups = restrict(store.loadSnippetGroups(), to: selectedIDs)
+        let hasActiveSyncVault = selectedIDs == nil
+            && (store.activePackageURL.map { SecretSyncVault.hasSyncVault(in: $0) } ?? false)
         let label = DevTypeTheme.makeLabel(
             loc.s("export.format"),
             style: .footnote, weight: .medium,
             color: .labelColor
         )
+        let vaultCheckbox = DevTypeTheme.makeButton(
+            checkboxWithTitle: loc.s("export.includeSyncVault"),
+            target: nil,
+            action: nil,
+            style: .footnote,
+            weight: .medium
+        )
+        // A full-library package export carries the encrypted vault by default (the standing
+        // contract, and what the export summary reports); the checkbox lets the user omit it.
+        vaultCheckbox.state = .on
+        vaultCheckbox.setAccessibilityLabel(loc.s("export.includeSyncVault"))
+        vaultCheckbox.setAccessibilityHelp(loc.s("export.includeSyncVault.help"))
+        vaultCheckbox.isHidden = true
+
+        let vaultHelperLabel = DevTypeTheme.makeLabel(
+            loc.s("export.includeSyncVault.help"),
+            style: .caption,
+            weight: .regular,
+            color: .secondaryLabelColor,
+            wrapping: true
+        )
+        vaultHelperLabel.maximumNumberOfLines = 2
+        vaultHelperLabel.isHidden = true
+
         let noticeLabel = DevTypeTheme.makeLabel(
             "",
             style: .footnote,
@@ -146,39 +174,68 @@ enum LibraryExporter {
         noticeLabel.maximumNumberOfLines = 2
         noticeLabel.isHidden = true
 
-        label.translatesAutoresizingMaskIntoConstraints = false
-        popup.translatesAutoresizingMaskIntoConstraints = false
-        noticeLabel.translatesAutoresizingMaskIntoConstraints = false
+        let accessoryWidth: CGFloat = 440
+        let contentWidth = accessoryWidth - 32
+        vaultHelperLabel.preferredMaxLayoutWidth = contentWidth
+        noticeLabel.preferredMaxLayoutWidth = contentWidth
 
-        let accessory = NSView(frame: NSRect(x: 0, y: 0, width: 420, height: 74))
-        accessory.addSubview(label)
-        accessory.addSubview(popup)
-        accessory.addSubview(noticeLabel)
+        label.setContentHuggingPriority(.required, for: .horizontal)
+        popup.translatesAutoresizingMaskIntoConstraints = false
+
+        let formatRow = NSStackView(views: [label, popup])
+        formatRow.orientation = .horizontal
+        formatRow.alignment = .centerY
+        formatRow.spacing = 10
+        formatRow.translatesAutoresizingMaskIntoConstraints = false
+
+        let stack = NSStackView(views: [formatRow, vaultCheckbox, vaultHelperLabel, noticeLabel])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 6
+        stack.detachesHiddenViews = true
+        stack.edgeInsets = NSEdgeInsets(top: 12, left: 16, bottom: 10, right: 16)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        let accessory = NSView(frame: NSRect(x: 0, y: 0, width: accessoryWidth, height: 74))
+        accessory.addSubview(stack)
         NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: accessory.leadingAnchor, constant: 16),
-            label.topAnchor.constraint(equalTo: accessory.topAnchor, constant: 12),
-            popup.leadingAnchor.constraint(equalTo: label.trailingAnchor, constant: 10),
-            popup.trailingAnchor.constraint(lessThanOrEqualTo: accessory.trailingAnchor, constant: -16),
-            popup.centerYAnchor.constraint(equalTo: label.centerYAnchor),
             popup.widthAnchor.constraint(greaterThanOrEqualToConstant: 200),
-            noticeLabel.leadingAnchor.constraint(equalTo: accessory.leadingAnchor, constant: 16),
-            noticeLabel.trailingAnchor.constraint(equalTo: accessory.trailingAnchor, constant: -16),
-            noticeLabel.topAnchor.constraint(equalTo: popup.bottomAnchor, constant: 6),
-            noticeLabel.bottomAnchor.constraint(lessThanOrEqualTo: accessory.bottomAnchor, constant: -8)
+            vaultHelperLabel.widthAnchor.constraint(lessThanOrEqualToConstant: contentWidth),
+            noticeLabel.widthAnchor.constraint(lessThanOrEqualToConstant: contentWidth),
+            stack.leadingAnchor.constraint(equalTo: accessory.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: accessory.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: accessory.topAnchor)
         ])
         panel.accessoryView = accessory
 
-        // Keep the suggested name, allowed type, and lossy-format notice in step with the popup.
+        // Keep the suggested name, allowed type, vault checkbox, and lossy-format notice in step.
         let syncPanel: () -> Void = {
             let choice = Choice(rawValue: popup.selectedTag()) ?? .devTypeArchive
             panel.nameFieldStringValue = choice.suggestedFileName
             panel.allowedContentTypes = [choice.contentType]
+
+            let showVaultOption = canOfferEncryptedSyncVault(
+                choice: choice,
+                restrictedTo: selectedIDs,
+                hasActiveSyncVault: hasActiveSyncVault
+            )
+            // Hiding the checkbox does not reset it: the write gates on the same predicate, and a
+            // user who unticked it keeps that choice when switching formats back and forth.
+            vaultCheckbox.isHidden = !showVaultOption
+            vaultHelperLabel.isHidden = !showVaultOption
+
             if let notice = lossyFormatNotice(for: choice, groups: previewGroups, loc: loc) {
                 noticeLabel.stringValue = notice
                 noticeLabel.isHidden = false
             } else {
                 noticeLabel.stringValue = ""
                 noticeLabel.isHidden = true
+            }
+
+            accessory.layoutSubtreeIfNeeded()
+            let targetHeight = max(48, ceil(stack.fittingSize.height))
+            if abs(accessory.frame.height - targetHeight) > 0.5 {
+                accessory.setFrameSize(NSSize(width: accessoryWidth, height: targetHeight))
             }
         }
         let formatSession = LibraryExportFormatSession(onChange: syncPanel)
@@ -196,12 +253,18 @@ enum LibraryExporter {
                 return
             }
             let choice = Choice(rawValue: popup.selectedTag()) ?? .devTypeArchive
+            let includeEncryptedSyncVault = canOfferEncryptedSyncVault(
+                choice: choice,
+                restrictedTo: selectedIDs,
+                hasActiveSyncVault: hasActiveSyncVault
+            ) && vaultCheckbox.state == .on
             beginWrite(
                 choice: choice,
                 to: url,
                 store: store,
                 window: window,
-                restrictedTo: selectedIDs
+                restrictedTo: selectedIDs,
+                includeEncryptedSyncVault: includeEncryptedSyncVault
             )
         }
 
@@ -302,7 +365,8 @@ enum LibraryExporter {
         to url: URL,
         store: SnippetStore,
         window: NSWindow?,
-        restrictedTo selectedIDs: Set<UUID>?
+        restrictedTo selectedIDs: Set<UUID>?,
+        includeEncryptedSyncVault: Bool
     ) {
         let loc = LocalizationManager.shared
         let progress = DevTypeProgressPresentation.present(
@@ -317,14 +381,17 @@ enum LibraryExporter {
                 let encryptedSyncVault = try encryptedSyncVaultForExport(
                     choice: choice,
                     store: store,
-                    restrictedTo: selectedIDs
+                    restrictedTo: selectedIDs,
+                    includeEncryptedSyncVault: includeEncryptedSyncVault
                 )
+                let packageLayout = exportPackageLayout(for: store.activeLibraryLocation)
                 let count = try write(
                     choice: choice,
                     groups: groups,
                     to: url,
                     protecting: store.activeLocationURL,
-                    encryptedSyncVault: encryptedSyncVault
+                    encryptedSyncVault: encryptedSyncVault,
+                    packageLayout: packageLayout
                 )
                 let notice = exportNotice(
                     for: choice,
@@ -342,15 +409,37 @@ enum LibraryExporter {
         }
     }
 
-    /// Reads `secrets.syncvault` from the active `.devtype` package only for full-library
-    /// package exports (`selectedIDs == nil`). Partial snippet exports never carry the full
-    /// encrypted secret vault.
+    /// A full `.devtype` / `.devtype.zip` export is written single-file (`snippets.json`) whatever
+    /// the active library's layout: it is the layout every build, older ones included, can import.
+    static func exportPackageLayout(for location: LibraryLocation) -> LibraryLocation.PackageLayout {
+        .monolithicFile
+    }
+
+    /// Returns `true` only when the save panel should expose the encrypted vault checkbox:
+    /// full-library exports (`selectedIDs == nil`) in `.devtype` or `.devtype.zip` format while
+    /// the active library package has a `secrets.syncvault` file.
+    static func canOfferEncryptedSyncVault(
+        choice: Choice,
+        restrictedTo selectedIDs: Set<UUID>?,
+        hasActiveSyncVault: Bool
+    ) -> Bool {
+        selectedIDs == nil
+            && hasActiveSyncVault
+            && (choice == .devTypePackage || choice == .devTypePackageZip)
+    }
+
+    /// Reads `secrets.syncvault` from the active `.devtype` package for a full-library package
+    /// export (`selectedIDs == nil`). Included by default; `includeEncryptedSyncVault: false` (the
+    /// user unticked the save-panel checkbox) omits it. Partial and non-package exports never
+    /// carry the encrypted vault.
     static func encryptedSyncVaultForExport(
         choice: Choice,
         store: SnippetStore,
-        restrictedTo selectedIDs: Set<UUID>?
+        restrictedTo selectedIDs: Set<UUID>?,
+        includeEncryptedSyncVault: Bool = true
     ) throws -> Data? {
-        guard selectedIDs == nil,
+        guard includeEncryptedSyncVault,
+              selectedIDs == nil,
               choice == .devTypePackage || choice == .devTypePackageZip,
               let packageURL = store.activePackageURL,
               SecretSyncVault.hasSyncVault(in: packageURL) else {
@@ -368,6 +457,7 @@ enum LibraryExporter {
         to url: URL,
         protecting libraryURL: URL? = nil,
         encryptedSyncVault: Data? = nil,
+        packageLayout: LibraryLocation.PackageLayout = .monolithicFile,
         options: SnippetExporter.Options = .default
     ) throws -> Int {
         if let libraryURL, destination(url, overwrites: libraryURL) {
@@ -382,6 +472,7 @@ enum LibraryExporter {
                 preferences: SyncedPreferencesStore.shared.currentSnapshot(),
                 injectionPolicies: AppInjectionPolicyStore.shared.currentSnapshot(),
                 encryptedSyncVault: encryptedSyncVault,
+                layout: packageLayout,
                 options: options
             )
         case .devTypePackageZip:
@@ -391,6 +482,7 @@ enum LibraryExporter {
                 preferences: SyncedPreferencesStore.shared.currentSnapshot(),
                 injectionPolicies: AppInjectionPolicyStore.shared.currentSnapshot(),
                 encryptedSyncVault: encryptedSyncVault,
+                layout: packageLayout,
                 options: options
             ).write(to: url, options: .atomic)
         case .devTypeArchive:
@@ -438,7 +530,10 @@ enum LibraryExporter {
         }) || snippets.contains(where: {
             !$0.aiTransform.isEmpty || $0.delimiterModeOverride != nil || $0.ignoreGroupAffixes
         })
-        let hasCSVOnlyOmissions = snippets.contains(where: { $0.propagateCase || $0.isMarkdownFormatted })
+        // CSV has one trigger column: aliases (which Espanso's `triggers:` list carries) are lost.
+        let hasCSVOnlyOmissions = snippets.contains(where: {
+            $0.propagateCase || $0.isMarkdownFormatted || !$0.triggerAliases.isEmpty
+        })
 
         switch choice {
         case .devTypePackage, .devTypePackageZip, .devTypeArchive:
@@ -519,6 +614,8 @@ enum LibraryExporter {
             switch exportError {
             case .imageUnavailable:
                 return loc.s("export.failed.imageUnavailable", choice.displayName)
+            case .richTextUnavailable:
+                return loc.s("export.failed.richTextUnavailable", choice.displayName)
             case .yamlSerializationFailed, .encodingFailed:
                 return loc.s("export.failed.encoding", choice.displayName)
             }

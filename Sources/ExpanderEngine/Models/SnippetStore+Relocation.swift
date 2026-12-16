@@ -15,11 +15,14 @@ extension SnippetStore {
         LibraryLocation.resolve(from: libraryFile).persistedPath
     }
 
-    private static func packageLocation(forDirectory directory: URL) -> LibraryLocation {
+    private static func packageLocation(
+        forDirectory directory: URL,
+        layout: LibraryLocation.PackageLayout = .monolithicFile
+    ) -> LibraryLocation {
         let packageURL = LibraryPackage.isPackageURL(directory)
             ? directory
             : LibraryPackage.packageURL(in: directory)
-        return .package(packageURL: packageURL)
+        return .package(packageURL: packageURL, layout: layout)
     }
 
     /// Writes the library as a `.devtype` package inside `directory` and switches to it. A library
@@ -30,8 +33,11 @@ extension SnippetStore {
     /// callers on a background queue can reach it; the app uses the `…Async` variant. Never call
     /// it on the main thread.
     @discardableResult
-    func saveSnippetsAs(toDirectory directory: URL) -> RelocationResult {
-        let targetLocation = Self.packageLocation(forDirectory: directory)
+    func saveSnippetsAs(
+        toDirectory directory: URL,
+        layout: LibraryLocation.PackageLayout = .monolithicFile
+    ) -> RelocationResult {
+        let targetLocation = Self.packageLocation(forDirectory: directory, layout: layout)
         return performStagedCopyRelocation(
             to: targetLocation,
             expectsExistingLibrary: true,
@@ -48,10 +54,11 @@ extension SnippetStore {
         )
     }
 
-    /// Asynchronous counterpart to `saveSnippetsAs(toDirectory:)` that runs preflight,
+    /// Asynchronous counterpart to `saveSnippetsAs(toDirectory:layout:)` that runs preflight,
     /// iCloud materialization, image staging, and commit off the main thread.
     public func saveSnippetsAsAsync(
         toDirectory directory: URL,
+        layout: LibraryLocation.PackageLayout = .monolithicFile,
         cancellation: RelocationCancellationToken? = nil,
         materializationTimeout: TimeInterval = SnippetStore.relocationMaterializationTimeout,
         progress: ((RelocationStage) -> Void)? = nil,
@@ -59,6 +66,7 @@ extension SnippetStore {
     ) {
         saveSnippetsAsAsync(
             toDirectory: directory,
+            layout: layout,
             cancellation: cancellation,
             materializationTimeout: materializationTimeout,
             materializationPollInterval: 0.05,
@@ -73,17 +81,19 @@ extension SnippetStore {
 
     internal func saveSnippetsAsAsync(
         toDirectory directory: URL,
+        layout: LibraryLocation.PackageLayout = .monolithicFile,
         cancellation: RelocationCancellationToken? = nil,
         materializationTimeout: TimeInterval = SnippetStore.relocationMaterializationTimeout,
         materializationPollInterval: TimeInterval = 0.05,
         imageStore: ImageAttachmentStore = .shared,
+        richTextStore: RichTextDocumentStore = .shared,
         startUbiquitousDownload: @escaping (URL) throws -> Void = SnippetStore.defaultStartUbiquitousDownload,
         imageStager: ((URL, URL) throws -> Void)? = nil,
         afterMaterializationHook: (() -> Void)? = nil,
         progress: ((RelocationStage) -> Void)? = nil,
         completion: @escaping (RelocationResult) -> Void
     ) {
-        let targetLocation = Self.packageLocation(forDirectory: directory)
+        let targetLocation = Self.packageLocation(forDirectory: directory, layout: layout)
         relocationQueue.async { [weak self] in
             guard let self else { return }
             let result = self.performStagedCopyRelocation(
@@ -95,11 +105,281 @@ extension SnippetStore {
                 materializationTimeout: materializationTimeout,
                 materializationPollInterval: materializationPollInterval,
                 imageStore: imageStore,
+                richTextStore: richTextStore,
                 startUbiquitousDownload: startUbiquitousDownload,
                 imageStager: imageStager,
                 afterMaterializationHook: afterMaterializationHook,
                 progress: progress
             )
+            DispatchQueue.main.async {
+                completion(result)
+            }
+        }
+    }
+
+    /// Converts an active `.devtype` package in place between single-file (`snippets.json`) and
+    /// per-group (`manifest.json` + `groups/*.json`) layouts. Always takes a `pre-migration` backup
+    /// first, verifies the written layout, removes the old layout files so both never coexist, and
+    /// preserves `Images/` and all package sidecars (`muted-apps.json`, `preferences.json`,
+    /// `injection-policies.json`, `secrets.syncvault`) in place.
+    @discardableResult
+    func convertPackageLayout(
+        to targetLayout: LibraryLocation.PackageLayout,
+        imageStore: ImageAttachmentStore = .shared
+    ) -> RelocationResult {
+        withRMWLock {
+            guard case .package(let packageURL, let currentLayout) = libraryLocation else {
+                return (
+                    RelocationResult(
+                        success: false,
+                        backupURL: nil,
+                        message: "Only .devtype packages support in-place layout conversion.",
+                        activeLocation: fileURL,
+                        failureKind: .writeFailed
+                    ),
+                    nil
+                )
+            }
+            if currentLayout == targetLayout {
+                return (
+                    RelocationResult(
+                        success: true,
+                        backupURL: nil,
+                        message: nil,
+                        activeLocation: fileURL,
+                        failureKind: nil
+                    ),
+                    nil
+                )
+            }
+            if let blocked = preflightHealthLocked() {
+                return (blocked, nil)
+            }
+
+            lock.lock()
+            let cachedGroups = _cachedGroups
+            let currentGroups = cachedGroups ?? loadGroupsUnlocked()
+            lock.unlock()
+
+            // A per-group package is converted from what is on disk, never from the cache: the
+            // backup and the new `snippets.json` must hold the library the files hold. If disk and
+            // cache disagree (a sync landed, a file is unreadable) the user has not seen that
+            // library yet, so refuse rather than pick one silently.
+            var sourceGroups = currentGroups
+            if currentLayout == .perGroup {
+                let onDisk = LibraryDirectoryFormat.readDirectory(at: packageURL)
+                guard let diskDocument = onDisk.document, !onDisk.hasPartialOrUnreadableFiles else {
+                    return (
+                        RelocationResult(
+                            success: false,
+                            backupURL: nil,
+                            message: "The per-group library could not be read completely, so its layout was not changed.",
+                            activeLocation: fileURL,
+                            failureKind: .writeFailed
+                        ),
+                        nil
+                    )
+                }
+                if let cachedGroups,
+                   Self.sanitizeGroups(diskDocument.transactionGroups) != Self.sanitizeGroups(cachedGroups) {
+                    return (
+                        RelocationResult(
+                            success: false,
+                            backupURL: nil,
+                            message: "The library changed on disk since it was loaded. Reload it, then change the layout.",
+                            activeLocation: fileURL,
+                            failureKind: .writeFailed
+                        ),
+                        nil
+                    )
+                }
+                sourceGroups = diskDocument.transactionGroups
+            }
+            let sanitized = Self.sanitizeGroups(sourceGroups)
+            let document = SnippetDocument(groups: sanitized)
+
+            // 1. Always take a required `pre-migration` backup before modifying the package.
+            let backupURL: URL?
+            do {
+                switch currentLayout {
+                case .monolithicFile:
+                    let snippetsURL = LibraryPackage.snippetsFileURL(in: packageURL)
+                    let rawBytes = FileManager.default.fileExists(atPath: snippetsURL.path)
+                        ? try Self.coordinatedRead(at: snippetsURL)
+                        : nil
+                    if let rawBytes, !rawBytes.isEmpty {
+                        backupURL = try backups.preserve(fileAt: snippetsURL, bytes: rawBytes, kind: .preMigration)?.url
+                    } else {
+                        let encoded = try Self.encodeLibrary(sanitized)
+                        backupURL = try backups.backUp(encoded, kind: .preMigration).url
+                    }
+                case .perGroup:
+                    let encoded = try Self.encodeLibrary(sanitized)
+                    backupURL = try backups.backUp(encoded, kind: .preMigration).url
+                }
+            } catch {
+                return (
+                    RelocationResult(
+                        success: false,
+                        backupURL: nil,
+                        message: "Could not create pre-migration backup: \(error.localizedDescription)",
+                        activeLocation: fileURL,
+                        failureKind: .writeFailed
+                    ),
+                    nil
+                )
+            }
+
+            guard let backupURL else {
+                return (
+                    RelocationResult(
+                        success: false,
+                        backupURL: nil,
+                        message: "Pre-migration backup was not created.",
+                        activeLocation: fileURL,
+                        failureKind: .writeFailed
+                    ),
+                    nil
+                )
+            }
+
+            // 2. Write and verify the target layout inside the package, then remove the old layout
+            //    files so `snippets.json` and `manifest.json` never coexist as competing sources.
+            let targetLocation = LibraryLocation.package(packageURL: packageURL, layout: targetLayout)
+            var coordinationError: NSError?
+            var conversionError: String?
+            let coordinator = NSFileCoordinator(filePresenter: nil)
+            coordinator.coordinate(
+                writingItemAt: packageURL,
+                options: [.forReplacing],
+                error: &coordinationError
+            ) { actualPackageURL in
+                let fm = FileManager.default
+                switch targetLayout {
+                case .perGroup:
+                    do {
+                        let writeResult = try LibraryDirectoryFormat.writeDirectory(
+                            at: actualPackageURL,
+                            document: document
+                        )
+                        guard LibraryDirectoryFormat.verifyDirectory(
+                            at: actualPackageURL,
+                            expected: document,
+                            coordinated: false
+                        ) else {
+                            Self.removePerGroupLayoutFiles(in: actualPackageURL)
+                            conversionError = "Per-group package verification failed; snippets.json was left untouched."
+                            return
+                        }
+                        let snippetsURL = LibraryPackage.snippetsFileURL(in: actualPackageURL)
+                        if fm.fileExists(atPath: snippetsURL.path) {
+                            do {
+                                try fm.removeItem(at: snippetsURL)
+                            } catch {
+                                Self.removePerGroupLayoutFiles(in: actualPackageURL)
+                                conversionError = "Could not remove legacy snippets.json after conversion: \(error.localizedDescription)"
+                                return
+                            }
+                        }
+                        if case .sha(let compositeHex) = writeResult.compositeDigest {
+                            self.noteOwnLibraryDigest(compositeHex, at: actualPackageURL)
+                        }
+                    } catch {
+                        Self.removePerGroupLayoutFiles(in: actualPackageURL)
+                        conversionError = "Could not write per-group package layout: \(error.localizedDescription)"
+                    }
+
+                case .monolithicFile:
+                    let snippetsURL = LibraryPackage.snippetsFileURL(in: actualPackageURL)
+                    let snippetsExistedBefore = fm.fileExists(atPath: snippetsURL.path)
+                    do {
+                        let encoded = try Self.encodeLibrary(sanitized)
+                        try encoded.write(to: snippetsURL, options: .atomic)
+                        let readBack = try Self.uncoordinatedBoundedRead(at: snippetsURL)
+                        let decoded = try Self.decodeDocument(from: readBack)
+                        guard decoded.groups == document.groups, decoded.secrets == document.secrets else {
+                            if !snippetsExistedBefore { try? fm.removeItem(at: snippetsURL) }
+                            conversionError = "Single-file package verification failed; per-group files were left untouched."
+                            return
+                        }
+                        do {
+                            try Self.removePerGroupLayoutFilesThrowing(in: actualPackageURL)
+                        } catch {
+                            if !snippetsExistedBefore { try? fm.removeItem(at: snippetsURL) }
+                            conversionError = "Could not remove per-group files after conversion: \(error.localizedDescription)"
+                            return
+                        }
+                        self.noteOwnLibraryWrite(encoded, at: snippetsURL)
+                    } catch {
+                        if !snippetsExistedBefore { try? fm.removeItem(at: snippetsURL) }
+                        conversionError = "Could not write single-file package layout: \(error.localizedDescription)"
+                    }
+                }
+            }
+
+            if let coordinationError {
+                return (
+                    RelocationResult(
+                        success: false,
+                        backupURL: backupURL,
+                        message: coordinationError.localizedDescription,
+                        activeLocation: fileURL,
+                        failureKind: .writeFailed
+                    ),
+                    nil
+                )
+            }
+            if let conversionError {
+                return (
+                    RelocationResult(
+                        success: false,
+                        backupURL: backupURL,
+                        message: conversionError,
+                        activeLocation: fileURL,
+                        failureKind: .writeFailed
+                    ),
+                    nil
+                )
+            }
+
+            if expectsExistingLibrary {
+                deviceDefaults.set(targetLocation.persistedPath, forKey: DeviceStateKey.storeLocationPath)
+            }
+            return commitRelocationUnlocked(
+                to: Location(libraryLocation: targetLocation, expectsExistingLibrary: expectsExistingLibrary),
+                backupURL: backupURL,
+                message: nil,
+                imageStore: imageStore,
+                imageMigration: nil,
+                migratePackageSidecars: false
+            )
+        }
+    }
+
+    /// Asynchronous counterpart to `convertPackageLayout(to:)` that runs on `relocationQueue`
+    /// and delivers progress and completion on the main thread.
+    public func convertPackageLayoutAsync(
+        to targetLayout: LibraryLocation.PackageLayout,
+        cancellation: RelocationCancellationToken? = nil,
+        progress: ((RelocationStage) -> Void)? = nil,
+        completion: @escaping (RelocationResult) -> Void
+    ) {
+        relocationQueue.async { [weak self] in
+            guard let self else { return }
+            self.reportProgress(.preflight, to: progress)
+            if cancellation?.isCancelled == true {
+                let cancelled = RelocationResult(
+                    success: false,
+                    backupURL: nil,
+                    message: "Library conversion was cancelled.",
+                    activeLocation: self.fileURL,
+                    failureKind: .cancelled
+                )
+                DispatchQueue.main.async { completion(cancelled) }
+                return
+            }
+            self.reportProgress(.committing, to: progress)
+            let result = self.convertPackageLayout(to: targetLayout)
             DispatchQueue.main.async {
                 completion(result)
             }
@@ -207,6 +487,7 @@ extension SnippetStore {
         materializationTimeout: TimeInterval = SnippetStore.relocationMaterializationTimeout,
         materializationPollInterval: TimeInterval = 0.05,
         imageStore: ImageAttachmentStore = .shared,
+        richTextStore: RichTextDocumentStore = .shared,
         startUbiquitousDownload: @escaping (URL) throws -> Void = SnippetStore.defaultStartUbiquitousDownload,
         progress: ((RelocationStage) -> Void)? = nil,
         completion: @escaping (RelocationResult) -> Void
@@ -219,6 +500,7 @@ extension SnippetStore {
                 materializationTimeout: materializationTimeout,
                 materializationPollInterval: materializationPollInterval,
                 imageStore: imageStore,
+                richTextStore: richTextStore,
                 startUbiquitousDownload: startUbiquitousDownload,
                 progress: progress
             )
@@ -278,6 +560,7 @@ extension SnippetStore {
         materializationTimeout: TimeInterval = SnippetStore.relocationMaterializationTimeout,
         materializationPollInterval: TimeInterval = 0.05,
         imageStore: ImageAttachmentStore = .shared,
+        richTextStore: RichTextDocumentStore = .shared,
         startUbiquitousDownload: @escaping (URL) throws -> Void = SnippetStore.defaultStartUbiquitousDownload,
         imageStager: ((URL, URL) throws -> Void)? = nil,
         afterMaterializationHook: (() -> Void)? = nil,
@@ -295,6 +578,7 @@ extension SnippetStore {
                 materializationTimeout: materializationTimeout,
                 materializationPollInterval: materializationPollInterval,
                 imageStore: imageStore,
+                richTextStore: richTextStore,
                 startUbiquitousDownload: startUbiquitousDownload,
                 imageStager: imageStager,
                 afterMaterializationHook: afterMaterializationHook,
@@ -461,6 +745,7 @@ extension SnippetStore {
         materializationTimeout: TimeInterval,
         materializationPollInterval: TimeInterval,
         imageStore: ImageAttachmentStore,
+        richTextStore: RichTextDocumentStore = .shared,
         startUbiquitousDownload: (URL) throws -> Void,
         imageStager: ((URL, URL) throws -> Void)?,
         afterMaterializationHook: (() -> Void)?,
@@ -488,12 +773,15 @@ extension SnippetStore {
         let sourceFileURL = snapshot.sourceLocation.storageURL
         let sourceImagesDir = snapshot.sourceLocation.imagesDirectory
         let targetImagesDir = targetLocation.imagesDirectory
+        let sourceRichTextDir = snapshot.sourceLocation.richTextDirectory
+        let targetRichTextDir = targetLocation.richTextDirectory
 
         var evictedItems: [URL] = []
         if snapshot.sourceWasEvicted {
             evictedItems.append(sourceFileURL)
         }
         evictedItems.append(contentsOf: imageStore.evictedImageURLs(in: sourceImagesDir))
+        evictedItems.append(contentsOf: richTextStore.evictedPackageURLs(in: sourceRichTextDir))
 
         switch materializeURLs(
             evictedItems,
@@ -639,10 +927,45 @@ extension SnippetStore {
             )
         }
 
+        let stagedRTFD = richTextStore.stagePackageMigrationWithRollback(
+            from: sourceRichTextDir,
+            to: targetRichTextDir,
+            referencedPackageNames: RichTextDocumentStore.referencedPackageNames(in: materializedGroups ?? {
+                lock.lock()
+                defer { lock.unlock() }
+                return _cachedGroups ?? loadGroupsUnlocked()
+            }())
+        )
+        let rtfdResult = stagedRTFD.result
+        let rollbackRTFD = stagedRTFD.rollback
+        guard rtfdResult.succeeded else {
+            rollbackImages()
+            let detail: String
+            if let dirError = rtfdResult.directoryCreationError {
+                detail = "Could not prepare target RichText folder: \(dirError)"
+            } else if rtfdResult.evictedCount > 0 {
+                detail = "Some rich-text attachments are still in iCloud and could not be downloaded: \(rtfdResult.failedPackages.joined(separator: ", "))"
+            } else {
+                detail = "Could not copy \(rtfdResult.failedCount) rich-text package(s): \(rtfdResult.failedPackages.joined(separator: ", "))"
+            }
+            return RelocationResult(
+                success: false,
+                backupURL: nil,
+                message: detail,
+                activeLocation: sourceFileURL,
+                failureKind: .writeFailed,
+                imageMigration: imageResult
+            )
+        }
+        let rollbackStagedAssets: () -> Void = {
+            rollbackRTFD()
+            rollbackImages()
+        }
+
         reportProgress(.committing, to: progress)
         return withRMWLock {
             if cancellation?.isCancelled == true {
-                rollbackImages()
+                rollbackStagedAssets()
                 return (
                     RelocationResult(
                         success: false,
@@ -656,13 +979,13 @@ extension SnippetStore {
             }
 
             if let blocked = preflightHealthLocked() {
-                rollbackImages()
+                rollbackStagedAssets()
                 return (blocked, nil)
             }
 
             // Re-verify location and source digest under rmwLock to catch concurrent edits.
             guard libraryLocation == snapshot.sourceLocation else {
-                rollbackImages()
+                rollbackStagedAssets()
                 return (
                     RelocationResult(
                         success: false,
@@ -677,7 +1000,7 @@ extension SnippetStore {
             let liveDigest = Self.currentDigest(at: sourceFileURL)
             if snapshot.sourceWasEvicted {
                 guard liveDigest == expectedDigest else {
-                    rollbackImages()
+                    rollbackStagedAssets()
                     return (
                         RelocationResult(
                             success: false,
@@ -691,7 +1014,7 @@ extension SnippetStore {
                 }
             } else {
                 guard lastKnownDigest() == expectedDigest, liveDigest == expectedDigest else {
-                    rollbackImages()
+                    rollbackStagedAssets()
                     return (
                         RelocationResult(
                             success: false,
@@ -714,9 +1037,9 @@ extension SnippetStore {
                 lock.unlock()
             }
 
-            switch replaceForRelocation(groups: groupsToWrite, at: targetLocation.storageURL, kind: backupKind) {
+            switch replaceForRelocation(groups: groupsToWrite, at: targetLocation, kind: backupKind) {
             case .failure(let message):
-                rollbackImages()
+                rollbackStagedAssets()
                 return (
                     RelocationResult(
                         success: false,
@@ -734,7 +1057,7 @@ extension SnippetStore {
                         let sourceBytes = try Self.encodeLibrary(groupsToWrite)
                         effectiveBackup = try backups.backUp(sourceBytes, kind: .preSaveAs).url
                     } catch {
-                        rollbackImages()
+                        rollbackStagedAssets()
                         return (
                             RelocationResult(
                                 success: false,
@@ -757,6 +1080,7 @@ extension SnippetStore {
                     backupURL: effectiveBackup,
                     message: nil,
                     imageStore: imageStore,
+                    richTextStore: richTextStore,
                     imageMigration: imageResult,
                     migratePackageSidecars: true
                 )
@@ -770,6 +1094,7 @@ extension SnippetStore {
         materializationTimeout: TimeInterval,
         materializationPollInterval: TimeInterval,
         imageStore: ImageAttachmentStore,
+        richTextStore: RichTextDocumentStore = .shared,
         startUbiquitousDownload: (URL) throws -> Void,
         progress: ((RelocationStage) -> Void)?
     ) -> RelocationResult {
@@ -896,19 +1221,31 @@ extension SnippetStore {
                 backupURL: localBackup,
                 message: message,
                 imageStore: imageStore,
+                richTextStore: richTextStore,
                 imageMigration: nil,
                 migratePackageSidecars: false
             )
         }
     }
 
-    /// Writes `groups` over `target` through the canonical coordinated replace, with
-    /// a required safety copy of anything non-empty or unreadable already there.
+    /// Writes `groups` over `targetLocation` through the canonical coordinated replace (or
+    /// coordinated per-group directory write), with a required safety copy of anything non-empty
+    /// or unreadable already there. Ensures `.devtype` packages never retain both `snippets.json`
+    /// and `manifest.json` after replacement.
     private func replaceForRelocation(
         groups: [SnippetGroup],
-        at target: URL,
+        at targetLocation: LibraryLocation,
         kind: LibraryBackupStore.Kind
     ) -> RelocationWrite {
+        if targetLocation.isDirectory {
+            return replaceDirectoryForRelocation(
+                groups: groups,
+                at: targetLocation,
+                kind: kind
+            )
+        }
+
+        let target = targetLocation.storageURL
         let raw: Data
         do {
             raw = try Self.encodeLibrary(groups)
@@ -918,17 +1255,164 @@ extension SnippetStore {
             )
             return .failure("Could not encode library.")
         }
+
+        // If replacing an existing per-group `.devtype` package with a monolithic one, preserve a
+        // safety backup of the existing per-group library first before writing `snippets.json`.
+        var priorPerGroupBackup: URL?
+        if let packageURL = targetLocation.packageURL,
+           LibraryDirectoryFormat.hasPerGroupMarkers(at: packageURL) {
+            let existingRead = LibraryDirectoryFormat.readDirectory(at: packageURL)
+            if existingRead.directoryWasPresent {
+                do {
+                    if let existingDoc = existingRead.document {
+                        let existingBytes = try Self.encodeLibrary(existingDoc.transactionGroups)
+                        priorPerGroupBackup = try backups.backUp(existingBytes, kind: kind).url
+                    } else {
+                        priorPerGroupBackup = try backups.preserve(fileAt: packageURL, bytes: nil, kind: kind)?.url
+                    }
+                } catch {
+                    return .failure(
+                        "The existing library was not replaced because a backup of it could not be saved: \(error.localizedDescription)"
+                    )
+                }
+            }
+        }
+
         switch coordinatedReplace(at: target, with: raw, expecting: nil, backup: .required(kind)) {
         case .written(let backupURL, _):
-            return .success(backupURL: backupURL)
+            if let packageURL = targetLocation.packageURL {
+                Self.removePerGroupLayoutFiles(in: packageURL)
+            }
+            return .success(backupURL: backupURL ?? priorPerGroupBackup)
         case .unchanged:
-            return .success(backupURL: nil)
+            if let packageURL = targetLocation.packageURL {
+                Self.removePerGroupLayoutFiles(in: packageURL)
+            }
+            return .success(backupURL: priorPerGroupBackup)
         case .backupFailed(let message), .failed(let message):
             return .failure(message)
         case .raceDetected:
             // Unreachable without an expected digest; refuse rather than assume.
             return .failure("The destination changed while it was being written.")
         }
+    }
+
+    private func replaceDirectoryForRelocation(
+        groups: [SnippetGroup],
+        at targetLocation: LibraryLocation,
+        kind: LibraryBackupStore.Kind
+    ) -> RelocationWrite {
+        let targetRoot = targetLocation.storageURL
+        let sanitized = Self.sanitizeGroups(groups)
+        let document = SnippetDocument(groups: sanitized)
+
+        var coordinationError: NSError?
+        var outcome: RelocationWrite = .failure("File coordination did not run")
+        let coordinator = NSFileCoordinator(filePresenter: nil)
+        coordinator.coordinate(
+            writingItemAt: targetRoot,
+            options: [.forReplacing],
+            error: &coordinationError
+        ) { actualRoot in
+            let fm = FileManager.default
+            var backupURL: URL?
+
+            // Back up any existing library (either monolithic `snippets.json` or per-group files).
+            let existingSnippetsURL = targetLocation.isPackage
+                ? LibraryPackage.snippetsFileURL(in: actualRoot)
+                : nil
+            if let existingSnippetsURL, fm.fileExists(atPath: existingSnippetsURL.path) {
+                do {
+                    let onDisk = try? Data(contentsOf: existingSnippetsURL)
+                    let preserved = try self.backups.preserve(
+                        fileAt: existingSnippetsURL,
+                        bytes: onDisk,
+                        kind: kind
+                    )
+                    backupURL = preserved?.url
+                } catch {
+                    outcome = .failure(
+                        "The existing library was not replaced because a backup of it could not be saved: \(error.localizedDescription)"
+                    )
+                    return
+                }
+            } else if LibraryDirectoryFormat.hasPerGroupMarkers(at: actualRoot) {
+                let existingRead = LibraryDirectoryFormat.readDirectory(at: actualRoot, coordinated: false)
+                if existingRead.directoryWasPresent {
+                    do {
+                        if let existingDoc = existingRead.document {
+                            let existingBytes = try Self.encodeLibrary(existingDoc.transactionGroups)
+                            let copy = try self.backups.backUp(existingBytes, kind: kind)
+                            backupURL = copy.url
+                            if copy.created, kind.isCappedSafety {
+                                self.backups.schedulePrune()
+                            }
+                        } else {
+                            let preserved = try self.backups.preserve(fileAt: actualRoot, bytes: nil, kind: kind)
+                            backupURL = preserved?.url
+                        }
+                    } catch {
+                        outcome = .failure(
+                            "The existing library was not replaced because a backup of it could not be saved: \(error.localizedDescription)"
+                        )
+                        return
+                    }
+                }
+            }
+
+            do {
+                let writeResult = try LibraryDirectoryFormat.writeDirectory(at: actualRoot, document: document)
+                guard LibraryDirectoryFormat.verifyDirectory(
+                    at: actualRoot,
+                    expected: document,
+                    coordinated: false
+                ) else {
+                    outcome = .failure("Could not verify written per-group library.")
+                    return
+                }
+                if let existingSnippetsURL, fm.fileExists(atPath: existingSnippetsURL.path) {
+                    try fm.removeItem(at: existingSnippetsURL)
+                }
+                if case .sha(let compositeHex) = writeResult.compositeDigest {
+                    self.noteOwnLibraryDigest(compositeHex, at: actualRoot)
+                }
+                outcome = .success(backupURL: backupURL)
+            } catch {
+                DevTypeLog.store.error(
+                    "[Store] Failed to write per-group library for relocation \(DevTypeLog.errorMetadata(error), privacy: .public)"
+                )
+                outcome = .failure(error.localizedDescription)
+            }
+        }
+        if let coordinationError {
+            return .failure(coordinationError.localizedDescription)
+        }
+        return outcome
+    }
+
+    private static func removePerGroupLayoutFiles(in root: URL) {
+        try? removePerGroupLayoutFilesThrowing(in: root)
+    }
+
+    /// Retires the per-group files after `snippets.json` was written and verified. `manifest.json`
+    /// leaves first, in one rename into a hidden aside folder: from that instant
+    /// `LibraryLocation.packageLayout` reads the package as single-file, so a crash part-way
+    /// leaves a complete `snippets.json` in charge rather than a half-deleted `groups/`.
+    /// Nothing is deleted until everything has moved.
+    static func removePerGroupLayoutFilesThrowing(in root: URL) throws {
+        let fm = FileManager.default
+        let paths = [
+            LibraryDirectoryFormat.manifestURL(in: root),
+            LibraryDirectoryFormat.secretsURL(in: root),
+            LibraryDirectoryFormat.groupsDirectoryURL(in: root)
+        ].filter { fm.fileExists(atPath: $0.path) }
+        guard !paths.isEmpty else { return }
+        let aside = root.appendingPathComponent(".devtype-layout-aside-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: aside, withIntermediateDirectories: false)
+        for url in paths {
+            try fm.moveItem(at: url, to: aside.appendingPathComponent(url.lastPathComponent))
+        }
+        try fm.removeItem(at: aside)
     }
 
     /// Commits a verified location switch while `rmwLock` is held and returns listener
@@ -938,11 +1422,13 @@ extension SnippetStore {
         backupURL: URL?,
         message: String?,
         imageStore: ImageAttachmentStore,
+        richTextStore: RichTextDocumentStore = .shared,
         imageMigration: ImageAttachmentStore.ImageMigrationResult?,
         migratePackageSidecars: Bool
     ) -> (RelocationResult, (() -> Void)?) {
         watcher?.stop()
         let previousFile = fileURL
+        let previousPackageURL = libraryLocation.packageURL
         libraryLocation = location.libraryLocation
         expectsExistingLibrary = location.expectsExistingLibrary
         // The hold follows the library. The load below then decides it: DevType's own Save As /
@@ -970,9 +1456,14 @@ extension SnippetStore {
         let groupListenersCopy = groupListeners
         lock.unlock()
 
-        // §3.7: images were already staged before commit (or live beside the linked library).
-        // Switch the active image directory without duplicating the migration pass.
+        // §3.7: images and RTFD packages were already staged before commit (or live beside the linked library).
+        // Switch the active directories without duplicating the migration pass.
         imageStore.adoptLibraryLocation(libraryLocation, migratingFrom: nil, migrate: false)
+        richTextStore.adoptLibraryLocation(libraryLocation, migratingFrom: nil, migrate: false)
+        if let previousPackageURL,
+           previousPackageURL.standardizedFileURL != libraryLocation.packageURL?.standardizedFileURL {
+            SecretSyncVault.lock(packageURL: previousPackageURL)
+        }
         // Only a `.devtype` package carries the mute list, preferences, and delivery rules. Any other
         // target (a loose synced `.json`, a per-group directory, or the local default) leaves them in
         // Application Support.
@@ -985,8 +1476,17 @@ extension SnippetStore {
             preferencesStore.releaseLibraryPackage()
             injectionPolicyStore.releaseLibraryPackage()
         }
+        let hasLockedSecretSyncVault: Bool
+        if let newPackageURL = libraryLocation.packageURL,
+           SecretSyncVault.hasSyncVault(in: newPackageURL),
+           !SecretSyncVault.isUnlocked(for: newPackageURL) {
+            hasLockedSecretSyncVault = true
+        } else {
+            hasLockedSecretSyncVault = false
+        }
         if libraryLocation.packageURL != nil, trustworthy, hardFailure() == nil {
             imageStore.prefetchReferencedImages(in: groups)
+            richTextStore.prefetchReferencedPackages(in: groups)
         }
 
         watcher = watcherFactory(fileURL)
@@ -1003,7 +1503,8 @@ extension SnippetStore {
             message: message,
             activeLocation: fileURL,
             failureKind: nil,
-            imageMigration: imageMigration
+            imageMigration: imageMigration,
+            hasLockedSecretSyncVault: hasLockedSecretSyncVault
         )
         return (result, notify)
     }

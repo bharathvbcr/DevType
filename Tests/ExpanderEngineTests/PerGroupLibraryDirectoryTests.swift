@@ -478,11 +478,16 @@ final class PerGroupLibraryDirectoryTests: XCTestCase {
         try Data("{}".utf8).write(to: LibraryDirectoryFormat.manifestURL(in: laidOut))
         XCTAssertTrue(LibraryDirectoryFormat.isDirectoryLibrary(at: laidOut))
 
+        let emptyPackage = root.appendingPathComponent("EmptyLibrary.devtype", isDirectory: true)
+        try fm.createDirectory(at: emptyPackage, withIntermediateDirectories: true)
+        XCTAssertFalse(LibraryDirectoryFormat.isDirectoryLibrary(at: emptyPackage),
+                       "An empty .devtype package defaults to monolithic snippets.json")
+
         let package = root.appendingPathComponent("Library.devtype", isDirectory: true)
         try fm.createDirectory(at: package, withIntermediateDirectories: true)
         try Data("{}".utf8).write(to: LibraryDirectoryFormat.manifestURL(in: package))
-        XCTAssertFalse(LibraryDirectoryFormat.isDirectoryLibrary(at: package),
-                       "A .devtype package is never the per-group layout")
+        XCTAssertTrue(LibraryDirectoryFormat.isDirectoryLibrary(at: package),
+                      "A .devtype package with manifest.json uses the per-group layout")
 
         let unrelated = root.appendingPathComponent("Unrelated", isDirectory: true)
         try fm.createDirectory(at: unrelated, withIntermediateDirectories: true)

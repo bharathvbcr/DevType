@@ -31,6 +31,7 @@
 "secrets.ax.vaultUnlocked" = "シークレットボールトのロックを %@ 秒間解除しました。";
 "secrets.ax.vaultLocked" = "シークレットボールトがロックされました。";
 "secrets.protection.title" = "ボールト保護";
+"secrets.protection.lockNow" = "今すぐロック";
 "secrets.protection.openPreferences" = "環境設定を開く…";
 "secrets.setup.title" = "ボールトのセットアップを完了";
 "secrets.setup.step.biometry" = "1. %@ 保護をオンにする";
@@ -118,10 +119,18 @@
 "secrets.vault.busy.authorizingExport" = "暗号化ボールトを書き出すため認証中";
 "secrets.vault.busy.authorizingRestore" = "暗号化ボールトを復元するため認証中";
 "secrets.vault.busy.authorizingReset" = "シークレットボールトをリセットするため認証中";
+"secrets.vault.busy.authorizingSyncEnable" = "暗号化シークレット同期を有効にするため認証中";
+"secrets.vault.busy.authorizingSyncUnlock" = "暗号化シークレット同期のロックを解除するため認証中";
+"secrets.vault.busy.authorizingSyncNow" = "暗号化シークレットを同期するため認証中";
+"secrets.vault.busy.authorizingSyncDisable" = "暗号化シークレット同期を無効にするため認証中";
 "secrets.vault.busy.updatingBiometry" = "シークレット保護を更新中";
 "secrets.vault.busy.exporting" = "暗号化ボールトを書き出し中";
 "secrets.vault.busy.restoring" = "暗号化ボールトを復元中";
 "secrets.vault.busy.resetting" = "シークレットボールトをリセット中";
+"secrets.vault.busy.enablingSync" = "暗号化シークレット同期を有効化中";
+"secrets.vault.busy.unlockingSync" = "暗号化シークレット同期のロックを解除中";
+"secrets.vault.busy.syncingNow" = "暗号化シークレットを同期中";
+"secrets.vault.busy.disablingSync" = "暗号化シークレット同期を無効化中";
 "secrets.vault.error.authFailed" = "パスフレーズが正しくないか、ボールトファイルが改ざんされています。ローカルボールトは変更されていません。";
 "secrets.vault.error.invalidFormat" = "このファイルは有効な DevType 暗号化ボールトではありません。";
 "secrets.vault.error.unsupportedVersion" = "このボールトは新しいバージョンの DevType で作成されました。";
@@ -316,6 +325,7 @@
 "editor.error.conflict.caseShadow" = "大文字小文字を無視すると「%@」が既存のトリガーと重なります。トリガーを変更するか、異なる正確な大文字小文字表記を使用してください。";
 "editor.error.conflict.prefixShadow" = "「%@」が「%@」の入力完了前に実行されます。接頭辞トリガーを避けるか、単語で始まる短いトリガーで単語境界を有効にしてください。";
 "editor.transaction.imageStageFailed" = "画像を準備できませんでした。何も保存されていません。";
+"editor.transaction.rtfdStageFailed" = "リッチテキストドキュメントを保存できませんでした。何も保存されていません。";
 "editor.transaction.secretReadFailed" = "既存のキーチェーン値を読み取れなかったため、何も変更されていません。";
 "editor.transaction.secretWriteFailed" = "キーチェーン値を保存できませんでした。ライブラリは変更されていません。";
 "editor.transaction.newerSchema" = "このライブラリは新しいバージョンの DevType で作成されています。エディタは開いたままです。保存する前に DevType を更新してください。";
@@ -405,6 +415,16 @@
 "editor.propagateCase.help" = "オンにすると、トリガーを先頭だけ大文字、またはすべて大文字で入力したとき、展開結果も同じ形になります。入力欄の値とクリップボードのテキストは元の大文字小文字のままです。";
 "editor.wordBoundary.help" = "オンにすると、通常の単語トリガーはスペース・記号・Return・Tab の後だけで動作します。オフにすると最後の文字を入力した瞬間に展開されます。記号で始まるトリガーは常に即座に展開されます。";
 "editor.plainText.help" = "オンにするとプレーンテキストのまま展開します。オフにすると Markdown で書式付きテキストを作成できます。";
+"editor.richText" = "リッチテキスト";
+"editor.richText.help" = "画像を含む書式付きリッチテキストを作成し、自己完結型の RTFD パッケージとして保存します。";
+"editor.richtext.bold" = "太字";
+"editor.richtext.italic" = "斜体";
+"editor.richtext.underline" = "下線";
+"editor.richtext.smaller" = "小さく";
+"editor.richtext.larger" = "大きく";
+"editor.richtext.color" = "テキストカラー";
+"editor.richtext.insertImage" = "画像を挿入";
+"editor.richtext.imageRejected" = "この画像は非対応か DevType の添付制限を超えているため挿入できませんでした。";
 "editor.markdown.bold" = "太字";
 "editor.markdown.italic" = "斜体";
 "editor.markdown.link" = "リンク";
@@ -480,11 +500,17 @@
 "library.diff.filter.accessibility" = "変更フィルター";
 "library.diff.filter.announcement.other" = "%@、%d件の変更を表示中";
 "library.diff.row.groupHeader.other" = "%@、%d件の変更";
+"library.diff.restore.selected" = "選択項目を復元";
+"library.diff.restore.selected.count" = "選択項目を復元 (%d)";
+"library.diff.selectGroup.accessibility" = "グループ %@ を選択";
+"library.diff.selectSnippet.accessibility" = "スニペット %@ を選択";
 "library.banner.details" = "詳細…";
 "library.banner.dismiss" = "閉じる";
 "export.title" = "スニペットを書き出す";
 "export.prompt" = "書き出す";
 "export.format" = "フォーマット";
+"export.includeSyncVault" = "暗号化されたシークレットボールト (secrets.syncvault) を含める";
+"export.includeSyncVault.help" = "デフォルトで含まれ、同期パスフレーズで暗号化されたままです。この書き出しから除外するにはチェックを外してください。";
 "export.package" = "DevType パッケージ (.devtype)";
 "export.package.file" = "DevTypeLibrary.devtype";
 "export.packageZip" = "DevType パッケージアーカイブ (.devtype.zip)";
@@ -505,6 +531,7 @@
 "export.failed.space" = "%@ を保存する空き容量がありません。空き容量を増やすか、別の場所を選択してください。";
 "export.failed.encoding" = "%@ を準備できませんでした。別の書き出し形式を選択して再試行してください。";
 "export.failed.imageUnavailable" = "添付画像が見つからないか利用できないため、%@ を準備できませんでした。";
+"export.failed.richTextUnavailable" = "リッチテキスト文書が見つからないか利用できないため、%@ を準備できませんでした。";
 "export.failed.generic" = "%@ の書き出しを完了できませんでした。選択した場所を確認して再試行してください。";
 "export.done.title" = "書き出し完了";
 "export.done.body" = "%d 件のスニペットを %@ 形式で保存しました。";
@@ -673,10 +700,11 @@
 "import.diagnostic.reason.scriptImportedLiterally" = "ダウングレード: スクリプトを文字列として取り込み";
 "import.diagnostic.reason.markdownImportedLiterally" = "ダウングレード: Markdown をプレーンテキストへ";
 "import.diagnostic.reason.uppercaseStyleNotAdapted" = "ダウングレード: デフォルトの大文字・小文字形式";
-"import.diagnostic.reason.inlineKeyMacro" = "ダウングレード: 本文中のキーマクロ（末尾のみ対応）";
+"import.diagnostic.reason.inlineKeyMacro" = "ダウングレード: 本文中のキーマクロ（略語入力時のみ実行。インライン検索とパレットでは拒否）";
 "import.diagnostic.reason.unsupportedKeyMacro" = "ダウングレード: 未対応のキーマクロ";
 "import.diagnostic.reason.externalImageCleared" = "ダウングレード: 外部画像参照を削除";
 "import.diagnostic.reason.dynamicPlaceholderNotAdapted" = "ダウングレード: 動的プレースホルダを文字列として取り込み";
+"import.diagnostic.reason.triggerAliasesDropped" = "ダウングレード: 余分なトリガーの表記を取り込まず";
 "import.diagnostic.reason.formTranslated" = "変換済み: フォーム入力";
 "import.diagnostic.reason.variableTranslated" = "変換済み: 組み込み変数";
 "import.diagnostic.reason.matchReferenceTranslated" = "変換済み: ネストされたスニペット";
@@ -815,6 +843,7 @@
 "manager.sidebar.section.tags" = "タグ";
 "manager.sidebar.pinned" = "ピン留め";
 "manager.group.addSubgroup" = "新規サブグループ…";
+"manager.snippet.listen" = "読み上げ";
 "manager.snippet.pin" = "ピン留め";
 "manager.snippet.unpin" = "ピン留めを解除";
 "manager.undo.pin" = "スニペットをピン留め";
@@ -868,3 +897,15 @@
 "inspector.error.scriptRequiresAdvanced" = "シェルおよびスクリプトマクロは詳細エディタで作成・承認してください。";
 "inspector.error.fillInRequiresAdvanced" = "入力フィールドマクロは詳細エディタで作成してください。";
 "inspector.error.parameterizedRequiresAdvanced" = "パラメータ付きトリガーのプレースホルダは詳細エディタで設定してください。";
+"inspector.save.tooltip" = "インライン編集を保存 (⌘S)";
+"inspector.revert.tooltip" = "未保存の編集を元に戻す (Esc)";
+"inspector.toggle.docked.tooltip" = "インスペクタサイドバーを切り替え (⌥⌘I)";
+"inspector.toggle.popover.tooltip" = "インスペクタポップオーバーを切り替え (⌥⌘I)";
+
+/* Trigger Aliases */
+"editor.aliases.add.placeholder" = "エイリアスを追加…";
+"editor.aliases.chip.help" = "このスニペットのトリガーエイリアスです。クリックすると削除されます。";
+"editor.error.tooManyAliases" = "1 つのスニペットに設定できるトリガーエイリアスは最大 %d 個です。";
+"ax.editor.aliases" = "トリガーエイリアス";
+"ax.announce.editor.aliasRejected" = "空でないトリガーエイリアスを入力してください。";
+"ax.announce.editor.aliasRemoved" = "トリガーエイリアス「%@」を削除しました。";

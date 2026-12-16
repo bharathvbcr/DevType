@@ -19,8 +19,19 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
 
     private let requireBiometrySwitch = NSSwitch()
     var requireBiometrySwitchForTesting: NSSwitch { requireBiometrySwitch }
+    var secretSyncVaultSwitchForTesting: NSSwitch { secretSyncVaultSwitch }
     var vaultCoordinatorForTesting: SecretVaultOperationCoordinator { vaultCoordinator }
+    var vaultOperationSpinnerForTesting: NSProgressIndicator { vaultOperationSpinner }
+    var isVaultOperationSpinnerActiveForTesting: Bool { !vaultOperationSpinner.isHidden }
     private let secretSyncVaultSwitch = NSSwitch()
+    private let vaultOperationSpinner = NSProgressIndicator()
+    private let vaultOperationStatusLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .micro,
+        color: DevTypeTheme.textSecondary,
+        wrapping: true
+    )
+    private let vaultBusyRow = NSStackView()
     private let scriptMacrosEnabledSwitch = NSSwitch()
     private let scriptMacrosBiometrySwitch = NSSwitch()
     private let scriptMacrosTimeoutPopup = DevTypeTheme.makePopUpButton()
@@ -29,6 +40,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     /// Only meaningful while the library lives somewhere the user chose; disabled otherwise.
     private var libraryStopSyncButton: CapsuleButton?
     private var libraryMigratePackageButton: CapsuleButton?
+    private var libraryConvertLayoutButton: CapsuleButton?
     private(set) var secretSyncVaultUnlockButton: CapsuleButton?
     private let secretSyncVaultNoteLabel = DevTypeTheme.makeLabel(
         "",
@@ -40,6 +52,9 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     private var resolveConflictsButton: CapsuleButton?
     private var activeRelocationToken: SnippetStore.RelocationCancellationToken?
     private var relocationProgressSheet: RelocationProgressSheet?
+    #if DEBUG
+    var relocationSecretSyncUnlockHandlerForTesting: ((URL) -> Void)?
+    #endif
     private let libraryPathLabel = DevTypeTheme.makeLabel(
         "",
         style: .micro, family: .monospaced,
@@ -80,10 +95,11 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
             self?.refreshRestoreButtonState()
         }
         // The coordinator is shared with the status menu and the Secrets window: while any of
-        // them has an authentication prompt up, this switch must not offer a second one.
+        // them has a vault operation or authentication prompt in flight, Preferences disables
+        // all secret vault controls and animates its inline busy indicator.
         vaultStateObserverToken = self.vaultCoordinator.addStateObserver { [weak self] state in
             guard let self, self.isViewLoaded else { return }
-            self.requireBiometrySwitch.isEnabled = self.biometricGate.availability().canGate && state == .idle
+            self.applyVaultOperationState(state)
         }
     }
 
@@ -163,6 +179,15 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         )
         migratePackageButton.isHidden = true
         libraryMigratePackageButton = migratePackageButton
+        let convertLayoutButton = CapsuleButton(
+            title: loc.s("prefs.snippets.library.convertToPerGroup"),
+            symbol: "square.grid.2x2",
+            style: .secondary,
+            target: self,
+            action: #selector(libraryConvertLayoutClicked)
+        )
+        convertLayoutButton.isHidden = true
+        libraryConvertLayoutButton = convertLayoutButton
         let locationButtons = NSStackView(views: [
             CapsuleButton(
                 title: loc.s("prefs.snippets.library.move"),
@@ -179,6 +204,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
                 action: #selector(libraryLinkClicked)
             ),
             migratePackageButton,
+            convertLayoutButton,
             libraryStopSyncButton!
         ])
         locationButtons.orientation = .horizontal
@@ -307,10 +333,32 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         unlockButton.isHidden = true
         secretSyncVaultUnlockButton = unlockButton
 
-        stackInCard(card, views: [row, note, scope, syncRow, secretSyncVaultNoteLabel, unlockButton])
+        vaultOperationSpinner.style = .spinning
+        vaultOperationSpinner.controlSize = .small
+        vaultOperationSpinner.isDisplayedWhenStopped = false
+        vaultOperationSpinner.translatesAutoresizingMaskIntoConstraints = false
+        vaultOperationSpinner.isHidden = true
+        vaultOperationSpinner.setAccessibilityLabel(
+            SecretVaultOperationCoordinator.State.idle.accessibilityStatus.spinnerLabel(loc: loc)
+        )
+
+        vaultOperationStatusLabel.translatesAutoresizingMaskIntoConstraints = false
+        vaultBusyRow.orientation = .horizontal
+        vaultBusyRow.alignment = .centerY
+        vaultBusyRow.spacing = 6
+        vaultBusyRow.translatesAutoresizingMaskIntoConstraints = false
+        vaultBusyRow.addArrangedSubview(vaultOperationSpinner)
+        vaultBusyRow.addArrangedSubview(vaultOperationStatusLabel)
+        vaultBusyRow.isHidden = true
+
+        stackInCard(
+            card,
+            views: [row, note, scope, syncRow, secretSyncVaultNoteLabel, unlockButton, vaultBusyRow]
+        )
         stack.addArrangedSubview(card)
         pinWidth(of: [card], to: stack)
         refreshSecretSyncControls()
+        applyVaultOperationState(vaultCoordinator.state)
     }
 
     func refreshSecretsCard() {
@@ -321,20 +369,51 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         refreshSecretSyncControls()
     }
 
+    private func applyVaultOperationState(_ state: SecretVaultOperationCoordinator.State) {
+        let busy = state != .idle
+        let spinnerLabel = state.accessibilityStatus.spinnerLabel(loc: loc)
+        vaultOperationSpinner.setAccessibilityLabel(spinnerLabel)
+        vaultOperationSpinner.isHidden = !busy
+        vaultOperationSpinner.dtBindIndeterminateProgress(isRunning: busy)
+        vaultOperationStatusLabel.stringValue = busy ? spinnerLabel : ""
+        vaultBusyRow.isHidden = !busy
+
+        if busy, let window = view.window {
+            let disablingControls: [NSView] = [
+                requireBiometrySwitch,
+                secretSyncVaultSwitch,
+                secretSyncVaultUnlockButton
+            ].compactMap { $0 }
+            if let responder = window.firstResponder as? NSView,
+               disablingControls.contains(where: { responder === $0 || responder.isDescendant(of: $0) }) {
+                _ = window.makeFirstResponder(nil)
+            }
+        }
+
+        let availability = biometricGate.availability()
+        requireBiometrySwitch.isEnabled = availability.canGate && !busy
+        let hasPackage = store.activePackageURL != nil
+        secretSyncVaultSwitch.isEnabled = hasPackage && availability.canGate && !busy
+        secretSyncVaultUnlockButton?.isEnabled = !busy
+    }
+
     private func refreshSecretSyncControls() {
-        let availability = BiometricGate.shared.availability()
+        let availability = biometricGate.availability()
+        let busy = vaultCoordinator.isBusy
         guard let packageURL = store.activePackageURL else {
             secretSyncVaultSwitch.state = .off
             secretSyncVaultSwitch.isEnabled = false
             secretSyncVaultUnlockButton?.isHidden = true
+            secretSyncVaultUnlockButton?.isEnabled = false
             secretSyncVaultNoteLabel.stringValue = loc.s("secrets.syncVault.note.requiresPackage")
             return
         }
         let hasVault = SecretSyncVault.hasSyncVault(in: packageURL)
         let isUnlocked = SecretSyncVault.isUnlocked(for: packageURL)
         secretSyncVaultSwitch.state = hasVault ? .on : .off
-        secretSyncVaultSwitch.isEnabled = availability.canGate
+        secretSyncVaultSwitch.isEnabled = availability.canGate && !busy
         secretSyncVaultUnlockButton?.isHidden = !hasVault
+        secretSyncVaultUnlockButton?.isEnabled = !busy
         if !hasVault {
             secretSyncVaultNoteLabel.stringValue = loc.s("secrets.syncVault.note.off")
         } else if isUnlocked {
@@ -349,52 +428,54 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     }
 
     @objc private func secretSyncVaultToggled() {
-        guard let packageURL = store.activePackageURL else {
+        guard !vaultCoordinator.isBusy, let packageURL = store.activePackageURL else {
             refreshSecretSyncControls()
             return
         }
+        let started: Bool
         if secretSyncVaultSwitch.state == .on {
-            SecretSyncVaultFlow.beginEnableOrUnlock(
+            started = vaultCoordinator.beginSyncEnableOrUnlock(
                 in: packageURL,
-                from: view.window,
-                store: store,
-                loc: loc
+                from: view.window
             ) { [weak self] in
                 self?.refreshSecretSyncControls()
             }
         } else {
-            SecretSyncVaultFlow.beginDisable(
+            started = vaultCoordinator.beginSyncDisable(
                 in: packageURL,
-                from: view.window,
-                loc: loc
+                from: view.window
             ) { [weak self] in
                 self?.refreshSecretSyncControls()
             }
+        }
+        if !started {
+            refreshSecretSyncControls()
         }
     }
 
     @objc private func secretSyncVaultUnlockClicked() {
-        guard let packageURL = store.activePackageURL else { return }
-        if SecretSyncVault.isUnlocked(for: packageURL) {
-            secretSyncVaultUnlockButton?.isEnabled = false
-            SecretSyncVaultFlow.beginSyncNow(
-                in: packageURL,
-                from: view.window,
-                store: store,
-                loc: loc
-            ) { [weak self] in
-                self?.secretSyncVaultUnlockButton?.isEnabled = true
-                self?.refreshSecretSyncControls()
-            }
+        guard !vaultCoordinator.isBusy, let packageURL = store.activePackageURL else {
+            refreshSecretSyncControls()
             return
         }
-        SecretSyncVaultFlow.beginEnableOrUnlock(
-            in: packageURL,
-            from: view.window,
-            store: store,
-            loc: loc
-        ) { [weak self] in
-            self?.refreshSecretSyncControls()
+        let started: Bool
+        if SecretSyncVault.isUnlocked(for: packageURL) {
+            started = vaultCoordinator.beginSyncNow(
+                in: packageURL,
+                from: view.window
+            ) { [weak self] in
+                self?.refreshSecretSyncControls()
+            }
+        } else {
+            started = vaultCoordinator.beginSyncEnableOrUnlock(
+                in: packageURL,
+                from: view.window
+            ) { [weak self] in
+                self?.refreshSecretSyncControls()
+            }
+        }
+        if !started {
+            refreshSecretSyncControls()
         }
     }
 
@@ -411,7 +492,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
             // failed or declined has to spring back rather than sit there claiming the gate is
             // off while every read still prompts.
             self.requireBiometrySwitch.state = result.inForce ? .on : .off
-            self.requireBiometrySwitch.isEnabled = self.biometricGate.availability().canGate
+            self.requireBiometrySwitch.isEnabled = self.biometricGate.availability().canGate && !self.vaultCoordinator.isBusy
             self.notificationCenter.post(name: .devTypePreferencesChanged, object: nil)
         }
     }
@@ -524,6 +605,18 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
             .isEmpty == false
         libraryStopSyncButton?.isEnabled = isCustom
         libraryMigratePackageButton?.isHidden = !store.isUsingLegacyLooseSyncLocation
+        if store.activePackageURL != nil {
+            libraryConvertLayoutButton?.isHidden = false
+            if store.activeLibraryLocation.isPerGroupPackage {
+                libraryConvertLayoutButton?.title = loc.s("prefs.snippets.library.convertToSingleFile")
+                libraryConvertLayoutButton?.setSymbol("doc.text")
+            } else {
+                libraryConvertLayoutButton?.title = loc.s("prefs.snippets.library.convertToPerGroup")
+                libraryConvertLayoutButton?.setSymbol("square.grid.2x2")
+            }
+        } else {
+            libraryConvertLayoutButton?.isHidden = true
+        }
         refreshSecretSyncControls()
     }
 
@@ -539,11 +632,44 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         panel.title = loc.s("prefs.snippets.library.move")
         panel.message = loc.s("prefs.snippets.library.move.message")
         panel.prompt = loc.s("prefs.snippets.library.move")
+
+        let layoutLabel = DevTypeTheme.makeLabel(
+            loc.s("prefs.snippets.library.layout.label"),
+            style: .footnote,
+            weight: .medium,
+            color: .labelColor
+        )
+        let layoutPopup = DevTypeTheme.makePopUpButton(frame: NSRect(x: 0, y: 0, width: 240, height: 25))
+        layoutPopup.addItem(withTitle: loc.s("prefs.snippets.library.layout.singleFile"))
+        layoutPopup.lastItem?.tag = 0
+        layoutPopup.addItem(withTitle: loc.s("prefs.snippets.library.layout.perGroup"))
+        layoutPopup.lastItem?.tag = 1
+        layoutPopup.selectItem(withTag: store.activeLibraryLocation.isPerGroupPackage ? 1 : 0)
+        layoutPopup.setAccessibilityLabel(loc.s("prefs.snippets.library.layout.label"))
+
+        layoutLabel.translatesAutoresizingMaskIntoConstraints = false
+        layoutPopup.translatesAutoresizingMaskIntoConstraints = false
+        let accessory = NSView(frame: NSRect(x: 0, y: 0, width: 420, height: 44))
+        accessory.addSubview(layoutLabel)
+        accessory.addSubview(layoutPopup)
+        NSLayoutConstraint.activate([
+            layoutLabel.leadingAnchor.constraint(equalTo: accessory.leadingAnchor, constant: 16),
+            layoutLabel.centerYAnchor.constraint(equalTo: accessory.centerYAnchor),
+            layoutPopup.leadingAnchor.constraint(equalTo: layoutLabel.trailingAnchor, constant: 10),
+            layoutPopup.centerYAnchor.constraint(equalTo: accessory.centerYAnchor),
+            layoutPopup.trailingAnchor.constraint(lessThanOrEqualTo: accessory.trailingAnchor, constant: -16)
+        ])
+        panel.accessoryView = accessory
+
         presentLibraryPanel(panel) { [weak self] url in
             guard let self else { return }
+            let selectedLayout: LibraryLocation.PackageLayout = layoutPopup.selectedTag() == 1
+                ? .perGroup
+                : .monolithicFile
             self.runAsyncRelocation { token, progress, completion in
                 SnippetStore.shared.saveSnippetsAsAsync(
                     toDirectory: url,
+                    layout: selectedLayout,
                     cancellation: token,
                     progress: progress,
                     completion: completion
@@ -591,6 +717,46 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
             guard let self else { return }
             self.runAsyncRelocation { token, progress, completion in
                 SnippetStore.shared.migrateLegacySyncFolderToPackageAsync(
+                    cancellation: token,
+                    progress: progress,
+                    completion: completion
+                )
+            }
+        }
+    }
+
+    @objc private func libraryConvertLayoutClicked() {
+        guard store.activePackageURL != nil else { return }
+        let targetLayout: LibraryLocation.PackageLayout = store.activeLibraryLocation.isPerGroupPackage
+            ? .monolithicFile
+            : .perGroup
+        let title: String
+        let message: String
+        let confirmTitle: String
+        let style: NSAlert.Style
+        switch targetLayout {
+        case .perGroup:
+            title = loc.s("prefs.snippets.library.convertToPerGroup.title")
+            message = loc.s("prefs.snippets.library.convertToPerGroup.message")
+            confirmTitle = loc.s("prefs.snippets.library.convertToPerGroup.confirm")
+            style = .warning
+        case .monolithicFile:
+            title = loc.s("prefs.snippets.library.convertToSingleFile.title")
+            message = loc.s("prefs.snippets.library.convertToSingleFile.message")
+            confirmTitle = loc.s("prefs.snippets.library.convertToSingleFile.confirm")
+            style = .informational
+        }
+        DevTypeAlert.confirm(
+            title: title,
+            message: message,
+            confirmTitle: confirmTitle,
+            style: style,
+            window: view.window
+        ) { [weak self] in
+            guard let self else { return }
+            self.runAsyncRelocation { token, progress, completion in
+                SnippetStore.shared.convertPackageLayoutAsync(
+                    to: targetLayout,
                     cancellation: token,
                     progress: progress,
                     completion: completion
@@ -689,7 +855,7 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
 
     /// Always names the backup on success: a relocation the user cannot undo by hand is one
     /// they have to trust blindly, and the store already wrote the copy that makes it undoable.
-    private func reportRelocation(_ result: SnippetStore.RelocationResult) {
+    internal func reportRelocation(_ result: SnippetStore.RelocationResult) {
         refreshLibraryLocation()
         LibraryHealthMonitor.shared.refresh()
         NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
@@ -707,6 +873,25 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
             // with no local backup, for one.
             if let note = result.message {
                 message += "\n\n" + note
+            }
+            if result.hasLockedSecretSyncVault,
+               let packageURL = LibraryPackage.packageURL(forLibraryFile: result.activeLocation)
+                ?? store.activePackageURL {
+                message += "\n\n" + loc.s("prefs.snippets.library.done.secretSyncVaultLocked")
+                DevTypeAlert.present(
+                    title: loc.s("prefs.snippets.library.done.title"),
+                    message: message,
+                    style: .informational,
+                    buttons: [
+                        loc.s("secrets.syncVault.unlockButton"),
+                        loc.s("common.notNow")
+                    ],
+                    window: view.window
+                ) { [weak self] index in
+                    guard index == 0, let self else { return }
+                    self.launchRelocationSecretSyncUnlock(in: packageURL)
+                }
+                return
             }
             DevTypeAlert.info(
                 title: loc.s("prefs.snippets.library.done.title"),
@@ -730,6 +915,46 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
             message: localizedFailureMessage(for: result),
             window: view.window
         )
+    }
+
+    /// The "Library Restored" alert body: when, how many secrets were left out because their
+    /// values are gone, and where the pre-restore copy of the replaced library went.
+    static func restoreCompletionMessage(
+        date: String,
+        result: SnippetStore.RestoreResult,
+        loc: LocalizationManager = .shared
+    ) -> String {
+        var message = loc.s("prefs.snippets.restore.done.body", date)
+        if result.omittedMissingSecretCount > 0 {
+            message += "\n\n" + loc.s("prefs.snippets.restore.done.omittedSecrets", result.omittedMissingSecretCount)
+        }
+        if result.introducedTriggerConflictCount > 0 {
+            message += "\n\n" + loc.s("prefs.snippets.restore.done.newConflicts", result.introducedTriggerConflictCount)
+        }
+        if let preRestore = result.preRestoreBackupURL {
+            message += "\n\n" + loc.s("prefs.snippets.library.done.backup", preRestore.path)
+        }
+        return message
+    }
+
+    private func launchRelocationSecretSyncUnlock(in packageURL: URL) {
+        #if DEBUG
+        if let handler = relocationSecretSyncUnlockHandlerForTesting {
+            handler(packageURL)
+            return
+        }
+        #endif
+        // Route through the shared coordinator so the relocation prompt obeys the same
+        // single-flight as the Preferences toggle, the status menu and the Secrets window.
+        let started = vaultCoordinator.beginSyncEnableOrUnlock(
+            in: packageURL,
+            from: view.window
+        ) { [weak self] in
+            self?.refreshSecretSyncControls()
+        }
+        if !started {
+            refreshSecretSyncControls()
+        }
     }
 
     private func localizedFailureMessage(for result: SnippetStore.RelocationResult) -> String {
@@ -872,8 +1097,15 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
                         mode: .backupRestore(backup: backup),
                         diff: diff
                     ) { [weak self] action in
-                        guard let self, action == .restore else { return }
-                        self.restore(backup, store: store)
+                        guard let self else { return }
+                        switch action {
+                        case .restore:
+                            self.restore(backup, store: store)
+                        case .restoreSelected(let snippetIDs):
+                            self.restoreSelected(backup, snippetIDs: snippetIDs, store: store)
+                        case .keepLocal, .keepRemote, .merge, .cancel:
+                            return
+                        }
                     }
                 case .failure(let error):
                     DevTypeAlert.warn(
@@ -889,6 +1121,16 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
     private func restore(_ backup: SnippetStore.LibraryBackup, store: SnippetStore) {
         performBackupRestore(backup) {
             store.restoreLibrary(fromBackup: backup.url)
+        }
+    }
+
+    private func restoreSelected(
+        _ backup: SnippetStore.LibraryBackup,
+        snippetIDs: Set<UUID>,
+        store: SnippetStore
+    ) {
+        performBackupRestore(backup) {
+            store.restoreSnippets(fromBackup: backup.url, snippetIDs: snippetIDs)
         }
     }
 
@@ -940,13 +1182,9 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
                         return
                     }
                     let date = DateFormatter.localizedString(from: backup.createdAt, dateStyle: .medium, timeStyle: .medium)
-                    var message = self.loc.s("prefs.snippets.restore.done.body", date)
-                    if let preRestore = result.preRestoreBackupURL {
-                        message += "\n\n" + self.loc.s("prefs.snippets.library.done.backup", preRestore.path)
-                    }
                     DevTypeAlert.info(
                         title: self.loc.s("prefs.snippets.restore.done.title"),
-                        message: message,
+                        message: Self.restoreCompletionMessage(date: date, result: result, loc: self.loc),
                         window: self.view.window
                     )
                 }

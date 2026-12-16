@@ -175,6 +175,15 @@ public struct SnippetSearchIndex {
     /// 100 KB snippet should not cost 100 KB of folding on every library change.
     public static let maxIndexedBodyCharacters = 2_000
 
+    struct TriggerVariant {
+        let effectiveTrigger: String
+        let trigger: FoldedText
+        /// Trigger with leading sigils (`:`, `~`, `;`) removed, so `sig` finds `:sig`.
+        let bareTrigger: FoldedText
+        /// Offset of `bareTrigger` inside the original trigger, for highlight mapping.
+        let bareTriggerOffset: Int
+    }
+
     struct Entry {
         let snippet: SnippetModel
         let groupID: UUID
@@ -187,6 +196,9 @@ public struct SnippetSearchIndex {
         let bareTrigger: FoldedText
         /// Offset of `bareTrigger` inside the original trigger, for highlight mapping.
         let bareTriggerOffset: Int
+        /// All effective triggers for this snippet (primary first, followed by aliases), folded
+        /// onto this single entry so Quick Search returns at most one hit per snippet UUID.
+        let triggerVariants: [TriggerVariant]
         let title: FoldedText
         let group: FoldedText
         /// Folded `SnippetModel.tags`. Both interchange formats DevType speaks call these
@@ -331,9 +343,12 @@ public enum SnippetSearch {
             for snippet in group.snippets {
                 if !includeDisabled && !(snippet.enabled && group.enabled) { continue }
 
-                let trigger = tree.effectiveTrigger(for: snippet, in: group.id)
-                let sigilCount = leadingSigilCount(of: trigger)
-                let bare = String(trigger.dropFirst(sigilCount))
+                let resolvedTriggers = tree.effectiveTriggers(for: snippet, in: group.id)
+                let effectiveList = resolvedTriggers.isEmpty
+                    ? [tree.effectiveTrigger(for: snippet, in: group.id)]
+                    : resolvedTriggers
+                let variants = effectiveList.map { makeTriggerVariant($0, locale: locale) }
+                let primary = variants[0]
                 let title = snippet.displayTitle
                 let titleFolded = FoldedText.fold(title, locale: locale)
                 let wordStarts = wordStartIndices(in: titleFolded.characters)
@@ -344,10 +359,11 @@ public enum SnippetSearch {
                     groupID: group.id,
                     groupName: group.name,
                     groupEnabled: group.enabled,
-                    effectiveTrigger: trigger,
-                    trigger: FoldedText.fold(trigger, locale: locale),
-                    bareTrigger: FoldedText.fold(bare, locale: locale),
-                    bareTriggerOffset: sigilCount,
+                    effectiveTrigger: primary.effectiveTrigger,
+                    trigger: primary.trigger,
+                    bareTrigger: primary.bareTrigger,
+                    bareTriggerOffset: primary.bareTriggerOffset,
+                    triggerVariants: variants,
                     title: titleFolded,
                     group: groupFolded,
                     tags: snippet.tags.map { FoldedText.fold($0, locale: locale) },
@@ -693,7 +709,7 @@ public enum SnippetSearch {
                 groupName: entry.groupName,
                 score: evaluation.score,
                 highlights: evaluation.highlights,
-                effectiveTrigger: entry.effectiveTrigger
+                effectiveTrigger: evaluation.matchedTrigger ?? entry.effectiveTrigger
             ))
         }
         if let candidates {
@@ -806,23 +822,39 @@ public enum SnippetSearch {
         String(body.prefix(SnippetSearchIndex.maxIndexedBodyCharacters))
     }
 
+    private static func makeTriggerVariant(
+        _ trigger: String,
+        locale: Locale?
+    ) -> SnippetSearchIndex.TriggerVariant {
+        let sigilCount = leadingSigilCount(of: trigger)
+        let bare = String(trigger.dropFirst(sigilCount))
+        return SnippetSearchIndex.TriggerVariant(
+            effectiveTrigger: trigger,
+            trigger: FoldedText.fold(trigger, locale: locale),
+            bareTrigger: FoldedText.fold(bare, locale: locale),
+            bareTriggerOffset: sigilCount
+        )
+    }
+
     /// Legacy single-snippet scorer, kept as a shim. Returns `nil` when the snippet does not
     /// match at all.
     public static func score(snippet: SnippetModel, needle: String, groupName: String = "", groupEnabled: Bool = true) -> Int? {
         guard case .success(let terms) = tokenize(needle) else { return nil }
         guard !terms.isEmpty else { return nil }
+        let rawTriggers = snippet.allTriggers
+        let triggerList = rawTriggers.isEmpty ? [snippet.triggerKeyword] : rawTriggers
+        let variants = triggerList.map { makeTriggerVariant($0, locale: Locale.current) }
+        let primary = variants[0]
         let entry = SnippetSearchIndex.Entry(
             snippet: snippet,
             groupID: UUID(),
             groupName: groupName,
             groupEnabled: groupEnabled,
-            effectiveTrigger: snippet.triggerKeyword,
-            trigger: FoldedText.fold(snippet.triggerKeyword, locale: Locale.current),
-            bareTrigger: FoldedText.fold(
-                String(snippet.triggerKeyword.dropFirst(leadingSigilCount(of: snippet.triggerKeyword))),
-                locale: Locale.current
-            ),
-            bareTriggerOffset: leadingSigilCount(of: snippet.triggerKeyword),
+            effectiveTrigger: primary.effectiveTrigger,
+            trigger: primary.trigger,
+            bareTrigger: primary.bareTrigger,
+            bareTriggerOffset: primary.bareTriggerOffset,
+            triggerVariants: variants,
             title: FoldedText.fold(snippet.displayTitle, locale: Locale.current),
             group: FoldedText.fold(groupName, locale: Locale.current),
             tags: snippet.tags.map { FoldedText.fold($0, locale: Locale.current) },
@@ -852,6 +884,7 @@ public enum SnippetSearch {
     private struct Evaluation {
         var score: Int
         var highlights: [SearchHighlight]
+        var matchedTrigger: String?
     }
 
     /// Multi-term queries are AND: every term must match somewhere. The reported score is the
@@ -860,6 +893,8 @@ public enum SnippetSearch {
         var total = 0
         var positiveCount = 0
         var highlightsByField: [SearchField: [Range<Int>]] = [:]
+        var matchedTrigger: String?
+        var bestTriggerScore = Int.min
 
         for term in terms {
             let match = match(entry: entry, term: term)
@@ -870,14 +905,31 @@ public enum SnippetSearch {
             guard let best = match else { return nil }
             positiveCount += 1
             total += best.score
-            highlightsByField[best.field, default: []].append(contentsOf: best.ranges)
+            if best.field == .trigger {
+                let candidateTrigger = best.matchedTrigger ?? entry.effectiveTrigger
+                if matchedTrigger == nil || matchedTrigger == candidateTrigger {
+                    matchedTrigger = candidateTrigger
+                    bestTriggerScore = max(bestTriggerScore, best.score)
+                    highlightsByField[.trigger, default: []].append(contentsOf: best.ranges)
+                } else if best.score > bestTriggerScore {
+                    matchedTrigger = candidateTrigger
+                    bestTriggerScore = best.score
+                    highlightsByField[.trigger] = best.ranges
+                }
+            } else {
+                highlightsByField[best.field, default: []].append(contentsOf: best.ranges)
+            }
         }
 
         let highlights = SearchField.allCases.compactMap { field -> SearchHighlight? in
             guard let ranges = highlightsByField[field], !ranges.isEmpty else { return nil }
             return SearchHighlight(field: field, ranges: mergeRanges(ranges))
         }
-        return Evaluation(score: positiveCount == 0 ? 0 : total / positiveCount, highlights: highlights)
+        return Evaluation(
+            score: positiveCount == 0 ? 0 : total / positiveCount,
+            highlights: highlights,
+            matchedTrigger: matchedTrigger
+        )
     }
 
     private struct QueryTerm {
@@ -907,13 +959,24 @@ public enum SnippetSearch {
         }
         // Explicit filters and exclusions are literal, never fuzzy. A negative term should
         // not unexpectedly remove a row merely because its letters form a subsequence.
+        if term.field == nil || term.field == .trigger {
+            for variant in entry.triggerVariants {
+                if let range = firstOccurrence(of: term.text, in: variant.trigger.characters) {
+                    return FieldMatch(
+                        score: 1_000,
+                        field: .trigger,
+                        ranges: variant.trigger.originalRanges([range]),
+                        matchedTrigger: variant.effectiveTrigger
+                    )
+                }
+            }
+        }
         let fields: [(SearchField, FoldedText)] = [
-            (.trigger, entry.trigger), (.title, entry.title), (.group, entry.group), (.content, entry.body)
+            (.title, entry.title), (.group, entry.group), (.content, entry.body)
         ]
         for (field, text) in fields where term.field == nil || term.field == field {
             if let range = firstOccurrence(of: term.text, in: text.characters) {
-                return FieldMatch(score: field == .trigger ? 1_000 : 600, field: field,
-                                  ranges: text.originalRanges([range]))
+                return FieldMatch(score: 600, field: field, ranges: text.originalRanges([range]))
             }
         }
         if term.field == nil || term.field == .tag,
@@ -927,40 +990,80 @@ public enum SnippetSearch {
         let score: Int
         let field: SearchField
         let ranges: [Range<Int>]
+        var matchedTrigger: String?
+    }
+
+    private static func bestDirectTriggerMatch(
+        variants: [SnippetSearchIndex.TriggerVariant],
+        term: [Character]
+    ) -> FieldMatch? {
+        var best: FieldMatch?
+        for variant in variants {
+            var candidate: FieldMatch?
+            if !variant.trigger.isEmpty {
+                let haystack = variant.trigger.characters
+                if haystack == term {
+                    candidate = FieldMatch(
+                        score: 1000,
+                        field: .trigger,
+                        ranges: [0..<variant.trigger.originalCount],
+                        matchedTrigger: variant.effectiveTrigger
+                    )
+                } else if haystack.starts(with: term) {
+                    candidate = FieldMatch(
+                        score: 900,
+                        field: .trigger,
+                        ranges: variant.trigger.originalRanges([0..<term.count]),
+                        matchedTrigger: variant.effectiveTrigger
+                    )
+                }
+            }
+            if candidate == nil, !variant.bareTrigger.isEmpty {
+                let bare = variant.bareTrigger.characters
+                let offset = variant.bareTriggerOffset
+                if bare == term {
+                    candidate = FieldMatch(
+                        score: 980,
+                        field: .trigger,
+                        ranges: [offset..<(offset + variant.bareTrigger.originalCount)],
+                        matchedTrigger: variant.effectiveTrigger
+                    )
+                } else if bare.starts(with: term) {
+                    let mapped = variant.bareTrigger.originalRanges([0..<term.count])
+                    candidate = FieldMatch(
+                        score: 880,
+                        field: .trigger,
+                        ranges: shift(mapped, by: offset),
+                        matchedTrigger: variant.effectiveTrigger
+                    )
+                }
+            }
+            if candidate == nil, let range = firstOccurrence(of: term, in: variant.trigger.characters) {
+                candidate = FieldMatch(
+                    score: 700,
+                    field: .trigger,
+                    ranges: variant.trigger.originalRanges([range]),
+                    matchedTrigger: variant.effectiveTrigger
+                )
+            }
+            if let candidate {
+                if let current = best {
+                    if candidate.score > current.score {
+                        best = candidate
+                    }
+                } else {
+                    best = candidate
+                }
+                if candidate.score == 1000 { break }
+            }
+        }
+        return best
     }
 
     private static func bestMatch(entry: SnippetSearchIndex.Entry, term: [Character]) -> FieldMatch? {
-        // 1. Trigger — the strongest signal, exact-first.
-        if !entry.trigger.isEmpty {
-            let haystack = entry.trigger.characters
-            if haystack == term {
-                return FieldMatch(score: 1000, field: .trigger, ranges: [0..<entry.trigger.originalCount])
-            }
-            if haystack.starts(with: term) {
-                return FieldMatch(
-                    score: 900,
-                    field: .trigger,
-                    ranges: entry.trigger.originalRanges([0..<term.count])
-                )
-            }
-        }
-        if !entry.bareTrigger.isEmpty {
-            let bare = entry.bareTrigger.characters
-            let offset = entry.bareTriggerOffset
-            if bare == term {
-                return FieldMatch(
-                    score: 980,
-                    field: .trigger,
-                    ranges: [offset..<(offset + entry.bareTrigger.originalCount)]
-                )
-            }
-            if bare.starts(with: term) {
-                let mapped = entry.bareTrigger.originalRanges([0..<term.count])
-                return FieldMatch(score: 880, field: .trigger, ranges: shift(mapped, by: offset))
-            }
-        }
-        if let range = firstOccurrence(of: term, in: entry.trigger.characters) {
-            return FieldMatch(score: 700, field: .trigger, ranges: entry.trigger.originalRanges([range]))
+        // 1. Trigger (primary and aliases) — the strongest signal, exact-first.
+        if let triggerMatch = bestDirectTriggerMatch(variants: entry.triggerVariants, term: term) {
+            return triggerMatch
         }
 
         // 2. Title (label / name).
@@ -1005,13 +1108,27 @@ public enum SnippetSearch {
             }
         }
 
-        // 5. Fuzzy subsequence on the trigger — `sgn` finds `:signature`.
-        if let fuzzy = subsequenceMatch(term: term, in: entry.trigger.characters) {
-            return FieldMatch(
-                score: 300 + fuzzy.bonus,
-                field: .trigger,
-                ranges: entry.trigger.originalRanges(fuzzy.ranges)
-            )
+        // 5. Fuzzy subsequence on the trigger (primary and aliases) — `sgn` finds `:signature`.
+        var bestFuzzyTrigger: FieldMatch?
+        for variant in entry.triggerVariants {
+            if let fuzzy = subsequenceMatch(term: term, in: variant.trigger.characters) {
+                let candidate = FieldMatch(
+                    score: 300 + fuzzy.bonus,
+                    field: .trigger,
+                    ranges: variant.trigger.originalRanges(fuzzy.ranges),
+                    matchedTrigger: variant.effectiveTrigger
+                )
+                if let current = bestFuzzyTrigger {
+                    if candidate.score > current.score {
+                        bestFuzzyTrigger = candidate
+                    }
+                } else {
+                    bestFuzzyTrigger = candidate
+                }
+            }
+        }
+        if let bestFuzzyTrigger {
+            return bestFuzzyTrigger
         }
         if let fuzzy = subsequenceMatch(term: term, in: entry.title.characters) {
             return FieldMatch(

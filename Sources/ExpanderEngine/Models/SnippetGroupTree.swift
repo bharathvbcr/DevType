@@ -185,7 +185,25 @@ public struct SnippetGroupTree: Equatable {
         return affixes.prefix + snippet.triggerKeyword + affixes.suffix
     }
 
-    /// Returns all snippets in `groupID`'s subtree whose composed effective trigger exceeds `limit`.
+    /// Returns all effective triggers (primary + unique non-empty aliases) for `snippet` inside
+    /// `groupID` after applying composed group affixes.
+    public func effectiveTriggers(for snippet: SnippetModel, in groupID: UUID) -> [String] {
+        let rawTriggers = snippet.allTriggers
+        guard !rawTriggers.isEmpty else { return [] }
+        guard snippet.isTypedTriggerExpandable,
+              !snippet.isRegexTrigger,
+              !snippet.ignoreGroupAffixes else {
+            return rawTriggers
+        }
+        let affixes = resolvedAffixes(for: groupID)
+        guard !affixes.prefix.isEmpty || !affixes.suffix.isEmpty else {
+            return rawTriggers
+        }
+        return rawTriggers.map { affixes.prefix + $0 + affixes.suffix }
+    }
+
+    /// Returns all snippets in `groupID`'s subtree whose composed effective trigger (primary or alias)
+    /// exceeds `limit`.
     public func triggersExceedingMatchableLimit(
         inSubtreeOf groupID: UUID,
         limit: Int = AbbreviationMatcher.matchableTriggerLimit
@@ -198,8 +216,7 @@ public struct SnippetGroupTree: Equatable {
                       snippet.isTypedTriggerExpandable,
                       !snippet.isRegexTrigger,
                       !snippet.ignoreGroupAffixes else { continue }
-                let resolved = effectiveTrigger(for: snippet, in: id)
-                if resolved.count > limit {
+                for resolved in effectiveTriggers(for: snippet, in: id) where resolved.count > limit {
                     violations.append((snippet: snippet, effectiveTrigger: resolved))
                 }
             }

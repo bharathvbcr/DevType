@@ -314,6 +314,7 @@ final class ClipboardCopyUXTests: XCTestCase {
 
         ToastPanel.dismiss()
         ToastPanel.show("Routine info toast", tone: .info, preempt: false)
+        ToastPanel.dismiss()
         ToastPanel.show("Critical error toast", tone: .error, preempt: false)
         ToastPanel.show("Preemptive warning toast", tone: .warning, preempt: true)
 

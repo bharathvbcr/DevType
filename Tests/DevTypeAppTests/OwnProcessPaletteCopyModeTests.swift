@@ -98,6 +98,7 @@ final class OwnProcessPaletteCopyModeTests: XCTestCase {
             .voicePreferences,
             .createSnippet,
             .createSnippetFromClipboard,
+            .editLastExpandedSnippet,
             .toggleExpansion,
             .importLibrary,
             .exportLibrary,

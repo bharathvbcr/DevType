@@ -102,12 +102,12 @@ extension AppDelegate {
         snippet: SnippetModel,
         announcer: ExpansionAccessibilityAnnouncer? = nil
     ) {
-        let targetAnnouncer = announcer ?? expansionAnnouncer
-        if outcome.isConfirmedSuccess {
-            targetAnnouncer.announceExpansionSucceeded(snippet)
-        } else if let refusalReason = outcome.expansionRefusalReason {
-            targetAnnouncer.announceExpansionRefused(refusalReason)
-        }
+        feedbackCoordinator.handleDeliveryOutcome(
+            outcome,
+            snippet: snippet,
+            recordUsage: nil,
+            announcer: announcer ?? expansionAnnouncer
+        )
     }
 
     func expandFromSearch(
@@ -157,7 +157,7 @@ extension AppDelegate {
                 case .failure(.selectionChanged):
                     self.applyCopyResult(.failure(.selectionChanged), for: snippet)
                 case .failure(.authenticationFailed(let reason)):
-                    ToastPanel.show(
+                    self.feedbackCoordinator.presentErrorToast(
                         self.loc.s("secret.auth.failed"),
                         detail: reason,
                         symbol: "exclamationmark.lock.fill"
@@ -203,11 +203,138 @@ extension AppDelegate {
             return
         }
 
-        let renderContext = MacroRenderContext(clipboardText: clipboard ?? "")
+        searchSelectionGeneration &+= 1
+        let referencesSelection = MacroRenderer.referencesSelection(
+            snippet.replacementText,
+            lookup: lookup
+        )
+        if referencesSelection,
+           case .failure(.noFocusedElement) = selection,
+           let sourceApp {
+            // Weak-AX / AX-invisible app: Inline Search's initial AX-only read could not see
+            // a focused element. Return focus to the source app and run the brokered copy
+            // fallback before rendering and replacing.
+            sourceApp.activate()
+            retrySearchSelectionAfterFocus(
+                snippet: snippet,
+                sourceApp: sourceApp,
+                lookup: lookup
+            )
+            return
+        }
+
+        finishSearchExpansion(
+            snippet: snippet,
+            sourceApp: sourceApp,
+            lookup: lookup,
+            clipboard: clipboard,
+            referencesSelection: referencesSelection,
+            selection: selection
+        )
+    }
+
+    private func retrySearchSelectionAfterFocus(
+        snippet: SnippetModel,
+        sourceApp: NSRunningApplication,
+        lookup: @escaping (String) -> String?,
+        remainingPolls: Int = SelectionReader.sourceFocusMaxPolls
+    ) {
+        let generation = searchSelectionGeneration
+        switch SelectionReader.sourceFocusRetryDecision(
+            sourcePID: sourceApp.processIdentifier,
+            frontmostPID: frontmostPIDProvider(),
+            sourceTerminated: sourceApp.isTerminated,
+            remainingPolls: remainingPolls
+        ) {
+        case .wait(let nextRemainingPolls):
+            DispatchQueue.main.asyncAfter(
+                deadline: .now() + SelectionReader.sourceFocusPollInterval
+            ) { [weak self] in
+                guard let self, self.searchSelectionGeneration == generation else { return }
+                self.retrySearchSelectionAfterFocus(
+                    snippet: snippet,
+                    sourceApp: sourceApp,
+                    lookup: lookup,
+                    remainingPolls: nextRemainingPolls
+                )
+            }
+
+        case .read:
+            searchSelectionReader { [weak self] outcome in
+                guard let self, self.searchSelectionGeneration == generation else { return }
+                let clipboard = NSPasteboard.general.string(forType: .string)
+                self.finishSearchExpansion(
+                    snippet: snippet,
+                    sourceApp: sourceApp,
+                    lookup: lookup,
+                    clipboard: clipboard,
+                    referencesSelection: true,
+                    selection: outcome
+                )
+            }
+
+        case .fail:
+            let clipboard = NSPasteboard.general.string(forType: .string)
+            finishSearchExpansion(
+                snippet: snippet,
+                sourceApp: sourceApp,
+                lookup: lookup,
+                clipboard: clipboard,
+                referencesSelection: true,
+                selection: .failure(.noFocusedElement)
+            )
+        }
+    }
+
+    /// A concealed selection (a password field, a password manager's copy picked up by the
+    /// brokered-copy fallback) is never substituted into a selection variable: the expansion is
+    /// refused with the message the New Snippet from Selection hotkey shows. `nil` lets the
+    /// expansion proceed. Pure for tests.
+    static func searchSelectionRefusal(
+        referencesSelection: Bool,
+        selection: SelectionReader.Outcome?
+    ) -> SelectionReader.Failure? {
+        guard referencesSelection, let selection else { return nil }
+        switch selection {
+        case .selection(let result):
+            return result.clipboardPrivacyMarkers.isConcealed ? .concealedSelection : nil
+        case .failure(.concealedSelection):
+            return .concealedSelection
+        case .failure:
+            return nil
+        }
+    }
+
+    private func finishSearchExpansion(
+        snippet: SnippetModel,
+        sourceApp: NSRunningApplication?,
+        lookup: @escaping (String) -> String?,
+        clipboard: String?,
+        referencesSelection: Bool,
+        selection: SelectionReader.Outcome?
+    ) {
+        if let refusal = Self.searchSelectionRefusal(referencesSelection: referencesSelection, selection: selection) {
+            feedbackCoordinator.presentErrorToast(refusal.message(loc: loc))
+            return
+        }
+        let capturedSelection: SelectionReader.Result?
+        if case .selection(let result) = selection {
+            capturedSelection = result
+        } else {
+            capturedSelection = nil
+        }
+        let selectedText = capturedSelection?.text ?? ""
+        let replacingSelection = referencesSelection ? capturedSelection?.replacement : nil
+
+        let renderContext = MacroRenderContext(
+            clipboardText: clipboard ?? "",
+            selectedText: selectedText
+        )
         let resolved = MacroRenderer.expand(
             content: snippet.replacementText,
             lookup: lookup,
             clipboardText: clipboard,
+            selectedText: selectedText,
             context: renderContext
         )
         if resolved.needsFillIn {
@@ -217,6 +344,7 @@ extension AppDelegate {
                     fillValues: values,
                     lookup: lookup,
                     clipboardText: clipboard,
+                    selectedText: selectedText,
                     context: renderContext
                 )
             }
@@ -231,30 +359,40 @@ extension AppDelegate {
                     fillValues: values,
                     lookup: lookup,
                     clipboardText: clipboard,
+                    selectedText: selectedText,
                     context: renderContext
                 )
                 self.injectSearchExpansion(
                     snippet: snippet,
                     resolved: filled,
                     sourceApp: sourceApp,
-                    allowInitialThirdApp: true
+                    allowInitialThirdApp: true,
+                    replacingSelection: replacingSelection
                 )
             }
             return
         }
-        injectSearchExpansion(snippet: snippet, resolved: resolved, sourceApp: sourceApp)
+        injectSearchExpansion(
+            snippet: snippet,
+            resolved: resolved,
+            sourceApp: sourceApp,
+            replacingSelection: replacingSelection
+        )
     }
 
     private func injectSearchExpansion(
         snippet: SnippetModel,
         resolved: MacroExpansionResult,
         sourceApp: NSRunningApplication?,
-        allowInitialThirdApp: Bool = false
+        allowInitialThirdApp: Bool = false,
+        replacingSelection: SelectionReplacement? = nil
     ) {
         if let failure = resolved.failure {
             ToastPanel.show(failure.message, symbol: "exclamationmark.triangle.fill", preempt: true)
             return
         }
+        // Inline Search delivers through the secure clipboard paste, which never runs inline keys
+        // (the pipeline refuses them there too): say so before the source app is reactivated.
         if resolved.hasInlineKey {
             ToastPanel.show(
                 TextInjectionPipeline.inlineKeyRefusalMessage,
@@ -283,7 +421,8 @@ extension AppDelegate {
                     snapshot: snapshot,
                     isTerminal: isTerminal,
                     needsCursorHID: needsCursor,
-                    isMultiLine: resolved.text.contains(where: \.isNewline)
+                    isMultiLine: resolved.text.contains(where: \.isNewline),
+                    hasKeySegments: resolved.hasKeySegments
                 )
                 if case .refuse(let reason) = plan {
                     reportDeliveryPlanRefusal(reason: reason, path: "searchExpansionPlanRefused")
@@ -300,9 +439,11 @@ extension AppDelegate {
                     preResolvedText: resolved.text,
                     preResolvedCursorOffset: resolved.cursorOffset,
                     preResolvedLiteralRanges: resolved.literalRanges,
+                    preResolvedSegments: resolved.segments,
                     trailingKeys: resolved.trailingKeys,
                     secureClipboardPaste: true,
                     shouldContinue: shouldContinue,
+                    replacingSelection: replacingSelection,
                     completion: { [weak self] outcome in
                         suspension.release()
                         self?.handleSearchExpansionInjectOutcome(outcome, snippet: snippet)
@@ -318,14 +459,15 @@ extension AppDelegate {
         snippet: SnippetModel,
         announcer: ExpansionAccessibilityAnnouncer? = nil
     ) {
-        let targetAnnouncer = announcer ?? expansionAnnouncer
-        if outcome.isConfirmedSuccess {
-            SnippetStore.shared.incrementUsage(for: snippet.id)
-            recordRecent(snippet)
-            targetAnnouncer.announceExpansionSucceeded(snippet)
-        } else if let refusalReason = outcome.expansionRefusalReason {
-            targetAnnouncer.announceExpansionRefused(refusalReason)
-        }
+        feedbackCoordinator.handleDeliveryOutcome(
+            outcome,
+            snippet: snippet,
+            recordUsage: {
+                SnippetStore.shared.incrementUsage(for: snippet.id)
+                self.recordRecent(snippet)
+            },
+            announcer: announcer ?? expansionAnnouncer
+        )
     }
 
     private func authorizeSearchExpansionDelivery(

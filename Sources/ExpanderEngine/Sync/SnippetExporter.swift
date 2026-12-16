@@ -45,6 +45,9 @@ public enum SnippetExporter {
         /// The attachment could not be read from inside the image store. The associated
         /// value is the snippet trigger, never a filesystem path.
         case imageUnavailable(String)
+        /// A rich-text (`.rtfd`) package could not be read from the rich-text store. The
+        /// associated value is the snippet trigger, never a filesystem path.
+        case richTextUnavailable(String)
 
         public var errorDescription: String? {
             switch self {
@@ -53,6 +56,9 @@ public enum SnippetExporter {
             case .imageUnavailable(let trigger):
                 let name = trigger.isEmpty ? "snippet" : trigger
                 return "Could not export the image for \"\(name)\" because the attachment is missing or is not inside the image store."
+            case .richTextUnavailable(let trigger):
+                let name = trigger.isEmpty ? "snippet" : trigger
+                return "Could not export the rich text for \"\(name)\" because its document is missing or unreadable."
             }
         }
     }
@@ -71,10 +77,18 @@ public enum SnippetExporter {
         /// file, or a path outside the store fails the export — `snippet.imagePath` is not
         /// written into the YAML.
         public var imageStore: ImageAttachmentStore?
+        /// Reads `.rtfd` packages so `.devtype` exports carry them under `RichText/`. A nil
+        /// store or an unreadable package fails a package export, as a missing image does.
+        public var richTextStore: RichTextDocumentStore?
 
-        public init(includeDisabled: Bool = true, imageStore: ImageAttachmentStore? = ImageAttachmentStore.shared) {
+        public init(
+            includeDisabled: Bool = true,
+            imageStore: ImageAttachmentStore? = ImageAttachmentStore.shared,
+            richTextStore: RichTextDocumentStore? = RichTextDocumentStore.shared
+        ) {
             self.includeDisabled = includeDisabled
             self.imageStore = imageStore
+            self.richTextStore = richTextStore
         }
 
         public static var `default`: Options { Options() }
@@ -161,15 +175,17 @@ public enum SnippetExporter {
     // MARK: - DevType Package (.devtype & .devtype.zip)
 
     /// Builds a lossless `.devtype.zip` archive representing a `.devtype` package bundle:
-    /// `snippets.json`, `Images/<safe name>`, and optional `muted-apps.json`, `preferences.json`,
-    /// `injection-policies.json`, and `secrets.syncvault`. Preserves image-only snippets and strips
-    /// any secret records from `snippets.json`.
+    /// either monolithic `snippets.json` or per-group `manifest.json`, `secrets.json`, and
+    /// `groups/*.json`, along with `Images/<safe name>` and optional `muted-apps.json`,
+    /// `preferences.json`, `injection-policies.json`, and `secrets.syncvault`. Preserves
+    /// image-only snippets and strips any secret records from the exported snippet payload.
     public static func devTypePackageZipData(
         from groups: [SnippetGroup],
         mutedApps: [String]? = nil,
         preferences: SyncedPreferencesSnapshot? = nil,
         injectionPolicies: AppInjectionPolicySnapshot? = nil,
         encryptedSyncVault: Data? = nil,
+        layout: LibraryLocation.PackageLayout = .monolithicFile,
         options: Options = .default
     ) throws -> Data {
         let prepared = try preparePackagePayload(
@@ -180,19 +196,44 @@ public enum SnippetExporter {
             encryptedSyncVault: encryptedSyncVault,
             options: options
         )
-        var entries: [InMemoryZipWriter.Entry] = [
-            InMemoryZipWriter.Entry(
+        var entries: [InMemoryZipWriter.Entry] = []
+        switch layout {
+        case .monolithicFile:
+            entries.append(InMemoryZipWriter.Entry(
                 name: LibraryPackage.snippetsFileName,
                 data: prepared.snippetsJSON,
                 compress: true
+            ))
+        case .perGroup:
+            let encoded = try LibraryDirectoryFormat.encodedFiles(
+                for: SnippetDocument(groups: prepared.rewrittenGroups)
             )
-        ]
+            for relativePath in encoded.payloads.keys.sorted() {
+                if let data = encoded.payloads[relativePath] {
+                    entries.append(InMemoryZipWriter.Entry(
+                        name: relativePath,
+                        data: data,
+                        compress: true
+                    ))
+                }
+            }
+        }
         for image in prepared.images {
             entries.append(InMemoryZipWriter.Entry(
                 name: "\(LibraryPackage.imagesDirectoryName)/\(image.fileName)",
                 data: image.data,
                 compress: false
             ))
+        }
+        for package in prepared.richTextPackages {
+            for member in package.entries.keys.sorted() {
+                guard let data = package.entries[member] else { continue }
+                entries.append(InMemoryZipWriter.Entry(
+                    name: "\(LibraryPackage.richTextDirectoryName)/\(package.name)/\(member)",
+                    data: data,
+                    compress: member == RichTextDocumentStore.rtfBodyFileName
+                ))
+            }
         }
         if let mutedAppsData = prepared.mutedAppsData {
             entries.append(InMemoryZipWriter.Entry(
@@ -233,6 +274,7 @@ public enum SnippetExporter {
         preferences: SyncedPreferencesSnapshot? = nil,
         injectionPolicies: AppInjectionPolicySnapshot? = nil,
         encryptedSyncVault: Data? = nil,
+        layout: LibraryLocation.PackageLayout = .monolithicFile,
         options: Options = .default
     ) throws {
         let prepared = try preparePackagePayload(
@@ -249,16 +291,43 @@ public enum SnippetExporter {
         let staging = parent.appendingPathComponent(".devtype-package-\(UUID().uuidString)", isDirectory: true)
         try LibraryPackage.ensurePackageStructure(at: staging)
         do {
-            try prepared.snippetsJSON.write(
-                to: LibraryPackage.snippetsFileURL(in: staging),
-                options: .atomic
-            )
+            switch layout {
+            case .monolithicFile:
+                try prepared.snippetsJSON.write(
+                    to: LibraryPackage.snippetsFileURL(in: staging),
+                    options: .atomic
+                )
+            case .perGroup:
+                let groupsDir = LibraryDirectoryFormat.groupsDirectoryURL(in: staging)
+                try fm.createDirectory(at: groupsDir, withIntermediateDirectories: true)
+                let encoded = try LibraryDirectoryFormat.encodedFiles(
+                    for: SnippetDocument(groups: prepared.rewrittenGroups)
+                )
+                for relativePath in encoded.payloads.keys.sorted() {
+                    if let data = encoded.payloads[relativePath] {
+                        try data.write(
+                            to: staging.appendingPathComponent(relativePath),
+                            options: .atomic
+                        )
+                    }
+                }
+            }
             let imagesDir = LibraryPackage.imagesDirectoryURL(in: staging)
             for image in prepared.images {
                 try image.data.write(
                     to: imagesDir.appendingPathComponent(image.fileName),
                     options: .atomic
                 )
+            }
+            if !prepared.richTextPackages.isEmpty {
+                let richTextDir = LibraryPackage.richTextDirectoryURL(in: staging)
+                for package in prepared.richTextPackages {
+                    let packageDir = richTextDir.appendingPathComponent(package.name, isDirectory: true)
+                    try fm.createDirectory(at: packageDir, withIntermediateDirectories: true)
+                    for (member, data) in package.entries {
+                        try data.write(to: packageDir.appendingPathComponent(member), options: .atomic)
+                    }
+                }
             }
             if let mutedAppsData = prepared.mutedAppsData {
                 try mutedAppsData.write(
@@ -296,8 +365,11 @@ public enum SnippetExporter {
     }
 
     private struct PreparedPackagePayload {
+        let rewrittenGroups: [SnippetGroup]
         let snippetsJSON: Data
         let images: [(fileName: String, data: Data)]
+        /// `RichText/<name>.rtfd/<member>` payloads, validated on read.
+        let richTextPackages: [(name: String, entries: [String: Data])]
         let mutedAppsData: Data?
         let preferencesData: Data?
         let injectionPoliciesData: Data?
@@ -313,6 +385,8 @@ public enum SnippetExporter {
         options: Options
     ) throws -> PreparedPackagePayload {
         var images = ImageExportPlan()
+        var richTextPackages: [(name: String, entries: [String: Data])] = []
+        var exportedRichTextNames: Set<String> = []
         var rewrittenGroups: [SnippetGroup] = []
         rewrittenGroups.reserveCapacity(groups.count)
 
@@ -333,6 +407,18 @@ public enum SnippetExporter {
                         throw ExportError.imageUnavailable(copy.triggerKeyword)
                     }
                     copy.imagePath = (relativePath as NSString).lastPathComponent
+                }
+                if copy.contentFormat == .rtfd, !copy.rtfdPath.isEmpty {
+                    let name = copy.rtfdPath
+                    if !exportedRichTextNames.contains(name) {
+                        guard RichTextDocumentStore.isSafePackageName(name),
+                              let store = options.richTextStore,
+                              let entries = try? store.exportEntries(forRTFDPath: name) else {
+                            throw ExportError.richTextUnavailable(copy.triggerKeyword)
+                        }
+                        exportedRichTextNames.insert(name)
+                        richTextPackages.append((name: name, entries: entries))
+                    }
                 }
                 rewrittenSnippets.append(copy)
             }
@@ -380,8 +466,10 @@ public enum SnippetExporter {
         }
 
         return PreparedPackagePayload(
+            rewrittenGroups: rewrittenGroups,
             snippetsJSON: snippetsJSON,
             images: imageFiles,
+            richTextPackages: richTextPackages,
             mutedAppsData: mutedAppsData,
             preferencesData: preferencesData,
             injectionPoliciesData: injectionPoliciesData,
@@ -491,11 +579,11 @@ public enum SnippetExporter {
             if !options.includeDisabled && !group.enabled { continue }
             for snippet in group.snippets {
                 if !options.includeDisabled && !snippet.enabled { continue }
-                let effectiveTrigger = tree.effectiveTrigger(for: snippet, in: group.id)
-                guard !effectiveTrigger.isEmpty else { continue }
+                let effectiveTriggers = tree.effectiveTriggers(for: snippet, in: group.id)
+                guard !effectiveTriggers.isEmpty else { continue }
                 matches.append(try matchNode(
                     for: snippet,
-                    effectiveTrigger: effectiveTrigger,
+                    effectiveTriggers: effectiveTriggers,
                     groupName: group.name,
                     options: options,
                     images: &images
@@ -514,14 +602,15 @@ public enum SnippetExporter {
 
     private static func matchNode(
         for snippet: SnippetModel,
-        effectiveTrigger: String,
+        effectiveTriggers: [String],
         groupName: String,
         options: Options,
         images: inout ImageExportPlan
     ) throws -> Node {
-        var pairs: [(Node, Node)] = [
-            (Node("trigger"), Node(effectiveTrigger)),
-        ]
+        let primaryTrigger = effectiveTriggers[0]
+        var pairs: [(Node, Node)] = effectiveTriggers.count > 1
+            ? [(Node("triggers"), Node(effectiveTriggers.map { Node($0) }, Tag(.seq)))]
+            : [(Node("trigger"), Node(primaryTrigger))]
 
         // `{{cursor}}` is DevType's marker; Espanso spells it `$|$`.
         let replacement = snippet.replacementText.replacingOccurrences(of: "{{cursor}}", with: "$|$")
@@ -532,7 +621,7 @@ public enum SnippetExporter {
         }
 
         let label = snippet.label.isEmpty ? snippet.title : snippet.label
-        if !label.isEmpty, label != effectiveTrigger {
+        if !label.isEmpty, label != primaryTrigger {
             pairs.append((Node("label"), Node(label)))
         }
         if snippet.requireWordBoundary {
@@ -553,7 +642,7 @@ public enum SnippetExporter {
         if snippet.isImageSnippet {
             let path = try images.relativePath(for: snippet, store: options.imageStore)
             guard isSafeImageRelativePath(path) else {
-                throw ExportError.imageUnavailable(effectiveTrigger)
+                throw ExportError.imageUnavailable(primaryTrigger)
             }
             pairs.append((Node("image_path"), Node(path)))
         }

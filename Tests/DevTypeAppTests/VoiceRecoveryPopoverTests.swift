@@ -99,7 +99,14 @@ final class VoiceRecoveryPopoverTests: XCTestCase {
             $0.action == NSSelectorFromString("openRecoveryPopover")
         })
 
-        XCTAssertTrue(buttons.allSatisfy { $0.accessibilityRole() == .button })
+        let toggleIDs = Set([
+            ObjectIdentifier(hud.pinButtonForTesting),
+            ObjectIdentifier(hud.compactButtonForTesting)
+        ])
+        XCTAssertTrue(buttons.allSatisfy { button in
+            let expected: NSAccessibility.Role = toggleIDs.contains(ObjectIdentifier(button)) ? .checkBox : .button
+            return button.accessibilityRole() == expected
+        })
         XCTAssertTrue(recoverBtn.isHidden)
 
         hud.updateState(.error(

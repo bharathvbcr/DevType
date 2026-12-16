@@ -495,6 +495,7 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
     /// stays concealed, so a refused prompt can never be mistaken for an empty secret.
     private func authenticateThenReveal() {
         guard let existing, !isAuthenticating, !isSaving else { return }
+        let focusCheckpoint = vaultAccessibilityCoordinator.captureFocusCheckpoint(for: revealButton)
         isAuthenticating = true
         setError("")
         clearRecoveryAction()
@@ -520,25 +521,16 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
                 self.applyRevealState()
                 self.rebuildKeyViewLoop()
                 self.setError(self.loc.s("editor.transaction.secretReadFailed"))
-                if !self.isSaving {
-                    self.vaultAccessibilityCoordinator.restoreFocus(to: self.revealButton)
-                }
             case .failure(let failure):
                 self.applyRevealState()
                 self.rebuildKeyViewLoop()
                 // A dismissed prompt is the user's own decision, already visible to them.
-                if failure.isSilent {
-                    if !self.isSaving {
-                        self.vaultAccessibilityCoordinator.restoreFocus(to: self.revealButton)
-                    }
-                    return
-                }
-                self.setError(self.revealFailureMessage(failure))
-                self.configureRecoveryAction(for: failure)
-                if !self.isSaving {
-                    self.vaultAccessibilityCoordinator.restoreFocus(to: self.revealButton)
+                if !failure.isSilent {
+                    self.setError(self.revealFailureMessage(failure))
+                    self.configureRecoveryAction(for: failure)
                 }
             }
+            focusCheckpoint.restore(if: !self.isSaving)
         }
     }
 
@@ -770,7 +762,7 @@ final class SecretEditorController: NSViewController, NSTextFieldDelegate, Modal
                     case .secretWrite: key = "editor.transaction.secretWriteFailed"
                     case .rollback: key = "editor.transaction.rollbackFailed"
                     case .persistence: key = "secrets.save.failed"
-                    case .imageStaging, .commitCleanup: key = "editor.transaction.commitWarning.message"
+                    case .imageStaging, .rtfdStaging, .commitCleanup: key = "editor.transaction.commitWarning.message"
                     }
                     self.setError(self.loc.s(key))
                 }

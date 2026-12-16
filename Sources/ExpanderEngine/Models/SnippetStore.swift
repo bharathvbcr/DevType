@@ -187,7 +187,25 @@ public final class SnippetStore {
     public struct RestoreResult: Equatable {
         public let outcome: SaveOutcome
         public let preRestoreBackupURL: URL?
+        /// Secrets in the backup left out because their stored values are gone (purged or
+        /// deleted since the backup was taken). Non-zero only when the restore saved.
+        public let omittedMissingSecretCount: Int
+        /// Trigger conflicts (duplicate, case or prefix shadow, alias collisions included) that a
+        /// selective restore created between restored snippets and the library it merged into.
+        public let introducedTriggerConflictCount: Int
         public var didRestore: Bool { outcome.didSave }
+
+        public init(
+            outcome: SaveOutcome,
+            preRestoreBackupURL: URL?,
+            omittedMissingSecretCount: Int = 0,
+            introducedTriggerConflictCount: Int = 0
+        ) {
+            self.outcome = outcome
+            self.preRestoreBackupURL = preRestoreBackupURL
+            self.omittedMissingSecretCount = omittedMissingSecretCount
+            self.introducedTriggerConflictCount = introducedTriggerConflictCount
+        }
     }
 
     /// One restorable backup, as "Restore from Backup…" lists it. `snippetCount` comes from the
@@ -622,6 +640,7 @@ public final class SnippetStore {
         public let activeLocation: URL
         public let failureKind: RelocationFailureKind?
         public let imageMigration: ImageAttachmentStore.ImageMigrationResult?
+        public let hasLockedSecretSyncVault: Bool
 
         public init(
             success: Bool,
@@ -629,7 +648,8 @@ public final class SnippetStore {
             message: String?,
             activeLocation: URL,
             failureKind: RelocationFailureKind? = nil,
-            imageMigration: ImageAttachmentStore.ImageMigrationResult? = nil
+            imageMigration: ImageAttachmentStore.ImageMigrationResult? = nil,
+            hasLockedSecretSyncVault: Bool = false
         ) {
             self.success = success
             self.backupURL = backupURL
@@ -637,6 +657,7 @@ public final class SnippetStore {
             self.activeLocation = activeLocation
             self.failureKind = failureKind
             self.imageMigration = imageMigration
+            self.hasLockedSecretSyncVault = hasLockedSecretSyncVault
         }
     }
 
@@ -1003,12 +1024,14 @@ public final class SnippetStore {
         Self.setActiveLibraryDirectory(libraryLocation.rootDirectory)
         if loaded.decodeSucceeded, libraryLocation.packageURL != nil {
             ImageAttachmentStore.shared.prefetchReferencedImages(in: loaded.groups)
+            RichTextDocumentStore.shared.prefetchReferencedPackages(in: loaded.groups)
         }
-        // Deferred, backup-aware image GC: once pruning drops the last backup that references an
-        // attachment, the attachment is collected — through the same health gates as the manual
-        // cleanup, and never for a file young enough to be an in-flight edit's staged image.
+        // Deferred, backup-aware image & RTFD GC: once pruning drops the last backup that references
+        // an attachment, the attachment is collected — through the same health gates as the manual
+        // cleanup, and never for a file young enough to be an in-flight edit's staged attachment.
         backups.onDidPrune = { [weak self] _ in
             _ = self?.collectDeferredOrphanedImages()
+            _ = self?.collectDeferredOrphanedRTFDPackages()
         }
 
         // §0.3: an evicted iCloud library materializes in the background; pick it

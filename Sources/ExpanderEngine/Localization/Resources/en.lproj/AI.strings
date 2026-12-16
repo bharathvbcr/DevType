@@ -144,10 +144,12 @@
 "ai.preview.diff.original" = "Original";
 "ai.preview.diff.transformed" = "Transformed";
 "ai.preview.diff.accessibilityLabel" = "Inline diff";
+"ai.preview.diff.splitAccessibilityLabel" = "Side by Side diff";
 "ai.preview.diff.announced.unified" = "Showing Unified Diff";
 "ai.preview.diff.announced.split" = "Showing Side by Side Diff";
 "ai.preview.replaceAndCopy" = "Replace & Copy";
 "ai.preview.undoToast" = "AI transform applied. ⌘Z in source app or Undo in menu to revert.";
+"ai.preview.undoToast.inApp" = "AI transform applied. ⌘Z in sandbox or Undo in menu to revert.";
 "ai.preview.tone.label" = "Tone / Style:";
 "ai.preview.tone.default" = "Default";
 "ai.preview.tone.professional" = "Professional";

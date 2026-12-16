@@ -144,10 +144,12 @@
 "ai.preview.diff.original" = "원본";
 "ai.preview.diff.transformed" = "변환됨";
 "ai.preview.diff.accessibilityLabel" = "인라인 차이";
+"ai.preview.diff.splitAccessibilityLabel" = "나란히 비교";
 "ai.preview.diff.announced.unified" = "통합 비교 표시 중";
 "ai.preview.diff.announced.split" = "나란히 비교 표시 중";
 "ai.preview.replaceAndCopy" = "대체 및 복사";
 "ai.preview.undoToast" = "AI 변환이 적용되었습니다. 소스 앱에서 ⌘Z 또는 실행 취소로 되돌릴 수 있습니다.";
+"ai.preview.undoToast.inApp" = "AI 변환이 적용되었습니다. 샌드박스에서 ⌘Z 또는 메뉴의 실행 취소로 되돌릴 수 있습니다.";
 "ai.preview.tone.label" = "톤 / 스타일:";
 "ai.preview.tone.default" = "기본";
 "ai.preview.tone.professional" = "전문적인";

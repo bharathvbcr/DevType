@@ -144,7 +144,9 @@ class PreferencesPaneViewController: NSViewController,
         in tableView: NSTableView,
         column tableColumn: NSTableColumn?,
         text: String,
-        font: NSFont = DevTypeTheme.mono(.caption2)
+        style: DevTypeTextStyle = .caption2,
+        weight: NSFont.Weight = .regular,
+        family: DevTypeFontFamily = .monospaced
     ) -> NSTextField {
         let columnIdentifier = tableColumn?.identifier.rawValue ?? "single"
         let identifier = NSUserInterfaceItemIdentifier("prefsRow.\(columnIdentifier)")
@@ -156,7 +158,7 @@ class PreferencesPaneViewController: NSViewController,
             label.identifier = identifier
             label.lineBreakMode = .byTruncatingTail
         }
-        label.font = font
+        label.dtBindFont(style: style, weight: weight, family: family)
         label.stringValue = text
         label.textColor = DevTypeTheme.textPrimary
         // §5.1: rows read as their content instead of "row N".

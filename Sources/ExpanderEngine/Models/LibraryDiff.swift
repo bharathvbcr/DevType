@@ -222,6 +222,81 @@ public struct LibraryDiff: Equatable {
         )
     }
 
+    /// Applies only the selected snippet changes from `backup` onto `current`.
+    ///
+    /// Selected snippets present in `backup` are restored into the matching group in `current`
+    /// (matched by group ID, falling back to group name, or created if absent). If a selected
+    /// snippet currently resides in a different group, it is moved back to its backup group.
+    /// Selected snippet IDs absent from `backup` (`.removed` changes) are removed from `current`.
+    /// Unselected snippets and groups in `current` remain untouched.
+    public static func applySelectedChanges(
+        from backup: [SnippetGroup],
+        onto current: [SnippetGroup],
+        selectedSnippetIDs: Set<UUID>
+    ) -> [SnippetGroup] {
+        guard !selectedSnippetIDs.isEmpty else { return current }
+
+        var result = current
+        var currentGroupIndexBySnippetID: [UUID: Int] = [:]
+        for (groupIdx, group) in result.enumerated() {
+            for snippet in group.snippets where currentGroupIndexBySnippetID[snippet.id] == nil {
+                currentGroupIndexBySnippetID[snippet.id] = groupIdx
+            }
+        }
+
+        var backupSnippetIDs = Set<UUID>()
+        for group in backup {
+            for snippet in group.snippets {
+                backupSnippetIDs.insert(snippet.id)
+            }
+        }
+
+        var handledBackupIDs = Set<UUID>()
+        for backupGroup in backup {
+            let selectedInGroup = backupGroup.snippets.filter { snippet in
+                selectedSnippetIDs.contains(snippet.id) && handledBackupIDs.insert(snippet.id).inserted
+            }
+            guard !selectedInGroup.isEmpty else { continue }
+
+            let targetGroupIndex: Int
+            if let matchIndex = result.firstIndex(where: { $0.id == backupGroup.id })
+                ?? result.firstIndex(where: { $0.name == backupGroup.name }) {
+                targetGroupIndex = matchIndex
+            } else {
+                var newGroup = backupGroup
+                newGroup.snippets = []
+                result.append(newGroup)
+                targetGroupIndex = result.count - 1
+            }
+
+            for backupSnippet in selectedInGroup {
+                if let existingGroupIdx = currentGroupIndexBySnippetID[backupSnippet.id],
+                   let existingSnippetIdx = result[existingGroupIdx].snippets
+                       .firstIndex(where: { $0.id == backupSnippet.id }) {
+                    if existingGroupIdx == targetGroupIndex {
+                        result[existingGroupIdx].snippets[existingSnippetIdx] = backupSnippet
+                    } else {
+                        result[existingGroupIdx].snippets.remove(at: existingSnippetIdx)
+                        result[targetGroupIndex].snippets.append(backupSnippet)
+                        currentGroupIndexBySnippetID[backupSnippet.id] = targetGroupIndex
+                    }
+                } else {
+                    result[targetGroupIndex].snippets.append(backupSnippet)
+                    currentGroupIndexBySnippetID[backupSnippet.id] = targetGroupIndex
+                }
+            }
+        }
+
+        let removedIDs = selectedSnippetIDs.subtracting(backupSnippetIDs)
+        if !removedIDs.isEmpty {
+            for groupIdx in result.indices {
+                result[groupIdx].snippets.removeAll { removedIDs.contains($0.id) }
+            }
+        }
+
+        return result
+    }
+
     private static func displayTitle(for snippet: SnippetModel) -> String {
         let candidate = snippet.displayTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         if !candidate.isEmpty { return candidate }

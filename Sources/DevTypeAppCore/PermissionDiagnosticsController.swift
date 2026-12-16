@@ -93,7 +93,8 @@ final class PermissionDiagnosticsController: NSViewController {
 
     private let bundleIDLabel = NSTextField(labelWithString: "")
     private let appPathLabel = NSTextField(labelWithString: "")
-    private let cdHashLabel = NSTextField(labelWithString: "")
+    private let cdHashLabel = NSTextField(wrappingLabelWithString: "")
+    private let designatedRequirementLabel = NSTextField(wrappingLabelWithString: "")
     private let siblingsLabel = NSTextField(wrappingLabelWithString: "")
     private let injectHealthLabel = NSTextField(wrappingLabelWithString: "")
 
@@ -130,10 +131,15 @@ final class PermissionDiagnosticsController: NSViewController {
 
     // §6.1: this file had zero `loc.s` calls.
     private let loc = LocalizationManager.shared
+    private let announcementCoordinator: VoiceOverAnnouncementCoordinator
     let focusManager = WindowFocusManager()
 
-    init(crashHistoryStore: CrashHistoryStore = .shared) {
+    init(
+        crashHistoryStore: CrashHistoryStore = .shared,
+        announcementCoordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator()
+    ) {
         self.crashHistoryStore = crashHistoryStore
+        self.announcementCoordinator = announcementCoordinator
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -224,13 +230,21 @@ final class PermissionDiagnosticsController: NSViewController {
         hint.textColor = DevTypeTheme.textSecondary
         hint.preferredMaxLayoutWidth = 520
 
-        for label in [bundleIDLabel, appPathLabel, cdHashLabel] {
+        for label in [bundleIDLabel, appPathLabel, cdHashLabel, designatedRequirementLabel] {
             label.dtBindFont(style: .caption2, weight: label === bundleIDLabel ? .semibold : .regular, family: .monospaced)
             label.textColor = label === bundleIDLabel ? DevTypeTheme.accentBright : DevTypeTheme.textSecondary
         }
         appPathLabel.maximumNumberOfLines = 3
         appPathLabel.cell?.truncatesLastVisibleLine = true
-        cdHashLabel.lineBreakMode = .byTruncatingMiddle
+        for wrappingCodeLabel in [cdHashLabel, designatedRequirementLabel] {
+            wrappingCodeLabel.lineBreakMode = .byCharWrapping
+            wrappingCodeLabel.maximumNumberOfLines = 0
+            wrappingCodeLabel.cell?.wraps = true
+            wrappingCodeLabel.cell?.truncatesLastVisibleLine = false
+            wrappingCodeLabel.setContentCompressionResistancePriority(.required, for: .vertical)
+            wrappingCodeLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        }
+        designatedRequirementLabel.isHidden = true
         siblingsLabel.dtBindFont(style: .caption2, family: .monospaced)
         siblingsLabel.textColor = DevTypeTheme.statusOrange
         siblingsLabel.preferredMaxLayoutWidth = 520
@@ -241,12 +255,13 @@ final class PermissionDiagnosticsController: NSViewController {
 
         let divider = DevTypeTheme.makeHairline()
         let stack = NSStackView(views: [
-            hint, bundleIDLabel, appPathLabel, cdHashLabel, siblingsLabel,
+            hint, bundleIDLabel, appPathLabel, cdHashLabel, designatedRequirementLabel, siblingsLabel,
             divider, injectHealthLabel
         ])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 6
+        stack.detachesHiddenViews = true
         stack.translatesAutoresizingMaskIntoConstraints = false
 
         card.contentView.addSubview(badge)
@@ -262,6 +277,11 @@ final class PermissionDiagnosticsController: NSViewController {
             stack.leadingAnchor.constraint(equalTo: card.contentView.leadingAnchor, constant: 16),
             stack.trailingAnchor.constraint(equalTo: card.contentView.trailingAnchor, constant: -16),
             card.bottomAnchor.constraint(equalTo: stack.bottomAnchor, constant: 14),
+            // A wrapping NSTextField's frame is its alignment rect plus 2pt on each side, and the
+            // stack lays out alignment rects. Equal widths left each label's frame 2pt past the
+            // stack's trailing edge; inset by those 4pt so the frame stays inside the card.
+            cdHashLabel.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -4),
+            designatedRequirementLabel.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -4),
             // Leading-aligned stack hugs its content, so the rule needs its own width.
             divider.widthAnchor.constraint(equalTo: stack.widthAnchor)
         ])
@@ -572,13 +592,22 @@ final class PermissionDiagnosticsController: NSViewController {
 
     // MARK: - Log filter
 
+    private enum StatusAnnouncementMode {
+        case none
+        case coalesced
+        case immediate
+    }
+
     @objc private func logFilterChanged(_ sender: NSSearchField) {
-        applyLogFilter(updateStatus: true)
+        applyLogFilter(updateStatus: true, announcementMode: .coalesced)
     }
 
     /// Re-slices `lastReport` through the filter field. Cheap — substring match
     /// over a few thousand lines, no report rebuild.
-    private func applyLogFilter(updateStatus: Bool) {
+    private func applyLogFilter(
+        updateStatus: Bool,
+        announcementMode: StatusAnnouncementMode = .none
+    ) {
         guard !lastReport.isEmpty, let preview = logsPreviewView else { return }
         let projection = DiagnosticReportProjection.make(
             report: lastReport,
@@ -590,21 +619,28 @@ final class PermissionDiagnosticsController: NSViewController {
         copyLogsButton?.title = projection.isFiltered
             ? loc.s("diagnostics.copy.filtered")
             : loc.s("diagnostics.copy")
-        copyLogsButton?.setAccessibilityLabel(copyLogsButton?.title)
         exportLogsButton?.isEnabled = canOutput && !isExportPanelOpen
         exportLogsButton?.title = projection.isFiltered
             ? loc.s("diagnostics.export.filtered")
             : loc.s("diagnostics.export")
-        exportLogsButton?.setAccessibilityLabel(exportLogsButton?.title)
         if updateStatus {
-            logsStatusLabel?.stringValue = projection.isFiltered
+            let statusMessage = projection.isFiltered
                 ? loc.s(
                     "diagnostics.logs.filtered",
                     projection.matchingLineCount,
                     projection.totalLineCount
                 )
                 : loc.s("diagnostics.logs.ready", lastReport.count)
+            logsStatusLabel?.stringValue = statusMessage
             logsStatusLabel?.textColor = DevTypeTheme.textSecondary
+            switch announcementMode {
+            case .none:
+                break
+            case .coalesced:
+                announcementCoordinator.announceCoalesced(statusMessage, priority: .medium)
+            case .immediate:
+                announcementCoordinator.announceImmediate(statusMessage, priority: .medium)
+            }
         }
     }
 
@@ -617,15 +653,16 @@ final class PermissionDiagnosticsController: NSViewController {
         bundleIDLabel.stringValue = loc.s("diagnostics.bundleID", evidence.bundleID)
         appPathLabel.stringValue = loc.s("diagnostics.appPath", evidence.appPath)
         if let cdHash = evidence.cdHash {
-            let requirement = evidence.designatedRequirement
-            if let requirement, !requirement.isEmpty {
-                cdHashLabel.stringValue = loc.s("diagnostics.cdHash", cdHash)
-                    + "\n" + loc.s("diagnostics.requirement", requirement)
-            } else {
-                cdHashLabel.stringValue = loc.s("diagnostics.cdHash", cdHash)
-            }
+            cdHashLabel.stringValue = loc.s("diagnostics.cdHash", cdHash)
         } else {
             cdHashLabel.stringValue = loc.s("diagnostics.cdHash.loading")
+        }
+        if let requirement = evidence.designatedRequirement, !requirement.isEmpty {
+            designatedRequirementLabel.stringValue = loc.s("diagnostics.requirement", requirement)
+            designatedRequirementLabel.isHidden = false
+        } else {
+            designatedRequirementLabel.stringValue = ""
+            designatedRequirementLabel.isHidden = true
         }
         if evidence.siblingPaths.isEmpty {
             siblingsLabel.stringValue = ""
@@ -744,30 +781,38 @@ final class PermissionDiagnosticsController: NSViewController {
             to: destinationURL
         ) { [weak self] result in
             guard let self else { return }
-            self.isExportingCrashBundle = false
-            self.exportCrashBundleButton?.isEnabled = self.selectedCrashIncident != nil
+            self.handleCrashBundleExportResult(result)
+        }
+    }
 
-            switch result {
-            case .success(let exported):
-                self.lastExportedCrashBundleURL = exported.destinationURL
-                self.revealCrashBundleButton?.isHidden = false
-                self.crashHistoryStatusLabel?.isHidden = false
-                self.crashHistoryStatusLabel?.stringValue = self.loc.s(
-                    "crash.status.exported",
-                    exported.destinationURL.lastPathComponent
-                )
-                self.crashHistoryStatusLabel?.textColor = DevTypeTheme.statusGreen
-                DevTypeLog.app.info(
-                    "[Diagnostics] exported historical crash bundle entries=\(exported.entryNames.count, privacy: .public) ipsIncluded=\(exported.ipsIncluded, privacy: .public) bytes=\(exported.totalBytes, privacy: .public)"
-                )
-            case .failure(let error):
-                self.crashHistoryStatusLabel?.isHidden = false
-                self.crashHistoryStatusLabel?.stringValue = self.loc.s("crash.status.exportFailed")
-                self.crashHistoryStatusLabel?.textColor = DevTypeTheme.accentBright
-                DevTypeLog.app.error(
-                    "[Diagnostics] historical crash bundle export failed \(DevTypeLog.errorMetadata(error), privacy: .public)"
-                )
-            }
+    private func handleCrashBundleExportResult(_ result: Result<CrashBundleExportResult, Error>) {
+        isExportingCrashBundle = false
+        exportCrashBundleButton?.isEnabled = selectedCrashIncident != nil
+
+        switch result {
+        case .success(let exported):
+            lastExportedCrashBundleURL = exported.destinationURL
+            revealCrashBundleButton?.isHidden = false
+            crashHistoryStatusLabel?.isHidden = false
+            let message = loc.s(
+                "crash.status.exported",
+                exported.destinationURL.lastPathComponent
+            )
+            crashHistoryStatusLabel?.stringValue = message
+            crashHistoryStatusLabel?.textColor = DevTypeTheme.statusGreen
+            announcementCoordinator.announceImmediate(message, priority: .medium)
+            DevTypeLog.app.info(
+                "[Diagnostics] exported historical crash bundle entries=\(exported.entryNames.count, privacy: .public) ipsIncluded=\(exported.ipsIncluded, privacy: .public) bytes=\(exported.totalBytes, privacy: .public)"
+            )
+        case .failure(let error):
+            crashHistoryStatusLabel?.isHidden = false
+            let message = loc.s("crash.status.exportFailed")
+            crashHistoryStatusLabel?.stringValue = message
+            crashHistoryStatusLabel?.textColor = DevTypeTheme.accentBright
+            announcementCoordinator.announceImmediate(message, priority: .high)
+            DevTypeLog.app.error(
+                "[Diagnostics] historical crash bundle export failed \(DevTypeLog.errorMetadata(error), privacy: .public)"
+            )
         }
     }
 
@@ -840,7 +885,10 @@ final class PermissionDiagnosticsController: NSViewController {
             self.isBuildingReport = false
             self.refreshLogsButton?.isEnabled = true
             self.lastReport = report
-            self.applyLogFilter(updateStatus: action == .refresh)
+            self.applyLogFilter(
+                updateStatus: action == .refresh,
+                announcementMode: action == .refresh ? .immediate : .none
+            )
             guard action != .refresh else {
                 return
             }
@@ -849,39 +897,76 @@ final class PermissionDiagnosticsController: NSViewController {
                 query: self.logFilterField?.stringValue ?? ""
             )
             guard projection.isCopyable else {
-                self.logsStatusLabel?.stringValue = self.loc.s(
+                let message = self.loc.s(
                     "diagnostics.logs.filtered",
                     projection.matchingLineCount,
                     projection.totalLineCount
                 )
+                self.logsStatusLabel?.stringValue = message
                 self.logsStatusLabel?.textColor = DevTypeTheme.textSecondary
+                self.announcementCoordinator.announceImmediate(message, priority: .medium)
                 return
             }
             switch action {
             case .refresh:
                 return
             case .copy:
-                if DiagnosticReport.copyToPasteboard(projection.text) {
-                    self.logsStatusLabel?.stringValue = self.loc.s(
-                        "diagnostics.logs.copied",
-                        projection.text.count
-                    )
-                    self.logsStatusLabel?.textColor = DevTypeTheme.statusGreen
-                    self.copyLogsButton?.title = self.loc.s("diagnostics.copied")
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
-                        guard let self else { return }
-                        self.applyLogFilter(updateStatus: false)
-                    }
-                    DevTypeLog.permission.info(
-                        "[Permission] UI Recovery copied diagnostic projection chars=\(projection.text.count, privacy: .public) filtered=\(projection.isFiltered, privacy: .public)"
-                    )
-                } else {
-                    self.logsStatusLabel?.stringValue = self.loc.s("diagnostics.logs.copyFailed")
-                    self.logsStatusLabel?.textColor = DevTypeTheme.accentBright
-                }
+                self.completeLogCopy(
+                    projection: projection,
+                    succeeded: DiagnosticReport.copyToPasteboard(projection.text)
+                )
             case .export:
                 self.presentExportPanel(for: projection)
             }
+        }
+    }
+
+    private func completeLogCopy(projection: DiagnosticReportProjection, succeeded: Bool) {
+        if succeeded {
+            let message = loc.s("diagnostics.logs.copied", projection.text.count)
+            logsStatusLabel?.stringValue = message
+            logsStatusLabel?.textColor = DevTypeTheme.statusGreen
+            copyLogsButton?.title = loc.s("diagnostics.copied")
+            announcementCoordinator.announceImmediate(message, priority: .medium)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+                guard let self else { return }
+                self.applyLogFilter(updateStatus: false)
+            }
+            DevTypeLog.permission.info(
+                "[Permission] UI Recovery copied diagnostic projection chars=\(projection.text.count, privacy: .public) filtered=\(projection.isFiltered, privacy: .public)"
+            )
+        } else {
+            let message = loc.s("diagnostics.logs.copyFailed")
+            logsStatusLabel?.stringValue = message
+            logsStatusLabel?.textColor = DevTypeTheme.accentBright
+            announcementCoordinator.announceImmediate(message, priority: .high)
+        }
+    }
+
+    private func completeLogExport(
+        projection: DiagnosticReportProjection,
+        to url: URL,
+        writer: (Data, URL) throws -> Void = { data, destination in
+            try data.write(to: destination, options: .atomic)
+        }
+    ) {
+        do {
+            try DiagnosticLogExporter.write(projection: projection, to: url, writer: writer)
+            let message = loc.s("diagnostics.logs.exported", url.lastPathComponent)
+            logsStatusLabel?.stringValue = message
+            logsStatusLabel?.textColor = DevTypeTheme.statusGreen
+            announcementCoordinator.announceImmediate(message, priority: .medium)
+            DevTypeLog.permission.info(
+                "[Permission] UI Recovery exported diagnostic projection chars=\(projection.text.count, privacy: .public) filtered=\(projection.isFiltered, privacy: .public)"
+            )
+        } catch {
+            let message = loc.s("diagnostics.logs.exportFailed")
+            logsStatusLabel?.stringValue = message
+            logsStatusLabel?.textColor = DevTypeTheme.accentBright
+            announcementCoordinator.announceImmediate(message, priority: .high)
+            DevTypeLog.permission.error(
+                "[Permission] UI Recovery diagnostic export failed \(DevTypeLog.errorMetadata(error), privacy: .public)"
+            )
         }
     }
 
@@ -906,23 +991,7 @@ final class PermissionDiagnosticsController: NSViewController {
             guard response == .OK, let url = panel.url else {
                 return
             }
-            do {
-                try DiagnosticLogExporter.write(projection: projection, to: url)
-                self.logsStatusLabel?.stringValue = self.loc.s(
-                    "diagnostics.logs.exported",
-                    url.lastPathComponent
-                )
-                self.logsStatusLabel?.textColor = DevTypeTheme.statusGreen
-                DevTypeLog.permission.info(
-                    "[Permission] UI Recovery exported diagnostic projection chars=\(projection.text.count, privacy: .public) filtered=\(projection.isFiltered, privacy: .public)"
-                )
-            } catch {
-                self.logsStatusLabel?.stringValue = self.loc.s("diagnostics.logs.exportFailed")
-                self.logsStatusLabel?.textColor = DevTypeTheme.accentBright
-                DevTypeLog.permission.error(
-                    "[Permission] UI Recovery diagnostic export failed \(DevTypeLog.errorMetadata(error), privacy: .public)"
-                )
-            }
+            self.completeLogExport(projection: projection, to: url)
         }
 
         if let window = view.window {
@@ -939,4 +1008,42 @@ final class PermissionDiagnosticsController: NSViewController {
     var copyLogsButtonForTesting: CapsuleButton? { copyLogsButton }
     var refreshLogsButtonForTesting: CapsuleButton? { refreshLogsButton }
     var focusManagerForTesting: WindowFocusManager { focusManager }
+    var cdHashLabelForTesting: NSTextField { cdHashLabel }
+    var designatedRequirementLabelForTesting: NSTextField { designatedRequirementLabel }
+
+    func applyReportForTesting(_ report: String, query: String = "") {
+        lastReport = report
+        logFilterField?.stringValue = query
+        applyLogFilter(updateStatus: true, announcementMode: .immediate)
+    }
+
+    func triggerLogFilterForTesting(_ query: String) {
+        logFilterField?.stringValue = query
+        applyLogFilter(updateStatus: true, announcementMode: .coalesced)
+    }
+
+    func completeLogCopyForTesting(succeeded: Bool) {
+        let projection = DiagnosticReportProjection.make(
+            report: lastReport,
+            query: logFilterField?.stringValue ?? ""
+        )
+        completeLogCopy(projection: projection, succeeded: succeeded)
+    }
+
+    func completeLogExportForTesting(
+        to url: URL,
+        writer: (Data, URL) throws -> Void = { data, destination in
+            try data.write(to: destination, options: .atomic)
+        }
+    ) {
+        let projection = DiagnosticReportProjection.make(
+            report: lastReport,
+            query: logFilterField?.stringValue ?? ""
+        )
+        completeLogExport(projection: projection, to: url, writer: writer)
+    }
+
+    func handleCrashBundleExportResultForTesting(_ result: Result<CrashBundleExportResult, Error>) {
+        handleCrashBundleExportResult(result)
+    }
 }

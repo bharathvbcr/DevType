@@ -158,7 +158,7 @@ extension SnippetStore {
         if !bypassHardFailure, let hard = hardFailure() { return DiskWrite(outcome: hard, backupURL: nil) }
         if !force, let blocked = blockedReason() { return DiskWrite(outcome: blocked, backupURL: nil) }
 
-        if LibraryDirectoryFormat.isDirectoryLibrary(at: fileURL) {
+        if libraryLocation.isDirectory || LibraryDirectoryFormat.isDirectoryLibrary(at: fileURL) {
             return writeDirectoryGroupsToDisk(
                 groups,
                 force: force,
@@ -360,6 +360,7 @@ extension SnippetStore {
     internal func migrateToDirectoryLibrary(
         at destinationDirectory: URL? = nil,
         imageStore: ImageAttachmentStore,
+        richTextStore: RichTextDocumentStore = .shared,
         imageStager: ((URL, URL) throws -> Void)? = nil,
         verifyDirectory: (URL, SnippetDocument) -> Bool = LibraryDirectoryFormat.verifyDirectory
     ) -> DirectoryMigrationResult {
@@ -493,6 +494,40 @@ extension SnippetStore {
                 )
             }
 
+            // 2b. Stage RTFD package copies with rollback protection before switching.
+            let stagedRTFD = richTextStore.stagePackageMigrationWithRollback(
+                from: sourceLocation.richTextDirectory,
+                to: targetLocation.richTextDirectory,
+                referencedPackageNames: RichTextDocumentStore.referencedPackageNames(in: loadGroups())
+            )
+            let rtfdResult = stagedRTFD.result
+            let rollbackRTFD = stagedRTFD.rollback
+            guard rtfdResult.succeeded else {
+                rollbackImages()
+                cleanupEmptyTargetDir()
+                let detail: String
+                if let dirError = rtfdResult.directoryCreationError {
+                    detail = "Could not prepare target RichText folder: \(dirError)"
+                } else if rtfdResult.evictedCount > 0 {
+                    detail = "Some rich-text attachments are still in iCloud and could not be downloaded: \(rtfdResult.failedPackages.joined(separator: ", "))"
+                } else {
+                    detail = "Could not copy \(rtfdResult.failedCount) rich-text package(s): \(rtfdResult.failedPackages.joined(separator: ", "))"
+                }
+                return (
+                    DirectoryMigrationResult(
+                        success: false,
+                        directoryURL: nil,
+                        preMigrationBackupURL: backupURL,
+                        message: detail
+                    ),
+                    nil
+                )
+            }
+            let rollbackStagedAssets: () -> Void = {
+                rollbackRTFD()
+                rollbackImages()
+            }
+
             // 3. Write the new directory layout.
             lock.lock()
             let currentGroups = _cachedGroups ?? loadGroupsUnlocked()
@@ -503,7 +538,7 @@ extension SnippetStore {
             do {
                 writeResult = try LibraryDirectoryFormat.writeDirectory(at: targetDir, document: document)
             } catch {
-                rollbackImages()
+                rollbackStagedAssets()
                 cleanupEmptyTargetDir()
                 return (
                     DirectoryMigrationResult(
@@ -518,7 +553,7 @@ extension SnippetStore {
 
             // 4. Read back and verify before switching.
             guard verifyDirectory(targetDir, document) else {
-                rollbackImages()
+                rollbackStagedAssets()
                 return (
                     DirectoryMigrationResult(
                         success: false,
@@ -540,6 +575,7 @@ extension SnippetStore {
                 backupURL: backupURL,
                 message: nil,
                 imageStore: imageStore,
+                richTextStore: richTextStore,
                 imageMigration: imageResult,
                 migratePackageSidecars: false
             )

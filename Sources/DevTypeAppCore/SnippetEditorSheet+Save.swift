@@ -10,9 +10,22 @@ extension SnippetEditorController {
         let aiTransformKind = selectedAITransformKind
         let isBuiltInAI = aiTransformKind != nil && aiTransformKind != .custom
         let isCustomAI = aiTransformKind == .custom
+        let isRTFD = isRichTextMode && !isBuiltInAI && !isCustomAI && !hasImage
+        let plainReplacement = isRTFD
+            ? RTFDRichTextCompiler.plainTextFallback(from: replacementView.attributedString())
+            : replacement
+        let rtfdPlan: RTFDSavePlan = isRTFD
+            ? Self.rtfdSavePlan(
+                existingRTFDPath: existing?.isRTFDFormatted == true ? (existing?.rtfdPath ?? "") : "",
+                loadFailed: rtfdLoadFailed,
+                loadedData: loadedRTFDData,
+                currentData: currentRTFDDataForDirtyCheck()
+            )
+            : .stageNew
+        let triggerEvaluation = evaluateTriggerAuthoring()
         dispatch(
             .submitAttempted(
-                triggerValidation: evaluateTriggerValidation(),
+                triggerValidation: triggerEvaluation.validation,
                 hasImage: hasImage,
                 replacement: replacement,
                 aiTransformKind: aiTransformKind
@@ -27,11 +40,11 @@ extension SnippetEditorController {
         var snippet = existing ?? SnippetModel(
             title: "",
             triggerKeyword: trigger,
-            replacementText: replacement
+            replacementText: plainReplacement
         )
         snippet.title = title.isEmpty
             ? Self.derivedTitle(
-                from: replacement,
+                from: plainReplacement,
                 aiTransformKind: aiTransformKind,
                 localization: loc
             )
@@ -39,7 +52,12 @@ extension SnippetEditorController {
         snippet.triggerKeyword = trigger
         // Literal, parameterized and regex are exclusive: with the Regex chip on, braces are
         // regex quantifiers, so brace syntax never makes a regex trigger parameterized.
-        snippet.isParameterizedTrigger = !regexChip.isOn && ParameterizedTriggerParser.isValid(trigger)
+        snippet.isRegexTrigger = regexChip.isOn
+        snippet.isParameterizedTrigger = triggerEvaluation.isParameterizedTrigger
+        snippet.triggerAliases = Self.allowsTriggerAliases(
+            isRegexTrigger: snippet.isRegexTrigger,
+            isParameterizedTrigger: snippet.isParameterizedTrigger
+        ) ? currentTriggerAliases : []
 
         // Tags are rebuilt from the chips rather than appended to, so switching one off
         // actually removes it. Suggestions are then normalized against what survived, so an
@@ -60,28 +78,42 @@ extension SnippetEditorController {
 
         if isBuiltInAI {
             snippet.imagePath = ""
+            snippet.rtfdPath = ""
             snippet.replacementText = ""
         } else if isCustomAI {
             snippet.imagePath = ""
+            snippet.rtfdPath = ""
             snippet.replacementText = replacement
         } else if hasImage {
             // A picked file is copied by `SnippetEditTransaction`; until the host library save
             // lands, the old stored attachment remains intact and this model carries no path.
             snippet.imagePath = pickedImageURL == nil ? attachedImagePath : ""
+            snippet.rtfdPath = ""
             snippet.replacementText = ""
+        } else if isRTFD {
+            // The `.rtfd` package is staged transactionally by `SnippetEditTransaction`, unless
+            // the body is unchanged or the existing package never loaded (see `rtfdSavePlan`).
+            snippet.imagePath = ""
+            if case .reuseExisting(let path) = rtfdPlan {
+                snippet.rtfdPath = path
+                if rtfdLoadFailed, let existing { snippet.replacementText = existing.replacementText }
+                else { snippet.replacementText = plainReplacement }
+            } else {
+                snippet.replacementText = plainReplacement
+            }
         } else {
             snippet.imagePath = ""
+            snippet.rtfdPath = ""
             snippet.replacementText = replacement
         }
 
         snippet.isCaseSensitive = caseSensitive
         snippet.propagateCase = !caseSensitive && propagateCaseChip.isOn
-        snippet.isRegexTrigger = regexChip.isOn
         snippet.ignoreGroupAffixes = ignoreGroupAffixesChip.isOn
         snippet.delimiterModeOverride = selectedDelimiterModeOverride
         snippet.requireWordBoundary = effectiveMode.requiresDelimiter
-        snippet.isPlainText = plainChip.isOn
-        snippet.contentFormat = plainChip.isOn ? nil : .markdown
+        snippet.isPlainText = plainChip.isOn && !isRTFD
+        snippet.contentFormat = isRTFD ? .rtfd : (plainChip.isOn ? nil : .markdown)
         snippet.enabled = enabledChip.isOn
         snippet.aiTransform = selectedAITransform
 
@@ -89,7 +121,8 @@ extension SnippetEditorController {
         resourceTransaction.saveAsync(
             snippet: snippet,
             existing: existing,
-            pickedImageURL: (isBuiltInAI || isCustomAI) ? nil : pickedImageURL,
+            pickedImageURL: (isBuiltInAI || isCustomAI || isRTFD) ? nil : pickedImageURL,
+            pendingRTFDDocument: (isRTFD && rtfdPlan == .stageNew) ? currentRTFDDocumentSnapshot() : nil,
             secretIntent: .remove,
             groupID: selectedGroupID,
             persist: persist
@@ -121,6 +154,8 @@ extension SnippetEditorController {
         switch failure {
         case .imageStaging:
             return loc.s("editor.transaction.imageStageFailed")
+        case .rtfdStaging:
+            return loc.s("editor.transaction.rtfdStageFailed")
         case .secretRead:
             return loc.s("editor.transaction.secretReadFailed")
         case .secretWrite:

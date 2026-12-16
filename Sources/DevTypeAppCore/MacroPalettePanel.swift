@@ -59,6 +59,7 @@ enum MacroPalettePanel {
         // sheet must sit at normal level or it detaches from its host.
         panel.level = .normal
         panel.isMovableByWindowBackground = false
+        panel.configureTitle(loc.s("macro.palette.title"))
 
         let controller = MacroPaletteController(
             loc: loc,

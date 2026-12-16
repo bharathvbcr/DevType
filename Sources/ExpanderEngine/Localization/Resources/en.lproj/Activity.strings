@@ -8,6 +8,7 @@
 "menu.stopSpeaking" = "Stop Speaking";
 "menu.requireTouchID" = "Require %@";
 "menu.requireTouchID.generic" = "Require authentication";
+"menu.lockSecretsNow" = "Lock Secrets Now";
 "menu.searchSecrets" = "Search Secrets…";
 "menu.searchSecrets.placeholder" = "Search secrets to copy…";
 "menu.copySecret.empty" = "No secrets yet";
@@ -209,6 +210,7 @@
 "home.aiSandbox.action.openPreferences" = "Open AI Preferences";
 "home.aiSandbox.status.transformed" = "Transformed locally in sandbox";
 "home.aiSandbox.status.copied" = "Copied to clipboard";
+"home.aiSandbox.status.reset" = "Sample text restored";
 "home.aiSandbox.editor.axLabel" = "AI Transform Sandbox text editor";
 "home.checklist.title" = "Getting Started";
 "home.checklist.progress" = "%d of %d complete";
@@ -372,6 +374,12 @@
 "home.hotkeys.pauseResumeSpeech" = "Pause or Resume Speech";
 "home.hotkeys.toggleExpansion" = "Pause or Resume Expansion";
 "home.hotkeys.toggleMuteFrontmostApp" = "Mute or Unmute Frontmost App";
+"home.hotkeys.newSnippetFromSelection" = "New Snippet from Selection";
+"home.hotkeys.newSnippetFromClipboard" = "New Snippet from Clipboard";
+"home.hotkeys.editLastExpandedSnippet" = "Edit Last Expanded Snippet";
+"toast.recentSnippet.none" = "No recently expanded snippet to edit yet.";
+"toast.clipboard.private" = "The clipboard holds a password or other private item, so DevType won't save it as a snippet.";
+"home.hotkeys.cancelActiveTask" = "Cancel Active Task";
 
 /* Async Activity Coordinator */
 "activity.ops.header" = "Active Tasks";
@@ -401,6 +409,7 @@
 "prefs.general.updates.checking" = "Checking…";
 "ax.activity.hud.title" = "Active Tasks";
 "ax.activity.cancel" = "Cancel %@";
+"ax.toast.panel.title" = "Notification";
 "menu.transcriptionStudio" = "Transcription Studio…";
 
 /* Crash Reporter & Local Crash History */

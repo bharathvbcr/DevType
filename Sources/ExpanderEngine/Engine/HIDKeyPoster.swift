@@ -200,40 +200,229 @@ public final class HIDKeyPoster: BackspacePosting {
         return true
     }
 
-    // MARK: - Trailing keys
+    // MARK: - Inline & trailing keys
 
-    /// Posts `%key:` trailing keys after successful inject (enter/tab/…).
+    /// A parsed `%key:` name: a virtual key code and the modifier it is pressed with.
+    ///
+    /// The only modifier a snippet can ask for is Shift, and only on Tab (`shift-tab`).
+    /// Command, Control, Option and Fn chords are not parsed on purpose: a snippet library can be
+    /// imported from anywhere, and a key macro that could post ⌘Q, ⌘A then Delete, or ⌃⌘Q would let
+    /// a shared snippet quit, wipe or lock whatever the user is typing in.
+    public struct KeyChord: Equatable {
+        public let keyCode: CGKeyCode
+        public let modifiers: CGEventFlags
+
+        public init(keyCode: CGKeyCode, modifiers: CGEventFlags = []) {
+            self.keyCode = keyCode
+            self.modifiers = modifiers
+        }
+    }
+
+    /// Posts `%key:` keys sequentially (unmodified keys and `shift-tab`).
     public func postTrailingKeys(_ names: [String], shouldContinue: () -> Bool = { true }) {
         guard !names.isEmpty, commandEventIO.canPost() else { return }
-        let source = makeTaggedEventSource()
         _ = Self.postKeyPairs(count: names.count, shouldContinue: {
             commandEventIO.canPost() && shouldContinue()
         }) { index in
-            guard let keyCode = Self.keyCode(forTrailingKeyName: names[index]) else { return false }
-            if let down = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true),
-               let up = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false) {
-                commandEventIO.post(down)
-                commandEventIO.post(up)
-                return true
+            postKeySpec(names[index], shouldContinue: shouldContinue)
+        }
+    }
+
+    /// Synchronously posts a single `%key:` name with guaranteed Shift key-up cleanup. Every
+    /// posted `CGEvent` uses `makeTaggedEventSource()`.
+    @discardableResult
+    public func postKeySpec(_ name: String, shouldContinue: () -> Bool = { true }) -> Bool {
+        guard let chord = Self.parseKeySpec(name) else { return false }
+        if chord.modifiers.isEmpty {
+            guard commandEventIO.canPost(), shouldContinue(),
+                  let source = makeTaggedEventSource(),
+                  let down = CGEvent(keyboardEventSource: source, virtualKey: chord.keyCode, keyDown: true),
+                  let up = CGEvent(keyboardEventSource: source, virtualKey: chord.keyCode, keyDown: false) else {
+                return false
             }
-            return false
+            commandEventIO.post(down)
+            commandEventIO.post(up)
+            return true
+        }
+        return withoutActuallyEscaping(shouldContinue) { continuation in
+            var posted = false
+            postModifierChord(
+                chord,
+                shouldContinue: continuation,
+                schedule: { action in self.commandEventIO.pause(); action() },
+                completion: { posted = $0 }
+            )
+            return posted
+        }
+    }
+
+    /// Asynchronously posts a single `%key:` name with guaranteed Shift key-up cleanup.
+    /// Unmodified keys complete synchronously on the caller's thread; `shift-tab` schedules
+    /// across `InjectTiming.cmdVModifierGap` on the main queue.
+    public func postKeySpecAsync(
+        _ name: String,
+        shouldContinue: @escaping () -> Bool = { true },
+        completion: @escaping (Bool) -> Void
+    ) {
+        guard let chord = Self.parseKeySpec(name) else {
+            completion(false)
+            return
+        }
+        if chord.modifiers.isEmpty {
+            guard commandEventIO.canPost(), shouldContinue(),
+                  let source = makeTaggedEventSource(),
+                  let down = CGEvent(keyboardEventSource: source, virtualKey: chord.keyCode, keyDown: true),
+                  let up = CGEvent(keyboardEventSource: source, virtualKey: chord.keyCode, keyDown: false) else {
+                completion(false)
+                return
+            }
+            commandEventIO.post(down)
+            commandEventIO.post(up)
+            completion(true)
+            return
+        }
+        postModifierChord(
+            chord,
+            shouldContinue: shouldContinue,
+            schedule: { action in
+                DispatchQueue.main.asyncAfter(deadline: .now() + InjectTiming.cmdVModifierGap, execute: action)
+            },
+            completion: completion
+        )
+    }
+
+    /// Whether `name` is a `%key:` key DevType will press. The importer diagnostic
+    /// (`SnippetImporter.keyMacroDiagnostics`) and the runtime share this one classifier.
+    public static func isSupportedKeyName(_ name: String) -> Bool {
+        parseKeySpec(name) != nil
+    }
+
+    /// Returns whether posting `name` typically moves focus between UI fields or submits a control.
+    public static func isFocusMovingKey(_ name: String) -> Bool {
+        guard let chord = parseKeySpec(name) else { return false }
+        let code = Int(chord.keyCode)
+        return code == kVK_Tab || code == kVK_Return || code == kVK_Escape
+    }
+
+    /// Parses a `%key:` name: one of the unmodified keys in `baseKeyCode(for:)`, or `shift-tab`
+    /// (`shift+tab`). Every other name — a Command, Control, Option or Fn chord, a function key,
+    /// a letter — is `nil`, so it is never pressed and every importer flags it
+    /// `.unsupportedKeyMacro`.
+    public static func parseKeySpec(_ raw: String) -> KeyChord? {
+        let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !normalized.isEmpty else { return nil }
+        if let direct = baseKeyCode(for: normalized) {
+            return KeyChord(keyCode: direct, modifiers: [])
+        }
+        switch normalized {
+        case "shift-tab", "shift+tab":
+            return KeyChord(keyCode: CGKeyCode(kVK_Tab), modifiers: .maskShift)
+        default:
+            return nil
         }
     }
 
     public static func keyCode(forTrailingKeyName name: String) -> CGKeyCode? {
-        switch name.lowercased() {
+        guard let chord = parseKeySpec(name), chord.modifiers.isEmpty else { return nil }
+        return chord.keyCode
+    }
+
+    /// The modifier keys `flags` needs pressed, in press order. Shift is the only one a
+    /// `KeyChord` can carry (`parseKeySpec`).
+    private static func modifierKeySequence(for flags: CGEventFlags) -> [(keyCode: CGKeyCode, flag: CGEventFlags)] {
+        var result: [(CGKeyCode, CGEventFlags)] = []
+        if flags.contains(.maskShift) { result.append((CGKeyCode(kVK_Shift), .maskShift)) }
+        return result
+    }
+
+    private static func baseKeyCode(for key: String) -> CGKeyCode? {
+        switch key {
         case "enter", "return": return CGKeyCode(kVK_Return)
         case "tab": return CGKeyCode(kVK_Tab)
         case "escape", "esc": return CGKeyCode(kVK_Escape)
         case "space": return CGKeyCode(kVK_Space)
-        case "left", "leftarrow": return CGKeyCode(kVK_LeftArrow)
-        case "right", "rightarrow": return CGKeyCode(kVK_RightArrow)
-        case "up", "uparrow": return CGKeyCode(kVK_UpArrow)
-        case "down", "downarrow": return CGKeyCode(kVK_DownArrow)
+        case "up", "uparrow", "up-arrow": return CGKeyCode(kVK_UpArrow)
+        case "down", "downarrow", "down-arrow": return CGKeyCode(kVK_DownArrow)
+        case "left", "leftarrow", "left-arrow": return CGKeyCode(kVK_LeftArrow)
+        case "right", "rightarrow", "right-arrow": return CGKeyCode(kVK_RightArrow)
         case "backspace", "delete": return CGKeyCode(kVK_Delete)
-        case "forwarddelete", "fwddelete": return CGKeyCode(kVK_ForwardDelete)
+        case "forward-delete", "forwarddelete", "del", "fwd-delete", "fwddelete": return CGKeyCode(kVK_ForwardDelete)
+        case "home": return CGKeyCode(kVK_Home)
+        case "end": return CGKeyCode(kVK_End)
+        case "pageup", "page-up", "pgup": return CGKeyCode(kVK_PageUp)
+        case "pagedown", "page-down", "pgdn": return CGKeyCode(kVK_PageDown)
         default: return nil
         }
+    }
+
+    /// Posts a modifier chord reusing `performCommandChord`'s guaranteed modifier key-up cleanup:
+    /// all `CGEvent`s (including every modifier key-up) are built via `makeTaggedEventSource()`
+    /// before any event is posted, and modifier key-ups always run even on mid-flight cancellation.
+    private func postModifierChord(
+        _ chord: KeyChord,
+        shouldContinue: @escaping () -> Bool,
+        schedule: @escaping (@escaping () -> Void) -> Void,
+        completion: @escaping (Bool) -> Void
+    ) {
+        guard commandEventIO.canPost(), shouldContinue(), let source = makeTaggedEventSource() else {
+            completion(false)
+            return
+        }
+        let modifiers = Self.modifierKeySequence(for: chord.modifiers)
+        guard !modifiers.isEmpty else {
+            completion(false)
+            return
+        }
+        var modDowns: [CGEvent] = []
+        var activeFlags: CGEventFlags = []
+        for entry in modifiers {
+            activeFlags.insert(entry.flag)
+            guard let down = CGEvent(keyboardEventSource: source, virtualKey: entry.keyCode, keyDown: true) else {
+                completion(false)
+                return
+            }
+            down.flags = activeFlags
+            modDowns.append(down)
+        }
+        guard let keyDown = CGEvent(keyboardEventSource: source, virtualKey: chord.keyCode, keyDown: true),
+              let keyUp = CGEvent(keyboardEventSource: source, virtualKey: chord.keyCode, keyDown: false) else {
+            completion(false)
+            return
+        }
+        keyDown.flags = chord.modifiers
+        keyUp.flags = chord.modifiers
+
+        var modUps: [CGEvent] = []
+        var remainingFlags = chord.modifiers
+        for entry in modifiers.reversed() {
+            remainingFlags.remove(entry.flag)
+            guard let up = CGEvent(keyboardEventSource: source, virtualKey: entry.keyCode, keyDown: false) else {
+                completion(false)
+                return
+            }
+            up.flags = remainingFlags
+            modUps.append(up)
+        }
+
+        let io = commandEventIO
+        Self.performCommandChord(
+            shouldContinue: shouldContinue,
+            canPost: io.canPost,
+            postCommandDown: {
+                for event in modDowns { io.post(event) }
+                return true
+            },
+            postLetter: {
+                io.post(keyDown)
+                io.post(keyUp)
+                return true
+            },
+            releaseCommand: {
+                for event in modUps { io.post(event) }
+            },
+            schedule: schedule,
+            completion: completion
+        )
     }
 
     // MARK: - Cmd+C
@@ -536,13 +725,15 @@ public final class HIDKeyPoster: BackspacePosting {
 
     // MARK: - Left arrows
 
-    public func sendLeftArrows(count: Int, shouldContinue: () -> Bool = { true }) {
-        guard count > 0 else { return }
+    /// Posts up to `count` left-arrow pairs and returns how many were handed to the HID tap.
+    @discardableResult
+    public func sendLeftArrows(count: Int, shouldContinue: () -> Bool = { true }) -> Int {
+        guard count > 0 else { return 0 }
         guard commandEventIO.canPost() else {
             DevTypeLog.inject.error(
                 "[Inject] left-arrow refused — CGPreflightPostEventAccess false at post time count=\(count, privacy: .public)"
             )
-            return
+            return 0
         }
         // §1.2: was a bare `CGEventSource(stateID:)`. Untagged arrows are visible to our own tap.
         let source = makeTaggedEventSource()
@@ -566,14 +757,71 @@ public final class HIDKeyPoster: BackspacePosting {
                 "[Inject] left-arrow CGEvent partial posted=\(posted, privacy: .public)/\(count, privacy: .public)"
             )
         }
+        return posted
     }
 
-    public func sendLeftArrowsAsync(count: Int, shouldContinue: @escaping () -> Bool = { true }, completion: @escaping () -> Void) {
+    /// Posts the arrows, waits for them to settle, then reports how many pairs went out. A
+    /// `shouldContinue` that turned false mid-burst leaves the caret short of where the caller
+    /// asked; only a full count proves the caret moved by `count` clusters.
+    public func sendLeftArrowsAsync(
+        count: Int,
+        shouldContinue: @escaping () -> Bool = { true },
+        completion: @escaping (_ posted: Int) -> Void
+    ) {
         guard count > 0, count <= 4096 else {
+            completion(0)
+            return
+        }
+        let posted = sendLeftArrows(count: count, shouldContinue: shouldContinue)
+        let settle = Double(posted) * InjectTiming.arrowPerKeyDelay + InjectTiming.arrowTrailingDelay
+        DispatchQueue.main.asyncAfter(deadline: .now() + settle) {
+            completion(posted)
+        }
+    }
+
+    // MARK: - Right arrows
+
+    public func sendRightArrows(count: Int, shouldContinue: () -> Bool = { true }) {
+        guard count > 0 else { return }
+        guard commandEventIO.canPost() else {
+            DevTypeLog.inject.error(
+                "[Inject] right-arrow refused — CGPreflightPostEventAccess false at post time count=\(count, privacy: .public)"
+            )
+            return
+        }
+        let source = makeTaggedEventSource()
+        let posted = Self.postKeyPairs(
+            count: count,
+            shouldContinue: {
+                commandEventIO.canPost() && shouldContinue()
+            },
+            postPair: { _ in
+                if let aDown = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_RightArrow), keyDown: true),
+                   let aUp = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_RightArrow), keyDown: false) {
+                    commandEventIO.post(aDown)
+                    commandEventIO.post(aUp)
+                    return true
+                }
+                return false
+            }
+        )
+        if posted == 0 {
+            DevTypeLog.inject.error(
+                "[Inject] right-arrow CGEvent create failed count=\(count, privacy: .public) — Post Events may be revoked"
+            )
+        } else if posted < count {
+            DevTypeLog.inject.notice(
+                "[Inject] right-arrow CGEvent partial posted=\(posted, privacy: .public)/\(count, privacy: .public)"
+            )
+        }
+    }
+
+    public func sendRightArrowsAsync(count: Int, shouldContinue: @escaping () -> Bool = { true }, completion: @escaping () -> Void) {
+        guard count > 0, count <= 4_096 else {
             completion()
             return
         }
-        sendLeftArrows(count: count, shouldContinue: shouldContinue)
+        sendRightArrows(count: count, shouldContinue: shouldContinue)
         let settle = Double(count) * InjectTiming.arrowPerKeyDelay + InjectTiming.arrowTrailingDelay
         DispatchQueue.main.asyncAfter(deadline: .now() + settle, execute: completion)
     }
@@ -602,5 +850,14 @@ public final class HIDKeyPoster: BackspacePosting {
         // clusters from a torn sequence and overshoot `text.count`.
         let splitIndex = text.rangeOfComposedCharacterSequence(at: rawIndex).lowerBound
         return text[splitIndex...].count
+    }
+
+    /// How many `kVK_RightArrow` presses advance the caret from a mid-text `cursorOffset`
+    /// (UTF-16 offset from the start of `text`) to the end of `text`. Mirrors `leftArrowCount`
+    /// so mid-text cursor undo moves forward by the exact grapheme count moved left at expansion.
+    public static func rightArrowCount(text: String, cursorOffset: Int) -> Int {
+        let total = text.utf16.count
+        guard cursorOffset >= 0, cursorOffset < total else { return 0 }
+        return leftArrowCount(text: text, utf16OffsetFromEnd: total - cursorOffset)
     }
 }

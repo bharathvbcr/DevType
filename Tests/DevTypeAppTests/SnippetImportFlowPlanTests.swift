@@ -340,7 +340,8 @@ final class SnippetImportFlowPlanTests: XCTestCase {
             .brokenSnippetReference,
             .secretSnippetSkipped,
             .externalImageCleared,
-            .dynamicPlaceholderNotAdapted
+            .dynamicPlaceholderNotAdapted,
+            .triggerAliasesDropped
         ]
         var renderedByLanguage: [AppLanguage: [String]] = [:]
 
@@ -428,8 +429,8 @@ final class SnippetImportFlowPlanTests: XCTestCase {
         let payload = """
         [
           {
-            "name": "Selection Snippet",
-            "text": "Wrap {selection}",
+            "name": "Script Snippet",
+            "text": "Run {applescript}",
             "keyword": ":sel"
           },
           {
@@ -465,12 +466,12 @@ final class SnippetImportFlowPlanTests: XCTestCase {
         let selSnippet = try XCTUnwrap(snippets.first { $0.triggerKeyword == ":sel" })
         let plainSnippet = try XCTUnwrap(snippets.first { $0.triggerKeyword == ":plain" })
 
-        sheet.applyRemediation(.convertToFillText(fieldName: "selection"), for: selSnippet.id, token: "{selection}")
+        sheet.applyRemediation(.convertToFillText(fieldName: "script"), for: selSnippet.id, token: "{applescript}")
         sheet.toggleExcludeSnippet(plainSnippet.id)
 
         XCTAssertEqual(sheet.currentPlan.snippetCount, 1)
         let updatedSel = try XCTUnwrap(sheet.currentPlan.groups.flatMap(\.snippets).first)
-        XCTAssertEqual(updatedSel.replacementText, "Wrap \(FillInBuilder.fillText(name: "selection", defaultValue: ""))")
+        XCTAssertEqual(updatedSel.replacementText, "Run \(FillInBuilder.fillText(name: "script", defaultValue: ""))")
 
         sheet.restoreExcludedSnippets()
         XCTAssertEqual(sheet.currentPlan.snippetCount, 2)
@@ -713,7 +714,7 @@ final class SnippetOperationProgressPresentationTests: XCTestCase {
 
         let payload = """
         [
-          { "name": "Selection Snippet", "text": "Wrap {selection}", "keyword": ":sel" },
+          { "name": "Script Snippet", "text": "Run {applescript}", "keyword": ":sel" },
           { "name": "Second Snippet", "text": "Plain text", "keyword": ":plain" }
         ]
         """
@@ -732,13 +733,13 @@ final class SnippetOperationProgressPresentationTests: XCTestCase {
         let snippets = plan.groups.flatMap(\.snippets)
         let sel = try XCTUnwrap(snippets.first { $0.triggerKeyword == ":sel" })
         let plain = try XCTUnwrap(snippets.first { $0.triggerKeyword == ":plain" })
-        sheet.applyRemediation(.stripToken, for: sel.id, token: "{selection}")
+        sheet.applyRemediation(.stripToken, for: sel.id, token: "{applescript}")
         sheet.toggleExcludeSnippet(plain.id)
 
         let exported = sheet.exportReportResult
         XCTAssertEqual(exported, sheet.currentPlan.result)
         XCTAssertEqual(exported.snippetCount, 1, "An excluded snippet must not appear in the exported report")
-        XCTAssertFalse(exported.diagnostics.contains { $0.sourceToken == "{selection}" },
+        XCTAssertFalse(exported.diagnostics.contains { $0.sourceToken == "{applescript}" },
                        "A remediated token is no longer a finding in the exported report")
         XCTAssertNotEqual(exported, plan.result)
     }

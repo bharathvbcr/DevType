@@ -15,6 +15,7 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
         case keepRemote
         case merge
         case restore
+        case restoreSelected(Set<UUID>)
         case cancel
     }
 
@@ -26,7 +27,7 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
     }
 
     private enum Row {
-        case groupHeader(name: String, count: Int)
+        case groupHeader(name: String, snippetIDs: [UUID])
         case snippetChange(LibraryDiff.SnippetChange)
     }
 
@@ -87,6 +88,7 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
     private let loc = LocalizationManager.shared
 
     private(set) var activeFilter: ChangeFilter = .all
+    private(set) var selectedSnippetIDs: Set<UUID> = []
     private var rows: [Row] = []
     let filterChipBar: AccessibleFilterChipBar<ChangeFilter>
     let tableView = NSTableView()
@@ -96,8 +98,18 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
     private let toolbarBar = ThemedSurfaceView(background: { DevTypeTheme.cardBackground })
     private let footerBar = ThemedSurfaceView(background: { DevTypeTheme.cardBackground })
     private var actionButtons: [CapsuleButton] = []
+    private(set) var restoreSelectedButton: CapsuleButton?
+    /// Selection checkbox per table row. Keyed by row so reloading one row replaces its control
+    /// instead of appending a second one.
+    private var rowSelectionControls: [Int: NSButton] = [:]
+    private var rowSelectionHandlers: [ObjectIdentifier: () -> Void] = [:]
     private let keyViewLoopCoordinator = KeyViewLoopCoordinator()
     private var didFinish = false
+
+    private var isSelectiveRestoreEnabled: Bool {
+        if case .backupRestore = mode { return true }
+        return false
+    }
 
     var sheetTitle: String {
         switch mode {
@@ -312,6 +324,7 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
 
     private func buildFooterButtons() -> NSStackView {
         actionButtons.removeAll()
+        restoreSelectedButton = nil
         let cancelBtn = CapsuleButton(
             title: loc.s("common.cancel"),
             style: .secondary,
@@ -345,6 +358,15 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
             actionButtons.append(contentsOf: [keepLocalBtn, keepRemoteBtn, mergeBtn])
 
         case .backupRestore:
+            let restoreSelectedBtn = CapsuleButton(
+                title: loc.s("library.diff.restore.selected"),
+                style: .secondary,
+                target: self,
+                action: #selector(restoreSelectedTapped)
+            )
+            restoreSelectedBtn.isEnabled = !selectedSnippetIDs.isEmpty
+            restoreSelectedButton = restoreSelectedBtn
+
             let restoreBtn = CapsuleButton(
                 title: loc.s("prefs.snippets.restore.confirm"),
                 style: .primary,
@@ -352,7 +374,7 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
                 action: #selector(restoreTapped)
             )
             restoreBtn.keyEquivalent = "\r"
-            actionButtons.append(restoreBtn)
+            actionButtons.append(contentsOf: [restoreSelectedBtn, restoreBtn])
         }
 
         let stack = NSStackView(views: actionButtons)
@@ -394,7 +416,7 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
                 }
             }
             guard !matching.isEmpty else { continue }
-            next.append(.groupHeader(name: group.groupName, count: matching.count))
+            next.append(.groupHeader(name: group.groupName, snippetIDs: matching.map(\.snippetID)))
             for change in matching {
                 next.append(.snippetChange(change))
             }
@@ -402,10 +424,96 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
         rows = next
     }
 
+    func toggleSnippetSelection(_ snippetID: UUID) {
+        guard isSelectiveRestoreEnabled else { return }
+        if selectedSnippetIDs.contains(snippetID) {
+            selectedSnippetIDs.remove(snippetID)
+        } else {
+            selectedSnippetIDs.insert(snippetID)
+        }
+        syncSelectionUI(affecting: [snippetID])
+    }
+
+    func toggleGroupSelection(named groupName: String) {
+        guard isSelectiveRestoreEnabled else { return }
+        let visibleIDs: [UUID] = rows.compactMap { row -> [UUID]? in
+            guard case .groupHeader(let name, let snippetIDs) = row, name == groupName else { return nil }
+            return snippetIDs
+        }.first ?? diff.groups.first(where: { $0.groupName == groupName })?.changes.map(\.snippetID) ?? []
+        guard !visibleIDs.isEmpty else { return }
+        toggleGroupSelection(snippetIDs: visibleIDs)
+    }
+
+    /// The header checkbox toggles exactly the snippet IDs its row was built from, so two
+    /// headers can never act on each other's rows through a shared name.
+    func toggleGroupSelection(snippetIDs: [UUID]) {
+        guard isSelectiveRestoreEnabled, !snippetIDs.isEmpty else { return }
+        let groupSet = Set(snippetIDs)
+        if groupSet.isSubset(of: selectedSnippetIDs) {
+            selectedSnippetIDs.subtract(groupSet)
+        } else {
+            selectedSnippetIDs.formUnion(groupSet)
+        }
+        syncSelectionUI(affecting: groupSet)
+    }
+
+    private func updateRestoreSelectedButtonState() {
+        guard let button = restoreSelectedButton else { return }
+        button.isEnabled = !selectedSnippetIDs.isEmpty
+        button.title = selectedSnippetIDs.isEmpty
+            ? loc.s("library.diff.restore.selected")
+            : loc.s("library.diff.restore.selected.count", selectedSnippetIDs.count)
+    }
+
+    private func reloadTableAndLoop() {
+        rowSelectionControls.removeAll()
+        rowSelectionHandlers.removeAll()
+        tableView.reloadData()
+        // Row views are made during layout; build the loop once they exist.
+        tableView.layoutSubtreeIfNeeded()
+        rebuildKeyViewLoop()
+    }
+
+    /// A checkbox toggle reloads only the rows whose state it changed (those snippets and their
+    /// group headers), keeps keyboard focus on the replaced checkbox, and then rebuilds the loop.
+    private func syncSelectionUI(affecting snippetIDs: Set<UUID>) {
+        updateRestoreSelectedButtonState()
+        var affectedRows = IndexSet()
+        for (index, row) in rows.enumerated() {
+            switch row {
+            case .snippetChange(let change) where snippetIDs.contains(change.snippetID):
+                affectedRows.insert(index)
+            case .groupHeader(_, let ids) where !snippetIDs.isDisjoint(with: ids):
+                affectedRows.insert(index)
+            default:
+                break
+            }
+        }
+        guard !affectedRows.isEmpty else { return }
+        let focusedRow = rowSelectionControls.first { _, control in
+            control.window?.firstResponder === control
+        }?.key
+        let columns = IndexSet(integersIn: 0..<max(tableView.numberOfColumns, 1))
+        tableView.reloadData(forRowIndexes: affectedRows, columnIndexes: columns)
+        tableView.layoutSubtreeIfNeeded()
+        rebuildKeyViewLoop()
+        if let focusedRow, let replacement = rowSelectionControls[focusedRow] {
+            replacement.window?.makeFirstResponder(replacement)
+        }
+    }
+
+    private func registerSelectionControl(_ checkbox: NSButton, row: Int, handler: @escaping () -> Void) {
+        if let previous = rowSelectionControls[row] {
+            rowSelectionHandlers.removeValue(forKey: ObjectIdentifier(previous))
+        }
+        rowSelectionControls[row] = checkbox
+        rowSelectionHandlers[ObjectIdentifier(checkbox)] = handler
+    }
+
     private func syncFilterUI() {
         emptyLabel.isHidden = !rows.isEmpty
-        tableView.reloadData()
-        rebuildKeyViewLoop()
+        updateRestoreSelectedButtonState()
+        reloadTableAndLoop()
     }
 
     func focusInitialControl() {
@@ -419,6 +527,7 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
             sections: [
                 filterChipBar.chipButtons,
                 [tableView],
+                rowSelectionControls.sorted { $0.key < $1.key }.map(\.value),
                 actionButtons
             ],
             in: targetWindow,
@@ -427,7 +536,7 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
     }
 
     private func applyAppearanceColors() {
-        tableView.reloadData()
+        reloadTableAndLoop()
     }
 
     // MARK: - Actions
@@ -450,6 +559,15 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
 
     @objc func restoreTapped() {
         complete(with: .restore)
+    }
+
+    @objc func restoreSelectedTapped() {
+        guard !selectedSnippetIDs.isEmpty else { return }
+        complete(with: .restoreSelected(selectedSnippetIDs))
+    }
+
+    @objc private func rowSelectionCheckboxTapped(_ sender: NSButton) {
+        rowSelectionHandlers[ObjectIdentifier(sender)]?()
     }
 
     private func complete(with action: Action) {
@@ -486,17 +604,19 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
     }
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-        guard rows.indices.contains(row) else { return 54 }
+        let snapshot = ThemeEngine.shared.snapshot
+        guard rows.indices.contains(row) else { return snapshot.rowHeight(base: 54) }
         switch rows[row] {
-        case .groupHeader: return 28
-        case .snippetChange: return 58
+        case .groupHeader: return snapshot.rowHeight(base: 28)
+        case .snippetChange: return snapshot.rowHeight(base: 58)
         }
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard rows.indices.contains(row) else { return nil }
         switch rows[row] {
-        case .groupHeader(let name, let count):
+        case .groupHeader(let name, let snippetIDs):
+            let count = snippetIDs.count
             let container = NSView()
             let label = DevTypeTheme.makeLabel(
                 "\(name) (\(count))",
@@ -505,24 +625,59 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
             )
             label.translatesAutoresizingMaskIntoConstraints = false
             container.addSubview(label)
-            NSLayoutConstraint.activate([
-                label.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 6),
-                label.centerYAnchor.constraint(equalTo: container.centerYAnchor)
-            ])
+
+            var interactiveChildren: [NSView] = []
+            if isSelectiveRestoreEnabled {
+                let checkbox = DevTypeTheme.makeButton(
+                    checkboxWithTitle: "",
+                    target: self,
+                    action: #selector(rowSelectionCheckboxTapped(_:))
+                )
+                checkbox.allowsMixedState = true
+                let selectedInGroup = snippetIDs.filter { selectedSnippetIDs.contains($0) }
+                if selectedInGroup.isEmpty {
+                    checkbox.state = .off
+                } else if selectedInGroup.count == snippetIDs.count {
+                    checkbox.state = .on
+                } else {
+                    checkbox.state = .mixed
+                }
+                checkbox.setAccessibilityLabel(loc.s("library.diff.selectGroup.accessibility", name))
+                checkbox.translatesAutoresizingMaskIntoConstraints = false
+                container.addSubview(checkbox)
+                registerSelectionControl(checkbox, row: row) { [weak self] in
+                    self?.toggleGroupSelection(snippetIDs: snippetIDs)
+                }
+                interactiveChildren = [checkbox]
+
+                NSLayoutConstraint.activate([
+                    checkbox.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 6),
+                    checkbox.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+                    label.leadingAnchor.constraint(equalTo: checkbox.trailingAnchor, constant: 6),
+                    label.centerYAnchor.constraint(equalTo: container.centerYAnchor)
+                ])
+            } else {
+                NSLayoutConstraint.activate([
+                    label.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 6),
+                    label.centerYAnchor.constraint(equalTo: container.centerYAnchor)
+                ])
+            }
+
             container.dtApplyRowAccessibility(
                 RowAccessibilityDescriptor(
                     role: .staticText,
-                    label: loc.p("library.diff.row.groupHeader", count: count, name, count)
+                    label: loc.p("library.diff.row.groupHeader", count: count, name, count),
+                    interactiveChildren: interactiveChildren
                 )
             )
             return container
 
         case .snippetChange(let change):
-            return makeChangeCell(for: change)
+            return makeChangeCell(for: change, row: row)
         }
     }
 
-    private func makeChangeCell(for change: LibraryDiff.SnippetChange) -> NSView {
+    private func makeChangeCell(for change: LibraryDiff.SnippetChange, row: Int) -> NSView {
         let card = ThemedSurfaceView(
             background: { DevTypeTheme.cardBackground },
             border: { DevTypeTheme.hairline },
@@ -579,8 +734,34 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
         card.addSubview(titleLabel)
         card.addSubview(detailLabel)
 
+        var interactiveChildren: [NSView] = []
+        if isSelectiveRestoreEnabled {
+            let checkbox = DevTypeTheme.makeButton(
+                checkboxWithTitle: "",
+                target: self,
+                action: #selector(rowSelectionCheckboxTapped(_:))
+            )
+            checkbox.state = selectedSnippetIDs.contains(change.snippetID) ? .on : .off
+            checkbox.setAccessibilityLabel(loc.s("library.diff.selectSnippet.accessibility", headingText))
+            checkbox.translatesAutoresizingMaskIntoConstraints = false
+            card.addSubview(checkbox)
+            registerSelectionControl(checkbox, row: row) { [weak self] in
+                self?.toggleSnippetSelection(change.snippetID)
+            }
+            interactiveChildren = [checkbox]
+
+            NSLayoutConstraint.activate([
+                checkbox.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
+                checkbox.centerYAnchor.constraint(equalTo: card.centerYAnchor),
+                badge.leadingAnchor.constraint(equalTo: checkbox.trailingAnchor, constant: 8)
+            ])
+        } else {
+            NSLayoutConstraint.activate([
+                badge.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10)
+            ])
+        }
+
         NSLayoutConstraint.activate([
-            badge.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
             badge.centerYAnchor.constraint(equalTo: card.centerYAnchor),
 
             titleLabel.topAnchor.constraint(equalTo: card.topAnchor, constant: 8),
@@ -595,7 +776,8 @@ final class LibraryDiffReviewSheet: NSViewController, NSTableViewDataSource, NST
             RowAccessibilityDescriptor(
                 role: .row,
                 label: "\(badgeText), \(headingText)",
-                value: detailText
+                value: detailText,
+                interactiveChildren: interactiveChildren
             )
         )
         return card

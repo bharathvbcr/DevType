@@ -174,6 +174,32 @@ extension SnippetStore {
         maximumBytes: Int = LibraryConflictRecovery.maximumCandidateBytes,
         statedByteCount: ((URL) -> Int?)? = nil
     ) -> Loaded {
+        var loaded = loadFromLocation(
+            location,
+            backups: backups,
+            maximumBytes: maximumBytes,
+            statedByteCount: statedByteCount
+        )
+        // An interrupted layout switch (or a sync from a Mac on the other layout) can leave both
+        // `snippets.json` and `manifest.json` in one package. Read one, but never write over
+        // either until the user resolves which is the library.
+        if let packageURL = location.libraryLocation.packageURL,
+           LibraryLocation.packageHasBothLayouts(at: packageURL),
+           loaded.blocked == nil {
+            loaded.blocked = .failed(
+                "This .devtype package contains both snippets.json and manifest.json. "
+                    + "Remove the layout you do not want before saving."
+            )
+        }
+        return loaded
+    }
+
+    private static func loadFromLocation(
+        _ location: Location,
+        backups: LibraryBackupStore,
+        maximumBytes: Int,
+        statedByteCount: ((URL) -> Int?)?
+    ) -> Loaded {
         if location.libraryLocation.isDirectory || LibraryDirectoryFormat.isDirectoryLibrary(at: location.fileURL) {
             return loadFromDirectory(location, maximumBytes: maximumBytes)
         }

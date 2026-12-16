@@ -31,6 +31,7 @@
 "secrets.ax.vaultUnlocked" = "Secrets vault unlocked for %@ seconds.";
 "secrets.ax.vaultLocked" = "Secrets vault locked.";
 "secrets.protection.title" = "Vault Protection";
+"secrets.protection.lockNow" = "Lock Now";
 "secrets.protection.openPreferences" = "Open Preferences…";
 "secrets.setup.title" = "Finish Vault Setup";
 "secrets.setup.step.biometry" = "1. Turn on %@ protection";
@@ -118,10 +119,18 @@
 "secrets.vault.busy.authorizingExport" = "Authenticating to export encrypted vault";
 "secrets.vault.busy.authorizingRestore" = "Authenticating to restore encrypted vault";
 "secrets.vault.busy.authorizingReset" = "Authenticating to reset secrets vault";
+"secrets.vault.busy.authorizingSyncEnable" = "Authenticating to enable encrypted secret sync";
+"secrets.vault.busy.authorizingSyncUnlock" = "Authenticating to unlock encrypted secret sync";
+"secrets.vault.busy.authorizingSyncNow" = "Authenticating to sync encrypted secrets";
+"secrets.vault.busy.authorizingSyncDisable" = "Authenticating to disable encrypted secret sync";
 "secrets.vault.busy.updatingBiometry" = "Updating secret protection";
 "secrets.vault.busy.exporting" = "Exporting encrypted vault";
 "secrets.vault.busy.restoring" = "Restoring encrypted vault";
 "secrets.vault.busy.resetting" = "Resetting secrets vault";
+"secrets.vault.busy.enablingSync" = "Enabling encrypted secret sync";
+"secrets.vault.busy.unlockingSync" = "Unlocking encrypted secret sync";
+"secrets.vault.busy.syncingNow" = "Syncing encrypted secrets";
+"secrets.vault.busy.disablingSync" = "Disabling encrypted secret sync";
 "secrets.vault.error.authFailed" = "Incorrect passphrase or modified vault file. Your local vault was not changed.";
 "secrets.vault.error.invalidFormat" = "This file is not a valid DevType encrypted vault.";
 "secrets.vault.error.unsupportedVersion" = "This vault was created by a newer version of DevType.";
@@ -317,6 +326,7 @@
 "editor.error.conflict.caseShadow" = "“%@” overlaps an existing trigger when case is ignored. Change the trigger or use distinct exact-case spellings.";
 "editor.error.conflict.prefixShadow" = "“%@” fires before “%@” can finish. Avoid prefix triggers, or use a word-started shorter trigger with Word Boundary enabled.";
 "editor.transaction.imageStageFailed" = "Could not stage the image. Nothing was saved.";
+"editor.transaction.rtfdStageFailed" = "Could not save the rich-text document. Nothing was saved.";
 "editor.transaction.secretReadFailed" = "The existing Keychain value could not be read, so nothing was changed.";
 "editor.transaction.secretWriteFailed" = "The Keychain value could not be saved. The library was not changed.";
 "editor.transaction.newerSchema" = "This library was created by a newer DevType version. The editor will stay open; update DevType before saving.";
@@ -417,6 +427,16 @@
 "editor.propagateCase.help" = "When on, typing the trigger Capitalized or in ALL CAPS shapes the expansion the same way. Fill-in values and clipboard text keep their own case.";
 "editor.wordBoundary.help" = "When on, a bare-word trigger only fires after a space, punctuation, Return or Tab. Turn it off to expand the moment the last character is typed. Punctuation-leading triggers always fire instantly.";
 "editor.plainText.help" = "When on, expands as literal plain text. Turn off to author formatted rich text with Markdown.";
+"editor.richText" = "Rich Text";
+"editor.richText.help" = "Author formatted rich text with inline images, saved as a self-contained RTFD package.";
+"editor.richtext.bold" = "Bold";
+"editor.richtext.italic" = "Italic";
+"editor.richtext.underline" = "Underline";
+"editor.richtext.smaller" = "Smaller";
+"editor.richtext.larger" = "Larger";
+"editor.richtext.color" = "Text Color";
+"editor.richtext.insertImage" = "Insert Image";
+"editor.richtext.imageRejected" = "That image could not be inserted because it is unsupported or exceeds DevType's attachment limits.";
 "editor.markdown.bold" = "Bold";
 "editor.markdown.italic" = "Italic";
 "editor.markdown.link" = "Link";
@@ -498,6 +518,10 @@
 "library.diff.filter.announcement.other" = "%@, %d changes shown";
 "library.diff.row.groupHeader.one" = "%@, %d change";
 "library.diff.row.groupHeader.other" = "%@, %d changes";
+"library.diff.restore.selected" = "Restore Selected";
+"library.diff.restore.selected.count" = "Restore Selected (%d)";
+"library.diff.selectGroup.accessibility" = "Select group %@";
+"library.diff.selectSnippet.accessibility" = "Select snippet %@";
 "library.banner.details" = "Details…";
 "library.banner.dismiss" = "Dismiss";
 
@@ -505,6 +529,8 @@
 "export.title" = "Export Snippets";
 "export.prompt" = "Export";
 "export.format" = "Format";
+"export.includeSyncVault" = "Include encrypted secret vault (secrets.syncvault)";
+"export.includeSyncVault.help" = "Included by default and still sealed with your sync passphrase. Untick to omit it from this export.";
 "export.package" = "DevType Package (.devtype)";
 "export.package.file" = "DevTypeLibrary.devtype";
 "export.packageZip" = "DevType Package Archive (.devtype.zip)";
@@ -525,6 +551,7 @@
 "export.failed.space" = "There is not enough available storage to save %@. Free some space or choose another location.";
 "export.failed.encoding" = "DevType could not prepare %@. Choose another export format and try again.";
 "export.failed.imageUnavailable" = "DevType could not prepare %@ because one or more attached images are missing or unavailable.";
+"export.failed.richTextUnavailable" = "DevType could not prepare %@ because one or more rich-text documents are missing or unavailable.";
 "export.failed.generic" = "DevType could not finish the %@ export. Check the selected location and try again.";
 "export.done.title" = "Export Complete";
 "export.done.body" = "Wrote %d snippets as %@.";
@@ -705,10 +732,11 @@
 "import.diagnostic.reason.scriptImportedLiterally" = "Downgraded: Script as literal text";
 "import.diagnostic.reason.markdownImportedLiterally" = "Downgraded: Markdown as plain text";
 "import.diagnostic.reason.uppercaseStyleNotAdapted" = "Downgraded: Default case shape";
-"import.diagnostic.reason.inlineKeyMacro" = "Downgraded: Inline key macro (trailing keys only)";
+"import.diagnostic.reason.inlineKeyMacro" = "Downgraded: Inline key macro (runs when typed; Inline Search and the palette refuse it)";
 "import.diagnostic.reason.unsupportedKeyMacro" = "Downgraded: Unsupported key macro";
 "import.diagnostic.reason.externalImageCleared" = "Downgraded: External image reference cleared";
 "import.diagnostic.reason.dynamicPlaceholderNotAdapted" = "Downgraded: Dynamic placeholder imported literally";
+"import.diagnostic.reason.triggerAliasesDropped" = "Downgraded: Extra trigger spellings not imported";
 "import.diagnostic.reason.formTranslated" = "Translated: Form fill-in";
 "import.diagnostic.reason.variableTranslated" = "Translated: Built-in variable";
 "import.diagnostic.reason.matchReferenceTranslated" = "Translated: Nested snippet";
@@ -849,6 +877,7 @@
 "manager.sidebar.section.tags" = "Tags";
 "manager.sidebar.pinned" = "Pinned";
 "manager.group.addSubgroup" = "New Subgroup…";
+"manager.snippet.listen" = "Listen";
 "manager.snippet.pin" = "Pin Snippet";
 "manager.snippet.unpin" = "Unpin Snippet";
 "manager.undo.pin" = "Pin Snippet";
@@ -904,3 +933,15 @@
 "inspector.error.scriptRequiresAdvanced" = "Shell and script macros must be authored and approved in Advanced Editor.";
 "inspector.error.fillInRequiresAdvanced" = "Fill-in macros must be authored in Advanced Editor.";
 "inspector.error.parameterizedRequiresAdvanced" = "Parameterized trigger placeholders must be configured in Advanced Editor.";
+"inspector.save.tooltip" = "Save inline edits (⌘S)";
+"inspector.revert.tooltip" = "Revert unsaved edits (Esc)";
+"inspector.toggle.docked.tooltip" = "Toggle Inspector Sidebar (⌥⌘I)";
+"inspector.toggle.popover.tooltip" = "Toggle Inspector Popover (⌥⌘I)";
+
+/* Trigger Aliases */
+"editor.aliases.add.placeholder" = "Add alias…";
+"editor.aliases.chip.help" = "Trigger alias for this snippet. Click to remove.";
+"editor.error.tooManyAliases" = "A snippet can have at most %d trigger aliases.";
+"ax.editor.aliases" = "Trigger aliases";
+"ax.announce.editor.aliasRejected" = "Enter a non-empty trigger alias.";
+"ax.announce.editor.aliasRemoved" = "Removed trigger alias %@.";

@@ -108,11 +108,21 @@ extension SnippetStore {
                    !copy.isRegexTrigger,
                    !copy.ignoreGroupAffixes {
                     let composed = affixes.prefix + copy.triggerKeyword + affixes.suffix
+                    let storedAliases = copy.triggerAliases
+                    let composedAliases: [String] = copy.isLiteralTrigger
+                        ? storedAliases.map { alias in
+                            let trimmed = alias.trimmingCharacters(in: .whitespacesAndNewlines)
+                            return trimmed.isEmpty ? alias : (affixes.prefix + trimmed + affixes.suffix)
+                        }
+                        : storedAliases
                     copy.foldedGroupAffixes = SnippetModel.FoldedGroupAffixes(
                         storedTrigger: copy.triggerKeyword,
-                        composedTrigger: composed
+                        composedTrigger: composed,
+                        storedAliases: storedAliases,
+                        composedAliases: composedAliases
                     )
                     copy.triggerKeyword = composed
+                    copy.triggerAliases = composedAliases
                 }
                 return copy
             }

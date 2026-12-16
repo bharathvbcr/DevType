@@ -124,6 +124,22 @@ public enum DevTypeJSONImporter {
                         continue
                     }
                 }
+                // A loose JSON file carries no `RichText/` folder: keep the plain-text fallback
+                // instead of a path into a store this library does not have.
+                if sanitized.contentFormat == .rtfd || !sanitized.rtfdPath.isEmpty {
+                    let wasRichText = sanitized.contentFormat == .rtfd
+                    sanitized.rtfdPath = ""
+                    if wasRichText {
+                        sanitized.contentFormat = nil
+                        diagnostics.append(SnippetImporter.ImportDiagnostic(
+                            trigger: sanitized.triggerKeyword,
+                            title: sanitized.displayTitle,
+                            groupName: group.name,
+                            severity: .downgraded,
+                            reason: .richTextDowngraded
+                        ))
+                    }
+                }
 
                 try budget.consumeSnippets(1)
                 sanitizedSnippets.append(sanitized)
@@ -181,6 +197,8 @@ public enum DevTypeJSONImporter {
         public var skippedOversized: Int
         public var diagnostics: [SnippetImporter.ImportDiagnostic]
         internal var stagedAttachments: [SnippetImporter.StagedAttachment]
+        /// Prepared `RichText/*.rtfd` packages waiting for materialization (staged imports only).
+        internal var stagedRichTextDocuments: [SnippetImporter.StagedRichTextDocument] = []
     }
 
     /// Imports a `.devtype` package directory while enforcing `O_NOFOLLOW`, `ResourceBudget`,
@@ -189,11 +207,13 @@ public enum DevTypeJSONImporter {
     public static func importPackage(
         _ packageURL: URL,
         imageStore: ImageAttachmentStore = .shared,
+        richTextStore: RichTextDocumentStore = .shared,
         limits: SnippetImporter.ResourceLimits = .production
     ) throws -> PackageImportResult {
         try importPackage(
             packageURL,
             imageStore: imageStore,
+            richTextStore: richTextStore,
             budget: SnippetImporter.ResourceBudget(limits: limits),
             stageAttachments: false
         )
@@ -202,17 +222,24 @@ public enum DevTypeJSONImporter {
     internal static func importPackage(
         _ packageURL: URL,
         imageStore: ImageAttachmentStore,
+        richTextStore: RichTextDocumentStore = .shared,
         budget: SnippetImporter.ResourceBudget,
         stageAttachments: Bool
     ) throws -> PackageImportResult {
-        let snippetsURL = LibraryPackage.snippetsFileURL(in: packageURL)
-        try budget.registerFile(snippetsURL)
-        let snippetsData = try readBoundedPackageMember(
-            at: snippetsURL,
-            maxBytes: SnippetImporter.SnippetImportLimits.maxSourceFileBytes,
-            sourcePath: packageURL.path
-        )
-        try budget.consumeBytes(snippetsData.count, from: snippetsURL)
+        let document: SnippetDocument
+        if LibraryDirectoryFormat.hasPerGroupMarkers(at: packageURL) {
+            document = try readPerGroupPackageDocument(in: packageURL, budget: budget)
+        } else {
+            let snippetsURL = LibraryPackage.snippetsFileURL(in: packageURL)
+            try budget.registerFile(snippetsURL)
+            let snippetsData = try readBoundedPackageMember(
+                at: snippetsURL,
+                maxBytes: SnippetImporter.SnippetImportLimits.maxSourceFileBytes,
+                sourcePath: packageURL.path
+            )
+            try budget.consumeBytes(snippetsData.count, from: snippetsURL)
+            document = try decodeMonolithicPackageDocument(from: snippetsData, sourcePath: packageURL.path)
+        }
 
         let mutedApps: [String]?
         let mutedURL = LibraryPackage.mutedAppsFileURL(in: packageURL)
@@ -278,8 +305,9 @@ public enum DevTypeJSONImporter {
         }
 
         let imagesDir = LibraryPackage.imagesDirectoryURL(in: packageURL)
+        let richTextDir = LibraryPackage.richTextDirectoryURL(in: packageURL)
         return try importPackageDocument(
-            snippetsData: snippetsData,
+            document: document,
             sourcePath: packageURL.path,
             mutedApps: mutedApps,
             preferences: preferences,
@@ -287,8 +315,17 @@ public enum DevTypeJSONImporter {
             injectionPoliciesUnreadable: injectionPoliciesUnreadable,
             encryptedSyncVault: encryptedSyncVault,
             imageStore: imageStore,
+            richTextStore: richTextStore,
             budget: budget,
-            stageAttachments: stageAttachments
+            stageAttachments: stageAttachments,
+            loadRichTextEntries: { name in
+                let rtfdURL = richTextDir.appendingPathComponent(name, isDirectory: true)
+                guard FileManager.default.fileExists(atPath: rtfdURL.path) else { return nil }
+                try budget.registerFile(rtfdURL)
+                let entries = try RichTextDocumentStore.readValidatedEntries(fromPackageAt: rtfdURL)
+                try budget.consumeBytes(entries.values.reduce(0) { $0 + $1.count }, from: rtfdURL)
+                return entries
+            }
         ) { fileName in
             let imageURL = imagesDir.appendingPathComponent(fileName)
             guard FileManager.default.fileExists(atPath: imageURL.path) else { return nil }
@@ -308,11 +345,13 @@ public enum DevTypeJSONImporter {
     public static func importPackageZip(
         _ zipURL: URL,
         imageStore: ImageAttachmentStore = .shared,
+        richTextStore: RichTextDocumentStore = .shared,
         limits: SnippetImporter.ResourceLimits = .production
     ) throws -> PackageImportResult {
         try importPackageZip(
             zipURL,
             imageStore: imageStore,
+            richTextStore: richTextStore,
             budget: SnippetImporter.ResourceBudget(limits: limits),
             stageAttachments: false
         )
@@ -321,6 +360,7 @@ public enum DevTypeJSONImporter {
     internal static func importPackageZip(
         _ zipURL: URL,
         imageStore: ImageAttachmentStore,
+        richTextStore: RichTextDocumentStore = .shared,
         budget: SnippetImporter.ResourceBudget,
         stageAttachments: Bool
     ) throws -> PackageImportResult {
@@ -345,7 +385,16 @@ public enum DevTypeJSONImporter {
             }
         }
 
-        guard let snippetsData = entriesByMemberPath[LibraryPackage.snippetsFileName] else {
+        let document: SnippetDocument
+        if let snippetsData = entriesByMemberPath[LibraryPackage.snippetsFileName] {
+            document = try decodeMonolithicPackageDocument(from: snippetsData, sourcePath: zipURL.path)
+        } else if let manifestData = entriesByMemberPath[LibraryDirectoryFormat.manifestFileName] {
+            document = try decodePerGroupPackageDocument(
+                manifestData: manifestData,
+                entriesByMemberPath: entriesByMemberPath,
+                sourcePath: zipURL.path
+            )
+        } else {
             throw SnippetImporter.ImportError.malformedSource(zipURL.path)
         }
 
@@ -389,7 +438,7 @@ public enum DevTypeJSONImporter {
         }
 
         return try importPackageDocument(
-            snippetsData: snippetsData,
+            document: document,
             sourcePath: zipURL.path,
             mutedApps: mutedApps,
             preferences: preferences,
@@ -397,8 +446,22 @@ public enum DevTypeJSONImporter {
             injectionPoliciesUnreadable: injectionPoliciesUnreadable,
             encryptedSyncVault: encryptedSyncVault,
             imageStore: imageStore,
+            richTextStore: richTextStore,
             budget: budget,
-            stageAttachments: stageAttachments
+            stageAttachments: stageAttachments,
+            loadRichTextEntries: { name in
+                let prefix = "\(LibraryPackage.richTextDirectoryName)/\(name)/"
+                var members: [String: Data] = [:]
+                for (path, data) in entriesByMemberPath where path.hasPrefix(prefix) {
+                    let member = String(path.dropFirst(prefix.count))
+                    guard !member.isEmpty else { continue }
+                    guard !member.contains("/") else {
+                        throw RichTextDocumentStore.StoreError.unsafeWrapper(member)
+                    }
+                    members[member] = data
+                }
+                return members.isEmpty ? nil : members
+            }
         ) { fileName in
             let canonicalKey = "\(LibraryPackage.imagesDirectoryName)/\(fileName)"
             let lowerKey = "images/\(fileName)"
@@ -412,19 +475,10 @@ public enum DevTypeJSONImporter {
         }
     }
 
-    private static func importPackageDocument(
-        snippetsData: Data,
-        sourcePath: String,
-        mutedApps: [String]?,
-        preferences: SyncedPreferencesSnapshot?,
-        injectionPolicies: AppInjectionPolicySnapshot?,
-        injectionPoliciesUnreadable: Bool,
-        encryptedSyncVault: Data?,
-        imageStore: ImageAttachmentStore,
-        budget: SnippetImporter.ResourceBudget,
-        stageAttachments: Bool,
-        loadImageData: (String) throws -> Data?
-    ) throws -> PackageImportResult {
+    private static func decodeMonolithicPackageDocument(
+        from snippetsData: Data,
+        sourcePath: String
+    ) throws -> SnippetDocument {
         if let version = sniffSchemaVersion(in: snippetsData),
            version > SnippetDocument.currentSchemaVersion {
             throw SnippetImporter.ImportError.unsupportedSchemaVersion(version)
@@ -440,6 +494,180 @@ public enum DevTypeJSONImporter {
         if document.schemaVersion > SnippetDocument.currentSchemaVersion {
             throw SnippetImporter.ImportError.unsupportedSchemaVersion(document.schemaVersion)
         }
+        return document
+    }
+
+    /// Reads a per-group package through `LibraryDirectoryFormat.readDirectory` (the one owner of
+    /// the layout), with every member read bounded and charged to the import budget. Only group
+    /// files the manifest lists are read; a stray file left in `groups/` is not library content.
+    private static func readPerGroupPackageDocument(
+        in packageURL: URL,
+        budget: SnippetImporter.ResourceBudget
+    ) throws -> SnippetDocument {
+        let manifestURL = LibraryDirectoryFormat.manifestURL(in: packageURL)
+        guard FileManager.default.fileExists(atPath: manifestURL.path) else {
+            throw SnippetImporter.ImportError.malformedSource(packageURL.path)
+        }
+        let groupsDir = LibraryDirectoryFormat.groupsDirectoryURL(in: packageURL)
+        if FileManager.default.fileExists(atPath: groupsDir.path) {
+            let values = try? groupsDir.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey])
+            if values?.isSymbolicLink == true || values?.isDirectory != true {
+                throw SnippetImporter.ImportError.unsafeArchiveEntry
+            }
+        }
+        // The manifest's schema gate runs before any group file is decoded.
+        let manifestData = try readBoundedPackageMember(
+            at: manifestURL,
+            maxBytes: SnippetImporter.SnippetImportLimits.maxSourceFileBytes,
+            sourcePath: packageURL.path
+        )
+        _ = try decodePerGroupManifest(from: manifestData, sourcePath: packageURL.path)
+
+        let canonicalGroupsDir = groupsDir.standardizedFileURL
+        var readerError: Error?
+        let read = LibraryDirectoryFormat.readDirectory(
+            at: packageURL,
+            maximumBytes: SnippetImporter.SnippetImportLimits.maxSourceFileBytes,
+            includeUnlistedGroupFiles: false
+        ) { url in
+            do {
+                let isManifestOrSecrets = url == manifestURL
+                    || url == LibraryDirectoryFormat.secretsURL(in: packageURL)
+                if !isManifestOrSecrets {
+                    guard url.deletingLastPathComponent().standardizedFileURL == canonicalGroupsDir,
+                          isSafePerGroupFileName(url.lastPathComponent) else {
+                        throw SnippetImporter.ImportError.unsafeArchiveEntry
+                    }
+                }
+                try budget.registerFile(url)
+                let data = try readBoundedPackageMember(
+                    at: url,
+                    maxBytes: SnippetImporter.SnippetImportLimits.maxSourceFileBytes,
+                    sourcePath: packageURL.path
+                )
+                try budget.consumeBytes(data.count, from: url)
+                return data
+            } catch {
+                if readerError == nil { readerError = error }
+                throw error
+            }
+        }
+        if let readerError { throw readerError }
+        guard let document = read.document else {
+            throw SnippetImporter.ImportError.malformedSource(packageURL.path)
+        }
+        return document
+    }
+
+    private static func decodePerGroupPackageDocument(
+        manifestData: Data,
+        entriesByMemberPath: [String: Data],
+        sourcePath: String
+    ) throws -> SnippetDocument {
+        let manifest = try decodePerGroupManifest(from: manifestData, sourcePath: sourcePath)
+        let decoder = JSONDecoder()
+
+        var decodedSecrets: [SecretModel] = []
+        if let secretsData = entriesByMemberPath[LibraryDirectoryFormat.secretsFileName],
+           !SnippetStore.isBlankLibraryPayload(secretsData) {
+            do {
+                decodedSecrets = try decoder.decode([SecretModel].self, from: secretsData)
+            } catch {
+                throw SnippetImporter.ImportError.malformedSource(sourcePath)
+            }
+        }
+
+        // Only group files the manifest lists are library content; a stray archive member is not.
+        let groupsPrefix = "\(LibraryDirectoryFormat.groupsDirectoryName)/"
+
+        var seenFileNames = Set<String>()
+        var filesToRead: [String] = []
+        for entry in manifest.groups {
+            guard isSafePerGroupFileName(entry.fileName) else {
+                throw SnippetImporter.ImportError.unsafeArchiveEntry
+            }
+            if seenFileNames.insert(entry.fileName).inserted {
+                filesToRead.append(entry.fileName)
+            }
+        }
+
+        var decodedGroups: [SnippetGroup] = []
+        decodedGroups.reserveCapacity(filesToRead.count)
+        for fileName in filesToRead {
+            guard let groupData = entriesByMemberPath["\(groupsPrefix)\(fileName)"] else {
+                throw SnippetImporter.ImportError.malformedSource(sourcePath)
+            }
+            let group: SnippetGroup
+            do {
+                group = try decoder.decode(SnippetGroup.self, from: groupData)
+            } catch {
+                throw SnippetImporter.ImportError.malformedSource(sourcePath)
+            }
+            guard group.id != SnippetDocument.secretGroupID else {
+                throw SnippetImporter.ImportError.malformedSource(sourcePath)
+            }
+            decodedGroups.append(group)
+        }
+
+        return SnippetDocument(
+            schemaVersion: manifest.schemaVersion,
+            groups: decodedGroups,
+            secrets: decodedSecrets
+        )
+    }
+
+    private static func decodePerGroupManifest(
+        from manifestData: Data,
+        sourcePath: String
+    ) throws -> LibraryDirectoryManifest {
+        if let version = sniffSchemaVersion(in: manifestData),
+           version > SnippetDocument.currentSchemaVersion {
+            throw SnippetImporter.ImportError.unsupportedSchemaVersion(version)
+        }
+        let manifest: LibraryDirectoryManifest
+        do {
+            manifest = try JSONDecoder().decode(LibraryDirectoryManifest.self, from: manifestData)
+        } catch {
+            throw SnippetImporter.ImportError.malformedSource(sourcePath)
+        }
+        if manifest.schemaVersion > SnippetDocument.currentSchemaVersion {
+            throw SnippetImporter.ImportError.unsupportedSchemaVersion(manifest.schemaVersion)
+        }
+        if manifest.formatVersion > LibraryDirectoryManifest.currentFormatVersion {
+            throw SnippetImporter.ImportError.unsupportedSchemaVersion(manifest.formatVersion)
+        }
+        return manifest
+    }
+
+    private static func isSafePerGroupFileName(_ fileName: String) -> Bool {
+        guard !fileName.isEmpty,
+              fileName.hasSuffix(".json"),
+              fileName != ".",
+              fileName != "..",
+              !fileName.hasPrefix("."),
+              !fileName.contains("/"),
+              !fileName.contains("\\"),
+              !fileName.contains("..") else {
+            return false
+        }
+        return true
+    }
+
+    private static func importPackageDocument(
+        document: SnippetDocument,
+        sourcePath: String,
+        mutedApps: [String]?,
+        preferences: SyncedPreferencesSnapshot?,
+        injectionPolicies: AppInjectionPolicySnapshot?,
+        injectionPoliciesUnreadable: Bool,
+        encryptedSyncVault: Data?,
+        imageStore: ImageAttachmentStore,
+        richTextStore: RichTextDocumentStore,
+        budget: SnippetImporter.ResourceBudget,
+        stageAttachments: Bool,
+        loadRichTextEntries: (String) throws -> [String: Data]?,
+        loadImageData: (String) throws -> Data?
+    ) throws -> PackageImportResult {
 
         var skippedSecrets = document.secrets.count
         var clearedImagePaths = 0
@@ -453,6 +681,8 @@ public enum DevTypeJSONImporter {
         var stagedAttachments: [SnippetImporter.StagedAttachment] = []
         var stagedByKey: [String: SnippetImporter.StagedAttachment] = [:]
         var savedNameByKey: [String: String] = [:]
+        var stagedRichTextDocuments: [SnippetImporter.StagedRichTextDocument] = []
+        var richTextPathByName: [String: String] = [:]
 
         for group in document.groups {
             var sanitizedSnippets: [SnippetModel] = []
@@ -563,6 +793,51 @@ public enum DevTypeJSONImporter {
                     }
                 }
 
+                if sanitized.contentFormat == .rtfd || !sanitized.rtfdPath.isEmpty {
+                    let name = sanitized.rtfdPath
+                    if let existing = richTextPathByName[name] {
+                        sanitized.rtfdPath = existing
+                    } else {
+                        var resolved: String?
+                        if sanitized.contentFormat == .rtfd, RichTextDocumentStore.isSafePackageName(name) {
+                            do {
+                                if let entries = try loadRichTextEntries(name) {
+                                    let prepared = try RichTextDocumentStore.prepareDocument(fromPackageEntries: entries)
+                                    if stageAttachments {
+                                        let token = "__staged_rtfd__\(UUID().uuidString)"
+                                        stagedRichTextDocuments.append(
+                                            SnippetImporter.StagedRichTextDocument(token: token, document: prepared)
+                                        )
+                                        resolved = token
+                                    } else {
+                                        resolved = try richTextStore.save(prepared: prepared)
+                                    }
+                                }
+                            } catch let importError as SnippetImporter.ImportError {
+                                throw importError
+                            } catch {
+                                resolved = nil
+                            }
+                        }
+                        if let resolved {
+                            richTextPathByName[name] = resolved
+                            sanitized.rtfdPath = resolved
+                        } else {
+                            // The package is missing or invalid: keep the snippet as its plain-text
+                            // fallback rather than pointing at a document this library does not have.
+                            sanitized.rtfdPath = ""
+                            if sanitized.contentFormat == .rtfd { sanitized.contentFormat = nil }
+                            diagnostics.append(SnippetImporter.ImportDiagnostic(
+                                trigger: sanitized.triggerKeyword,
+                                title: sanitized.displayTitle,
+                                groupName: group.name,
+                                severity: .downgraded,
+                                reason: .richTextDowngraded
+                            ))
+                        }
+                    }
+                }
+
                 try budget.consumeSnippets(1)
                 sanitizedSnippets.append(sanitized)
                 totalSnippets += 1
@@ -591,7 +866,8 @@ public enum DevTypeJSONImporter {
             skippedEmptyTrigger: skippedEmptyTrigger,
             skippedOversized: skippedOversized,
             diagnostics: diagnostics,
-            stagedAttachments: stagedAttachments
+            stagedAttachments: stagedAttachments,
+            stagedRichTextDocuments: stagedRichTextDocuments
         )
     }
 
