@@ -59,6 +59,100 @@ public struct SpeechVoiceDescriptor: Equatable, Hashable, Sendable {
         }
         return "\(base) — \(localization.s(tierKey))"
     }
+
+    /// Computes display names for a batch of voices, appending a short distinguishing segment from
+    /// `identifier` only when two or more distinct voices share the same base `displayName`.
+    public static func disambiguatedDisplayNames(
+        for descriptors: [SpeechVoiceDescriptor],
+        localization: LocalizationManager = .shared
+    ) -> [String: String] {
+        var baseNamesByID: [String: String] = [:]
+        var identifiersByBaseName: [String: [String]] = [:]
+
+        for descriptor in descriptors {
+            let baseName = descriptor.displayName(localization: localization)
+            baseNamesByID[descriptor.identifier] = baseName
+            identifiersByBaseName[baseName, default: []].append(descriptor.identifier)
+        }
+
+        var result: [String: String] = [:]
+        result.reserveCapacity(baseNamesByID.count)
+
+        for (baseName, identifiers) in identifiersByBaseName {
+            let uniqueIdentifiers = Set(identifiers)
+            if uniqueIdentifiers.count <= 1 {
+                for identifier in uniqueIdentifiers {
+                    result[identifier] = baseName
+                }
+                continue
+            }
+
+            let suffixes = disambiguators(for: Array(uniqueIdentifiers))
+            for identifier in uniqueIdentifiers {
+                let disambiguator = suffixes[identifier] ?? identifier
+                result[identifier] = "\(baseName) [\(disambiguator)]"
+            }
+        }
+
+        return result
+    }
+
+    private static func identifierSuffix(for identifier: String) -> String {
+        if identifier.hasPrefix(OnDeviceVoiceFilter.appleVoicePrefix) {
+            let suffix = String(identifier.dropFirst(OnDeviceVoiceFilter.appleVoicePrefix.count))
+            if !suffix.isEmpty {
+                return suffix
+            }
+        }
+        return identifier
+    }
+
+    private static func disambiguators(for uniqueIdentifiers: [String]) -> [String: String] {
+        var componentsByID: [String: [Substring]] = [:]
+        var maxDepth = 1
+
+        for identifier in uniqueIdentifiers {
+            let suffix = identifierSuffix(for: identifier)
+            let parts = suffix.split(separator: ".", omittingEmptySubsequences: false)
+            componentsByID[identifier] = parts
+            if parts.count > maxDepth {
+                maxDepth = parts.count
+            }
+        }
+
+        var resolved: [String: String] = [:]
+        var remaining = uniqueIdentifiers
+
+        for depth in 1...maxDepth {
+            guard !remaining.isEmpty else { break }
+            var candidatesByID: [String: String] = [:]
+            var counts: [String: Int] = [:]
+
+            for identifier in remaining {
+                let parts = componentsByID[identifier] ?? []
+                let candidate = parts.prefix(depth).joined(separator: ".")
+                candidatesByID[identifier] = candidate
+                counts[candidate, default: 0] += 1
+            }
+
+            var nextRemaining: [String] = []
+            for identifier in remaining {
+                let candidate = candidatesByID[identifier] ?? ""
+                if !candidate.isEmpty, counts[candidate] == 1 {
+                    resolved[identifier] = candidate
+                } else {
+                    nextRemaining.append(identifier)
+                }
+            }
+            remaining = nextRemaining
+        }
+
+        for identifier in remaining {
+            resolved[identifier] = identifier
+        }
+
+        return resolved
+    }
 }
 
 /// Speech synthesis parameters applied to a single local utterance.

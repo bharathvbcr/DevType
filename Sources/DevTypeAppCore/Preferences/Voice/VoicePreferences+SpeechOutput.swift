@@ -237,18 +237,32 @@ extension VoicePreferencesViewController {
             from: speechSynthesizer.availableVoices()
         )
         voiceSpeechAvailableVoices = voices
+        let voiceTitles = SpeechVoiceDescriptor.disambiguatedDisplayNames(
+            for: voices,
+            localization: loc
+        )
 
         voiceSpeechVoicePopup.autoenablesItems = false
         voiceSpeechVoicePopup.removeAllItems()
-        voiceSpeechVoicePopup.addItem(withTitle: loc.s("prefs.voice.speech.voice.systemDefault"))
-        voiceSpeechVoicePopup.lastItem?.representedObject = nil
+        let systemDefaultItem = NSMenuItem(
+            title: loc.s("prefs.voice.speech.voice.systemDefault"),
+            action: nil,
+            keyEquivalent: ""
+        )
+        systemDefaultItem.representedObject = nil
+        voiceSpeechVoicePopup.menu?.addItem(systemDefaultItem)
 
         let regularVoices = voices.filter { !$0.isNoveltyVoice }
         let noveltyVoices = voices.filter(\.isNoveltyVoice)
 
         for voice in regularVoices {
-            voiceSpeechVoicePopup.addItem(withTitle: voice.displayName(localization: loc))
-            voiceSpeechVoicePopup.lastItem?.representedObject = voice.identifier
+            let item = NSMenuItem(
+                title: voiceTitles[voice.identifier] ?? voice.displayName(localization: loc),
+                action: nil,
+                keyEquivalent: ""
+            )
+            item.representedObject = voice.identifier
+            voiceSpeechVoicePopup.menu?.addItem(item)
         }
 
         if !noveltyVoices.isEmpty {
@@ -263,8 +277,13 @@ extension VoicePreferencesViewController {
             voiceSpeechVoicePopup.menu?.addItem(noveltyHeader)
 
             for voice in noveltyVoices {
-                voiceSpeechVoicePopup.addItem(withTitle: voice.displayName(localization: loc))
-                voiceSpeechVoicePopup.lastItem?.representedObject = voice.identifier
+                let item = NSMenuItem(
+                    title: voiceTitles[voice.identifier] ?? voice.displayName(localization: loc),
+                    action: nil,
+                    keyEquivalent: ""
+                )
+                item.representedObject = voice.identifier
+                voiceSpeechVoicePopup.menu?.addItem(item)
             }
         }
 

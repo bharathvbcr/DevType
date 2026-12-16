@@ -1195,6 +1195,75 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
         XCTAssertEqual(VoicePreferences.speechVoiceIdentifier, badNews.identifier)
     }
 
+    func testVoicePopupRetainsCollidingTitlesAndRestoresPersistedFirstCollidingVoice() {
+        let eloquenceEddy = SpeechVoiceDescriptor(
+            identifier: "com.apple.eloquence.en-US.Eddy",
+            name: "Eddy",
+            language: "en-US",
+            quality: 1,
+            isNoveltyVoice: false
+        )
+        let voiceEddy = SpeechVoiceDescriptor(
+            identifier: "com.apple.voice.compact.en-US.Eddy",
+            name: "Eddy",
+            language: "en-US",
+            quality: 1,
+            isNoveltyVoice: false
+        )
+        let noveltyEddy = SpeechVoiceDescriptor(
+            identifier: "com.apple.speech.synthesis.voice.Eddy",
+            name: "Eddy",
+            language: "en-US",
+            quality: 1,
+            isNoveltyVoice: true
+        )
+
+        VoicePreferences.speechVoiceIdentifier = eloquenceEddy.identifier
+
+        let mock = MockSpeechSynthesizer(voices: [eloquenceEddy, voiceEddy, noveltyEddy])
+        let controller = VoicePreferencesViewController(speechSynthesizer: mock)
+        _ = controller.view
+        controller.reload()
+
+        let items = controller.voiceSpeechVoicePopup.itemArray
+        // [0] System Default, [1] eloquenceEddy, [2] voiceEddy, [3] separator, [4] Novelty header, [5] noveltyEddy
+        XCTAssertEqual(items.count, 6)
+        XCTAssertNil(items[0].representedObject)
+        XCTAssertEqual(items[1].representedObject as? String, eloquenceEddy.identifier)
+        XCTAssertEqual(items[2].representedObject as? String, voiceEddy.identifier)
+        XCTAssertTrue(items[3].isSeparatorItem)
+        XCTAssertFalse(items[4].isEnabled)
+        XCTAssertEqual(items[5].representedObject as? String, noveltyEddy.identifier)
+
+        // All colliding voice items remain present with distinct disambiguated titles.
+        let voiceTitles = [items[1].title, items[2].title, items[5].title]
+        XCTAssertEqual(Set(voiceTitles).count, 3)
+
+        // Persisted selection of the first colliding voice restores accurately rather than reverting to index 0.
+        XCTAssertEqual(controller.voiceSpeechVoicePopup.indexOfSelectedItem, 1)
+        XCTAssertEqual(
+            controller.voiceSpeechVoicePopup.selectedItem?.representedObject as? String,
+            eloquenceEddy.identifier
+        )
+
+        // Persisted selection of the second colliding voice and the colliding novelty voice also restore accurately.
+        VoicePreferences.speechVoiceIdentifier = voiceEddy.identifier
+        controller.reload()
+        XCTAssertEqual(controller.voiceSpeechVoicePopup.indexOfSelectedItem, 2)
+        XCTAssertEqual(
+            controller.voiceSpeechVoicePopup.selectedItem?.representedObject as? String,
+            voiceEddy.identifier
+        )
+
+        VoicePreferences.speechVoiceIdentifier = noveltyEddy.identifier
+        controller.reload()
+        XCTAssertEqual(controller.voiceSpeechVoicePopup.indexOfSelectedItem, 5)
+        XCTAssertEqual(
+            controller.voiceSpeechVoicePopup.selectedItem?.representedObject as? String,
+            noveltyEddy.identifier
+        )
+    }
+
     func testDisablingReadAloudStopsActiveLiveSpeechAndHidesHUD() async throws {
         let backend = PreviewTestSpeechBackend()
         let coordinator = SpeechSynthesisCoordinator(

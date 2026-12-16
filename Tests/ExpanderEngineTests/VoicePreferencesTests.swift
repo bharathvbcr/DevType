@@ -428,6 +428,94 @@ final class VoicePreferencesTests: XCTestCase {
         XCTAssertTrue(premium.displayName(localization: loc).contains(loc.s("prefs.voice.speech.quality.premium")))
     }
 
+    func testDisambiguatedDisplayNamesPreservesUniqueTitlesAndDisambiguatesCollisions() {
+        let savedLanguage = LanguageDefaultsFixture.current()
+        defer { LanguageDefaultsFixture.restore(savedLanguage) }
+
+        let loc = LocalizationManager(pseudolocalize: false)
+        loc.language = .en
+
+        let samantha = SpeechVoiceDescriptor(
+            identifier: "com.apple.voice.compact.en-US.Samantha",
+            name: "Samantha",
+            language: "en-US",
+            quality: 1
+        )
+        let ava = SpeechVoiceDescriptor(
+            identifier: "com.apple.voice.premium.en-US.Ava",
+            name: "Ava",
+            language: "en-US",
+            quality: 3
+        )
+
+        // Non-colliding voices keep their exact base displayName.
+        let uniqueTitles = SpeechVoiceDescriptor.disambiguatedDisplayNames(
+            for: [samantha, ava],
+            localization: loc
+        )
+        XCTAssertEqual(uniqueTitles[samantha.identifier], samantha.displayName(localization: loc))
+        XCTAssertEqual(uniqueTitles[ava.identifier], ava.displayName(localization: loc))
+
+        // Duplicate descriptors with the same identifier do not falsely self-collide.
+        let duplicateIDTitles = SpeechVoiceDescriptor.disambiguatedDisplayNames(
+            for: [samantha, samantha],
+            localization: loc
+        )
+        XCTAssertEqual(duplicateIDTitles[samantha.identifier], samantha.displayName(localization: loc))
+
+        // Colliding voices across families append their distinguishing family token.
+        let eloquenceEddy = SpeechVoiceDescriptor(
+            identifier: "com.apple.eloquence.en-US.Eddy",
+            name: "Eddy",
+            language: "en-US",
+            quality: 1
+        )
+        let voiceEddy = SpeechVoiceDescriptor(
+            identifier: "com.apple.voice.compact.en-US.Eddy",
+            name: "Eddy",
+            language: "en-US",
+            quality: 1
+        )
+        let crossFamilyTitles = SpeechVoiceDescriptor.disambiguatedDisplayNames(
+            for: [eloquenceEddy, voiceEddy, ava],
+            localization: loc
+        )
+        XCTAssertEqual(
+            crossFamilyTitles[eloquenceEddy.identifier],
+            "\(eloquenceEddy.displayName(localization: loc)) [eloquence]"
+        )
+        XCTAssertEqual(
+            crossFamilyTitles[voiceEddy.identifier],
+            "\(voiceEddy.displayName(localization: loc)) [voice]"
+        )
+        XCTAssertEqual(crossFamilyTitles[ava.identifier], ava.displayName(localization: loc))
+
+        // Colliding voices with matching family tokens fall back deterministically regardless of order.
+        let superCompactSamantha = SpeechVoiceDescriptor(
+            identifier: "com.apple.voice.super-compact.en-US.Samantha",
+            name: "Samantha",
+            language: "en-US",
+            quality: 1
+        )
+        let sameFamilyForward = SpeechVoiceDescriptor.disambiguatedDisplayNames(
+            for: [samantha, superCompactSamantha],
+            localization: loc
+        )
+        let sameFamilyReversed = SpeechVoiceDescriptor.disambiguatedDisplayNames(
+            for: [superCompactSamantha, samantha],
+            localization: loc
+        )
+        XCTAssertEqual(sameFamilyForward, sameFamilyReversed)
+        XCTAssertEqual(
+            sameFamilyForward[samantha.identifier],
+            "\(samantha.displayName(localization: loc)) [voice.compact]"
+        )
+        XCTAssertEqual(
+            sameFamilyForward[superCompactSamantha.identifier],
+            "\(superCompactSamantha.displayName(localization: loc)) [voice.super-compact]"
+        )
+    }
+
     func testSpeechRatePresetMappingAnchorsDefaultRateAndRoundTrips() {
         XCTAssertEqual(SpeechRatePreset.allCases.map(\.segmentTitle), ["0.75x", "1.0x", "1.25x", "1.5x"])
 
