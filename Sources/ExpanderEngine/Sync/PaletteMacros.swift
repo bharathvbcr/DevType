@@ -24,7 +24,7 @@
 //   • `TextCaseTransform.named`        — upper / lower / title / sentence
 //   • `HIDKeyPoster.parseKeySpec(_:)`         — enter, return, tab, shift-tab, escape,
 //     space, up, down, left, right, backspace, delete, forward-delete, home, end,
-//     pageup, pagedown, and modifier chords (e.g. cmd-a)
+//     pageup, pagedown (no Command/Control/Option/Fn chords, no function keys)
 //   • `DynamicTemplateEngine` regexes  — {{date:…}}, {{time}}, {{clipboard}},
 //     {{calc:…}}, {{uuid[:spec]}}, {{random[:spec]}}, {{counter[:spec]}},
 //     {{upper:…}} / {{lower:…}} / {{title:…}} / {{sentence:…}}, {{cursor}}
