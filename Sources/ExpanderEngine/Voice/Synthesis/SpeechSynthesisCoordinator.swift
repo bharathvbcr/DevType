@@ -633,6 +633,7 @@ public actor SpeechSynthesisCoordinator {
                     activeOutputLease = nil
                     _ = backend.stopImmediately()
                     advanceGeneration()
+                    finishActiveUtterance(with: .finished)
                     clearVolatileState()
                     transition(to: .idle)
                     if let leaseToRelease {
