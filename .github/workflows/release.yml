@@ -35,15 +35,17 @@ jobs:
     permissions:
       contents: read
 
-  # Release-mode resource soak and live whisper-server profiling needs a registered
-  # [self-hosted, macOS, ARM64, devtype-gui-bench] runner. Until RESOURCE_SOAK_RUNNER is
-  # 'true' it is skipped and the release publishes without resource-soak-report.json
-  # (publish-release.sh treats that asset as optional). A failure when enabled blocks release.
+  # Release-mode resource soak and live whisper-server profiling requires a registered
+  # [self-hosted, macOS, ARM64, devtype-gui-bench] runner with whisper-cpp and the
+  # verified tiny.en GGML model installed. Until RESOURCE_SOAK_RUNNER is 'true' the job is
+  # skipped and the release publishes without resource-soak-report.json (publish-release.sh
+  # treats that asset as optional). Once enabled, a failed soak blocks the release.
   resource-soak:
     if: github.ref_type == 'tag' && vars.RESOURCE_SOAK_RUNNER == 'true'
     uses: ./.github/workflows/resource-soak.yml
     with:
       release_tag: ${{ github.ref_name }}
+      require_whisper: true
     permissions:
       contents: read
 
@@ -79,7 +81,9 @@ jobs:
     # version assertion); a manual dispatch from a branch must skip instead of
     # publishing a garbage-named release. always() lets a skipped (runner not
     # registered) baseline-benchmark, resource-soak or ai-eval through; ci must succeed,
-    # and any of the three that ran must have succeeded.
+    # and any of the three that ran must have succeeded. resource-soak stays
+    # success-or-skipped while it is gated on vars.RESOURCE_SOAK_RUNNER, or every tag
+    # release would block on a runner that is not registered.
     if: >-
       always() &&
       github.ref_type == 'tag' &&
@@ -228,6 +232,17 @@ jobs:
           AI_EVAL_RESULT: ${{ needs.ai-eval.result }}
         run: |
           ./Scripts/release.sh
+          cp docs/benchmarks/devtype-claims.json dist/devtype-claims.json
+          cp docs/capabilities.json dist/devtype-capabilities.json
+          (
+            cd dist
+            shasum -a 256 devtype-claims.json > devtype-claims.json.sha256
+            shasum -a 256 devtype-capabilities.json > devtype-capabilities.json.sha256
+          )
+          if [[ -f .build/benchmark-report.json ]]; then
+            cp .build/benchmark-report.json dist/benchmark-report.json
+            (cd dist && shasum -a 256 benchmark-report.json > benchmark-report.json.sha256)
+          fi
           if [[ "${BASELINE_BENCH_RESULT}" == "success" ]]; then
             cp benchmark-artifacts/macos-text-replacement-baseline.json dist/macos-text-replacement-baseline.json
           fi
@@ -240,14 +255,22 @@ jobs:
 
       - name: Collect provenance subjects
         id: provenance-subjects
-        # Every published asset is attested. The baseline JSON, soak report and AI eval
-        # scorecard exist only when their self-hosted jobs ran, so the list is built from what is on disk.
+        # Every published asset is attested. The baseline JSON, soak report, benchmark
+        # report and AI eval scorecard exist only when their jobs produced them, so the
+        # list is built from what is on disk.
         run: |
           {
             echo "paths<<DEVTYPE_SUBJECTS"
             echo "dist/DevType-*.dmg"
             echo "dist/DevType-*.dmg.sha256"
             echo "docs/benchmarks/devtype-claims.json"
+            echo "dist/devtype-claims.json.sha256"
+            echo "dist/devtype-capabilities.json"
+            echo "dist/devtype-capabilities.json.sha256"
+            if [[ -f dist/benchmark-report.json ]]; then
+              echo "dist/benchmark-report.json"
+              echo "dist/benchmark-report.json.sha256"
+            fi
             if [[ -f dist/macos-text-replacement-baseline.json ]]; then
               echo "dist/macos-text-replacement-baseline.json"
             fi
@@ -400,4 +423,3 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           python3 ./Scripts/sync-portfolio-contracts.py --release-tag "${RELEASE_TAG}"
-

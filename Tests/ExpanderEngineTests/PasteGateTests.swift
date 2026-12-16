@@ -1,6 +1,7 @@
 import AppKit
 import XCTest
 @testable import ExpanderEngine
+@testable import InjectionTestSupport
 
 /// Everything that stops a paste before ⌘V goes out, driven through the real broker on the shared
 /// harness's private board with every key recorded. Each refusal is its own condition — cancelled,

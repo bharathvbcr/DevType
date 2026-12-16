@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import hashlib
 import json
 import re
 import subprocess
@@ -191,6 +192,41 @@ CANONICAL_RETIRED_CLAIM_PATTERNS: list[dict[str, str]] = [
         "domain": "capabilities",
         "reason": "Contradicted by README.md: optional Gemini dictation uploads audio after consent and update checks contact GitHub",
     },
+    {
+        "id": "contradicted-1-lookup",
+        "pattern": r"\b1 lookup\b",
+        "flags": "i",
+        "domain": "microbenchmarks",
+        "reason": "Contradicted by AbbreviationMatcher.swift: parameterized (up to 128) and regex (up to 32) triggers scan after literal misses",
+    },
+    {
+        "id": "contradicted-costs-one-failed-lookup",
+        "pattern": r"\bcosts one failed lookup\b",
+        "flags": "i",
+        "domain": "microbenchmarks",
+        "reason": "Contradicted by AbbreviationMatcher.swift: non-matching keystrokes also evaluate compiled parameterized and regex triggers",
+    },
+    {
+        "id": "unmeasured-never-stalls-keyboard",
+        "pattern": r"\bnever stalls the system keyboard\b",
+        "flags": "i",
+        "domain": "endToEndExpansionLatency",
+        "reason": "Unmeasured absolute guarantee; describe dedicated TapRunLoopThread isolation instead",
+    },
+    {
+        "id": "retired-ad-hoc-not-notarized",
+        "pattern": r"\bad-hoc signed and not notarized\b",
+        "flags": "i",
+        "domain": "packaging",
+        "reason": "Contradicted by .github/workflows/release.yml: official releases are Developer ID signed and Apple notarized",
+    },
+    {
+        "id": "unmeasured-realtime-dictation",
+        "pattern": r"\b(?:thought revisions?|dictation|speech-to-text)\b[^.\n]*\bin real time\b|\bin real time\b[^.\n]*\b(?:dictation|speech-to-text|thought revisions?)\b",
+        "flags": "i",
+        "domain": "dictationLatency",
+        "reason": "Unmeasured dictation latency claim; dictationLatency is not yet measured in this contract",
+    },
 ]
 
 
@@ -322,15 +358,17 @@ def resolve_tag_and_version(repo_root: Path, explicit_tag: str | None) -> tuple[
     return tag, tag[1:]
 
 
-def load_benchmark_report(report_path: Path) -> tuple[dict[str, dict], str | None, str | None]:
+def load_benchmark_report(report_path: Path) -> tuple[dict[str, dict], dict, str | None]:
     """Read the JSON report written by Scripts/run-benchmarks.sh.
 
-    Returns (metrics, git_sha, recorded_date). The report is the one benchmark recording
+    Returns (metrics, provenance, recorded_date). The report is the one benchmark recording
     format: run-benchmarks.sh builds it from BenchmarkGate.recordMetric lines and
     check-benchmark-baseline.py gates on the same file, so the published claims are the
     numbers the gate passed, not a second recording.
     """
-    report = json.loads(report_path.read_text(encoding="utf-8"))
+    raw_bytes = report_path.read_bytes()
+    report_sha256 = hashlib.sha256(raw_bytes).hexdigest()
+    report = json.loads(raw_bytes.decode("utf-8"))
     if not isinstance(report, dict) or not isinstance(report.get("metrics"), dict):
         raise ValueError(f"Benchmark report has no 'metrics' object: {report_path}")
     if report.get("configuration") != "release":
@@ -355,10 +393,34 @@ def load_benchmark_report(report_path: Path) -> tuple[dict[str, dict], str | Non
         metrics[metric_id] = claim
     if not metrics:
         raise ValueError(f"Benchmark report is empty: {report_path}")
-    git_sha = report.get("git_sha") if isinstance(report.get("git_sha"), str) else None
+
+    git_sha = report.get("git_sha")
+    if not isinstance(git_sha, str) or not re.fullmatch(r"[0-9a-f]{7,40}", git_sha):
+        raise ValueError(f"Benchmark report has invalid or missing git_sha: {git_sha!r}")
+
+    executed_tests = report.get("executed_tests")
+    if not isinstance(executed_tests, int) or isinstance(executed_tests, bool) or executed_tests <= 0:
+        raise ValueError(f"Benchmark report has invalid executed_tests: {executed_tests!r}")
+
+    suites = report.get("suites")
+    if not isinstance(suites, list) or not suites or not all(isinstance(s, str) and s.strip() for s in suites):
+        raise ValueError(f"Benchmark report has invalid or empty suites list: {suites!r}")
+
     generated = report.get("generated_at")
-    recorded_date = generated[:10] if isinstance(generated, str) and len(generated) >= 10 else None
-    return metrics, git_sha, recorded_date
+    if not isinstance(generated, str) or not re.fullmatch(
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?Z", generated
+    ):
+        raise ValueError(f"Benchmark report has invalid generated_at timestamp: {generated!r}")
+
+    recorded_date = generated[:10]
+    provenance = {
+        "gitSha": git_sha,
+        "executedTests": executed_tests,
+        "suites": sorted(set(suites)),
+        "reportSha256": report_sha256,
+        "recordedAt": generated,
+    }
+    return metrics, provenance, recorded_date
 
 
 def build_claims_document(
@@ -370,14 +432,24 @@ def build_claims_document(
     existing_path: Path | None = None,
     recorded_date: str | None = None,
     generated_at: str | None = None,
+    require_report: bool = False,
 ) -> dict:
     swift_path = repo_root / REQUIRES_MODEL_REL
     if not swift_path.is_file():
         raise FileNotFoundError(f"Missing required source file: {swift_path}")
 
+    # Release detection is explicit (--require-report) so tests and local runs never change
+    # behavior with an ambient DEVTYPE_RELEASE_TAG.
+    if require_report and report_path is None:
+        raise ValueError(
+            "Release builds must supply --report from Scripts/run-benchmarks.sh; "
+            "stale metric reuse from an existing devtype-claims.json is not allowed"
+        )
+
     local_transforms, model_transforms = parse_requires_model(swift_path.read_text(encoding="utf-8"))
     resolved_tag, resolved_version = resolve_tag_and_version(repo_root, tag)
     metrics: dict[str, dict] = {}
+    provenance: dict | None = None
     resolved_recorded_date = recorded_date
     measured_commit: str | None = None
     live_gui_baseline: dict | None = None
@@ -389,14 +461,17 @@ def build_claims_document(
     if report_path is not None:
         # A fresh run replaces every metric. Merging it over the previous file kept numbers
         # that no longer had a test behind them.
-        recorded, measured_commit, report_date = load_benchmark_report(report_path)
+        recorded, provenance, report_date = load_benchmark_report(report_path)
         metrics.update(recorded)
+        measured_commit = provenance["gitSha"]
         resolved_recorded_date = recorded_date or report_date
     elif existing_path and existing_path.is_file():
         existing = json.loads(existing_path.read_text(encoding="utf-8"))
         existing_benchmarks = existing.get("benchmarks", {})
         if isinstance(existing_benchmarks.get("metrics"), dict):
             metrics.update(existing_benchmarks["metrics"])
+        if isinstance(existing_benchmarks.get("provenance"), dict):
+            provenance = existing_benchmarks["provenance"]
         if not resolved_recorded_date and isinstance(existing_benchmarks.get("recordedDate"), str):
             resolved_recorded_date = existing_benchmarks["recordedDate"]
 
@@ -428,6 +503,8 @@ def build_claims_document(
         "source": "Scripts/run-benchmarks.sh",
         "metrics": dict(sorted(metrics.items())),
     }
+    if provenance is not None:
+        benchmarks_block["provenance"] = provenance
     if live_gui_baseline is not None:
         benchmarks_block["liveGuiBaseline"] = live_gui_baseline
 
@@ -455,6 +532,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--commit", default=None, help="Explicit git commit SHA")
     parser.add_argument("--recorded-date", default=None, help="YYYY-MM-DD benchmark date")
     parser.add_argument("--generated-at", default=None, help="ISO-8601 UTC timestamp")
+    parser.add_argument(
+        "--require-report",
+        action="store_true",
+        help="Reject emission when --report is omitted (blocks stale metric reuse on release builds)",
+    )
     args = parser.parse_args(argv)
 
     repo_root = args.repo_root.resolve()
@@ -468,6 +550,7 @@ def main(argv: list[str] | None = None) -> int:
         existing_path=output_path,
         recorded_date=args.recorded_date,
         generated_at=args.generated_at,
+        require_report=args.require_report,
     )
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")

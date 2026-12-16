@@ -15,6 +15,12 @@ TAG = "v0.1.4"
 DMG = "DevType-0.1.4.dmg"
 CHECKSUM = f"{DMG}.sha256"
 CLAIMS = "devtype-claims.json"
+CLAIMS_SHA = f"{CLAIMS}.sha256"
+CAPS = "devtype-capabilities.json"
+CAPS_SHA = f"{CAPS}.sha256"
+BENCH_REPORT = "benchmark-report.json"
+BENCH_REPORT_SHA = f"{BENCH_REPORT}.sha256"
+BASE_ASSETS = [DMG, CHECKSUM, CLAIMS, CLAIMS_SHA, CAPS, CAPS_SHA]
 
 GH_DOUBLE = r'''
 import json, os, pathlib, sys
@@ -229,7 +235,10 @@ class ReleaseWorkflowTests(unittest.TestCase):
         release_job = workflow.split("\n  release:\n", 1)[1]
         subjects = release_job.split("- name: Collect provenance subjects", 1)[1].split("- name: Attest", 1)[0]
         for path in ("dist/DevType-*.dmg", "dist/DevType-*.dmg.sha256",
-                     "docs/benchmarks/devtype-claims.json", "dist/macos-text-replacement-baseline.json"):
+                     "dist/devtype-claims.json", "dist/devtype-claims.json.sha256",
+                     "dist/devtype-capabilities.json", "dist/devtype-capabilities.json.sha256",
+                     "dist/benchmark-report.json", "dist/benchmark-report.json.sha256",
+                     "dist/macos-text-replacement-baseline.json"):
             self.assertIn(path, subjects)
         self.assertIn("subject-path: ${{ steps.provenance-subjects.outputs.paths }}", release_job)
         attest = release_job.index("- name: Attest build provenance")
@@ -299,6 +308,10 @@ class PublicationTests(unittest.TestCase):
         self.repo = self.base / "repo"
         self.repo.mkdir()
         shutil.copytree(ROOT / "Scripts", self.repo / "Scripts")
+        # PublicationTests exercises publish-release.sh in a minimal fixture repo without full Swift sources.
+        verify_docs_stub = self.repo / "Scripts/verify-release-docs.sh"
+        verify_docs_stub.write_text("#!/usr/bin/env bash\nexit 0\n")
+        verify_docs_stub.chmod(0o755)
         notes = self.repo / "docs/releases"
         notes.mkdir(parents=True)
         (notes / f"{TAG}.md").write_text("# DevType v0.1.4\n\nCurated notes.\n")
@@ -315,6 +328,9 @@ class PublicationTests(unittest.TestCase):
             "        }\n"
             "    }\n"
             "}\n"
+        )
+        (self.repo / "docs/capabilities.json").write_text(
+            json.dumps({"version": TAG[1:]}, indent=2) + "\n"
         )
         claims_dir = self.repo / "docs/benchmarks"
         claims_dir.mkdir(parents=True)
@@ -375,15 +391,48 @@ class PublicationTests(unittest.TestCase):
                     "benchmarks": {
                         "configuration": "release",
                         "recordedDate": "2026-10-14",
-                        "source": "Tests/ExpanderEngineTests/AuditBenchmarkTests.swift",
+                        "source": "Scripts/run-benchmarks.sh",
+                        "provenance": {
+                            "gitSha": "0" * 40,
+                            "executedTests": 11,
+                            "suites": [
+                                "AuditBenchmarkTests",
+                                "ExpansionHotPathBenchmarkTests",
+                                "FollowThroughBenchmarkTests",
+                                "LocalAITransformBenchmarkTests",
+                                "MarkdownCompilerBenchmarkTests",
+                                "PaletteSearchBenchmarkTests",
+                                "PostPasteActionCoordinatorTests",
+                                "SelectionMonitorBenchmarkTests",
+                                "SnippetStoreAsyncMutationTests",
+                                "TriggerConflictTests",
+                                "VoiceStreamingBenchmarkTests",
+                            ],
+                            "reportSha256": "1" * 64,
+                            "recordedAt": "2026-10-14T00:00:00Z",
+                        },
                         "metrics": {
-                            "p3_matcher_20k_keystrokes": {
-                                "label": "P3 matcher x20k keystrokes (longest 61)",
+                            f"fixture.{suite}": {
+                                "suite": suite,
+                                "label": f"Fixture metric for {suite}",
                                 "measuredMs": 1.69,
                                 "ceilingMs": 40,
                                 "unit": "ms",
                                 "method": "min-of-5",
                             }
+                            for suite in (
+                                "AuditBenchmarkTests",
+                                "ExpansionHotPathBenchmarkTests",
+                                "FollowThroughBenchmarkTests",
+                                "LocalAITransformBenchmarkTests",
+                                "MarkdownCompilerBenchmarkTests",
+                                "PaletteSearchBenchmarkTests",
+                                "PostPasteActionCoordinatorTests",
+                                "SelectionMonitorBenchmarkTests",
+                                "SnippetStoreAsyncMutationTests",
+                                "TriggerConflictTests",
+                                "VoiceStreamingBenchmarkTests",
+                            )
                         },
                     },
                 },
@@ -391,7 +440,7 @@ class PublicationTests(unittest.TestCase):
             )
             + "\n"
         )
-        (self.repo / ".gitignore").write_text("dist/\n")
+        (self.repo / ".gitignore").write_text("dist/\n.build/\n")
         self.git("init", "-q")
         self.git("config", "user.name", "Release Test")
         self.git("config", "user.email", "release@example.invalid")
@@ -463,18 +512,15 @@ class PublicationTests(unittest.TestCase):
         self.publish()
         calls = self.state["calls"]
         publish = next(i for i, c in enumerate(calls) if "--draft=false" in c)
-        self.assertTrue(any(c[:2] == ["release", "download"] and DMG in c for c in calls[:publish]))
-        self.assertTrue(any(c[:2] == ["release", "download"] and CHECKSUM in c for c in calls[:publish]))
-        self.assertTrue(any(c[:2] == ["release", "download"] and CLAIMS in c for c in calls[:publish]))
-        self.assertTrue(any(c[:2] == ["release", "download"] and DMG in c for c in calls[publish + 1:]))
-        self.assertTrue(any(c[:2] == ["release", "download"] and CHECKSUM in c for c in calls[publish + 1:]))
-        self.assertTrue(any(c[:2] == ["release", "download"] and CLAIMS in c for c in calls[publish + 1:]))
-        self.assertEqual(self.state["assets"], [DMG, CHECKSUM, CLAIMS])
+        for asset in BASE_ASSETS:
+            self.assertTrue(any(c[:2] == ["release", "download"] and asset in c for c in calls[:publish]), asset)
+            self.assertTrue(any(c[:2] == ["release", "download"] and asset in c for c in calls[publish + 1:]), asset)
+        self.assertEqual(self.state["assets"], BASE_ASSETS)
         self.assertFalse(self.state["draft"])
 
     def test_publish_accepts_reversed_asset_order(self):
         self.publish("reverse_asset_order")
-        self.assertEqual(self.state["assets"], [CLAIMS, CHECKSUM, DMG])
+        self.assertEqual(self.state["assets"], list(reversed(BASE_ASSETS)))
         self.assertFalse(self.state["draft"])
 
     def test_failed_draft_can_be_retried(self):
@@ -555,10 +601,14 @@ class PublicationTests(unittest.TestCase):
         self.assertTrue(any(c[:2] == ["release", "download"] and CLAIMS in c for c in calls),
                         "the replacement claims JSON must be downloaded back and compared")
         self.assertEqual(self.state["body"], (self.repo / f"docs/releases/{TAG}.md").read_text())
-        self.assertEqual(self.state["assets"], [DMG, CHECKSUM, CLAIMS])
+        self.assertEqual(self.state["assets"], BASE_ASSETS)
         self.assertEqual(bytes.fromhex(self.state["uploaded_files"][DMG]), new_dmg)
         self.assertEqual(bytes.fromhex(self.state["uploaded_files"][CHECKSUM]), new_checksum)
         self.assertEqual(bytes.fromhex(self.state["uploaded_files"][CLAIMS]), new_claims)
+        self.assertEqual(
+            bytes.fromhex(self.state["uploaded_files"][CAPS]),
+            (self.repo / "docs/capabilities.json").read_bytes(),
+        )
         # Never silently: the operator has to see what this did to a public release.
         self.assertIn("replacing the published", output)
         self.assertIn("different bytes under the same version", output)
@@ -621,7 +671,7 @@ class PublicationTests(unittest.TestCase):
 
     def test_transient_download_recovers(self):
         self.publish("transient_download")
-        self.assertEqual(self.state["downloads"], 8)
+        self.assertEqual(self.state["downloads"], len(BASE_ASSETS) * 2 + 2)
 
     def test_transient_upload_recovers(self):
         self.publish("transient_upload")
@@ -670,6 +720,15 @@ class PublicationTests(unittest.TestCase):
         self.assertFalse(self.state["draft"])
         self.assertIn("macos-text-replacement-baseline.json", self.state["assets"])
         self.assertIn("macos-text-replacement-baseline.json", self.state["uploaded_files"])
+
+    def test_publishes_verified_benchmark_report_json_with_checksum(self):
+        (self.repo / "dist" / BENCH_REPORT).write_text('{"schema_version":1,"configuration":"release"}\n')
+        self.publish()
+        self.assertFalse(self.state["draft"])
+        self.assertIn(BENCH_REPORT, self.state["assets"])
+        self.assertIn(BENCH_REPORT_SHA, self.state["assets"])
+        self.assertIn(BENCH_REPORT, self.state["uploaded_files"])
+        self.assertIn(BENCH_REPORT_SHA, self.state["uploaded_files"])
 
 
 if __name__ == "__main__":

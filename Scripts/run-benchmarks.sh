@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Shared release benchmark runner for local CI (`DEVTYPE_BENCH=1 ./Scripts/ci-local.sh`)
-# and hosted CI release/main benchmark jobs.
+# and hosted CI PR/main/release benchmark jobs.
 #
-# Runs all nine DEVTYPE_BENCH-gated suites (plus BenchmarkGateSelfTests) in release mode,
-# fails closed if any test is skipped or no tests ran, verifies all nine suites emitted
-# metrics, and writes a machine-readable JSON report.
+# Runs DEVTYPE_BENCH-gated suites from the release-clean `DevTypeBenchmarkTests` target
+# without `-DDEBUG`, fails closed if any test is skipped or no tests ran, verifies all
+# required suites for the selected tier emitted metrics, and writes a JSON report.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -12,18 +12,23 @@ cd "${ROOT}"
 
 OUTPUT_PATH="${DEVTYPE_BENCH_OUTPUT:-${ROOT}/.build/benchmark-report.json}"
 SWIFT_BIN="${DEVTYPE_SWIFT_BIN:-swift}"
-DEFAULT_FILTER='AuditBenchmarkTests|BenchmarkGateSelfTests|ExpansionHotPathBenchmarkTests|FollowThroughBenchmarkTests|LocalAITransformBenchmarkTests|MarkdownCompilerBenchmarkTests|PaletteSearchBenchmarkTests|SelectionMonitorBenchmarkTests|SnippetStoreAsyncMutationTests|TriggerConflictTests|VoiceStreamingBenchmarkTests|AIMarkdownStripperTests/testPrecomputedConstructsSpeedsUpRepeatedSnapshotsOnLargeInput'
-FILTER="${DEFAULT_FILTER}"
+TIER="full"
+PR_FILTER='AuditBenchmarkTests|ExpansionHotPathBenchmarkTests|MarkdownCompilerBenchmarkTests|SelectionMonitorBenchmarkTests|TriggerConflictBenchmarkTests'
+FULL_FILTER='AuditBenchmarkTests|ExpansionHotPathBenchmarkTests|FollowThroughBenchmarkTests|LocalAITransformBenchmarkTests|MarkdownCompilerBenchmarkTests|PaletteSearchBenchmarkTests|PostPasteActionCoordinatorBenchmarkTests|SelectionMonitorBenchmarkTests|SnippetStoreAsyncMutationBenchmarkTests|TriggerConflictBenchmarkTests|VoiceStreamingBenchmarkTests|AIMarkdownStripperBenchmarkTests'
+FILTER=""
 CUSTOM_FILTER=0
 INCLUDE_AI_BENCHMARKS="${DEVTYPE_INCLUDE_AI_BENCH:-0}"
 
 usage() {
   cat <<'EOF'
-Usage: ./Scripts/run-benchmarks.sh [--output <path>] [--filter <regex>] [--include-ai-benchmarks]
+Usage: ./Scripts/run-benchmarks.sh [--tier pr|full] [--output <path>] [--filter <regex>] [--include-ai-benchmarks]
 
 Options:
+  --tier <pr|full>         Benchmark tier to run (default: full).
+                           pr   = 5 deterministic hot-path suites for fast PR gating.
+                           full = all 11 required suites (+ AIMarkdownStripperBenchmarkTests).
   --output <path>          Destination JSON report path (default: .build/benchmark-report.json).
-  --filter <regex>         Override the SwiftPM --filter regex (disables 10-suite completeness check).
+  --filter <regex>         Override the SwiftPM --filter regex (disables tier completeness check).
   --include-ai-benchmarks  Include live Apple Intelligence AITransformBenchmarkTests (requires macOS 26+).
   -h, --help               Show this help message.
 EOF
@@ -31,6 +36,18 @@ EOF
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --tier)
+      if [[ $# -lt 2 ]]; then
+        echo "error: --tier requires 'pr' or 'full'" >&2
+        exit 2
+      fi
+      TIER="$2"
+      shift 2
+      ;;
+    --tier=*)
+      TIER="${1#--tier=}"
+      shift
+      ;;
     --output)
       if [[ $# -lt 2 ]]; then
         echo "error: --output requires a path argument" >&2
@@ -73,6 +90,24 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+case "${TIER}" in
+  pr)
+    if [[ "${CUSTOM_FILTER}" -eq 0 ]]; then
+      FILTER="${PR_FILTER}"
+    fi
+    ;;
+  full)
+    if [[ "${CUSTOM_FILTER}" -eq 0 ]]; then
+      FILTER="${FULL_FILTER}"
+    fi
+    ;;
+  *)
+    echo "error: invalid --tier '${TIER}' (expected 'pr' or 'full')" >&2
+    usage >&2
+    exit 2
+    ;;
+esac
+
 if [[ "${CUSTOM_FILTER}" -eq 0 && "${INCLUDE_AI_BENCHMARKS}" == "1" ]]; then
   FILTER="${FILTER}|AITransformBenchmarkTests"
 fi
@@ -88,9 +123,9 @@ mkdir -p "$(dirname "${OUTPUT_PATH}")"
 LOG_FILE="$(mktemp "${TMPDIR:-/tmp}/devtype-bench-run.XXXXXX")"
 trap 'rm -f "${LOG_FILE}"' EXIT
 
-echo "==> Running release benchmark suites (DEVTYPE_BENCH=1)"
+echo "==> Running release benchmark suites (tier=${TIER}, DEVTYPE_BENCH=1, DEVTYPE_BENCH_ONLY=1)"
 set +e
-DEVTYPE_BENCH=1 "${SWIFT_BIN}" test -c release -Xswiftc -enable-testing -Xswiftc -DDEBUG --filter "${FILTER}" 2>&1 | tee "${LOG_FILE}"
+DEVTYPE_BENCH=1 DEVTYPE_BENCH_ONLY=1 "${SWIFT_BIN}" test -c release -Xswiftc -enable-testing --filter "${FILTER}" 2>&1 | tee "${LOG_FILE}"
 SWIFT_STATUS=${PIPESTATUS[0]}
 set -e
 
@@ -101,7 +136,7 @@ fi
 
 GIT_SHA="$(git rev-parse HEAD 2>/dev/null || echo unknown)"
 
-python3 - "${LOG_FILE}" "${OUTPUT_PATH}" "${GIT_SHA}" "${CUSTOM_FILTER}" "${INCLUDE_AI_BENCHMARKS}" <<'PY'
+python3 - "${LOG_FILE}" "${OUTPUT_PATH}" "${GIT_SHA}" "${CUSTOM_FILTER}" "${INCLUDE_AI_BENCHMARKS}" "${TIER}" <<'PY'
 import datetime
 import json
 import pathlib
@@ -113,6 +148,7 @@ output_path = pathlib.Path(sys.argv[2])
 git_sha = sys.argv[3]
 custom_filter = sys.argv[4] == "1"
 include_ai_benchmarks = sys.argv[5] == "1"
+tier = sys.argv[6]
 
 output = log_path.read_text(errors="replace")
 
@@ -198,35 +234,50 @@ for line_no, raw_line in enumerate(output.splitlines(), start=1):
 if not metrics:
     sys.exit("error: benchmark run emitted zero DEVTYPE_BENCH_RESULT metric lines")
 
-expected_suites = {
+pr_suites = {
+    "AuditBenchmarkTests",
+    "ExpansionHotPathBenchmarkTests",
+    "MarkdownCompilerBenchmarkTests",
+    "SelectionMonitorBenchmarkTests",
+    "TriggerConflictTests",
+}
+full_suites = {
     "AuditBenchmarkTests",
     "ExpansionHotPathBenchmarkTests",
     "FollowThroughBenchmarkTests",
     "LocalAITransformBenchmarkTests",
     "MarkdownCompilerBenchmarkTests",
     "PaletteSearchBenchmarkTests",
+    "PostPasteActionCoordinatorTests",
     "SelectionMonitorBenchmarkTests",
     "SnippetStoreAsyncMutationTests",
     "TriggerConflictTests",
     "VoiceStreamingBenchmarkTests",
 }
+expected_suites = set(pr_suites if tier == "pr" else full_suites)
 if include_ai_benchmarks:
     expected_suites.add("AITransformBenchmarkTests")
 if not custom_filter:
     missing_suites = sorted(expected_suites - suites_seen)
     if missing_suites:
-        sys.exit(f"error: missing metrics from required benchmark suite(s): {', '.join(missing_suites)}")
+        sys.exit(
+            f"error: missing metrics from required {tier}-tier benchmark suite(s): {', '.join(missing_suites)}"
+        )
 
 report = {
     "schema_version": 1,
     "generated_at": datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z"),
     "git_sha": git_sha,
     "configuration": "release",
+    "tier": "custom" if custom_filter else tier,
     "executed_tests": total_executed,
     "suites": sorted(suites_seen),
     "metrics": dict(sorted(metrics.items())),
 }
 
 output_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-print(f"==> Recorded {len(metrics)} release benchmark metrics across {len(suites_seen)} suites -> {output_path}")
+print(
+    f"==> Recorded {len(metrics)} release benchmark metrics across {len(suites_seen)} suites "
+    f"(tier={report['tier']}) -> {output_path}"
+)
 PY

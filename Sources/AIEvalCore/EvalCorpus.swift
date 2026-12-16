@@ -95,11 +95,20 @@ public struct EvalCorpus: Codable, Equatable, Sendable {
             guard let kind = item.transformKind else {
                 throw EvalCorpusError.unknownTransformKind(caseID: item.id, rawKind: item.kind)
             }
-            guard kind.requiresModel, kind != .custom else {
+            guard kind.requiresModel else {
                 throw EvalCorpusError.invalidCase(
                     id: item.id,
-                    reason: "kind '\(item.kind)' is not a built-in model-backed transform"
+                    reason: "kind '\(item.kind)' is not a model-backed transform"
                 )
+            }
+            if kind == .custom {
+                guard let rawInstructions = item.customInstructions,
+                      AIActionSelection.normalized(rawInstructions) != nil else {
+                    throw EvalCorpusError.invalidCase(
+                        id: item.id,
+                        reason: "custom case must declare non-empty customInstructions"
+                    )
+                }
             }
             guard !item.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw EvalCorpusError.invalidCase(id: item.id, reason: "input is empty")
@@ -152,6 +161,7 @@ public struct EvalCase: Codable, Equatable, Sendable {
     public let stratum: String?
     public let title: String
     public let input: String
+    public let customInstructions: String?
     public let expected: DeterministicExpectations
     public let judgeCriteria: JudgeExpectations?
 
@@ -161,6 +171,7 @@ public struct EvalCase: Codable, Equatable, Sendable {
         stratum: String? = nil,
         title: String,
         input: String,
+        customInstructions: String? = nil,
         expected: DeterministicExpectations,
         judgeCriteria: JudgeExpectations? = nil
     ) {
@@ -169,6 +180,7 @@ public struct EvalCase: Codable, Equatable, Sendable {
         self.stratum = stratum
         self.title = title
         self.input = input
+        self.customInstructions = customInstructions
         self.expected = expected
         self.judgeCriteria = judgeCriteria
     }

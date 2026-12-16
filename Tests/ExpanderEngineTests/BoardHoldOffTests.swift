@@ -2,6 +2,7 @@ import AppKit
 import CoreGraphics
 import XCTest
 @testable import ExpanderEngine
+@testable import InjectionTestSupport
 
 /// A second expansion that starts while the first one's Cmd+V has not been read must not erase its
 /// trigger and then sit in the paste's publication gate. The type-ahead buffer surrenders at 0.35 s,

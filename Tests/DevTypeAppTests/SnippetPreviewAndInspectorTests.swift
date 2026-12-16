@@ -343,10 +343,13 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
         )
         XCTAssertTrue(controller.inspectorController.hasUnsavedChanges)
 
-        // Switching rows flushes the valid edit into SnippetStore and registers undo
+        // Switching rows flushes the valid edit into SnippetStore and registers undo.
+        // The store write lands on its mutation queue before the main-queue completion
+        // registers the undo action, so wait for both rather than returning on the write alone.
         controller.tableView.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
         spinMainLoop(until: {
             store.loadGroups().flatMap(\.snippets).first { $0.id == first.id }?.replacementText == "Updated Alpha Body"
+                && controller.snippetUndoManager.canUndo
         })
         XCTAssertEqual(
             store.loadGroups().flatMap(\.snippets).first { $0.id == first.id }?.replacementText,
@@ -362,6 +365,47 @@ final class SnippetPreviewAndInspectorTests: XCTestCase {
         XCTAssertEqual(
             store.loadGroups().flatMap(\.snippets).first { $0.id == first.id }?.replacementText,
             "Original Alpha"
+        )
+    }
+
+    /// Loading a snippet into the inspector clears the body field's typing history. The body
+    /// text view resolved its undo manager through the responder chain to the manager's
+    /// snippet-level `snippetUndoManager`, so every inspector reload (the reconcile after a
+    /// commit, a filter pass, an external update) wiped the committed edit's undo.
+    func testInspectorReloadKeepsCommittedSnippetUndo() throws {
+        let first = SnippetModel(title: "Alpha", triggerKeyword: ":alpha", replacementText: "Original Alpha")
+        let second = SnippetModel(title: "Beta", triggerKeyword: ":beta", replacementText: "Original Beta")
+        let store = try makeStore(snippets: [first, second])
+        SnippetManagerViewController.libraryOverride = store
+
+        let controller = SnippetManagerViewController()
+        controller.view.frame = NSRect(x: 0, y: 0, width: 1080, height: 600)
+        controller.view.layoutSubtreeIfNeeded()
+        XCTAssertTrue(controller.isInspectorCurrentlyVisible)
+
+        controller.tableView.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        controller.inspectorController.bodyTextView.string = "Updated Alpha Body"
+        controller.inspectorController.textDidChange(
+            Notification(name: NSText.didChangeNotification, object: controller.inspectorController.bodyTextView)
+        )
+        controller.tableView.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+        spinMainLoop(until: {
+            store.loadGroups().flatMap(\.snippets).first { $0.id == first.id }?.replacementText == "Updated Alpha Body"
+                && controller.snippetUndoManager.canUndo
+        })
+        XCTAssertTrue(controller.snippetUndoManager.canUndo)
+        XCTAssertEqual(controller.inspectorController.inspectedSnippetID, second.id)
+
+        // A filter pass reconciles the inspector against the reloaded rows and reloads Beta.
+        controller.applyFilterAndReloadTable()
+        XCTAssertEqual(controller.inspectorController.inspectedSnippetID, second.id)
+        XCTAssertTrue(
+            controller.snippetUndoManager.canUndo,
+            "reloading the inspector must not clear the manager's snippet undo"
+        )
+        XCTAssertFalse(
+            controller.inspectorController.bodyTextView.undoManager === controller.snippetUndoManager,
+            "the body field's typing history must not share the snippet-level undo stack"
         )
     }
 

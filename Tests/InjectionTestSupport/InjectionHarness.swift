@@ -280,6 +280,8 @@ final class InjectionHarness {
     // MARK: - The wired system
 
     let board = NSPasteboard.withUniqueName()
+    let imageStoreDirectory: URL
+    let imageStore: ImageAttachmentStore
     let broker: PasteboardBroker
     let poster: HIDKeyPoster
     let eraser: EraseExecutor
@@ -309,6 +311,10 @@ final class InjectionHarness {
         self.telemetry = telemetry
         suite = "InjectionHarness.\(UUID().uuidString)"
         defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        imageStoreDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("InjectionHarness-images-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: imageStoreDirectory, withIntermediateDirectories: true)
+        imageStore = ImageAttachmentStore(directory: imageStoreDirectory)
         let box = Box()
 
         for element in [field, replacementNode, elsewhere] {
@@ -413,7 +419,8 @@ final class InjectionHarness {
             environment: environment,
             hid: poster,
             eraser: eraser,
-            telemetry: telemetry
+            telemetry: telemetry,
+            imageStore: imageStore
         )
         keeper = { [weak self] text in
             guard let self else { return false }
@@ -444,6 +451,7 @@ final class InjectionHarness {
     deinit {
         board.releaseGlobally()
         defaults.removePersistentDomain(forName: suite)
+        try? FileManager.default.removeItem(at: imageStoreDirectory)
     }
 
     // MARK: - The host

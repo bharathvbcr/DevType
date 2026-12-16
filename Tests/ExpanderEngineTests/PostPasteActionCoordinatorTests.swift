@@ -840,4 +840,5 @@ final class PostPasteActionCoordinatorTests: XCTestCase {
         XCTAssertFalse(keysDispatched)
         XCTAssertEqual(terminalOutcome, .postedUnverified)
     }
+
 }

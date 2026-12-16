@@ -48,7 +48,7 @@ on:
       require_whisper:
         description: 'Fail if whisper-cpp or the verified GGML model is missing on the runner'
         required: false
-        default: false
+        default: true
         type: boolean
 
 concurrency:

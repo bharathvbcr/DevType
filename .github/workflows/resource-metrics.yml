@@ -1,8 +1,9 @@
-# Scheduled & manual-dispatch XCTMetric resource benchmark workflow.
+# Scheduled, manual-dispatch, and reusable XCTMetric resource benchmark workflow.
 #
-# Runs ResourceMetrics.xctestplan on macOS and uploads structured JSON trend
-# artifacts for XCTMemoryMetric (phys_footprint) and XCTCPUMetric without
-# blocking standard pull-request checks.
+# Runs ResourceMetrics.xctestplan on macOS, enforces Tests/ResourceMetricsBaselines.json
+# by default, and uploads structured JSON trend artifacts for XCTMemoryMetric
+# (phys_footprint) and XCTCPUMetric. Invoked via workflow_call from ci.yml on main,
+# tagged releases, and path-filtered pull requests, plus weekly on Monday 06:00 UTC.
 name: Resource Metrics
 
 on:
@@ -16,10 +17,19 @@ on:
         required: false
         type: boolean
         default: true
+  workflow_call:
+    inputs:
+      enforce_baselines:
+        description: 'Fail the workflow if any XCTMetric average exceeds Tests/ResourceMetricsBaselines.json'
+        required: false
+        type: boolean
+        default: true
 
 concurrency:
-  group: resource-metrics-${{ github.ref }}
-  cancel-in-progress: false
+  # Called workflows inherit the caller's workflow name. Keep this distinct
+  # from CI and Release so callers never cancel or deadlock themselves.
+  group: resource-metrics-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read

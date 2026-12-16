@@ -2,6 +2,10 @@ import ExpanderEngine
 import Foundation
 
 /// Per-kind quality gate thresholds and committed baseline reference scores.
+///
+/// `provisional` marks thresholds no recorded run backs yet. A threshold miss on a
+/// provisional kind is reported as a gate advisory and never fails the gate; unexpected
+/// `AITransformError` failures still block.
 public struct KindBaseline: Codable, Equatable, Sendable {
     public let minPassRate: Double
     public let baselinePassRate: Double
@@ -9,6 +13,7 @@ public struct KindBaseline: Codable, Equatable, Sendable {
     public let minJudgeTone: Double?
     public let minJudgeFaithfulness: Double?
     public let minJudgeConciseness: Double?
+    public let provisional: Bool?
 
     public init(
         minPassRate: Double,
@@ -16,7 +21,8 @@ public struct KindBaseline: Codable, Equatable, Sendable {
         maxRegression: Double? = nil,
         minJudgeTone: Double? = nil,
         minJudgeFaithfulness: Double? = nil,
-        minJudgeConciseness: Double? = nil
+        minJudgeConciseness: Double? = nil,
+        provisional: Bool? = nil
     ) {
         self.minPassRate = minPassRate
         self.baselinePassRate = baselinePassRate
@@ -24,6 +30,12 @@ public struct KindBaseline: Codable, Equatable, Sendable {
         self.minJudgeTone = minJudgeTone
         self.minJudgeFaithfulness = minJudgeFaithfulness
         self.minJudgeConciseness = minJudgeConciseness
+        self.provisional = provisional
+    }
+
+    /// True when threshold misses on this kind are advisory rather than blocking.
+    public var isProvisional: Bool {
+        provisional ?? false
     }
 }
 
@@ -254,6 +266,17 @@ public struct EvalBaseline: Codable, Equatable, Sendable {
                 )
             }
         }
+        // Provisional: no recorded run has measured the custom-instruction cases yet, so
+        // these thresholds are advisory until a measured baseline replaces them.
+        map[AITransformKind.custom.rawValue] = KindBaseline(
+            minPassRate: 0.8,
+            baselinePassRate: 0.9,
+            maxRegression: 0.1,
+            minJudgeTone: 3.5,
+            minJudgeFaithfulness: 4.0,
+            minJudgeConciseness: 3.5,
+            provisional: true
+        )
         return EvalBaseline(
             schemaVersion: 2,
             corpusVersion: "2.0.0",
@@ -430,10 +453,24 @@ public struct GateFailure: Codable, Equatable, Sendable {
 public struct GateVerdict: Codable, Equatable, Sendable {
     public let passed: Bool
     public let failures: [GateFailure]
+    /// Threshold misses on provisional (unmeasured) kinds: reported, never blocking.
+    public let advisories: [GateFailure]
 
-    public init(failures: [GateFailure]) {
+    public init(failures: [GateFailure], advisories: [GateFailure] = []) {
         self.failures = failures
+        self.advisories = advisories
         self.passed = failures.isEmpty
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case passed, failures, advisories
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        failures = try container.decode([GateFailure].self, forKey: .failures)
+        advisories = try container.decodeIfPresent([GateFailure].self, forKey: .advisories) ?? []
+        passed = try container.decode(Bool.self, forKey: .passed)
     }
 }
 
@@ -451,6 +488,7 @@ public enum EvalGateEvaluator {
         judgeEnabled: Bool
     ) -> GateVerdict {
         var failures: [GateFailure] = []
+        var advisories: [GateFailure] = []
 
         for summary in summaries {
             guard let kind = AITransformKind.named(summary.kind) else {
@@ -470,8 +508,10 @@ public enum EvalGateEvaluator {
                 ))
             }
 
+            var thresholdMisses: [GateFailure] = []
+
             if summary.passRate + epsilon < rule.minPassRate {
-                failures.append(GateFailure(
+                thresholdMisses.append(GateFailure(
                     kind: summary.kind,
                     reason: String(
                         format: "Pass rate %.1f%% dropped below minimum threshold %.1f%%",
@@ -484,7 +524,7 @@ public enum EvalGateEvaluator {
             let allowedDrop = rule.maxRegression ?? baseline.defaultMaxRegression
             let regressionFloor = max(0.0, rule.baselinePassRate - allowedDrop)
             if summary.passRate + epsilon < regressionFloor {
-                failures.append(GateFailure(
+                thresholdMisses.append(GateFailure(
                     kind: summary.kind,
                     reason: String(
                         format: "Pass rate %.1f%% regressed beyond allowed drop from baseline %.1f%% (floor %.1f%%)",
@@ -495,9 +535,9 @@ public enum EvalGateEvaluator {
                 ))
             }
 
-            if judgeEnabled, EvalCorpus.subjectiveKinds.contains(kind) {
+            if judgeEnabled, EvalCorpus.subjectiveKinds.contains(kind) || kind == .custom {
                 if let minTone = rule.minJudgeTone, let avgTone = summary.averageJudgeTone, avgTone + epsilon < minTone {
-                    failures.append(GateFailure(
+                    thresholdMisses.append(GateFailure(
                         kind: summary.kind,
                         reason: String(format: "Average judge tone %.2f below floor %.2f", avgTone, minTone)
                     ))
@@ -505,7 +545,7 @@ public enum EvalGateEvaluator {
                 if let minFaithfulness = rule.minJudgeFaithfulness,
                    let avgFaithfulness = summary.averageJudgeFaithfulness,
                    avgFaithfulness + epsilon < minFaithfulness {
-                    failures.append(GateFailure(
+                    thresholdMisses.append(GateFailure(
                         kind: summary.kind,
                         reason: String(
                             format: "Average judge faithfulness %.2f below floor %.2f",
@@ -517,7 +557,7 @@ public enum EvalGateEvaluator {
                 if let minConciseness = rule.minJudgeConciseness,
                    let avgConciseness = summary.averageJudgeConciseness,
                    avgConciseness + epsilon < minConciseness {
-                    failures.append(GateFailure(
+                    thresholdMisses.append(GateFailure(
                         kind: summary.kind,
                         reason: String(
                             format: "Average judge conciseness %.2f below floor %.2f",
@@ -526,6 +566,14 @@ public enum EvalGateEvaluator {
                         )
                     ))
                 }
+            }
+
+            if rule.isProvisional {
+                advisories.append(contentsOf: thresholdMisses.map {
+                    GateFailure(kind: $0.kind, reason: "Provisional threshold (advisory): \($0.reason)")
+                })
+            } else {
+                failures.append(contentsOf: thresholdMisses)
             }
         }
 
@@ -605,6 +653,6 @@ public enum EvalGateEvaluator {
             ))
         }
 
-        return GateVerdict(failures: failures)
+        return GateVerdict(failures: failures, advisories: advisories)
     }
 }

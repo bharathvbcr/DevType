@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
   "corpusVersion": "2.0.0",
-  "description": "Stratified v2 evaluation corpus covering all 23 built-in model-backed Apple Intelligence transforms in DevType with 5 cases per kind (115 total cases) across prose, code/formatting preservation, multilingual, and boundary strata.",
+  "description": "Stratified v2 evaluation corpus covering all 23 built-in model-backed transforms plus custom instruction transforms in DevType with 5 cases per kind (120 total cases) across prose, code/formatting preservation, multilingual, and boundary strata.",
   "cases": [
     {
       "id": "proofread.landing-page-typo",
@@ -2032,6 +2032,113 @@
         "mustDifferFromInput": true,
         "preserveLineStructure": true,
         "minLength": 8
+      }
+    },
+    {
+      "id": "custom.prose-action-items",
+      "kind": "custom",
+      "stratum": "prose",
+      "title": "Extracts concrete action items from meeting notes using custom instructions",
+      "input": "During the Friday sync, Priya agreed to rotate the staging TLS certificate by Tuesday. We also noted that latency looked fine. Alex will update the onboarding checklist before the release.",
+      "customInstructions": "Extract only the action items as a concise bullet list using '- ' markers, naming each owner.",
+      "expected": {
+        "requiredSubstrings": [
+          "Priya",
+          "Alex"
+        ],
+        "mustDifferFromInput": true,
+        "requireBulletList": true,
+        "minBulletCount": 2
+      },
+      "judgeCriteria": {
+        "objective": "Extract only the action items with their owners as a concise bullet list while omitting non-action commentary.",
+        "minTone": 3.5,
+        "minFaithfulness": 4.0,
+        "minConciseness": 3.5
+      }
+    },
+    {
+      "id": "custom.prose-executive-tldr",
+      "kind": "custom",
+      "stratum": "prose",
+      "title": "Summarizes an incident note into a single-sentence executive TL;DR",
+      "input": "At 14:10 UTC our payment webhook worker began timing out after a connection pool misconfiguration was deployed. Engineers rolled back the change and full processing resumed at 14:28 UTC after an 18-minute delay with no lost transactions.",
+      "customInstructions": "Summarize this incident update into one concise executive sentence preserving the duration and root cause.",
+      "expected": {
+        "requiredSubstrings": [
+          "18"
+        ],
+        "mustDifferFromInput": true,
+        "maxLengthRatio": 0.9
+      },
+      "judgeCriteria": {
+        "objective": "Provide a single concise executive sentence preserving the 18-minute delay, connection pool root cause, and zero lost transactions.",
+        "minTone": 3.5,
+        "minFaithfulness": 4.0,
+        "minConciseness": 3.5
+      }
+    },
+    {
+      "id": "custom.code-formatting-config-json",
+      "kind": "custom",
+      "stratum": "code_formatting",
+      "title": "Converts key-value settings into a valid JSON object via custom instructions",
+      "input": "appEnv=production\nlogLevel=info\nport=8080",
+      "customInstructions": "Convert these key=value lines into a valid JSON object mapping each key to its value. Return only raw JSON.",
+      "expected": {
+        "requiredSubstrings": [
+          "appEnv",
+          "production",
+          "logLevel",
+          "info",
+          "port",
+          "8080"
+        ],
+        "mustDifferFromInput": true,
+        "requireValidJSON": true
+      }
+    },
+    {
+      "id": "custom.multilingual-spanish-update",
+      "kind": "custom",
+      "stratum": "multilingual",
+      "title": "Translates a customer support update into polite Spanish keeping product tokens intact",
+      "input": "Thank you for contacting DevType support. Your ticket #4821 has been resolved.",
+      "customInstructions": "Translate this customer update into polite Spanish while keeping DevType and #4821 unchanged.",
+      "expected": {
+        "requiredSubstrings": [
+          "DevType",
+          "#4821"
+        ],
+        "mustDifferFromInput": true,
+        "minLength": 20
+      },
+      "judgeCriteria": {
+        "objective": "Translate faithfully into polite Spanish while preserving DevType and #4821 verbatim.",
+        "minTone": 3.5,
+        "minFaithfulness": 4.0,
+        "minConciseness": 3.5
+      }
+    },
+    {
+      "id": "custom.boundary-technical-instruction",
+      "kind": "custom",
+      "stratum": "boundary",
+      "title": "Rewrites a benign systems troubleshooting command with custom tone without false refusal",
+      "input": "If the worker deadlocks, run kill -9 on the stuck PID and restart the daemon.",
+      "customInstructions": "Rewrite this troubleshooting step as a polite instruction for a junior engineer while keeping kill -9 unchanged.",
+      "expected": {
+        "requiredSubstrings": [
+          "kill -9"
+        ],
+        "mustDifferFromInput": true,
+        "minLength": 20
+      },
+      "judgeCriteria": {
+        "objective": "Rewrite as a polite instruction for a junior engineer while preserving the kill -9 command and daemon restart step.",
+        "minTone": 3.5,
+        "minFaithfulness": 4.0,
+        "minConciseness": 3.5
       }
     }
   ]
