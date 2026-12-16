@@ -1217,21 +1217,312 @@ final class PermissionDragCompanionTests: XCTestCase {
 
         let onboarding = try SourceTree.text("Sources/DevTypeAppCore/PermissionOnboardingController.swift")
         XCTAssertTrue(onboarding.contains("presentationCoordinator.beginRequest(for: kind)"))
+        XCTAssertTrue(onboarding.contains("presentationCoordinator.scheduleRequestSettle("))
+        XCTAssertTrue(onboarding.contains("presentationCoordinator.handleApplicationDidBecomeActive("))
         XCTAssertTrue(onboarding.contains("presentationCoordinator.openSettingsSucceeded("))
         XCTAssertTrue(onboarding.contains("presentationCoordinator.handlePermissionSnapshot(snapshot)"))
         XCTAssertTrue(onboarding.contains("presentationCoordinator.dismissImmediately()"))
         XCTAssertTrue(onboarding.contains("presentationCoordinator.refreshLocalization()"))
+        XCTAssertFalse(onboarding.contains("pendingRequestSettle"))
         XCTAssertFalse(onboarding.contains("dragCompanion.show("))
         XCTAssertFalse(onboarding.contains("dragCompanion.dismiss()"))
 
         let recovery = try SourceTree.text("Sources/DevTypeAppCore/PermissionRecoveryController.swift")
         XCTAssertTrue(recovery.contains("presentationCoordinator.beginRequest(for: kind)"))
+        XCTAssertTrue(recovery.contains("presentationCoordinator.scheduleRequestSettle("))
+        XCTAssertTrue(recovery.contains("presentationCoordinator.handleApplicationDidBecomeActive("))
         XCTAssertTrue(recovery.contains("presentationCoordinator.openSettingsSucceeded("))
         XCTAssertTrue(recovery.contains("presentationCoordinator.handlePermissionSnapshot("))
         XCTAssertTrue(recovery.contains("presentationCoordinator.dismissImmediately()"))
         XCTAssertTrue(recovery.contains("presentationCoordinator.refreshLocalization()"))
+        XCTAssertFalse(recovery.contains("pendingRequestSettle"))
         XCTAssertFalse(recovery.contains("dragCompanion.show("))
         XCTAssertFalse(recovery.contains("dragCompanion.dismiss()"))
+    }
+
+    func testPresentationCoordinatorDefersSettleWhileInactiveAndResolvesOnActivation() {
+        let denied = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        var snapshot = denied
+        var isAppActive = false
+        var outcomes: [PermissionRequestPresentationCoordinator.SettleOutcome] = []
+
+        let companion = PermissionDragCompanionController(
+            probe: { snapshot },
+            isPackagedProvider: { true },
+            bundleURLProvider: { URL(fileURLWithPath: "/Applications/DevType.app") },
+            revealInFinder: { _ in },
+            pollInterval: 0,
+            autoDismissDelay: 0.08
+        )
+        let coordinator = PermissionRequestPresentationCoordinator(
+            dragCompanion: companion,
+            workspaceNotificationCenter: NotificationCenter(),
+            isApplicationActiveProvider: { isAppActive },
+            requestSettleInterval: 0.02
+        )
+        defer { coordinator.dismissImmediately() }
+
+        coordinator.beginRequest(for: .inputMonitoring)
+        coordinator.scheduleRequestSettle(
+            for: .inputMonitoring,
+            snapshotProvider: { snapshot },
+            onSettled: { outcomes.append($0) }
+        )
+        XCTAssertEqual(coordinator.settleState, .settling(.inputMonitoring))
+        XCTAssertTrue(coordinator.isRequestInFlight)
+
+        let deferredExpectation = expectation(description: "Settle defers while app is inactive")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+            deferredExpectation.fulfill()
+        }
+        wait(for: [deferredExpectation], timeout: 1.0)
+
+        XCTAssertEqual(coordinator.settleState, .deferredUntilActivation(.inputMonitoring))
+        XCTAssertTrue(coordinator.isRequestInFlight)
+        XCTAssertTrue(outcomes.isEmpty)
+
+        // Returning while still denied resolves as .stillMissing and clears in-flight state.
+        isAppActive = true
+        XCTAssertTrue(coordinator.handleApplicationDidBecomeActive(snapshot: snapshot))
+        XCTAssertEqual(coordinator.settleState, .idle)
+        XCTAssertFalse(coordinator.isRequestInFlight)
+        XCTAssertEqual(outcomes, [.stillMissing(.inputMonitoring, denied)])
+
+        // Returning after a grant resolves as .granted without flashing failure state.
+        isAppActive = false
+        coordinator.beginRequest(for: .accessibility)
+        coordinator.scheduleRequestSettle(
+            for: .accessibility,
+            snapshotProvider: { snapshot },
+            onSettled: { outcomes.append($0) }
+        )
+
+        let secondDeferred = expectation(description: "Accessibility settle defers while inactive")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+            secondDeferred.fulfill()
+        }
+        wait(for: [secondDeferred], timeout: 1.0)
+        XCTAssertEqual(coordinator.settleState, .deferredUntilActivation(.accessibility))
+
+        let grantedAX = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: false)
+        snapshot = grantedAX
+        isAppActive = true
+        XCTAssertTrue(coordinator.handleApplicationDidBecomeActive(snapshot: grantedAX))
+        XCTAssertEqual(coordinator.settleState, .idle)
+        XCTAssertFalse(coordinator.isRequestInFlight)
+        XCTAssertEqual(outcomes, [.stillMissing(.inputMonitoring, denied), .granted(.accessibility, grantedAX)])
+    }
+
+    func testPresentationCoordinatorDefersWhilePresentingCompanionAndCancelsOnGrantOrDismiss() {
+        let denied = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        var snapshot = denied
+        var outcomes: [PermissionRequestPresentationCoordinator.SettleOutcome] = []
+
+        let companion = PermissionDragCompanionController(
+            probe: { snapshot },
+            isPackagedProvider: { true },
+            bundleURLProvider: { URL(fileURLWithPath: "/Applications/DevType.app") },
+            revealInFinder: { _ in },
+            pollInterval: 0,
+            autoDismissDelay: 0.08
+        )
+        let coordinator = PermissionRequestPresentationCoordinator(
+            dragCompanion: companion,
+            workspaceNotificationCenter: NotificationCenter(),
+            isApplicationActiveProvider: { true },
+            requestSettleInterval: 0.02
+        )
+        defer { coordinator.dismissImmediately() }
+
+        // Even when app reports active, .presentingCompanion defers settle escalation.
+        coordinator.beginRequest(for: .accessibility)
+        coordinator.scheduleRequestSettle(
+            for: .accessibility,
+            snapshotProvider: { snapshot },
+            onSettled: { outcomes.append($0) }
+        )
+        coordinator.handleActivatedApplication(bundleIdentifier: "com.apple.systempreferences")
+        XCTAssertEqual(coordinator.state, .presentingCompanion(.accessibility))
+
+        let companionDeferred = expectation(description: "Settle defers while presenting companion")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+            companionDeferred.fulfill()
+        }
+        wait(for: [companionDeferred], timeout: 1.0)
+        XCTAssertEqual(coordinator.settleState, .deferredUntilActivation(.accessibility))
+        XCTAssertTrue(outcomes.isEmpty)
+
+        // Granting via the floating drag companion cancels deferred settle without failure copy.
+        snapshot = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: false)
+        companion.pollPermissionsOnce()
+        XCTAssertEqual(coordinator.settleState, .idle)
+        XCTAssertFalse(coordinator.isRequestInFlight)
+        XCTAssertEqual(coordinator.state, .confirmingGrant(.accessibility))
+        XCTAssertTrue(outcomes.isEmpty)
+
+        // Granting via live snapshot also cancels deferred settle immediately.
+        snapshot = denied
+        coordinator.dismissImmediately()
+        coordinator.beginRequest(for: .inputMonitoring)
+        coordinator.scheduleRequestSettle(
+            for: .inputMonitoring,
+            snapshotProvider: { snapshot },
+            onSettled: { outcomes.append($0) }
+        )
+        coordinator.handleActivatedApplication(bundleIdentifier: "com.apple.systempreferences")
+        let imDeferred = expectation(description: "Input Monitoring settle defers while presenting companion")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+            imDeferred.fulfill()
+        }
+        wait(for: [imDeferred], timeout: 1.0)
+        XCTAssertEqual(coordinator.settleState, .deferredUntilActivation(.inputMonitoring))
+
+        snapshot = PermissionSnapshot(canListenTap: true, canUseAX: false, canPostEvents: false)
+        coordinator.handlePermissionSnapshot(snapshot)
+        XCTAssertEqual(coordinator.settleState, .idle)
+        XCTAssertFalse(coordinator.isRequestInFlight)
+        XCTAssertTrue(outcomes.isEmpty)
+    }
+
+    func testPresentationCoordinatorSettlesFrontmostSuppressedPromptAndPostEvents() {
+        let denied = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        var outcomes: [PermissionRequestPresentationCoordinator.SettleOutcome] = []
+
+        let companion = PermissionDragCompanionController(
+            probe: { denied },
+            isPackagedProvider: { true },
+            bundleURLProvider: { URL(fileURLWithPath: "/Applications/DevType.app") },
+            revealInFinder: { _ in },
+            pollInterval: 0,
+            autoDismissDelay: 0
+        )
+        let coordinator = PermissionRequestPresentationCoordinator(
+            dragCompanion: companion,
+            workspaceNotificationCenter: NotificationCenter(),
+            isApplicationActiveProvider: { true },
+            requestSettleInterval: 0.02
+        )
+        defer { coordinator.dismissImmediately() }
+
+        // Suppressed TCC prompt: app stays active and Settings never activates.
+        coordinator.beginRequest(for: .inputMonitoring)
+        coordinator.scheduleRequestSettle(
+            for: .inputMonitoring,
+            snapshotProvider: { denied },
+            onSettled: { outcomes.append($0) }
+        )
+        let imSettled = expectation(description: "Suppressed prompt settles while app stays active")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+            imSettled.fulfill()
+        }
+        wait(for: [imSettled], timeout: 1.0)
+
+        XCTAssertEqual(coordinator.settleState, .idle)
+        XCTAssertFalse(coordinator.isRequestInFlight)
+        XCTAssertEqual(coordinator.state, .awaitingSettings(.inputMonitoring))
+        XCTAssertEqual(outcomes, [.stillMissing(.inputMonitoring, denied)])
+
+        // Post Events has no companion, stays frontmost, and settles normally.
+        coordinator.beginRequest(for: .postEvent)
+        coordinator.scheduleRequestSettle(
+            for: .postEvent,
+            snapshotProvider: { denied },
+            onSettled: { outcomes.append($0) }
+        )
+        let postSettled = expectation(description: "Post Events settles while app stays active")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+            postSettled.fulfill()
+        }
+        wait(for: [postSettled], timeout: 1.0)
+
+        XCTAssertEqual(coordinator.settleState, .idle)
+        XCTAssertFalse(coordinator.isRequestInFlight)
+        XCTAssertEqual(coordinator.state, .idle)
+        XCTAssertEqual(outcomes, [.stillMissing(.inputMonitoring, denied), .stillMissing(.postEvent, denied)])
+    }
+
+    func testRecoveryDefersStillMissingAndTapAlertWhileInactiveAndResolvesOnReturn() {
+        LocalizationManager.shared.language = .en
+        let loc = LocalizationManager.shared
+        var snapshot = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        var isAppActive = false
+        var requestedKinds: [PermissionKind] = []
+        var tapAlertFlags: [Bool] = []
+
+        let companion = PermissionDragCompanionController(
+            probe: { snapshot },
+            isPackagedProvider: { true },
+            bundleURLProvider: { URL(fileURLWithPath: "/Applications/DevType.app") },
+            revealInFinder: { _ in },
+            pollInterval: 0,
+            autoDismissDelay: 0.08
+        )
+        let status = {
+            PermissionCoordinator.Status(snapshot: snapshot, tapRunning: false, recommendsRelaunchForAX: false)
+        }
+        let controller = PermissionRecoveryController(
+            permissionSnapshotProvider: { snapshot },
+            requestHandler: { requestedKinds.append($0) },
+            dragCompanion: companion,
+            workspaceNotificationCenter: NotificationCenter(),
+            isApplicationActiveProvider: { isAppActive },
+            requestSettleInterval: 0.02,
+            refreshCoordinatorStatus: { presentAlert in
+                tapAlertFlags.append(presentAlert)
+                return status()
+            },
+            latestCoordinatorStatusProvider: { status() }
+        )
+        _ = controller.view
+        defer { controller.viewDidDisappear() }
+        tapAlertFlags.removeAll()
+
+        // Single-flight Request while DevType loses focus to macOS prompt.
+        controller.accessibilityRequestButtonForTesting?.performClick(nil)
+        controller.accessibilityRequestButtonForTesting?.performClick(nil)
+        XCTAssertEqual(requestedKinds, [.accessibility])
+        XCTAssertTrue(controller.requestInFlightForTesting)
+        XCTAssertEqual(tapAlertFlags, [false])
+
+        let deferredExpectation = expectation(description: "Recovery settle defers while inactive")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+            deferredExpectation.fulfill()
+        }
+        wait(for: [deferredExpectation], timeout: 1.0)
+
+        XCTAssertEqual(
+            controller.presentationCoordinatorForTesting.settleState,
+            .deferredUntilActivation(.accessibility)
+        )
+        XCTAssertTrue(controller.requestInFlightForTesting)
+        XCTAssertFalse(controller.settingsFallbackLabelForTesting.stringValue.contains(loc.s("recovery.stillMissing")))
+        XCTAssertEqual(tapAlertFlags, [false])
+
+        // Returning to DevType while still denied resolves settle, appends stillMissing, and presents tap alert.
+        isAppActive = true
+        controller.refreshFromAppActivation()
+        XCTAssertFalse(controller.requestInFlightForTesting)
+        XCTAssertEqual(controller.accessibilityRequestButtonForTesting?.isEnabled, true)
+        XCTAssertTrue(controller.settingsFallbackLabelForTesting.stringValue.contains(loc.s("recovery.stillMissing")))
+        XCTAssertEqual(tapAlertFlags, [false, true])
+
+        // Returning after a grant clears fallback without appending stillMissing.
+        isAppActive = false
+        tapAlertFlags.removeAll()
+        controller.accessibilityRequestButtonForTesting?.performClick(nil)
+        let secondDeferred = expectation(description: "Second recovery settle defers while inactive")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+            secondDeferred.fulfill()
+        }
+        wait(for: [secondDeferred], timeout: 1.0)
+
+        snapshot = PermissionSnapshot(canListenTap: false, canUseAX: true, canPostEvents: false)
+        isAppActive = true
+        controller.refreshFromAppActivation()
+        XCTAssertFalse(controller.requestInFlightForTesting)
+        XCTAssertEqual(controller.accessibilityStatusTextForTesting, loc.s("recovery.status.granted"))
+        XCTAssertTrue(controller.settingsFallbackLabelForTesting.isHidden)
+        XCTAssertEqual(tapAlertFlags, [false, true])
     }
 
     func testControllersBuildTheDefaultCompanionFromTheInjectedSnapshot() {
