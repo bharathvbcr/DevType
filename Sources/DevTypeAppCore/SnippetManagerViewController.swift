@@ -800,7 +800,13 @@ final class SnippetManagerViewController:
         mainView.addSubview(bulkBar)
 
         let preferredFilterWidth = filterField.widthAnchor.constraint(equalToConstant: 200)
-        preferredFilterWidth.priority = .defaultHigh
+        // Below the window's stay-put priority so narrowing the window shrinks the filter
+        // field toward its 110pt minimum instead of the field holding the window open at
+        // its preferred width; otherwise the header alone keeps the manager wider than the
+        // 940pt breakpoint and the compact popover inspector can never be reached.
+        preferredFilterWidth.priority = NSLayoutConstraint.Priority(
+            NSLayoutConstraint.Priority.windowSizeStayPut.rawValue - 1
+        )
 
         let listTrailingMain = listCard.trailingAnchor.constraint(equalTo: mainView.trailingAnchor, constant: -16)
         let listTrailingInspector = listCard.trailingAnchor.constraint(equalTo: inspectorCard.leadingAnchor, constant: -12)
