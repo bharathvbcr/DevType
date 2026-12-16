@@ -60,6 +60,8 @@ final class PanelControllerAccessibilityMigrationTests: XCTestCase {
             backing: .buffered,
             defer: false
         )
+        // Callers close this window in a defer; keep AppKit from also releasing it on close.
+        window.isReleasedWhenClosed = false
         window.contentViewController = controller
         window.contentView?.layoutSubtreeIfNeeded()
         window.makeKeyAndOrderFront(nil)
@@ -164,6 +166,7 @@ final class PanelControllerAccessibilityMigrationTests: XCTestCase {
             backing: .buffered,
             defer: false
         )
+        hostWindow.isReleasedWhenClosed = false
         hostWindow.makeKeyAndOrderFront(nil)
         defer { hostWindow.close() }
 
@@ -179,7 +182,7 @@ final class PanelControllerAccessibilityMigrationTests: XCTestCase {
                 completion: { _ in }
             )
             let addGroupPanel = try XCTUnwrap(
-                NSApp.windows.compactMap { $0 as? GroupEditorKeyablePanel }.first
+                NSApp.windows.compactMap { $0 as? GroupEditorKeyablePanel }.first { $0.isVisible }
             )
             XCTAssertEqual(addGroupPanel.title, loc.s("groupeditor.add"))
             XCTAssertEqual(addGroupPanel.accessibilityTitle(), loc.s("groupeditor.add"))
@@ -192,7 +195,7 @@ final class PanelControllerAccessibilityMigrationTests: XCTestCase {
                 completion: { _ in }
             )
             let editGroupPanel = try XCTUnwrap(
-                NSApp.windows.compactMap { $0 as? GroupEditorKeyablePanel }.first
+                NSApp.windows.compactMap { $0 as? GroupEditorKeyablePanel }.first { $0.isVisible }
             )
             XCTAssertEqual(editGroupPanel.title, loc.s("groupeditor.edit"))
             XCTAssertEqual(editGroupPanel.accessibilityTitle(), loc.s("groupeditor.edit"))
@@ -201,7 +204,7 @@ final class PanelControllerAccessibilityMigrationTests: XCTestCase {
             // MacroPalettePanel
             XCTAssertTrue(MacroPalettePanel.present(from: hostWindow, loc: loc) { _ in })
             let macroPanel = try XCTUnwrap(
-                NSApp.windows.compactMap { $0 as? MacroPaletteKeyablePanel }.first
+                NSApp.windows.compactMap { $0 as? MacroPaletteKeyablePanel }.first { $0.isVisible }
             )
             XCTAssertEqual(macroPanel.title, loc.s("macro.palette.title"))
             XCTAssertEqual(macroPanel.accessibilityTitle(), loc.s("macro.palette.title"))
@@ -229,7 +232,7 @@ final class PanelControllerAccessibilityMigrationTests: XCTestCase {
             // FillInBuilderSheet (new & edit)
             FillInBuilderSheet.present(from: hostWindow, initial: FillInSpec(), isEditing: false, loc: loc, onSave: { _ in })
             let newBuilderPanel = try XCTUnwrap(
-                NSApp.windows.compactMap { $0 as? FillInBuilderKeyablePanel }.first
+                NSApp.windows.compactMap { $0 as? FillInBuilderKeyablePanel }.first { $0.isVisible }
             )
             XCTAssertEqual(newBuilderPanel.title, loc.s("fillin.builder.title"))
             XCTAssertEqual(newBuilderPanel.accessibilityTitle(), loc.s("fillin.builder.title"))
@@ -243,7 +246,7 @@ final class PanelControllerAccessibilityMigrationTests: XCTestCase {
                 onSave: { _ in }
             )
             let editBuilderPanel = try XCTUnwrap(
-                NSApp.windows.compactMap { $0 as? FillInBuilderKeyablePanel }.first
+                NSApp.windows.compactMap { $0 as? FillInBuilderKeyablePanel }.first { $0.isVisible }
             )
             XCTAssertEqual(editBuilderPanel.title, loc.s("fillin.builder.editTitle"))
             XCTAssertEqual(editBuilderPanel.accessibilityTitle(), loc.s("fillin.builder.editTitle"))
@@ -348,7 +351,7 @@ final class PanelControllerAccessibilityMigrationTests: XCTestCase {
         let clearButton = try XCTUnwrap(
             descendants(of: fillInForm.view)
                 .compactMap { $0 as? NSButton }
-                .first { $0.title == loc.s("fillin.draft.clear") }
+                .first { $0.title == loc.s("common.clear") }
         )
         XCTAssertFalse(clearButton.isHiddenOrHasHiddenAncestor)
         XCTAssertTrue(window.makeFirstResponder(clearButton))
@@ -380,6 +383,16 @@ final class PanelControllerAccessibilityMigrationTests: XCTestCase {
         let window = makeWindow(hosting: controller, size: NSSize(width: 640, height: 460))
         defer { window.close() }
         controller.viewDidAppear()
+
+        // With an empty query the command section leads the list, so no snippet row is
+        // selected and the actions button has nothing to open. Search for the snippet first.
+        let searchField = try XCTUnwrap(
+            descendants(of: controller.view).compactMap { $0 as? NSTextField }.first { $0.isEditable }
+        )
+        searchField.stringValue = "Alpha"
+        let searchDelegate = try XCTUnwrap(searchField.delegate as? NSControlTextEditingDelegate)
+        searchDelegate.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: searchField))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
 
         let expectedActionsLabel = "\(loc.s("search.hint.actions")) ⌘K"
         let actionsButton = try XCTUnwrap(
