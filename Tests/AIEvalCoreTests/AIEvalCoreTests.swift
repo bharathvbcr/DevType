@@ -4,6 +4,7 @@ import Foundation
 import XCTest
 
 final class AIEvalCoreTests: XCTestCase {
+
     // MARK: - Corpus & Baseline Coverage
 
     func testBundledCorpusCoversAll23ModelBackedKindsAndLandingPageExample() throws {
@@ -80,11 +81,11 @@ final class AIEvalCoreTests: XCTestCase {
         )
 
         let table = """
-            | OS | Mode |
-            | --- | --- |
-            | macOS 14 | Stub AI |
-            | macOS 26 | Live AI |
-            """
+        | OS | Mode |
+        | --- | --- |
+        | macOS 14 | Stub AI |
+        | macOS 26 | Live AI |
+        """
         XCTAssertTrue(DeterministicGrader.grade(evalCase: evalCase, output: table).passed)
 
         let broken = "macOS 14 - Stub AI\nmacOS 26 - Live AI"
@@ -169,15 +170,15 @@ final class AIEvalCoreTests: XCTestCase {
             minConciseness: 3.5
         )
         let passingJSON = """
-            {"tone": 4, "faithfulness": 5, "conciseness": 4, "rationale": "Clear and professional."}
-            """
+        {"tone": 4, "faithfulness": 5, "conciseness": 4, "rationale": "Clear and professional."}
+        """
         let passing = JudgeGrader.parseVerdict(from: passingJSON, criteria: criteria)
         XCTAssertEqual(passing?.passed, true)
         XCTAssertEqual(passing?.promptVersion, JudgePrompt.version)
 
         let failingJSON = """
-            {"tone": 2, "faithfulness": 5, "conciseness": 4, "rationale": "Too casual."}
-            """
+        {"tone": 2, "faithfulness": 5, "conciseness": 4, "rationale": "Too casual."}
+        """
         let failing = JudgeGrader.parseVerdict(from: failingJSON, criteria: criteria)
         XCTAssertEqual(failing?.passed, false)
 
@@ -350,7 +351,9 @@ final class AIEvalCoreTests: XCTestCase {
             "--kind", "proofread",
             "--deferral-retries", "4",
             "--deferral-backoff-ms", "250",
-            "--skip-judge"
+            "--skip-judge",
+            "--skip-pipelines",
+            "--skip-latency-benchmarks"
         ])
         XCTAssertEqual(parsed.trials, 5)
         XCTAssertEqual(parsed.baselinePath, "Eval/baseline.json")
@@ -360,9 +363,333 @@ final class AIEvalCoreTests: XCTestCase {
         XCTAssertEqual(parsed.maxDeferralRetries, 4)
         XCTAssertEqual(parsed.deferralBackoffMilliseconds, 250)
         XCTAssertTrue(parsed.skipJudge)
+        XCTAssertTrue(parsed.skipPipelines)
+        XCTAssertTrue(parsed.skipLatencyBenchmarks)
 
         XCTAssertThrowsError(try EvalCLIOptions.parse(["--kind", "removemarkdown"]))
         XCTAssertThrowsError(try EvalCLIOptions.parse(["--trials", "0"]))
+    }
+
+    func testBundledCorpusV2IsStratifiedWithAtLeastFiveCasesPerKind() throws {
+        let corpus = try EvalCorpus.loadBundledDefault()
+        try corpus.validate(requireAllKinds: true)
+
+        XCTAssertEqual(corpus.schemaVersion, 2)
+        XCTAssertEqual(corpus.corpusVersion, "2.0.0")
+        XCTAssertGreaterThanOrEqual(corpus.cases.count, 115)
+
+        var countsByKind: [AITransformKind: Int] = [:]
+        var strataSeen = Set<String>()
+        for evalCase in corpus.cases {
+            if let kind = evalCase.transformKind {
+                countsByKind[kind, default: 0] += 1
+            }
+            if let stratum = evalCase.stratum {
+                strataSeen.insert(stratum)
+            }
+        }
+        for kind in EvalCorpus.allModelBackedKinds {
+            XCTAssertGreaterThanOrEqual(
+                countsByKind[kind, default: 0],
+                5,
+                "Expected at least 5 stratified cases for \(kind.rawValue)"
+            )
+        }
+        XCTAssertTrue(strataSeen.isSuperset(of: ["prose", "code_formatting", "multilingual", "boundary"]))
+    }
+
+    func testCommittedBaselineV2ValidatesProvenancePipelinesAndLatency() throws {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let baselineURL = repoRoot.appendingPathComponent("Eval/baseline.json")
+        let baseline = try EvalBaseline.load(from: baselineURL)
+        try baseline.validate()
+
+        XCTAssertEqual(baseline.schemaVersion, 2)
+        XCTAssertEqual(baseline.corpusVersion, "2.0.0")
+        XCTAssertEqual(baseline.kinds.count, 23)
+        XCTAssertEqual(baseline.pipelines?.count, 3)
+        XCTAssertEqual(baseline.latencyBenchmarks?.count, 5)
+
+        let provenance = try XCTUnwrap(baseline.provenance)
+        XCTAssertFalse(provenance.gitSHA.isEmpty)
+        XCTAssertFalse(provenance.osVersion.isEmpty)
+        XCTAssertFalse(provenance.hardwareModel.isEmpty)
+        XCTAssertGreaterThanOrEqual(provenance.trialsPerCase, 1)
+
+        // Schema v2 without provenance must be rejected.
+        let invalidBaseline = EvalBaseline(
+            schemaVersion: 2,
+            corpusVersion: "2.0.0",
+            judgePromptVersion: "1.0.0",
+            defaultTrials: 3,
+            maxDeferralRetries: 3,
+            defaultMaxRegression: 0.1,
+            provenance: nil,
+            kinds: baseline.kinds,
+            pipelines: baseline.pipelines,
+            latencyBenchmarks: baseline.latencyBenchmarks
+        )
+        XCTAssertThrowsError(try invalidBaseline.validate())
+    }
+
+    func testProvisionalBaselineGatesLatencyOnTheCeilingOnly() throws {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let baseline = try EvalBaseline.load(from: repoRoot.appendingPathComponent("Eval/baseline.json"))
+        // No self-hosted run backs the committed latency numbers yet, so the committed
+        // baseline must say so and keep main's previous absolute ceilings.
+        let provenance = try XCTUnwrap(baseline.provenance)
+        XCTAssertTrue(provenance.provisional)
+        XCTAssertFalse(baseline.enforcesLatencyRegression)
+        let expectedCeilings: [String: Double] = [
+            StreamingLatencyMetricID.singleShotColdTTFT: 15_000,
+            StreamingLatencyMetricID.singleShotColdTotal: 30_000,
+            StreamingLatencyMetricID.singleShotPrewarmedTTFT: 15_000,
+            StreamingLatencyMetricID.singleShotPrewarmedTotal: 30_000,
+            StreamingLatencyMetricID.multiLineProofreadTotal: 60_000
+        ]
+        for (metricID, ceiling) in expectedCeilings {
+            XCTAssertEqual(baseline.latencyThreshold(for: metricID).ceilingMs, ceiling, metricID)
+        }
+
+        let rule = baseline.latencyThreshold(for: StreamingLatencyMetricID.singleShotColdTTFT)
+        let measured = rule.baselineMs * 3
+        let provisional = StreamingLatencyBenchmarkRunner.evaluateMetric(
+            id: StreamingLatencyMetricID.singleShotColdTTFT,
+            label: "cold ttft",
+            measuredMs: measured,
+            rule: rule,
+            enforceRegression: false
+        )
+        XCTAssertTrue(provisional.passed, provisional.failureReason ?? "")
+        XCTAssertEqual(provisional.allowedMs, rule.ceilingMs)
+        let measuredGate = StreamingLatencyBenchmarkRunner.evaluateMetric(
+            id: StreamingLatencyMetricID.singleShotColdTTFT,
+            label: "cold ttft",
+            measuredMs: measured,
+            rule: rule,
+            enforceRegression: true
+        )
+        XCTAssertFalse(measuredGate.passed)
+        let overCeiling = StreamingLatencyBenchmarkRunner.evaluateMetric(
+            id: StreamingLatencyMetricID.singleShotColdTTFT,
+            label: "cold ttft",
+            measuredMs: (rule.ceilingMs ?? 0) + 1,
+            rule: rule,
+            enforceRegression: false
+        )
+        XCTAssertFalse(overCeiling.passed)
+
+        // A measured baseline (no `provisional` key) enforces the regression bound.
+        let measuredProvenance = try JSONDecoder().decode(
+            BaselineProvenance.self,
+            from: Data(#"{"gitSHA":"abc","measuredAtISO8601":"2026-12-15T00:00:00Z","osVersion":"macOS 26.0","hardwareModel":"Mac16,1","trialsPerCase":3}"#.utf8)
+        )
+        XCTAssertFalse(measuredProvenance.provisional)
+    }
+
+    func testNonTransformEvalRunnerRetriesDeferralsAndComputesSummaries() async throws {
+        let paletteCorpus = try PaletteRoutingCorpus.loadBundledDefault()
+        let voiceCorpus = try VoiceCorrectionCorpus.loadBundledDefault()
+        let taggingCorpus = try SnippetTaggingCorpus.loadBundledDefault()
+
+        let paletteMock = MockPaletteRoutingExecutor(deferFirstCall: true)
+        let voiceMock = MockVoiceCorrectionExecutor()
+        let taggingMock = MockSnippetTaggingExecutor()
+
+        let runner = NonTransformEvalRunner(
+            paletteExecutor: paletteMock,
+            voiceExecutor: voiceMock,
+            taggingExecutor: taggingMock,
+            sleep: { _ in }
+        )
+
+        let summaries = await runner.runAll(
+            paletteCorpus: paletteCorpus,
+            voiceCorpus: voiceCorpus,
+            taggingCorpus: taggingCorpus,
+            baseline: EvalBaseline.strictDefault,
+            maxDeferralRetries: 2,
+            deferralBackoffNanoseconds: 0
+        )
+
+        XCTAssertEqual(summaries.map(\.feature), NonTransformEvalRunner.allPipelineFeatures)
+        XCTAssertEqual(summaries[0].deferralRetryCount, 1)
+        XCTAssertEqual(summaries[0].passRate, 1.0, accuracy: 1e-9)
+        XCTAssertEqual(summaries[1].passRate, 1.0, accuracy: 1e-9)
+        XCTAssertEqual(summaries[2].passRate, 1.0, accuracy: 1e-9)
+
+        let verdict = EvalGateEvaluator.evaluate(
+            summaries: [],
+            pipelineSummaries: summaries,
+            baseline: EvalBaseline.strictDefault,
+            judgeEnabled: false
+        )
+        XCTAssertTrue(verdict.passed, "Expected passing pipelines to pass gate: \(verdict.failures)")
+    }
+
+    func testStreamingLatencyBenchmarkRunnerEmitsBenchLinesAndGatesRegressions() async throws {
+        // Every "fast" figure sits under its EvalBaseline.strictDefault baseline (650 / 1450 /
+        // 280 / 950 / 2600 ms), so all five metrics pass their regression bound.
+        let fastExecutor = MockStreamingBenchmarkExecutor(
+            coldTTFTMs: 600.0,
+            coldTotalMs: 1_400.0,
+            warmTTFTMs: 250.0,
+            warmTotalMs: 1_000.0,
+            multiLineTotalMs: 2_500.0,
+            deferFirstCall: true
+        )
+        let runner = StreamingLatencyBenchmarkRunner(
+            executor: fastExecutor,
+            sleep: { _ in }
+        )
+        let fastResults = await runner.run(
+            baseline: EvalBaseline.strictDefault,
+            singleShotRounds: 2,
+            multiLineRounds: 1,
+            maxDeferralRetries: 2,
+            deferralBackoffNanoseconds: 0
+        )
+
+        XCTAssertEqual(fastResults.count, StreamingLatencyMetricID.all.count)
+        XCTAssertTrue(fastResults.allSatisfy(\.passed))
+        XCTAssertEqual(fastResults[0].deferralRetries, 1)
+
+        for metric in fastResults {
+            let line = metric.formatBenchResultLine()
+            XCTAssertTrue(line.hasPrefix("DEVTYPE_BENCH_RESULT "))
+            let jsonPart = String(line.dropFirst("DEVTYPE_BENCH_RESULT ".count))
+            let obj = try XCTUnwrap(
+                JSONSerialization.jsonObject(with: Data(jsonPart.utf8)) as? [String: Any]
+            )
+            XCTAssertEqual(obj["id"] as? String, metric.id)
+            XCTAssertEqual(obj["suite"] as? String, metric.suite)
+        }
+
+        let passVerdict = EvalGateEvaluator.evaluate(
+            summaries: [],
+            latencyBenchmarks: fastResults,
+            baseline: EvalBaseline.strictDefault,
+            judgeEnabled: false
+        )
+        XCTAssertTrue(passVerdict.passed)
+
+        // Regressed cold TTFT (2x baseline) must fail the gate.
+        let slowExecutor = MockStreamingBenchmarkExecutor(
+            coldTTFTMs: 2_800.0,
+            coldTotalMs: 1_400.0,
+            warmTTFTMs: 400.0,
+            warmTotalMs: 1_000.0,
+            multiLineTotalMs: 2_500.0,
+            deferFirstCall: false
+        )
+        let slowRunner = StreamingLatencyBenchmarkRunner(executor: slowExecutor, sleep: { _ in })
+        let slowResults = await slowRunner.run(
+            baseline: EvalBaseline.strictDefault,
+            singleShotRounds: 1,
+            multiLineRounds: 1,
+            maxDeferralRetries: 0,
+            deferralBackoffNanoseconds: 0
+        )
+        let failVerdict = EvalGateEvaluator.evaluate(
+            summaries: [],
+            latencyBenchmarks: slowResults,
+            baseline: EvalBaseline.strictDefault,
+            judgeEnabled: false
+        )
+        XCTAssertFalse(failVerdict.passed)
+        XCTAssertTrue(failVerdict.failures.contains { $0.kind == StreamingLatencyMetricID.singleShotColdTTFT })
+    }
+
+    func testUnifiedScorecardV2RendersAllThreeTablesAndRoundTripsJSON() async throws {
+        let singleCase = EvalCase(
+            id: "proofread.unified",
+            kind: "proofread",
+            stratum: "prose",
+            title: "Unified proofread",
+            input: "thanks for you\u{2019}re help",
+            expected: DeterministicExpectations(
+                requiredSubstrings: ["your help"],
+                forbiddenSubstrings: ["you\u{2019}re"],
+                mustDifferFromInput: true
+            )
+        )
+        let corpus = EvalCorpus(
+            schemaVersion: 2,
+            corpusVersion: "2.0.0",
+            description: "Unified scorecard fixture",
+            cases: [singleCase]
+        )
+        let runner = EvalRunner(
+            executor: MockTransformExecutor(responses: [.success("Thanks for your help.")]),
+            sleep: { _ in }
+        )
+        let pipelineSummaries = [
+            PipelineScoreSummary(
+                feature: "paletteRouting",
+                totalCases: 12,
+                passedCases: 11,
+                degradedCases: 0,
+                passRate: 11.0 / 12.0,
+                baselinePassRate: 0.85,
+                passRateDelta: (11.0 / 12.0) - 0.85,
+                minPassRate: 0.75,
+                degradationRate: 0.0,
+                deferralRetryCount: 0,
+                p50LatencyMs: 320.0,
+                p95LatencyMs: 640.0,
+                cases: []
+            )
+        ]
+        let latencyResults = [
+            StreamingLatencyMetricResult(
+                id: StreamingLatencyMetricID.singleShotColdTTFT,
+                suite: "AITransformBenchmarkTests",
+                label: "AI single-shot cold TTFT",
+                measuredMs: 950.0,
+                baselineMs: 1_200.0,
+                maxRegressionPercent: 35.0,
+                allowedMs: 1_620.0,
+                regressionPercent: ((950.0 - 1_200.0) / 1_200.0) * 100.0,
+                passed: true
+            )
+        ]
+
+        let scorecard = try await runner.run(
+            corpus: corpus,
+            baseline: EvalBaseline.strictDefault,
+            configuration: EvalRunnerConfiguration(trials: 1, judgeEnabled: false, kindFilter: .proofread),
+            pipelineSummaries: pipelineSummaries,
+            latencyBenchmarks: latencyResults,
+            metadata: EvalRunMetadata(
+                generatedAtISO8601: "2026-04-15T00:00:00Z",
+                osVersion: "macOS 26.0",
+                hardwareModel: "Mac16,1",
+                gitSHA: "abc1234",
+                gitRef: "main"
+            )
+        )
+
+        XCTAssertEqual(scorecard.schemaVersion, 2)
+        XCTAssertTrue(scorecard.gate.passed)
+
+        let data = try scorecard.encodeJSON()
+        let decoded = try JSONDecoder().decode(EvalScorecard.self, from: data)
+        XCTAssertEqual(decoded, scorecard)
+
+        let markdown = EvalScorecardMarkdown.render(scorecard)
+        // The renderer keeps main's scorecard layout: "- **Label:** value" metadata lines and
+        // "## " section headings (as "## Per-Kind Results" already was).
+        XCTAssertTrue(markdown.contains("- **Hardware Model:** `Mac16,1`"))
+        XCTAssertTrue(markdown.contains("## Non-Transform AI Pipelines (1 pipelines)"))
+        XCTAssertTrue(markdown.contains("| `paletteRouting` |"))
+        XCTAssertTrue(markdown.contains("## Streaming Latency & Amplification Benchmarks (1 metrics)"))
+        XCTAssertTrue(markdown.contains("| `ai_transform.single_shot_cold_ttft` |"))
     }
 
     func testErrorLabelNamesLocalProviderFailures() {
@@ -399,5 +726,184 @@ private struct MockSubjectiveJudge: AISubjectiveJudge {
         criteria: JudgeExpectations
     ) async -> Result<JudgeVerdict, AITransformError> {
         .success(verdict)
+    }
+}
+
+/// Stands in for the Foundation Models router over palette-routing.json: it calls the tool the
+/// live router offers for each query shape (`resolveDate`, `runMacro`, `findSnippet`) and
+/// declines prose requests without calling any tool, as the corpus expects of a correct router.
+private actor MockPaletteRoutingExecutor: PaletteRoutingExecutor {
+    private var shouldDeferNext: Bool
+
+    init(deferFirstCall: Bool = false) {
+        self.shouldDeferNext = deferFirstCall
+    }
+
+    func route(
+        query: String,
+        fixtures: [PaletteFixtureSnippet]
+    ) async -> PipelineExecutionResult<PaletteRoutingSample> {
+        if shouldDeferNext {
+            shouldDeferNext = false
+            return .deferredBySystem
+        }
+        let lower = query.lowercased()
+        if lower.contains("date") || lower.contains("tomorrow") || lower.contains("next friday") {
+            return .completed(PaletteRoutingSample(
+                routedText: "2026-12-18",
+                calledTools: ["resolveDate"],
+                latencyMs: 120.0
+            ))
+        }
+        let macroPrefixes: [(prefix: String, apply: (String) -> String)] = [
+            ("uppercase ", { $0.uppercased() }),
+            ("lowercase ", { $0.lowercased() }),
+            ("base64 encode ", { Data($0.utf8).base64EncodedString() })
+        ]
+        for macro in macroPrefixes where lower.hasPrefix(macro.prefix) {
+            let argument = String(query.dropFirst(macro.prefix.count))
+            return .completed(PaletteRoutingSample(
+                routedText: macro.apply(argument),
+                calledTools: ["runMacro"],
+                latencyMs: 110.0
+            ))
+        }
+        if lower.contains("snippet") {
+            let matched = fixtures.first { snippet in
+                lower.contains(snippet.title.lowercased())
+                    || snippet.tags.contains { lower.contains($0.lowercased()) }
+            }
+            return .completed(PaletteRoutingSample(
+                routedText: matched.map { "\($0.title) (\($0.triggerKeyword))" },
+                calledTools: ["findSnippet"],
+                latencyMs: 150.0
+            ))
+        }
+        return .completed(PaletteRoutingSample(routedText: nil, calledTools: [], latencyMs: 95.0))
+    }
+}
+
+private struct MockVoiceCorrectionExecutor: VoiceCorrectionExecutor {
+    func correct(
+        transcript: String,
+        localeIdentifier: String,
+        tone: CorrectionTone
+    ) async -> PipelineExecutionResult<VoiceCorrectionSample> {
+        .completed(VoiceCorrectionSample(
+            text: transcript,
+            providerID: "mock",
+            expectedProviderID: "mock",
+            accepted: true,
+            isDegraded: false,
+            totalChunks: 1,
+            fallbackChunks: 0,
+            latencyMs: 180.0
+        ))
+    }
+}
+
+/// Stands in for SnippetTagSuggester over snippet-tagging.json: secrets and bodies too short to
+/// tag get an empty suggestion, anything else gets topic tags and, when one of the offered groups
+/// fits the topic, that group.
+private struct MockSnippetTaggingExecutor: SnippetTaggingExecutor {
+    private static let topics: [(keywords: [String], tag: String, group: String?)] = [
+        (["invoice", "payment"], "invoice", "Finance"),
+        (["git ", "rebase"], "git", "Engineering"),
+        (["agenda", "sync"], "meeting", nil),
+        (["docker", "containers"], "docker", "Engineering"),
+        (["reimburse", "expense", "receipt"], "expense", "Finance")
+    ]
+
+    func suggest(
+        title: String,
+        body: String,
+        isSecret: Bool,
+        existingTags: [String],
+        groupNames: [String]
+    ) async -> PipelineExecutionResult<SnippetTaggingSample> {
+        let wordCount = body.split(whereSeparator: \.isWhitespace).count
+        guard !isSecret, wordCount >= 4 else {
+            return .completed(SnippetTaggingSample(outcome: .empty, tags: [], groupName: nil, latencyMs: 5.0))
+        }
+        let combined = "\(title) \(body)".lowercased()
+        let hits = Self.topics.filter { topic in topic.keywords.contains { combined.contains($0) } }
+        let tags = hits.map(\.tag)
+        let groupName = hits.lazy.compactMap(\.group).first { groupNames.contains($0) }
+        return .completed(SnippetTaggingSample(
+            outcome: tags.isEmpty ? .empty : .tagged,
+            tags: tags,
+            groupName: groupName,
+            latencyMs: 140.0
+        ))
+    }
+}
+
+private actor MockStreamingBenchmarkExecutor: AIStreamingBenchmarkExecutor {
+    let coldTTFTMs: Double
+    let coldTotalMs: Double
+    let warmTTFTMs: Double
+    let warmTotalMs: Double
+    let multiLineTotalMs: Double
+    private var shouldDeferNext: Bool
+
+    init(
+        coldTTFTMs: Double,
+        coldTotalMs: Double,
+        warmTTFTMs: Double,
+        warmTotalMs: Double,
+        multiLineTotalMs: Double,
+        deferFirstCall: Bool
+    ) {
+        self.coldTTFTMs = coldTTFTMs
+        self.coldTotalMs = coldTotalMs
+        self.warmTTFTMs = warmTTFTMs
+        self.warmTotalMs = warmTotalMs
+        self.multiLineTotalMs = multiLineTotalMs
+        self.shouldDeferNext = deferFirstCall
+    }
+
+    func runStreaming(
+        kind: AITransformKind,
+        input: String,
+        prewarm: Bool
+    ) async -> Result<StreamingTransformSample, AITransformError> {
+        if shouldDeferNext {
+            shouldDeferNext = false
+            return .failure(.deferredBySystem)
+        }
+        if input.contains("\n") {
+            return .success(StreamingTransformSample(
+                output: "first paragraph has a typo.\n\n\nsecond one too.\nand a third line here",
+                timeToFirstTokenMs: 500.0,
+                totalMs: multiLineTotalMs,
+                wasPrewarmed: prewarm,
+                generationCalls: 1,
+                policyRetries: 0,
+                chunkCount: 1,
+                usedLineRepair: false
+            ))
+        }
+        if prewarm {
+            return .success(StreamingTransformSample(
+                output: "Can you send me the report by tomorrow morning? It's urgent.",
+                timeToFirstTokenMs: warmTTFTMs,
+                totalMs: warmTotalMs,
+                wasPrewarmed: true,
+                generationCalls: 1,
+                policyRetries: 0,
+                chunkCount: 1,
+                usedLineRepair: false
+            ))
+        }
+        return .success(StreamingTransformSample(
+            output: "Can you send me the report by tomorrow morning? It's urgent.",
+            timeToFirstTokenMs: coldTTFTMs,
+            totalMs: coldTotalMs,
+            wasPrewarmed: false,
+            generationCalls: 1,
+            policyRetries: 0,
+            chunkCount: 1,
+            usedLineRepair: false
+        ))
     }
 }

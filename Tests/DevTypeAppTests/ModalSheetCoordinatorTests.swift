@@ -905,9 +905,6 @@ final class ModalSheetCoordinatorTests: XCTestCase {
         XCTAssertEqual(replacement.autoresizingMask, [.width])
         XCTAssertTrue(replacement.isVerticallyResizable)
         XCTAssertEqual(replacement.textContainer?.widthTracksTextView, true)
-        XCTAssertEqual(preview.autoresizingMask, [.width])
-        XCTAssertTrue(preview.isVerticallyResizable)
-        XCTAssertEqual(preview.textContainer?.widthTracksTextView, true)
 
         let nextAfterReplacement = try XCTUnwrap(keyLoopStop(from: replacement, forward: true))
         let previousBeforeReplacement = try XCTUnwrap(keyLoopStop(from: replacement, forward: false))
@@ -1007,27 +1004,16 @@ final class ModalSheetCoordinatorTests: XCTestCase {
         XCTAssertEqual(replacement.string, "AB\t")
         XCTAssertEqual(controller.placeholderCursor, 0)
 
-        // Non-editable markdownPreviewView traverses focus on Tab/Shift-Tab and ignores Option-Tab insertion.
+        // Sandboxed WKWebView preview container traverses focus on Tab/Shift-Tab.
+        defer { controller.tearDownMarkdownPreview() }
         controller.plainChip.isOn = false
         controller.updateMarkdownBarVisibility()
         controller.toggleMarkdownPreview(nil)
         XCTAssertTrue(controller.isMarkdownPreviewActive)
-        XCTAssertFalse(preview.isEditable)
+        XCTAssertTrue(preview is MarkdownPreviewContainerView)
 
-        preview.textStorage?.setAttributedString(NSAttributedString(string: "Preview"))
         let nextAfterPreview = try XCTUnwrap(keyLoopStop(from: preview, forward: true))
         let previousBeforePreview = try XCTUnwrap(keyLoopStop(from: preview, forward: false))
-
-        XCTAssertTrue(panel.makeFirstResponder(preview))
-        preview.doCommand(by: #selector(NSResponder.insertTabIgnoringFieldEditor(_:)))
-        XCTAssertTrue(
-            ModalSheetKeyboardPolicy.handleFormTextViewTabCommand(
-                #selector(NSResponder.insertTab(_:)),
-                in: preview,
-                modifierFlags: [.option]
-            )
-        )
-        XCTAssertEqual(preview.string, "Preview", "Option-Tab must not insert text into non-editable markdownPreviewView")
 
         XCTAssertTrue(panel.makeFirstResponder(preview))
         let previewTabFocus = expectedTabFocus(from: preview, stop: nextAfterPreview, forward: true)

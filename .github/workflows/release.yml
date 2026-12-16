@@ -48,9 +48,11 @@ jobs:
       contents: read
 
   # Live Apple Intelligence eval needs a registered [self-hosted, macOS, ARM64, macos-26]
-  # runner. Until the repository variable AI_EVAL_RUNNER is 'true' it is skipped, and it is
-  # not in `release.needs`: a job queued for a runner that does not exist would hold every
-  # tagged release forever. Add it back to `needs` once the runner is registered.
+  # runner. Until the repository variable AI_EVAL_RUNNER is 'true' it is skipped and the
+  # release publishes without ai-eval-scorecard.json (publish-release.sh treats that asset
+  # as optional): a job queued for a runner that does not exist would hold every tagged
+  # release forever. Once the runner is registered it is a release gate: a failed or
+  # cancelled eval blocks the release, and its scorecard JSON is attested and published.
   ai-eval:
     if: github.ref_type == 'tag' && vars.AI_EVAL_RUNNER == 'true'
     uses: ./.github/workflows/ai-eval.yml
@@ -58,10 +60,11 @@ jobs:
       trials: 3
     permissions:
       contents: read
+      issues: write
 
   release:
     name: Build & Publish Release
-    needs: [ci, baseline-benchmark, resource-soak]
+    needs: [ci, baseline-benchmark, resource-soak, ai-eval]
     # Protected GitHub environment restricted to v*.*.* tag refs holding:
     #   APPLE_DEVELOPER_ID_CERT_P12_BASE64, APPLE_DEVELOPER_ID_CERT_PASSWORD,
     #   APPLE_KEYCHAIN_PASSWORD, APPLE_NOTARY_KEY_ID, APPLE_NOTARY_ISSUER_ID,
@@ -75,13 +78,15 @@ jobs:
     # Every step below assumes a strict tag ref (release name, notes file,
     # version assertion); a manual dispatch from a branch must skip instead of
     # publishing a garbage-named release. always() lets a skipped (runner not
-    # registered) baseline-benchmark through; a failed or cancelled one still blocks.
+    # registered) baseline-benchmark, resource-soak or ai-eval through; ci must succeed,
+    # and any of the three that ran must have succeeded.
     if: >-
       always() &&
       github.ref_type == 'tag' &&
       needs.ci.result == 'success' &&
       (needs.baseline-benchmark.result == 'success' || needs.baseline-benchmark.result == 'skipped') &&
-      (needs.resource-soak.result == 'success' || needs.resource-soak.result == 'skipped')
+      (needs.resource-soak.result == 'success' || needs.resource-soak.result == 'skipped') &&
+      (needs.ai-eval.result == 'success' || needs.ai-eval.result == 'skipped')
     runs-on: macos-26
     timeout-minutes: 45
     steps:
@@ -103,6 +108,13 @@ jobs:
         with:
           name: resource-soak-report
           path: soak-artifacts
+
+      - name: Download verified AI eval scorecard artifact
+        if: needs.ai-eval.result == 'success'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: ai-eval-scorecard
+          path: ai-eval-artifacts
 
       - name: Check release notes exist
         # Fail before the cache restore and the multi-minute build.
@@ -213,6 +225,7 @@ jobs:
           DEVTYPE_REQUIRE_FOUNDATION_MODELS: '1'
           BASELINE_BENCH_RESULT: ${{ needs.baseline-benchmark.result }}
           RESOURCE_SOAK_RESULT: ${{ needs.resource-soak.result }}
+          AI_EVAL_RESULT: ${{ needs.ai-eval.result }}
         run: |
           ./Scripts/release.sh
           if [[ "${BASELINE_BENCH_RESULT}" == "success" ]]; then
@@ -221,11 +234,14 @@ jobs:
           if [[ "${RESOURCE_SOAK_RESULT}" == "success" ]]; then
             cp soak-artifacts/resource-soak-report.json dist/resource-soak-report.json
           fi
+          if [[ "${AI_EVAL_RESULT}" == "success" ]]; then
+            cp ai-eval-artifacts/ai-eval-scorecard.json dist/ai-eval-scorecard.json
+          fi
 
       - name: Collect provenance subjects
         id: provenance-subjects
-        # Every published asset is attested. The baseline JSON and soak report exist only
-        # when their self-hosted jobs ran, so the list is built from what is on disk.
+        # Every published asset is attested. The baseline JSON, soak report and AI eval
+        # scorecard exist only when their self-hosted jobs ran, so the list is built from what is on disk.
         run: |
           {
             echo "paths<<DEVTYPE_SUBJECTS"
@@ -237,6 +253,9 @@ jobs:
             fi
             if [[ -f dist/resource-soak-report.json ]]; then
               echo "dist/resource-soak-report.json"
+            fi
+            if [[ -f dist/ai-eval-scorecard.json ]]; then
+              echo "dist/ai-eval-scorecard.json"
             fi
             echo "DEVTYPE_SUBJECTS"
           } >> "${GITHUB_OUTPUT}"

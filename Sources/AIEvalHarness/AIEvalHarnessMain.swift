@@ -44,7 +44,7 @@ struct AIEvalHarnessMain {
             return 2
         }
 
-#if canImport(FoundationModels)
+        #if canImport(FoundationModels)
         guard #available(macOS 26.0, *) else {
             writeStdErr("error: AIEvalHarness requires macOS 26.0 or later with Apple Intelligence enabled.\n")
             return 1
@@ -57,19 +57,69 @@ struct AIEvalHarnessMain {
         let executor = LiveAITransformExecutor()
         let judge: (any AISubjectiveJudge)? = options.skipJudge ? nil : OnDeviceJudge()
         let runner = EvalRunner(executor: executor, judge: judge)
+        let backoffNs = UInt64(options.deferralBackoffMilliseconds) * 1_000_000
         let config = EvalRunnerConfiguration(
             trials: options.trials,
             maxDeferralRetries: options.maxDeferralRetries,
-            deferralBackoffNanoseconds: UInt64(options.deferralBackoffMilliseconds) * 1_000_000,
+            deferralBackoffNanoseconds: backoffNs,
             judgeEnabled: !options.skipJudge,
             kindFilter: options.kindFilter
         )
 
         do {
+            var pipelineSummaries: [PipelineScoreSummary] = []
+            if options.kindFilter == nil && !options.skipPipelines {
+                let savedAIEnabled = AIPreferences.isEnabled
+                let savedSemanticRouting = AIPreferences.isSemanticRoutingEnabled
+                let savedTaggingEnabled = SnippetTagSuggester.isEnabled
+                AIPreferences.isEnabled = true
+                AIPreferences.isSemanticRoutingEnabled = true
+                SnippetTagSuggester.isEnabled = true
+                defer {
+                    AIPreferences.isEnabled = savedAIEnabled
+                    AIPreferences.isSemanticRoutingEnabled = savedSemanticRouting
+                    SnippetTagSuggester.isEnabled = savedTaggingEnabled
+                }
+
+                let paletteCorpus = try PaletteRoutingCorpus.loadBundledDefault()
+                let voiceCorpus = try VoiceCorrectionCorpus.loadBundledDefault()
+                let taggingCorpus = try SnippetTaggingCorpus.loadBundledDefault()
+                let pipelineRunner = NonTransformEvalRunner(
+                    paletteExecutor: LivePaletteRoutingExecutor(),
+                    voiceExecutor: LiveVoiceCorrectionExecutor(),
+                    taggingExecutor: LiveSnippetTaggingExecutor()
+                )
+                pipelineSummaries = await pipelineRunner.runAll(
+                    paletteCorpus: paletteCorpus,
+                    voiceCorpus: voiceCorpus,
+                    taggingCorpus: taggingCorpus,
+                    baseline: baseline,
+                    maxDeferralRetries: options.maxDeferralRetries,
+                    deferralBackoffNanoseconds: backoffNs
+                )
+            }
+
+            var latencyBenchmarks: [StreamingLatencyMetricResult] = []
+            if options.kindFilter == nil && !options.skipLatencyBenchmarks {
+                let latencyRunner = StreamingLatencyBenchmarkRunner(
+                    executor: LiveAIStreamingBenchmarkExecutor()
+                )
+                latencyBenchmarks = await latencyRunner.run(
+                    baseline: baseline,
+                    maxDeferralRetries: options.maxDeferralRetries,
+                    deferralBackoffNanoseconds: backoffNs
+                )
+                for metric in latencyBenchmarks {
+                    print(metric.formatBenchResultLine())
+                }
+            }
+
             let scorecard = try await runner.run(
                 corpus: corpus,
                 baseline: baseline,
-                configuration: config
+                configuration: config,
+                pipelineSummaries: pipelineSummaries,
+                latencyBenchmarks: latencyBenchmarks
             )
             let markdown = EvalScorecardMarkdown.render(scorecard)
             print(markdown)
@@ -98,10 +148,10 @@ struct AIEvalHarnessMain {
             writeStdErr("error: evaluation run aborted: \(error.localizedDescription)\n")
             return 1
         }
-#else
+        #else
         writeStdErr("error: AIEvalHarness was compiled without FoundationModels (requires macOS 26 SDK).\n")
         return 1
-#endif
+        #endif
     }
 
     private static func writeStdErr(_ text: String) {
