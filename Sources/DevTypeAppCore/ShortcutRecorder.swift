@@ -178,6 +178,7 @@ enum BuiltInHotkey: CaseIterable {
     case newSnippetFromSelection
     case newSnippetFromClipboard
     case editLastExpandedSnippet
+    case cancelActiveTask
 
     var logName: String {
         switch self {
@@ -191,6 +192,7 @@ enum BuiltInHotkey: CaseIterable {
         case .newSnippetFromSelection: return "New snippet from selection"
         case .newSnippetFromClipboard: return "New snippet from clipboard"
         case .editLastExpandedSnippet: return "Edit last expanded snippet"
+        case .cancelActiveTask: return "Cancel active task"
         }
     }
 
@@ -206,6 +208,7 @@ enum BuiltInHotkey: CaseIterable {
         case .newSnippetFromSelection: return HotkeyPreferences.newSnippetFromSelectionKey
         case .newSnippetFromClipboard: return HotkeyPreferences.newSnippetFromClipboardKey
         case .editLastExpandedSnippet: return HotkeyPreferences.editLastExpandedSnippetKey
+        case .cancelActiveTask: return HotkeyPreferences.cancelActiveTaskKey
         }
     }
 
@@ -221,6 +224,7 @@ enum BuiltInHotkey: CaseIterable {
         case .newSnippetFromSelection: return nil
         case .newSnippetFromClipboard: return nil
         case .editLastExpandedSnippet: return nil
+        case .cancelActiveTask: return nil
         }
     }
 }
@@ -240,6 +244,7 @@ enum HotkeyPreferences {
     static let newSnippetFromSelectionKey = "devtype.hotkey.newSnippetFromSelection"
     static let newSnippetFromClipboardKey = "devtype.hotkey.newSnippetFromClipboard"
     static let editLastExpandedSnippetKey = "devtype.hotkey.editLastExpandedSnippet"
+    static let cancelActiveTaskKey = "devtype.hotkey.cancelActiveTask"
     static let macrosKey = "devtype.hotkeyMacros"
     static let shortcutsDisabledKey = "devtype.hotkeys.disabled"
 
@@ -402,6 +407,15 @@ enum HotkeyPreferences {
     }
 
     static func resetEditLastExpandedSnippetShortcut() { reset(.editLastExpandedSnippet) }
+    /// Optional global shortcut to cancel the topmost active task in `ActivityStatusHUDPanel`
+    /// even when `EventTapEngine` is paused. Ships unbound (`nil`) so upgrades never introduce
+    /// Carbon hotkey collisions.
+    static var cancelActiveTaskShortcut: DevTypeShortcut? {
+        get { shortcut(for: .cancelActiveTask) }
+        set { setShortcut(newValue, for: .cancelActiveTask) }
+    }
+
+    static func resetCancelActiveTaskShortcut() { reset(.cancelActiveTask) }
 
     /// §4.3: the macro list was readable only by hand-crafting JSON into
     /// `devtype.hotkeyMacros`. Writing goes through here so the Preferences UI

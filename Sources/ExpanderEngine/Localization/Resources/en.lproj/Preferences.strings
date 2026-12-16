@@ -501,6 +501,8 @@
 "prefs.hotkeys.newSnippetFromClipboard.hint" = "Open a new snippet draft prefilled with the current clipboard text. Leave unset if you prefer the Command Palette.";
 "prefs.hotkeys.editLastExpandedSnippet" = "Edit Last Expanded Snippet";
 "prefs.hotkeys.editLastExpandedSnippet.hint" = "Open the editor for the snippet you most recently expanded so you can tweak it immediately. Leave unset if you prefer the Command Palette.";
+"prefs.hotkeys.cancelActiveTask" = "Cancel Active Task";
+"prefs.hotkeys.cancelActiveTask.hint" = "Cancel the topmost active task in the floating activity HUD from any app, even when keyboard listening is paused. Leave unset if you prefer using Escape or the Cancel button.";
 
 /* Voice History & Storage */
 "prefs.voice.history.card" = "Dictation History & Storage";

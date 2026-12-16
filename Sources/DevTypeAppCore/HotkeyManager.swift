@@ -32,6 +32,7 @@ final class HotkeyManager {
     var onNewSnippetFromSelection: (() -> Void)?
     var onNewSnippetFromClipboard: (() -> Void)?
     var onEditLastExpandedSnippet: (() -> Void)?
+    var onCancelActiveTask: (() -> Void)?
     var onVoiceDictationReleased: (() -> Void)?
     var onInsertText: ((String) -> Void)?
     var onOpenURL: ((String) -> Void)?
@@ -78,6 +79,8 @@ final class HotkeyManager {
 
     /// Persisted in `devtype.hotkey.editLastExpandedSnippet`. Unbound (`nil`) by default.
     var editLastExpandedSnippetShortcut: DevTypeShortcut? = HotkeyPreferences.editLastExpandedSnippetShortcut
+    /// Persisted in `devtype.hotkey.cancelActiveTask`. Unbound (`nil`) by default.
+    var cancelActiveTaskShortcut: DevTypeShortcut? = HotkeyPreferences.cancelActiveTaskShortcut
 
     func registerAll() {
         installHandlerIfNeeded()
@@ -115,6 +118,7 @@ final class HotkeyManager {
         case .newSnippetFromSelection: newSnippetFromSelectionShortcut = shortcut
         case .newSnippetFromClipboard: newSnippetFromClipboardShortcut = shortcut
         case .editLastExpandedSnippet: editLastExpandedSnippetShortcut = shortcut
+        case .cancelActiveTask: cancelActiveTaskShortcut = shortcut
         }
         builtInRegistrationStatus[kind] = noErr
         registerAll()
@@ -227,6 +231,7 @@ final class HotkeyManager {
         case .newSnippetFromSelection: return newSnippetFromSelectionShortcut
         case .newSnippetFromClipboard: return newSnippetFromClipboardShortcut
         case .editLastExpandedSnippet: return editLastExpandedSnippetShortcut
+        case .cancelActiveTask: return cancelActiveTaskShortcut
         }
     }
 
@@ -350,6 +355,7 @@ final class HotkeyManager {
                 case .newSnippetFromSelection: self?.onNewSnippetFromSelection?()
                 case .newSnippetFromClipboard: self?.onNewSnippetFromClipboard?()
                 case .editLastExpandedSnippet: self?.onEditLastExpandedSnippet?()
+                case .cancelActiveTask: self?.onCancelActiveTask?()
                 }
             }
             return

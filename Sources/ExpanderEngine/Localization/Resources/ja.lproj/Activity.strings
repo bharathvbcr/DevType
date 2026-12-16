@@ -368,6 +368,7 @@
 "home.hotkeys.newSnippetFromClipboard" = "クリップボードから新規スニペットを作成";
 "home.hotkeys.editLastExpandedSnippet" = "最後に展開したスニペットを編集";
 "toast.recentSnippet.none" = "編集できる最近展開したスニペットはまだありません。";
+"home.hotkeys.cancelActiveTask" = "実行中のタスクをキャンセル";
 
 /* Async Activity Coordinator */
 "activity.ops.header" = "実行中のタスク";
@@ -397,6 +398,7 @@
 "prefs.general.updates.checking" = "確認中…";
 "ax.activity.hud.title" = "実行中のタスク";
 "ax.activity.cancel" = "%@をキャンセル";
+"ax.toast.panel.title" = "通知";
 "menu.transcriptionStudio" = "文字起こしスタジオ…";
 
 /* Crash Reporter & Local Crash History */

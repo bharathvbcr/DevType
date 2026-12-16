@@ -497,6 +497,8 @@
 "prefs.hotkeys.newSnippetFromClipboard.hint" = "現在のクリップボードのテキストを入力した新規スニペットの下書きを開きます。コマンドパレットを使う場合は未設定のままにしてください。";
 "prefs.hotkeys.editLastExpandedSnippet" = "最後に展開したスニペットを編集";
 "prefs.hotkeys.editLastExpandedSnippet.hint" = "直前に展開したスニペットのエディタを開いてすぐに修正できます。コマンドパレットを使う場合は未設定のままにしてください。";
+"prefs.hotkeys.cancelActiveTask" = "実行中のタスクをキャンセル";
+"prefs.hotkeys.cancelActiveTask.hint" = "キーボード監視が一時停止中でも、どのアプリからでもフローティング HUD の最上位タスクをキャンセルします。Escape キーやキャンセルボタンを使う場合は未設定のままにしてください。";
 
 /* Voice History & Storage */
 "prefs.voice.history.card" = "ディクテーション履歴とストレージ";

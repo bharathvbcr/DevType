@@ -78,7 +78,8 @@ enum ShortcutReferenceCatalog {
         toggleMuteFrontmostApp: DevTypeShortcut? = HotkeyPreferences.toggleMuteFrontmostAppShortcut,
         newSnippetFromSelection: DevTypeShortcut? = HotkeyPreferences.newSnippetFromSelectionShortcut,
         newSnippetFromClipboard: DevTypeShortcut? = HotkeyPreferences.newSnippetFromClipboardShortcut,
-        editLastExpandedSnippet: DevTypeShortcut? = HotkeyPreferences.editLastExpandedSnippetShortcut
+        editLastExpandedSnippet: DevTypeShortcut? = HotkeyPreferences.editLastExpandedSnippetShortcut,
+        cancelActiveTask: DevTypeShortcut? = HotkeyPreferences.cancelActiveTaskShortcut
     ) -> [ShortcutReferenceEntry] {
         let noneCap = [loc.s("shortcut.none")]
         return [
@@ -92,6 +93,7 @@ enum ShortcutReferenceCatalog {
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.global"), title: loc.s("home.hotkeys.newSnippetFromSelection"), keyCaps: newSnippetFromSelection?.keyCaps ?? noneCap, note: nil),
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.global"), title: loc.s("home.hotkeys.newSnippetFromClipboard"), keyCaps: newSnippetFromClipboard?.keyCaps ?? noneCap, note: nil),
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.global"), title: loc.s("home.hotkeys.editLastExpandedSnippet"), keyCaps: editLastExpandedSnippet?.keyCaps ?? noneCap, note: nil),
+            ShortcutReferenceEntry(section: loc.s("shortcuts.section.global"), title: loc.s("home.hotkeys.cancelActiveTask"), keyCaps: cancelActiveTask?.keyCaps ?? noneCap, note: nil),
 
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.manager"), title: loc.s("common.edit"), keyCaps: ["↩"], note: nil),
             ShortcutReferenceEntry(section: loc.s("shortcuts.section.manager"), title: loc.s("manager.context.duplicate"), keyCaps: ["⌘", "D"], note: nil),
@@ -365,7 +367,8 @@ final class ShortcutReferenceViewController: NSViewController, NSTableViewDataSo
             toggleMuteFrontmostApp: HotkeyPreferences.toggleMuteFrontmostAppShortcut,
             newSnippetFromSelection: HotkeyPreferences.newSnippetFromSelectionShortcut,
             newSnippetFromClipboard: HotkeyPreferences.newSnippetFromClipboardShortcut,
-            editLastExpandedSnippet: HotkeyPreferences.editLastExpandedSnippetShortcut
+            editLastExpandedSnippet: HotkeyPreferences.editLastExpandedSnippetShortcut,
+            cancelActiveTask: HotkeyPreferences.cancelActiveTaskShortcut
         )
     }
 

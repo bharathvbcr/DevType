@@ -368,6 +368,7 @@
 "home.hotkeys.newSnippetFromClipboard" = "클립보드에서 새 스니펫 만들기";
 "home.hotkeys.editLastExpandedSnippet" = "마지막으로 확장한 스니펫 편집";
 "toast.recentSnippet.none" = "아직 편집할 최근 확장 스니펫이 없습니다.";
+"home.hotkeys.cancelActiveTask" = "실행 중인 작업 취소";
 
 /* Async Activity Coordinator */
 "activity.ops.header" = "실행 중인 작업";
@@ -397,6 +398,7 @@
 "prefs.general.updates.checking" = "확인 중…";
 "ax.activity.hud.title" = "실행 중인 작업";
 "ax.activity.cancel" = "%@ 취소";
+"ax.toast.panel.title" = "알림";
 "menu.transcriptionStudio" = "전사 스튜디오…";
 
 /* Crash Reporter & Local Crash History */
