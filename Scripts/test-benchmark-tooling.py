@@ -1033,7 +1033,7 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
             self.assertEqual(fail_res.returncode, 1, fail_res.stdout + fail_res.stderr)
             self.assertIn("after bounded single retry", fail_res.stderr)
 
-    def test_calibration_helper_generates_48_metrics_with_empirical_noise_floors_and_provenance(self) -> None:
+    def test_calibration_helper_generates_51_metrics_with_empirical_noise_floors_and_provenance(self) -> None:
         baseline = json.loads(HOSTED_BASELINE_PATH.read_text(encoding="utf-8"))
         with tempfile.TemporaryDirectory(prefix="devtype-bench-cal-") as tmp:
             root = Path(tmp)
@@ -1089,7 +1089,9 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             calibrated = json.loads(out_path.read_text(encoding="utf-8"))
-            self.assertEqual(len(calibrated["metrics"]), 48)
+            # 48 rows from #367's calibration plus #364's three provisional rows.
+            self.assertEqual(len(baseline["metrics"]), 51)
+            self.assertEqual(len(calibrated["metrics"]), len(baseline["metrics"]))
             self.assertTrue(calibrated["calibration"]["pure_release"])
             self.assertEqual(calibrated["calibration"]["sample_count"], 5)
             for mid, entry in calibrated["metrics"].items():
@@ -1097,6 +1099,7 @@ class BenchmarkGateRetryAndCalibrationTests(unittest.TestCase):
                 self.assertIn("provenance", entry, mid)
                 self.assertIn("Measured", entry["provenance"], mid)
                 self.assertNotIn("Not measured", entry["provenance"], mid)
+                self.assertNotIn("provisional", entry, mid)
 
 
 if __name__ == "__main__":
