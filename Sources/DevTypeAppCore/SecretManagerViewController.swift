@@ -288,7 +288,7 @@ private final class SecretLockStatusButton: NSButton, ThemeReactive {
     }
 }
 
-final class SecretManagerViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSMenuItemValidation, NSPopoverDelegate {
+final class SecretManagerViewController: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSMenuItemValidation {
     private let store: SnippetStore
     private let secretStore: SecretStore
     private let checklistStore: OnboardingChecklistStore
@@ -367,16 +367,20 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     private var restoreVaultButton: CapsuleButton?
     private let vaultOperationSpinner = NSProgressIndicator()
     private var repairButton: NSButton?
-    private var protectionPopover: NSPopover?
-    private var protectionPopoverController: SecretProtectionPopoverController?
+    private let protectionPopoverPresenter = PopoverFocusPresenter()
+    private var activeProtectionPopoverController: SecretProtectionPopoverController? {
+        protectionPopoverPresenter.activeContentViewController as? SecretProtectionPopoverController
+    }
     private let emptyState = EmptyStateView(symbol: "key.fill", ctaIdentifier: "secrets.empty.cta")
 
     var lockStatusTextForTesting: String { lockStatusButton.accessibilityValue() as? String ?? "" }
     var isCountdownTimerActiveForTesting: Bool { countdownTimer != nil }
     var isClearClipboardButtonVisibleForTesting: Bool { !clearClipboardButton.isHidden }
     var isSetupBannerVisibleForTesting: Bool { !setupBanner.isHidden }
-    var isProtectionPopoverShownForTesting: Bool { protectionPopover?.isShown == true }
-    var protectionPopoverControllerForTesting: SecretProtectionPopoverController? { protectionPopoverController }
+    var isProtectionPopoverShownForTesting: Bool { protectionPopoverPresenter.isShown }
+    var protectionPopoverControllerForTesting: SecretProtectionPopoverController? {
+        activeProtectionPopoverController
+    }
     var lockStatusButtonForTesting: NSButton { lockStatusButton }
     var enableProtectionButtonForTesting: NSButton { enableProtectionButton }
     var bannerAddSecretButtonForTesting: NSButton { bannerAddSecretButton }
@@ -807,7 +811,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
             self.reconcileSecretVaultMilestone(hasSecrets: !self.store.loadSecrets().isEmpty)
             self.refreshLockStatus()
             self.refreshSetupBanner()
-            self.protectionPopoverController?.refreshState()
+            self.activeProtectionPopoverController?.refreshState()
         }
         checklistObserver = notificationCenter.addObserver(
             forName: OnboardingChecklistStore.didChangeNotification,
@@ -859,14 +863,14 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     override func viewWillDisappear() {
         super.viewWillDisappear()
         isViewVisible = false
-        closeProtectionPopover()
+        closeProtectionPopover(handoffToAnotherWindow: true)
         removeWindowCloseObserver()
         stopCountdownTimer()
     }
 
     deinit {
         countdownTimer?.invalidate()
-        protectionPopover?.close()
+        protectionPopoverPresenter.close(handoffToAnotherWindow: true)
         listErgonomics.resetAnnouncements()
         if let listener { store.removeListener(token: listener) }
         if let biometricObserver { biometricGate.removeStateObserver(biometricObserver) }
@@ -1074,7 +1078,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
         reconcileSecretVaultMilestone(hasSecrets: hasSecrets)
         refreshLockStatus()
         refreshSetupBanner(hasSecrets: hasSecrets)
-        protectionPopoverController?.refreshState()
+        activeProtectionPopoverController?.refreshState()
         onBiometryPreferenceChanged?()
         notificationCenter.post(name: .devTypePreferencesChanged, object: nil)
     }
@@ -1123,7 +1127,7 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     }
 
     @objc private func lockStatusTapped() {
-        if let popover = protectionPopover, popover.isShown {
+        if protectionPopoverPresenter.isShown {
             closeProtectionPopover()
             return
         }
@@ -1131,11 +1135,6 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
     }
 
     private func openProtectionPopover() {
-        let popover = NSPopover()
-        popover.behavior = .transient
-        popover.delegate = self
-        popover.animates = !DevTypeAccessibility.reduceMotion
-
         let controller = SecretProtectionPopoverController(
             coordinator: vaultCoordinator,
             biometricGate: biometricGate,
@@ -1144,34 +1143,23 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
             onOpenPreferences: { [weak self] in
                 self?.openPreferencesSnippets()
             },
-            onDismiss: { [weak self] in
-                self?.closeProtectionPopover()
+            onDismiss: { [weak self] handoffToAnotherWindow in
+                self?.closeProtectionPopover(handoffToAnotherWindow: handoffToAnotherWindow)
             }
         )
-        popover.contentViewController = controller
-        protectionPopover = popover
-        protectionPopoverController = controller
-
-        if lockStatusButton.window != nil {
-            popover.show(
-                relativeTo: lockStatusButton.bounds,
-                of: lockStatusButton,
-                preferredEdge: .maxY
-            )
-        }
+        protectionPopoverPresenter.present(
+            contentViewController: controller,
+            relativeTo: lockStatusButton,
+            preferredEdge: .maxY,
+            fallbackResponder: lockStatusButton,
+            focusCandidates: { [weak controller] in
+                controller?.focusCandidates ?? []
+            }
+        )
     }
 
-    func closeProtectionPopover() {
-        if let popover = protectionPopover, popover.isShown {
-            popover.performClose(nil)
-        }
-        protectionPopover = nil
-        protectionPopoverController = nil
-    }
-
-    func popoverDidClose(_ notification: Notification) {
-        protectionPopover = nil
-        protectionPopoverController = nil
+    func closeProtectionPopover(handoffToAnotherWindow: Bool = false) {
+        protectionPopoverPresenter.close(handoffToAnotherWindow: handoffToAnotherWindow)
     }
 
     private func openPreferencesSnippets() {
@@ -1598,9 +1586,13 @@ final class SecretManagerViewController: NSViewController, NSTableViewDataSource
 
     @objc private func deleteSecret() {
         guard let secret = selection else { return }
-        DevTypeAlert.present(title: loc.s("secrets.delete"),
-            message: loc.s("manager.delete.confirm.secret", secret.displayTitle), style: .warning,
-            buttons: [loc.s("secrets.delete"), loc.s("common.cancel")]) { [weak self] index in
+        DevTypeAlert.present(
+            title: loc.s("secrets.delete"),
+            message: loc.s("manager.delete.confirm.secret", secret.displayTitle),
+            style: .warning,
+            buttons: [loc.s("secrets.delete"), loc.s("common.cancel")],
+            window: view.window
+        ) { [weak self] index in
             guard index == 0, let self else { return }
             self.performDelete(of: secret)
         }
