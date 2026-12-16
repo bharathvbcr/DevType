@@ -473,7 +473,13 @@ public enum DateFormatLibrary {
         let trimmed = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
 
-        let canonical = Locale.canonicalIdentifier(from: trimmed)
+        // BCP-47 tags ("fr-FR", the form Espanso and most configs use) canonicalize to themselves
+        // on current macOS, while the available-identifier set is ICU-style ("fr_FR"), so fold
+        // the separator in the language/region part first. Keywords after "@" keep theirs.
+        let parts = trimmed.split(separator: "@", maxSplits: 1, omittingEmptySubsequences: false)
+        let icuStyle = parts[0].replacingOccurrences(of: "-", with: "_")
+            + (parts.count > 1 ? "@" + parts[1] : "")
+        let canonical = Locale.canonicalIdentifier(from: icuStyle)
         let base = canonical.split(separator: "@", maxSplits: 1).first.map(String.init) ?? canonical
         guard availableLocaleIdentifiers.contains(base.lowercased()) else {
             return nil
