@@ -521,7 +521,7 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
 
         // Custom Instruction Field + Save Command action
         customField.placeholderString = modelUnavailable == nil
-            ? loc.s("ai.palette.hint.pick") + " / " + loc.s("ai.panel.customPrompt")
+            ? loc.s("ai.panel.customPrompt")
             : loc.s("ai.palette.customUnavailable")
         customField.setAccessibilityLabel(loc.s("ai.panel.customPromptLabel"))
         if let reason = modelUnavailable {
@@ -585,29 +585,36 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
             self.saveSelectionButton = nil
         }
 
-        let quickCap = KeyCapView("1-9")
+        let quickCap = KeyCapView("⌘1–9")
         let quickLabel = DevTypeTheme.makeLabel(
             loc.s("ai.palette.quick"),
             style: .micro, weight: .medium,
             color: DevTypeTheme.textTertiary
         )
+        quickLabel.lineBreakMode = .byTruncatingTail
+        quickLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let navigateCap = KeyCapView("↑↓")
         let navigateLabel = DevTypeTheme.makeLabel(
             loc.s("search.hint.navigate"),
             style: .micro, weight: .medium,
             color: DevTypeTheme.textTertiary
         )
+        navigateLabel.lineBreakMode = .byTruncatingTail
+        navigateLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let pickCap = KeyCapView("↩")
         let pickLabel = DevTypeTheme.makeLabel(
-            loc.s("ai.palette.hint.pick"),
+            loc.s("search.hint.expand"),
             style: .micro, weight: .medium,
             color: DevTypeTheme.textTertiary
         )
+        pickLabel.lineBreakMode = .byTruncatingTail
+        pickLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let footerStack = NSStackView(views: [quickCap, quickLabel, navigateCap, navigateLabel, pickCap, pickLabel])
         footerStack.orientation = .horizontal
         footerStack.alignment = .centerY
         footerStack.spacing = 6
         footerStack.translatesAutoresizingMaskIntoConstraints = false
+        footerStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         root.addSubview(footerStack)
 
         NSLayoutConstraint.activate([
@@ -655,6 +662,7 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
             footerDivider.bottomAnchor.constraint(equalTo: footerStack.topAnchor, constant: -8),
 
             footerStack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+            footerStack.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -16),
             footerStack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -10)
         ])
         if showSaveSelection {
@@ -914,7 +922,7 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
             cell.identifier = identifier
         }
 
-        let numStr = row < 9 ? "\(row + 1)" : nil
+        let numStr = row < 9 ? "⌘\(row + 1)" : nil
         switch item {
         case .builtIn(let kind):
             let presentation = AIActionPresentation(kind: kind)
@@ -978,7 +986,7 @@ private final class AIActionController: NSViewController, NSTableViewDataSource,
 // MARK: - Row View
 
 private final class AIActionRowView: NSTableCellView {
-    private let shortcutCap = KeyCapView("1")
+    private let shortcutCap = KeyCapView("⌘1")
     private let titleLabel = DevTypeTheme.makeLabel("", style: .body, weight: .semibold, color: DevTypeTheme.textPrimary)
     private let detailLabel = DevTypeTheme.makeLabel("", style: .micro, color: DevTypeTheme.textSecondary)
     private let tagPill = PillBadgeView(text: "", tint: DevTypeTheme.accent)
