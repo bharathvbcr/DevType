@@ -130,11 +130,26 @@ extension SnippetEditorController {
         return groups.first { $0.id == id } ?? groups.first
     }
 
+    func effectiveTriggerForDraft(rawTrigger: String) -> String {
+        let trimmed = rawTrigger.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty,
+              !(regexChip?.isOn ?? false),
+              !(ignoreGroupAffixesChip?.isOn ?? false),
+              let groupID = selectedGroup?.id else {
+            return trimmed
+        }
+        let affixes = SnippetGroupTree(groups: groups).resolvedAffixes(for: groupID)
+        guard !affixes.prefix.isEmpty || !affixes.suffix.isEmpty else {
+            return trimmed
+        }
+        return affixes.prefix + trimmed + affixes.suffix
+    }
+
     func inheritedGroupDelimiterMode() -> ExpansionDelimiterMode {
         if let group = selectedGroup, let policy = group.expansionPolicy {
             return policy.delimiterMode
         }
-        let trigger = triggerField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trigger = effectiveTriggerForDraft(rawTrigger: triggerField.stringValue)
         if ParameterizedTriggerParser.containsPlaceholderSyntax(trigger) {
             return .keepDelimiter
         }
@@ -250,7 +265,7 @@ extension SnippetEditorController {
             color: DevTypeTheme.accentBright
         )
         aiTransformIconView.imageScaling = .scaleProportionallyUpOrDown
-        aiTransformIconView.setAccessibilityElement(false)
+        aiTransformIconView.dtSetAccessibilityElement(false)
 
         aiTransformTitleLabel.translatesAutoresizingMaskIntoConstraints = false
         aiTransformTitleLabel.lineBreakMode = .byTruncatingTail
@@ -373,12 +388,11 @@ extension SnippetEditorController {
         )
         removeButton.translatesAutoresizingMaskIntoConstraints = false
         removeButton.isBordered = false
-        removeButton.attributedTitle = NSAttributedString(
-            string: loc.s("editor.image.remove"),
-            attributes: [
-                .font: DevTypeTheme.font(.tiny, .semibold),
-                .foregroundColor: DevTypeTheme.accentBright
-            ]
+        removeButton.setThemedAttributedTitle(
+            loc.s("editor.image.remove"),
+            style: .tiny,
+            weight: .semibold,
+            color: { DevTypeTheme.accentBright }
         )
         removeButton.target = self
         removeButton.action = #selector(removeImage(_:))
@@ -391,6 +405,7 @@ extension SnippetEditorController {
         container.addSubview(hintLabel)
         container.addSubview(removeButton)
 
+        removeButton.dtBindHeight(base: 22)
         NSLayoutConstraint.activate([
             imagePreviewView.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 12),
             imagePreviewView.centerYAnchor.constraint(equalTo: container.centerYAnchor),
@@ -407,7 +422,6 @@ extension SnippetEditorController {
 
             removeButton.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -12),
             removeButton.centerYAnchor.constraint(equalTo: container.centerYAnchor),
-            removeButton.heightAnchor.constraint(equalToConstant: 22),
             removeButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 64)
         ])
         return container
@@ -427,34 +441,22 @@ extension SnippetEditorController {
         )
         container.translatesAutoresizingMaskIntoConstraints = false
 
-        let scroll = NSScrollView()
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.borderType = .noBorder
-        scroll.drawsBackground = false
-
-        replacementView.isRichText = false
-        replacementView.dtBindFont(style: .callout, family: .monospaced)
-        replacementView.textColor = DevTypeTheme.textPrimary
-        replacementView.backgroundColor = .clear
-        replacementView.insertionPointColor = DevTypeTheme.accentBright
-        replacementView.string = seed?.replacementText ?? ""
-        replacementView.delegate = self
-        replacementView.textContainerInset = NSSize(width: 6, height: 6)
-        replacementView.minSize = NSSize(width: 0, height: 0)
-        replacementView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-        replacementView.isVerticallyResizable = true
-        replacementView.isHorizontallyResizable = false
-        replacementView.autoresizingMask = [.width]
-        replacementView.textContainer?.containerSize = NSSize(
-            width: 400,
-            height: CGFloat.greatestFiniteMagnitude
+        let (scroll, _) = FormMultilineTextView.makeScrollableEditor(
+            textView: replacementView,
+            accessibilityLabel: loc.s("ax.editor.replacement"),
+            initialText: seed?.replacementText ?? "",
+            fontStyle: .callout,
+            fontFamily: .monospaced,
+            textContainerInset: NSSize(width: 6, height: 6),
+            initialContainerWidth: 400,
+            delegate: self,
+            beforeTabTraversal: { [weak self] _ in
+                self?.advanceToNextPlaceholder() ?? false
+            }
         )
-        replacementView.textContainer?.widthTracksTextView = true
-        // §4: an unlabelled NSTextView is announced only as "text entry area".
-        replacementView.setAccessibilityLabel(loc.s("ax.editor.replacement"))
-        scroll.documentView = replacementView
+        // Snippet bodies legitimately need tab characters: plain Tab inserts one (after
+        // stepping through any pending macro placeholders); Control-Tab / Shift-Tab move focus.
+        replacementView.plainTabInsertsLiteralTab = true
         replacementScroll = scroll
 
         let toolbarRule = DevTypeTheme.makeHairline()
@@ -602,7 +604,7 @@ extension SnippetEditorController {
             color: DevTypeTheme.accentBright
         )
         icon.imageScaling = .scaleProportionallyUpOrDown
-        icon.setAccessibilityElement(false)
+        icon.dtSetAccessibilityElement(false)
 
         bodyErrorLabel.translatesAutoresizingMaskIntoConstraints = false
         bodyErrorLabel.maximumNumberOfLines = 2

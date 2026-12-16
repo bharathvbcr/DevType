@@ -17,7 +17,8 @@ extension SnippetManagerViewController {
             sortMode: sortMode,
             groupScrollOrigin: groupScroll.contentView.bounds.origin,
             snippetScrollOrigin: scrollView.contentView.bounds.origin,
-            sidebarSelection: sidebarSelection
+            sidebarSelection: sidebarSelection,
+            isInspectorVisible: userWantsInspectorVisible
         )
     }
 
@@ -26,6 +27,7 @@ extension SnippetManagerViewController {
     /// query must not silently narrow their result set.
     func showAllSnippets(filteredBy filterChip: SnippetFilterChip) {
         _ = view
+        _ = flushPendingInspectorEditIfValid()
         let filter = filterChip.listFilter
         sidebarSelection = .allSnippets
         hasResolvedInitialGroupSelection = true
@@ -48,6 +50,7 @@ extension SnippetManagerViewController {
     /// and scrolls to it in the table.
     func selectSnippet(withID snippetID: UUID) {
         _ = view
+        _ = flushPendingInspectorEditIfValid()
         sidebarSelection = .allSnippets
         hasResolvedInitialGroupSelection = true
         pendingRestoredSnippetIDs.removeAll()
@@ -119,9 +122,23 @@ extension SnippetManagerViewController {
         }
     }
 
-    func rebuildKeyViewLoop() {
+    func attachFocusManager(to window: NSWindow) {
+        focusManager.attach(
+            to: window,
+            rootView: view,
+            preferredInitialFirstResponder: { [weak self] in
+                self?.tableView
+            },
+            sectionsProvider: { [weak self] in
+                self?.focusSections() ?? []
+            }
+        )
+    }
+
+    func focusSections() -> [[NSView]] {
         var chain: [NSView] = [densityControl, sortPopup, filterField]
         if let secrets = keyLoopSecretsButton { chain.append(secrets) }
+        if let inspectorToggle = keyLoopInspectorToggleButton { chain.append(inspectorToggle) }
         if let settings = keyLoopSettingsButton { chain.append(settings) }
         if let addGroup = keyLoopAddGroupButton { chain.append(addGroup) }
         chain.append(groupOutline)
@@ -132,18 +149,42 @@ extension SnippetManagerViewController {
             }
         }
         chain.append(tableView)
-        if bulkBar.isHidden {
-            if let add = keyLoopAddSnippetButton { chain.append(add) }
-            if let edit = keyLoopEditSnippetButton { chain.append(edit) }
-            if let delete = keyLoopDeleteSnippetButton { chain.append(delete) }
-            if let stats = keyLoopStatsButton { chain.append(stats) }
-            if let utility = keyLoopUtilityOverflowButton { chain.append(utility) }
-        } else {
-            if let overflow = bulkOverflowButton { chain.append(overflow) }
-            if let selectAll = keyLoopBulkSelectAllButton { chain.append(selectAll) }
-            if let delete = keyLoopBulkDeleteButton { chain.append(delete) }
+        if let cta = emptyState.focusableCTAButton {
+            chain.append(cta)
         }
-        listErgonomics.connectKeyViewLoop(chain, emptyState: emptyState, after: tableView)
+        if isInspectorCurrentlyVisible {
+            chain.append(contentsOf: inspectorController.keyLoopControls)
+        }
+
+        var standardActions: [NSView] = []
+        if let add = keyLoopAddSnippetButton {
+            standardActions.append(add.primaryButton)
+            standardActions.append(add.disclosureButton)
+        }
+        if let edit = keyLoopEditSnippetButton { standardActions.append(edit) }
+        if let delete = keyLoopDeleteSnippetButton { standardActions.append(delete) }
+        if let stats = keyLoopStatsButton { standardActions.append(stats) }
+        if let utility = keyLoopUtilityOverflowButton { standardActions.append(utility) }
+
+        var bulkActions: [NSView] = []
+        if let overflow = bulkOverflowButton { bulkActions.append(overflow) }
+        if let selectAll = keyLoopBulkSelectAllButton { bulkActions.append(selectAll) }
+        if let delete = keyLoopBulkDeleteButton { bulkActions.append(delete) }
+
+        return [chain, standardActions, bulkActions]
+    }
+
+    func rebuildKeyViewLoop() {
+        focusManager.configure(
+            window: view.window,
+            rootView: view,
+            preferredInitialFirstResponder: { [weak self] in
+                self?.tableView
+            },
+            sectionsProvider: { [weak self] in
+                self?.focusSections() ?? []
+            }
+        )
     }
 
     @objc func filterChipTapped(_ sender: NSButton) {
@@ -364,14 +405,19 @@ extension SnippetManagerViewController {
             emptyAnnouncement = subtitle.isEmpty ? title : "\(title). \(subtitle)"
         }
         tableView.reloadData()
+        isRestoringSelectionForInspectorGuard = true
         listErgonomics.restoreSelection(
             in: tableView,
             snapshot: selectionSnapshot,
             newIDs: snippets.map(\.id),
             clampWhenRemoved: clampSelectionOnRemoval
         )
-        rebuildKeyViewLoop()
+        isRestoringSelectionForInspectorGuard = false
+        lastCommittedTableSelection = tableView.selectedRowIndexes
+        lastCommittedSidebarSelection = sidebarSelection
+        syncInspectorToSelection(reconcilingExternalReload: true)
         updateBulkBar()
+        rebuildKeyViewLoop()
         if hasCompletedInitialLoad {
             listErgonomics.announceListUpdate(
                 count: snippets.count,
@@ -397,6 +443,10 @@ extension SnippetManagerViewController {
         let wasHidden = bulkBar.isHidden
         let previousLabel = selectedCountLabel.stringValue
         let count = tableView.selectedRowIndexes.count
+        let selectionActionsChanged = listErgonomics.updateSelectionActionControls(
+            singleSelectionActionControls,
+            isEnabled: count == 1
+        )
         if count > 1 {
             bulkBar.isHidden = false
             primaryActionBar?.isHidden = true
@@ -407,7 +457,7 @@ extension SnippetManagerViewController {
             primaryActionBar?.isHidden = false
             utilityActionBar?.isHidden = false
         }
-        if wasHidden != bulkBar.isHidden {
+        if wasHidden != bulkBar.isHidden || selectionActionsChanged {
             rebuildKeyViewLoop()
         }
         if hasCompletedInitialLoad {
@@ -476,5 +526,137 @@ extension SnippetManagerViewController {
                 return lhs.offset < rhs.offset
             }
             .map(\.value)
+    }
+
+    // MARK: - Inline Inspector State & Layout
+
+    @objc func toggleInspector() {
+        setInspectorUserPreference(!userWantsInspectorVisible)
+    }
+
+    func setInspectorUserPreference(_ visible: Bool) {
+        if !visible {
+            _ = flushPendingInspectorEditIfValid()
+        }
+        userWantsInspectorVisible = visible
+        SnippetInspectorLayoutPolicy.savePersistedVisibility(visible)
+        updateInspectorLayoutForCurrentWidth()
+    }
+
+    func updateInspectorLayoutForCurrentWidth() {
+        let width: CGFloat
+        if view.bounds.width > 0 {
+            width = view.bounds.width
+        } else if let windowWidth = view.window?.contentLayoutRect.width, windowWidth > 0 {
+            width = windowWidth
+        } else {
+            width = SnippetInspectorLayoutPolicy.autoCollapseThreshold
+        }
+
+        let shouldShow = SnippetInspectorLayoutPolicy.shouldShowInspector(
+            userWantsVisible: userWantsInspectorVisible,
+            windowWidth: width
+        )
+        let changed = shouldShow != isInspectorCurrentlyVisible
+        if isInspectorCurrentlyVisible && !shouldShow {
+            _ = flushPendingInspectorEditIfValid()
+        }
+
+        if shouldShow {
+            listCardTrailingToMainConstraint?.isActive = false
+            inspectorCard.isHidden = false
+            inspectorTrailingConstraint?.isActive = true
+            inspectorWidthConstraint?.isActive = true
+            listCardTrailingToInspectorConstraint?.isActive = true
+        } else {
+            listCardTrailingToInspectorConstraint?.isActive = false
+            inspectorWidthConstraint?.isActive = false
+            inspectorTrailingConstraint?.isActive = false
+            inspectorCard.isHidden = true
+            listCardTrailingToMainConstraint?.isActive = true
+        }
+
+        setInspectorVisibleState(shouldShow)
+        inspectorToggleButton?.setAccessibilityValue(
+            loc.s(shouldShow ? "ax.selected" : "ax.notSelected")
+        )
+        if changed {
+            rebuildKeyViewLoop()
+        }
+    }
+
+    func inspectorContext(for snippet: SnippetModel) -> SnippetInspectorPaneController.Context {
+        if let group = groups.first(where: { $0.snippets.contains(where: { $0.id == snippet.id }) }) {
+            return SnippetInspectorPaneController.Context(
+                snippet: snippet,
+                groupName: group.name,
+                groupID: group.id
+            )
+        }
+        return SnippetInspectorPaneController.Context(
+            snippet: snippet,
+            groupName: loc.s("manager.group.all"),
+            groupID: nil
+        )
+    }
+
+    func syncInspectorToSelection(reconcilingExternalReload: Bool) {
+        let selected = tableView.selectedRowIndexes
+        if selected.count == 1, let row = selected.first, snippets.indices.contains(row) {
+            let context = inspectorContext(for: snippets[row])
+            if reconcilingExternalReload {
+                inspectorController.reconcileExternalUpdate(context)
+            } else {
+                inspectorController.display(.single(context))
+            }
+            return
+        }
+
+        // During an external reload (e.g. background sync or search filter refresh), keep an
+        // active unsaved inline draft alive as long as its snippet still exists in the library.
+        if reconcilingExternalReload,
+           inspectorController.hasUnsavedChanges,
+           let inspectedID = inspectorController.inspectedSnippetID,
+           let fresh = groups.flatMap(\.snippets).first(where: { $0.id == inspectedID }) {
+            inspectorController.reconcileExternalUpdate(inspectorContext(for: fresh))
+            return
+        }
+
+        if selected.count > 1 {
+            inspectorController.display(.multiple(selected.count))
+        } else {
+            inspectorController.display(.empty)
+        }
+    }
+
+    /// Commits pending inline inspector edits if they pass validation.
+    /// Returns `true` when there are no unsaved edits remaining (either clean or committed),
+    /// and `false` when unsaved edits exist and are currently invalid.
+    @discardableResult
+    func flushPendingInspectorEditIfValid() -> Bool {
+        guard inspectorController.hasUnsavedChanges else { return true }
+        guard let (original, updated) = inspectorController.pendingValidCommit() else {
+            return false
+        }
+        commitInlineInspectorEdit(original: original, updated: updated)
+        return true
+    }
+
+    func confirmDiscardInvalidInspectorDraft(
+        onProceed: @escaping () -> Void,
+        onCancel: @escaping () -> Void
+    ) {
+        DevTypeAlert.confirm(
+            title: loc.s("inspector.discard.title"),
+            message: loc.s("inspector.discard.message"),
+            confirmTitle: loc.s("inspector.discard.confirm"),
+            cancelTitle: loc.s("inspector.discard.keepEditing"),
+            destructive: true,
+            window: view.window,
+            onCancel: onCancel
+        ) { [weak self] in
+            self?.inspectorController.discardChanges()
+            onProceed()
+        }
     }
 }

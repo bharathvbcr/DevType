@@ -141,6 +141,9 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
     private let headerTitleLabel: NSTextField
     private let headerCountLabel: NSTextField
     private let rowsStack = NSStackView()
+    private var rowViewsByID: [UUID: OperationRowView] = [:]
+    private var dividerViews: [NSView] = []
+    private var renderedOperationIDOrder: [UUID] = []
     private(set) var renderedOperations: [AsyncOperation] = []
 
     convenience init() {
@@ -205,8 +208,10 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
     }
 
     func applyTheme(_ snapshot: ThemeSnapshot) {
-        if !renderedOperations.isEmpty {
-            rebuildRows(for: renderedOperations)
+        headerTitleLabel.textColor = DevTypeTheme.textPrimary
+        headerCountLabel.textColor = DevTypeTheme.textSecondary
+        for rowView in rowViewsByID.values {
+            rowView.applyTheme()
         }
     }
 
@@ -260,6 +265,7 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
     }
 
     private func apply(operations: [AsyncOperation]) {
+        let previousForeground = renderedOperations
         let foreground = operations.filter(\.showsInFloatingHUD)
         renderedOperations = foreground
 
@@ -274,34 +280,103 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
             DevTypeAccessibility.announce(announcement)
         }
 
+        for previousOp in previousForeground where !currentIDs.contains(previousOp.id) {
+            if operationCenter.terminalOutcome(for: previousOp.id) == .completed {
+                DevTypeAccessibility.announce(
+                    loc.s("activity.ops.completed", previousOp.title)
+                )
+            }
+        }
+
         guard !foreground.isEmpty else {
+            clearRows()
             hidePanel()
             return
         }
 
         headerTitleLabel.stringValue = loc.s("activity.ops.header")
         headerCountLabel.stringValue = loc.s("activity.ops.runningCount", foreground.count)
-        rebuildRows(for: foreground)
+        syncRows(for: foreground)
         showPanel()
         updateEscapeKeyMonitor()
     }
 
-    private func rebuildRows(for operations: [AsyncOperation]) {
+    private func clearRows() {
         for subview in rowsStack.arrangedSubviews {
             rowsStack.removeArrangedSubview(subview)
             subview.removeFromSuperview()
         }
+        rowViewsByID.removeAll()
+        dividerViews.removeAll()
+        renderedOperationIDOrder.removeAll()
+    }
 
-        for (index, op) in operations.enumerated() {
-            let row = makeRowView(for: op)
-            rowsStack.addArrangedSubview(row)
-            row.widthAnchor.constraint(equalTo: rowsStack.widthAnchor).isActive = true
+    private func syncRows(for operations: [AsyncOperation]) {
+        let newIDOrder = operations.map(\.id)
+        let activeIDs = Set(newIDOrder)
 
-            if index < operations.count - 1 {
-                let divider = DevTypeTheme.makeHairline()
-                rowsStack.addArrangedSubview(divider)
-                divider.widthAnchor.constraint(equalTo: rowsStack.widthAnchor).isActive = true
+        // Remove rows for operations that are no longer active.
+        let removedIDs = rowViewsByID.keys.filter { !activeIDs.contains($0) }
+        for id in removedIDs {
+            if let rowView = rowViewsByID.removeValue(forKey: id) {
+                rowsStack.removeArrangedSubview(rowView)
+                rowView.removeFromSuperview()
             }
+        }
+
+        if newIDOrder == renderedOperationIDOrder {
+            // Fast path: same operations in the same order — update every row in place.
+            for op in operations {
+                rowViewsByID[op.id]?.update(operation: op, loc: loc)
+            }
+        } else {
+            // Structural change (added, removed, or reordered): rebuild dividers while
+            // retaining surviving OperationRowView instances in place.
+            for divider in dividerViews {
+                rowsStack.removeArrangedSubview(divider)
+                divider.removeFromSuperview()
+            }
+            dividerViews.removeAll()
+
+            for (index, op) in operations.enumerated() {
+                if index > 0 {
+                    let divider = DevTypeTheme.makeHairline()
+                    let dividerIndex = index * 2 - 1
+                    rowsStack.insertArrangedSubview(divider, at: dividerIndex)
+                    divider.widthAnchor.constraint(equalTo: rowsStack.widthAnchor).isActive = true
+                    dividerViews.append(divider)
+                }
+
+                let rowView: OperationRowView
+                let isNewRow: Bool
+                if let existing = rowViewsByID[op.id] {
+                    rowView = existing
+                    isNewRow = false
+                } else {
+                    rowView = OperationRowView(
+                        operation: op,
+                        loc: loc,
+                        cancelTarget: self,
+                        cancelAction: #selector(cancelOperationTapped(_:))
+                    )
+                    rowViewsByID[op.id] = rowView
+                    isNewRow = true
+                }
+
+                let targetIndex = index * 2
+                if isNewRow {
+                    rowsStack.insertArrangedSubview(rowView, at: targetIndex)
+                    rowView.widthAnchor.constraint(equalTo: rowsStack.widthAnchor).isActive = true
+                } else if rowsStack.arrangedSubviews.firstIndex(of: rowView) != targetIndex {
+                    rowsStack.removeArrangedSubview(rowView)
+                    rowsStack.insertArrangedSubview(rowView, at: targetIndex)
+                }
+
+                // Update labels, controls, and progressBar.fraction AFTER attachment to rowsStack
+                // so `.valueChanged` notifications post on a live view.
+                rowView.update(operation: op, loc: loc)
+            }
+            renderedOperationIDOrder = newIDOrder
         }
 
         surfaceContainer.layoutSubtreeIfNeeded()
@@ -311,100 +386,191 @@ final class ActivityStatusHUDPanel: NSPanel, ThemeReactive {
         ToastPanel.repositionIfVisible()
     }
 
-    private func makeRowView(for operation: AsyncOperation) -> NSView {
-        let container = NSView()
-        container.translatesAutoresizingMaskIntoConstraints = false
+    private final class OperationRowView: NSView {
+        private let topRow = NSStackView()
+        private let textStack = NSStackView()
+        private let rowStack = NSStackView()
+        private let titleLabel: NSTextField
+        private var detailLabel: NSTextField?
+        private var spinner: NSProgressIndicator?
+        private var cancelButton: NSButton?
+        private var progressBar: AsyncProgressBarView?
+        private weak var cancelTarget: AnyObject?
+        private let cancelAction: Selector
 
-        let topRow = NSStackView()
-        topRow.orientation = .horizontal
-        topRow.alignment = .centerY
-        topRow.spacing = 8
-        topRow.translatesAutoresizingMaskIntoConstraints = false
+        init(
+            operation: AsyncOperation,
+            loc: LocalizationManager,
+            cancelTarget: AnyObject,
+            cancelAction: Selector
+        ) {
+            self.cancelTarget = cancelTarget
+            self.cancelAction = cancelAction
+            self.titleLabel = DevTypeTheme.makeLabel(
+                operation.title,
+                style: .footnote,
+                weight: .medium,
+                color: DevTypeTheme.textPrimary
+            )
+            super.init(frame: .zero)
+            translatesAutoresizingMaskIntoConstraints = false
 
-        if operation.progress == .indeterminate {
-            let spinner = NSProgressIndicator()
-            spinner.style = .spinning
-            spinner.controlSize = .small
-            spinner.isIndeterminate = true
-            spinner.translatesAutoresizingMaskIntoConstraints = false
-            if !DevTypeAccessibility.reduceMotion {
-                spinner.startAnimation(nil)
+            topRow.orientation = .horizontal
+            topRow.alignment = .centerY
+            topRow.spacing = 8
+            topRow.translatesAutoresizingMaskIntoConstraints = false
+
+            titleLabel.lineBreakMode = .byTruncatingTail
+            titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+            textStack.orientation = .vertical
+            textStack.alignment = .leading
+            textStack.spacing = 2
+            textStack.translatesAutoresizingMaskIntoConstraints = false
+            textStack.addArrangedSubview(titleLabel)
+            topRow.addArrangedSubview(textStack)
+
+            let spacer = NSView()
+            spacer.setContentHuggingPriority(.init(1), for: .horizontal)
+            spacer.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+            topRow.addArrangedSubview(spacer)
+
+            rowStack.orientation = .vertical
+            rowStack.alignment = .leading
+            rowStack.spacing = 7
+            rowStack.translatesAutoresizingMaskIntoConstraints = false
+            rowStack.addArrangedSubview(topRow)
+
+            addSubview(rowStack)
+            NSLayoutConstraint.activate([
+                rowStack.topAnchor.constraint(equalTo: topAnchor, constant: 10),
+                rowStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+                rowStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+                rowStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10),
+                topRow.widthAnchor.constraint(equalTo: rowStack.widthAnchor)
+            ])
+
+            configureControls(for: operation, loc: loc, applyProgressFraction: false)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        func update(operation: AsyncOperation, loc: LocalizationManager) {
+            configureControls(for: operation, loc: loc, applyProgressFraction: true)
+        }
+
+        func applyTheme() {
+            titleLabel.textColor = DevTypeTheme.textPrimary
+            detailLabel?.textColor = DevTypeTheme.textSecondary
+        }
+
+        private func configureControls(
+            for operation: AsyncOperation,
+            loc: LocalizationManager,
+            applyProgressFraction: Bool
+        ) {
+            titleLabel.stringValue = operation.title
+
+            if let detail = operation.detail, !detail.isEmpty {
+                if let existingDetail = detailLabel {
+                    existingDetail.stringValue = detail
+                } else {
+                    let label = DevTypeTheme.makeLabel(
+                        detail,
+                        style: .micro,
+                        weight: .regular,
+                        family: .monospacedDigit,
+                        color: DevTypeTheme.textSecondary
+                    )
+                    label.lineBreakMode = .byTruncatingTail
+                    label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+                    textStack.addArrangedSubview(label)
+                    detailLabel = label
+                }
+            } else if let existingDetail = detailLabel {
+                textStack.removeArrangedSubview(existingDetail)
+                existingDetail.removeFromSuperview()
+                detailLabel = nil
             }
-            topRow.addArrangedSubview(spinner)
+
+            if operation.isCancellable {
+                if let existingCancel = cancelButton {
+                    existingCancel.title = loc.s("common.cancel")
+                    existingCancel.setAccessibilityLabel(loc.s("ax.activity.cancel", operation.title))
+                } else {
+                    let button = DevTypeTheme.makeButton(
+                        title: loc.s("common.cancel"),
+                        target: cancelTarget,
+                        action: cancelAction,
+                        style: .caption2
+                    )
+                    button.bezelStyle = .rounded
+                    button.controlSize = .small
+                    button.identifier = NSUserInterfaceItemIdentifier(operation.id.uuidString)
+                    button.setAccessibilityLabel(loc.s("ax.activity.cancel", operation.title))
+                    button.setContentHuggingPriority(.required, for: .horizontal)
+                    button.setContentCompressionResistancePriority(.required, for: .horizontal)
+                    topRow.addArrangedSubview(button)
+                    cancelButton = button
+                }
+            } else if let existingCancel = cancelButton {
+                topRow.removeArrangedSubview(existingCancel)
+                existingCancel.removeFromSuperview()
+                cancelButton = nil
+            }
+
+            if let fraction = operation.progress.clampedFraction {
+                if let existingSpinner = spinner {
+                    existingSpinner.stopAnimation(nil)
+                    topRow.removeArrangedSubview(existingSpinner)
+                    existingSpinner.removeFromSuperview()
+                    spinner = nil
+                }
+                let bar: AsyncProgressBarView
+                if let existingBar = progressBar {
+                    bar = existingBar
+                } else {
+                    // Thin non-text progress track: the fixed 5pt height is the one ThemeEngineTests'
+                    // unscaled-height contract allowlists for `progressBar`.
+                    let progressBar = AsyncProgressBarView()
+                    rowStack.addArrangedSubview(progressBar)
+                    progressBar.widthAnchor.constraint(equalTo: rowStack.widthAnchor).isActive = true
+                    progressBar.heightAnchor.constraint(equalToConstant: 5).isActive = true
+                    self.progressBar = progressBar
+                    bar = progressBar
+                }
+                bar.setAccessibilityLabel(operation.title)
+                if applyProgressFraction {
+                    bar.fraction = fraction
+                }
+            } else {
+                if let existingBar = progressBar {
+                    rowStack.removeArrangedSubview(existingBar)
+                    existingBar.removeFromSuperview()
+                    progressBar = nil
+                }
+                let activeSpinner: NSProgressIndicator
+                if let existingSpinner = spinner {
+                    activeSpinner = existingSpinner
+                } else {
+                    let createdSpinner = NSProgressIndicator()
+                    createdSpinner.style = .spinning
+                    createdSpinner.controlSize = .small
+                    createdSpinner.isIndeterminate = true
+                    createdSpinner.translatesAutoresizingMaskIntoConstraints = false
+                    topRow.insertArrangedSubview(createdSpinner, at: 0)
+                    spinner = createdSpinner
+                    activeSpinner = createdSpinner
+                }
+                activeSpinner.setAccessibilityLabel(operation.title)
+                if DevTypeAccessibility.reduceMotion {
+                    activeSpinner.stopAnimation(nil)
+                } else {
+                    activeSpinner.startAnimation(nil)
+                }
+            }
         }
-
-        let titleLabel = DevTypeTheme.makeLabel(
-            operation.title,
-            style: .footnote,
-            weight: .medium,
-            color: DevTypeTheme.textPrimary
-        )
-        titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        let textStack = NSStackView(views: [titleLabel])
-        textStack.orientation = .vertical
-        textStack.alignment = .leading
-        textStack.spacing = 2
-        textStack.translatesAutoresizingMaskIntoConstraints = false
-
-        if let detail = operation.detail, !detail.isEmpty {
-            let detailLabel = DevTypeTheme.makeLabel(
-                detail,
-                style: .micro,
-                weight: .regular,
-                family: .monospacedDigit,
-                color: DevTypeTheme.textSecondary
-            )
-            detailLabel.lineBreakMode = .byTruncatingTail
-            detailLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            textStack.addArrangedSubview(detailLabel)
-        }
-        topRow.addArrangedSubview(textStack)
-
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(.init(1), for: .horizontal)
-        spacer.setContentCompressionResistancePriority(.init(1), for: .horizontal)
-        topRow.addArrangedSubview(spacer)
-
-        if operation.isCancellable {
-            let cancelButton = NSButton(
-                title: loc.s("common.cancel"),
-                target: self,
-                action: #selector(cancelOperationTapped(_:))
-            )
-            cancelButton.bezelStyle = .rounded
-            cancelButton.controlSize = .small
-            cancelButton.identifier = NSUserInterfaceItemIdentifier(operation.id.uuidString)
-            cancelButton.setAccessibilityLabel(loc.s("ax.activity.cancel", operation.title))
-            cancelButton.setContentHuggingPriority(.required, for: .horizontal)
-            cancelButton.setContentCompressionResistancePriority(.required, for: .horizontal)
-            topRow.addArrangedSubview(cancelButton)
-        }
-
-        let rowStack = NSStackView(views: [topRow])
-        rowStack.orientation = .vertical
-        rowStack.alignment = .leading
-        rowStack.spacing = 7
-        rowStack.translatesAutoresizingMaskIntoConstraints = false
-
-        if let fraction = operation.progress.clampedFraction {
-            let progressBar = AsyncProgressBarView()
-            progressBar.fraction = fraction
-            rowStack.addArrangedSubview(progressBar)
-            progressBar.widthAnchor.constraint(equalTo: rowStack.widthAnchor).isActive = true
-            progressBar.heightAnchor.constraint(equalToConstant: 5).isActive = true
-        }
-
-        container.addSubview(rowStack)
-        NSLayoutConstraint.activate([
-            rowStack.topAnchor.constraint(equalTo: container.topAnchor, constant: 10),
-            rowStack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 14),
-            rowStack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -14),
-            rowStack.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -10),
-            topRow.widthAnchor.constraint(equalTo: rowStack.widthAnchor)
-        ])
-        return container
     }
 
     @objc private func cancelOperationTapped(_ sender: NSButton) {

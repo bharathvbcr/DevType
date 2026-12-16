@@ -79,6 +79,9 @@ public enum TEImporter {
     /// Keys TextExpander has used for group enablement. Absent ⇒ enabled.
     private static let groupEnabledKeys = ["enabled", "groupEnabled", "isEnabled"]
     private static let groupDisabledKeys = ["disabled", "groupDisabled", "isDisabled"]
+    /// Keys TextExpander has used for group-level trigger affixes.
+    private static let groupPrefixKeys = ["abbreviationPrefix", "prefix"]
+    private static let groupSuffixKeys = ["abbreviationSuffix", "suffix"]
 
     // MARK: - Result
 
@@ -259,6 +262,8 @@ public enum TEImporter {
                 delimiterSet: .allNonWord
             )
             let requireWordBoundary = expandAfter.requiresWordBoundary
+            let groupPrefix = groupPrefixKeys.compactMap { plist[$0] as? String }.first ?? ""
+            let groupSuffix = groupSuffixKeys.compactMap { plist[$0] as? String }.first ?? ""
 
             var snippets: [SnippetModel] = []
             let rawSnippetEntries = plist["snippetPlists"] as? [Any] ?? []
@@ -332,7 +337,8 @@ public enum TEImporter {
                 let snippetExpandAfter = snippetModeOverride?.requiresDelimiter ?? requireWordBoundary
 
                 if SnippetImporter.SnippetImportLimits.isOversized(
-                    trigger: abbreviation, replacement: replacementText
+                    trigger: groupPrefix + abbreviation + groupSuffix,
+                    replacement: replacementText
                 ) {
                     skippedOversized += 1
                     diagnostics.append(SnippetImporter.ImportDiagnostic(
@@ -408,7 +414,9 @@ public enum TEImporter {
                 name: name,
                 enabled: isGroupEnabled,
                 expansionPolicy: groupPolicy,
-                snippets: snippets
+                snippets: snippets,
+                triggerPrefix: groupPrefix,
+                triggerSuffix: groupSuffix
             ))
         }
 

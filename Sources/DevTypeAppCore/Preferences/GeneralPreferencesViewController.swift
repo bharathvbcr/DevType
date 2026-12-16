@@ -10,7 +10,7 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
     private let openAtLoginSwitch = NSSwitch()
     private let automaticUpdateSwitch = NSSwitch()
     private let expansionUndoSwitch = NSSwitch()
-    private let voiceOverFeedbackPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let voiceOverFeedbackPopup = DevTypeTheme.makePopUpButton()
     private let updateStatusLabel = DevTypeTheme.makeLabel(
         "",
         style: .micro,
@@ -33,7 +33,7 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
     private var verifiedBackup: PreviousBackupInfo?
     private var backupRefreshTask: Task<Void, Never>?
     private let operationCenter: AsyncOperationCenter
-    private let languagePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let languagePopup = DevTypeTheme.makePopUpButton()
     let mutedAppsEditor: AppListEditorView
     let deliveryRulesEditor: DeliveryRulesEditorView
 
@@ -41,11 +41,15 @@ final class GeneralPreferencesViewController: PreferencesPaneViewController {
 
     init(
         operationCenter: AsyncOperationCenter = .shared,
-        policyStore: AppInjectionPolicyStore = .shared
+        policyStore: AppInjectionPolicyStore = .shared,
+        timingStore: InjectTimingStore = .shared
     ) {
         self.operationCenter = operationCenter
         let loc = LocalizationManager.shared
-        deliveryRulesEditor = DeliveryRulesEditorView(policyStore: policyStore)
+        deliveryRulesEditor = DeliveryRulesEditorView(
+            policyStore: policyStore,
+            timingStore: timingStore
+        )
         mutedAppsEditor = AppListEditorView(
             configuration: AppListEditorConfiguration(
                 columnIdentifier: "muted",

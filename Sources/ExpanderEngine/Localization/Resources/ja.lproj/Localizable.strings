@@ -13,6 +13,10 @@
 "common.revealInFinder" = "Finder で表示";
 "snippet.copied.toast" = "「%@」をコピーしました — ⌘V を押してください";
 "snippet.copied.empty" = "コピーする内容がありません — 空のスニペットです";
+"snippet.copied.aiTransform" = "AI スニペットは他のアプリで選択したテキストに対して実行されます";
+"snippet.ai.preview" = "AI 変換 · %@";
+"palette.copy.empty" = "コピーする内容がありません — このコマンドはテキストを生成しませんでした";
+"palette.copy.unavailable" = "このコマンドは他のアプリで選択したテキストが必要です";
 "clipboard.write.failed" = "クリップボードに書き込めませんでした。";
 "updates.checking.title" = "アップデートを確認中";
 "updates.available.title" = "DevType %@ が利用可能です";
@@ -61,7 +65,7 @@
 "alert.import.body" = "%3$@ から %1$d 件のスニペットを %2$d グループにインポートしました。";
 "alert.import.failed.title" = "インポートに失敗しました";
 "alert.import.prompt" = "インポート";
-"alert.import.message" = "DevType アーカイブ (.devtypelib)、TextExpander の設定フォルダ、Espanso のフォルダ・.yml ファイル、DevType・Raycast の .json ファイル、.csv ファイル、Alfred の .alfredsnippets アーカイブ、または macOS テキスト置換の .plist ファイルを選択してください";
+"alert.import.message" = "DevType パッケージ (.devtype・.devtype.zip)、DevType アーカイブ (.devtypelib)、TextExpander の設定フォルダ、Espanso のフォルダ・.yml ファイル、DevType・Raycast の .json ファイル、.csv ファイル、Alfred の .alfredsnippets アーカイブ、または macOS テキスト置換の .plist ファイルを選択してください";
 "import.source.file" = "ファイルからインポート…";
 "import.source.macOSTextReplacements" = "macOS テキスト置換をインポート";
 "alert.import.summary" = "追加 %d · 更新 %d · 変更なし %d";
@@ -73,7 +77,7 @@
 "alert.import.progress.committing.title" = "インポートを保存中";
 "alert.import.progress.committing.message" = "準備済みのインポートを現在のスニペットライブラリに適用しています…";
 "alert.import.failed.unavailable" = "選択した項目は利用できなくなりました。もう一度選択して再試行してください。";
-"alert.import.failed.unsupported" = "対応するスニペットライブラリとして認識できませんでした。DevType アーカイブ (.devtypelib)、TextExpander の設定フォルダ、Espanso のフォルダ・YAML ファイル、DevType・Raycast の JSON ファイル、CSV ファイル、Alfred の .alfredsnippets アーカイブ、または macOS テキスト置換の .plist ファイルを選択してください。";
+"alert.import.failed.unsupported" = "対応するスニペットライブラリとして認識できませんでした。DevType パッケージ (.devtype・.devtype.zip)、DevType アーカイブ (.devtypelib)、TextExpander の設定フォルダ、Espanso のフォルダ・YAML ファイル、DevType・Raycast の JSON ファイル、CSV ファイル、Alfred の .alfredsnippets アーカイブ、または macOS テキスト置換の .plist ファイルを選択してください。";
 "alert.import.failed.empty" = "インポートできるスニペットが見つかりませんでした。選択したソースに対応形式の有効なスニペットが含まれているか確認してください。";
 "alert.import.failed.liveMacOSEmpty" = "この Mac の環境設定に macOS のテキスト置換が見つかりませんでした。最近の macOS では DevType が直接読み取れない場所に保存されています。読み込むには、システム設定 > キーボード > テキスト置換 で項目を選択してデスクトップにドラッグし、保存された .plist ファイルをインポートしてください。";
 "alert.import.failed.schema" = "このスニペットファイルは新しいバージョンの DevType で作成されています。インポートする前に DevType を更新してください。";
@@ -98,6 +102,12 @@
 "alert.import.note.secretSkipped.other" = "%d 件のシークレットスニペットをスキップしました。DevType で再作成してください。";
 "alert.import.note.externalImageCleared.other" = "安全のため %d 件の外部画像参照をクリアしました。";
 "alert.import.note.dynamicPlaceholder.other" = "%d 件のスニペットに含まれる動的プレースホルダーはリテラルテキストとしてインポートされました。";
+"alert.import.note.mutedAppsRestored.other" = "%d 件のミュート中のアプリを復元しました。";
+"alert.import.note.preferencesRestored" = "ポータブル設定を復元しました。";
+"alert.import.note.sidecarsSkipped" = "選択されなかったパッケージ設定はスキップされ、ローカル設定はそのまま保持されました。";
+"alert.import.note.encryptedSyncVaultNotRestored" = "暗号化されたシークレットボールト (secrets.syncvault) は復元されませんでした。シークレットを復元するには、パッケージをリンクするかボールトのロックを個別に解除してください。";
+"alert.import.note.injectionPoliciesRestored" = "アプリ別の入力方式ルールをパッケージのルールに置き換えました。";
+"alert.import.note.injectionPoliciesUnreadable" = "パッケージのアプリ別入力方式ルール (injection-policies.json) を読み取れなかったため、インポートしませんでした。";
 "alert.import.saveFailed.title" = "インポートは保存されませんでした";
 "alert.import.saveFailed.remote" = "インポートを保存する前に、別の場所でスニペットライブラリが変更されました。ライブラリを再読み込みして変更を確認し、もう一度インポートしてください。";
 "alert.import.saveFailed.schema" = "このスニペットライブラリは新しいバージョンの DevType で作成されています。インポートする前に DevType を更新してください。";

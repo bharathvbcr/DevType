@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 import ExpanderEngine
 @testable import DevTypeAppCore
@@ -168,5 +169,45 @@ final class SnippetAppScopeSummaryTests: XCTestCase {
         XCTAssertNotEqual(controller.currentTargetForTesting, .urls)
         XCTAssertEqual(probes, 0, "the Automation status probe is an Apple Event check and must not run")
         XCTAssertEqual(controller.scope, imported, "imported URL rules survive an edit of the other lists")
+    }
+
+    @MainActor
+    func testAppScopeControllerRendersAppIdentityRowViewForAppsAndPlainLabelForWindowTitles() throws {
+        _ = NSApplication.shared
+        let scope = SnippetAppScope(
+            includeApps: ["com.uninstalled.ExampleApp"],
+            includeWindowTitles: ["Pull Request *"]
+        )
+        let controller = AppScopeController(
+            scope: scope,
+            loc: loc,
+            announcement: { _ in },
+            feedbackSound: {},
+            automationStatusProvider: { _ in .authorized },
+            onFinish: { _ in }
+        )
+        _ = controller.view
+
+        let table = try XCTUnwrap(
+            controller.view.subviews.compactMap { findTableView(in: $0) }.first
+        )
+        let appCell = controller.tableView(table, viewFor: table.tableColumns.first, row: 0)
+        let identityRow = try XCTUnwrap(appCell as? AppIdentityRowView)
+        XCTAssertEqual(identityRow.primaryTextForTesting, "com.uninstalled.ExampleApp")
+        XCTAssertEqual(identityRow.secondaryTextForTesting, "")
+        XCTAssertNotNil(identityRow.iconImageForTesting)
+
+        controller.selectTargetForTesting(.windowTitles)
+        let titleCell = controller.tableView(table, viewFor: table.tableColumns.first, row: 0)
+        let titleLabel = try XCTUnwrap(titleCell as? NSTextField)
+        XCTAssertEqual(titleLabel.stringValue, "Pull Request *")
+    }
+
+    private func findTableView(in view: NSView) -> NSTableView? {
+        if let table = view as? NSTableView { return table }
+        for subview in view.subviews {
+            if let found = findTableView(in: subview) { return found }
+        }
+        return nil
     }
 }

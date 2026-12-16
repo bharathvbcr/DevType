@@ -585,6 +585,13 @@ extension AppDelegate {
             SnippetStore.shared.incrementUsage(for: snippet.id)
             ToastPanel.show(loc.s("snippet.copied.toast", snippet.displayTitle), symbol: "photo")
 
+        case .failure(.aiTransformSnippet):
+            ToastPanel.show(
+                loc.s("snippet.copied.aiTransform"),
+                symbol: "sparkles",
+                preempt: true
+            )
+
         case .failure(.emptySnippet):
             // Copying "" would wipe whatever the user already had on the clipboard. A beep alone
             // left the user unsure whether anything had happened at all.

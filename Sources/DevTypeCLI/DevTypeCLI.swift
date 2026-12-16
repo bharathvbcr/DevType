@@ -1051,6 +1051,9 @@ private enum CLICommands {
         case .popup(let options):
             kind = "popup"
             object["options"] = options
+        case .conditional(let options):
+            kind = "conditional"
+            object["options"] = options
         }
         object["kind"] = kind
         return object

@@ -157,8 +157,8 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
 
     private var target: Target = .apps
     private var mode: Mode = .only
-    private let targetControl = NSSegmentedControl()
-    private let modeControl = NSSegmentedControl()
+    private let targetControl = DevTypeTheme.makeSegmentedControl()
+    private let modeControl = DevTypeTheme.makeSegmentedControl()
     private let tableView = NSTableView()
     let bundleField = GlassTextField(style: .footnote, minimumHeight: 24)
     private let summaryLabel = DevTypeTheme.makeLabel(
@@ -319,6 +319,7 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
         tableView.backgroundColor = .clear
         tableView.dataSource = self
         tableView.delegate = self
+        tableView.dtBindRowHeight(base: 26)
         tableView.allowsMultipleSelection = true
         tableView.setAccessibilityLabel(loc.s("appscope.list.label"))
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("bundleID"))
@@ -331,20 +332,20 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
         bundleField.action = #selector(addTyped)
         bundleField.setAccessibilityLabel(loc.s("appscope.bundleID.placeholder"))
 
-        let chooseButton = NSButton(
+        let chooseButton = DevTypeTheme.makeButton(
             title: loc.s("appscope.chooseApp"), target: self, action: #selector(primaryFieldAction)
         )
         chooseButton.translatesAutoresizingMaskIntoConstraints = false
         chooseButton.bezelStyle = .rounded
         self.chooseButton = chooseButton
 
-        let remove = NSButton(title: loc.s("appscope.remove"), target: self, action: #selector(removeSelected))
+        let remove = DevTypeTheme.makeButton(title: loc.s("appscope.remove"), target: self, action: #selector(removeSelected))
         remove.translatesAutoresizingMaskIntoConstraints = false
         remove.bezelStyle = .rounded
         remove.isEnabled = false
         removeButton = remove
 
-        let cancel = NSButton(title: loc.s("common.cancel"), target: self, action: #selector(cancelTapped))
+        let cancel = DevTypeTheme.makeButton(title: loc.s("common.cancel"), target: self, action: #selector(cancelTapped))
         cancel.translatesAutoresizingMaskIntoConstraints = false
         cancel.bezelStyle = .rounded
         cancel.keyEquivalent = "\u{1b}"
@@ -487,8 +488,19 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
     /// silently scopes the snippet to an app that does not exist.
     @objc private func chooseApp() {
         guard let window = view.window else { return }
-        AppBundlePicker.present(from: window, prompt: loc.s("appscope.chooseApp")) { [weak self] ids in
-            self?.addEntries(ids)
+        if let anchor = chooseButton {
+            RunningAppsMenu.present(
+                from: anchor,
+                window: window,
+                browsePrompt: loc.s("appscope.chooseApp"),
+                browseTitle: loc.s("applist.browseApplications")
+            ) { [weak self] ids in
+                self?.addEntries(ids)
+            }
+        } else {
+            AppBundlePicker.present(from: window, prompt: loc.s("appscope.chooseApp")) { [weak self] ids in
+                self?.addEntries(ids)
+            }
         }
     }
 
@@ -605,6 +617,18 @@ final class AppScopeController: NSViewController, NSTableViewDataSource, NSTable
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard row < currentList.count else { return nil }
+        if target == .apps {
+            let identifier = NSUserInterfaceItemIdentifier("appScopeRow.apps")
+            let rowView: AppIdentityRowView
+            if let reused = tableView.makeView(withIdentifier: identifier, owner: self) as? AppIdentityRowView {
+                rowView = reused
+            } else {
+                rowView = AppIdentityRowView()
+                rowView.identifier = identifier
+            }
+            rowView.configure(bundleID: currentList[row])
+            return rowView
+        }
         let label = DevTypeTheme.makeLabel(
             currentList[row], style: .footnote, color: DevTypeTheme.textPrimary
         )

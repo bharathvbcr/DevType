@@ -93,12 +93,27 @@ extension SnippetStore {
     /// is the only rule anyone has to know. The group flag may only ever subtract: a snippet the
     /// user switched off by hand stays off in an enabled group.
     public static func expandableSnippets(in groups: [SnippetGroup]) -> [SnippetModel] {
-        groups.flatMap { group -> [SnippetModel] in
-            group.snippets.map { snippet in
+        let tree = SnippetGroupTree(groups: groups)
+        return groups.flatMap { group -> [SnippetModel] in
+            let affixes = tree.resolvedAffixes(for: group.id)
+            let hasAffixes = !affixes.prefix.isEmpty || !affixes.suffix.isEmpty
+            return group.snippets.map { snippet in
                 var copy = snippet
                 if !group.enabled { copy.enabled = false }
                 foldGroupScope(of: group, into: &copy)
                 foldGroupPolicy(of: group, into: &copy)
+                if hasAffixes,
+                   !copy.triggerKeyword.isEmpty,
+                   copy.isTypedTriggerExpandable,
+                   !copy.isRegexTrigger,
+                   !copy.ignoreGroupAffixes {
+                    let composed = affixes.prefix + copy.triggerKeyword + affixes.suffix
+                    copy.foldedGroupAffixes = SnippetModel.FoldedGroupAffixes(
+                        storedTrigger: copy.triggerKeyword,
+                        composedTrigger: composed
+                    )
+                    copy.triggerKeyword = composed
+                }
                 return copy
             }
         }
@@ -164,6 +179,19 @@ extension SnippetStore {
             }
         }
 
+        for blockedRegex in group.excludeWindowTitleRegexes
+        where !snippet.excludeWindowTitleRegexes.contains(blockedRegex) {
+            snippet.excludeWindowTitleRegexes.append(blockedRegex)
+        }
+
+        if !group.includeWindowTitleRegexes.isEmpty {
+            if snippet.includeWindowTitleRegexes.isEmpty && snippet.includeWindowTitles.isEmpty {
+                snippet.includeWindowTitleRegexes = group.includeWindowTitleRegexes
+            } else {
+                snippet.foldedGroupIncludeWindowTitleRegexes = group.includeWindowTitleRegexes
+            }
+        }
+
         for blockedURL in group.excludeURLs
         where !snippet.excludeURLs.contains(where: { $0.caseInsensitiveCompare(blockedURL) == .orderedSame }) {
             snippet.excludeURLs.append(blockedURL)
@@ -174,6 +202,19 @@ extension SnippetStore {
                 snippet.includeURLs = group.includeURLs
             } else {
                 snippet.foldedGroupIncludeURLs = group.includeURLs
+            }
+        }
+
+        for blockedExec in group.excludeExecPatterns
+        where !snippet.excludeExecPatterns.contains(blockedExec) {
+            snippet.excludeExecPatterns.append(blockedExec)
+        }
+
+        if !group.includeExecPatterns.isEmpty {
+            if snippet.includeExecPatterns.isEmpty {
+                snippet.includeExecPatterns = group.includeExecPatterns
+            } else {
+                snippet.foldedGroupIncludeExecPatterns = group.includeExecPatterns
             }
         }
     }
@@ -241,7 +282,7 @@ extension SnippetStore {
     /// in the cache, where orphan cleanup and listeners would read it as a deliberate wipe).
     func loadGroupsUnlockedReportingTrust() -> (groups: [SnippetGroup], trustworthy: Bool) {
         let loaded = Self.loadFrom(
-            Location(fileURL: fileURL, expectsExistingLibrary: expectsExistingLibrary),
+            Location(libraryLocation: libraryLocation, expectsExistingLibrary: expectsExistingLibrary),
             backups: backups
         )
         recordLoadedDigest(loaded)

@@ -73,6 +73,8 @@
 "secrets.syncVault.title" = "暗号化シークレット同期";
 "secrets.syncVault.toggle" = "パッケージ内でシークレットを同期（パスフレーズ暗号化）";
 "secrets.syncVault.unlockButton" = "シークレットをロック解除して同期…";
+"secrets.syncVault.syncNowButton" = "今すぐ同期";
+"secrets.syncVault.syncNow.toast" = "シークレットを同期しました";
 "secrets.syncVault.authUnavailable" = "暗号化シークレット同期を有効化またはロック解除するには、Touch ID または Mac のログインパスワードが必要です。";
 "secrets.syncVault.authReason" = "暗号化パッケージ同期のためシークレットへのアクセスを認証します。";
 "secrets.syncVault.note.requiresPackage" = "パスフレーズ暗号化のシークレット同期を有効にするには、まずライブラリを .devtype パッケージとして移動またはリンクしてください。";
@@ -125,6 +127,7 @@
 "prefs.snippets.restore.kind.pre-restore" = "復元前";
 "prefs.snippets.restore.kind.pre-reset" = "デフォルトへリセット前";
 "prefs.snippets.restore.kind.pre-replace-import" = "グループ置換インポート前";
+"prefs.snippets.restore.kind.pre-merge-import" = "マージインポート前";
 "prefs.snippets.restore.kind.pre-bulk-delete" = "一括削除前";
 "prefs.snippets.restore.kind.pre-save-as" = "ライブラリの移動前";
 "prefs.snippets.restore.kind.pre-stop-sync" = "同期の停止前";
@@ -446,6 +449,7 @@
 "prefs.voice.speech.hint" = "オンデバイス音声出力に使用するローカル macOS 音声と話し方を設定します。ネットワークには何も送信されません。";
 "prefs.voice.speech.voice" = "音声";
 "prefs.voice.speech.voice.systemDefault" = "システムデフォルト";
+"prefs.voice.speech.section.novelty" = "ノベルティ音声";
 "prefs.voice.speech.quality.enhanced" = "拡張";
 "prefs.voice.speech.quality.premium" = "プレミアム";
 "prefs.voice.speech.autoDetectLanguage" = "言語に応じて音声を自動切り替え";
@@ -474,6 +478,10 @@
 "prefs.hotkeys.speakSelection.hint" = "アプリを切り替えずに選択テキストを読み上げます。もう一度押すと停止します。";
 "prefs.hotkeys.pauseResumeSpeech" = "読み上げを一時停止／再開";
 "prefs.hotkeys.pauseResumeSpeech.hint" = "再生中の読み上げを一時停止し、同じ位置から再開します。音声 HUD やメニューバーで操作する場合は未設定のままにしてください。";
+"prefs.hotkeys.toggleExpansion" = "展開を一時停止／再開";
+"prefs.hotkeys.toggleExpansion.hint" = "テキスト展開をグローバルに一時停止または再開します。メニューバーから切り替える場合は未設定のままにしてください。";
+"prefs.hotkeys.toggleMuteFrontmostApp" = "最前面アプリのミュートを切り替え";
+"prefs.hotkeys.toggleMuteFrontmostApp.hint" = "アクティブな外部アプリのミュート状態を切り替えます。メニューバーから操作する場合は未設定のままにしてください。";
 
 /* Voice History & Storage */
 "prefs.voice.history.card" = "ディクテーション履歴とストレージ";
@@ -537,6 +545,21 @@
 "prefs.general.deliveryRules.useRecent" = "%@ を使用";
 "prefs.general.deliveryRules.saveRule" = "ルールを保存";
 "prefs.general.deliveryRules.error.emptyBundleID" = "ルールを保存する前にバンドル ID を入力してください。";
+"prefs.general.deliveryRules.postPasteActions" = "貼り付け後の動作";
+"prefs.general.deliveryRules.globalPostPasteActions" = "全体の貼り付け後の動作";
+"prefs.general.deliveryRules.appPostPasteActions" = "アプリの貼り付け後の動作";
+"prefs.general.deliveryRules.postPasteActions.disabled" = "無効";
+"prefs.general.deliveryRules.postPasteActions.cursorOnly" = "カーソル移動のみ";
+"prefs.general.deliveryRules.postPasteActions.cursorAndTrailingKeys" = "カーソル移動と後続キー";
+"prefs.general.deliveryRules.inheritPostPasteActions" = "デフォルトを使用";
+"prefs.general.deliveryRules.postPasteActions.help" = "macOS のアクセシビリティでクリップボード貼り付けの完了を確認できない場合に、カーソル移動や後続キーマクロを実行するかどうかを制御します。";
+"prefs.general.deliveryRules.postPasteHint" = "アクセシビリティで貼り付け完了を確認できない場合、「カーソル移動のみ」は安全にカーソル位置を調整しつつ、アプリ別に有効にしない限り後続の Enter/Tab マクロをブロックします。";
+"prefs.general.deliveryRules.settleDelay" = "待機時間 (ms)";
+"prefs.general.deliveryRules.appSettleDelay" = "アプリの貼り付け後待機時間（ミリ秒）";
+"prefs.general.deliveryRules.settleDelayPlaceholder" = "自動 (30–500)";
+"prefs.general.deliveryRules.settleDelay.help" = "このアプリで貼り付け後の動作を実行する前の待機時間（30〜500 ms）。空欄にすると組み込みのホストデフォルトを使用します。";
+"prefs.general.deliveryRules.settleDelayValue" = "%d ms";
+"prefs.general.deliveryRules.error.invalidSettleDelay" = "待機時間には正の数値（30〜500 ms）を入力するか、自動にする場合は空欄にしてください。";
 
 /* Embedded Local LLM & AI Backends */
 "prefs.ai.backend" = "推論バックエンド";

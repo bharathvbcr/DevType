@@ -153,10 +153,11 @@ extension VoicePreferencesViewController {
     private func refreshLocalAIReadinessAfterConfigurationChange() {
         localAICorrectionProviderID = nil
         let presentation = voiceEngineStatus(for: .localLLM)
-        voiceEngineStatusLabels[.localLLM]?.stringValue = presentation.text
-        voiceEngineStatusLabels[.localLLM]?.textColor = presentation.color
-        voiceEngineStatusLabels[.localLLM]?.toolTip = presentation.detail
-        voiceEngineStatusLabels[.localLLM]?.setAccessibilityLabel(presentation.text)
+        voiceEngineInventoryRows[.localLLM]?.updateStatus(
+            text: presentation.text,
+            color: presentation.color,
+            detail: presentation.detail
+        )
         refreshAppleSpeechReadiness()
     }
 
@@ -181,23 +182,31 @@ extension VoicePreferencesViewController {
                           request,
                           currentEndpoint: VoicePreferences.localLLMEndpoint
                       ) else { return }
-                self.localModelScanTask = nil
-                self.localLLMScanButton?.isEnabled = true
-                self.localLLMScanButton?.title = self.loc.s("prefs.voice.cleanupModels.scan")
-                if discovered.isEmpty {
-                    self.localLLMStatusPill?.update(
-                        text: self.loc.s("prefs.voice.cleanupModels.none"),
-                        tint: DevTypeTheme.statusOrange
-                    )
-                } else {
-                    self.localLLMStatusPill?.update(
-                        text: self.loc.s("prefs.voice.cleanupModels.found", discovered.count),
-                        tint: DevTypeTheme.statusGreen
-                    )
-                }
-                self.refreshLocalLLMModelsPopup(additionalDiscoveredModels: discovered)
+                self.applyLocalModelScanResult(discovered)
             }
         }
+    }
+
+    func applyLocalModelScanResult(_ discovered: [String]) {
+        localModelScanTask = nil
+        localLLMScanButton?.isEnabled = true
+        localLLMScanButton?.title = loc.s("prefs.voice.cleanupModels.scan")
+        let statusMessage: String
+        if discovered.isEmpty {
+            statusMessage = loc.s("prefs.voice.cleanupModels.none")
+            localLLMStatusPill?.update(
+                text: statusMessage,
+                tint: DevTypeTheme.statusOrange
+            )
+        } else {
+            statusMessage = loc.s("prefs.voice.cleanupModels.found", discovered.count)
+            localLLMStatusPill?.update(
+                text: statusMessage,
+                tint: DevTypeTheme.statusGreen
+            )
+        }
+        statusAnnouncer.announce(statusMessage, priority: .medium, deduplicate: false)
+        refreshLocalLLMModelsPopup(additionalDiscoveredModels: discovered)
     }
 
     func invalidateLocalModelScan(resetPresentation: Bool) {

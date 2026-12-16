@@ -107,6 +107,12 @@ extension AppDelegate {
         }
         EventTapEngine.shared.onMutedContextChanged = { [weak self] isMuted in
             self?.expansionAnnouncer.announceMutedContextChanged(isMuted: isMuted)
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.isFrontmostAppMuted = isMuted
+                self.refreshMuteFrontmostMenuItem()
+                self.refreshStatusItemUI()
+            }
         }
         TextInjectionPipeline.shared.onUndoCompleted = { [weak self] succeeded in
             self?.expansionAnnouncer.announceUndoCompleted(succeeded: succeeded)
@@ -166,6 +172,12 @@ extension AppDelegate {
         }
         hotkeyManager.onPauseResumeSpeech = { [weak self] in
             self?.togglePauseSpeaking(nil)
+        }
+        hotkeyManager.onToggleExpansion = { [weak self] in
+            self?.toggleEngine(nil)
+        }
+        hotkeyManager.onToggleMuteFrontmostApp = { [weak self] in
+            self?.muteFrontmostApp(nil)
         }
         hotkeyManager.onVoiceDictationReleased = {
             VoiceDictationController.shared.handleCarbonVoiceHotkeyReleased()
@@ -252,11 +264,26 @@ extension AppDelegate {
             speechController.stop()
             return
         }
+        guard speechController.isSpeechSynthesisEnabled else {
+            presentSpeechDisabledToast()
+            return
+        }
         let generation = speechSelectionGeneration
         speakSelectionReader { [weak self] outcome in
             guard let self, self.speechSelectionGeneration == generation else { return }
+            guard self.speechController.isSpeechSynthesisEnabled else {
+                self.presentSpeechDisabledToast()
+                return
+            }
             self.handleSpeakSelectionOutcome(outcome)
         }
+    }
+
+    func presentSpeechDisabledToast() {
+        speakSelectionToastPresenter(
+            loc.s(SpeechSynthesisFailure.disabled.localizationKey),
+            "exclamationmark.triangle.fill"
+        )
     }
 
     func handleSpeakSelectionOutcome(_ outcome: SelectionReader.Outcome) {

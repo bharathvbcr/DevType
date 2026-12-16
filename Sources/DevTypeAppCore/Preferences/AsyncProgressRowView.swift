@@ -56,10 +56,11 @@ final class AsyncProgressRowView: PreferenceRowView {
             family: .monospacedDigit,
             color: DevTypeTheme.textSecondary
         )
-        self.cancelButton = NSButton(
+        self.cancelButton = DevTypeTheme.makeButton(
             title: loc.s("common.cancel"),
             target: nil,
-            action: nil
+            action: nil,
+            style: .caption2
         )
         self.captionLabel = DevTypeTheme.makeLabel(
             caption ?? "",

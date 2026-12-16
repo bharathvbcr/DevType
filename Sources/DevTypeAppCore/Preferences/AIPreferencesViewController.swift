@@ -62,12 +62,12 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
     private let lappiAskSwitch = NSSwitch()
     private let lappiRecordSwitch = NSSwitch()
     private var providerPill: PillBadgeView?
-    private let providerPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let providerPopup = DevTypeTheme.makePopUpButton()
     private let localLLMConfigContainer = NSStackView()
     private let localLLMEndpointField = NSTextField()
     private var localLLMScanButton: CapsuleButton?
     private var localLLMStatusPill: PillBadgeView?
-    private let localLLMModelPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let localLLMModelPopup = DevTypeTheme.makePopUpButton()
     private let localLLMModelField = NSTextField()
     private var localModelScanRefresh = EndpointBoundRefreshLifecycle()
     private var localModelScanTask: Task<Void, Never>?
@@ -79,7 +79,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         color: DevTypeTheme.textSecondary,
         wrapping: true
     )
-    private let idleUnloadPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let idleUnloadPopup = DevTypeTheme.makePopUpButton()
     private let embeddedSectionStack = NSStackView()
     private var modelStatusLabels: [String: NSTextField] = [:]
     private var modelProgressBars: [String: NSProgressIndicator] = [:]
@@ -93,9 +93,11 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         color: DevTypeTheme.textPrimary,
         wrapping: true
     )
-    private var outputModesDisclosureButton: CapsuleButton?
+    var outputModesDisclosureButton: AccessibleDisclosureButton?
     private let outputModesListContainer = PreferenceRowView()
-    private(set) var isOutputModesExpanded = false
+    var isOutputModesExpanded: Bool {
+        outputModesDisclosureButton?.isExpanded ?? false
+    }
     let allowlistEditor: AppListEditorView
 
     var aiAllowlistField: NSTextField { allowlistEditor.bundleIDField }
@@ -370,12 +372,11 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         outputModesSummaryLabel.translatesAutoresizingMaskIntoConstraints = false
         outputModesSummaryLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        let disclosureButton = CapsuleButton(
-            title: loc.s("prefs.ai.outputModes.showAll"),
-            symbol: "chevron.right",
-            style: .secondary,
-            target: self,
-            action: #selector(toggleOutputModesExpanded)
+        let disclosureButton = AccessibleDisclosureButton(
+            collapsedTitle: loc.s("prefs.ai.outputModes.showAll"),
+            expandedTitle: loc.s("prefs.ai.outputModes.hideAll"),
+            targetContainer: outputModesListContainer,
+            isExpanded: false
         )
         outputModesDisclosureButton = disclosureButton
 
@@ -410,7 +411,6 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         ])
 
         outputModesListContainer.translatesAutoresizingMaskIntoConstraints = false
-        outputModesListContainer.isHidden = !isOutputModesExpanded
 
         let groupedStack = NSStackView()
         groupedStack.orientation = .vertical
@@ -440,7 +440,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
             groupedStack.addArrangedSubview(sectionHeader)
 
             for kind in AITransformKind.builtInPalette where Self.outputModeCategory(for: kind) == category {
-                let popup = NSPopUpButton(frame: .zero, pullsDown: false)
+                let popup = DevTypeTheme.makePopUpButton()
                 popup.translatesAutoresizingMaskIntoConstraints = false
                 popup.removeAllItems()
                 popup.addItem(withTitle: loc.s("prefs.ai.output.direct"))
@@ -594,15 +594,6 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         }
     }
 
-    @objc private func toggleOutputModesExpanded() {
-        isOutputModesExpanded.toggle()
-        outputModesListContainer.isHidden = !isOutputModesExpanded
-        outputModesDisclosureButton?.title = loc.s(
-            isOutputModesExpanded ? "prefs.ai.outputModes.hideAll" : "prefs.ai.outputModes.showAll"
-        )
-        outputModesDisclosureButton?.setSymbol(isOutputModesExpanded ? "chevron.down" : "chevron.right")
-    }
-
     @objc private func aiEnabledChanged() {
         AIPreferences.isEnabled = aiEnabledSwitch.state == .on
         reload()
@@ -738,8 +729,6 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
         let progressBar = NSProgressIndicator()
         progressBar.style = .bar
         progressBar.isIndeterminate = false
-        progressBar.minValue = 0
-        progressBar.maxValue = 1
         progressBar.isHidden = true
         progressBar.translatesAutoresizingMaskIntoConstraints = false
         modelProgressBars[model.id] = progressBar
@@ -826,7 +815,7 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
                 statusLabel?.stringValue = loc.s("prefs.ai.models.status.downloading", percent)
                 statusLabel?.textColor = DevTypeTheme.accent
                 progressBar?.isIndeterminate = false
-                progressBar?.doubleValue = progress
+                progressBar?.doubleValue = progress * 100
                 progressBar?.isHidden = false
                 primaryButton?.isHidden = false
                 primaryButton?.title = loc.s("prefs.ai.models.action.cancel")
@@ -1124,24 +1113,32 @@ final class AIPreferencesViewController: PreferencesPaneViewController, NSTextFi
                           request,
                           currentEndpoint: VoicePreferences.localLLMEndpoint
                       ) else { return }
-                self.localModelScanTask = nil
-                self.localLLMScanButton?.isEnabled = true
-                self.localLLMScanButton?.title = self.loc.s("prefs.voice.cleanupModels.scan")
-                if discovered.isEmpty {
-                    self.localLLMStatusPill?.update(
-                        text: self.loc.s("prefs.voice.cleanupModels.none"),
-                        tint: DevTypeTheme.statusOrange
-                    )
-                } else {
-                    self.localLLMStatusPill?.update(
-                        text: self.loc.s("prefs.voice.cleanupModels.found", discovered.count),
-                        tint: DevTypeTheme.statusGreen
-                    )
-                }
-                self.refreshLocalLLMModelsPopup(additionalDiscoveredModels: discovered)
-                self.refreshLiveAvailability()
+                self.applyLocalModelScanResult(discovered)
             }
         }
+    }
+
+    func applyLocalModelScanResult(_ discovered: [String]) {
+        localModelScanTask = nil
+        localLLMScanButton?.isEnabled = true
+        localLLMScanButton?.title = loc.s("prefs.voice.cleanupModels.scan")
+        let statusMessage: String
+        if discovered.isEmpty {
+            statusMessage = loc.s("prefs.voice.cleanupModels.none")
+            localLLMStatusPill?.update(
+                text: statusMessage,
+                tint: DevTypeTheme.statusOrange
+            )
+        } else {
+            statusMessage = loc.s("prefs.voice.cleanupModels.found", discovered.count)
+            localLLMStatusPill?.update(
+                text: statusMessage,
+                tint: DevTypeTheme.statusGreen
+            )
+        }
+        statusAnnouncer.announce(statusMessage, priority: .medium, deduplicate: false)
+        refreshLocalLLMModelsPopup(additionalDiscoveredModels: discovered)
+        refreshLiveAvailability()
     }
 
     private func invalidateLocalModelScan(resetPresentation: Bool) {

@@ -43,6 +43,50 @@ final class ExpansionLifecycleBridgeTests: XCTestCase {
         XCTAssertFalse(ranSynchronously)
     }
 
+    func testInjectOutcomeMapsPipelineFailuresAndSkipsPostedUnverified() {
+        XCTAssertEqual(
+            PermissionCoordinator.InjectOutcome.refused("target mismatch").expansionRefusalReason,
+            .pipelineRefused
+        )
+        XCTAssertEqual(
+            PermissionCoordinator.InjectOutcome.failedSilent.expansionRefusalReason,
+            .pipelineFailedSilent
+        )
+        XCTAssertNil(PermissionCoordinator.InjectOutcome.succeeded.expansionRefusalReason)
+        XCTAssertNil(PermissionCoordinator.InjectOutcome.degradedAXOnly.expansionRefusalReason)
+        XCTAssertNil(PermissionCoordinator.InjectOutcome.postedUnverified.expansionRefusalReason)
+    }
+
+    func testHandlePipelineInjectOutcomeRoutesSuccessAndFailuresAndIgnoresPostedUnverified() {
+        let engine = EventTapEngine()
+        let snippet = SnippetModel(title: "Greeting", triggerKeyword: ";hi", replacementText: "Hello")
+
+        var succeededCount = 0
+        var refusedReasons: [ExpansionRefusalReason] = []
+        let allReceived = expectation(description: "pipeline outcomes dispatched on main")
+        allReceived.expectedFulfillmentCount = 4
+
+        engine.onExpansionSucceeded = { delivered in
+            XCTAssertEqual(delivered.id, snippet.id)
+            succeededCount += 1
+            allReceived.fulfill()
+        }
+        engine.onExpansionRefused = { reason in
+            refusedReasons.append(reason)
+            allReceived.fulfill()
+        }
+
+        engine.handlePipelineInjectOutcome(.succeeded, snippet: snippet)
+        engine.handlePipelineInjectOutcome(.degradedAXOnly, snippet: snippet)
+        engine.handlePipelineInjectOutcome(.postedUnverified, snippet: snippet)
+        engine.handlePipelineInjectOutcome(.refused("target changed"), snippet: snippet)
+        engine.handlePipelineInjectOutcome(.failedSilent, snippet: snippet)
+
+        wait(for: [allReceived], timeout: 2.0)
+        XCTAssertEqual(succeededCount, 2)
+        XCTAssertEqual(refusedReasons, [.pipelineRefused, .pipelineFailedSilent])
+    }
+
     // MARK: - Edge-triggered muted context transitions
 
     func testOnMutedContextChangedIsEdgeTriggeredAcrossAppSwitchesAndMuteListEdits() {
