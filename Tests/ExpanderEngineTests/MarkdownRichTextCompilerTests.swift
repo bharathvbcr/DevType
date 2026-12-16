@@ -137,6 +137,56 @@ final class MarkdownRichTextCompilerTests: XCTestCase {
         XCTAssertTrue(compiled.plainText.contains("[not link](https://evil.test)"))
     }
 
+    /// A substituted `|` cannot split a GFM table cell, and a substituted value starting a line
+    /// cannot open a heading, quote or list.
+    func testEscapedMacroLiteralsGuardTablePipesAndLineStartBlockPrefixes() throws {
+        let pipeExpanded = MacroRenderer.expand(
+            content: "| Key | Value |\n| --- | --- |\n| note | {{clipboard}} |",
+            clipboardText: "left | right"
+        )
+        let pipeCompiled = MarkdownRichTextCompiler.compile(
+            pipeExpanded.text,
+            literalRanges: pipeExpanded.literalRanges
+        )
+        let pipeHTML = try XCTUnwrap(String(bytes: pipeCompiled.html, encoding: .utf8))
+        XCTAssertTrue(pipeHTML.contains("<td>left | right</td>"), pipeHTML)
+        XCTAssertEqual(pipeCompiled.plainText, "Key\tValue\nnote\tleft | right")
+
+        let prefixExpanded = MacroRenderer.expand(
+            content: "{{clipboard}}",
+            clipboardText: "# Not Heading\n> Not Quote\n- Not List\n1. Not Ordered"
+        )
+        let prefixCompiled = MarkdownRichTextCompiler.compile(
+            prefixExpanded.text,
+            literalRanges: prefixExpanded.literalRanges
+        )
+        let prefixHTML = try XCTUnwrap(String(bytes: prefixCompiled.html, encoding: .utf8))
+        XCTAssertFalse(prefixHTML.contains("<h1>"), prefixHTML)
+        XCTAssertFalse(prefixHTML.contains("<blockquote>"), prefixHTML)
+        XCTAssertFalse(prefixHTML.contains("<ul>"), prefixHTML)
+        XCTAssertFalse(prefixHTML.contains("<ol>"), prefixHTML)
+        XCTAssertTrue(prefixCompiled.plainText.contains("# Not Heading"))
+        XCTAssertTrue(prefixCompiled.plainText.contains("> Not Quote"))
+        XCTAssertTrue(prefixCompiled.plainText.contains("- Not List"))
+        XCTAssertTrue(prefixCompiled.plainText.contains("1. Not Ordered"))
+    }
+
+    func testEscapedMacroLiteralsCannotOpenAngleAutolinksOrInlineHTML() throws {
+        let expanded = MacroRenderer.expand(
+            content: "See {{clipboard}} now",
+            clipboardText: "<https://evil.example/x> and <b>bold</b>"
+        )
+        let compiled = MarkdownRichTextCompiler.compile(expanded.text, literalRanges: expanded.literalRanges)
+        let html = try XCTUnwrap(String(bytes: compiled.html, encoding: .utf8))
+        XCTAssertFalse(html.contains("<a "), html)
+        XCTAssertFalse(html.contains("<b>"), html)
+        XCTAssertEqual(compiled.plainText, "See <https://evil.example/x> and <b>bold</b> now")
+        XCTAssertEqual(
+            MarkdownRichTextCompiler.escapeMarkdownString("a|b<c"),
+            "a\\|b\\<c"
+        )
+    }
+
     /// A bare URL or `www.` host in a substituted value is not autolinked, while the same
     /// value used as an authored link's destination keeps its exact characters.
     func testLiteralURLsAreNotAutolinkedButAuthoredLinkDestinationsSurvive() throws {

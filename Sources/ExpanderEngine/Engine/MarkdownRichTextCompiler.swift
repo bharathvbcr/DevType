@@ -87,8 +87,10 @@ public enum MarkdownRichTextCompiler {
     /// Markdown metacharacters escaped inside substituted macro values so fill-ins, clipboard
     /// contents, or generated values containing asterisks/brackets cannot break surrounding
     /// template formatting.
+    /// `|` keeps a substituted value from splitting GFM table cells, and `<` keeps it from
+    /// opening an `<autolink>` or inline HTML under cmark-gfm.
     private static let escapableCharacters: Set<Character> = [
-        "\\", "*", "_", "`", "[", "]", "(", ")", "~"
+        "\\", "*", "_", "`", "[", "]", "(", ")", "~", "|", "<"
     ]
 
     /// Escapes Markdown metacharacters within `literalRanges` (UTF-16 ranges in `text`).
@@ -106,6 +108,7 @@ public enum MarkdownRichTextCompiler {
             return (text, .identity(length: totalLength))
         }
         let ns = text as NSString
+        let allUnits = Array(text.utf16)
         let clamped = literalRanges
             .compactMap { range -> NSRange? in
                 guard range.location >= 0, range.length > 0, range.location < totalLength else {
@@ -150,7 +153,10 @@ public enum MarkdownRichTextCompiler {
             var rawOffset = range.location
             for (index, ch) in chars.enumerated() {
                 let chUTF16Len = ch.utf16.count
-                if escapableCharacters.contains(ch) || startsAutolink(chars, at: index) {
+                let shouldEscape = escapableCharacters.contains(ch)
+                    || startsAutolink(chars, at: index)
+                    || isLineStartBlockPrefix(ch, atUTF16Offset: rawOffset, in: allUnits)
+                if shouldEscape {
                     mapping[rawOffset] = outUTF16
                     output.append("\\")
                     outUTF16 += 1
@@ -205,6 +211,40 @@ public enum MarkdownRichTextCompiler {
             let prefix = String(chars[(index - 3)..<index]).lowercased()
             let boundary = index == 3 || !(chars[index - 4].isLetter || chars[index - 4].isNumber)
             return prefix == "www" && boundary
+        default:
+            return false
+        }
+    }
+
+    /// Returns `true` when `ch` at `utf16Offset` in `allUnits` would trigger a Markdown block-level
+    /// construct at the start of a line (ATX heading `#`, blockquote `>`, list/thematic-break
+    /// `-`/`+`, setext heading `=`, or ordered-list marker `1.`).
+    private static func isLineStartBlockPrefix(
+        _ ch: Character,
+        atUTF16Offset utf16Offset: Int,
+        in allUnits: [UInt16]
+    ) -> Bool {
+        switch ch {
+        case "#", ">", "-", "+", "=":
+            var pos = utf16Offset
+            while pos > 0, allUnits[pos - 1] == 0x0020 || allUnits[pos - 1] == 0x0009 {
+                pos -= 1
+            }
+            return pos == 0 || allUnits[pos - 1] == 0x000A || allUnits[pos - 1] == 0x000D
+
+        case ".":
+            var pos = utf16Offset
+            var digitCount = 0
+            while pos > 0, allUnits[pos - 1] >= 0x0030, allUnits[pos - 1] <= 0x0039 {
+                pos -= 1
+                digitCount += 1
+            }
+            guard digitCount >= 1, digitCount <= 9 else { return false }
+            while pos > 0, allUnits[pos - 1] == 0x0020 || allUnits[pos - 1] == 0x0009 {
+                pos -= 1
+            }
+            return pos == 0 || allUnits[pos - 1] == 0x000A || allUnits[pos - 1] == 0x000D
+
         default:
             return false
         }
