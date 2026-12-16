@@ -18,6 +18,10 @@ final class SecretVaultOperationCoordinator {
         case exportVault
         case restoreVault
         case resetVault
+        case enableSyncVault
+        case unlockSyncVault
+        case syncVaultNow
+        case disableSyncVault
     }
 
     struct AccessibilityStatus: Equatable {
@@ -74,6 +78,30 @@ final class SecretVaultOperationCoordinator {
                     announcementKey: "secrets.vault.busy.authorizingReset",
                     priority: .medium
                 )
+            case .authorizing(.enableSyncVault):
+                return AccessibilityStatus(
+                    spinnerLabelKey: "secrets.vault.busy.authorizingSyncEnable",
+                    announcementKey: "secrets.vault.busy.authorizingSyncEnable",
+                    priority: .medium
+                )
+            case .authorizing(.unlockSyncVault):
+                return AccessibilityStatus(
+                    spinnerLabelKey: "secrets.vault.busy.authorizingSyncUnlock",
+                    announcementKey: "secrets.vault.busy.authorizingSyncUnlock",
+                    priority: .medium
+                )
+            case .authorizing(.syncVaultNow):
+                return AccessibilityStatus(
+                    spinnerLabelKey: "secrets.vault.busy.authorizingSyncNow",
+                    announcementKey: "secrets.vault.busy.authorizingSyncNow",
+                    priority: .medium
+                )
+            case .authorizing(.disableSyncVault):
+                return AccessibilityStatus(
+                    spinnerLabelKey: "secrets.vault.busy.authorizingSyncDisable",
+                    announcementKey: "secrets.vault.busy.authorizingSyncDisable",
+                    priority: .medium
+                )
             case .running(.toggleBiometry):
                 return AccessibilityStatus(
                     spinnerLabelKey: "secrets.vault.busy.updatingBiometry",
@@ -96,6 +124,30 @@ final class SecretVaultOperationCoordinator {
                 return AccessibilityStatus(
                     spinnerLabelKey: "secrets.vault.busy.resetting",
                     announcementKey: "secrets.vault.busy.resetting",
+                    priority: .medium
+                )
+            case .running(.enableSyncVault):
+                return AccessibilityStatus(
+                    spinnerLabelKey: "secrets.vault.busy.enablingSync",
+                    announcementKey: "secrets.vault.busy.enablingSync",
+                    priority: .medium
+                )
+            case .running(.unlockSyncVault):
+                return AccessibilityStatus(
+                    spinnerLabelKey: "secrets.vault.busy.unlockingSync",
+                    announcementKey: "secrets.vault.busy.unlockingSync",
+                    priority: .medium
+                )
+            case .running(.syncVaultNow):
+                return AccessibilityStatus(
+                    spinnerLabelKey: "secrets.vault.busy.syncingNow",
+                    announcementKey: "secrets.vault.busy.syncingNow",
+                    priority: .medium
+                )
+            case .running(.disableSyncVault):
+                return AccessibilityStatus(
+                    spinnerLabelKey: "secrets.vault.busy.disablingSync",
+                    announcementKey: "secrets.vault.busy.disablingSync",
                     priority: .medium
                 )
             }
@@ -136,6 +188,33 @@ final class SecretVaultOperationCoordinator {
         _ onFinished: @escaping () -> Void
     ) -> Void
 
+    typealias SyncEnableOrUnlockFlowHandler = (
+        _ packageURL: URL,
+        _ window: NSWindow?,
+        _ store: SnippetStore,
+        _ secretStore: SecretStore,
+        _ gate: BiometricGate,
+        _ loc: LocalizationManager,
+        _ onStateChange: @escaping (State) -> Void,
+        _ onFinished: @escaping () -> Void
+    ) -> Void
+
+    typealias SyncNowFlowHandler = (
+        _ packageURL: URL,
+        _ window: NSWindow?,
+        _ store: SnippetStore,
+        _ secretStore: SecretStore,
+        _ loc: LocalizationManager,
+        _ onFinished: @escaping () -> Void
+    ) -> Void
+
+    typealias SyncDisableFlowHandler = (
+        _ packageURL: URL,
+        _ window: NSWindow?,
+        _ loc: LocalizationManager,
+        _ onFinished: @escaping () -> Void
+    ) -> Void
+
     private let store: SnippetStore
     private let secretStore: SecretStore
     let biometricGate: BiometricGate
@@ -148,6 +227,9 @@ final class SecretVaultOperationCoordinator {
     private let exportHandler: ExportFlowHandler
     private let restoreHandler: RestoreFlowHandler
     private let resetHandler: ResetFlowHandler
+    private let syncEnableOrUnlockHandler: SyncEnableOrUnlockFlowHandler
+    private let syncNowHandler: SyncNowFlowHandler
+    private let syncDisableHandler: SyncDisableFlowHandler
 
     var onBiometryUpdated: ((SecretPreferences.BiometryChangeResult) -> Void)?
     var onReload: (() -> Void)?
@@ -223,6 +305,36 @@ final class SecretVaultOperationCoordinator {
                 onReset: onReset,
                 onFinished: onFinished
             )
+        },
+        syncEnableOrUnlockHandler: @escaping SyncEnableOrUnlockFlowHandler = { packageURL, window, store, secretStore, gate, loc, onStateChange, onFinished in
+            SecretSyncVaultFlow.beginEnableOrUnlock(
+                in: packageURL,
+                from: window,
+                store: store,
+                secretStore: secretStore,
+                gate: gate,
+                loc: loc,
+                onStateChange: onStateChange,
+                onCompleted: onFinished
+            )
+        },
+        syncNowHandler: @escaping SyncNowFlowHandler = { packageURL, window, store, secretStore, loc, onFinished in
+            SecretSyncVaultFlow.beginSyncNow(
+                in: packageURL,
+                from: window,
+                store: store,
+                secretStore: secretStore,
+                loc: loc,
+                onCompleted: onFinished
+            )
+        },
+        syncDisableHandler: @escaping SyncDisableFlowHandler = { packageURL, window, loc, onFinished in
+            SecretSyncVaultFlow.beginDisable(
+                in: packageURL,
+                from: window,
+                loc: loc,
+                onCompleted: onFinished
+            )
         }
     ) {
         self.store = store
@@ -237,6 +349,9 @@ final class SecretVaultOperationCoordinator {
         self.exportHandler = exportHandler
         self.restoreHandler = restoreHandler
         self.resetHandler = resetHandler
+        self.syncEnableOrUnlockHandler = syncEnableOrUnlockHandler
+        self.syncNowHandler = syncNowHandler
+        self.syncDisableHandler = syncDisableHandler
     }
 
     static func presentBiometricFailure(
@@ -355,6 +470,80 @@ final class SecretVaultOperationCoordinator {
             },
             { [weak self] in
                 self?.state = .idle
+            }
+        )
+        return true
+    }
+
+    @discardableResult
+    func beginSyncEnableOrUnlock(
+        in packageURL: URL,
+        from window: NSWindow?,
+        completion: (() -> Void)? = nil
+    ) -> Bool {
+        guard state == .idle else { return false }
+        let operation: Operation = SecretSyncVault.hasSyncVault(in: packageURL)
+            ? .unlockSyncVault
+            : .enableSyncVault
+        state = .authorizing(operation)
+        syncEnableOrUnlockHandler(
+            packageURL,
+            window,
+            store,
+            secretStore,
+            biometricGate,
+            loc,
+            { [weak self] nextState in
+                self?.state = nextState
+            },
+            { [weak self] in
+                self?.state = .idle
+                self?.onRefreshSyncStatus?()
+                completion?()
+            }
+        )
+        return true
+    }
+
+    @discardableResult
+    func beginSyncNow(
+        in packageURL: URL,
+        from window: NSWindow?,
+        completion: (() -> Void)? = nil
+    ) -> Bool {
+        guard state == .idle else { return false }
+        state = .running(.syncVaultNow)
+        syncNowHandler(
+            packageURL,
+            window,
+            store,
+            secretStore,
+            loc,
+            { [weak self] in
+                self?.state = .idle
+                self?.onRefreshSyncStatus?()
+                completion?()
+            }
+        )
+        return true
+    }
+
+    @discardableResult
+    func beginSyncDisable(
+        in packageURL: URL,
+        from window: NSWindow?,
+        completion: (() -> Void)? = nil
+    ) -> Bool {
+        guard state == .idle else { return false }
+        state = .running(.disableSyncVault)
+        syncDisableHandler(
+            packageURL,
+            window,
+            loc,
+            { [weak self] in
+                self?.state = .idle
+                self?.onRefreshSyncStatus?()
+                completion?()
             }
         )
         return true

@@ -19,7 +19,9 @@ enum SecretSyncVaultFlow {
         store: SnippetStore = .shared,
         secretStore: SecretStore? = nil,
         gate: BiometricGate = .shared,
+        iterations: Int = SecretSyncVault.defaultIterations,
         loc: LocalizationManager = .shared,
+        onStateChange: ((SecretVaultOperationCoordinator.State) -> Void)? = nil,
         onCompleted: @escaping () -> Void
     ) {
         let resolvedSecretStore = secretStore ?? store.secretStore
@@ -30,47 +32,42 @@ enum SecretSyncVaultFlow {
             case .cancelled:
                 onCompleted()
             case .failed(let reason):
+                onCompleted()
                 DevTypeAlert.warn(
                     title: loc.s("secrets.syncVault.title"),
                     message: reason,
                     window: window
                 )
-                onCompleted()
             case .authorized:
-                if hasExistingVault {
-                    promptExistingPassphrase(window: window, loc: loc) { passphrase in
-                        guard let passphrase else {
-                            onCompleted()
-                            return
-                        }
+                let mode: VaultPassphraseSheetController.Mode = hasExistingVault
+                    ? .unlockExisting
+                    : .createNew(minimumLength: minimumPassphraseLength)
+                let controller = VaultPassphraseSheet.present(
+                    from: window,
+                    mode: mode,
+                    copy: .syncVault,
+                    loc: loc,
+                    onSubmit: { passphrase, sheet in
                         runSyncOperation(
                             packageURL: packageURL,
                             passphrase: passphrase,
-                            isExistingVault: true,
+                            isExistingVault: hasExistingVault,
+                            sheet: sheet,
                             window: window,
                             store: store,
                             secretStore: resolvedSecretStore,
+                            iterations: iterations,
                             loc: loc,
+                            onStateChange: onStateChange,
                             onCompleted: onCompleted
                         )
+                    },
+                    onCancel: {
+                        onCompleted()
                     }
-                } else {
-                    promptNewPassphrase(window: window, loc: loc) { passphrase in
-                        guard let passphrase else {
-                            onCompleted()
-                            return
-                        }
-                        runSyncOperation(
-                            packageURL: packageURL,
-                            passphrase: passphrase,
-                            isExistingVault: false,
-                            window: window,
-                            store: store,
-                            secretStore: resolvedSecretStore,
-                            loc: loc,
-                            onCompleted: onCompleted
-                        )
-                    }
+                )
+                if controller == nil {
+                    onCompleted()
                 }
             }
         }
@@ -137,30 +134,34 @@ enum SecretSyncVaultFlow {
             confirmTitle: loc.s("secrets.syncVault.disable.confirm"),
             destructive: true,
             style: .warning,
-            window: window
-        ) {
-            DispatchQueue.global(qos: .userInitiated).async {
-                let outcome = Result<Void, Error> {
-                    try SecretSyncVault.disableSync(in: packageURL)
-                }
-                DispatchQueue.main.async {
-                    switch outcome {
-                    case .success:
-                        ToastPanel.show(
-                            loc.s("secrets.syncVault.disable.success"),
-                            symbol: "lock.slash"
-                        )
-                    case .failure(let error):
-                        DevTypeAlert.warn(
-                            title: loc.s("secrets.syncVault.title"),
-                            message: errorMessage(for: error, loc: loc),
-                            window: window
-                        )
+            window: window,
+            onCancel: {
+                onCompleted()
+            },
+            onConfirm: {
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let outcome = Result<Void, Error> {
+                        try SecretSyncVault.disableSync(in: packageURL)
                     }
-                    onCompleted()
+                    DispatchQueue.main.async {
+                        switch outcome {
+                        case .success:
+                            ToastPanel.show(
+                                loc.s("secrets.syncVault.disable.success"),
+                                symbol: "lock.slash"
+                            )
+                        case .failure(let error):
+                            DevTypeAlert.warn(
+                                title: loc.s("secrets.syncVault.title"),
+                                message: errorMessage(for: error, loc: loc),
+                                window: window
+                            )
+                        }
+                        onCompleted()
+                    }
                 }
             }
-        }
+        )
     }
 
     // MARK: - Private Helpers
@@ -188,149 +189,84 @@ enum SecretSyncVaultFlow {
         }
     }
 
-    private static func runSyncOperation(
+    /// Runs PBKDF2 key derivation and `SecretSyncVault` sealing/reconciliation off the main
+    /// thread while keeping `sheet` open with an inline spinner. On `authenticationFailed`, shows
+    /// an inline error on `sheet` so the user can retry without repeating biometric authorization.
+    static func runSyncOperation(
         packageURL: URL,
         passphrase: String,
         isExistingVault: Bool,
+        sheet: VaultPassphraseSheetController,
         window: NSWindow?,
         store: SnippetStore,
         secretStore: SecretStore,
-        loc: LocalizationManager,
-        onCompleted: @escaping () -> Void
-    ) {
-        DispatchQueue.global(qos: .userInitiated).async {
-            let outcome = Result<SecretSyncVault.ReconciliationResult, Error> {
-                if isExistingVault {
-                    return try SecretSyncVault.reconcileFromPackage(
-                        at: packageURL,
-                        passphrase: passphrase,
-                        snippetStore: store,
-                        secretStore: secretStore
-                    )
-                }
-                return try SecretSyncVault.enableSync(
-                    in: packageURL,
+        iterations: Int = SecretSyncVault.defaultIterations,
+        loc: LocalizationManager = .shared,
+        onStateChange: ((SecretVaultOperationCoordinator.State) -> Void)? = nil,
+        onCompleted: @escaping () -> Void,
+        perform: @escaping (URL, String, Bool, SnippetStore, SecretStore, Int) throws -> SecretSyncVault.ReconciliationResult = { packageURL, passphrase, isExistingVault, store, secretStore, iterations in
+            if isExistingVault {
+                return try SecretSyncVault.reconcileFromPackage(
+                    at: packageURL,
                     passphrase: passphrase,
                     snippetStore: store,
-                    secretStore: secretStore
+                    secretStore: secretStore,
+                    iterations: iterations
                 )
+            }
+            return try SecretSyncVault.enableSync(
+                in: packageURL,
+                passphrase: passphrase,
+                snippetStore: store,
+                secretStore: secretStore,
+                iterations: iterations
+            )
+        }
+    ) {
+        let operation: SecretVaultOperationCoordinator.Operation = isExistingVault
+            ? .unlockSyncVault
+            : .enableSyncVault
+        onStateChange?(.running(operation))
+        let busyStatusKey = isExistingVault
+            ? "secrets.vault.busy.unlockingSync"
+            : "secrets.vault.busy.enablingSync"
+        sheet.setBusy(true, statusMessage: loc.s(busyStatusKey))
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            let outcome = Result<SecretSyncVault.ReconciliationResult, Error> {
+                try perform(packageURL, passphrase, isExistingVault, store, secretStore, iterations)
             }
             DispatchQueue.main.async {
+                // If the user closed this sheet while KDF work was in flight, its close already
+                // invoked `onCompleted`. Guarding here avoids dismissing a newer sheet or firing
+                // completion twice.
+                guard VaultPassphraseSheet.isPresenting(sheet) else { return }
                 switch outcome {
-                case .success(let result):
-                    let message = isExistingVault
-                        ? loc.s("secrets.syncVault.unlocked.toast", "\(result.totalRecords)")
-                        : loc.s("secrets.syncVault.enabled.toast", "\(result.totalRecords)")
-                    ToastPanel.show(message, symbol: "lock.shield.fill")
-                case .failure(let error):
-                    DevTypeAlert.warn(
-                        title: loc.s("secrets.syncVault.title"),
-                        message: errorMessage(for: error, loc: loc),
-                        window: window
+                case .failure(SecretSyncVault.SyncError.authenticationFailed):
+                    sheet.showInlineError(
+                        errorMessage(for: SecretSyncVault.SyncError.authenticationFailed, loc: loc)
                     )
+                case .failure(let error):
+                    sheet.setBusy(false)
+                    VaultPassphraseSheet.dismiss {
+                        onCompleted()
+                        DevTypeAlert.warn(
+                            title: loc.s("secrets.syncVault.title"),
+                            message: errorMessage(for: error, loc: loc),
+                            window: window
+                        )
+                    }
+                case .success(let result):
+                    sheet.setBusy(false)
+                    VaultPassphraseSheet.dismiss {
+                        onCompleted()
+                        let message = isExistingVault
+                            ? loc.s("secrets.syncVault.unlocked.toast", "\(result.totalRecords)")
+                            : loc.s("secrets.syncVault.enabled.toast", "\(result.totalRecords)")
+                        ToastPanel.show(message, symbol: "lock.shield.fill")
+                    }
                 }
-                onCompleted()
             }
-        }
-    }
-
-    private static func promptNewPassphrase(
-        window: NSWindow?,
-        loc: LocalizationManager,
-        completion: @escaping (String?) -> Void
-    ) {
-        let alert = NSAlert()
-        alert.alertStyle = .informational
-        alert.messageText = loc.s("secrets.syncVault.passphrase.new.title")
-        alert.informativeText = loc.s("secrets.syncVault.passphrase.new.message", "\(minimumPassphraseLength)")
-        alert.addButton(withTitle: loc.s("secrets.vault.passphrase.continue"))
-        alert.addButton(withTitle: loc.s("common.cancel"))
-
-        let firstField = NSSecureTextField(frame: NSRect(x: 0, y: 34, width: 280, height: 24))
-        firstField.placeholderString = loc.s("secrets.vault.passphrase.placeholder")
-        firstField.setAccessibilityLabel(loc.s("secrets.vault.passphrase.placeholder"))
-
-        let confirmField = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
-        confirmField.placeholderString = loc.s("secrets.vault.passphrase.confirmPlaceholder")
-        confirmField.setAccessibilityLabel(loc.s("secrets.vault.passphrase.confirmPlaceholder"))
-
-        let accessory = NSView(frame: NSRect(x: 0, y: 0, width: 280, height: 64))
-        accessory.addSubview(firstField)
-        accessory.addSubview(confirmField)
-        alert.accessoryView = accessory
-        alert.window.initialFirstResponder = firstField
-
-        let handleResponse: (NSApplication.ModalResponse) -> Void = { response in
-            let first = firstField.stringValue
-            let second = confirmField.stringValue
-            firstField.stringValue = ""
-            confirmField.stringValue = ""
-            guard response == .alertFirstButtonReturn else {
-                completion(nil)
-                return
-            }
-            guard first.count >= minimumPassphraseLength else {
-                DevTypeAlert.warn(
-                    title: loc.s("secrets.syncVault.title"),
-                    message: loc.s("secrets.vault.passphrase.tooShort", "\(minimumPassphraseLength)"),
-                    window: window
-                )
-                completion(nil)
-                return
-            }
-            guard first == second else {
-                DevTypeAlert.warn(
-                    title: loc.s("secrets.syncVault.title"),
-                    message: loc.s("secrets.vault.passphrase.mismatch"),
-                    window: window
-                )
-                completion(nil)
-                return
-            }
-            completion(first)
-        }
-
-        if let window {
-            alert.beginSheetModal(for: window, completionHandler: handleResponse)
-        } else {
-            NSApp.activate(ignoringOtherApps: true)
-            handleResponse(alert.runModal())
-        }
-    }
-
-    private static func promptExistingPassphrase(
-        window: NSWindow?,
-        loc: LocalizationManager,
-        completion: @escaping (String?) -> Void
-    ) {
-        let alert = NSAlert()
-        alert.alertStyle = .informational
-        alert.messageText = loc.s("secrets.syncVault.passphrase.unlock.title")
-        alert.informativeText = loc.s("secrets.syncVault.passphrase.unlock.message")
-        alert.addButton(withTitle: loc.s("secrets.vault.passphrase.unlock"))
-        alert.addButton(withTitle: loc.s("common.cancel"))
-
-        let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
-        field.placeholderString = loc.s("secrets.vault.passphrase.placeholder")
-        field.setAccessibilityLabel(loc.s("secrets.vault.passphrase.placeholder"))
-        alert.accessoryView = field
-        alert.window.initialFirstResponder = field
-
-        let handleResponse: (NSApplication.ModalResponse) -> Void = { response in
-            let passphrase = field.stringValue
-            field.stringValue = ""
-            guard response == .alertFirstButtonReturn, !passphrase.isEmpty else {
-                completion(nil)
-                return
-            }
-            completion(passphrase)
-        }
-
-        if let window {
-            alert.beginSheetModal(for: window, completionHandler: handleResponse)
-        } else {
-            NSApp.activate(ignoringOtherApps: true)
-            handleResponse(alert.runModal())
         }
     }
 
