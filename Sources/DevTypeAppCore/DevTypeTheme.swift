@@ -94,7 +94,7 @@ enum DevTypeTheme {
             if appearance.dtIsHighContrast {
                 return catalog ?? (dark ? variants.highContrastDark : variants.highContrastLight)
             }
-            if ThemeEngine.currentSnapshot.increaseContrast {
+            if ThemeEngine.currentSnapshot.increaseContrast || DevTypeAccessibility.increaseContrast {
                 return dark ? variants.highContrastDark : variants.highContrastLight
             }
             return catalog ?? (dark ? variants.dark : variants.light)
@@ -174,6 +174,12 @@ enum DevTypeTheme {
     /// Blue used for the Secure Input state (was inlined in AppDelegate).
     static let statusBlue = catalogColor("statusBlue")
     static let statusPurple = catalogColor("statusPurple")
+
+    /// WCAG-verified foreground and tinted background tokens for word-level AI diffs.
+    static let diffDeleteForeground = catalogColor("diffDeleteForeground")
+    static let diffDeleteBackground = catalogColor("diffDeleteBackground")
+    static let diffInsertForeground = catalogColor("diffInsertForeground")
+    static let diffInsertBackground = catalogColor("diffInsertBackground")
 
     /// Accent-tinted surface and border tokens for `StarterTriggerChipButton`.
     static let starterChipSelectedFill = catalogColor("starterChipSelectedFill")

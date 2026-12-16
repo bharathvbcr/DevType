@@ -304,6 +304,7 @@ enum AITransformFlow {
         let refuse: (String) -> Void = { message in
             softAlert(title: loc.s("ai.alert.failed.title"), message: message, loc: loc)
             sourceApp?.activate()
+            onCancel?()
         }
 
         guard let rawInstructions = picked.customInstructions else {
@@ -349,10 +350,12 @@ enum AITransformFlow {
                 title: fillTitle,
                 fields: fields,
                 loc: loc,
+                aboveWindow: aboveWindow,
                 preview: preview
             ) { values in
                 guard let values else {
                     sourceApp?.activate()
+                    onCancel?()
                     return
                 }
                 switch AIPromptTemplateRenderer.resolve(
