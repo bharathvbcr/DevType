@@ -380,18 +380,19 @@ final class RTFDRichTextTests: XCTestCase {
             (.string, Data("hi".utf8))
         ]
 
-        let rtfdRestore = PasteboardBroker.effectiveRestoreDelay(for: rtfdRepresentations, baseDelay: 0.35)
-        let textRestore = PasteboardBroker.effectiveRestoreDelay(for: textOnlyRepresentations, baseDelay: 0.35)
+        // Base values below the image floors, so the image-aware floors are what is measured.
+        let rtfdRestore = PasteboardBroker.effectiveRestoreDelay(for: rtfdRepresentations, baseDelay: 0.05)
+        let textRestore = PasteboardBroker.effectiveRestoreDelay(for: textOnlyRepresentations, baseDelay: 0.05)
         XCTAssertGreaterThan(rtfdRestore, textRestore)
         XCTAssertGreaterThan(
             PasteboardBroker.effectiveHoldTimeout(
                 for: rtfdRepresentations,
-                baseHoldTimeout: 0.5,
+                baseHoldTimeout: 0.05,
                 restoreDelay: rtfdRestore
             ),
             PasteboardBroker.effectiveHoldTimeout(
                 for: textOnlyRepresentations,
-                baseHoldTimeout: 0.5,
+                baseHoldTimeout: 0.05,
                 restoreDelay: textRestore
             )
         )
