@@ -86,6 +86,30 @@ public enum InjectTiming {
     /// Gap between Command-down / V / Command-up. Was two `usleep(15_000)` calls — 30 ms of hard
     /// main-thread block per paste. `HIDKeyPoster.postCmdVKeyEventsAsync` schedules instead.
     public static let cmdVModifierGap: TimeInterval = 0.015
+    /// Default focus-settle delay after focus-moving inline keys (Tab, Shift-Tab, Return, Escape)
+    /// so the target app finishes switching focus before the next text segment injects.
+    public static let inlineKeyFocusSettleDelay: TimeInterval = 0.06
+    /// UserDefaults key for tuning the focus-settle delay after focus-moving inline keys (seconds).
+    public static let inlineKeyFocusSettleDefaultsKey = "DevTypeInlineKeyFocusSettleSeconds"
+    public static let inlineKeyFocusSettleFloor: TimeInterval = 0.0
+    public static let inlineKeyFocusSettleCeiling: TimeInterval = 0.5
+    /// Short settle delay after non-focus-moving inline keys (arrows, backspace, delete).
+    public static let inlineKeyPostDelay: TimeInterval = 0.015
+
+    public static func clampedInlineKeyFocusSettle(_ raw: Double) -> TimeInterval {
+        guard raw.isFinite, raw >= 0 else { return inlineKeyFocusSettleDelay }
+        return min(inlineKeyFocusSettleCeiling, max(inlineKeyFocusSettleFloor, raw))
+    }
+
+    public static var effectiveInlineKeyFocusSettle: TimeInterval {
+        guard UserDefaults.standard.object(forKey: inlineKeyFocusSettleDefaultsKey) != nil else {
+            return inlineKeyFocusSettleDelay
+        }
+        return clampedInlineKeyFocusSettle(
+            UserDefaults.standard.double(forKey: inlineKeyFocusSettleDefaultsKey)
+        )
+    }
+
     public static let backspacePerKeyDelay: TimeInterval = 0.002
     public static let backspaceTrailingDelay: TimeInterval = 0.01
     public static let arrowPerKeyDelay: TimeInterval = 0.0015

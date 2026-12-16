@@ -72,15 +72,14 @@ final class MatchDropAbortTests: TapEventTestCase {
         XCTAssertEqual(engine.matchDropCounters.lastReason, "renderFailed")
     }
 
-    /// A snippet that rendered but put a `%key:` before its text is refused on purpose; it is
-    /// counted as its own reason so telemetry never reads it as a render failure.
+    /// `MatchDropReason.inlineKeyRefused` is counted in its own telemetry bucket apart from
+    /// `renderFailed` so diagnostics never conflate it with a macro render failure.
     func testAnInlineKeyRefusalIsCountedApartFromRenderFailures() {
-        let armed = InputQuiescenceGuard(armedAt: .greatestFiniteMagnitude)
-        let inline = MacroExpansionResult(
-            text: "JaneDoe", cursorOffset: nil, trailingKeys: ["tab"], fillFields: [],
-            needsFillIn: false, hasInlineKey: true
+        engine.recordMatchDrop(
+            reason: EventTapEngine.MatchDropReason.inlineKeyRefused.rawValue,
+            trigger: ";form",
+            bundleID: "com.apple.Notes"
         )
-        finish(quiescence: armed, resolved: inline)
 
         XCTAssertEqual(engine.matchDropCounters.inlineKeyRefused, 1)
         XCTAssertEqual(engine.matchDropCounters.renderFailed, 0)

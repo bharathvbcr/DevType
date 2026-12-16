@@ -1125,7 +1125,7 @@ public enum MacroParser {
             document.text.count - (document.text as NSString).substring(to: $0).count
         } ?? 0
         return RenderResult(text: document.failure == nil ? document.text : "", cursorOffsetFromEnd: offset,
-                            trailingKeys: prepared.trailingKeys, failure: document.failure,
+                            trailingKeys: document.orderedKeyNames(), failure: document.failure,
                             hasInlineKey: prepared.hasInlineKey)
     }
 
@@ -1143,12 +1143,11 @@ public enum MacroParser {
             return (out, [], false)
         }
         let fieldPlan = fillFieldPlan(in: tokens)
-        var trailingKeys: [String] = []
         var sawKey = false
         var hasInlineKey = false
         var blockStack: [BlockFrame] = []
         var volatileOccurrence = 0
-        // Keep case spans and cursor anchors in the same UTF-16 document through both syntaxes.
+        // Keep case spans, cursor anchors, and key anchors in the same UTF-16 document through both syntaxes.
         var caseStack: [(transform: TextCaseTransform, start: Int)] = []
 
         func closeFrame(_ frame: BlockFrame) {
@@ -1254,7 +1253,7 @@ public enum MacroParser {
             case .selection:
                 out.append(selectedText, literal: true)
             case .key(let k):
-                trailingKeys.append(k)
+                out.key(k)
                 sawKey = true
             case .cursor:
                 out.cursor()
@@ -1318,6 +1317,6 @@ public enum MacroParser {
         // Preserve the existing unbalanced-block convention: transform the remaining body.
         while let open = caseStack.popLast() { out.addCase(open.transform, from: open.start) }
         while let openFrame = blockStack.popLast() { closeFrame(openFrame) }
-        return (out, trailingKeys, hasInlineKey)
+        return (out, out.orderedKeyNames(), hasInlineKey)
     }
 }

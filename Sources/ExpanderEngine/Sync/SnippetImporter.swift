@@ -1603,37 +1603,26 @@ public enum SnippetImporter {
         return (addingKeyMacroDiagnostics(to: parsed.result), parsed.stagedAttachments)
     }
 
-    /// The import-time warning for snippets that DevType will refuse to expand
-    /// (`MacroParser.hasInlineKey(in:)`, the same classifier as the runtime refusal) or whose
-    /// key it cannot press. One owner for every importer; a diagnostic an importer already
-    /// raised for the same snippet is not repeated.
+    /// The import-time warning for snippets whose `%key:` macro names a key or chord that
+    /// DevType cannot press (`!HIDKeyPoster.isSupportedKeyName`). One owner for every importer;
+    /// a diagnostic an importer already raised for the same snippet is not repeated.
     public static func keyMacroDiagnostics(for snippet: SnippetModel, groupName: String) -> [ImportDiagnostic] {
         guard !snippet.isSecret, snippet.replacementText.contains("%key:") else { return [] }
         let tokens = MacroParser.parse(snippet.replacementText)
-        var diagnostics: [ImportDiagnostic] = []
-        if MacroParser.hasInlineKey(in: tokens) {
-            diagnostics.append(ImportDiagnostic(
-                trigger: snippet.triggerKeyword,
-                title: snippet.title,
-                groupName: groupName,
-                severity: .downgraded,
-                reason: .inlineKeyMacro
-            ))
-        }
         let hasUnsupportedKey = tokens.contains { token in
             guard case .key(let keyName) = token else { return false }
-            return HIDKeyPoster.keyCode(forTrailingKeyName: keyName) == nil
+            return !HIDKeyPoster.isSupportedKeyName(keyName)
         }
-        if hasUnsupportedKey {
-            diagnostics.append(ImportDiagnostic(
+        guard hasUnsupportedKey else { return [] }
+        return [
+            ImportDiagnostic(
                 trigger: snippet.triggerKeyword,
                 title: snippet.title,
                 groupName: groupName,
                 severity: .downgraded,
                 reason: .unsupportedKeyMacro
-            ))
-        }
-        return diagnostics
+            )
+        ]
     }
 
     static func addingKeyMacroDiagnostics(to result: ImportResult) -> ImportResult {

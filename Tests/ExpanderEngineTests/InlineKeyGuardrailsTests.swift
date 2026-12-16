@@ -35,7 +35,7 @@ final class InlineKeyGuardrailsTests: XCTestCase {
 
     // MARK: - TEImporter diagnostics
 
-    func testTEImporterFlagsInlineKeyMacroAsDowngraded() throws {
+    func testTEImporterAllowsSupportedInlineKeyMacroWithoutDiagnostics() throws {
         let dir = try makeTempDir("te-inline")
         try writeTEGroup(in: dir, snippets: [
             [
@@ -52,12 +52,9 @@ final class InlineKeyGuardrailsTests: XCTestCase {
 
         let result = try TEImporter.importFolder(dir)
         XCTAssertEqual(result.snippetCount, 1)
-        XCTAssertTrue(result.diagnostics.contains {
-            $0.trigger == ";form"
-                && $0.severity == .downgraded
-                && $0.reason == .inlineKeyMacro
+        XCTAssertFalse(result.diagnostics.contains {
+            $0.reason == .inlineKeyMacro || $0.reason == .unsupportedKeyMacro
         })
-        XCTAssertFalse(result.diagnostics.contains { $0.reason == .unsupportedKeyMacro })
     }
 
     func testTEImporterAllowsTrailingKeysWithoutKeyDiagnostics() throws {
@@ -98,7 +95,7 @@ final class InlineKeyGuardrailsTests: XCTestCase {
             [
                 "uuidString": UUID().uuidString,
                 "abbreviation": ";badkey",
-                "plainText": "Hello%key:f13%",
+                "plainText": "Hello%key:f24custom%",
                 "label": "Unsupported Key",
                 "snippetType": 0,
                 "abbreviationMode": 0,
@@ -107,9 +104,9 @@ final class InlineKeyGuardrailsTests: XCTestCase {
             ],
             [
                 "uuidString": UUID().uuidString,
-                "abbreviation": ";both",
+                "abbreviation": ";chord",
                 "plainText": "Jane%key:cmd+a%Doe",
-                "label": "Inline And Unsupported",
+                "label": "Supported Modifier Chord",
                 "snippetType": 0,
                 "abbreviationMode": 0,
                 "creationDate": Date(),
@@ -126,15 +123,8 @@ final class InlineKeyGuardrailsTests: XCTestCase {
         XCTAssertFalse(result.diagnostics.contains {
             $0.trigger == ";badkey" && $0.reason == .inlineKeyMacro
         })
-        XCTAssertTrue(result.diagnostics.contains {
-            $0.trigger == ";both"
-                && $0.severity == .downgraded
-                && $0.reason == .inlineKeyMacro
-        })
-        XCTAssertTrue(result.diagnostics.contains {
-            $0.trigger == ";both"
-                && $0.severity == .downgraded
-                && $0.reason == .unsupportedKeyMacro
+        XCTAssertFalse(result.diagnostics.contains {
+            $0.trigger == ";chord" && ($0.reason == .inlineKeyMacro || $0.reason == .unsupportedKeyMacro)
         })
     }
 
@@ -217,8 +207,8 @@ final class InlineKeyGuardrailsTests: XCTestCase {
         )
     }
 
-    /// Non-TextExpander sources get the same warning before the user meets a refused expansion.
-    func testEveryImporterFlagsInlineAndUnsupportedKeyMacros() throws {
+    /// Non-TextExpander sources get the same unsupported-key warning while supported inline keys pass cleanly.
+    func testEveryImporterFlagsUnsupportedKeyMacros() throws {
         let dir = try makeTempDir("espanso")
         let yaml = """
         matches:
@@ -235,9 +225,9 @@ final class InlineKeyGuardrailsTests: XCTestCase {
         let plan = try SnippetImporter.prepareImport(from: source)
         XCTAssertEqual(plan.kind, .espanso)
         let byTrigger = Dictionary(grouping: plan.result.diagnostics, by: \.trigger)
-        XCTAssertEqual(byTrigger[":form"]?.map(\.reason), [.inlineKeyMacro])
-        XCTAssertEqual(byTrigger[":form"]?.first?.severity, .downgraded)
+        XCTAssertNil(byTrigger[":form"], "Supported inline keys need no downgrade warning")
         XCTAssertEqual(byTrigger[":odd"]?.map(\.reason), [.unsupportedKeyMacro])
+        XCTAssertEqual(byTrigger[":odd"]?.first?.severity, .downgraded)
         XCTAssertNil(byTrigger[":ok"], "A trailing supported key needs no warning")
     }
 
@@ -246,7 +236,7 @@ final class InlineKeyGuardrailsTests: XCTestCase {
         try writeTEGroup(in: dir, snippets: [[
             "uuidString": UUID().uuidString,
             "abbreviation": ";ff",
-            "plainText": "Jane%key:tab%Doe",
+            "plainText": "Jane%key:hyperspace%Doe",
             "label": "Form",
             "snippetType": 0,
             "abbreviationMode": 0,
@@ -254,7 +244,7 @@ final class InlineKeyGuardrailsTests: XCTestCase {
             "modificationDate": Date()
         ]])
         let plan = try SnippetImporter.prepareImport(from: dir)
-        XCTAssertEqual(plan.result.diagnostics.filter { $0.reason == .inlineKeyMacro }.count, 1)
+        XCTAssertEqual(plan.result.diagnostics.filter { $0.reason == .unsupportedKeyMacro }.count, 1)
     }
 
     func testInlineKeyRefusalMessageIsLocalizedInEveryTable() {
@@ -267,16 +257,15 @@ final class InlineKeyGuardrailsTests: XCTestCase {
         XCTAssertEqual(TextInjectionPipeline.inlineKeyRefusalMessage, LocalizationManager.shared.s(key))
     }
 
-    // MARK: - TextInjectionPipeline refusal before trigger mutation
+    // MARK: - TextInjectionPipeline ordered inline key execution
 
-    func testPipelineRefusesInlineKeySnippetWithoutErasingTriggerOrMutatingClipboard() throws {
+    func testPipelineExpandsInlineKeySnippetSequentiallyAndPreservesClipboard() throws {
         let harness = try InjectionHarness()
         let originalClipboard = "preserve-user-clipboard"
         harness.seedUserClipboard(originalClipboard)
 
         let trigger = ";form"
-        let seededField = "prefix: \(trigger)"
-        harness.seed(seededField)
+        harness.seed("prefix: \(trigger)")
 
         var outcome: PermissionCoordinator.InjectOutcome?
         var finished = false
@@ -289,21 +278,10 @@ final class InlineKeyGuardrailsTests: XCTestCase {
             targetFocus: .resolved(harness.field),
             completion: { outcome = $0; finished = true }
         )
-        harness.pump(in: self, timeout: 10, "inline key refusal to finish") { finished }
+        harness.pump(in: self, timeout: 10, "inline key expansion to finish") { finished }
 
-        // Every pipeline refusal is reported through `InjectRefusalKind.classify`'s sanitized
-        // sentence (never raw prose), so that is what the outcome carries.
-        XCTAssertEqual(outcome, .refused(PermissionCoordinator.sanitizedRefusalReason(
-            TextInjectionPipeline.inlineKeyRefusalMessage,
-            path: InjectRefusalKind.inlineKeyRefusalPath
-        )))
-        XCTAssertEqual(
-            PermissionCoordinator.refusalKind(TextInjectionPipeline.inlineKeyRefusalMessage, path: InjectRefusalKind.inlineKeyRefusalPath),
-            .inlineKeyMacro
-        )
-        XCTAssertEqual(harness.backspaces, 0, "Refused inline-key snippet must not erase the trigger")
-        XCTAssertEqual(harness.chords, 0, "Refused inline-key snippet must not paste")
-        XCTAssertEqual(harness.page.value(of: harness.field), seededField)
+        XCTAssertEqual(outcome?.isConfirmedSuccess, true)
+        XCTAssertEqual(harness.backspaces, trigger.count)
         XCTAssertEqual(harness.board.string(forType: .string), originalClipboard)
     }
 
@@ -334,7 +312,7 @@ final class InlineKeyGuardrailsTests: XCTestCase {
 
     // MARK: - PaletteMacros copy
 
-    func testPaletteKeyTabDoesNotAdvertiseInlineNextFieldTabbing() throws {
+    func testPaletteKeyTabAdvertisesInlineExecution() throws {
         let savedLanguage = UserDefaults.standard.string(forKey: LocalizationManager.deviceKey)
         defer {
             if let savedLanguage {
@@ -346,17 +324,17 @@ final class InlineKeyGuardrailsTests: XCTestCase {
 
         let tabDescriptor = try XCTUnwrap(PaletteMacroTable.all.first { $0.id == "key.tab" })
         XCTAssertEqual(tabDescriptor.token, "%key:tab%")
-        XCTAssertFalse(
+        XCTAssertTrue(
             tabDescriptor.keywords.lowercased().contains("next field"),
-            "Macro Palette must not advertise inline next-field tabbing for %key:tab%"
+            "Macro Palette should advertise inline next-field tabbing for %key:tab%"
         )
 
         let loc = LocalizationManager()
         loc.language = .en
         let detail = tabDescriptor.detail(using: loc).lowercased()
         XCTAssertTrue(
-            detail.contains("trailing") && detail.contains("end"),
-            "Key macro detail should clarify trailing-only execution at the end of a snippet: \(detail)"
+            detail.contains("inline"),
+            "Key macro detail should describe inline execution at this position: \(detail)"
         )
     }
 
@@ -388,8 +366,10 @@ final class InlineKeyGuardrailsTests: XCTestCase {
         XCTAssertEqual(HIDKeyPoster.keyCode(forTrailingKeyName: "LEFT"), CGKeyCode(kVK_LeftArrow))
         XCTAssertEqual(HIDKeyPoster.keyCode(forTrailingKeyName: "BackSpace"), CGKeyCode(kVK_Delete))
 
-        // Unsupported names remain nil
-        XCTAssertNil(HIDKeyPoster.keyCode(forTrailingKeyName: "f13"))
+        // Function keys are supported as single keys; modifier chords and unknown names remain nil
+        // for `keyCode(forTrailingKeyName:)` (chords are parsed via `parseKeySpec`).
+        XCTAssertEqual(HIDKeyPoster.keyCode(forTrailingKeyName: "f13"), CGKeyCode(kVK_F13))
+        XCTAssertNil(HIDKeyPoster.keyCode(forTrailingKeyName: "hyperspace"))
         XCTAssertNil(HIDKeyPoster.keyCode(forTrailingKeyName: "cmd+a"))
         XCTAssertNil(HIDKeyPoster.keyCode(forTrailingKeyName: ""))
     }

@@ -44,6 +44,8 @@ extension TextInjectionPipeline {
         var shellLikeContext: (FocusedElementSource) -> Bool = {
             AXContextChecker.shared.isFrontmostShellLikeContext(focus: $0)
         }
+        var inlineKeyFocusSettleDelay: () -> TimeInterval = { InjectTiming.effectiveInlineKeyFocusSettle }
+        var inlineKeyPostDelay: () -> TimeInterval = { InjectTiming.inlineKeyPostDelay }
 
         func evaluateExpandGate(
             canUseAX: Bool, canPostEvents: Bool, focus: AXContextChecker.FocusQueryResult
