@@ -29,6 +29,9 @@ final class HotkeyManager {
     var onPauseResumeSpeech: (() -> Void)?
     var onToggleExpansion: (() -> Void)?
     var onToggleMuteFrontmostApp: (() -> Void)?
+    var onNewSnippetFromSelection: (() -> Void)?
+    var onNewSnippetFromClipboard: (() -> Void)?
+    var onEditLastExpandedSnippet: (() -> Void)?
     var onVoiceDictationReleased: (() -> Void)?
     var onInsertText: ((String) -> Void)?
     var onOpenURL: ((String) -> Void)?
@@ -67,6 +70,15 @@ final class HotkeyManager {
     /// Persisted in `devtype.hotkey.toggleMuteFrontmostApp`. Unbound (`nil`) by default.
     var toggleMuteFrontmostAppShortcut: DevTypeShortcut? = HotkeyPreferences.toggleMuteFrontmostAppShortcut
 
+    /// Persisted in `devtype.hotkey.newSnippetFromSelection`. Unbound (`nil`) by default.
+    var newSnippetFromSelectionShortcut: DevTypeShortcut? = HotkeyPreferences.newSnippetFromSelectionShortcut
+
+    /// Persisted in `devtype.hotkey.newSnippetFromClipboard`. Unbound (`nil`) by default.
+    var newSnippetFromClipboardShortcut: DevTypeShortcut? = HotkeyPreferences.newSnippetFromClipboardShortcut
+
+    /// Persisted in `devtype.hotkey.editLastExpandedSnippet`. Unbound (`nil`) by default.
+    var editLastExpandedSnippetShortcut: DevTypeShortcut? = HotkeyPreferences.editLastExpandedSnippetShortcut
+
     func registerAll() {
         installHandlerIfNeeded()
         unregisterAll()
@@ -100,6 +112,9 @@ final class HotkeyManager {
         case .pauseResumeSpeech: pauseResumeSpeechShortcut = shortcut
         case .toggleExpansion: toggleExpansionShortcut = shortcut
         case .toggleMuteFrontmostApp: toggleMuteFrontmostAppShortcut = shortcut
+        case .newSnippetFromSelection: newSnippetFromSelectionShortcut = shortcut
+        case .newSnippetFromClipboard: newSnippetFromClipboardShortcut = shortcut
+        case .editLastExpandedSnippet: editLastExpandedSnippetShortcut = shortcut
         }
         builtInRegistrationStatus[kind] = noErr
         registerAll()
@@ -209,6 +224,9 @@ final class HotkeyManager {
         case .pauseResumeSpeech: return pauseResumeSpeechShortcut
         case .toggleExpansion: return toggleExpansionShortcut
         case .toggleMuteFrontmostApp: return toggleMuteFrontmostAppShortcut
+        case .newSnippetFromSelection: return newSnippetFromSelectionShortcut
+        case .newSnippetFromClipboard: return newSnippetFromClipboardShortcut
+        case .editLastExpandedSnippet: return editLastExpandedSnippetShortcut
         }
     }
 
@@ -329,6 +347,9 @@ final class HotkeyManager {
                 case .pauseResumeSpeech: self?.onPauseResumeSpeech?()
                 case .toggleExpansion: self?.onToggleExpansion?()
                 case .toggleMuteFrontmostApp: self?.onToggleMuteFrontmostApp?()
+                case .newSnippetFromSelection: self?.onNewSnippetFromSelection?()
+                case .newSnippetFromClipboard: self?.onNewSnippetFromClipboard?()
+                case .editLastExpandedSnippet: self?.onEditLastExpandedSnippet?()
                 }
             }
             return

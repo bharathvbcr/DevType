@@ -486,6 +486,12 @@
 "prefs.hotkeys.toggleExpansion.hint" = "Globally pause or resume text expansion. Leave unset if you prefer toggling from the menu bar.";
 "prefs.hotkeys.toggleMuteFrontmostApp" = "Mute or Unmute Frontmost App";
 "prefs.hotkeys.toggleMuteFrontmostApp.hint" = "Toggle per-app mute for the active external application. Leave unset if you prefer using the menu bar.";
+"prefs.hotkeys.newSnippetFromSelection" = "New Snippet from Selection";
+"prefs.hotkeys.newSnippetFromSelection.hint" = "Capture the selected text from any app into a new snippet draft. Leave unset if you prefer Services or the AI Action Panel.";
+"prefs.hotkeys.newSnippetFromClipboard" = "New Snippet from Clipboard";
+"prefs.hotkeys.newSnippetFromClipboard.hint" = "Open a new snippet draft prefilled with the current clipboard text. Leave unset if you prefer the Command Palette.";
+"prefs.hotkeys.editLastExpandedSnippet" = "Edit Last Expanded Snippet";
+"prefs.hotkeys.editLastExpandedSnippet.hint" = "Open the editor for the snippet you most recently expanded so you can tweak it immediately. Leave unset if you prefer the Command Palette.";
 
 /* Voice History & Storage */
 "prefs.voice.history.card" = "Dictation History & Storage";

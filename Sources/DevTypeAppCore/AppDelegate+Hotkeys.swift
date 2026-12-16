@@ -179,6 +179,15 @@ extension AppDelegate {
         hotkeyManager.onToggleMuteFrontmostApp = { [weak self] in
             self?.muteFrontmostApp(nil)
         }
+        hotkeyManager.onNewSnippetFromSelection = { [weak self] in
+            self?.captureSnippetFromSelection(nil)
+        }
+        hotkeyManager.onNewSnippetFromClipboard = { [weak self] in
+            self?.captureSnippetFromClipboard(nil)
+        }
+        hotkeyManager.onEditLastExpandedSnippet = { [weak self] in
+            self?.editLastExpandedSnippet(nil)
+        }
         hotkeyManager.onVoiceDictationReleased = {
             VoiceDictationController.shared.handleCarbonVoiceHotkeyReleased()
         }
@@ -254,6 +263,99 @@ extension AppDelegate {
     /// reachable without the mouse. A no-op when the HUD is not on screen.
     @objc func focusVoiceHUD(_ sender: Any?) {
         _ = voiceHUDKeyboardFocuser()
+    }
+
+    /// Global hotkey: captures the active selection off the main thread and opens the
+    /// snippet editor prefilled with that text, or shows a non-blocking failure toast when
+    /// the selection is empty, blank, concealed, or unreadable.
+    @objc func captureSnippetFromSelection(_ sender: Any?) {
+        snippetCaptureSelectionGeneration &+= 1
+        let generation = snippetCaptureSelectionGeneration
+        snippetCaptureSelectionReader { [weak self] outcome in
+            guard let self, self.snippetCaptureSelectionGeneration == generation else { return }
+            self.handleSnippetSelectionCaptureOutcome(outcome)
+        }
+    }
+
+    func handleSnippetSelectionCaptureOutcome(_ outcome: SelectionReader.Outcome) {
+        switch outcome {
+        case .selection(let resolved):
+            guard !resolved.clipboardPrivacyMarkers.isConcealed else {
+                snippetCaptureToastPresenter(
+                    SelectionReader.Failure.concealedSelection.message(loc: loc),
+                    "exclamationmark.triangle.fill"
+                )
+                return
+            }
+            guard let draft = SnippetManagerViewController.SelectionSnippetDraft
+                .make(fromCapturedText: resolved.text) else {
+                snippetCaptureToastPresenter(
+                    loc.s("ai.refuse.noSelection"),
+                    "exclamationmark.triangle.fill"
+                )
+                return
+            }
+            presentCapturedSnippetDraft(draft)
+        case .failure(let failure):
+            snippetCaptureToastPresenter(
+                failure.message(loc: loc),
+                "exclamationmark.triangle.fill"
+            )
+        }
+    }
+
+    /// Global hotkey: reads plain text from the clipboard and opens the snippet editor
+    /// prefilled with that text, or shows a non-blocking toast when the clipboard is empty.
+    @objc func captureSnippetFromClipboard(_ sender: Any?) {
+        let clipboardText = snippetCaptureClipboardProvider()
+        guard let draft = SnippetManagerViewController.SelectionSnippetDraft
+            .make(fromCapturedText: clipboardText) else {
+            snippetCaptureToastPresenter(
+                loc.s("palette.tool.clipboard.empty"),
+                "exclamationmark.triangle.fill"
+            )
+            return
+        }
+        presentCapturedSnippetDraft(draft)
+    }
+
+    /// Global hotkey and Command Palette action: opens the editor for the most recently
+    /// expanded snippet (or Secret Manager if it became a secret), or shows a non-blocking
+    /// toast when no recent snippet exists or it has been deleted.
+    @objc func editLastExpandedSnippet(_ sender: Any?) {
+        guard let lastID = recentSnippetIDs.first else {
+            snippetCaptureToastPresenter(
+                loc.s("toast.recentSnippet.none"),
+                "exclamationmark.triangle.fill"
+            )
+            return
+        }
+        let groups = snippetCaptureGroupsProvider()
+        guard let snippet = groups.flatMap(\.snippets).first(where: { $0.id == lastID }) else {
+            recentSnippetIDs = RecentSnippetResolver.reconcile(
+                recentSnippetIDs,
+                with: SnippetStore.expandableSnippets(in: groups)
+            )
+            rebuildRecentMenu()
+            snippetCaptureToastPresenter(
+                loc.s("menu.recent.unavailable"),
+                "exclamationmark.triangle.fill"
+            )
+            return
+        }
+        if let presenter = snippetEditPresenter {
+            presenter(snippet)
+        } else {
+            editSnippetFromPalette(snippet)
+        }
+    }
+
+    private func presentCapturedSnippetDraft(_ draft: SnippetModel) {
+        if let presenter = snippetCaptureDraftPresenter {
+            presenter(draft)
+        } else {
+            presentNewSnippet(draft: draft)
+        }
     }
 
     /// Focus-preserving global speech toggle: stops immediately when speaking, otherwise reads

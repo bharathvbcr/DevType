@@ -30,6 +30,7 @@ public enum PaletteNavigateAction: String, Sendable, Equatable {
     case voicePreferences
     case createSnippet
     case createSnippetFromClipboard
+    case editLastExpandedSnippet
     case toggleExpansion
     case importLibrary
     case exportLibrary
@@ -365,6 +366,18 @@ public enum CommandPaletteCatalog {
                     "clipnew", "clip snippet"
                 ],
                 action: .navigate(.createSnippetFromClipboard)
+            ),
+            PaletteCommand(
+                id: "nav.editLastExpandedSnippet",
+                section: .commands,
+                trigger: "editlast",
+                titleKey: "palette.command.editLastExpandedSnippet",
+                subtitleKey: "palette.command.editLastExpandedSnippet.detail",
+                aliases: [
+                    "edit last expanded snippet", "edit last snippet", "edit recent snippet",
+                    "fix last snippet", "modify last snippet", "editlast"
+                ],
+                action: .navigate(.editLastExpandedSnippet)
             ),
             PaletteCommand(
                 id: "nav.toggleExpansion",

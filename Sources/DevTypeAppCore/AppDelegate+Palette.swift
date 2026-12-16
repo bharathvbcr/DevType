@@ -208,6 +208,8 @@ extension AppDelegate {
                 return
             }
             presentNewSnippet(draft: draft)
+        case .editLastExpandedSnippet:
+            editLastExpandedSnippet(nil)
         case .toggleExpansion:
             toggleEngine(NSMenuItem())
         case .importLibrary:

@@ -175,6 +175,9 @@ enum BuiltInHotkey: CaseIterable {
     case pauseResumeSpeech
     case toggleExpansion
     case toggleMuteFrontmostApp
+    case newSnippetFromSelection
+    case newSnippetFromClipboard
+    case editLastExpandedSnippet
 
     var logName: String {
         switch self {
@@ -185,6 +188,9 @@ enum BuiltInHotkey: CaseIterable {
         case .pauseResumeSpeech: return "Pause or resume speech"
         case .toggleExpansion: return "Toggle expansion"
         case .toggleMuteFrontmostApp: return "Mute or unmute frontmost app"
+        case .newSnippetFromSelection: return "New snippet from selection"
+        case .newSnippetFromClipboard: return "New snippet from clipboard"
+        case .editLastExpandedSnippet: return "Edit last expanded snippet"
         }
     }
 
@@ -197,6 +203,9 @@ enum BuiltInHotkey: CaseIterable {
         case .pauseResumeSpeech: return HotkeyPreferences.pauseResumeSpeechKey
         case .toggleExpansion: return HotkeyPreferences.toggleExpansionKey
         case .toggleMuteFrontmostApp: return HotkeyPreferences.toggleMuteFrontmostAppKey
+        case .newSnippetFromSelection: return HotkeyPreferences.newSnippetFromSelectionKey
+        case .newSnippetFromClipboard: return HotkeyPreferences.newSnippetFromClipboardKey
+        case .editLastExpandedSnippet: return HotkeyPreferences.editLastExpandedSnippetKey
         }
     }
 
@@ -209,6 +218,9 @@ enum BuiltInHotkey: CaseIterable {
         case .pauseResumeSpeech: return nil
         case .toggleExpansion: return nil
         case .toggleMuteFrontmostApp: return nil
+        case .newSnippetFromSelection: return nil
+        case .newSnippetFromClipboard: return nil
+        case .editLastExpandedSnippet: return nil
         }
     }
 }
@@ -225,6 +237,9 @@ enum HotkeyPreferences {
     static let pauseResumeSpeechKey = "devtype.hotkey.pauseResumeSpeech"
     static let toggleExpansionKey = "devtype.hotkey.toggleExpansion"
     static let toggleMuteFrontmostAppKey = "devtype.hotkey.toggleMuteFrontmostApp"
+    static let newSnippetFromSelectionKey = "devtype.hotkey.newSnippetFromSelection"
+    static let newSnippetFromClipboardKey = "devtype.hotkey.newSnippetFromClipboard"
+    static let editLastExpandedSnippetKey = "devtype.hotkey.editLastExpandedSnippet"
     static let macrosKey = "devtype.hotkeyMacros"
     static let shortcutsDisabledKey = "devtype.hotkeys.disabled"
 
@@ -360,6 +375,33 @@ enum HotkeyPreferences {
     }
 
     static func resetToggleMuteFrontmostAppShortcut() { reset(.toggleMuteFrontmostApp) }
+
+    /// Optional global shortcut to create a snippet from the current selection. Ships unbound
+    /// (`nil`) so upgrades never introduce Carbon hotkey collisions.
+    static var newSnippetFromSelectionShortcut: DevTypeShortcut? {
+        get { shortcut(for: .newSnippetFromSelection) }
+        set { setShortcut(newValue, for: .newSnippetFromSelection) }
+    }
+
+    static func resetNewSnippetFromSelectionShortcut() { reset(.newSnippetFromSelection) }
+
+    /// Optional global shortcut to create a snippet from the clipboard text. Ships unbound
+    /// (`nil`) so upgrades never introduce Carbon hotkey collisions.
+    static var newSnippetFromClipboardShortcut: DevTypeShortcut? {
+        get { shortcut(for: .newSnippetFromClipboard) }
+        set { setShortcut(newValue, for: .newSnippetFromClipboard) }
+    }
+
+    static func resetNewSnippetFromClipboardShortcut() { reset(.newSnippetFromClipboard) }
+
+    /// Optional global shortcut to edit the most recently expanded snippet. Ships unbound
+    /// (`nil`) so upgrades never introduce Carbon hotkey collisions.
+    static var editLastExpandedSnippetShortcut: DevTypeShortcut? {
+        get { shortcut(for: .editLastExpandedSnippet) }
+        set { setShortcut(newValue, for: .editLastExpandedSnippet) }
+    }
+
+    static func resetEditLastExpandedSnippetShortcut() { reset(.editLastExpandedSnippet) }
 
     /// §4.3: the macro list was readable only by hand-crafting JSON into
     /// `devtype.hotkeyMacros`. Writing goes through here so the Preferences UI
