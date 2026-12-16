@@ -143,6 +143,10 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
     private var hasActiveTransformSession = false
     private var lastPreTransformText: String?
     private var lastTransformedText: String?
+    /// The editor's own undo stack. Without it NSTextView falls back to the window's undo
+    /// manager (the sheet's, or its host's), so the menu-bar "Undo Last AI" path could pop an
+    /// unrelated window action instead of the transform it means to revert.
+    private let editorUndoManager = UndoManager()
 
     let editorTextView = FormMultilineTextView()
     private let statusLabel = DevTypeTheme.makeLabel(
@@ -428,6 +432,7 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
         AIUndoStore.clearInAppEditorUndo()
         lastPreTransformText = nil
         lastTransformedText = nil
+        editorUndoManager.removeAllActions()
         if hasActiveTransformSession {
             hasActiveTransformSession = false
             AIActionPanel.close()
@@ -515,6 +520,10 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
         }
     }
 
+    func undoManager(for view: NSTextView) -> UndoManager? {
+        view === editorTextView ? editorUndoManager : nil
+    }
+
     func undoLastTransformFromMenu() {
         if let undoManager = editorTextView.undoManager,
            undoManager.canUndo,
@@ -534,6 +543,7 @@ final class AISandboxSheet: NSViewController, NSTextViewDelegate {
     @objc func resetSampleTapped() {
         lastPreTransformText = nil
         lastTransformedText = nil
+        editorUndoManager.removeAllActions()
         editorTextView.string = loc.s("home.try.aiSample")
         statusLabel.stringValue = readinessText
         hideCopyFeedback()

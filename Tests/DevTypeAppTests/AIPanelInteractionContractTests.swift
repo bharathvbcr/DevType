@@ -1151,4 +1151,49 @@ final class AIPanelInteractionContractTests: XCTestCase {
         }
         XCTAssertNil(weakSheet, "Closing AISandboxSheet must not retain the controller via AIUndoStore")
     }
+
+    /// "Undo Last AI" from the menu bar must revert the sandbox transform, never an unrelated
+    /// action that happens to sit on the window's undo stack.
+    func testAISandboxMenuUndoUsesTheEditorsOwnUndoManager() throws {
+        AIUndoStore.clear()
+        AISandboxSheet.dismiss()
+        defer {
+            AISandboxSheet.dismiss()
+            AIUndoStore.clear()
+        }
+
+        final class UnrelatedUndoMarker {
+            var fired = false
+        }
+
+        let originalText = "**bold** sample"
+        let transformedText = "bold sample"
+        AISandboxSheet.present(
+            from: nil,
+            initialText: originalText,
+            readinessText: "Ready",
+            isAIEnabled: true,
+            launchTransform: { _, _, onComplete, _ in
+                onComplete(transformedText)
+            }
+        )
+        let sheet = try XCTUnwrap(AISandboxSheet.activeControllerForTesting)
+        let window = try XCTUnwrap(sheet.view.window)
+        let windowUndoManager = try XCTUnwrap(window.undoManager)
+
+        sheet.tryTransformTapped()
+        XCTAssertEqual(sheet.editorTextView.string, transformedText)
+        XCTAssertFalse(
+            sheet.editorTextView.undoManager === windowUndoManager,
+            "the sandbox editor must not share the window's undo stack"
+        )
+
+        let marker = UnrelatedUndoMarker()
+        windowUndoManager.registerUndo(withTarget: marker) { $0.fired = true }
+
+        sheet.undoLastTransformFromMenu()
+        XCTAssertEqual(sheet.editorTextView.string, originalText)
+        XCTAssertFalse(marker.fired, "menu undo popped an unrelated window undo action")
+        windowUndoManager.removeAllActions(withTarget: marker)
+    }
 }
