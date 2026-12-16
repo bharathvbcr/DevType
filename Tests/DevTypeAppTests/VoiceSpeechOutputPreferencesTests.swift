@@ -139,15 +139,19 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
         super.tearDown()
     }
 
-    func testVoicePopupFallsBackToSystemDefaultWhenStoredVoiceIsMissing() {
+    func testVoicePopupDisplaysMissingSyncedVoiceAndFallsBackToSystemDefaultOnPreview() {
         VoicePreferences.speechVoiceIdentifier = "com.apple.voice.removed.Ghost"
         let mock = MockSpeechSynthesizer()
         let controller = VoicePreferencesViewController(speechSynthesizer: mock)
         _ = controller.view
         controller.reload()
 
-        XCTAssertEqual(controller.voiceSpeechVoicePopup.indexOfSelectedItem, 0)
-        XCTAssertNil(controller.voiceSpeechVoicePopup.selectedItem?.representedObject)
+        XCTAssertEqual(
+            controller.voiceSpeechVoicePopup.selectedItem?.representedObject as? UnavailableSpeechVoiceMarker,
+            UnavailableSpeechVoiceMarker(identifier: "com.apple.voice.removed.Ghost")
+        )
+        XCTAssertFalse(controller.voiceSpeechUnavailableContainer.isHidden)
+        XCTAssertTrue(controller.voiceSpeechLocalOverrideContainer.isHidden)
 
         controller.voiceSpeechPreviewButtonTapped()
 
@@ -758,6 +762,13 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
             "prefs.voice.speech.hint",
             "prefs.voice.speech.voice",
             "prefs.voice.speech.voice.systemDefault",
+            "prefs.voice.speech.voice.unavailableItem",
+            "prefs.voice.speech.unavailable.notice",
+            "prefs.voice.speech.unavailable.useLocalDefault",
+            "prefs.voice.speech.unavailable.switchAllMacs",
+            "prefs.voice.speech.localOverride.notice",
+            "prefs.voice.speech.localOverride.noticeWithSynced",
+            "prefs.voice.speech.localOverride.clear",
             "prefs.voice.speech.section.novelty",
             "prefs.voice.speech.quality.enhanced",
             "prefs.voice.speech.quality.premium",
@@ -975,12 +986,17 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
         }
         defer { NotificationCenter.default.removeObserver(observer) }
 
-        // An uninstalled synced Apple voice falls back to System Default in the UI and preview
-        // without clearing UserDefaults or triggering a sync write-back.
+        // An uninstalled synced Apple voice displays the missing-voice state in the UI and falls
+        // back to System Default on preview without clearing UserDefaults or triggering a sync write-back.
         VoicePreferences.speechVoiceIdentifier = "com.apple.voice.enhanced.en-US.Removed"
         controller.reload()
         XCTAssertEqual(VoicePreferences.speechVoiceIdentifier, "com.apple.voice.enhanced.en-US.Removed")
-        XCTAssertEqual(controller.voiceSpeechVoicePopup.indexOfSelectedItem, 0)
+        XCTAssertEqual(
+            controller.voiceSpeechVoicePopup.selectedItem?.representedObject as? UnavailableSpeechVoiceMarker,
+            UnavailableSpeechVoiceMarker(identifier: "com.apple.voice.enhanced.en-US.Removed")
+        )
+        XCTAssertFalse(controller.voiceSpeechUnavailableContainer.isHidden)
+        XCTAssertTrue(controller.voiceSpeechLocalOverrideContainer.isHidden)
         XCTAssertEqual(notificationCount, 0)
 
         controller.voiceSpeechPreviewButtonTapped()
@@ -998,6 +1014,7 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
         controller.reload()
         XCTAssertNil(VoicePreferences.speechVoiceIdentifier)
         XCTAssertEqual(controller.voiceSpeechVoicePopup.indexOfSelectedItem, 0)
+        XCTAssertTrue(controller.voiceSpeechUnavailableContainer.isHidden)
 
         controller.voiceSpeechPreviewButtonTapped()
         XCTAssertEqual(mock.spokenUtterances.count, 2)
@@ -1670,6 +1687,91 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
         try await Task.sleep(nanoseconds: 50_000_000)
     }
 
+    func testUseSystemDefaultOnThisMacWritesOnlyLocalOverridePreservesSyncedSnapshotAndPreviewsDefault() throws {
+        let tempDir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("devtype-local-voice-ui-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = SyncedPreferencesStore(defaults: .standard, localDirectory: tempDir)
+        let mock = MockSpeechSynthesizer()
+        let controller = VoicePreferencesViewController(
+            speechSynthesizer: mock,
+            syncedPreferencesStore: store
+        )
+        _ = controller.view
+
+        var notificationCount = 0
+        let observer = NotificationCenter.default.addObserver(
+            forName: .devTypePreferencesChanged,
+            object: nil,
+            queue: nil
+        ) { _ in
+            notificationCount += 1
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        VoicePreferences.speechVoiceIdentifier = "com.apple.voice.premium.en-US.Ava"
+        controller.reload()
+
+        XCTAssertFalse(controller.voiceSpeechUnavailableContainer.isHidden)
+        XCTAssertTrue(controller.voiceSpeechLocalOverrideContainer.isHidden)
+        XCTAssertEqual(notificationCount, 0)
+
+        controller.voiceSpeechUseLocalDefaultButtonTapped()
+
+        XCTAssertEqual(VoicePreferences.localSpeechVoiceOverride, .systemDefault)
+        XCTAssertEqual(VoicePreferences.speechVoiceIdentifier, "com.apple.voice.premium.en-US.Ava")
+        XCTAssertEqual(store.currentSnapshot().speechVoiceIdentifier, "com.apple.voice.premium.en-US.Ava")
+        XCTAssertEqual(notificationCount, 0)
+        XCTAssertEqual(controller.voiceSpeechVoicePopup.indexOfSelectedItem, 0)
+        XCTAssertTrue(controller.voiceSpeechUnavailableContainer.isHidden)
+        XCTAssertFalse(controller.voiceSpeechLocalOverrideContainer.isHidden)
+        XCTAssertTrue(controller.voiceSpeechLocalOverrideLabel.stringValue.contains("Ava"))
+
+        controller.voiceSpeechPreviewButtonTapped()
+        XCTAssertEqual(mock.spokenUtterances.count, 1)
+        XCTAssertNil(mock.spokenUtterances.first?.configuration.voiceIdentifier)
+        controller.stopSpeechPreview()
+    }
+
+    func testSwitchAllMacsToSystemDefaultClearsOverrideAndSyncedVoiceWhilePreservingCadence() {
+        VoicePreferences.speechVoiceIdentifier = "com.apple.voice.premium.en-US.Ava"
+        VoicePreferences.localSpeechVoiceOverride = .systemDefault
+        VoicePreferences.speechRate = 0.72
+        VoicePreferences.speechPitch = 1.35
+        VoicePreferences.speechVolume = 0.45
+        VoicePreferences.isAutoDetectSpeechLanguageEnabled = false
+
+        let mock = MockSpeechSynthesizer()
+        let controller = VoicePreferencesViewController(speechSynthesizer: mock)
+        _ = controller.view
+        controller.reload()
+
+        var notificationCount = 0
+        let observer = NotificationCenter.default.addObserver(
+            forName: .devTypePreferencesChanged,
+            object: nil,
+            queue: nil
+        ) { _ in
+            notificationCount += 1
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        controller.voiceSpeechSwitchAllMacsDefaultButtonTapped()
+
+        XCTAssertNil(VoicePreferences.localSpeechVoiceOverride)
+        XCTAssertNil(VoicePreferences.speechVoiceIdentifier)
+        XCTAssertEqual(notificationCount, 1)
+        XCTAssertEqual(VoicePreferences.speechRate, 0.72, accuracy: 0.001)
+        XCTAssertEqual(VoicePreferences.speechPitch, 1.35, accuracy: 0.001)
+        XCTAssertEqual(VoicePreferences.speechVolume, 0.45, accuracy: 0.001)
+        XCTAssertFalse(VoicePreferences.isAutoDetectSpeechLanguageEnabled)
+        XCTAssertEqual(controller.voiceSpeechVoicePopup.indexOfSelectedItem, 0)
+        XCTAssertTrue(controller.voiceSpeechUnavailableContainer.isHidden)
+        XCTAssertTrue(controller.voiceSpeechLocalOverrideContainer.isHidden)
+    }
+
     func testSpeechPreviewErrorLabelIsHiddenByDefaultAndPlacedBelowActionsRow() {
         let mock = MockSpeechSynthesizer()
         let controller = VoicePreferencesViewController(speechSynthesizer: mock)
@@ -1892,5 +1994,109 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
         )
         XCTAssertFalse(hud.isVisible, "VoiceHUDPanel must stay suppressed during Preferences preview failures")
         XCTAssertTrue(announcements.contains { $0.message == expectedMessage && $0.priority == .high })
+    }
+
+    func testLocalOverrideScopePopupSelectionIncomingSyncUpdateAndClearRestore() throws {
+        let tempDir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("devtype-local-voice-scope-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = SyncedPreferencesStore(defaults: .standard, localDirectory: tempDir)
+        let mock = MockSpeechSynthesizer()
+        let controller = VoicePreferencesViewController(
+            speechSynthesizer: mock,
+            syncedPreferencesStore: store
+        )
+        _ = controller.view
+
+        VoicePreferences.speechVoiceIdentifier = "com.apple.voice.premium.en-US.Ava"
+        VoicePreferences.localSpeechVoiceOverride = .systemDefault
+        controller.reload()
+
+        var notificationCount = 0
+        let observer = NotificationCenter.default.addObserver(
+            forName: .devTypePreferencesChanged,
+            object: nil,
+            queue: nil
+        ) { _ in
+            notificationCount += 1
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        // Picking an installed voice while a local override is active updates the local override
+        // without overwriting the synced voice or emitting a sync write-back.
+        controller.voiceSpeechVoicePopup.selectItem(at: 1) // Samantha
+        controller.voiceSpeechVoicePopupChanged(controller.voiceSpeechVoicePopup)
+        XCTAssertEqual(VoicePreferences.localSpeechVoiceOverride, .voice("com.apple.voice.en-US.Samantha"))
+        XCTAssertEqual(VoicePreferences.speechVoiceIdentifier, "com.apple.voice.premium.en-US.Ava")
+        XCTAssertEqual(notificationCount, 0)
+
+        controller.voiceSpeechPreviewButtonTapped()
+        XCTAssertEqual(mock.spokenUtterances.last?.configuration.voiceIdentifier, "com.apple.voice.en-US.Samantha")
+        controller.stopSpeechPreview()
+
+        // A new synced voice arriving from another Mac keeps the local override active and updates
+        // the indicator so the user sees which synced voice is being overridden.
+        store.applySnapshot(
+            SyncedPreferencesSnapshot(speechVoiceIdentifier: "com.apple.voice.ja-JP.Kyoko"),
+            persistToDisk: false
+        )
+        XCTAssertEqual(VoicePreferences.localSpeechVoiceOverride, .voice("com.apple.voice.en-US.Samantha"))
+        XCTAssertEqual(controller.voiceSpeechVoicePopup.indexOfSelectedItem, 1)
+        XCTAssertFalse(controller.voiceSpeechLocalOverrideContainer.isHidden)
+        XCTAssertTrue(controller.voiceSpeechLocalOverrideLabel.stringValue.contains("Kyoko"))
+
+        // Clearing the local override restores resolution against the synced voice immediately.
+        controller.voiceSpeechClearLocalOverrideButtonTapped()
+        XCTAssertNil(VoicePreferences.localSpeechVoiceOverride)
+        XCTAssertEqual(VoicePreferences.speechVoiceIdentifier, "com.apple.voice.ja-JP.Kyoko")
+        XCTAssertEqual(notificationCount, 0)
+        XCTAssertEqual(controller.voiceSpeechVoicePopup.indexOfSelectedItem, 2)
+        XCTAssertTrue(controller.voiceSpeechLocalOverrideContainer.isHidden)
+        XCTAssertTrue(controller.voiceSpeechUnavailableContainer.isHidden)
+
+        controller.voiceSpeechPreviewButtonTapped()
+        XCTAssertEqual(mock.spokenUtterances.last?.configuration.voiceIdentifier, "com.apple.voice.ja-JP.Kyoko")
+        controller.stopSpeechPreview()
+    }
+
+    func testLocalVoiceOverrideControlsAndAccessibilityLabelsAcrossEnglishJapaneseAndKorean() throws {
+        for language in AppLanguage.concreteCases {
+            LocalizationManager.shared.language = language
+            let loc = LocalizationManager.shared
+            let mock = MockSpeechSynthesizer()
+            let controller = VoicePreferencesViewController(speechSynthesizer: mock)
+            _ = controller.view
+
+            VoicePreferences.resetAllForTesting()
+            VoicePreferences.speechVoiceIdentifier = "com.apple.voice.premium.en-US.Ava"
+            controller.reload()
+
+            let useLocalButton = try XCTUnwrap(controller.voiceSpeechUseLocalDefaultButton)
+            let switchAllButton = try XCTUnwrap(controller.voiceSpeechSwitchAllMacsDefaultButton)
+            let clearOverrideButton = try XCTUnwrap(controller.voiceSpeechClearLocalOverrideButton)
+
+            XCTAssertEqual(useLocalButton.title, loc.s("prefs.voice.speech.unavailable.useLocalDefault"))
+            XCTAssertEqual(useLocalButton.accessibilityLabel(), loc.s("prefs.voice.speech.unavailable.useLocalDefault"))
+            XCTAssertEqual(switchAllButton.title, loc.s("prefs.voice.speech.unavailable.switchAllMacs"))
+            XCTAssertEqual(switchAllButton.accessibilityLabel(), loc.s("prefs.voice.speech.unavailable.switchAllMacs"))
+            XCTAssertEqual(clearOverrideButton.title, loc.s("prefs.voice.speech.localOverride.clear"))
+            XCTAssertEqual(clearOverrideButton.accessibilityLabel(), loc.s("prefs.voice.speech.localOverride.clear"))
+            XCTAssertEqual(
+                controller.voiceSpeechUnavailableLabel.stringValue,
+                loc.s("prefs.voice.speech.unavailable.notice", "Ava")
+            )
+            XCTAssertEqual(
+                controller.voiceSpeechVoicePopup.selectedItem?.title,
+                loc.s("prefs.voice.speech.voice.unavailableItem", "Ava")
+            )
+
+            controller.voiceSpeechUseLocalDefaultButtonTapped()
+            XCTAssertEqual(
+                controller.voiceSpeechLocalOverrideLabel.stringValue,
+                loc.s("prefs.voice.speech.localOverride.noticeWithSynced", "Ava")
+            )
+        }
     }
 }

@@ -2327,6 +2327,75 @@ final class SpeechSynthesisTests: XCTestCase {
         VoicePreferences.speechSynthesisVoiceIdentifier = nil
     }
 
+    func testCoordinatorAppliesLocalVoiceOverrideAheadOfSyncedVoiceAndRestoresOnClear() async throws {
+        let standard = SynthesisVoiceCandidate(
+            identifier: "com.apple.voice.compact.en-US.Samantha",
+            name: "Samantha",
+            language: "en-US",
+            quality: 1
+        )
+        let premium = SynthesisVoiceCandidate(
+            identifier: "com.apple.voice.premium.en-US.Ava",
+            name: "Ava",
+            language: "en-US",
+            quality: 3
+        )
+        let japanese = SynthesisVoiceCandidate(
+            identifier: "com.apple.voice.compact.ja-JP.Kyoko",
+            name: "Kyoko",
+            language: "ja-JP",
+            quality: 1
+        )
+        let backend = FakeSpeechSynthesizerBackend(voices: [standard, premium, japanese])
+        let policy = VoiceResolutionPolicy(languageDetector: StubLanguageDetector(result: nil))
+        let coordinator = SpeechSynthesisCoordinator(
+            backend: backend,
+            admissionGate: SpeechSynthesisAdmissionGate(isSecureContext: { false }),
+            diagnosticsRecorder: makeIsolatedRecorder(),
+            voiceResolutionPolicy: policy,
+            isEnabledProvider: { true },
+            preferredLanguageProvider: { "en-US" },
+            autoDetectLanguageProvider: { false }
+        )
+
+        defer { VoicePreferences.resetSpeechOutputDefaults() }
+
+        // 1. Local .systemDefault overrides an installed synced voice without modifying the synced key.
+        VoicePreferences.speechSynthesisVoiceIdentifier = japanese.identifier
+        VoicePreferences.localSpeechVoiceOverride = .systemDefault
+
+        _ = try await coordinator.speak("Hello local system default")
+        XCTAssertEqual(backend.spokenCalls.last?.voiceIdentifier, premium.identifier)
+        XCTAssertEqual(VoicePreferences.speechSynthesisVoiceIdentifier, japanese.identifier)
+
+        // 2. Local .voice(...) overrides a synced voice (and stays pinned when synced voice changes).
+        VoicePreferences.localSpeechVoiceOverride = .voice(standard.identifier)
+        VoicePreferences.speechSynthesisVoiceIdentifier = premium.identifier
+
+        _ = try await coordinator.speak("Hello local pinned voice")
+        XCTAssertEqual(backend.spokenCalls.last?.voiceIdentifier, standard.identifier)
+        XCTAssertEqual(VoicePreferences.speechSynthesisVoiceIdentifier, premium.identifier)
+
+        // 3. Clearing the local override restores resolution against the synced voice immediately.
+        VoicePreferences.localSpeechVoiceOverride = nil
+        _ = try await coordinator.speak("Hello synced voice restored")
+        XCTAssertEqual(backend.spokenCalls.last?.voiceIdentifier, premium.identifier)
+
+        // 4. Shared resolveConfiguredVoice enforces strict Apple-only admission on local overrides too.
+        let rejected = policy.resolveConfiguredVoice(
+            localOverride: .voice("com.example.thirdparty.Voice"),
+            syncedVoiceIdentifier: premium.identifier,
+            candidates: [standard, premium],
+            preferredLanguage: "en-US",
+            autoDetectLanguage: false
+        )
+        if case .failure(let failure) = rejected {
+            XCTAssertEqual(failure, .voiceNotPermitted)
+        } else {
+            XCTFail("Expected .voiceNotPermitted for non-Apple local override, got \(rejected)")
+        }
+    }
+
     func testLanguageAutoSwitchOverridesPinnedVoiceWhenEnabledAndPreservesWhenDisabled() async throws {
         let englishPinned = SynthesisVoiceCandidate(
             identifier: "com.apple.voice.premium.en-US.Ava",

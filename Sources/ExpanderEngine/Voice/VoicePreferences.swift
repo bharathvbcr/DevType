@@ -25,6 +25,7 @@ public enum VoicePreferences {
     public static let cloudAudioConsentKey = "devtype.voice.cloudAudioConsent"
     public static let ttsEnabledKey = "devtype.voice.tts.enabled"
     public static let ttsVoiceIdentifierKey = "devtype.voice.tts.voiceIdentifier"
+    public static let ttsLocalVoiceOverrideKey = "devtype.voice.tts.localVoiceOverride"
     public static let ttsAutoDetectLanguageKey = "devtype.voice.tts.autoDetectLanguage"
     public static let ttsRateKey = "devtype.voice.tts.rate"
     public static let ttsPitchKey = "devtype.voice.tts.pitch"
@@ -37,6 +38,7 @@ public enum VoicePreferences {
     /// one pitch and one volume, so what Preferences shows is what `SpeechSynthesisCoordinator`
     /// speaks with. The ranges and defaults below match `speechSynthesis*` exactly.
     public static let speechVoiceIdentifierKey = ttsVoiceIdentifierKey
+    public static let speechLocalVoiceOverrideKey = ttsLocalVoiceOverrideKey
     public static let speechAutoDetectLanguageKey = ttsAutoDetectLanguageKey
     public static let speechRateKey = ttsRateKey
     public static let speechPitchKey = ttsPitchKey
@@ -728,7 +730,16 @@ public enum VoicePreferences {
         return min(max(value, range.lowerBound), range.upperBound)
     }
 
-    /// Preferred macOS speech synthesis voice identifier, or `nil` for System Default.
+    /// Device-local speech voice override that takes precedence over the synced voice on this Mac
+    /// without ever entering `SyncedPreferencesSnapshot`.
+    public enum LocalSpeechVoiceOverride: Equatable, Hashable, Sendable {
+        /// Explicitly use System Default on this Mac while keeping the synced voice for other Macs.
+        case systemDefault
+        /// Pin an installed Apple voice identifier on this Mac only.
+        case voice(String)
+    }
+
+    /// Preferred macOS speech synthesis voice identifier (synced across Macs), or `nil` for System Default.
     public static var speechVoiceIdentifier: String? {
         get {
             validatedStoredSpeechVoiceIdentifier(forKey: speechVoiceIdentifierKey)
@@ -736,6 +747,56 @@ public enum VoicePreferences {
         set {
             storeValidatedSpeechVoiceIdentifier(newValue, forKey: speechVoiceIdentifierKey)
         }
+    }
+
+    /// Device-local speech voice override for this Mac only, or `nil` to follow `speechVoiceIdentifier`.
+    /// Excluded from `SyncedPreferencesStore` export and import.
+    public static var localSpeechVoiceOverride: LocalSpeechVoiceOverride? {
+        get {
+            guard let raw = UserDefaults.standard.string(forKey: speechLocalVoiceOverrideKey) else {
+                return nil
+            }
+            if raw.isEmpty {
+                return .systemDefault
+            }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty,
+                  OnDeviceVoiceFilter.isPermittedIdentifier(trimmed, privacyRoute: .onDeviceOnly) else {
+                UserDefaults.standard.removeObject(forKey: speechLocalVoiceOverrideKey)
+                return nil
+            }
+            return .voice(trimmed)
+        }
+        set {
+            switch newValue {
+            case nil:
+                UserDefaults.standard.removeObject(forKey: speechLocalVoiceOverrideKey)
+            case .systemDefault:
+                UserDefaults.standard.set("", forKey: speechLocalVoiceOverrideKey)
+            case .voice(let identifier):
+                let trimmed = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty,
+                      OnDeviceVoiceFilter.isPermittedIdentifier(trimmed, privacyRoute: .onDeviceOnly) else {
+                    UserDefaults.standard.removeObject(forKey: speechLocalVoiceOverrideKey)
+                    return
+                }
+                UserDefaults.standard.set(trimmed, forKey: speechLocalVoiceOverrideKey)
+            }
+        }
+    }
+
+    /// Effective speech voice identifier on this Mac after applying `localSpeechVoiceOverride`
+    /// ahead of the synced `speechVoiceIdentifier`. Returns `nil` when System Default applies.
+    public static var effectiveSpeechVoiceIdentifier: String? {
+        if let localOverride = localSpeechVoiceOverride {
+            switch localOverride {
+            case .systemDefault:
+                return nil
+            case .voice(let identifier):
+                return identifier
+            }
+        }
+        return speechVoiceIdentifier
     }
 
     /// Speaking rate clamped to `AVSpeechUtterance` bounds (`speechRateRange`).
@@ -780,6 +841,7 @@ public enum VoicePreferences {
     /// Restores speech output voice and cadence preferences to their defaults.
     public static func resetSpeechOutputDefaults() {
         UserDefaults.standard.removeObject(forKey: speechVoiceIdentifierKey)
+        UserDefaults.standard.removeObject(forKey: speechLocalVoiceOverrideKey)
         UserDefaults.standard.removeObject(forKey: speechAutoDetectLanguageKey)
         UserDefaults.standard.removeObject(forKey: speechRateKey)
         UserDefaults.standard.removeObject(forKey: speechPitchKey)
@@ -933,6 +995,7 @@ public enum VoicePreferences {
         UserDefaults.standard.removeObject(forKey: cloudAudioConsentKey)
         UserDefaults.standard.removeObject(forKey: ttsEnabledKey)
         UserDefaults.standard.removeObject(forKey: ttsVoiceIdentifierKey)
+        UserDefaults.standard.removeObject(forKey: ttsLocalVoiceOverrideKey)
         UserDefaults.standard.removeObject(forKey: ttsAutoDetectLanguageKey)
         UserDefaults.standard.removeObject(forKey: ttsRateKey)
         UserDefaults.standard.removeObject(forKey: ttsPitchKey)

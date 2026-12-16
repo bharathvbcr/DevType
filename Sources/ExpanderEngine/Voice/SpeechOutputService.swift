@@ -176,7 +176,7 @@ public struct SpeechOutputConfiguration: Equatable, Sendable {
 
     public static var current: SpeechOutputConfiguration {
         SpeechOutputConfiguration(
-            voiceIdentifier: VoicePreferences.speechVoiceIdentifier,
+            voiceIdentifier: VoicePreferences.effectiveSpeechVoiceIdentifier,
             rate: VoicePreferences.speechRate,
             pitch: VoicePreferences.speechPitch,
             volume: VoicePreferences.speechVolume
