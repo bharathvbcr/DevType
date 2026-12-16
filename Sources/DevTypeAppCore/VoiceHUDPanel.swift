@@ -332,10 +332,12 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
 
         pinBtn = makeHeaderButton(symbol: "pin", action: #selector(togglePin))
         pinBtn.toolTip = loc.s("voice.hud.pin")
+        pinBtn.identifier = NSUserInterfaceItemIdentifier("voice.hud.pin")
         accessibilityCoordinator.configureHeaderToggle(pinBtn, labelKey: "voice.hud.pin", isOn: isPinned)
 
         compactBtn = makeHeaderButton(symbol: "rectangle.compress.vertical", action: #selector(toggleCompact))
         compactBtn.toolTip = loc.s("voice.hud.compact")
+        compactBtn.identifier = NSUserInterfaceItemIdentifier("voice.hud.compact")
         accessibilityCoordinator.configureHeaderToggle(compactBtn, labelKey: "voice.hud.compact", isOn: isCompactMode)
 
         copyBtn = makeHeaderButton(symbol: "doc.on.doc", action: #selector(copyTranscript))

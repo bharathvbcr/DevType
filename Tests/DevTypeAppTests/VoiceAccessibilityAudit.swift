@@ -14,6 +14,11 @@ import XCTest
 /// `setAccessibilityElement(false)`.
 @MainActor
 enum VoiceAccessibilityAudit {
+    /// The Voice HUD's binary header toggles (pin, compact) present as AXCheckBox by design
+    /// (VoiceOverlayAccessibilityCoordinator.configureHeaderToggle); every other NSButton
+    /// must still be an AXButton.
+    static let headerToggleIdentifiers: Set<String> = ["voice.hud.pin", "voice.hud.compact"]
+
     struct Violation: Equatable, CustomStringConvertible {
         let viewType: String
         let identifier: String?
@@ -232,13 +237,22 @@ enum VoiceAccessibilityAudit {
             let isValidRole: Bool
             if button is NSPopUpButton {
                 isValidRole = role == .popUpButton
+            } else if let identifier = button.identifier?.rawValue,
+                      headerToggleIdentifiers.contains(identifier) {
+                isValidRole = role == .checkBox
             } else {
-                isValidRole = role == .button || role == .checkBox
+                isValidRole = role == .button
             }
             if !isValidRole {
-                let expectedDescription = button is NSPopUpButton
-                    ? NSAccessibility.Role.popUpButton.rawValue
-                    : "AXButton or AXCheckBox"
+                let expectedDescription: String
+                if button is NSPopUpButton {
+                    expectedDescription = NSAccessibility.Role.popUpButton.rawValue
+                } else if let identifier = button.identifier?.rawValue,
+                          headerToggleIdentifiers.contains(identifier) {
+                    expectedDescription = NSAccessibility.Role.checkBox.rawValue
+                } else {
+                    expectedDescription = NSAccessibility.Role.button.rawValue
+                }
                 violations.append(
                     Violation(
                         viewType: typeName,
