@@ -12,7 +12,7 @@ cd "${ROOT}"
 
 OUTPUT_PATH="${DEVTYPE_BENCH_OUTPUT:-${ROOT}/.build/benchmark-report.json}"
 SWIFT_BIN="${DEVTYPE_SWIFT_BIN:-swift}"
-DEFAULT_FILTER='AuditBenchmarkTests|BenchmarkGateSelfTests|ExpansionHotPathBenchmarkTests|FollowThroughBenchmarkTests|LocalAITransformBenchmarkTests|MarkdownCompilerBenchmarkTests|PaletteSearchBenchmarkTests|SelectionMonitorBenchmarkTests|SnippetStoreAsyncMutationTests|TriggerConflictTests|VoiceStreamingBenchmarkTests|AIMarkdownStripperTests/testPrecomputedConstructsSpeedsUpRepeatedSnapshotsOnLargeInput'
+DEFAULT_FILTER='AuditBenchmarkTests|BenchmarkGateSelfTests|ExpansionHotPathBenchmarkTests|FollowThroughBenchmarkTests|LocalAITransformBenchmarkTests|MarkdownCompilerBenchmarkTests|PaletteSearchBenchmarkTests|PostPasteActionCoordinatorTests|SelectionMonitorBenchmarkTests|SnippetStoreAsyncMutationTests|TriggerConflictTests|VoiceStreamingBenchmarkTests|AIMarkdownStripperTests/testPrecomputedConstructsSpeedsUpRepeatedSnapshotsOnLargeInput'
 FILTER="${DEFAULT_FILTER}"
 CUSTOM_FILTER=0
 INCLUDE_AI_BENCHMARKS="${DEVTYPE_INCLUDE_AI_BENCH:-0}"
@@ -205,6 +205,7 @@ expected_suites = {
     "LocalAITransformBenchmarkTests",
     "MarkdownCompilerBenchmarkTests",
     "PaletteSearchBenchmarkTests",
+    "PostPasteActionCoordinatorTests",
     "SelectionMonitorBenchmarkTests",
     "SnippetStoreAsyncMutationTests",
     "TriggerConflictTests",

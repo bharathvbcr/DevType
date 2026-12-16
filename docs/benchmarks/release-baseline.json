@@ -127,6 +127,12 @@
       "baseline_ms": 4.0,
       "ceiling_ms": 50.0
     },
+    "audit.tap_callback_scoped_1000": {
+      "suite": "AuditBenchmarkTests",
+      "baseline_ms": 15.0,
+      "ceiling_ms": 50.0,
+      "provenance": "Calibrated initial release baseline pending first Apple Silicon DEVTYPE_BENCH=1 measurement."
+    },
     "expansion.s1_plain_text": {
       "suite": "ExpansionHotPathBenchmarkTests",
       "baseline_ms": 120.0,
@@ -151,6 +157,12 @@
       "suite": "ExpansionHotPathBenchmarkTests",
       "baseline_ms": 255.0,
       "ceiling_ms": 550.0
+    },
+    "expansion.s6_image_attachment": {
+      "suite": "ExpansionHotPathBenchmarkTests",
+      "baseline_ms": 650.0,
+      "ceiling_ms": 950.0,
+      "provenance": "Calibrated from deterministic erase, prePasteSettleDelay, cmdVModifierGap, and imageDeliveryHoldTimeout (500 ms) waits pending first Apple Silicon DEVTYPE_BENCH=1 measurement."
     },
     "follow_through.b4_folded_macro_rank_40": {
       "suite": "FollowThroughBenchmarkTests",
@@ -229,6 +241,12 @@
       "suite": "PaletteSearchBenchmarkTests",
       "baseline_ms": 5.0,
       "ceiling_ms": 500.0
+    },
+    "post_paste.coordinator_dispatch_1000": {
+      "suite": "PostPasteActionCoordinatorTests",
+      "baseline_ms": 5.0,
+      "ceiling_ms": 50.0,
+      "provenance": "Calibrated initial release baseline for 1,000 deterministic ScheduledWorkQueue dispatches pending first Apple Silicon DEVTYPE_BENCH=1 measurement."
     },
     "selection_monitor.hop_ms": {
       "suite": "SelectionMonitorBenchmarkTests",

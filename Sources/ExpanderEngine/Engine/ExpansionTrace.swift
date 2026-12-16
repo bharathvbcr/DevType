@@ -19,10 +19,14 @@ public struct ExpansionTrace: Equatable, Sendable {
     public var boardHoldOffCompletedAt: TimeInterval?
     public var rtfCompileStartedAt: TimeInterval?
     public var rtfCompileCompletedAt: TimeInterval?
+    public var imageLoadStartedAt: TimeInterval?
+    public var imageLoadCompletedAt: TimeInterval?
     public var eraseStartedAt: TimeInterval?
     public var eraseCompletedAt: TimeInterval?
     public var pasteHoldStartedAt: TimeInterval?
     public var pasteHoldCompletedAt: TimeInterval?
+    public var postPasteStartedAt: TimeInterval?
+    public var postPasteCompletedAt: TimeInterval?
     public var deliveredAt: TimeInterval?
 
     /// Non-negative stage durations (seconds) derived from a completed `ExpansionTrace`.
@@ -38,8 +42,10 @@ public struct ExpansionTrace: Equatable, Sendable {
         public let scriptMacro: TimeInterval
         public let boardHoldOff: TimeInterval
         public let rtfCompile: TimeInterval
+        public let imageLoad: TimeInterval
         public let erase: TimeInterval
         public let pasteHold: TimeInterval
+        public let postPaste: TimeInterval
         public let overhead: TimeInterval
         public let total: TimeInterval
 
@@ -51,8 +57,10 @@ public struct ExpansionTrace: Equatable, Sendable {
             scriptMacro: TimeInterval = 0,
             boardHoldOff: TimeInterval,
             rtfCompile: TimeInterval,
+            imageLoad: TimeInterval = 0,
             erase: TimeInterval,
             pasteHold: TimeInterval,
+            postPaste: TimeInterval = 0,
             overhead: TimeInterval,
             total: TimeInterval
         ) {
@@ -63,8 +71,10 @@ public struct ExpansionTrace: Equatable, Sendable {
             self.scriptMacro = Self.clampedNonNegative(scriptMacro)
             self.boardHoldOff = Self.clampedNonNegative(boardHoldOff)
             self.rtfCompile = Self.clampedNonNegative(rtfCompile)
+            self.imageLoad = Self.clampedNonNegative(imageLoad)
             self.erase = Self.clampedNonNegative(erase)
             self.pasteHold = Self.clampedNonNegative(pasteHold)
+            self.postPaste = Self.clampedNonNegative(postPaste)
             self.overhead = Self.clampedNonNegative(overhead)
             self.total = Self.clampedNonNegative(total)
         }
@@ -72,7 +82,7 @@ public struct ExpansionTrace: Equatable, Sendable {
         /// Sum of every disjoint stage component including `overhead`.
         public var componentSum: TimeInterval {
             urlVerify + axGate + clipboardRead + macroRender + scriptMacro
-                + boardHoldOff + rtfCompile + erase + pasteHold + overhead
+                + boardHoldOff + rtfCompile + imageLoad + erase + pasteHold + postPaste + overhead
         }
 
         private static func clampedNonNegative(_ value: TimeInterval) -> TimeInterval {
@@ -96,11 +106,13 @@ public struct ExpansionTrace: Equatable, Sendable {
         let scriptMacro = Self.interval(from: scriptMacroStartedAt, to: scriptMacroCompletedAt)
         let boardHoldOff = Self.interval(from: boardHoldOffStartedAt, to: boardHoldOffCompletedAt)
         let rtfCompile = Self.interval(from: rtfCompileStartedAt, to: rtfCompileCompletedAt)
+        let imageLoad = Self.interval(from: imageLoadStartedAt, to: imageLoadCompletedAt)
         let erase = Self.interval(from: eraseStartedAt, to: eraseCompletedAt)
         let pasteHold = Self.interval(from: pasteHoldStartedAt, to: pasteHoldCompletedAt)
+        let postPaste = Self.interval(from: postPasteStartedAt, to: postPasteCompletedAt)
 
         let namedSum = urlVerify + axGate + clipboardRead + macroRender + scriptMacro
-            + boardHoldOff + rtfCompile + erase + pasteHold
+            + boardHoldOff + rtfCompile + imageLoad + erase + pasteHold + postPaste
         let rawTotal = Self.interval(from: tapMatchedAt, to: end)
         let total = max(namedSum, rawTotal)
         let overhead = max(0, total - namedSum)
@@ -113,8 +125,10 @@ public struct ExpansionTrace: Equatable, Sendable {
             scriptMacro: scriptMacro,
             boardHoldOff: boardHoldOff,
             rtfCompile: rtfCompile,
+            imageLoad: imageLoad,
             erase: erase,
             pasteHold: pasteHold,
+            postPaste: postPaste,
             overhead: overhead,
             total: total
         )
@@ -150,8 +164,10 @@ public final class ExpansionTraceRecorder: @unchecked Sendable {
     private var scriptMacroInterval: OSSignpostIntervalState?
     private var boardHoldOffInterval: OSSignpostIntervalState?
     private var rtfCompileInterval: OSSignpostIntervalState?
+    private var imageLoadInterval: OSSignpostIntervalState?
     private var eraseInterval: OSSignpostIntervalState?
     private var pasteHoldInterval: OSSignpostIntervalState?
+    private var postPasteInterval: OSSignpostIntervalState?
     private var finished = false
 
     init(
@@ -295,6 +311,27 @@ public final class ExpansionTraceRecorder: @unchecked Sendable {
         lock.unlock()
     }
 
+    func beginImageLoad() {
+        let now = clock()
+        lock.lock()
+        trace.imageLoadStartedAt = now
+        if imageLoadInterval == nil {
+            imageLoadInterval = Self.signposter.beginInterval("ExpansionImageLoad", id: signpostID)
+        }
+        lock.unlock()
+    }
+
+    func endImageLoad() {
+        let now = clock()
+        lock.lock()
+        trace.imageLoadCompletedAt = now
+        if let state = imageLoadInterval {
+            Self.signposter.endInterval("ExpansionImageLoad", state)
+            imageLoadInterval = nil
+        }
+        lock.unlock()
+    }
+
     func beginErase() {
         let now = clock()
         lock.lock()
@@ -333,6 +370,27 @@ public final class ExpansionTraceRecorder: @unchecked Sendable {
         if let state = pasteHoldInterval {
             Self.signposter.endInterval("ExpansionPasteHold", state)
             pasteHoldInterval = nil
+        }
+        lock.unlock()
+    }
+
+    func beginPostPaste() {
+        let now = clock()
+        lock.lock()
+        trace.postPasteStartedAt = now
+        if postPasteInterval == nil {
+            postPasteInterval = Self.signposter.beginInterval("ExpansionPostPaste", id: signpostID)
+        }
+        lock.unlock()
+    }
+
+    func endPostPaste() {
+        let now = clock()
+        lock.lock()
+        trace.postPasteCompletedAt = now
+        if let state = postPasteInterval {
+            Self.signposter.endInterval("ExpansionPostPaste", state)
+            postPasteInterval = nil
         }
         lock.unlock()
     }
@@ -388,6 +446,10 @@ public final class ExpansionTraceRecorder: @unchecked Sendable {
             Self.signposter.endInterval("ExpansionRTFCompile", state)
             rtfCompileInterval = nil
         }
+        if let state = imageLoadInterval {
+            Self.signposter.endInterval("ExpansionImageLoad", state)
+            imageLoadInterval = nil
+        }
         if let state = eraseInterval {
             Self.signposter.endInterval("ExpansionErase", state)
             eraseInterval = nil
@@ -395,6 +457,10 @@ public final class ExpansionTraceRecorder: @unchecked Sendable {
         if let state = pasteHoldInterval {
             Self.signposter.endInterval("ExpansionPasteHold", state)
             pasteHoldInterval = nil
+        }
+        if let state = postPasteInterval {
+            Self.signposter.endInterval("ExpansionPostPaste", state)
+            postPasteInterval = nil
         }
         if let state = totalInterval {
             Self.signposter.endInterval("ExpansionTotal", state)

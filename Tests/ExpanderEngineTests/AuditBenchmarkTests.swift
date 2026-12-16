@@ -1,4 +1,5 @@
 import BenchmarkTestSupport
+import CoreGraphics
 import XCTest
 @testable import ExpanderEngine
 
@@ -31,6 +32,7 @@ final class AuditBenchmarkTests: XCTestCase {
         static let preDeliveryURLCacheHit10k: Double = 15          // 10,000 BrowserURLBridge.cachedURL lock+dictionary lookups (15 ms floor)
         static let preDeliveryURLResolveStub100: Double = 50       // 100 BrowserURLBridge.resolveBlocking cold misses with injected queryExecutor
         static let preDeliveryScriptSpawn10: Double = 500          // 10 ScriptMacroRunner.runSync /bin/sh -c "printf ok" spawns
+        static let tapCallbackScoped1000: Double = 50              // 1,000 synthetic CGEvent keystrokes through handleTapEvent with scope/window/exec rules
         static let b1SaveToSnapshot2000: Double = 3_000
     }
 
@@ -526,6 +528,106 @@ final class AuditBenchmarkTests: XCTestCase {
                     lock.unlock()
                 }
                 _ = ring.makeArray()
+            }
+        }
+    }
+
+    /// Real `EventTapEngine.handleTapEvent` hot path with cached `FrontmostContext`
+    /// (`bundleID`, `windowTitle`, `executablePath`) and `ScopePatternMatcher` rules.
+    /// Synthetic `CGEvent` keystrokes cycle through scoped candidate triggers excluded by
+    /// window-title and executable-path rules so every iteration exercises the full tap
+    /// callback + scope evaluation path without launching async expansion.
+    func testTapCallbackScoped1000() throws {
+        try BenchmarkGate.requireBenchMode()
+        let engine = EventTapEngine()
+        engine.typeAheadReplayPoster = { _ in }
+        engine.swallowedKeyPoster = { _ in }
+        engine.liveSecureInputProbe = { false }
+
+        let targetBundle = "com.example.scoped"
+        let scopedSnippets: [SnippetModel] = [
+            SnippetModel(
+                title: "Scoped title mismatch",
+                triggerKeyword: "ab",
+                replacementText: "Should not expand",
+                isCaseSensitive: false,
+                requireWordBoundary: false,
+                includeApps: [targetBundle],
+                includeWindowTitles: ["*Production Console*"]
+            ),
+            SnippetModel(
+                title: "Scoped title regex exclude",
+                triggerKeyword: "cd",
+                replacementText: "Should not expand",
+                isCaseSensitive: false,
+                requireWordBoundary: false,
+                includeApps: [targetBundle],
+                excludeWindowTitleRegexes: [#"PR #\d+ \[main\]"#]
+            ),
+            SnippetModel(
+                title: "Scoped exec exclude",
+                triggerKeyword: "ef",
+                replacementText: "Should not expand",
+                isCaseSensitive: false,
+                requireWordBoundary: false,
+                includeApps: [targetBundle],
+                includeExecPatterns: ["/Applications/ScopedApp.app/*"],
+                excludeExecPatterns: ["*/MacOS/ScopedApp"]
+            ),
+            SnippetModel(
+                title: "Scoped active non-matching trigger",
+                triggerKeyword: ";active",
+                replacementText: "Matches context but not keystroke stream",
+                isCaseSensitive: false,
+                requireWordBoundary: false,
+                includeApps: [targetBundle],
+                includeWindowTitles: ["*DevType*"],
+                includeWindowTitleRegexes: [#"PR #\d+"#],
+                includeExecPatterns: ["/Applications/ScopedApp.app/Contents/MacOS/*"]
+            )
+        ]
+        engine.snippets = scopedSnippets
+
+        // Drain any async startup observers on main before staging cached frontmost context.
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        engine.contextLock.lock()
+        engine._frontmostContext = EventTapEngine.FrontmostContext(
+            bundleID: targetBundle,
+            processID: 4_242,
+            executablePath: "/Applications/ScopedApp.app/Contents/MacOS/ScopedApp",
+            windowTitle: "DevType — PR #42 [main]",
+            isMuted: false,
+            isTerminal: false
+        )
+        engine.contextLock.unlock()
+
+        let pattern = Array("abcdefgh")
+        let source = CGEventSource(stateID: .privateState)
+        var events: [CGEvent] = []
+        events.reserveCapacity(1_000)
+        for index in 0..<1_000 {
+            let text = String(pattern[index % pattern.count])
+            let event = try XCTUnwrap(
+                CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true)
+            )
+            let units = Array(text.utf16)
+            units.withUnsafeBufferPointer {
+                event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: $0.baseAddress)
+            }
+            events.append(event)
+        }
+
+        BenchmarkGate.assertWithin(
+            "Tap callback handleTapEvent scoped x1000",
+            metricID: "audit.tap_callback_scoped_1000",
+            ceilingMs: Ceiling.tapCallbackScoped1000
+        ) {
+            engine.resetBuffer()
+            let baseTimestamp = DispatchTime.now().uptimeNanoseconds
+            for (index, event) in events.enumerated() {
+                event.timestamp = CGEventTimestamp(baseTimestamp &+ UInt64(index) &* 1_000)
+                let result = engine.handleTapEvent(type: .keyDown, event: event)
+                XCTAssertNotNil(result)
             }
         }
     }
