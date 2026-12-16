@@ -50,26 +50,34 @@ extension SpeechPlaybackControlling {
             handle.transition(to: .failed(.secretRefused))
             return handle
         }
-        guard !snippet.isImageSnippet else {
+        // Image and AI-transform snippets have no speakable body (the same refusal the palette
+        // Read Aloud action applies in AppDelegate.handlePaletteSnippetAction).
+        guard !snippet.isImageSnippet, !snippet.isAITransformSnippet else {
             let handle = SpeechPlaybackHandle(displayText: "", suppressHUD: suppressHUD)
             handle.transition(to: .failed(.emptyText))
             return handle
         }
         let rendered = SpeechSynthesisCoordinator.shared.renderedSpeechText(for: snippet)
-        return speakHandle(rendered)
+        return observedSpeakHandle(rendered, suppressHUD: suppressHUD)
     }
 
     @discardableResult
     func speakHandle(_ text: String) -> SpeechPlaybackHandle {
+        observedSpeakHandle(text, suppressHUD: false)
+    }
+
+    /// Default handle for conformers without their own handle plumbing: speaks through
+    /// `speak(_:)` and finishes the handle when playback returns to idle.
+    private func observedSpeakHandle(_ text: String, suppressHUD: Bool) -> SpeechPlaybackHandle {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            let handle = SpeechPlaybackHandle(displayText: text, suppressHUD: false)
+            let handle = SpeechPlaybackHandle(displayText: text, suppressHUD: suppressHUD)
             handle.transition(to: .failed(.emptyText))
             return handle
         }
         let handle = SpeechPlaybackHandle(
             displayText: trimmed,
-            suppressHUD: false,
+            suppressHUD: suppressHUD,
             stopHandler: { [weak self] target in
                 guard target.isActive else { return }
                 target.transition(to: .finished)

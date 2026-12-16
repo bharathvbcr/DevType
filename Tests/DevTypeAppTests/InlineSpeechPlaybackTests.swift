@@ -148,6 +148,54 @@ final class InlineSpeechPlaybackTests: XCTestCase {
         XCTAssertNil(handle.progress)
     }
 
+    // MARK: - SpeechPlaybackControlling default snippet handle
+
+    private final class MinimalPlaybackController: SpeechPlaybackControlling {
+        var isSpeechSynthesisEnabled: Bool { true }
+        private(set) var playbackState: SpeechPlaybackState = .idle
+        private(set) var spokenTexts: [String] = []
+        private var observers: [UUID: (SpeechPlaybackState) -> Void] = [:]
+
+        func togglePause() {}
+        func speak(_ text: String) {
+            spokenTexts.append(text)
+            playbackState = .speaking
+        }
+        func speak(selection: SelectionReader.Result) {}
+        func stop() { playbackState = .idle }
+        @discardableResult
+        func addStateObserver(_ observer: @escaping (SpeechPlaybackState) -> Void) -> UUID {
+            let token = UUID()
+            observers[token] = observer
+            return token
+        }
+        func removeStateObserver(_ token: UUID) {
+            observers.removeValue(forKey: token)
+        }
+    }
+
+    func testDefaultSnippetHandlePassesSuppressHUDThroughAndRefusesAITransformSnippets() {
+        let controller = MinimalPlaybackController()
+
+        let aiSnippet = SnippetModel(
+            title: "Polish",
+            triggerKeyword: ";polish",
+            replacementText: "Rewrite this politely",
+            aiTransform: "proofread"
+        )
+        XCTAssertTrue(aiSnippet.isAITransformSnippet)
+        let refused = controller.speakHandle(snippet: aiSnippet, suppressHUD: true)
+        XCTAssertEqual(refused.state, .failed(.emptyText))
+        XCTAssertTrue(refused.suppressHUD)
+        XCTAssertTrue(controller.spokenTexts.isEmpty, "An AI-transform snippet must never reach speak(_:)")
+
+        let textSnippet = SnippetModel(title: "Greeting", triggerKeyword: ";hi", replacementText: "Hello DevType world")
+        let handle = controller.speakHandle(snippet: textSnippet, suppressHUD: true)
+        XCTAssertTrue(handle.suppressHUD, "The inline bar's suppressHUD request must reach the handle")
+        XCTAssertEqual(controller.spokenTexts.count, 1)
+        XCTAssertEqual(handle.state, .speaking)
+    }
+
     // MARK: - SpokenWordRangeHighlighter
 
     func testHighlighterAppliesAndClearsTemporaryAttributesWithoutMutatingTextStorage() {
