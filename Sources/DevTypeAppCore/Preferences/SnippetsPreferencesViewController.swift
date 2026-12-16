@@ -821,6 +821,23 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
         )
     }
 
+    /// The "Library Restored" alert body: when, how many secrets were left out because their
+    /// values are gone, and where the pre-restore copy of the replaced library went.
+    static func restoreCompletionMessage(
+        date: String,
+        result: SnippetStore.RestoreResult,
+        loc: LocalizationManager = .shared
+    ) -> String {
+        var message = loc.s("prefs.snippets.restore.done.body", date)
+        if result.omittedMissingSecretCount > 0 {
+            message += "\n\n" + loc.s("prefs.snippets.restore.done.omittedSecrets", result.omittedMissingSecretCount)
+        }
+        if let preRestore = result.preRestoreBackupURL {
+            message += "\n\n" + loc.s("prefs.snippets.library.done.backup", preRestore.path)
+        }
+        return message
+    }
+
     private func launchRelocationSecretSyncUnlock(in packageURL: URL) {
         #if DEBUG
         if let handler = relocationSecretSyncUnlockHandlerForTesting {
@@ -1049,13 +1066,9 @@ final class SnippetsPreferencesViewController: PreferencesPaneViewController {
                         return
                     }
                     let date = DateFormatter.localizedString(from: backup.createdAt, dateStyle: .medium, timeStyle: .medium)
-                    var message = self.loc.s("prefs.snippets.restore.done.body", date)
-                    if let preRestore = result.preRestoreBackupURL {
-                        message += "\n\n" + self.loc.s("prefs.snippets.library.done.backup", preRestore.path)
-                    }
                     DevTypeAlert.info(
                         title: self.loc.s("prefs.snippets.restore.done.title"),
-                        message: message,
+                        message: Self.restoreCompletionMessage(date: date, result: result, loc: self.loc),
                         window: self.view.window
                     )
                 }

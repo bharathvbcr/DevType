@@ -122,6 +122,7 @@
 "prefs.snippets.restore.reveal" = "バックアップを表示";
 "prefs.snippets.restore.done.title" = "ライブラリを復元しました";
 "prefs.snippets.restore.done.body" = "%@ に作成したバックアップから復元しました。";
+"prefs.snippets.restore.done.omittedSecrets" = "値が削除されているため、%d 件のシークレットスニペットは復元されませんでした。";
 "prefs.snippets.restore.failed.title" = "ライブラリを復元できませんでした";
 "prefs.snippets.restore.kind.save" = "編集前";
 "prefs.snippets.restore.kind.pre-overwrite" = "デフォルトで置き換える前";

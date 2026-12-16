@@ -122,6 +122,7 @@
 "prefs.snippets.restore.reveal" = "백업 보기";
 "prefs.snippets.restore.done.title" = "라이브러리 복원됨";
 "prefs.snippets.restore.done.body" = "%@에 만든 백업에서 복원했습니다.";
+"prefs.snippets.restore.done.omittedSecrets" = "값이 삭제되어 비밀 스니펫 %d개를 복원하지 못했습니다.";
 "prefs.snippets.restore.failed.title" = "라이브러리를 복원할 수 없음";
 "prefs.snippets.restore.kind.save" = "편집 전";
 "prefs.snippets.restore.kind.pre-overwrite" = "기본값으로 대체 전";
