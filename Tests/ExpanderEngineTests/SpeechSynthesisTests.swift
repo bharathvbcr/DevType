@@ -2550,6 +2550,205 @@ final class SpeechSynthesisTests: XCTestCase {
         XCTAssertFalse(cyclic.isEmpty)
     }
 
+    func testMustacheTagParserClassifiesAllSupportedTags() {
+        XCTAssertEqual(MustacheTagParser.parse(body: "cursor"), .cursor)
+        XCTAssertEqual(MustacheTagParser.parse(body: "cursor", captureNames: ["cursor"]), .cursor)
+        XCTAssertEqual(MustacheTagParser.parse(body: "clipboard"), .clipboard)
+        XCTAssertEqual(MustacheTagParser.parse(body: "date"), .date(spec: nil))
+        XCTAssertEqual(MustacheTagParser.parse(body: "date:yyyy-MM-dd"), .date(spec: "yyyy-MM-dd"))
+        XCTAssertEqual(MustacheTagParser.parse(body: "time"), .time)
+        XCTAssertEqual(MustacheTagParser.parse(body: "calc:2+2"), .calc(expression: "2+2"))
+        XCTAssertEqual(MustacheTagParser.parse(body: "uuid"), .uuid(spec: nil))
+        XCTAssertEqual(MustacheTagParser.parse(body: "uuid:short"), .uuid(spec: "short"))
+        XCTAssertEqual(MustacheTagParser.parse(body: "random:1-10"), .random(spec: "1-10"))
+        XCTAssertEqual(MustacheTagParser.parse(body: "counter:ticket:+5"), .counter(name: "ticket", step: 5))
+        XCTAssertEqual(
+            MustacheTagParser.parse(body: "upper:hello", bodyRange: NSRange(location: 2, length: 11)),
+            .transform(.upper, innerRange: NSRange(location: 8, length: 5))
+        )
+        XCTAssertEqual(MustacheTagParser.parse(body: "shell:echo hi"), .shell(command: "echo hi"))
+        XCTAssertEqual(MustacheTagParser.parse(body: "script:say hi"), .script(command: "say hi"))
+        XCTAssertEqual(MustacheTagParser.parse(body: "snippet:sig"), .snippet(abbreviation: "sig"))
+        XCTAssertEqual(MustacheTagParser.parse(body: "id", captureNames: ["id"]), .capture(name: "id"))
+        XCTAssertEqual(MustacheTagParser.parse(body: "unknownTag"), .unknown(name: "unknownTag", spec: nil))
+        XCTAssertEqual(MustacheTagParser.parse(body: "snippet:"), .unknown(name: "snippet", spec: ""))
+    }
+
+    func testSpeechMacroRendererDropsMustacheShellAndScriptWithoutSpeakingCommands() {
+        let renderer = SpeechMacroRenderer(labels: SpeechMacroRenderer.Labels())
+        let spoken = renderer.render(
+            "Before {{shell:echo secret-token}} middle {{script:osascript -e 'secret'}} and {{upper:keep {{shell:rm -rf /}} safe}} after"
+        )
+        XCTAssertEqual(spoken, "Before  middle  and KEEP  SAFE after")
+        XCTAssertFalse(spoken.contains("secret-token"))
+        XCTAssertFalse(spoken.contains("osascript"))
+        XCTAssertFalse(spoken.contains("rm -rf"))
+        XCTAssertFalse(spoken.contains("{{"))
+        XCTAssertFalse(spoken.contains("}}"))
+        XCTAssertEqual(renderer.render("{{shell}}{{script}}"), "")
+    }
+
+    func testSpeechMacroRendererRendersMustacheMacrosWithoutSideEffects() throws {
+        let suiteName = "devtype.tests.speechMustache.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let counterStore = MacroCounterStore(defaults: defaults, defaultsKey: "counters")
+        counterStore.set("ticket", to: 42)
+
+        let fixedDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let locale = Locale(identifier: "en_US_POSIX")
+        let timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        let expectedMediumDate = DateFormatLibrary.formatter(
+            dateStyle: .medium,
+            timeStyle: .none,
+            locale: locale,
+            timeZone: timeZone
+        ).string(from: fixedDate)
+        let expectedMediumTime = DateFormatLibrary.formatter(
+            dateStyle: .none,
+            timeStyle: .medium,
+            locale: locale,
+            timeZone: timeZone
+        ).string(from: fixedDate)
+
+        let renderer = SpeechMacroRenderer(
+            labels: SpeechMacroRenderer.Labels(
+                clipboard: "clipboard text",
+                uuid: "unique identifier",
+                random: "random number"
+            ),
+            counterStore: counterStore,
+            locale: locale,
+            timeZone: timeZone
+        )
+
+        let template = [
+            "Hi {{title:%filltext:name=User:default=alice%}},",
+            "clip {{clipboard}}",
+            "date {{date}} / {{date:yyyy-MM-dd}}",
+            "time {{time}}",
+            "calc {{calc:6*7}}",
+            "id {{uuid}}",
+            "rand {{random:1-100}}",
+            "ticket {{counter:ticket:+5}}",
+            "{{upper:loud}} {{lower:QUIET}} {{title:hello world}}",
+            "{{upper:total {{calc:2+3}}}}",
+            "ref {{snippet:sig}}{{cursor}}"
+        ].joined(separator: " ")
+
+        let rendered = renderer.render(template, now: fixedDate)
+        let expected = [
+            "Hi Alice,",
+            "clip clipboard text",
+            "date \(expectedMediumDate) / 2023-11-14",
+            "time \(expectedMediumTime)",
+            "calc 42",
+            "id unique identifier",
+            "rand random number",
+            "ticket 42",
+            "LOUD quiet Hello World",
+            "TOTAL 5",
+            "ref sig"
+        ].joined(separator: " ")
+
+        XCTAssertEqual(rendered, expected)
+        XCTAssertFalse(rendered.contains("{{"))
+        XCTAssertFalse(rendered.contains("}}"))
+        XCTAssertEqual(
+            counterStore.value(for: "ticket"),
+            42,
+            "SpeechMacroRenderer must peek Mustache counters without advancing them"
+        )
+    }
+
+    func testSpeechMacroRendererPreservesLiteralProvenanceFromFillInDefaults() {
+        let renderer = SpeechMacroRenderer(labels: SpeechMacroRenderer.Labels())
+
+        let literalCalc = renderer.render("%filltext:name=Expr:default={{calc:2+2}}%")
+        XCTAssertEqual(literalCalc, "{{calc:2+2}}")
+
+        let literalScript = renderer.render("%filltext:name=Cmd:default={{shell:echo hi}}%")
+        XCTAssertEqual(literalScript, "{{shell:echo hi}}")
+
+        let injectedCommandName = renderer.render("{{%filltext:name=Tag:default=calc:2+2%}}")
+        XCTAssertEqual(injectedCommandName, "{{calc:2+2}}")
+
+        let transformedLiteral = renderer.render("{{upper:%filltext:name=Name:default=alice {{calc:1+1}}%}}")
+        XCTAssertEqual(transformedLiteral, "ALICE {{CALC:1+1}}")
+    }
+
+    func testSnippetSpeechRendererResolvesMustacheNestedSnippetsAndGuardsCycles() {
+        let renderer = SnippetSpeechRenderer(
+            macroRenderer: SpeechMacroRenderer(
+                labels: SpeechMacroRenderer.Labels(clipboard: "clipboard", uuid: "UUID", random: "random value")
+            )
+        )
+        var lookupCount = 0
+        let lookup: (String) -> String? = { abbrev in
+            lookupCount += 1
+            switch abbrev {
+            case "sig":
+                return "Best regards, **{{upper:team}}**"
+            case "outer":
+                return "Hello {{snippet:inner}}"
+            case "inner":
+                return "World"
+            case "mCycleA":
+                return "{{snippet:mCycleB}}"
+            case "mCycleB":
+                return "{{snippet:mCycleA}}"
+            case "mixA":
+                return "{{snippet:mixB}}"
+            case "mixB":
+                return "%snippet:mixA%"
+            default:
+                return nil
+            }
+        }
+
+        let rendered = renderer.render(
+            content: "# Update\n\n{{snippet:sig}} — %snippet:outer% — {{snippet:missing}}{{cursor}}",
+            isMarkdownFormatted: true,
+            snippetLookup: lookup
+        )
+        XCTAssertEqual(rendered, "Update\nBest regards, TEAM — Hello World — missing")
+
+        let mustacheCycle = renderer.render(
+            content: "{{snippet:mCycleA}}",
+            isMarkdownFormatted: false,
+            snippetLookup: lookup
+        )
+        XCTAssertTrue(mustacheCycle == "mCycleA" || mustacheCycle == "mCycleB")
+        XCTAssertFalse(mustacheCycle.contains("{{"))
+
+        let mixedCycle = renderer.render(
+            content: "%snippet:mixA%",
+            isMarkdownFormatted: false,
+            snippetLookup: lookup
+        )
+        XCTAssertTrue(mixedCycle == "mixA" || mixedCycle == "mixB")
+        XCTAssertFalse(mixedCycle.contains("{{"))
+        XCTAssertFalse(mixedCycle.contains("%"))
+
+        let countBeforeFailClosed = lookupCount
+        let secret = SnippetModel(
+            title: "Secret",
+            triggerKeyword: ";sec",
+            replacementText: "{{snippet:sig}}",
+            isSecret: true
+        )
+        let image = SnippetModel(
+            title: "Image",
+            triggerKeyword: ";img",
+            replacementText: "{{snippet:sig}}",
+            imagePath: "diagram.png"
+        )
+        XCTAssertEqual(renderer.render(snippet: secret, snippetLookup: lookup), "")
+        XCTAssertEqual(renderer.render(snippet: image, snippetLookup: lookup), "")
+        XCTAssertEqual(lookupCount, countBeforeFailClosed)
+    }
+
     func testCoordinatorSpeakSnippetRendersMacrosMarkdownAndNestedSnippets() async throws {
         let backend = FakeSpeechSynthesizerBackend()
         let renderer = SnippetSpeechRenderer(

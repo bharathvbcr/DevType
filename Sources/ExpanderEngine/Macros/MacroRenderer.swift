@@ -91,9 +91,7 @@ public final class MacroRenderContext {
         if let compiled {
             return compiled.source == source ? compiled.tokens : .failure(.sourceChanged)
         }
-        let budget = MacroParser.NestedSnippetBudget()
-        let nested = MacroParser.resolveNested(source, lookup: lookup, budget: budget)
-        let resolved = MacroRenderer.resolveMustacheNested(nested, lookup: lookup, budget: budget)
+        let resolved = NestedSnippetResolver.resolve(source, lookup: lookup)
         let result: Result<[MacroToken], MacroRenderFailure>
         if resolved.utf16.prefix(MacroDocument.maximumUTF16 + 1).count > MacroDocument.maximumUTF16 {
             result = .failure(.sizeLimit)
@@ -105,6 +103,19 @@ public final class MacroRenderContext {
         return result
     }
 
+}
+
+/// Resolves both TextExpander (`%snippet:...%`) and Mustache (`{{snippet:...}}`) nested
+/// snippet references under one shared `MacroParser.NestedSnippetBudget`.
+public enum NestedSnippetResolver {
+    public static func resolve(
+        _ content: String,
+        lookup: (String) -> String?,
+        budget: MacroParser.NestedSnippetBudget = MacroParser.NestedSnippetBudget()
+    ) -> String {
+        let nested = MacroParser.resolveNested(content, lookup: lookup, budget: budget)
+        return MacroRenderer.resolveMustacheNested(nested, lookup: lookup, budget: budget)
+    }
 }
 
 /// Full expansion pipeline: TE parse → nested → fill-in → mustache → emit.
