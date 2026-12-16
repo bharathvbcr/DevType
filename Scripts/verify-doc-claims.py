@@ -13,6 +13,8 @@ from pathlib import Path
 CLAIMS_REL = Path("docs/benchmarks/devtype-claims.json")
 REQUIRES_MODEL_REL = Path("Sources/ExpanderEngine/AI/AITransformKind.swift")
 CAPABILITIES_REL = Path("docs/capabilities.json")
+RELEASE_BASELINE_REL = Path("docs/benchmarks/release-baseline.json")
+RUN_BENCHMARKS_REL = Path("Scripts/run-benchmarks.sh")
 
 # (regex, reason) blocked in DevType architecture and release docs.
 RETIRED_DOC_CLAIMS: list[tuple[re.Pattern[str], str]] = [
@@ -85,8 +87,8 @@ def load_parse_requires_model():
     return load_emitter_module().parse_requires_model
 
 
-def compile_retired_patterns(entries: list[dict]) -> list[tuple[re.Pattern[str], str]]:
-    compiled: list[tuple[re.Pattern[str], str]] = []
+def compile_retired_patterns(entries: list[dict]) -> list[tuple[re.Pattern[str], str, str]]:
+    compiled: list[tuple[re.Pattern[str], str, str]] = []
     for entry in entries:
         flags_str = entry.get("flags", "")
         re_flags = 0
@@ -94,7 +96,7 @@ def compile_retired_patterns(entries: list[dict]) -> list[tuple[re.Pattern[str],
             re_flags |= re.IGNORECASE
         if "m" in flags_str:
             re_flags |= re.MULTILINE
-        compiled.append((re.compile(entry["pattern"], re_flags), entry["reason"]))
+        compiled.append((re.compile(entry["pattern"], re_flags), entry["reason"], entry.get("domain", "")))
     return compiled
 
 
@@ -214,6 +216,38 @@ def validate_claims_schema(claims: dict, release_tag: str | None = None) -> list
                 if not has_numeric:
                     errors.append(f"benchmark metric '{metric_id}' missing numeric measurement")
 
+        provenance = benchmarks.get("provenance")
+        if not isinstance(provenance, dict):
+            errors.append("benchmarks.provenance must be an object")
+        else:
+            prov_sha = provenance.get("gitSha")
+            if not isinstance(prov_sha, str) or not re.fullmatch(r"[0-9a-f]{7,40}", prov_sha):
+                errors.append(f"benchmarks.provenance.gitSha must be a valid hex SHA (got {prov_sha!r})")
+            exec_tests = provenance.get("executedTests")
+            if not isinstance(exec_tests, int) or isinstance(exec_tests, bool) or exec_tests <= 0:
+                errors.append(
+                    f"benchmarks.provenance.executedTests must be a positive integer (got {exec_tests!r})"
+                )
+            prov_suites = provenance.get("suites")
+            if (
+                not isinstance(prov_suites, list)
+                or not prov_suites
+                or not all(isinstance(s, str) and s.strip() for s in prov_suites)
+            ):
+                errors.append("benchmarks.provenance.suites must be a non-empty string array")
+            report_sha = provenance.get("reportSha256")
+            if not isinstance(report_sha, str) or not re.fullmatch(r"[0-9a-f]{64}", report_sha):
+                errors.append(
+                    f"benchmarks.provenance.reportSha256 must be a 64-char hex SHA-256 (got {report_sha!r})"
+                )
+            recorded_at = provenance.get("recordedAt")
+            if not isinstance(recorded_at, str) or not re.fullmatch(
+                r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?Z", recorded_at
+            ):
+                errors.append(
+                    f"benchmarks.provenance.recordedAt must be an ISO-8601 UTC timestamp (got {recorded_at!r})"
+                )
+
     return errors
 
 
@@ -283,7 +317,83 @@ PUBLIC_DOC_PATHS: tuple[str, ...] = (
 )
 
 
-def resolve_doc_patterns(claims: dict | None = None) -> list[tuple[re.Pattern[str], str]]:
+def parse_expected_benchmark_suites(run_benchmarks_path: Path) -> set[str]:
+    """Parse expected_suites from Scripts/run-benchmarks.sh."""
+    text = run_benchmarks_path.read_text(encoding="utf-8")
+    match = re.search(r"expected_suites\s*=\s*\{(?P<body>[^}]*)\}", text, flags=re.DOTALL)
+    if not match:
+        raise ValueError(f"Could not locate expected_suites in {run_benchmarks_path}")
+    suites = set(re.findall(r'"([A-Za-z0-9_]+)"', match.group("body")))
+    if not suites:
+        raise ValueError(f"Parsed empty expected_suites from {run_benchmarks_path}")
+    return suites
+
+
+def verify_benchmark_parity(repo_root: Path, claims: dict) -> list[str]:
+    """Enforce 10-suite parity against Scripts/run-benchmarks.sh and exact metric-key parity
+    against docs/benchmarks/release-baseline.json when those repository files are present."""
+    errors: list[str] = []
+    benchmarks = claims.get("benchmarks")
+    if not isinstance(benchmarks, dict):
+        return errors
+    metrics = benchmarks.get("metrics")
+    if not isinstance(metrics, dict):
+        return errors
+
+    run_bench_path = repo_root / RUN_BENCHMARKS_REL
+    if run_bench_path.is_file():
+        expected_suites = parse_expected_benchmark_suites(run_bench_path)
+        metric_suites = {
+            entry.get("suite")
+            for entry in metrics.values()
+            if isinstance(entry, dict) and isinstance(entry.get("suite"), str)
+        }
+        missing_metric_suites = sorted(expected_suites - metric_suites)
+        if missing_metric_suites:
+            errors.append(
+                f"{CLAIMS_REL} benchmarks.metrics is missing required suite(s) from {RUN_BENCHMARKS_REL}: "
+                f"{', '.join(missing_metric_suites)}"
+            )
+        provenance = benchmarks.get("provenance")
+        if isinstance(provenance, dict) and isinstance(provenance.get("suites"), list):
+            prov_suites = {s for s in provenance["suites"] if isinstance(s, str)}
+            missing_prov_suites = sorted(expected_suites - prov_suites)
+            if missing_prov_suites:
+                errors.append(
+                    f"{CLAIMS_REL} benchmarks.provenance.suites is missing required suite(s) from "
+                    f"{RUN_BENCHMARKS_REL}: {', '.join(missing_prov_suites)}"
+                )
+
+    baseline_path = repo_root / RELEASE_BASELINE_REL
+    if baseline_path.is_file():
+        try:
+            baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            errors.append(f"invalid JSON in {RELEASE_BASELINE_REL}: {exc}")
+            return errors
+        baseline_metrics = baseline.get("metrics") if isinstance(baseline, dict) else None
+        if not isinstance(baseline_metrics, dict) or not baseline_metrics:
+            errors.append(f"{RELEASE_BASELINE_REL} has no metrics object")
+        else:
+            expected_keys = set(baseline_metrics.keys())
+            actual_keys = set(metrics.keys())
+            missing_keys = sorted(expected_keys - actual_keys)
+            extra_keys = sorted(actual_keys - expected_keys)
+            if missing_keys:
+                errors.append(
+                    f"{CLAIMS_REL} benchmarks.metrics is missing baseline key(s) from {RELEASE_BASELINE_REL}: "
+                    f"{', '.join(missing_keys)}"
+                )
+            if extra_keys:
+                errors.append(
+                    f"{CLAIMS_REL} benchmarks.metrics has unexpected key(s) absent from {RELEASE_BASELINE_REL}: "
+                    f"{', '.join(extra_keys)}"
+                )
+
+    return errors
+
+
+def resolve_doc_patterns(claims: dict | None = None) -> list[tuple[re.Pattern[str], str, str]]:
     if isinstance(claims, dict):
         raw_patterns = claims.get("retiredClaimPatterns")
         if isinstance(raw_patterns, list) and raw_patterns:
@@ -306,12 +416,21 @@ def verify_docs(repo_root: Path, claims: dict | None = None) -> list[str]:
     if releases_dir.is_dir():
         doc_paths.extend(sorted(releases_dir.glob("*.md")))
 
+    current_release_doc = (
+        f"docs/releases/{claims['tag']}.md"
+        if isinstance(claims, dict) and isinstance(claims.get("tag"), str)
+        else None
+    )
     patterns = resolve_doc_patterns(claims)
     for path in doc_paths:
         rel = path.relative_to(repo_root)
+        rel_str = rel.as_posix()
+        is_historical_release = rel_str.startswith("docs/releases/") and rel_str != current_release_doc
         text = path.read_text(encoding="utf-8")
         for lineno, line in enumerate(text.splitlines(), start=1):
-            for pattern, reason in patterns:
+            for pattern, reason, domain in patterns:
+                if is_historical_release and domain == "packaging":
+                    continue
                 if pattern.search(line):
                     errors.append(f"{rel}:{lineno}: retired claim matched {pattern.pattern!r} ({reason})")
     return errors
@@ -335,6 +454,7 @@ def verify_repo(repo_root: Path, release_tag: str | None = None) -> list[str]:
         return errors
 
     errors.extend(validate_claims_schema(claims, release_tag=release_tag))
+    errors.extend(verify_benchmark_parity(repo_root, claims))
     errors.extend(verify_requires_model_parity(repo_root, claims))
     errors.extend(verify_capabilities_agreement(repo_root, claims))
     errors.extend(verify_docs(repo_root, claims=claims))

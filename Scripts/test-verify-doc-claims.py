@@ -284,6 +284,74 @@ class DocClaimsTests(unittest.TestCase):
         self.assertTrue(any("CHANGELOG.md:1" in e for e in errors), errors)
         self.assertTrue(any("docs/BENCHMARKS.md:1" in e for e in errors), errors)
 
+    def test_emitter_records_provenance_and_blocks_stale_reuse_when_report_required(self):
+        doc = self.emit_fixture("v1.2.0")
+        provenance = doc["benchmarks"]["provenance"]
+        self.assertEqual(provenance["gitSha"], "c" * 40)
+        self.assertEqual(provenance["executedTests"], 1)
+        self.assertEqual(provenance["suites"], ["AuditBenchmarkTests"])
+        self.assertRegex(provenance["reportSha256"], r"^[0-9a-f]{64}$")
+        self.assertEqual(provenance["recordedAt"], "2026-10-14T00:00:00Z")
+
+        out = self.repo / "docs/benchmarks/devtype-claims.json"
+        with self.assertRaises(ValueError):
+            EMIT.build_claims_document(
+                self.repo,
+                tag="v1.2.0",
+                commit="a" * 40,
+                existing_path=out,
+                require_report=True,
+            )
+
+    def test_missing_or_incomplete_provenance_is_rejected(self):
+        self.emit_fixture("v1.2.0")
+        claims_path = self.repo / "docs/benchmarks/devtype-claims.json"
+        broken = json.loads(claims_path.read_text(encoding="utf-8"))
+        del broken["benchmarks"]["provenance"]["reportSha256"]
+        claims_path.write_text(json.dumps(broken, indent=2) + "\n", encoding="utf-8")
+        errors = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+        self.assertTrue(any("provenance.reportSha256" in e for e in errors), errors)
+
+    def test_benchmark_suite_and_baseline_key_parity_are_enforced(self):
+        self.emit_fixture("v1.2.0")
+        scripts_dir = self.repo / "Scripts"
+        scripts_dir.mkdir(parents=True, exist_ok=True)
+        (scripts_dir / "run-benchmarks.sh").write_text(
+            'expected_suites = {"AuditBenchmarkTests", "MissingSuiteTests"}\n',
+            encoding="utf-8",
+        )
+        (self.repo / "docs/benchmarks/release-baseline.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "metrics": {
+                        "audit.p3_matcher_20k": {"suite": "AuditBenchmarkTests", "ceiling_ms": 40.0},
+                        "missing.metric_key": {"suite": "MissingSuiteTests", "ceiling_ms": 10.0},
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        errors = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+        self.assertTrue(any("MissingSuiteTests" in e for e in errors), errors)
+        self.assertTrue(any("missing.metric_key" in e for e in errors), errors)
+
+    def test_new_retired_claim_patterns_are_rejected(self):
+        self.emit_fixture("v1.2.0")
+        (self.repo / "README.md").write_text(
+            "Only 1 lookup per keystroke and costs one failed lookup.\n"
+            "Never stalls the system keyboard.\n"
+            "Ad-hoc signed and not notarized.\n"
+            "Applies thought revisions in real time.\n",
+            encoding="utf-8",
+        )
+        errors = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+        self.assertTrue(any("1 lookup" in e for e in errors), errors)
+        self.assertTrue(any("costs one failed lookup" in e for e in errors), errors)
+        self.assertTrue(any("never stalls the system keyboard" in e for e in errors), errors)
+        self.assertTrue(any("ad-hoc signed and not notarized" in e for e in errors), errors)
+        self.assertTrue(any("in real time" in e for e in errors), errors)
+
     def test_live_repository_passes_verification(self):
         self.assertEqual(VERIFY.verify_repo(ROOT), [])
 
