@@ -271,42 +271,6 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: ./Scripts/publish-release.sh "${GITHUB_REF_NAME}" dist
 
-      - name: Notify Portfolio-VBCR to sync devtype-claims.json
-        env:
-          PORTFOLIO_SYNC_TOKEN: ${{ secrets.PORTFOLIO_SYNC_TOKEN }}
-          RELEASE_TAG: ${{ github.ref_name }}
-          RELEASE_COMMIT: ${{ github.sha }}
-          SOURCE_REPO: ${{ github.repository }}
-        run: |
-          if [[ -z "${PORTFOLIO_SYNC_TOKEN}" ]]; then
-            echo "::notice::PORTFOLIO_SYNC_TOKEN is not configured; Portfolio-VBCR scheduled poll will pick up ${RELEASE_TAG}."
-            exit 0
-          fi
-          RELEASE_VERSION="${RELEASE_TAG#v}"
-          CLAIMS_URL="https://github.com/${SOURCE_REPO}/releases/download/${RELEASE_TAG}/devtype-claims.json"
-          PAYLOAD="$(python3 - "${RELEASE_TAG}" "${RELEASE_VERSION}" "${RELEASE_COMMIT}" "${CLAIMS_URL}" <<'PY'
-          import json, sys
-          tag, version, commit, claims_url = sys.argv[1:]
-          print(json.dumps({
-              "event_type": "devtype-release-published",
-              "client_payload": {
-                  "tag": tag,
-                  "version": version,
-                  "commit": commit,
-                  "claims_url": claims_url,
-              },
-          }))
-          PY
-          )"
-          curl -fsSL \
-            -X POST \
-            -H "Accept: application/vnd.github+json" \
-            -H "Authorization: Bearer ${PORTFOLIO_SYNC_TOKEN}" \
-            -H "X-GitHub-Api-Version: 2022-11-28" \
-            "https://api.github.com/repos/bharathvbcr/Portfolio-VBCR/dispatches" \
-            -d "${PAYLOAD}"
-          echo "dispatched devtype-release-published for ${RELEASE_TAG} to bharathvbcr/Portfolio-VBCR"
-
       - name: Update Homebrew Cask
         # Advisory: the release is already public when this runs. A refused write to main
         # (branch protection, a concurrent cask edit answering 409) falls back to a pull
@@ -397,3 +361,43 @@ jobs:
           if [[ -n "${DEVTYPE_RELEASE_API_KEY_PATH:-}" ]]; then
             rm -f "${DEVTYPE_RELEASE_API_KEY_PATH}"
           fi
+
+  sync-portfolio-contracts:
+    name: Sync Contracts to Portfolio-VBCR
+    needs: [release]
+    permissions:
+      contents: read
+    if: >-
+      always() &&
+      ((github.ref_type == 'tag' && needs.release.result == 'success') ||
+       github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Dry-run contract sync payload
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          python3 ./Scripts/verify-doc-claims.py
+          python3 ./Scripts/sync-portfolio-contracts.py --dry-run
+
+      - name: Open or update Portfolio-VBCR contract-sync PR
+        # Advisory post-release automation. PORTFOLIO_SYNC_TOKEN is a fine-grained token
+        # limited to Portfolio-VBCR with Contents: write and Pull requests: write. The script
+        # only pushes a chore/sync-devtype-contracts-<tag> branch and opens a PR (never
+        # auto-merged), but Contents: write would also let the token push to Portfolio-VBCR's
+        # main, so that branch must stay protected (PRs required). A claims tag that differs
+        # from the release tag cannot reach this job: release-preflight.sh runs
+        # verify-doc-claims.py --release-tag and fails the release job first. Missing token
+        # or upstream refusal must not turn an already-published release red.
+        if: github.ref_type == 'tag'
+        continue-on-error: true
+        env:
+          PORTFOLIO_SYNC_TOKEN: ${{ secrets.PORTFOLIO_SYNC_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          python3 ./Scripts/sync-portfolio-contracts.py --release-tag "${RELEASE_TAG}"
+

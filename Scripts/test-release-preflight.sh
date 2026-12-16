@@ -32,7 +32,7 @@ write_claims() {
   local tag="$1"
   cat > "${REPO}/docs/benchmarks/devtype-claims.json" <<JSON
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "version": "${tag#v}",
   "tag": "${tag}",
   "commit": "0123456789abcdef0123456789abcdef01234567",
@@ -47,6 +47,22 @@ write_claims() {
     "modelTransformCount": 1,
     "requiresModelSource": "Sources/ExpanderEngine/AI/AITransformKind.swift"
   },
+  "measurementCoverage": {
+    "microbenchmarks": { "measured": true, "source": "Scripts/run-benchmarks.sh", "notes": "Release XCTest microbenchmarks." },
+    "endToEndExpansionLatency": { "measured": false, "source": null, "notes": "Unmeasured in fixture." },
+    "memoryRss": { "measured": false, "source": null, "notes": "Unmeasured in fixture." },
+    "aiLatencyQuality": { "measured": false, "source": null, "notes": "Unmeasured in fixture." },
+    "dictationLatency": { "measured": false, "source": null, "notes": "Unmeasured in fixture." }
+  },
+  "retiredClaimPatterns": [
+    {
+      "id": "unmeasured-microseconds",
+      "pattern": "\\\\bin microseconds\\\\b",
+      "flags": "i",
+      "domain": "microbenchmarks",
+      "reason": "Unmeasured latency claim"
+    }
+  ],
   "benchmarks": {
     "configuration": "release",
     "recordedDate": "2026-10-14",

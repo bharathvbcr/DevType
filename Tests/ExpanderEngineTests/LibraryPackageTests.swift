@@ -221,6 +221,206 @@ final class LibraryPackageTests: XCTestCase {
         XCTAssertEqual(policyStoreB.policy(for: "com.example.Terminal")?.backend, .unicode)
     }
 
+    func testSyncedPreferencesStoreSyncsAllSixSpeechKeysAndSystemDefaultReset() throws {
+        let speechKeys: Set<String> = [
+            VoicePreferences.ttsEnabledKey,
+            VoicePreferences.ttsVoiceIdentifierKey,
+            VoicePreferences.ttsAutoDetectLanguageKey,
+            VoicePreferences.ttsRateKey,
+            VoicePreferences.ttsPitchKey,
+            VoicePreferences.ttsVolumeKey
+        ]
+        XCTAssertTrue(speechKeys.isSubset(of: SyncedPreferencesStore.portableDefaultsKeys))
+        XCTAssertTrue(SyncedPreferencesStore.portableDefaultsKeys.isDisjoint(with: SyncedPreferencesStore.excludedDeviceLocalKeys))
+
+        let pkg = LibraryPackage.packageURL(in: try makeSubdir("speech-sync-pkg"))
+        try LibraryPackage.ensurePackageStructure(at: pkg)
+
+        defaults.set(false, forKey: VoicePreferences.ttsEnabledKey)
+        defaults.set("com.apple.voice.premium.en-US.Ava", forKey: VoicePreferences.ttsVoiceIdentifierKey)
+        defaults.set(false, forKey: VoicePreferences.ttsAutoDetectLanguageKey)
+        defaults.set(Float(0.65), forKey: VoicePreferences.ttsRateKey)
+        defaults.set(Float(1.35), forKey: VoicePreferences.ttsPitchKey)
+        defaults.set(Float(0.45), forKey: VoicePreferences.ttsVolumeKey)
+
+        let storeA = SyncedPreferencesStore(defaults: defaults, localDirectory: try makeSubdir("speech-local-a"))
+        storeA.adoptLibraryDirectory(pkg, migrateExisting: true)
+
+        let secondSuite = "devtype.package.tests.speech.mac2.\(UUID().uuidString)"
+        let secondDefaults = try XCTUnwrap(UserDefaults(suiteName: secondSuite))
+        defer { secondDefaults.removePersistentDomain(forName: secondSuite) }
+
+        let storeB = SyncedPreferencesStore(defaults: secondDefaults, localDirectory: try makeSubdir("speech-local-b"))
+        var listenerFireCount = 0
+        let token = storeB.addListener {
+            listenerFireCount += 1
+        }
+        storeB.adoptLibraryDirectory(pkg, migrateExisting: false)
+
+        XCTAssertEqual(listenerFireCount, 1)
+        XCTAssertFalse(secondDefaults.bool(forKey: VoicePreferences.ttsEnabledKey))
+        XCTAssertEqual(
+            secondDefaults.string(forKey: VoicePreferences.ttsVoiceIdentifierKey),
+            "com.apple.voice.premium.en-US.Ava"
+        )
+        XCTAssertFalse(secondDefaults.bool(forKey: VoicePreferences.ttsAutoDetectLanguageKey))
+        XCTAssertEqual(secondDefaults.float(forKey: VoicePreferences.ttsRateKey), 0.65, accuracy: 0.001)
+        XCTAssertEqual(secondDefaults.float(forKey: VoicePreferences.ttsPitchKey), 1.35, accuracy: 0.001)
+        XCTAssertEqual(secondDefaults.float(forKey: VoicePreferences.ttsVolumeKey), 0.45, accuracy: 0.001)
+
+        // Resetting on Mac A clears local keys, encodes explicit System Default ("") + defaults, and propagates to Mac B.
+        defaults.removeObject(forKey: VoicePreferences.ttsVoiceIdentifierKey)
+        defaults.removeObject(forKey: VoicePreferences.ttsAutoDetectLanguageKey)
+        defaults.removeObject(forKey: VoicePreferences.ttsRateKey)
+        defaults.removeObject(forKey: VoicePreferences.ttsPitchKey)
+        defaults.removeObject(forKey: VoicePreferences.ttsVolumeKey)
+
+        let resetSnapshot = storeA.currentSnapshot()
+        XCTAssertEqual(resetSnapshot.speechVoiceIdentifier, "")
+        XCTAssertEqual(resetSnapshot.speechAutoDetectLanguage, true)
+        XCTAssertEqual(try XCTUnwrap(resetSnapshot.speechRate), VoicePreferences.defaultSpeechRate, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(resetSnapshot.speechPitch), VoicePreferences.defaultSpeechPitch, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(resetSnapshot.speechVolume), VoicePreferences.defaultSpeechVolume, accuracy: 0.001)
+
+        storeA.saveSnapshot(resetSnapshot)
+        storeB.reloadFromDisk()
+
+        XCTAssertEqual(listenerFireCount, 2)
+        XCTAssertNil(secondDefaults.string(forKey: VoicePreferences.ttsVoiceIdentifierKey))
+        XCTAssertTrue(secondDefaults.bool(forKey: VoicePreferences.ttsAutoDetectLanguageKey))
+        XCTAssertEqual(
+            secondDefaults.float(forKey: VoicePreferences.ttsRateKey),
+            VoicePreferences.defaultSpeechRate,
+            accuracy: 0.001
+        )
+        XCTAssertEqual(
+            secondDefaults.float(forKey: VoicePreferences.ttsPitchKey),
+            VoicePreferences.defaultSpeechPitch,
+            accuracy: 0.001
+        )
+        XCTAssertEqual(
+            secondDefaults.float(forKey: VoicePreferences.ttsVolumeKey),
+            VoicePreferences.defaultSpeechVolume,
+            accuracy: 0.001
+        )
+
+        // Removing the listener stops subsequent callbacks.
+        storeB.removeListener(token)
+        storeB.applySnapshot(SyncedPreferencesSnapshot(speechVolume: 0.8), persistToDisk: false)
+        XCTAssertEqual(listenerFireCount, 2)
+    }
+
+    func testLegacyPreferencesSnapshotDecodesCleanlyWithoutAlteringLocalSpeechSettings() throws {
+        let legacyJSON = """
+        {
+          "appLanguageRawValue": "en",
+          "schemaVersion": 1,
+          "updatedAt": "2026-01-01T00:00:00Z",
+          "voiceSoundFeedback": true
+        }
+        """
+        let decoded = try SyncedPreferencesStore.decodeSnapshot(from: Data(legacyJSON.utf8))
+        XCTAssertEqual(decoded.schemaVersion, 1)
+        XCTAssertEqual(decoded.voiceSoundFeedback, true)
+        XCTAssertNil(decoded.speechSynthesisEnabled)
+        XCTAssertNil(decoded.speechVoiceIdentifier)
+        XCTAssertNil(decoded.speechAutoDetectLanguage)
+        XCTAssertNil(decoded.speechRate)
+        XCTAssertNil(decoded.speechPitch)
+        XCTAssertNil(decoded.speechVolume)
+
+        defaults.set(false, forKey: VoicePreferences.ttsEnabledKey)
+        defaults.set("com.apple.voice.compact.en-US.Samantha", forKey: VoicePreferences.ttsVoiceIdentifierKey)
+        defaults.set(false, forKey: VoicePreferences.ttsAutoDetectLanguageKey)
+        defaults.set(Float(0.7), forKey: VoicePreferences.ttsRateKey)
+        defaults.set(Float(1.4), forKey: VoicePreferences.ttsPitchKey)
+        defaults.set(Float(0.35), forKey: VoicePreferences.ttsVolumeKey)
+
+        let store = SyncedPreferencesStore(defaults: defaults, localDirectory: try makeSubdir("legacy-local"))
+        store.applySnapshot(decoded, persistToDisk: false)
+
+        XCTAssertFalse(defaults.bool(forKey: VoicePreferences.ttsEnabledKey))
+        XCTAssertEqual(
+            defaults.string(forKey: VoicePreferences.ttsVoiceIdentifierKey),
+            "com.apple.voice.compact.en-US.Samantha"
+        )
+        XCTAssertFalse(defaults.bool(forKey: VoicePreferences.ttsAutoDetectLanguageKey))
+        XCTAssertEqual(defaults.float(forKey: VoicePreferences.ttsRateKey), 0.7, accuracy: 0.001)
+        XCTAssertEqual(defaults.float(forKey: VoicePreferences.ttsPitchKey), 1.4, accuracy: 0.001)
+        XCTAssertEqual(defaults.float(forKey: VoicePreferences.ttsVolumeKey), 0.35, accuracy: 0.001)
+    }
+
+    func testApplySnapshotClampsSpeechCadenceAndEnforcesOnDeviceVoiceFilter() throws {
+        let store = SyncedPreferencesStore(defaults: defaults, localDirectory: try makeSubdir("clamp-filter-local"))
+        defaults.set("com.apple.voice.compact.en-US.Samantha", forKey: VoicePreferences.ttsVoiceIdentifierKey)
+
+        let clampedSnapshot = SyncedPreferencesSnapshot(
+            speechRate: 9.5,
+            speechPitch: 0.1,
+            speechVolume: -2.0
+        )
+        store.applySnapshot(clampedSnapshot, persistToDisk: false)
+        XCTAssertEqual(
+            defaults.float(forKey: VoicePreferences.ttsRateKey),
+            VoicePreferences.clampSpeechRate(9.5),
+            accuracy: 0.001
+        )
+        XCTAssertEqual(
+            defaults.float(forKey: VoicePreferences.ttsPitchKey),
+            VoicePreferences.clampSpeechPitch(0.1),
+            accuracy: 0.001
+        )
+        XCTAssertEqual(
+            defaults.float(forKey: VoicePreferences.ttsVolumeKey),
+            VoicePreferences.clampSpeechVolume(-2.0),
+            accuracy: 0.001
+        )
+
+        let nonFiniteSnapshot = SyncedPreferencesSnapshot(
+            speechRate: .nan,
+            speechPitch: .infinity,
+            speechVolume: -.infinity
+        )
+        store.applySnapshot(nonFiniteSnapshot, persistToDisk: false)
+        XCTAssertEqual(
+            defaults.float(forKey: VoicePreferences.ttsRateKey),
+            VoicePreferences.defaultSpeechRate,
+            accuracy: 0.001
+        )
+        XCTAssertEqual(
+            defaults.float(forKey: VoicePreferences.ttsPitchKey),
+            VoicePreferences.defaultSpeechPitch,
+            accuracy: 0.001
+        )
+        XCTAssertEqual(
+            defaults.float(forKey: VoicePreferences.ttsVolumeKey),
+            VoicePreferences.defaultSpeechVolume,
+            accuracy: 0.001
+        )
+
+        let untrustedIdentifiers = [
+            "com.thirdparty.voice.CloudVoice",
+            "com.apple.",
+            "com.apple.voice/evil",
+            "com.apple.voice\\evil",
+            " com.apple.voice.en-US.Samantha ",
+            "   ",
+            "com.apple.voice.en-US.Bad\u{0007}"
+        ]
+        for badID in untrustedIdentifiers {
+            store.applySnapshot(SyncedPreferencesSnapshot(speechVoiceIdentifier: badID), persistToDisk: false)
+            XCTAssertEqual(
+                defaults.string(forKey: VoicePreferences.ttsVoiceIdentifierKey),
+                "com.apple.voice.compact.en-US.Samantha",
+                "Untrusted voice identifier '\(badID)' must be ignored"
+            )
+        }
+
+        // Explicit empty string selects System Default by removing the stored voice key.
+        store.applySnapshot(SyncedPreferencesSnapshot(speechVoiceIdentifier: ""), persistToDisk: false)
+        XCTAssertNil(defaults.string(forKey: VoicePreferences.ttsVoiceIdentifierKey))
+    }
+
     // MARK: - 4. ImageAttachmentStore Evicted iCloud Prefetch
 
     func testPrefetchReferencedImagesTriggersUbiquitousDownloadForEvictedPlaceholders() throws {
@@ -406,6 +606,12 @@ final class LibraryPackageTests: XCTestCase {
         let mutedApps = ["com.apple.Terminal"]
         let snapshot = SyncedPreferencesSnapshot(
             voiceSoundFeedback: true,
+            speechSynthesisEnabled: false,
+            speechVoiceIdentifier: "com.apple.voice.enhanced.en-US.Zoe",
+            speechAutoDetectLanguage: false,
+            speechRate: 0.62,
+            speechPitch: 1.25,
+            speechVolume: 0.75,
             macroCounters: ["invoice": 42]
         )
         let injectionPolicies = AppInjectionPolicySnapshot(
@@ -456,6 +662,7 @@ final class LibraryPackageTests: XCTestCase {
         let importStoreB = ImageAttachmentStore(directory: importImagesB)
         let zipResult = try DevTypeJSONImporter.importPackageZip(zipURL, imageStore: importStoreB)
         XCTAssertEqual(zipResult.injectionPolicies, injectionPolicies)
+        XCTAssertEqual(zipResult.preferences, snapshot)
         XCTAssertEqual(zipResult.preferences?.macroCounters, ["invoice": 42])
 
         let importImagesC = try makeSubdir("import-dst-images-plan")

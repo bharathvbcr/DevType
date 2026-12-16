@@ -16,7 +16,7 @@ import Foundation
 ///
 /// Available as `{{upper:…}}` / `{{lower:…}}` / `{{title:…}}` / `{{sentence:…}}` in the mustache
 /// syntax, and as the block form `%case:upper%…%caseend%` in the TextExpander syntax.
-public enum TextCaseTransform: String, Equatable, CaseIterable {
+public enum TextCaseTransform: String, Equatable, CaseIterable, Sendable {
     case upper
     case lower
     case title

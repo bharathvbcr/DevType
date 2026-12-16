@@ -119,7 +119,9 @@ enum AITransformFlow {
                 return
             }
             Task { @MainActor in
-                let liveAvailability = await AITransformRouter.shared.refreshedAvailability()
+                let liveAvailability = await AITransformRouter.shared.refreshedAvailability(
+                    interactiveBudget: AITransformRouter.defaultInteractiveProbeBudget
+                )
                 presentPicker(liveAvailability)
             }
         }
@@ -146,7 +148,9 @@ enum AITransformFlow {
         nestedSnippetLookup: @escaping () -> (String) -> String? = { defaultNestedSnippetLookup() },
         modelAvailability: () -> AIModelAvailability = { AITextTransformSupport.availability },
         probeModelAvailability: @escaping @Sendable () async -> AIModelAvailability = {
-            await AITransformRouter.shared.refreshedAvailability()
+            await AITransformRouter.shared.refreshedAvailability(
+                interactiveBudget: AITransformRouter.defaultInteractiveProbeBudget
+            )
         },
         onSnippetUsed: ((UUID) -> Void)? = nil,
         runStep: PromptRunStep? = nil,
@@ -438,7 +442,9 @@ enum AITransformFlow {
         nestedSnippetLookup: @escaping () -> (String) -> String? = { defaultNestedSnippetLookup() },
         modelAvailability: () -> AIModelAvailability = { AITextTransformSupport.availability },
         probeModelAvailability: @escaping @Sendable () async -> AIModelAvailability = {
-            await AITransformRouter.shared.refreshedAvailability()
+            await AITransformRouter.shared.refreshedAvailability(
+                interactiveBudget: AITransformRouter.defaultInteractiveProbeBudget
+            )
         },
         runStep: PromptRunStep? = nil,
         onInject: @escaping Inject
@@ -753,7 +759,9 @@ enum AITransformFlow {
             return
         }
         Task { @MainActor in
-            let liveAvailability = await AITransformRouter.shared.refreshedAvailability()
+            let liveAvailability = await AITransformRouter.shared.refreshedAvailability(
+                interactiveBudget: AITransformRouter.defaultInteractiveProbeBudget
+            )
             presentPicker(liveAvailability)
         }
     }

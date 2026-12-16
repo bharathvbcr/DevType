@@ -340,6 +340,7 @@ public extension AIModelAvailability.Reason {
         case .appleIntelligenceNotEnabled: return "ai.availability.notEnabled"
         case .modelNotReady: return "ai.availability.modelNotReady"
         case .localServerUnreachable: return "ai.availability.localServerUnreachable"
+        case .localServerStillChecking: return "ai.availability.localServerStillChecking"
         case .localEndpointInvalid: return "ai.availability.localEndpointInvalid"
         }
     }

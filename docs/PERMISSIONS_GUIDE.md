@@ -2,7 +2,7 @@
 
 [All documentation](README.md) · [Support](../SUPPORT.md)
 
-To provide seamless, low-latency text expansion, trigger-swallowing, and Smart Voice Dictation across macOS, **DevType** requires specific system permissions governed by Apple's Transparency, Consent, and Control (TCC) subsystem.
+To provide in-process text expansion, trigger-swallowing, and Smart Voice Dictation across macOS, **DevType** requires specific system permissions governed by Apple's Transparency, Consent, and Control (TCC) subsystem.
 
 This guide explains why each permission is needed, how to grant and maintain them, and how to troubleshoot permission issues.
 

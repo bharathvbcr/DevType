@@ -480,6 +480,251 @@ final class SpeechSynthesisTests: XCTestCase {
         XCTAssertEqual(gate.validate(selection: transientOnly), .success("Hello from custom editor"))
     }
 
+    func testLiveSpeechSecureContextPolicyChecksSecureInputFirstAndRefusesUntrustedOrNilFocus() {
+        var focusedChecks = 0
+        XCTAssertTrue(
+            SpeechSynthesisAdmissionGate.isLiveSecureContext(
+                secureEventInputEnabled: { true },
+                focusedElementSecure: {
+                    focusedChecks += 1
+                    return false
+                }
+            ),
+            "Active Secure Event Input must block speech immediately"
+        )
+        XCTAssertEqual(
+            focusedChecks,
+            0,
+            "Focused element check must not run when OS Secure Event Input is already active"
+        )
+
+        XCTAssertFalse(
+            SpeechSynthesisAdmissionGate.isLiveSecureContext(
+                secureEventInputEnabled: { false },
+                focusedElementSecure: {
+                    focusedChecks += 1
+                    return false
+                }
+            )
+        )
+        XCTAssertEqual(focusedChecks, 1)
+
+        XCTAssertTrue(
+            SpeechSynthesisAdmissionGate.isLiveSecureContext(
+                secureEventInputEnabled: { false },
+                focusedElementSecure: {
+                    focusedChecks += 1
+                    return true
+                }
+            )
+        )
+        XCTAssertEqual(focusedChecks, 2)
+
+        // Owner policy: speech admission stays fail-closed like main's isFocusedElementSecure.
+        // Untrusted Accessibility and nil focus refuse (true), whatever the role says.
+        XCTAssertTrue(
+            AXContextChecker.isFocusedElementSecureForSpeechPolicy(
+                axTrusted: false,
+                focusedElementAvailable: false,
+                role: nil,
+                subrole: nil
+            )
+        )
+        XCTAssertTrue(
+            AXContextChecker.isFocusedElementSecureForSpeechPolicy(
+                axTrusted: false,
+                focusedElementAvailable: true,
+                role: "AXTextField",
+                subrole: nil
+            )
+        )
+        XCTAssertTrue(
+            AXContextChecker.isFocusedElementSecureForSpeechPolicy(
+                axTrusted: true,
+                focusedElementAvailable: false,
+                role: nil,
+                subrole: nil
+            )
+        )
+
+        // Focused secure fields (AXSecureTextField / AXSecureTextArea) by role or subrole return true.
+        XCTAssertTrue(
+            AXContextChecker.isFocusedElementSecureForSpeechPolicy(
+                axTrusted: true,
+                focusedElementAvailable: true,
+                role: "AXSecureTextField",
+                subrole: nil
+            )
+        )
+        XCTAssertTrue(
+            AXContextChecker.isFocusedElementSecureForSpeechPolicy(
+                axTrusted: true,
+                focusedElementAvailable: true,
+                role: "AXSecureTextArea",
+                subrole: nil
+            )
+        )
+        XCTAssertTrue(
+            AXContextChecker.isFocusedElementSecureForSpeechPolicy(
+                axTrusted: true,
+                focusedElementAvailable: true,
+                role: "AXTextField",
+                subrole: "AXSecureTextField"
+            )
+        )
+        XCTAssertTrue(
+            AXContextChecker.isFocusedElementSecureForSpeechPolicy(
+                axTrusted: true,
+                focusedElementAvailable: true,
+                role: "AXTextArea",
+                subrole: "AXSecureTextArea"
+            )
+        )
+
+        // Non-secure roles return false.
+        XCTAssertFalse(
+            AXContextChecker.isFocusedElementSecureForSpeechPolicy(
+                axTrusted: true,
+                focusedElementAvailable: true,
+                role: "AXTextField",
+                subrole: nil
+            )
+        )
+        XCTAssertFalse(
+            AXContextChecker.isFocusedElementSecureForSpeechPolicy(
+                axTrusted: true,
+                focusedElementAvailable: true,
+                role: nil,
+                subrole: nil
+            )
+        )
+
+        // Text expansion policy remains fail-closed when AX is untrusted or focus is unavailable.
+        XCTAssertTrue(
+            AXContextChecker.mustRefuseExpandWhenFocusedUnknown(
+                axTrusted: false,
+                focusedElementAvailable: false
+            )
+        )
+        XCTAssertTrue(
+            AXContextChecker.mustRefuseExpandWhenFocusedUnknown(
+                axTrusted: true,
+                focusedElementAvailable: false
+            )
+        )
+    }
+
+    func testLiveSpeechAdmissionGatePolicyBlocksSecureContextSecretsUntrustedAndNilFocus() {
+        func makePolicyGate(
+            secureEventInput: Bool,
+            axTrusted: Bool,
+            focusedElementAvailable: Bool,
+            role: String? = nil,
+            subrole: String? = nil
+        ) -> SpeechSynthesisAdmissionGate {
+            SpeechSynthesisAdmissionGate(
+                isSecureContext: {
+                    SpeechSynthesisAdmissionGate.isLiveSecureContext(
+                        secureEventInputEnabled: { secureEventInput },
+                        focusedElementSecure: {
+                            AXContextChecker.isFocusedElementSecureForSpeechPolicy(
+                                axTrusted: axTrusted,
+                                focusedElementAvailable: focusedElementAvailable,
+                                role: role,
+                                subrole: subrole
+                            )
+                        }
+                    )
+                }
+            )
+        }
+
+        let normalSnippet = SnippetModel(
+            title: "Greeting",
+            triggerKeyword: ";hi",
+            replacementText: "Hello team"
+        )
+        let secretSnippet = SnippetModel(
+            title: "API Key",
+            triggerKeyword: ";key",
+            replacementText: "sk-live-secret",
+            isSecret: true
+        )
+        let secretModel = SecretModel(title: "Prod Password")
+        let clipboardFallback = SelectionReader.Result(
+            text: "Clipboard fallback utterance",
+            bundleID: "com.example.custom",
+            isWeakAX: true,
+            source: .clipboard,
+            via: .clipboardCopy,
+            clipboardPrivacyMarkers: [.transient]
+        )
+        let concealedSelection = SelectionReader.Result(
+            text: "concealed-secret",
+            bundleID: "com.example.vault",
+            isWeakAX: true,
+            source: .clipboard,
+            via: .clipboardCopy,
+            clipboardPrivacyMarkers: [.concealed]
+        )
+
+        // 1. OS Secure Event Input blocks all speech.
+        let secureInputGate = makePolicyGate(
+            secureEventInput: true,
+            axTrusted: false,
+            focusedElementAvailable: false
+        )
+        XCTAssertEqual(secureInputGate.validate(text: "Hello"), .failure(.secureInputActive))
+        XCTAssertEqual(secureInputGate.validate(snippet: normalSnippet), .failure(.secureInputActive))
+        XCTAssertEqual(secureInputGate.validate(selection: clipboardFallback), .failure(.secureInputActive))
+
+        // 2. Focused AXSecureTextField and AXSecureTextArea block speech even when Secure Event Input is off.
+        let secureFieldGates = [
+            makePolicyGate(secureEventInput: false, axTrusted: true, focusedElementAvailable: true, role: "AXSecureTextField"),
+            makePolicyGate(secureEventInput: false, axTrusted: true, focusedElementAvailable: true, role: "AXSecureTextArea"),
+            makePolicyGate(secureEventInput: false, axTrusted: true, focusedElementAvailable: true, role: "AXTextField", subrole: "AXSecureTextField"),
+            makePolicyGate(secureEventInput: false, axTrusted: true, focusedElementAvailable: true, role: "AXTextArea", subrole: "AXSecureTextArea")
+        ]
+        for gate in secureFieldGates {
+            XCTAssertEqual(gate.validate(text: "Hello"), .failure(.secureInputActive))
+            XCTAssertEqual(gate.validate(snippet: normalSnippet), .failure(.secureInputActive))
+            XCTAssertEqual(gate.validate(selection: clipboardFallback), .failure(.secureInputActive))
+        }
+
+        // 3. Untrusted Accessibility and nil focus fail closed (owner policy, matching main's
+        //    isFocusedElementSecure): text, snippets and clipboard fallback captures are refused.
+        let unknownContextGates = [
+            makePolicyGate(secureEventInput: false, axTrusted: false, focusedElementAvailable: false),
+            makePolicyGate(secureEventInput: false, axTrusted: true, focusedElementAvailable: false),
+            makePolicyGate(secureEventInput: false, axTrusted: false, focusedElementAvailable: true, role: "AXTextArea")
+        ]
+        for gate in unknownContextGates {
+            XCTAssertEqual(gate.validate(text: "Voice preview sample"), .failure(.secureInputActive))
+            XCTAssertEqual(gate.validate(snippet: normalSnippet), .failure(.secureInputActive))
+            XCTAssertEqual(gate.validate(selection: clipboardFallback), .failure(.secureInputActive))
+        }
+
+        // 4. A trusted, focused, non-secure field allows voice previews and clipboard fallback
+        //    captures, while still refusing SecretModel, secret snippets, and concealed clipboard markers.
+        let permissiveContextGates = [
+            makePolicyGate(secureEventInput: false, axTrusted: true, focusedElementAvailable: true, role: "AXTextArea"),
+            makePolicyGate(secureEventInput: false, axTrusted: true, focusedElementAvailable: true, role: "AXTextField", subrole: "AXSearchField")
+        ]
+        for gate in permissiveContextGates {
+            XCTAssertEqual(gate.validate(text: "Voice preview sample"), .success("Voice preview sample"))
+            XCTAssertEqual(gate.validate(snippet: normalSnippet), .success("Hello team"))
+            XCTAssertEqual(gate.validate(selection: clipboardFallback), .success("Clipboard fallback utterance"))
+
+            if case .failure(.secretRefused) = gate.validate(secret: secretModel) {
+                // Expected fail-closed secret refusal.
+            } else {
+                XCTFail("SecretModel must always be refused")
+            }
+            XCTAssertEqual(gate.validate(snippet: secretSnippet), .failure(.secretRefused))
+            XCTAssertEqual(gate.validate(selection: concealedSelection), .failure(.secretRefused))
+        }
+    }
+
     func testCoordinatorSpeakSelectionRefusesConcealedSelectionAndRecordsDiagnostic() async throws {
         let backend = FakeSpeechSynthesizerBackend()
         let recorder = makeIsolatedRecorder()
@@ -525,6 +770,30 @@ final class SpeechSynthesisTests: XCTestCase {
         _ = try await coordinator.speak(selection: allowed)
         XCTAssertEqual(backend.spokenCalls.count, 1)
         XCTAssertEqual(backend.spokenCalls[0].text, "Read this aloud")
+    }
+
+    func testSnippetPastTheMacroWorkLimitIsReportedAsTooLargeNotEmpty() {
+        // More than MacroDocument.maximumOperations (4096) tokens: text and cursor tokens alternate.
+        let overWorkLimit = String(repeating: "word %| ", count: 3_000)
+        let renderer = SnippetSpeechRenderer()
+        XCTAssertNil(renderer.renderWithinLimits(content: overWorkLimit))
+        XCTAssertEqual(renderer.render(content: overWorkLimit), "", "render keeps its empty-string contract")
+
+        let gate = SpeechSynthesisAdmissionGate(isSecureContext: { false })
+        let snippet = SnippetModel(title: "Huge", triggerKeyword: ";huge", replacementText: overWorkLimit)
+        XCTAssertEqual(
+            gate.validate(snippet: snippet),
+            .failure(.exceedsByteLimit(byteCount: overWorkLimit.utf8.count, limit: gate.maximumUTF8Bytes)),
+            "A snippet the macro renderer refuses must be reported as too large, not dropped as empty text"
+        )
+        XCTAssertEqual(
+            SpeechSynthesisFailure.exceedsByteLimit(byteCount: 0, limit: 0).localizationKey,
+            "voice.error.synthesisInputTooLarge"
+        )
+
+        // Within the limits, a snippet whose macros leave nothing speakable is still empty text.
+        let cursorOnly = SnippetModel(title: "Cursor", triggerKeyword: ";cur", replacementText: "%|")
+        XCTAssertEqual(gate.validate(snippet: cursorOnly), .failure(.emptyText))
     }
 
     // MARK: - TTS Preferences
@@ -1857,7 +2126,7 @@ final class SpeechSynthesisTests: XCTestCase {
         }
     }
 
-    func testCoordinatorSelfHealsRemovedAppleVoicePreferenceAndUpdatesHUDVoiceName() async throws {
+    func testCoordinatorFallsBackFromRemovedAppleVoiceWithoutClearingTheSyncedPreference() async throws {
         let standard = SynthesisVoiceCandidate(
             identifier: "com.apple.voice.compact.en-US.Samantha",
             name: "Samantha",
@@ -1890,10 +2159,19 @@ final class SpeechSynthesisTests: XCTestCase {
         XCTAssertEqual(backend.spokenCalls[0].voiceIdentifier, premium.identifier)
         let activeVoice = await coordinator.currentVoiceName
         XCTAssertEqual(activeVoice, "Ava")
-        XCTAssertNil(
+        // The voice identifier is a synced preference (#359). A Mac that lacks the voice falls back
+        // for this utterance only; clearing the key would sync the empty value to every Mac.
+        XCTAssertEqual(
             VoicePreferences.speechSynthesisVoiceIdentifier,
-            "Stale removed com.apple. preference must self-heal to nil"
+            "com.apple.voice.enhanced.en-US.RemovedVoice",
+            "Speaking on a Mac without the voice must leave the synced identifier in place"
         )
+        let syncDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("speech-voice-sync-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: syncDirectory) }
+        let snapshot = SyncedPreferencesStore(defaults: .standard, localDirectory: syncDirectory).currentSnapshot()
+        XCTAssertEqual(snapshot.speechVoiceIdentifier, "com.apple.voice.enhanced.en-US.RemovedVoice")
+        VoicePreferences.speechSynthesisVoiceIdentifier = nil
     }
 
     func testLanguageAutoSwitchOverridesPinnedVoiceWhenEnabledAndPreservesWhenDisabled() async throws {
@@ -2475,6 +2753,50 @@ final class SpeechSynthesisTests: XCTestCase {
         XCTAssertEqual(renderer.render("***\n___\n#   \n-   "), "")
     }
 
+    func testSpeechMarkdownRendererPreservesInlineCodeAndEscapesInSinglePass() {
+        let renderer = SpeechMarkdownRenderer()
+
+        XCTAssertEqual(
+            renderer.render("Use `*flag*` and `[a](b)`"),
+            "Use *flag* and [a](b)"
+        )
+        XCTAssertEqual(renderer.render("`# heading`"), "# heading")
+        XCTAssertEqual(renderer.render("`- item`"), "- item")
+        XCTAssertEqual(renderer.render("`---`"), "---")
+        XCTAssertEqual(
+            renderer.render("`` ``` ``\n**after**"),
+            "```\nafter"
+        )
+
+        XCTAssertEqual(renderer.render(##"\# literal heading"##), "# literal heading")
+        XCTAssertEqual(renderer.render(#"\- literal bullet"#), "- literal bullet")
+        XCTAssertEqual(renderer.render(#"Version 1\.0"#), "Version 1.0")
+        XCTAssertEqual(
+            renderer.render(#"\*not italic\* and \[link\](url)"#),
+            "*not italic* and [link](url)"
+        )
+
+        XCTAssertEqual(renderer.render("> ---"), "")
+        XCTAssertEqual(
+            renderer.render("> ```swift\nlet value = 1\n```"),
+            "let value = 1"
+        )
+    }
+
+    func testSpeechMarkdownRendererStripsCJKEmphasisAndProtectsIdentifiers() {
+        let renderer = SpeechMarkdownRenderer()
+
+        XCTAssertEqual(renderer.render("日本語の**重要**なメモ"), "日本語の重要なメモ")
+        XCTAssertEqual(renderer.render("「*斜体*」と（**太字**）"), "「斜体」と（太字）")
+        XCTAssertEqual(renderer.render("한국어**강조**테스트"), "한국어강조테스트")
+        XCTAssertEqual(renderer.render("한국어_기울임_테스트"), "한국어기울임테스트")
+        XCTAssertEqual(renderer.render("한국어__굵게__테스트"), "한국어굵게테스트")
+
+        XCTAssertEqual(renderer.render("foo_bar_baz"), "foo_bar_baz")
+        XCTAssertEqual(renderer.render("foo__bar__baz"), "foo__bar__baz")
+        XCTAssertEqual(renderer.render("__init__"), "__init__")
+    }
+
     func testSnippetSpeechRendererResolvesNestedSnippetsAndGuardsCycles() {
         let renderer = SnippetSpeechRenderer(
             macroRenderer: SpeechMacroRenderer(
@@ -2504,6 +2826,205 @@ final class SpeechSynthesisTests: XCTestCase {
         // Cyclic references must terminate under MacroParser.resolveNested's recursion guard.
         let cyclic = renderer.render(content: "%snippet:cycleA%", isMarkdownFormatted: false, snippetLookup: lookup)
         XCTAssertFalse(cyclic.isEmpty)
+    }
+
+    func testMustacheTagParserClassifiesAllSupportedTags() {
+        XCTAssertEqual(MustacheTagParser.parse(body: "cursor"), .cursor)
+        XCTAssertEqual(MustacheTagParser.parse(body: "cursor", captureNames: ["cursor"]), .cursor)
+        XCTAssertEqual(MustacheTagParser.parse(body: "clipboard"), .clipboard)
+        XCTAssertEqual(MustacheTagParser.parse(body: "date"), .date(spec: nil))
+        XCTAssertEqual(MustacheTagParser.parse(body: "date:yyyy-MM-dd"), .date(spec: "yyyy-MM-dd"))
+        XCTAssertEqual(MustacheTagParser.parse(body: "time"), .time)
+        XCTAssertEqual(MustacheTagParser.parse(body: "calc:2+2"), .calc(expression: "2+2"))
+        XCTAssertEqual(MustacheTagParser.parse(body: "uuid"), .uuid(spec: nil))
+        XCTAssertEqual(MustacheTagParser.parse(body: "uuid:short"), .uuid(spec: "short"))
+        XCTAssertEqual(MustacheTagParser.parse(body: "random:1-10"), .random(spec: "1-10"))
+        XCTAssertEqual(MustacheTagParser.parse(body: "counter:ticket:+5"), .counter(name: "ticket", step: 5))
+        XCTAssertEqual(
+            MustacheTagParser.parse(body: "upper:hello", bodyRange: NSRange(location: 2, length: 11)),
+            .transform(.upper, innerRange: NSRange(location: 8, length: 5))
+        )
+        XCTAssertEqual(MustacheTagParser.parse(body: "shell:echo hi"), .shell(command: "echo hi"))
+        XCTAssertEqual(MustacheTagParser.parse(body: "script:say hi"), .script(command: "say hi"))
+        XCTAssertEqual(MustacheTagParser.parse(body: "snippet:sig"), .snippet(abbreviation: "sig"))
+        XCTAssertEqual(MustacheTagParser.parse(body: "id", captureNames: ["id"]), .capture(name: "id"))
+        XCTAssertEqual(MustacheTagParser.parse(body: "unknownTag"), .unknown(name: "unknownTag", spec: nil))
+        XCTAssertEqual(MustacheTagParser.parse(body: "snippet:"), .unknown(name: "snippet", spec: ""))
+    }
+
+    func testSpeechMacroRendererDropsMustacheShellAndScriptWithoutSpeakingCommands() {
+        let renderer = SpeechMacroRenderer(labels: SpeechMacroRenderer.Labels())
+        let spoken = renderer.render(
+            "Before {{shell:echo secret-token}} middle {{script:osascript -e 'secret'}} and {{upper:keep {{shell:rm -rf /}} safe}} after"
+        )
+        XCTAssertEqual(spoken, "Before  middle  and KEEP  SAFE after")
+        XCTAssertFalse(spoken.contains("secret-token"))
+        XCTAssertFalse(spoken.contains("osascript"))
+        XCTAssertFalse(spoken.contains("rm -rf"))
+        XCTAssertFalse(spoken.contains("{{"))
+        XCTAssertFalse(spoken.contains("}}"))
+        XCTAssertEqual(renderer.render("{{shell}}{{script}}"), "")
+    }
+
+    func testSpeechMacroRendererRendersMustacheMacrosWithoutSideEffects() throws {
+        let suiteName = "devtype.tests.speechMustache.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let counterStore = MacroCounterStore(defaults: defaults, defaultsKey: "counters")
+        counterStore.set("ticket", to: 42)
+
+        let fixedDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let locale = Locale(identifier: "en_US_POSIX")
+        let timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        let expectedMediumDate = DateFormatLibrary.formatter(
+            dateStyle: .medium,
+            timeStyle: .none,
+            locale: locale,
+            timeZone: timeZone
+        ).string(from: fixedDate)
+        let expectedMediumTime = DateFormatLibrary.formatter(
+            dateStyle: .none,
+            timeStyle: .medium,
+            locale: locale,
+            timeZone: timeZone
+        ).string(from: fixedDate)
+
+        let renderer = SpeechMacroRenderer(
+            labels: SpeechMacroRenderer.Labels(
+                clipboard: "clipboard text",
+                uuid: "unique identifier",
+                random: "random number"
+            ),
+            counterStore: counterStore,
+            locale: locale,
+            timeZone: timeZone
+        )
+
+        let template = [
+            "Hi {{title:%filltext:name=User:default=alice%}},",
+            "clip {{clipboard}}",
+            "date {{date}} / {{date:yyyy-MM-dd}}",
+            "time {{time}}",
+            "calc {{calc:6*7}}",
+            "id {{uuid}}",
+            "rand {{random:1-100}}",
+            "ticket {{counter:ticket:+5}}",
+            "{{upper:loud}} {{lower:QUIET}} {{title:hello world}}",
+            "{{upper:total {{calc:2+3}}}}",
+            "ref {{snippet:sig}}{{cursor}}"
+        ].joined(separator: " ")
+
+        let rendered = renderer.render(template, now: fixedDate)
+        let expected = [
+            "Hi Alice,",
+            "clip clipboard text",
+            "date \(expectedMediumDate) / 2023-11-14",
+            "time \(expectedMediumTime)",
+            "calc 42",
+            "id unique identifier",
+            "rand random number",
+            "ticket 42",
+            "LOUD quiet Hello World",
+            "TOTAL 5",
+            "ref sig"
+        ].joined(separator: " ")
+
+        XCTAssertEqual(rendered, expected)
+        XCTAssertFalse(rendered.contains("{{"))
+        XCTAssertFalse(rendered.contains("}}"))
+        XCTAssertEqual(
+            counterStore.value(for: "ticket"),
+            42,
+            "SpeechMacroRenderer must peek Mustache counters without advancing them"
+        )
+    }
+
+    func testSpeechMacroRendererPreservesLiteralProvenanceFromFillInDefaults() {
+        let renderer = SpeechMacroRenderer(labels: SpeechMacroRenderer.Labels())
+
+        let literalCalc = renderer.render("%filltext:name=Expr:default={{calc:2+2}}%")
+        XCTAssertEqual(literalCalc, "{{calc:2+2}}")
+
+        let literalScript = renderer.render("%filltext:name=Cmd:default={{shell:echo hi}}%")
+        XCTAssertEqual(literalScript, "{{shell:echo hi}}")
+
+        let injectedCommandName = renderer.render("{{%filltext:name=Tag:default=calc:2+2%}}")
+        XCTAssertEqual(injectedCommandName, "{{calc:2+2}}")
+
+        let transformedLiteral = renderer.render("{{upper:%filltext:name=Name:default=alice {{calc:1+1}}%}}")
+        XCTAssertEqual(transformedLiteral, "ALICE {{CALC:1+1}}")
+    }
+
+    func testSnippetSpeechRendererResolvesMustacheNestedSnippetsAndGuardsCycles() {
+        let renderer = SnippetSpeechRenderer(
+            macroRenderer: SpeechMacroRenderer(
+                labels: SpeechMacroRenderer.Labels(clipboard: "clipboard", uuid: "UUID", random: "random value")
+            )
+        )
+        var lookupCount = 0
+        let lookup: (String) -> String? = { abbrev in
+            lookupCount += 1
+            switch abbrev {
+            case "sig":
+                return "Best regards, **{{upper:team}}**"
+            case "outer":
+                return "Hello {{snippet:inner}}"
+            case "inner":
+                return "World"
+            case "mCycleA":
+                return "{{snippet:mCycleB}}"
+            case "mCycleB":
+                return "{{snippet:mCycleA}}"
+            case "mixA":
+                return "{{snippet:mixB}}"
+            case "mixB":
+                return "%snippet:mixA%"
+            default:
+                return nil
+            }
+        }
+
+        let rendered = renderer.render(
+            content: "# Update\n\n{{snippet:sig}} — %snippet:outer% — {{snippet:missing}}{{cursor}}",
+            isMarkdownFormatted: true,
+            snippetLookup: lookup
+        )
+        XCTAssertEqual(rendered, "Update\nBest regards, TEAM — Hello World — missing")
+
+        let mustacheCycle = renderer.render(
+            content: "{{snippet:mCycleA}}",
+            isMarkdownFormatted: false,
+            snippetLookup: lookup
+        )
+        XCTAssertTrue(mustacheCycle == "mCycleA" || mustacheCycle == "mCycleB")
+        XCTAssertFalse(mustacheCycle.contains("{{"))
+
+        let mixedCycle = renderer.render(
+            content: "%snippet:mixA%",
+            isMarkdownFormatted: false,
+            snippetLookup: lookup
+        )
+        XCTAssertTrue(mixedCycle == "mixA" || mixedCycle == "mixB")
+        XCTAssertFalse(mixedCycle.contains("{{"))
+        XCTAssertFalse(mixedCycle.contains("%"))
+
+        let countBeforeFailClosed = lookupCount
+        let secret = SnippetModel(
+            title: "Secret",
+            triggerKeyword: ";sec",
+            replacementText: "{{snippet:sig}}",
+            isSecret: true
+        )
+        let image = SnippetModel(
+            title: "Image",
+            triggerKeyword: ";img",
+            replacementText: "{{snippet:sig}}",
+            imagePath: "diagram.png"
+        )
+        XCTAssertEqual(renderer.render(snippet: secret, snippetLookup: lookup), "")
+        XCTAssertEqual(renderer.render(snippet: image, snippetLookup: lookup), "")
+        XCTAssertEqual(lookupCount, countBeforeFailClosed)
     }
 
     func testCoordinatorSpeakSnippetRendersMacrosMarkdownAndNestedSnippets() async throws {

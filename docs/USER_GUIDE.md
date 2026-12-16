@@ -2,7 +2,7 @@
 
 [All documentation](README.md) · [Support](../SUPPORT.md)
 
-Welcome to the comprehensive user manual for **DevType** — the fast, native macOS text expander and on-device AI writing assistant.
+Welcome to the comprehensive user manual for **DevType** — the native macOS text expander and on-device AI writing assistant.
 
 ---
 

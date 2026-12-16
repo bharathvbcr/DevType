@@ -274,11 +274,6 @@ extension VoicePreferencesViewController {
             } else {
                 voiceSpeechVoicePopup.selectItem(at: 0)
             }
-        case .success(let outcome) where outcome.shouldClearPersistedPreference:
-            if let removedID = outcome.removedVoiceIdentifier, storedVoiceID == removedID {
-                VoicePreferences.speechVoiceIdentifier = nil
-            }
-            voiceSpeechVoicePopup.selectItem(at: 0)
         case .success, .failure:
             voiceSpeechVoicePopup.selectItem(at: 0)
         }
@@ -366,9 +361,6 @@ extension VoicePreferencesViewController {
         case .success(let outcome) where outcome.reason == .explicit:
             resolvedVoiceID = outcome.voice.identifier
         case .success(let outcome) where outcome.shouldClearPersistedPreference:
-            if let removedID = outcome.removedVoiceIdentifier, storedVoiceID == removedID {
-                VoicePreferences.speechVoiceIdentifier = nil
-            }
             voiceSpeechVoicePopup.selectItem(at: 0)
             resolvedVoiceID = nil
         case .success:
@@ -448,6 +440,13 @@ extension VoicePreferencesViewController {
 
     // MARK: - Actions
 
+    func notifySpeechSliderPreferenceChanged(eventType: NSEvent.EventType? = NSApp?.currentEvent?.type) {
+        guard eventType != .leftMouseDown && eventType != .leftMouseDragged else {
+            return
+        }
+        NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
+    }
+
     @objc func voiceSpeechEnabledSwitchChanged(_ sender: NSSwitch) {
         let isEnabled = sender.state == .on
         speechPreviewOwningController.setSpeechSynthesisEnabled(isEnabled)
@@ -455,6 +454,7 @@ extension VoicePreferencesViewController {
             stopSpeechPreview()
         }
         applySpeechEnabledPresentation(isEnabled: isEnabled)
+        NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
     }
 
     @objc func voiceSpeechVoicePopupChanged(_ sender: NSPopUpButton) {
@@ -470,11 +470,13 @@ extension VoicePreferencesViewController {
                 sender.selectItem(at: 0)
             }
         }
+        NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
         restartSpeechPreviewIfActive(debounced: false)
     }
 
     @objc func voiceSpeechAutoDetectLanguageChanged() {
         VoicePreferences.isAutoDetectSpeechLanguageEnabled = voiceSpeechAutoDetectLanguageSwitch.state == .on
+        NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
     }
 
     @objc func voiceSpeechRatePresetChanged(_ sender: NSSegmentedControl) {
@@ -483,24 +485,28 @@ extension VoicePreferencesViewController {
         let preset = SpeechRatePreset.allCases[index]
         VoicePreferences.speechRate = preset.rawRate
         applySpeechRatePresentation(VoicePreferences.speechRate)
+        NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
         restartSpeechPreviewIfActive(debounced: false)
     }
 
     @objc func voiceSpeechRateSliderChanged(_ sender: NSSlider) {
         VoicePreferences.speechRate = Float(sender.doubleValue)
         applySpeechRatePresentation(VoicePreferences.speechRate)
+        notifySpeechSliderPreferenceChanged()
         restartSpeechPreviewIfActive(debounced: true)
     }
 
     @objc func voiceSpeechPitchSliderChanged(_ sender: NSSlider) {
         VoicePreferences.speechPitch = Float(sender.doubleValue)
         applySpeechPitchPresentation(VoicePreferences.speechPitch)
+        notifySpeechSliderPreferenceChanged()
         restartSpeechPreviewIfActive(debounced: true)
     }
 
     @objc func voiceSpeechVolumeSliderChanged(_ sender: NSSlider) {
         VoicePreferences.speechVolume = Float(sender.doubleValue)
         applySpeechVolumePresentation(VoicePreferences.speechVolume)
+        notifySpeechSliderPreferenceChanged()
         restartSpeechPreviewIfActive(debounced: true)
     }
 
@@ -521,5 +527,6 @@ extension VoicePreferencesViewController {
         stopSpeechPreview()
         VoicePreferences.resetSpeechOutputDefaults()
         reloadSpeechOutputControls()
+        NotificationCenter.default.post(name: .devTypePreferencesChanged, object: nil)
     }
 }

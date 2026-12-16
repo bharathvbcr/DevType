@@ -975,6 +975,79 @@ public final class AXContextChecker {
         return false
     }
 
+    /// Accessibility roles and subroles that identify a focused password or secure text field.
+    public static let secureFieldRoles: Set<String> = [
+        "AXSecureTextField",
+        "AXSecureTextArea"
+    ]
+
+    /// Pure fail-closed policy for speech admission. Returns `true` (refuse) when Accessibility is
+    /// untrusted or no focused element is available — the same fail-closed baseline as
+    /// `isFocusedElementSecure(element:)` — or when the focused element's role or subrole is in
+    /// `secureFieldRoles`. OS Secure Event Input is checked separately, first.
+    public static func isFocusedElementSecureForSpeechPolicy(
+        axTrusted: Bool,
+        focusedElementAvailable: Bool,
+        role: String?,
+        subrole: String?
+    ) -> Bool {
+        guard axTrusted, focusedElementAvailable else { return true }
+        if let role, secureFieldRoles.contains(role) {
+            return true
+        }
+        if let subrole, secureFieldRoles.contains(subrole) {
+            return true
+        }
+        return false
+    }
+
+    /// Speech admission's focused-element check. Fail-closed like `isFocusedElementSecure(element:)`
+    /// (untrusted Accessibility or no focused element refuses), and it also recognises
+    /// `AXSecureTextArea` by role or subrole.
+    ///
+    /// Safe to call off the main thread: it reads Accessibility trust, issues one focus query
+    /// without the settle retry, and reads the role and subrole through the thread-safe AX C API.
+    /// It never touches the manual-accessibility memo, which is main-confined.
+    public func isFocusedElementSecureForSpeech(element: AXUIElement? = nil) -> Bool {
+        let axElement: AXUIElement
+        if let element {
+            axElement = element
+        } else {
+            guard isProcessTrusted(),
+                  let fetched = queryFocusedElement(allowTimeoutRetry: false).element else {
+                return Self.isFocusedElementSecureForSpeechPolicy(
+                    axTrusted: isProcessTrusted(),
+                    focusedElementAvailable: false,
+                    role: nil,
+                    subrole: nil
+                )
+            }
+            axElement = fetched
+        }
+
+        var roleRef: CFTypeRef?
+        var role: String?
+        if AXUIElementCopyAttributeValue(axElement, kAXRoleAttribute as CFString, &roleRef) == .success {
+            role = roleRef as? String
+        }
+        if let role, Self.secureFieldRoles.contains(role) {
+            return true
+        }
+
+        var subroleRef: CFTypeRef?
+        var subrole: String?
+        if AXUIElementCopyAttributeValue(axElement, kAXSubroleAttribute as CFString, &subroleRef) == .success {
+            subrole = subroleRef as? String
+        }
+
+        return Self.isFocusedElementSecureForSpeechPolicy(
+            axTrusted: true,
+            focusedElementAvailable: true,
+            role: role,
+            subrole: subrole
+        )
+    }
+
     /// Active CJK / IME marked text — fail-closed when AX/focus unavailable.
     public func hasActiveIMEMarkedText(element: AXUIElement? = nil) -> Bool {
         let axElement: AXUIElement
