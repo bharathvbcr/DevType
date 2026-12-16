@@ -619,7 +619,7 @@ public enum DynamicPlaceholderAdapter {
                 kind: entry.kind,
                 format: entry.format,
                 offset: normalizedOffset,
-                hasTimezone: false,
+                timezone: nil,
                 rawToken: rawToken,
                 span: span
             )
