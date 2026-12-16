@@ -14,13 +14,15 @@
     ]
   },
   "globalHotkeys": {
-    "count": 5,
+    "count": 7,
     "items": [
       { "id": "inlineSearch", "title": "Command Palette", "defaultShortcut": "⌘/" },
       { "id": "aiPalette", "title": "AI Action Palette", "defaultShortcut": "⌘⌥A" },
       { "id": "voiceDictation", "title": "Voice Dictation", "defaultShortcut": "⌘⌥V" },
       { "id": "speakSelection", "title": "Speak Selection", "defaultShortcut": "⌘⌥S" },
-      { "id": "pauseResumeSpeech", "title": "Pause or Resume Speech", "defaultShortcut": null }
+      { "id": "pauseResumeSpeech", "title": "Pause or Resume Speech", "defaultShortcut": null },
+      { "id": "toggleExpansion", "title": "Pause or Resume Expansion", "defaultShortcut": null },
+      { "id": "toggleMuteFrontmostApp", "title": "Mute or Unmute Frontmost App", "defaultShortcut": null }
     ]
   },
   "importers": {
