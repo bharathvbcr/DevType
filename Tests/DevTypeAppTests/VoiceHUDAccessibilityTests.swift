@@ -786,6 +786,42 @@ final class VoiceHUDAccessibilityTests: XCTestCase {
         XCTAssertFalse(hud.hasScheduledAutoDismissForTesting)
     }
 
+    func testTextScaleChangeDuringCompactErrorKeepsTheHUDSizedForTheMessage() {
+        _ = NSApplication.shared
+        DevTypeAccessibility.reduceMotionOverride = true
+        defer { DevTypeAccessibility.reduceMotionOverride = nil }
+
+        let hud = VoiceHUDPanel(clipboardWriter: { _ in true })
+        defer { hud.hide() }
+
+        hud.updateState(.listening(modelName: "Apple Speech", mode: .handsFree))
+        hud.compactButtonForTesting.performClick(nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        let compactHeight = hud.frame.height
+
+        let errorMessage = "Speech synthesis could not start because the selected voice is unavailable on this Mac. Open Settings to choose another voice, or download the voice pack in System Settings before trying again."
+        hud.updateState(.error(message: errorMessage))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertGreaterThan(hud.frame.height, compactHeight)
+        XCTAssertTrue(hud.isVisible, "applyTheme only resizes a visible HUD")
+
+        // A text-scale change while the compact-mode error is showing must size for the message,
+        // exactly as the error state itself does at the new scale.
+        hud.applyTheme(ThemeSnapshot(textScale: 0.9))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertFalse(hud.transcriptLabelForTesting.isHidden)
+        let heightAfterThemeChange = hud.frame.height
+
+        hud.updateState(.error(message: errorMessage))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(
+            heightAfterThemeChange,
+            hud.frame.height,
+            accuracy: 0.5,
+            "A text-scale change during a compact-mode error must keep the HUD sized for the visible message"
+        )
+    }
+
     func testProgrammaticPopoverCloseOnStateChangeLetsLaterTerminalStateAutoDismiss() {
         _ = NSApplication.shared
         DevTypeAccessibility.reduceMotionOverride = true

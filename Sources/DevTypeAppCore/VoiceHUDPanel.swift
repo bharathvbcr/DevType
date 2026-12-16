@@ -1380,7 +1380,9 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
             hudStreamingMemory = nil
             pendingTargetSize = nil
             if isVisible {
-                let activeText = isCompactMode ? "" : (isSpeakingMode ? canonicalTranscript : transcriptLabel.stringValue)
+                let activeText = (isCompactMode && !isShowingErrorMessage)
+                    ? ""
+                    : (isSpeakingMode ? canonicalTranscript : transcriptLabel.stringValue)
                 scheduleSize(forText: activeText)
             }
         }
