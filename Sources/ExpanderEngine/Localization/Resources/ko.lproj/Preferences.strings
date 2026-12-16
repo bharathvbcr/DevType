@@ -569,3 +569,10 @@
 "prefs.general.deliveryRules.settleDelay.help" = "이 앱에서 붙여넣기 후 동작을 실행하기 전 대기 시간(30–500 ms)입니다. 비워 두면 기본 호스트 값을 사용합니다.";
 "prefs.general.deliveryRules.settleDelayValue" = "%d ms";
 "prefs.general.deliveryRules.error.invalidSettleDelay" = "대기 시간은 양수(30–500 ms)로 입력하거나 자동을 사용하려면 비워 두세요.";
+"prefs.general.deliveryRules.forcePlainText" = "서식";
+"prefs.general.deliveryRules.globalForcePlainText" = "전역 일반 텍스트 강제";
+"prefs.general.deliveryRules.appForcePlainText" = "앱 일반 텍스트 강제";
+"prefs.general.deliveryRules.forcePlainText.off" = "서식 있는 텍스트 허용";
+"prefs.general.deliveryRules.forcePlainText.on" = "일반 텍스트 강제";
+"prefs.general.deliveryRules.inheritForcePlainText" = "기본값 사용";
+"prefs.general.deliveryRules.forcePlainText.help" = "마크다운 서식 스니펫을 RTF나 HTML 클립보드 서식 없이 일반 텍스트로 확장하여 손쉬운 사용 및 유니코드 입력 전달을 허용합니다.";

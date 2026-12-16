@@ -573,3 +573,10 @@
 "prefs.general.deliveryRules.settleDelay.help" = "Optional wait time in milliseconds (30–500 ms) before post-paste actions run in this app. Leave blank to use the built-in host default.";
 "prefs.general.deliveryRules.settleDelayValue" = "%d ms";
 "prefs.general.deliveryRules.error.invalidSettleDelay" = "Enter a positive settle delay in milliseconds (30–500 ms), or leave blank for Auto.";
+"prefs.general.deliveryRules.forcePlainText" = "Formatting";
+"prefs.general.deliveryRules.globalForcePlainText" = "Global plain-text override";
+"prefs.general.deliveryRules.appForcePlainText" = "App plain-text override";
+"prefs.general.deliveryRules.forcePlainText.off" = "Allow Rich Text";
+"prefs.general.deliveryRules.forcePlainText.on" = "Force Plain Text";
+"prefs.general.deliveryRules.inheritForcePlainText" = "Use Default";
+"prefs.general.deliveryRules.forcePlainText.help" = "Forces Markdown-formatted snippets to expand as plain text without RTF or HTML pasteboard formatting, allowing Accessibility and Unicode Typing delivery.";

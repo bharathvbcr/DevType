@@ -569,3 +569,10 @@
 "prefs.general.deliveryRules.settleDelay.help" = "このアプリで貼り付け後の動作を実行する前の待機時間（30〜500 ms）。空欄にすると組み込みのホストデフォルトを使用します。";
 "prefs.general.deliveryRules.settleDelayValue" = "%d ms";
 "prefs.general.deliveryRules.error.invalidSettleDelay" = "待機時間には正の数値（30〜500 ms）を入力するか、自動にする場合は空欄にしてください。";
+"prefs.general.deliveryRules.forcePlainText" = "書式";
+"prefs.general.deliveryRules.globalForcePlainText" = "全体のプレーンテキスト強制";
+"prefs.general.deliveryRules.appForcePlainText" = "アプリのプレーンテキスト強制";
+"prefs.general.deliveryRules.forcePlainText.off" = "リッチテキストを許可";
+"prefs.general.deliveryRules.forcePlainText.on" = "プレーンテキストを強制";
+"prefs.general.deliveryRules.inheritForcePlainText" = "デフォルトを使用";
+"prefs.general.deliveryRules.forcePlainText.help" = "Markdown 書式付きスニペットを RTF や HTML のクリップボード書式なしでプレーンテキストとして展開し、アクセシビリティや Unicode 入力による配信を可能にします。";
