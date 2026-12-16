@@ -16,7 +16,7 @@ A native macOS menu bar app for reusable snippets, voice dictation, on-device wr
 - **Find it with `⌘/`.** Search snippets, calculate, insert dates, change case, format JSON, generate UUIDs, or run a custom AI instruction. Structured queries such as `group:"Client Work" -tag:draft` narrow your library.
 - **Work on selected text with `⌘⌥A`.** Proofread, rewrite, condense, translate, and use code-oriented actions through Apple Foundation Models. Remove Markdown and other deterministic text operations also work without an AI model.
 - **Dictate with `⌘⌥V` and speak text with `⌘⌥S`.** Choose Apple Speech, Local AI, Local Whisper, or optional Gemini cloud transcription. Type progressively, preview in the floating bubble, or insert at the end. Press `⌘⌥S` to speak selected text aloud on-device.
-- **Keep secrets separate.** Add passwords in **Copy Secret → Manage Secrets…**, then deliberately copy and paste. Secrets have no typed trigger. Values live in encrypted storage and are excluded from snippet exports by default (full-library `.devtype` and `.devtype.zip` exports include the encrypted `secrets.syncvault` only when you explicitly opt in).
+- **Keep secrets separate.** Add passwords in **Copy Secret → Manage Secrets…**, then deliberately copy and paste. Secrets have no typed trigger. Values live in encrypted storage and are excluded from snippet exports, except that full-library `.devtype` and `.devtype.zip` exports include the encrypted `secrets.syncvault` by default, with a notice; untick the save-panel checkbox to omit it.
 - **Control where expansion happens.** Mute apps, pause during secure input, rebind global shortcuts, and choose whether Backspace reverses a recent expansion.
 
 ## Start here

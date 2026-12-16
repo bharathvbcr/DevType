@@ -205,17 +205,18 @@ final class LibraryExporterArchiveTests: XCTestCase {
         )
         try SecretSyncVault.writeEncryptedVault(vaultBytes, in: pkg)
 
-        // Full-library package exports omit secrets.syncvault by default.
-        XCTAssertNil(try LibraryExporter.encryptedSyncVaultForExport(
+        // Full-library package exports include secrets.syncvault by default (the standing
+        // contract the export summary reports); unticking the save-panel checkbox omits it.
+        XCTAssertEqual(try LibraryExporter.encryptedSyncVaultForExport(
             choice: .devTypePackage,
             store: store,
             restrictedTo: nil
-        ))
-        XCTAssertNil(try LibraryExporter.encryptedSyncVaultForExport(
+        ), vaultBytes)
+        XCTAssertEqual(try LibraryExporter.encryptedSyncVaultForExport(
             choice: .devTypePackageZip,
             store: store,
             restrictedTo: nil
-        ))
+        ), vaultBytes)
         XCTAssertNil(try LibraryExporter.encryptedSyncVaultForExport(
             choice: .devTypePackage,
             store: store,
@@ -229,7 +230,7 @@ final class LibraryExporterArchiveTests: XCTestCase {
             includeEncryptedSyncVault: false
         ))
 
-        // Full-library package exports include secrets.syncvault only when explicitly opted in.
+        // An explicit true (the checkbox left ticked) carries the vault too.
         let fullPackageVault = try LibraryExporter.encryptedSyncVaultForExport(
             choice: .devTypePackage,
             store: store,
@@ -246,7 +247,7 @@ final class LibraryExporterArchiveTests: XCTestCase {
         )
         XCTAssertEqual(fullZipVault, vaultBytes)
 
-        // Partial and non-package exports must never carry the encrypted secret vault even if opted in.
+        // Partial and non-package exports must never carry the encrypted secret vault, even when ticked.
         let partialIDs: Set<UUID> = [snippetA.id]
         XCTAssertNil(try LibraryExporter.encryptedSyncVaultForExport(
             choice: .devTypePackage,

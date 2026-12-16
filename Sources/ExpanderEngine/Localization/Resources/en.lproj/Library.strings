@@ -515,7 +515,7 @@
 "export.prompt" = "Export";
 "export.format" = "Format";
 "export.includeSyncVault" = "Include encrypted secret vault (secrets.syncvault)";
-"export.includeSyncVault.help" = "Off by default for safer sharing. Requires your sync passphrase to unlock.";
+"export.includeSyncVault.help" = "Included by default and still sealed with your sync passphrase. Untick to omit it from this export.";
 "export.package" = "DevType Package (.devtype)";
 "export.package.file" = "DevTypeLibrary.devtype";
 "export.packageZip" = "DevType Package Archive (.devtype.zip)";

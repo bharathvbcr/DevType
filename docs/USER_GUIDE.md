@@ -293,7 +293,7 @@ Use **Export…** in **Preferences → Snippets** (or the Snippet Manager / Comm
 - **Espanso Folder**: A `match/`-style directory containing one YAML file per group plus referenced images, written atomically.
 - **CSV**: Spreadsheet-friendly export with columns for title, trigger, replacement, and group.
 
-Snippet exports exclude secret records and values by default. When secret sync is active, full-library **DevType Package** (`.devtype`) and **DevType Package Archive** (`.devtype.zip`) exports offer an unchecked opt-in checkbox in the save panel to include the encrypted `secrets.syncvault` (protected by your sync passphrase). Partial exports and all other formats never embed `secrets.syncvault`.
+Snippet exports exclude secret records and values. When secret sync is active, full-library **DevType Package** (`.devtype`) and **DevType Package Archive** (`.devtype.zip`) exports include the encrypted `secrets.syncvault` (still protected by your sync passphrase) by default, with a notice in the save panel and the export summary; untick the save-panel checkbox to omit it. Partial exports and all other formats never embed `secrets.syncvault`.
 
 Preferences → Snippets also shows the active library location. **Move Library…** copies the
 library to a folder such as iCloud Drive or Dropbox, **Link to Existing…** adopts an existing

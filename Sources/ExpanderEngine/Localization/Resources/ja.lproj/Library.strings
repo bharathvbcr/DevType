@@ -495,7 +495,7 @@
 "export.prompt" = "書き出す";
 "export.format" = "フォーマット";
 "export.includeSyncVault" = "暗号化されたシークレットボールト (secrets.syncvault) を含める";
-"export.includeSyncVault.help" = "安全な共有のためデフォルトではオフです。ロック解除には同期パスフレーズが必要です。";
+"export.includeSyncVault.help" = "デフォルトで含まれ、同期パスフレーズで暗号化されたままです。この書き出しから除外するにはチェックを外してください。";
 "export.package" = "DevType パッケージ (.devtype)";
 "export.package.file" = "DevTypeLibrary.devtype";
 "export.packageZip" = "DevType パッケージアーカイブ (.devtype.zip)";

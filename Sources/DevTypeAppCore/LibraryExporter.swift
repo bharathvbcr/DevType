@@ -129,8 +129,9 @@ enum LibraryExporter {
         popup.selectItem(at: 0)
         popup.setAccessibilityLabel(loc.s("export.format"))
 
-        // Accessory view: a labelled format picker, an opt-in vault checkbox for full-library
-        // package exports when secret sync is active, and a concise lossy-format notice.
+        // Accessory view: a labelled format picker, a vault checkbox (on by default, untick to
+        // omit) for full-library package exports when secret sync is active, and a concise
+        // lossy-format notice.
         let previewGroups = restrict(store.loadSnippetGroups(), to: selectedIDs)
         let hasActiveSyncVault = selectedIDs == nil
             && (store.activePackageURL.map { SecretSyncVault.hasSyncVault(in: $0) } ?? false)
@@ -146,7 +147,9 @@ enum LibraryExporter {
             style: .footnote,
             weight: .medium
         )
-        vaultCheckbox.state = .off
+        // A full-library package export carries the encrypted vault by default (the standing
+        // contract, and what the export summary reports); the checkbox lets the user omit it.
+        vaultCheckbox.state = .on
         vaultCheckbox.setAccessibilityLabel(loc.s("export.includeSyncVault"))
         vaultCheckbox.setAccessibilityHelp(loc.s("export.includeSyncVault.help"))
         vaultCheckbox.isHidden = true
@@ -205,7 +208,7 @@ enum LibraryExporter {
         ])
         panel.accessoryView = accessory
 
-        // Keep the suggested name, allowed type, vault opt-in, and lossy-format notice in step.
+        // Keep the suggested name, allowed type, vault checkbox, and lossy-format notice in step.
         let syncPanel: () -> Void = {
             let choice = Choice(rawValue: popup.selectedTag()) ?? .devTypeArchive
             panel.nameFieldStringValue = choice.suggestedFileName
@@ -216,11 +219,10 @@ enum LibraryExporter {
                 restrictedTo: selectedIDs,
                 hasActiveSyncVault: hasActiveSyncVault
             )
+            // Hiding the checkbox does not reset it: the write gates on the same predicate, and a
+            // user who unticked it keeps that choice when switching formats back and forth.
             vaultCheckbox.isHidden = !showVaultOption
             vaultHelperLabel.isHidden = !showVaultOption
-            if !showVaultOption {
-                vaultCheckbox.state = .off
-            }
 
             if let notice = lossyFormatNotice(for: choice, groups: previewGroups, loc: loc) {
                 noticeLabel.stringValue = notice
@@ -405,7 +407,7 @@ enum LibraryExporter {
         }
     }
 
-    /// Returns `true` only when the save panel should expose the opt-in encrypted vault checkbox:
+    /// Returns `true` only when the save panel should expose the encrypted vault checkbox:
     /// full-library exports (`selectedIDs == nil`) in `.devtype` or `.devtype.zip` format while
     /// the active library package has a `secrets.syncvault` file.
     static func canOfferEncryptedSyncVault(
@@ -418,14 +420,15 @@ enum LibraryExporter {
             && (choice == .devTypePackage || choice == .devTypePackageZip)
     }
 
-    /// Reads `secrets.syncvault` from the active `.devtype` package only when the user explicitly
-    /// opts in (`includeEncryptedSyncVault == true`) for a full-library package export
-    /// (`selectedIDs == nil`). Default and partial snippet exports never carry the encrypted vault.
+    /// Reads `secrets.syncvault` from the active `.devtype` package for a full-library package
+    /// export (`selectedIDs == nil`). Included by default; `includeEncryptedSyncVault: false` (the
+    /// user unticked the save-panel checkbox) omits it. Partial and non-package exports never
+    /// carry the encrypted vault.
     static func encryptedSyncVaultForExport(
         choice: Choice,
         store: SnippetStore,
         restrictedTo selectedIDs: Set<UUID>?,
-        includeEncryptedSyncVault: Bool = false
+        includeEncryptedSyncVault: Bool = true
     ) throws -> Data? {
         guard includeEncryptedSyncVault,
               selectedIDs == nil,
