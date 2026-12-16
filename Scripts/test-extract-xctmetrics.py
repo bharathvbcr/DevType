@@ -183,6 +183,46 @@ class ExtractXCTMetricsTests(unittest.TestCase):
         self.assertNotIn("import subprocess", source)
         self.assertNotIn("subprocess.", source)
 
+    def test_committed_baselines_and_test_plan_cover_all_eight_benchmarks(self) -> None:
+        root = SCRIPT_PATH.parent.parent
+        baselines_doc = json.loads(
+            (root / "Tests" / "ResourceMetricsBaselines.json").read_text(encoding="utf-8")
+        )
+        baselines = baselines_doc["baselines"]
+        expected_tests = {
+            "ResourceMetricBenchmarks/testSnippetSearchResourceMetrics",
+            "ResourceMetricBenchmarks/testKeystrokeRingBufferMatchingResourceMetrics",
+            "ResourceMetricBenchmarks/testWhisperAudioPayloadWAVConversionResourceMetrics",
+            "ResourceMetricBenchmarks/testMarkdownRichTextCompilerResourceMetrics",
+            "ResourceMetricBenchmarks/testSnippetStoreResourceMetrics",
+            "ResourceMetricBenchmarks/testMacroRendererResourceMetrics",
+            "VoiceStreamingResourceMetricBenchmarks/testVoiceStreamingResourceMetrics",
+            "ThumbnailResourceMetricBenchmarks/testThumbnailDecodingResourceMetrics",
+        }
+        self.assertEqual(set(baselines.keys()), expected_tests)
+        required_metrics = {
+            "com.apple.dt.XCTMetric_Memory.physical",
+            "com.apple.dt.XCTMetric_Memory.physical-peak",
+            "com.apple.dt.XCTMetric_CPU.time",
+        }
+        for test_key, metric_map in baselines.items():
+            self.assertEqual(set(metric_map.keys()), required_metrics, test_key)
+
+        plan = json.loads((root / "ResourceMetrics.xctestplan").read_text(encoding="utf-8"))
+        selected = {
+            name
+            for target in plan["testTargets"]
+            for name in target.get("selectedTests", [])
+        }
+        self.assertEqual(
+            selected,
+            {
+                "ResourceMetricBenchmarks",
+                "VoiceStreamingResourceMetricBenchmarks",
+                "ThumbnailResourceMetricBenchmarks",
+            },
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

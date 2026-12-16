@@ -1,14 +1,19 @@
-# Scheduled & manual-dispatch XCTMetric resource benchmark workflow.
+# XCTMetric resource benchmark workflow for PRs, main, releases, and weekly trends.
 #
-# Runs ResourceMetrics.xctestplan on macOS and uploads structured JSON trend
-# artifacts for XCTMemoryMetric (phys_footprint) and XCTCPUMetric without
-# blocking standard pull-request checks.
+# Runs ResourceMetrics.xctestplan on macOS, enforces Tests/ResourceMetricsBaselines.json
+# on all non-manual runs, and uploads structured JSON trend artifacts for
+# XCTMemoryMetric (phys_footprint) and XCTCPUMetric.
 name: Resource Metrics
 
 on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened]
   schedule:
     # Weekly Monday at 06:00 UTC.
     - cron: '0 6 * * 1'
+  workflow_call:
   workflow_dispatch:
     inputs:
       enforce_baselines:
@@ -18,8 +23,9 @@ on:
         default: true
 
 concurrency:
-  group: resource-metrics-${{ github.ref }}
-  cancel-in-progress: false
+  # Keep distinct from CI and Release concurrency groups so callers never deadlock.
+  group: resource-metrics-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -41,7 +47,7 @@ jobs:
 
       - name: Run ResourceMetrics.xctestplan
         env:
-          ENFORCE_BASELINES: ${{ github.event_name == 'schedule' || inputs.enforce_baselines }}
+          ENFORCE_BASELINES: ${{ github.event_name != 'workflow_dispatch' || inputs.enforce_baselines }}
         run: |
           args=(--result-bundle .build/ResourceMetrics.xcresult --output .build/resource-metrics-trend.json)
           if [[ "${ENFORCE_BASELINES:-true}" == "true" ]]; then

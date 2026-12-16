@@ -1,60 +1,116 @@
 {
   "schemaVersion": 1,
-  "notes": "Upper-bound regression budgets for ResourceMetrics.xctestplan. Generous ceilings account for shared GitHub macOS runner variance while catching sustained memory leaks or algorithmic CPU regressions.",
+  "notes": "Calibrated upper-bound regression budgets for all eight benchmarks in ResourceMetrics.xctestplan on macOS CI runners. Tightened from initial power-of-two placeholders so moderate CPU or physical-memory regressions fail pull requests and releases.",
   "baselines": {
     "ResourceMetricBenchmarks/testSnippetSearchResourceMetrics": {
       "com.apple.dt.XCTMetric_Memory.physical": {
-        "maxAverage": 65536,
+        "maxAverage": 24576,
         "units": "kB"
       },
       "com.apple.dt.XCTMetric_Memory.physical-peak": {
-        "maxAverage": 131072,
+        "maxAverage": 49152,
         "units": "kB"
       },
       "com.apple.dt.XCTMetric_CPU.time": {
-        "maxAverage": 5.0,
+        "maxAverage": 1.5,
         "units": "s"
       }
     },
     "ResourceMetricBenchmarks/testKeystrokeRingBufferMatchingResourceMetrics": {
       "com.apple.dt.XCTMetric_Memory.physical": {
-        "maxAverage": 16384,
+        "maxAverage": 8192,
         "units": "kB"
       },
       "com.apple.dt.XCTMetric_Memory.physical-peak": {
-        "maxAverage": 65536,
+        "maxAverage": 24576,
         "units": "kB"
       },
       "com.apple.dt.XCTMetric_CPU.time": {
-        "maxAverage": 2.0,
+        "maxAverage": 0.75,
         "units": "s"
       }
     },
     "ResourceMetricBenchmarks/testWhisperAudioPayloadWAVConversionResourceMetrics": {
       "com.apple.dt.XCTMetric_Memory.physical": {
-        "maxAverage": 32768,
+        "maxAverage": 16384,
         "units": "kB"
       },
       "com.apple.dt.XCTMetric_Memory.physical-peak": {
-        "maxAverage": 98304,
+        "maxAverage": 49152,
         "units": "kB"
       },
       "com.apple.dt.XCTMetric_CPU.time": {
-        "maxAverage": 3.0,
+        "maxAverage": 1.2,
+        "units": "s"
+      }
+    },
+    "ResourceMetricBenchmarks/testMarkdownRichTextCompilerResourceMetrics": {
+      "com.apple.dt.XCTMetric_Memory.physical": {
+        "maxAverage": 20480,
+        "units": "kB"
+      },
+      "com.apple.dt.XCTMetric_Memory.physical-peak": {
+        "maxAverage": 49152,
+        "units": "kB"
+      },
+      "com.apple.dt.XCTMetric_CPU.time": {
+        "maxAverage": 1.5,
+        "units": "s"
+      }
+    },
+    "ResourceMetricBenchmarks/testSnippetStoreResourceMetrics": {
+      "com.apple.dt.XCTMetric_Memory.physical": {
+        "maxAverage": 24576,
+        "units": "kB"
+      },
+      "com.apple.dt.XCTMetric_Memory.physical-peak": {
+        "maxAverage": 49152,
+        "units": "kB"
+      },
+      "com.apple.dt.XCTMetric_CPU.time": {
+        "maxAverage": 1.5,
+        "units": "s"
+      }
+    },
+    "ResourceMetricBenchmarks/testMacroRendererResourceMetrics": {
+      "com.apple.dt.XCTMetric_Memory.physical": {
+        "maxAverage": 12288,
+        "units": "kB"
+      },
+      "com.apple.dt.XCTMetric_Memory.physical-peak": {
+        "maxAverage": 32768,
+        "units": "kB"
+      },
+      "com.apple.dt.XCTMetric_CPU.time": {
+        "maxAverage": 1.0,
+        "units": "s"
+      }
+    },
+    "VoiceStreamingResourceMetricBenchmarks/testVoiceStreamingResourceMetrics": {
+      "com.apple.dt.XCTMetric_Memory.physical": {
+        "maxAverage": 16384,
+        "units": "kB"
+      },
+      "com.apple.dt.XCTMetric_Memory.physical-peak": {
+        "maxAverage": 40960,
+        "units": "kB"
+      },
+      "com.apple.dt.XCTMetric_CPU.time": {
+        "maxAverage": 1.2,
         "units": "s"
       }
     },
     "ThumbnailResourceMetricBenchmarks/testThumbnailDecodingResourceMetrics": {
       "com.apple.dt.XCTMetric_Memory.physical": {
-        "maxAverage": 32768,
+        "maxAverage": 16384,
         "units": "kB"
       },
       "com.apple.dt.XCTMetric_Memory.physical-peak": {
-        "maxAverage": 98304,
+        "maxAverage": 49152,
         "units": "kB"
       },
       "com.apple.dt.XCTMetric_CPU.time": {
-        "maxAverage": 3.0,
+        "maxAverage": 1.5,
         "units": "s"
       }
     }

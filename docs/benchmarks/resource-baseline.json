@@ -1,31 +1,31 @@
 {
   "schema_version": 1,
   "updated_at": "2026-12-15",
-  "environment": "Hardware-calibrated release-mode resource soak ceilings for Apple Silicon macOS runners",
+  "environment": "Calibrated release-mode resource soak ceilings for Apple Silicon macOS runners (tightened to catch moderate idle, burst, and whisper-server regressions)",
   "idle": {
-    "max_steady_state_cpu_percent": 2.0,
-    "max_peak_phys_footprint_bytes": 134217728,
-    "max_memory_growth_slope_bytes_per_min": 262144
+    "max_steady_state_cpu_percent": 1.5,
+    "max_peak_phys_footprint_bytes": 100663296,
+    "max_memory_growth_slope_bytes_per_min": 131072
   },
   "expansion_burst": {
     "min_matched_ratio": 0.99,
-    "max_peak_phys_footprint_bytes": 167772160,
-    "max_post_burst_retained_delta_bytes": 16777216
+    "max_peak_phys_footprint_bytes": 125829120,
+    "max_post_burst_retained_delta_bytes": 10485760
   },
   "whisper_server": {
     "require_eviction_reclaimed": true,
     "models": {
       "tiny.en": {
         "catalog_bytes": 77704715,
-        "max_cold_start_seconds": 15.0,
-        "max_cold_start_rss_bytes": 268435456,
-        "max_idle_rss_bytes": 268435456
+        "max_cold_start_seconds": 10.0,
+        "max_cold_start_rss_bytes": 209715200,
+        "max_idle_rss_bytes": 220200960
       },
       "base.en": {
         "catalog_bytes": 147964211,
-        "max_cold_start_seconds": 20.0,
-        "max_cold_start_rss_bytes": 419430400,
-        "max_idle_rss_bytes": 419430400
+        "max_cold_start_seconds": 12.0,
+        "max_cold_start_rss_bytes": 335544320,
+        "max_idle_rss_bytes": 346030080
       }
     }
   }

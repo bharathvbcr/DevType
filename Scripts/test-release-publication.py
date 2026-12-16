@@ -118,8 +118,12 @@ class ReleaseWorkflowTests(unittest.TestCase):
     def test_publication_depends_on_full_ci(self):
         workflow = (ROOT / ".github/workflows/release.yml").read_text()
         release_job = workflow.split("\n  release:\n", 1)[1]
-        self.assertIn("needs: [ci, baseline-benchmark, resource-soak, ai-eval]", release_job)
+        self.assertIn(
+            "needs: [ci, resource-metrics, baseline-benchmark, resource-soak, ai-eval]",
+            release_job,
+        )
         self.assertIn("uses: ./.github/workflows/ci.yml", workflow)
+        self.assertIn("uses: ./.github/workflows/resource-metrics.yml", workflow)
         self.assertIn("uses: ./.github/workflows/baseline-benchmark.yml", workflow)
         self.assertIn("uses: ./.github/workflows/resource-soak.yml", workflow)
         self.assertIn("uses: ./.github/workflows/ai-eval.yml", workflow)

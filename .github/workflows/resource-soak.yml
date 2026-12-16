@@ -6,8 +6,10 @@
 # free of shared-runner noise.
 name: Resource Soak Gate
 
-# Tagged releases call this through workflow_call from release.yml.
+# Runs on every push to main and on tagged releases via workflow_call from release.yml.
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       duration:
@@ -26,7 +28,7 @@ on:
       require_whisper:
         description: 'Fail if whisper-cpp or the verified GGML model is missing on the runner'
         required: false
-        default: false
+        default: true
         type: boolean
   workflow_call:
     inputs:
@@ -48,11 +50,13 @@ on:
       require_whisper:
         description: 'Fail if whisper-cpp or the verified GGML model is missing on the runner'
         required: false
-        default: false
+        default: true
         type: boolean
 
 concurrency:
   # Keep distinct from CI and Release concurrency groups so callers never deadlock.
+  # Serialize main runs and never cancel tags so concurrent merges do not corrupt
+  # self-hosted Apple Silicon measurements.
   group: resource-soak-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
@@ -74,7 +78,7 @@ jobs:
         env:
           SOAK_DURATION: ${{ inputs.duration || '180' }}
           SOAK_WHISPER_MODEL: ${{ inputs.whisper_model || 'tiny.en' }}
-          SOAK_REQUIRE_WHISPER: ${{ inputs.require_whisper || false }}
+          SOAK_REQUIRE_WHISPER: ${{ github.event_name == 'push' || inputs.require_whisper }}
           SOAK_RELEASE_TAG: ${{ inputs.release_tag || (github.ref_type == 'tag' && github.ref_name || '') }}
         run: |
           mkdir -p artifacts

@@ -246,32 +246,46 @@ class ResourceSoakValidatorTests(unittest.TestCase):
 
 
 class ResourceSoakWorkflowContractTests(unittest.TestCase):
-    def test_resource_soak_workflow_uses_self_hosted_arm64_and_workflow_call(self) -> None:
+    def test_resource_soak_workflow_uses_self_hosted_arm64_and_requires_whisper(self) -> None:
         soak_yml = (ROOT / ".github/workflows/resource-soak.yml").read_text(encoding="utf-8")
         on_block = soak_yml.split("\non:\n", 1)[1].split("\nconcurrency:", 1)[0]
+        self.assertIn("push:\n    branches: [main]", on_block)
         self.assertIn("workflow_call:", on_block)
-        self.assertNotIn("push:", on_block)
+        self.assertIn("workflow_dispatch:", on_block)
+        self.assertNotIn("default: false", on_block)
+        self.assertIn("SOAK_REQUIRE_WHISPER: ${{ github.event_name == 'push' || inputs.require_whisper }}", soak_yml)
+        self.assertIn("cancel-in-progress: false", soak_yml)
         self.assertIn("runs-on: [self-hosted, macOS, ARM64, devtype-gui-bench]", soak_yml)
         self.assertIn("./Scripts/run-resource-soak.sh", soak_yml)
         self.assertIn("--enforce-baselines", soak_yml)
         self.assertRegex(soak_yml, r"actions/upload-artifact@[0-9a-f]{40} # v7\.")
 
-    def test_release_workflow_gates_resource_soak_without_deadlock(self) -> None:
+    def test_release_workflow_requires_resource_metrics_and_resource_soak(self) -> None:
         release_yml = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
-        self.assertIn("vars.RESOURCE_SOAK_RUNNER == 'true'", release_yml)
+        self.assertNotIn("vars.RESOURCE_SOAK_RUNNER", release_yml)
+        self.assertIn("uses: ./.github/workflows/resource-metrics.yml", release_yml)
         self.assertIn("uses: ./.github/workflows/resource-soak.yml", release_yml)
+        soak_job = release_yml.split("\n  resource-soak:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("require_whisper: true", soak_job)
         release_job = release_yml.split("\n  release:\n", 1)[1]
-        self.assertIn("needs: [ci, baseline-benchmark, resource-soak, ai-eval]", release_job)
         self.assertIn(
-            "(needs.resource-soak.result == 'success' || needs.resource-soak.result == 'skipped')",
+            "needs: [ci, resource-metrics, baseline-benchmark, resource-soak, ai-eval]",
             release_job,
         )
+        self.assertIn("needs.resource-metrics.result == 'success'", release_job)
+        self.assertIn("needs.resource-soak.result == 'success'", release_job)
+        self.assertNotIn("needs.resource-soak.result == 'skipped'", release_job)
         self.assertIn("dist/resource-soak-report.json", release_job)
 
-    def test_resource_metrics_enforces_baselines_by_default(self) -> None:
+    def test_resource_metrics_runs_on_pr_main_and_call_with_enforced_baselines(self) -> None:
         metrics_yml = (ROOT / ".github/workflows/resource-metrics.yml").read_text(encoding="utf-8")
+        on_block = metrics_yml.split("\non:\n", 1)[1].split("\nconcurrency:", 1)[0]
+        self.assertIn("push:\n    branches: [main]", on_block)
+        self.assertIn("pull_request:", on_block)
+        self.assertIn("workflow_call:", on_block)
         self.assertIn("default: true", metrics_yml)
-        self.assertIn("github.event_name == 'schedule' || inputs.enforce_baselines", metrics_yml)
+        self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", metrics_yml)
+        self.assertIn("github.event_name != 'workflow_dispatch' || inputs.enforce_baselines", metrics_yml)
         self.assertIn("--enforce-baselines", metrics_yml)
 
     def test_standard_pr_ci_does_not_run_soak_harness(self) -> None:

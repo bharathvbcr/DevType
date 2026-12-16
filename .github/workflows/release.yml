@@ -22,6 +22,12 @@ jobs:
     permissions:
       contents: read
 
+  resource-metrics:
+    if: github.ref_type == 'tag'
+    uses: ./.github/workflows/resource-metrics.yml
+    permissions:
+      contents: read
+
   # Live macOS Text Replacement baseline needs a registered [self-hosted, macOS, ARM64,
   # devtype-gui-bench] runner. Until the repository variable BASELINE_BENCH_RUNNER is 'true'
   # it is skipped and the release publishes without macos-text-replacement-baseline.json
@@ -35,15 +41,15 @@ jobs:
     permissions:
       contents: read
 
-  # Release-mode resource soak and live whisper-server profiling needs a registered
-  # [self-hosted, macOS, ARM64, devtype-gui-bench] runner. Until RESOURCE_SOAK_RUNNER is
-  # 'true' it is skipped and the release publishes without resource-soak-report.json
-  # (publish-release.sh treats that asset as optional). A failure when enabled blocks release.
+  # Release-mode resource soak and live whisper-server profiling runs on the
+  # dedicated [self-hosted, macOS, ARM64, devtype-gui-bench] runner and is a
+  # required release gate with Stage 3 whisper-server profiling enforced.
   resource-soak:
-    if: github.ref_type == 'tag' && vars.RESOURCE_SOAK_RUNNER == 'true'
+    if: github.ref_type == 'tag'
     uses: ./.github/workflows/resource-soak.yml
     with:
       release_tag: ${{ github.ref_name }}
+      require_whisper: true
     permissions:
       contents: read
 
@@ -64,7 +70,7 @@ jobs:
 
   release:
     name: Build & Publish Release
-    needs: [ci, baseline-benchmark, resource-soak, ai-eval]
+    needs: [ci, resource-metrics, baseline-benchmark, resource-soak, ai-eval]
     # Protected GitHub environment restricted to v*.*.* tag refs holding:
     #   APPLE_DEVELOPER_ID_CERT_P12_BASE64, APPLE_DEVELOPER_ID_CERT_PASSWORD,
     #   APPLE_KEYCHAIN_PASSWORD, APPLE_NOTARY_KEY_ID, APPLE_NOTARY_ISSUER_ID,
@@ -78,14 +84,15 @@ jobs:
     # Every step below assumes a strict tag ref (release name, notes file,
     # version assertion); a manual dispatch from a branch must skip instead of
     # publishing a garbage-named release. always() lets a skipped (runner not
-    # registered) baseline-benchmark, resource-soak or ai-eval through; ci must succeed,
-    # and any of the three that ran must have succeeded.
+    # registered) baseline-benchmark or ai-eval through; ci, resource-metrics,
+    # and resource-soak must all succeed without skipping.
     if: >-
       always() &&
       github.ref_type == 'tag' &&
       needs.ci.result == 'success' &&
+      needs.resource-metrics.result == 'success' &&
       (needs.baseline-benchmark.result == 'success' || needs.baseline-benchmark.result == 'skipped') &&
-      (needs.resource-soak.result == 'success' || needs.resource-soak.result == 'skipped') &&
+      needs.resource-soak.result == 'success' &&
       (needs.ai-eval.result == 'success' || needs.ai-eval.result == 'skipped')
     runs-on: macos-26
     timeout-minutes: 45
