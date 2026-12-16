@@ -273,6 +273,7 @@
 /* Speech Triggers */
 "palette.speech.speak" = "Speak Selection";
 "palette.speech.speak.detail" = "Read the selected text aloud";
+"palette.speech.disabled" = "Read Aloud is disabled in Voice preferences";
 "palette.speech.togglePause" = "Pause / Resume Speaking";
 "palette.speech.togglePause.detail" = "Pause active speech or resume where it left off";
 "palette.speech.stop" = "Stop Speaking";

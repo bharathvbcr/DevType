@@ -198,6 +198,83 @@ public enum TypedPaletteQuery: Equatable, Sendable {
     case relativeOffset(DateOffset, format: String, trigger: String)
 }
 
+/// Live Read Aloud preference and playback state passed into the command palette.
+public struct PaletteSpeechState: Equatable, Hashable, Sendable {
+    public enum Playback: String, Equatable, Hashable, Sendable {
+        case idle
+        case speaking
+        case paused
+
+        /// True while speech synthesis playback is active (speaking or paused).
+        public var isActive: Bool {
+            self != .idle
+        }
+    }
+
+    public let isEnabled: Bool
+    public let playback: Playback
+
+    /// True while speech synthesis playback is active (speaking or paused).
+    public var isPlaybackActive: Bool {
+        playback.isActive
+    }
+
+    public static let `default` = PaletteSpeechState(isEnabled: true, playback: .idle)
+
+    public init(isEnabled: Bool = true, playback: Playback = .idle) {
+        self.isEnabled = isEnabled
+        self.playback = playback
+    }
+}
+
+/// Runtime availability of a built-in palette command under a given `PaletteRuntimeContext`.
+public enum PaletteCommandAvailability: Equatable, Hashable, Sendable {
+    case available
+    case disabled(reason: String)
+    case hidden
+
+    public var isVisible: Bool {
+        self != .hidden
+    }
+
+    public var disabledReason: String? {
+        if case .disabled(let reason) = self {
+            return reason
+        }
+        return nil
+    }
+}
+
+/// Snapshot of runtime palette state shared across row filtering, ranking, and query caching.
+public struct PaletteRuntimeContext: Equatable, Hashable, Sendable {
+    public let context: CommandPaletteCatalog.PaletteContext
+    public let copyMode: Bool
+    public let aiDisabledReason: String?
+    public let hasAIUndo: Bool
+    public let speechState: PaletteSpeechState
+    public let scopeContext: ScopeMatchContext?
+
+    public var isAIEnabled: Bool {
+        aiDisabledReason == nil
+    }
+
+    public init(
+        context: CommandPaletteCatalog.PaletteContext = .none,
+        copyMode: Bool = false,
+        aiDisabledReason: String? = nil,
+        hasAIUndo: Bool = AIUndoStore.hasUndo,
+        speechState: PaletteSpeechState = .default,
+        scopeContext: ScopeMatchContext? = nil
+    ) {
+        self.context = context
+        self.copyMode = copyMode
+        self.aiDisabledReason = aiDisabledReason
+        self.hasAIUndo = hasAIUndo
+        self.speechState = speechState
+        self.scopeContext = scopeContext
+    }
+}
+
 // MARK: - Catalog + search
 
 /// Built-in commands for the hybrid ⌘/ palette, plus offline synonym / token ranking.
@@ -433,11 +510,106 @@ public enum CommandPaletteCatalog {
     /// reason to open it — select some text, then rewrite it — that list led with date
     /// insertion and put every transform below the navigation rows, so nothing above the fold
     /// was the thing the user came for.
-    public enum PaletteContext: String, Equatable, Sendable {
+    public enum PaletteContext: String, Equatable, Hashable, Sendable {
         /// Text is selected in the frontmost app, so a transform is the likely next step.
         case selection
         /// Nothing is selected. Inserting something is the likely next step.
         case none
+    }
+
+    /// Single source of truth for command visibility and disabled state across empty-query,
+    /// lexical, typed, and semantic-rescue paths.
+    public static func availability(
+        for command: PaletteCommand,
+        runtime: PaletteRuntimeContext,
+        loc: LocalizationManager = .shared
+    ) -> PaletteCommandAvailability {
+        availability(for: command.action, runtime: runtime, loc: loc)
+    }
+
+    /// Evaluates availability for a command action from `PaletteRuntimeContext`.
+    public static func availability(
+        for action: PaletteCommandAction,
+        runtime: PaletteRuntimeContext,
+        loc: LocalizationManager = .shared
+    ) -> PaletteCommandAvailability {
+        if runtime.copyMode, !action.isAvailableInCopyMode {
+            return .hidden
+        }
+        switch action {
+        case .undoAI:
+            return runtime.hasAIUndo ? .available : .hidden
+        case .ai(let kind):
+            if !kind.requiresModel {
+                return .available
+            }
+            if let reason = runtime.aiDisabledReason {
+                return .disabled(reason: reason)
+            }
+            return .available
+        case .aiCustom:
+            if let reason = runtime.aiDisabledReason {
+                return .disabled(reason: reason)
+            }
+            return .available
+        case .speakSelection:
+            if !runtime.speechState.isEnabled {
+                return .disabled(reason: loc.s("palette.speech.disabled"))
+            }
+            return .available
+        case .togglePauseSpeaking, .stopSpeaking:
+            return runtime.speechState.isPlaybackActive ? .available : .hidden
+        case .date, .clipboard, .navigate, .textOp, .generate, .insert, .count,
+             .voiceDictation, .openTranscriptionStudio:
+            return .available
+        }
+    }
+
+    /// Commands promoted to the top of empty-query suggestions when live runtime state makes them
+    /// immediately actionable (active speech playback controls, or an available AI undo).
+    public static func promotedEmptySuggestionIDs(for runtime: PaletteRuntimeContext) -> [String] {
+        var promoted: [String] = []
+        if runtime.speechState.isPlaybackActive {
+            promoted.append("speech.togglePause")
+            promoted.append("speech.stop")
+        }
+        if runtime.hasAIUndo {
+            promoted.append("ai.undo")
+        }
+        return promoted
+    }
+
+    /// Whether a visible command should appear in empty-query suggestions.
+    ///
+    /// Disabled `speech.speak` is omitted from empty-query suggestions (it still surfaces in a
+    /// disabled state when the user explicitly searches for it).
+    static func shouldIncludeInEmptySuggestions(
+        _ command: PaletteCommand,
+        availability: PaletteCommandAvailability
+    ) -> Bool {
+        guard availability.isVisible else { return false }
+        if case .speakSelection = command.action, case .disabled = availability {
+            return false
+        }
+        return true
+    }
+
+    /// Base score for an empty-query suggestion prior to usage and context boosts.
+    static func emptyQueryBaseScore(
+        for command: PaletteCommand,
+        at index: Int,
+        runtime: PaletteRuntimeContext
+    ) -> Int {
+        switch command.action {
+        case .togglePauseSpeaking where runtime.speechState.isPlaybackActive:
+            return 120
+        case .stopSpeaking where runtime.speechState.isPlaybackActive:
+            return 115
+        case .undoAI where runtime.hasAIUndo:
+            return 100
+        default:
+            return max(1, 40 - index)
+        }
     }
 
     /// Empty-palette suggestions when text is selected: transforms first, in rough order of
@@ -462,23 +634,33 @@ public enum CommandPaletteCatalog {
 
     /// Registering a command is not the same as making it discoverable: anything missing from
     /// the list for a context stays invisible in it until the user already knows its name.
+    public static func suggestionIDs(for runtime: PaletteRuntimeContext) -> [String] {
+        switch runtime.context {
+        case .none:
+            return idleSuggestionIDs
+        case .selection:
+            let filteredSelection = selectionSuggestionIDs.filter { id in
+                if !runtime.isAIEnabled, id.hasPrefix("ai.") {
+                    return false
+                }
+                if !runtime.speechState.isEnabled, id == "speech.speak" {
+                    return false
+                }
+                return true
+            }
+            return filteredSelection + idleSuggestionIDs
+        }
+    }
+
+    /// Compatibility wrapper over `suggestionIDs(for: PaletteRuntimeContext)`.
     public static func suggestionIDs(
         for context: PaletteContext,
         aiEnabled: Bool
     ) -> [String] {
-        switch context {
-        case .none:
-            return idleSuggestionIDs
-        case .selection:
-            // With AI unavailable the transform rows would lead as greyed-out rows the user
-            // cannot pick, which is worse than not promoting them. Local text ops still work
-            // on a selection, so they keep the lead and the idle list fills in behind.
-            guard aiEnabled else {
-                let local = selectionSuggestionIDs.filter { !$0.hasPrefix("ai.") }
-                return local + idleSuggestionIDs
-            }
-            return selectionSuggestionIDs + idleSuggestionIDs
-        }
+        suggestionIDs(for: PaletteRuntimeContext(
+            context: context,
+            aiDisabledReason: aiEnabled ? nil : "disabled"
+        ))
     }
 
     /// Context nudge, applied wherever commands are ranked.
@@ -488,14 +670,15 @@ public enum CommandPaletteCatalog {
     /// a paragraph selected still finds Preferences.
     public static func contextBoost(
         for command: PaletteCommand,
-        context: PaletteContext,
-        aiEnabled: Bool
+        runtime: PaletteRuntimeContext
     ) -> Int {
-        guard context == .selection else { return 0 }
+        guard runtime.context == .selection else { return 0 }
         switch command.action {
         case .ai, .aiCustom:
-            return aiEnabled ? 25 : 0
-        case .textOp, .count, .speakSelection:
+            return runtime.isAIEnabled ? 25 : 0
+        case .speakSelection:
+            return runtime.speechState.isEnabled ? 15 : 0
+        case .textOp, .count:
             return 15
         case .navigate:
             // A selection is live and perishable: navigating away abandons it.
@@ -503,6 +686,21 @@ public enum CommandPaletteCatalog {
         default:
             return 0
         }
+    }
+
+    /// Compatibility wrapper over `contextBoost(for:runtime:)`.
+    public static func contextBoost(
+        for command: PaletteCommand,
+        context: PaletteContext,
+        aiEnabled: Bool
+    ) -> Int {
+        contextBoost(
+            for: command,
+            runtime: PaletteRuntimeContext(
+                context: context,
+                aiDisabledReason: aiEnabled ? nil : "disabled"
+            )
+        )
     }
 
     // MARK: - Input bounds
