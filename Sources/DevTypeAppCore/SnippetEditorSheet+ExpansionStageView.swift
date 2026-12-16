@@ -45,6 +45,7 @@ final class ExpansionStageView: NSView, ThemeReactive {
 
     // §4: the stage conveys everything through position, tint and a blinking
     // caret. These keep a text equivalent so the strip has an AX value.
+    private let summaryAccessibilityElement = NSAccessibilityElement()
     private var currentTrigger = ""
     private var currentPreview = ""
     private var currentFillIns: String?
@@ -253,6 +254,13 @@ final class ExpansionStageView: NSView, ThemeReactive {
         applyAppearance()
     }
 
+    override func layout() {
+        super.layout()
+        if !testRunButton.isHidden {
+            summaryAccessibilityElement.setAccessibilityFrame(accessibilityFrame())
+        }
+    }
+
     func updateTrigger(
         _ trigger: String,
         delimiterMode: ExpansionDelimiterMode? = nil,
@@ -334,7 +342,9 @@ final class ExpansionStageView: NSView, ThemeReactive {
         if hasExecutable {
             testRunButton.title = loc.s(isRunning ? "editor.script.testing" : "editor.script.testRun")
             testRunButton.isEnabled = isApproved && isGloballyEnabled && !isRunning
-            testRunButton.setAccessibilityLabel(loc.s("ax.editor.script.testRun"))
+            testRunButton.setAccessibilityLabel(
+                loc.s(isRunning ? "ax.editor.script.testing" : "ax.editor.script.testRun")
+            )
             testRunButton.dtSetAccessibilityElement(true)
         }
         refreshAccessibility()
@@ -424,9 +434,6 @@ final class ExpansionStageView: NSView, ThemeReactive {
     private func refreshAccessibility() {
         let loc = validationLoc
         dtHideSubviewsFromAccessibility()
-        if !testRunButton.isHidden {
-            testRunButton.dtSetAccessibilityElement(true)
-        }
         var value: String
         if currentTrigger.isEmpty {
             value = loc.s("ax.editor.stage.empty")
@@ -443,10 +450,29 @@ final class ExpansionStageView: NSView, ThemeReactive {
         if let errorReason = triggerValidation.errorMessage(loc: loc) {
             value += ". " + errorReason
         }
-        dtApplyAccessibility(
-            role: NSAccessibility.Role.staticText,
-            label: loc.s("ax.editor.stage"),
-            value: value
-        )
+        let stageLabel = loc.s("ax.editor.stage")
+        if testRunButton.isHidden {
+            setAccessibilityChildren(nil)
+            dtApplyAccessibility(
+                role: NSAccessibility.Role.staticText,
+                label: stageLabel,
+                value: value
+            )
+        } else {
+            summaryAccessibilityElement.setAccessibilityElement(true)
+            summaryAccessibilityElement.setAccessibilityRole(.staticText)
+            summaryAccessibilityElement.setAccessibilityParent(self)
+            summaryAccessibilityElement.setAccessibilityLabel(stageLabel)
+            summaryAccessibilityElement.setAccessibilityValue(value)
+            summaryAccessibilityElement.setAccessibilityFrame(accessibilityFrame())
+            testRunButton.dtSetAccessibilityElement(true)
+            dtApplyAccessibility(
+                role: NSAccessibility.Role.group,
+                label: stageLabel,
+                value: value,
+                isElement: false
+            )
+            setAccessibilityChildren([summaryAccessibilityElement, testRunButton])
+        }
     }
 }

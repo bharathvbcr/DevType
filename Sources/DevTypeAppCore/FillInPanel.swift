@@ -42,6 +42,7 @@ enum FillInPanel {
         let restoredDraft = draftStore.restore(for: draftKey)
 
         let initialWidth = preview == nil ? singlePaneWidth : splitPaneWidth
+        let resolvedTitle = title.isEmpty ? loc.s("fillin.title") : title
         let panel = FormKeyablePanel(
             contentRect: NSRect(x: 0, y: 0, width: initialWidth, height: 240),
             styleMask: [.borderless, .nonactivatingPanel],
@@ -50,6 +51,7 @@ enum FillInPanel {
         )
         panel.keyboardPolicy = .form
         DevTypeTheme.styleFloatingPanel(panel)
+        panel.configureTitle(resolvedTitle)
         panel.becomesKeyOnlyIfNeeded = false
         panel.autorecalculatesKeyViewLoop = false
         if let aboveWindow {
@@ -85,7 +87,7 @@ enum FillInPanel {
         panel.delegate = watcher
 
         let controller = FillInFormController(
-            title: title.isEmpty ? loc.s("fillin.title") : title,
+            title: resolvedTitle,
             fields: fields,
             restoredDraft: restoredDraft,
             loc: loc,
@@ -720,10 +722,9 @@ final class FillInFormController: AccessiblePanelController,
         }
         updateConditionalFieldVisibility(resize: true)
         if let banner = draftBanner, !banner.isHidden {
-            banner.isHidden = true
             formScrollTopToBanner?.isActive = false
             formScrollTopToHeader?.isActive = true
-            rebuildKeyViewLoop()
+            setViewVisibility(banner, isHidden: true)
             view.needsLayout = true
             sizeLock?.recalculateSize()
         }

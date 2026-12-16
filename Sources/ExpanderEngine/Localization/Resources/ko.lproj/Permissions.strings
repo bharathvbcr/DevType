@@ -92,6 +92,8 @@
 "ax.searchRow.disabled" = "%@, %@, 그룹 %@, 비활성화됨";
 "ax.searchRow.help" = "Return을 눌러 확장합니다. Command-%d로 이 결과로 이동합니다.";
 "ax.searchRow.helpNoJump" = "Return을 눌러 확장합니다.";
+"ax.searchRow.copyHelp" = "Return을 눌러 복사합니다. Command-%d로 이 결과로 이동합니다.";
+"ax.searchRow.copyHelpNoJump" = "Return을 눌러 복사합니다.";
 "ax.searchRow.image" = "이미지 스니펫";
 "ax.snippetsTable" = "스니펫";
 "ax.groupsTable" = "스니펫 그룹";
@@ -401,3 +403,4 @@
 "ax.editor.script.approve" = "스크립트 명령 승인";
 "ax.editor.script.revoke" = "스크립트 승인 취소";
 "ax.editor.script.testRun" = "승인된 스크립트 매크로 테스트 실행";
+"ax.editor.script.testing" = "스크립트 매크로 테스트 실행 중";

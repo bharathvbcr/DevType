@@ -19,6 +19,9 @@ class AccessiblePanelController: NSViewController {
     let focusManager = WindowFocusManager()
     let announcementCoordinator: VoiceOverAnnouncementCoordinator
 
+    /// The underlying key-view loop coordinator owned by `focusManager`.
+    var keyViewLoopCoordinator: KeyViewLoopCoordinator { focusManager.coordinator }
+
     /// Ordered sections of focusable controls in reading order. Subclasses override this
     /// to declare their panel's Tab / Shift-Tab key-view loop. Empty means every focusable
     /// control under `view`, in reading order.
