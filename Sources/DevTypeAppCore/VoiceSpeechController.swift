@@ -28,6 +28,8 @@ protocol SpeechPlaybackControlling: AnyObject {
     /// logical request exclusively.
     @discardableResult
     func speakHandle(_ text: String) -> SpeechPlaybackHandle
+    @discardableResult
+    func speakHandle(snippet: SnippetModel, suppressHUD: Bool) -> SpeechPlaybackHandle
     /// Speaks a resolved selection; the coordinator re-validates it (clipboard privacy markers,
     /// secure input) so this is the one enforcement point however the selection was read.
     func speak(selection: SelectionReader.Result)
@@ -40,6 +42,22 @@ protocol SpeechPlaybackControlling: AnyObject {
 extension SpeechPlaybackControlling {
     var isSpeaking: Bool { playbackState.isActive }
     var isPaused: Bool { playbackState == .paused }
+
+    @discardableResult
+    func speakHandle(snippet: SnippetModel, suppressHUD: Bool = false) -> SpeechPlaybackHandle {
+        guard !snippet.isSecret else {
+            let handle = SpeechPlaybackHandle(displayText: "", suppressHUD: suppressHUD)
+            handle.transition(to: .failed(.secretRefused))
+            return handle
+        }
+        guard !snippet.isImageSnippet else {
+            let handle = SpeechPlaybackHandle(displayText: "", suppressHUD: suppressHUD)
+            handle.transition(to: .failed(.emptyText))
+            return handle
+        }
+        let rendered = SpeechSynthesisCoordinator.shared.renderedSpeechText(for: snippet)
+        return speakHandle(rendered)
+    }
 
     @discardableResult
     func speakHandle(_ text: String) -> SpeechPlaybackHandle {
@@ -107,6 +125,8 @@ public final class VoiceSpeechController: @unchecked Sendable {
     private var hudPresentedVoiceName: String = ""
     private var wiringTask: Task<Void, Never>?
     private var stateObservers: [UUID: (SpeechPlaybackState) -> Void] = [:]
+    private var progressObservers: [UUID: (UUID, SpeechSynthesisProgress) -> Void] = [:]
+    private var activeInlineBarVisibilityTokens: Set<UUID> = []
 
     private convenience init() {
         self.init(
@@ -230,6 +250,50 @@ public final class VoiceSpeechController: @unchecked Sendable {
         }
     }
 
+    /// Registers an observer for per-utterance spoken UTF-16 word range updates.
+    /// Observers are delivered on the main thread.
+    @discardableResult
+    public func addProgressObserver(
+        _ observer: @escaping (UUID, SpeechSynthesisProgress) -> Void
+    ) -> UUID {
+        let token = UUID()
+        lock.withLock {
+            progressObservers[token] = observer
+        }
+        return token
+    }
+
+    public func removeProgressObserver(_ token: UUID) {
+        lock.withLock {
+            progressObservers.removeValue(forKey: token)
+        }
+    }
+
+    /// Registers an actively visible inline speech control bar so `VoiceHUDPanel` does not overlap it
+    /// while global Escape cancellation remains active.
+    @discardableResult
+    func registerVisibleInlineBar() -> UUID {
+        let token = UUID()
+        lock.withLock {
+            activeInlineBarVisibilityTokens.insert(token)
+        }
+        return token
+    }
+
+    func unregisterVisibleInlineBar(_ token: UUID) {
+        lock.withLock {
+            activeInlineBarVisibilityTokens.remove(token)
+        }
+    }
+
+    var hasVisibleInlineBar: Bool {
+        lock.withLock { !activeInlineBarVisibilityTokens.isEmpty }
+    }
+
+    private func shouldSuppressHUDLocked(for handle: SpeechPlaybackHandle) -> Bool {
+        handle.suppressHUD || !activeInlineBarVisibilityTokens.isEmpty
+    }
+
     /// Creates a `SpeechSynthesizing` adapter for Preferences voice previews that routes through
     /// this controller with HUD suppression enabled so `VoiceHUDPanel` never covers Preferences.
     func makePreviewSynthesizer(
@@ -315,7 +379,8 @@ public final class VoiceSpeechController: @unchecked Sendable {
         voiceIdentifier: String? = nil,
         rate: Float? = nil,
         pitchMultiplier: Float? = nil,
-        volume: Float? = nil
+        volume: Float? = nil,
+        suppressHUD: Bool = false
     ) -> SpeechPlaybackHandle {
         let spokenText: String
         if !snippet.isSecret && !snippet.isImageSnippet {
@@ -323,7 +388,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
         } else {
             spokenText = ""
         }
-        return beginPlayback(displayText: spokenText, suppressHUD: false) { coordinator, utteranceID in
+        return beginPlayback(displayText: spokenText, suppressHUD: suppressHUD) { coordinator, utteranceID in
             try await coordinator.speak(
                 snippet: snippet,
                 voiceIdentifier: voiceIdentifier,
@@ -344,14 +409,16 @@ public final class VoiceSpeechController: @unchecked Sendable {
         voiceIdentifier: String? = nil,
         rate: Float? = nil,
         pitchMultiplier: Float? = nil,
-        volume: Float? = nil
+        volume: Float? = nil,
+        suppressHUD: Bool = false
     ) -> Task<Void, Never> {
         startPlayback(
             snippet: snippet,
             voiceIdentifier: voiceIdentifier,
             rate: rate,
             pitchMultiplier: pitchMultiplier,
-            volume: volume
+            volume: volume,
+            suppressHUD: suppressHUD
         ).startupTask
     }
 
@@ -696,6 +763,9 @@ public final class VoiceSpeechController: @unchecked Sendable {
         _ = await coordinator.addUtteranceStateObserver { [weak self] state, voiceName, utteranceID in
             self?.handleCoordinatorState(state, voiceName: voiceName, utteranceID: utteranceID)
         }
+        _ = await coordinator.addUtteranceProgressObserver { [weak self] utteranceID, progress in
+            self?.handleCoordinatorProgress(progress, utteranceID: utteranceID)
+        }
         await coordinator.setOnPlaybackFailure { [weak self] failure in
             self?.handleMidUtteranceFailure(failure)
         }
@@ -703,6 +773,20 @@ public final class VoiceSpeechController: @unchecked Sendable {
         await coordinator.setOnTerminalDiagnostic { diagnostic in
             publishActivity(.voiceTerminal(diagnostic))
         }
+    }
+
+    private func handleCoordinatorProgress(
+        _ progress: SpeechSynthesisProgress,
+        utteranceID: UUID
+    ) {
+        let handle = lock.withLock { () -> SpeechPlaybackHandle? in
+            if let current = activeHandle, current.id == utteranceID {
+                return current
+            }
+            return pendingHandles[utteranceID]
+        }
+        handle?.updateProgress(progress)
+        notifyProgressObservers(utteranceID: utteranceID, progress: progress)
     }
 
     private func handleCoordinatorState(
@@ -724,7 +808,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
 
                 if let incoming {
                     let preempted = (previous !== incoming) ? previous : nil
-                    let hideHUD = incoming.suppressHUD && (preempted.map { !$0.suppressHUD } ?? false)
+                    let hideHUD = shouldSuppressHUDLocked(for: incoming) && (preempted.map { !$0.suppressHUD } ?? false)
                     activeHandle = incoming
                     clearHUDPresentationLocked()
                     activeGeneration = generation
@@ -760,8 +844,8 @@ public final class VoiceSpeechController: @unchecked Sendable {
             }
 
         case .speaking(let generation, let progress):
-            let (handle, stateChange, isSteadyStateProgress) = lock.withLock {
-                () -> (SpeechPlaybackHandle?, SpeechPlaybackState?, Bool) in
+            let (handle, stateChange, isSteadyStateProgress, suppressHUD) = lock.withLock {
+                () -> (SpeechPlaybackHandle?, SpeechPlaybackState?, Bool, Bool) in
                 let before = currentPlaybackStateLocked
                 let current: SpeechPlaybackHandle
                 let change: SpeechPlaybackState?
@@ -771,30 +855,32 @@ public final class VoiceSpeechController: @unchecked Sendable {
                     current = incoming
                     change = .speaking
                 } else {
-                    guard let existing = activeHandle else { return (nil, nil, false) }
+                    guard let existing = activeHandle else { return (nil, nil, false, true) }
                     if let utteranceID, existing.id != utteranceID {
-                        return (nil, nil, false)
+                        return (nil, nil, false, true)
                     }
                     current = existing
                     change = before != .speaking ? .speaking : nil
                 }
-                let steadyState = !current.suppressHUD
+                let suppress = shouldSuppressHUDLocked(for: current)
+                let steadyState = !suppress
                     && hudPresentedHandleID == current.id
                     && hudPresentedGeneration == generation
                     && !hudPresentedPaused
                     && hudPresentedVoiceName == voiceName
                 activeGeneration = generation
                 isPlaybackPaused = false
-                if !current.suppressHUD {
+                if !suppress {
                     hudPresentedHandleID = current.id
                     hudPresentedGeneration = generation
                     hudPresentedPaused = false
                     hudPresentedVoiceName = voiceName
                 }
-                return (current, change, steadyState)
+                return (current, change, steadyState, suppress)
             }
             guard let handle else { return }
             handle.transition(to: .speaking)
+            handle.updateProgress(progress)
             if let stateChange {
                 notifyStateObservers(stateChange)
             }
@@ -804,7 +890,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 guard let self, let handle, self.isCurrentActiveHandle(handle) else { return }
                 DevTypeAccessibility.setSpeechPlaybackActive(true, source: Self.accessibilityPlaybackSource)
             }
-            if !handle.suppressHUD {
+            if !suppressHUD {
                 let text = handle.displayText
                 Task { @MainActor [weak self, weak handle] in
                     guard let self, let handle, self.isCurrentActiveHandle(handle) else { return }
@@ -825,24 +911,26 @@ public final class VoiceSpeechController: @unchecked Sendable {
             }
 
         case .paused(let generation, let progress):
-            let (handle, didPause) = lock.withLock { () -> (SpeechPlaybackHandle?, Bool) in
-                guard let current = activeHandle else { return (nil, false) }
+            let (handle, didPause, suppressHUD) = lock.withLock { () -> (SpeechPlaybackHandle?, Bool, Bool) in
+                guard let current = activeHandle else { return (nil, false, true) }
                 if let utteranceID, current.id != utteranceID {
-                    return (nil, false)
+                    return (nil, false, true)
                 }
                 let wasPaused = isPlaybackPaused
+                let suppress = shouldSuppressHUDLocked(for: current)
                 activeGeneration = generation
                 isPlaybackPaused = true
-                if !current.suppressHUD {
+                if !suppress {
                     hudPresentedHandleID = current.id
                     hudPresentedGeneration = generation
                     hudPresentedPaused = true
                     hudPresentedVoiceName = voiceName
                 }
-                return (current, !wasPaused)
+                return (current, !wasPaused, suppress)
             }
             guard let handle else { return }
             handle.transition(to: .paused)
+            handle.updateProgress(progress)
             if didPause {
                 notifyStateObservers(.paused)
             }
@@ -850,7 +938,7 @@ public final class VoiceSpeechController: @unchecked Sendable {
                 guard let self, let handle, self.isCurrentActiveHandle(handle) else { return }
                 DevTypeAccessibility.setSpeechPlaybackActive(false, source: Self.accessibilityPlaybackSource)
             }
-            if !handle.suppressHUD {
+            if !suppressHUD {
                 let text = handle.displayText
                 Task { @MainActor [weak self, weak handle] in
                     guard let self, let handle, self.isCurrentActiveHandle(handle) else { return }
@@ -985,6 +1073,22 @@ public final class VoiceSpeechController: @unchecked Sendable {
             }
         }
     }
+
+    private func notifyProgressObservers(utteranceID: UUID, progress: SpeechSynthesisProgress) {
+        let observers = lock.withLock { Array(progressObservers.values) }
+        guard !observers.isEmpty else { return }
+        if Thread.isMainThread {
+            for observer in observers {
+                observer(utteranceID, progress)
+            }
+        } else {
+            DispatchQueue.main.async {
+                for observer in observers {
+                    observer(utteranceID, progress)
+                }
+            }
+        }
+    }
 }
 
 extension VoiceSpeechController: SpeechPlaybackControlling {
@@ -1014,6 +1118,18 @@ extension VoiceSpeechController: SpeechPlaybackControlling {
             pitchMultiplier: nil,
             volume: nil,
             suppressHUD: false
+        )
+    }
+
+    @discardableResult
+    func speakHandle(snippet: SnippetModel, suppressHUD: Bool = false) -> SpeechPlaybackHandle {
+        startPlayback(
+            snippet: snippet,
+            voiceIdentifier: nil,
+            rate: nil,
+            pitchMultiplier: nil,
+            volume: nil,
+            suppressHUD: suppressHUD
         )
     }
 }

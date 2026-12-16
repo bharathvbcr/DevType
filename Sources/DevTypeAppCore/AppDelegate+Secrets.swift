@@ -358,7 +358,7 @@ extension AppDelegate {
                 switch action {
                 case .expand, .copy:
                     self.copyToClipboard(snippet)
-                case .togglePin, .edit, .duplicate, .delete:
+                case .readAloud, .togglePin, .edit, .duplicate, .delete:
                     self.handlePaletteSnippetAction(snippet, action: action, sourceApp: sourceApp)
                 }
             case .command(let command, let insertText):

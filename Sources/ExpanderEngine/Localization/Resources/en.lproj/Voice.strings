@@ -176,3 +176,15 @@
 "voice.studio.announced.completed" = "Transcription completed for %@";
 "voice.studio.announced.failed" = "Transcription failed for %@";
 "voice.studio.announced.cancelled" = "Transcription cancelled for %@";
+
+/* Inline Speech Playback */
+"voice.inline.play" = "Play";
+"voice.inline.pause" = "Pause";
+"voice.inline.resume" = "Resume";
+"voice.inline.stop" = "Stop";
+"voice.inline.status.ready" = "Listen";
+"voice.inline.status.speaking" = "Speaking…";
+"voice.inline.status.paused" = "Paused";
+"voice.inline.followAlong" = "Follow-along active";
+"voice.inline.bar.ax" = "Speech playback controls";
+"voice.inline.progress.ax" = "Speech playback progress";

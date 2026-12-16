@@ -397,6 +397,9 @@ extension AppDelegate {
             expandFromSearch(snippet, sourceApp: sourceApp, selection: selection)
         case .copy:
             copyToClipboard(snippet)
+        case .readAloud:
+            guard !snippet.isSecret, !snippet.isImageSnippet, !snippet.isAITransformSnippet else { return }
+            _ = speechController.speakHandle(snippet: snippet, suppressHUD: false)
         case .togglePin:
             togglePinSnippetFromPalette(snippet)
         case .edit:

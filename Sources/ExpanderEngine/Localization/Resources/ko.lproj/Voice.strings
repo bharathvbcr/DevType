@@ -176,3 +176,15 @@
 "voice.studio.announced.completed" = "%@ 전사가 완료되었습니다";
 "voice.studio.announced.failed" = "%@ 전사에 실패했습니다";
 "voice.studio.announced.cancelled" = "%@ 전사가 취소되었습니다";
+
+/* Inline Speech Playback */
+"voice.inline.play" = "재생";
+"voice.inline.pause" = "일시정지";
+"voice.inline.resume" = "계속";
+"voice.inline.stop" = "중지";
+"voice.inline.status.ready" = "듣기";
+"voice.inline.status.speaking" = "읽는 중…";
+"voice.inline.status.paused" = "일시정지됨";
+"voice.inline.followAlong" = "단어 따라가기 활성";
+"voice.inline.bar.ax" = "음성 읽기 제어";
+"voice.inline.progress.ax" = "음성 읽기 진행률";

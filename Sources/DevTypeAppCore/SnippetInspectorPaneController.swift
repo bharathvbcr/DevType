@@ -120,21 +120,27 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
     let imagePreviewView = NSImageView()
     private let imagePathLabel = DevTypeTheme.makeLabel("", style: .tiny, weight: .medium, color: DevTypeTheme.textTertiary)
 
-    // Rendered Macro Preview strip
+    // Rendered Macro Preview strip + inline playback bar
+    let speechControlBar: InlineSpeechControlBar
+    let speechSession: InlineSpeechSessionController
+    private let macroPreviewHeaderRow = NSStackView()
     private let macroPreviewCaption = DevTypeTheme.makeLabel("", style: .tiny, weight: .bold, color: DevTypeTheme.textTertiary)
+    let followAlongLabel = DevTypeTheme.makeLabel("", style: .micro, weight: .semibold, color: DevTypeTheme.accentBright)
     private let macroPreviewCard = ThemedSurfaceView(
         background: { DevTypeTheme.subtleControlFill },
         border: { DevTypeTheme.hairline },
         borderWidth: 1,
         cornerRadius: 8
     )
-    let macroPreviewLabel = DevTypeTheme.makeLabel("", style: .caption2, color: DevTypeTheme.textSecondary, wrapping: true)
+    let macroPreviewScrollView = NSScrollView()
+    let macroPreviewTextView = NSTextView()
 
     private let formStack = NSStackView()
 
     // MARK: - Derived State
 
     var inspectedSnippetID: UUID? { baselineContext?.snippet.id }
+    var macroPreviewText: String { macroPreviewTextView.string }
 
     var currentDraft: SnippetInspectorDraft {
         SnippetInspectorDraft(
@@ -165,11 +171,24 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         if !baseline.snippet.isSecret, !advancedEditorButton.isHidden {
             views.append(advancedEditorButton)
         }
+        views.append(contentsOf: speechControlBar.keyLoopControls)
         return views
     }
 
-    init(loc: LocalizationManager = .shared) {
+    init(
+        loc: LocalizationManager = .shared,
+        speechController: VoiceSpeechController = .shared
+    ) {
         self.loc = loc
+        self.speechControlBar = InlineSpeechControlBar(
+            compact: false,
+            loc: loc,
+            speechController: speechController
+        )
+        self.speechSession = InlineSpeechSessionController(
+            controlBar: self.speechControlBar,
+            speechController: speechController
+        )
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -184,7 +203,19 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         setupInspectorContent(in: root)
 
         self.view = root
+        speechSession.attachTextView(macroPreviewTextView)
+        speechSession.onPlayRequested = { [weak self] in
+            _ = self?.startSpeechPlaybackIfEligible()
+        }
+        speechSession.onPlaybackStateChanged = { [weak self] state in
+            self?.followAlongLabel.isHidden = !state.isActive
+        }
         display(.empty)
+    }
+
+    override func viewWillDisappear() {
+        super.viewWillDisappear()
+        stopSpeechPlayback()
     }
 
     private func setupEmptyState(in root: NSView) {
@@ -428,19 +459,56 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
             imageStack.bottomAnchor.constraint(equalTo: imageCard.bottomAnchor, constant: -12)
         ])
 
-        // Rendered macro preview strip
+        // Rendered macro preview strip + inline speech bar
+        speechControlBar.translatesAutoresizingMaskIntoConstraints = false
+        speechControlBar.isHidden = true
+
         macroPreviewCaption.stringValue = loc.s("inspector.preview.caption").uppercased()
         macroPreviewCaption.translatesAutoresizingMaskIntoConstraints = false
+        followAlongLabel.stringValue = loc.s("voice.inline.followAlong")
+        followAlongLabel.translatesAutoresizingMaskIntoConstraints = false
+        followAlongLabel.alignment = .right
+        followAlongLabel.isHidden = true
+        let previewHeaderSpacer = NSView()
+        previewHeaderSpacer.translatesAutoresizingMaskIntoConstraints = false
+        previewHeaderSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        macroPreviewHeaderRow.orientation = .horizontal
+        macroPreviewHeaderRow.alignment = .centerY
+        macroPreviewHeaderRow.spacing = 6
+        macroPreviewHeaderRow.translatesAutoresizingMaskIntoConstraints = false
+        macroPreviewHeaderRow.addArrangedSubview(macroPreviewCaption)
+        macroPreviewHeaderRow.addArrangedSubview(previewHeaderSpacer)
+        macroPreviewHeaderRow.addArrangedSubview(followAlongLabel)
+
         macroPreviewCard.translatesAutoresizingMaskIntoConstraints = false
-        macroPreviewLabel.translatesAutoresizingMaskIntoConstraints = false
-        macroPreviewLabel.maximumNumberOfLines = 6
-        macroPreviewLabel.lineBreakMode = .byTruncatingTail
-        macroPreviewCard.addSubview(macroPreviewLabel)
+        macroPreviewScrollView.translatesAutoresizingMaskIntoConstraints = false
+        macroPreviewScrollView.hasVerticalScroller = true
+        macroPreviewScrollView.autohidesScrollers = true
+        macroPreviewScrollView.borderType = .noBorder
+        macroPreviewScrollView.drawsBackground = false
+
+        macroPreviewTextView.isEditable = false
+        macroPreviewTextView.isSelectable = true
+        macroPreviewTextView.isRichText = false
+        macroPreviewTextView.drawsBackground = false
+        macroPreviewTextView.font = DevTypeTheme.font(.caption2)
+        macroPreviewTextView.textColor = DevTypeTheme.textSecondary
+        macroPreviewTextView.textContainerInset = NSSize(width: 4, height: 4)
+        macroPreviewTextView.isHorizontallyResizable = false
+        macroPreviewTextView.isVerticallyResizable = true
+        macroPreviewTextView.autoresizingMask = [.width]
+        macroPreviewTextView.textContainer?.widthTracksTextView = true
+        macroPreviewTextView.textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
+        macroPreviewTextView.setAccessibilityLabel(loc.s("inspector.preview.caption"))
+        macroPreviewScrollView.documentView = macroPreviewTextView
+        macroPreviewCard.addSubview(macroPreviewScrollView)
         NSLayoutConstraint.activate([
-            macroPreviewLabel.topAnchor.constraint(equalTo: macroPreviewCard.topAnchor, constant: 8),
-            macroPreviewLabel.leadingAnchor.constraint(equalTo: macroPreviewCard.leadingAnchor, constant: 10),
-            macroPreviewLabel.trailingAnchor.constraint(equalTo: macroPreviewCard.trailingAnchor, constant: -10),
-            macroPreviewLabel.bottomAnchor.constraint(equalTo: macroPreviewCard.bottomAnchor, constant: -8)
+            macroPreviewScrollView.topAnchor.constraint(equalTo: macroPreviewCard.topAnchor, constant: 4),
+            macroPreviewScrollView.leadingAnchor.constraint(equalTo: macroPreviewCard.leadingAnchor, constant: 6),
+            macroPreviewScrollView.trailingAnchor.constraint(equalTo: macroPreviewCard.trailingAnchor, constant: -6),
+            macroPreviewScrollView.bottomAnchor.constraint(equalTo: macroPreviewCard.bottomAnchor, constant: -4),
+            macroPreviewCard.heightAnchor.constraint(greaterThanOrEqualToConstant: 72),
+            macroPreviewCard.heightAnchor.constraint(lessThanOrEqualToConstant: 140)
         ])
 
         // Main vertical stack inside scroll view
@@ -465,7 +533,8 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
             secretCard,
             imageCard,
             bodyErrorLabel,
-            macroPreviewCaption,
+            speechControlBar,
+            macroPreviewHeaderRow,
             macroPreviewCard
         ] {
             formStack.addArrangedSubview(sub)
@@ -506,6 +575,8 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
             secretCard.widthAnchor.constraint(equalTo: formStack.widthAnchor),
             imageCard.widthAnchor.constraint(equalTo: formStack.widthAnchor),
             bodyErrorLabel.widthAnchor.constraint(equalTo: formStack.widthAnchor),
+            speechControlBar.widthAnchor.constraint(equalTo: formStack.widthAnchor),
+            macroPreviewHeaderRow.widthAnchor.constraint(equalTo: formStack.widthAnchor),
             macroPreviewCard.widthAnchor.constraint(equalTo: formStack.widthAnchor),
             tagsLabel.widthAnchor.constraint(equalTo: formStack.widthAnchor)
         ])
@@ -513,10 +584,33 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
 
     // MARK: - Public API
 
+    @discardableResult
+    func startSpeechPlaybackIfEligible() -> Bool {
+        guard let snippet = baselineContext?.snippet,
+              !snippet.isSecret,
+              !snippet.isImageSnippet,
+              !snippet.isAITransformSnippet,
+              !speechControlBar.isHidden else {
+            return false
+        }
+        if hasUnsavedChanges {
+            let rendered = MacroPreview.render(bodyTextView.string)
+            return speechSession.play(text: rendered) != nil
+        }
+        return speechSession.play(snippet: snippet) != nil
+    }
+
+    func stopSpeechPlayback() {
+        speechSession.stop()
+        followAlongLabel.isHidden = true
+    }
+
     func display(_ selection: SelectionDisplay) {
         _ = view
         switch selection {
         case .empty:
+            stopSpeechPlayback()
+            speechSession.setContentEligibility(isVisible: false, isPlayable: false)
             baselineContext = nil
             hasExternalConflict = false
             currentImagePath = ""
@@ -525,6 +619,8 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
             emptyLabel.stringValue = loc.s("inspector.empty.title")
             emptySubLabel.stringValue = loc.s("inspector.empty.subtitle")
         case .multiple(let count):
+            stopSpeechPlayback()
+            speechSession.setContentEligibility(isVisible: false, isPlayable: false)
             baselineContext = nil
             hasExternalConflict = false
             currentImagePath = ""
@@ -599,6 +695,9 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
 
     private func loadContext(_ context: Context, forceReload: Bool) {
         guard forceReload || baselineContext?.snippet != context.snippet else { return }
+        if baselineContext?.snippet.id != context.snippet.id {
+            stopSpeechPlayback()
+        }
         isApplyingModel = true
         defer { isApplyingModel = false }
 
@@ -658,22 +757,28 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
         triggerField.isEnabled = editability.isEditable
 
         if snippet.isSecret {
+            stopSpeechPlayback()
+            speechSession.setContentEligibility(isVisible: false, isPlayable: false)
             currentImagePath = ""
             bodyContainer.isHidden = true
             imageCard.isHidden = true
             secretCard.isHidden = false
-            macroPreviewCaption.isHidden = true
+            macroPreviewHeaderRow.isHidden = true
             macroPreviewCard.isHidden = true
+            macroPreviewTextView.string = ""
             bodyTextView.string = ""
             bodyTextView.isEditable = false
             secretMaskLabel.stringValue = snippet.maskedReplacement
             secretNoticeLabel.stringValue = loc.s("search.preview.secretNotice")
         } else if snippet.isImageSnippet {
+            stopSpeechPlayback()
+            speechSession.setContentEligibility(isVisible: false, isPlayable: false)
             bodyContainer.isHidden = true
             secretCard.isHidden = true
             imageCard.isHidden = false
-            macroPreviewCaption.isHidden = true
+            macroPreviewHeaderRow.isHidden = true
             macroPreviewCard.isHidden = true
+            macroPreviewTextView.string = ""
             bodyTextView.string = ""
             bodyTextView.isEditable = false
             loadImagePreview(for: snippet.imagePath)
@@ -682,7 +787,7 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
             secretCard.isHidden = true
             imageCard.isHidden = true
             bodyContainer.isHidden = false
-            macroPreviewCaption.isHidden = false
+            macroPreviewHeaderRow.isHidden = false
             macroPreviewCard.isHidden = false
             bodyTextView.string = snippet.replacementText
             bodyTextView.isEditable = editability.isEditable
@@ -717,7 +822,18 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
 
     private func updateMacroPreview(for text: String) {
         let rendered = MacroPreview.render(text)
-        macroPreviewLabel.stringValue = rendered.isEmpty ? loc.s("inspector.preview.empty") : rendered
+        let displayText = rendered.isEmpty ? loc.s("inspector.preview.empty") : rendered
+        if macroPreviewTextView.string != displayText {
+            speechSession.clearHighlight()
+            macroPreviewTextView.string = displayText
+            macroPreviewTextView.scrollToBeginningOfDocument(nil)
+        }
+        let isEligibleSnippet = baselineContext.map {
+            !$0.snippet.isSecret && !$0.snippet.isImageSnippet && !$0.snippet.isAITransformSnippet
+        } ?? false
+        let hasSpeakableText = !rendered.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let canSpeak = isEligibleSnippet && hasSpeakableText
+        speechSession.setContentEligibility(isVisible: canSpeak, isPlayable: canSpeak)
     }
 
     private func updateDirtyAndValidationUI() {
@@ -799,6 +915,9 @@ final class SnippetInspectorPaneController: NSViewController, NSTextFieldDelegat
 
     func textDidChange(_ notification: Notification) {
         guard !isApplyingModel else { return }
+        if speechSession.isActive {
+            stopSpeechPlayback()
+        }
         updateMacroPreview(for: bodyTextView.string)
         updateDirtyAndValidationUI()
         onDraftStateChanged?()
