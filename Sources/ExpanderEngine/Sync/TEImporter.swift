@@ -765,7 +765,9 @@ public enum TEImporter {
         return nil
     }
 
-    private static func makeExecutableMacroToken(command: String) -> String {
+    /// The one place an imported script becomes a DevType script macro (TextExpander and
+    /// Typinator both call it): `{{script:…}}` unless the body holds `{{`/`}}`, then `%script:…%`.
+    static func makeExecutableMacroToken(command: String) -> String {
         if !command.contains("}}"), !command.contains("{{") {
             return "{{script:\(command)}}"
         }

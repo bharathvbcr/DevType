@@ -459,4 +459,39 @@ final class TypinatorImporterTests: XCTestCase {
         XCTAssertTrue(report.contains("Typinator"))
         XCTAssertFalse(report.contains(dir.path), "Private directory path must never leak into migration report")
     }
+
+    func testDeeplyNestedSetsAreCappedAndReportedAndNestedArchivesAreBounded() throws {
+        let dir = try makeTempDir("nesting")
+        defer { removeTempDir(dir) }
+
+        // 20 levels of sub-sets: the ones past the cap are reported, not silently dropped.
+        var set: [String: Any] = ["name": "Leaf", "items": [["abbreviation": "lf", "expansion": "leaf"]]]
+        for level in (0..<20).reversed() {
+            set = ["name": "L\(level)", "items": [["abbreviation": "l\(level)", "expansion": "x"]], "sets": [set]]
+        }
+        let deepURL = dir.appendingPathComponent("Deep.tyset")
+        try writePlist(set, to: deepURL)
+        let plan = try SnippetImporter.prepareImport(from: deepURL)
+        XCTAssertEqual(plan.groups.count, TypinatorImporter.maxSetNestingDepth + 1)
+        XCTAssertTrue(plan.diagnostics.contains { $0.reason == .unsupportedMatch && $0.severity == .skipped })
+
+        // A zip nested past the archive cap is refused instead of recursing.
+        let setData = try PropertyListSerialization.data(
+            fromPropertyList: ["name": "Z", "items": [["abbreviation": "z", "expansion": "z"]]],
+            format: .xml,
+            options: 0
+        )
+        var archive = try InMemoryZipWriter.writeArchive(entries: [
+            InMemoryZipWriter.Entry(name: "Z.tyset", data: setData, compress: false)
+        ])
+        for level in 0..<(TypinatorImporter.maxNestedArchiveDepth + 1) {
+            archive = try InMemoryZipWriter.writeArchive(entries: [
+                InMemoryZipWriter.Entry(name: "Inner\(level).typinator", data: archive, compress: false)
+            ])
+        }
+        let nestedURL = dir.appendingPathComponent("Nested.typinator")
+        try archive.write(to: nestedURL)
+        XCTAssertThrowsError(try SnippetImporter.prepareImport(from: nestedURL))
+    }
 }
+

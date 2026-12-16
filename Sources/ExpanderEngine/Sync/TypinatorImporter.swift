@@ -70,9 +70,28 @@ public enum TypinatorImporter {
         var diagnostics: [SnippetImporter.ImportDiagnostic] = []
         var appRuleProposals: [SnippetImporter.AppRuleProposal] = []
         var parsedSetCount = 0
+        /// Zip-in-zip depth of the archive being read (0 outside any archive).
+        var archiveDepth = 0
+        /// Nesting depth of the set being parsed (0 for a top-level set).
+        var setDepth = 0
     }
 
     private static let maxDirectoryDepth = 16
+    /// A real export holds at most a zip of set files; anything deeper is a decompression trap.
+    static let maxNestedArchiveDepth = 4
+    /// Same ceiling as folder nesting; deeper sets are reported, not imported.
+    static let maxSetNestingDepth = 16
+
+    /// Records content left out because it sat deeper than the nesting limits.
+    private static func noteTooDeep(_ name: String, into accumulator: inout Accumulator) {
+        accumulator.diagnostics.append(SnippetImporter.ImportDiagnostic(
+            trigger: "",
+            title: name,
+            groupName: name,
+            severity: .skipped,
+            reason: .unsupportedMatch
+        ))
+    }
 
     private static let setNameKeys = ["name", "setName", "title"]
     private static let setUUIDKeys = ["uuid", "uuidString", "id"]
@@ -193,7 +212,10 @@ public enum TypinatorImporter {
         budget: SnippetImporter.ResourceBudget,
         accumulator: inout Accumulator
     ) throws {
-        guard depth <= maxDirectoryDepth else { return }
+        guard depth <= maxDirectoryDepth else {
+            noteTooDeep(folderURL.lastPathComponent, into: &accumulator)
+            return
+        }
         let fm = FileManager.default
         guard let enumerator = fm.enumerator(
             at: folderURL,
@@ -280,7 +302,10 @@ public enum TypinatorImporter {
         budget: SnippetImporter.ResourceBudget,
         accumulator: inout Accumulator
     ) throws {
-        guard depth <= maxDirectoryDepth else { return }
+        guard depth <= maxDirectoryDepth else {
+            noteTooDeep(bundleURL.lastPathComponent, into: &accumulator)
+            return
+        }
         let fm = FileManager.default
         guard let enumerator = fm.enumerator(
             at: bundleURL,
@@ -392,6 +417,11 @@ public enum TypinatorImporter {
         budget: SnippetImporter.ResourceBudget,
         accumulator: inout Accumulator
     ) throws {
+        guard accumulator.archiveDepth < maxNestedArchiveDepth else {
+            throw SnippetImporter.ImportError.malformedSource(sourcePath)
+        }
+        accumulator.archiveDepth += 1
+        defer { accumulator.archiveDepth -= 1 }
         let entries = try InMemoryZipReader.readEntries(
             from: archiveData,
             sourcePath: sourcePath,
@@ -510,6 +540,7 @@ public enum TypinatorImporter {
                 let containerName = firstNonEmptyString(in: dict, keys: setNameKeys)
                 let containerParent: UUID?
                 if let containerName, !containerName.isEmpty, nestedSets.count > 1 {
+                    try budget.registerVirtualEntry("typinator-group:\(UUID().uuidString)")
                     let folderID = UUID()
                     accumulator.groups.append(SnippetGroup(
                         id: folderID,
@@ -592,6 +623,9 @@ public enum TypinatorImporter {
         accumulator: inout Accumulator
     ) throws {
         accumulator.parsedSetCount += 1
+        // Every set becomes a group: charge it like a file so a document of empty sets
+        // cannot create unbounded groups.
+        try budget.registerVirtualEntry("typinator-set:\(UUID().uuidString)")
 
         let resolvedName = firstNonEmptyString(in: dict, keys: setNameKeys)
             ?? (fallbackName.isEmpty ? "Typinator" : fallbackName)
@@ -697,13 +731,13 @@ public enum TypinatorImporter {
 
             case .script:
                 let scriptBody = firstString(in: raw, keys: ["script", "command", "expansion", "plainText", "text"]) ?? plainText
-                replacementText = makeExecutableMacroToken(command: scriptBody)
+                replacementText = TEImporter.makeExecutableMacroToken(command: scriptBody)
                 isPlainText = true
                 contentFormat = nil
 
             case .appleScript:
                 let scriptBody = firstString(in: raw, keys: ["script", "command", "expansion", "plainText", "text"]) ?? plainText
-                replacementText = makeExecutableMacroToken(command: "applescript:\(scriptBody)")
+                replacementText = TEImporter.makeExecutableMacroToken(command: "applescript:\(scriptBody)")
                 isPlainText = true
                 contentFormat = nil
             }
@@ -844,7 +878,13 @@ public enum TypinatorImporter {
             triggerSuffix: triggerSuffix
         ))
 
-        if let subSets = arrayValue(in: dict, keys: nestedSetsKeys) as? [[String: Any]] {
+        if let subSets = arrayValue(in: dict, keys: nestedSetsKeys) as? [[String: Any]], !subSets.isEmpty {
+            guard accumulator.setDepth < maxSetNestingDepth else {
+                noteTooDeep(resolvedName, into: &accumulator)
+                return
+            }
+            accumulator.setDepth += 1
+            defer { accumulator.setDepth -= 1 }
             for subSet in subSets {
                 try parseSetDictionary(
                     subSet,
@@ -1205,14 +1245,6 @@ public enum TypinatorImporter {
         let stem = url.deletingPathExtension().lastPathComponent
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return stem.isEmpty ? "Typinator" : stem
-    }
-
-    private static func makeExecutableMacroToken(command: String) -> String {
-        if !command.contains("}}"), !command.contains("{{") {
-            return "{{script:\(command)}}"
-        }
-        let escaped = command.replacingOccurrences(of: "%", with: "%%")
-        return "%script:\(escaped)%"
     }
 
     private static func firstString(in dict: [String: Any], keys: [String]) -> String? {
