@@ -187,7 +187,16 @@ public final class SnippetStore {
     public struct RestoreResult: Equatable {
         public let outcome: SaveOutcome
         public let preRestoreBackupURL: URL?
+        /// Secrets in the backup left out because their stored values are gone (purged or
+        /// deleted since the backup was taken). Non-zero only when the restore saved.
+        public let omittedMissingSecretCount: Int
         public var didRestore: Bool { outcome.didSave }
+
+        public init(outcome: SaveOutcome, preRestoreBackupURL: URL?, omittedMissingSecretCount: Int = 0) {
+            self.outcome = outcome
+            self.preRestoreBackupURL = preRestoreBackupURL
+            self.omittedMissingSecretCount = omittedMissingSecretCount
+        }
     }
 
     /// One restorable backup, as "Restore from Backup…" lists it. `snippetCount` comes from the
@@ -622,6 +631,7 @@ public final class SnippetStore {
         public let activeLocation: URL
         public let failureKind: RelocationFailureKind?
         public let imageMigration: ImageAttachmentStore.ImageMigrationResult?
+        public let hasLockedSecretSyncVault: Bool
 
         public init(
             success: Bool,
@@ -629,7 +639,8 @@ public final class SnippetStore {
             message: String?,
             activeLocation: URL,
             failureKind: RelocationFailureKind? = nil,
-            imageMigration: ImageAttachmentStore.ImageMigrationResult? = nil
+            imageMigration: ImageAttachmentStore.ImageMigrationResult? = nil,
+            hasLockedSecretSyncVault: Bool = false
         ) {
             self.success = success
             self.backupURL = backupURL
@@ -637,6 +648,7 @@ public final class SnippetStore {
             self.activeLocation = activeLocation
             self.failureKind = failureKind
             self.imageMigration = imageMigration
+            self.hasLockedSecretSyncVault = hasLockedSecretSyncVault
         }
     }
 

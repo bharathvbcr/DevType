@@ -987,6 +987,7 @@ extension SnippetStore {
     ) -> (RelocationResult, (() -> Void)?) {
         watcher?.stop()
         let previousFile = fileURL
+        let previousPackageURL = libraryLocation.packageURL
         libraryLocation = location.libraryLocation
         expectsExistingLibrary = location.expectsExistingLibrary
         // The hold follows the library. The load below then decides it: DevType's own Save As /
@@ -1018,6 +1019,9 @@ extension SnippetStore {
         // Switch the active directories without duplicating the migration pass.
         imageStore.adoptLibraryLocation(libraryLocation, migratingFrom: nil, migrate: false)
         richTextStore.adoptLibraryLocation(libraryLocation, migratingFrom: nil, migrate: false)
+        if let previousPackageURL {
+            SecretSyncVault.lock(packageURL: previousPackageURL)
+        }
         // Only a `.devtype` package carries the mute list, preferences, and delivery rules. Any other
         // target (a loose synced `.json`, a per-group directory, or the local default) leaves them in
         // Application Support.
@@ -1029,6 +1033,14 @@ extension SnippetStore {
             muteStore.releaseLibraryPackage()
             preferencesStore.releaseLibraryPackage()
             injectionPolicyStore.releaseLibraryPackage()
+        }
+        let hasLockedSecretSyncVault: Bool
+        if let newPackageURL = libraryLocation.packageURL,
+           SecretSyncVault.hasSyncVault(in: newPackageURL),
+           !SecretSyncVault.isUnlocked(for: newPackageURL) {
+            hasLockedSecretSyncVault = true
+        } else {
+            hasLockedSecretSyncVault = false
         }
         if libraryLocation.packageURL != nil, trustworthy, hardFailure() == nil {
             imageStore.prefetchReferencedImages(in: groups)
@@ -1049,7 +1061,8 @@ extension SnippetStore {
             message: message,
             activeLocation: fileURL,
             failureKind: nil,
-            imageMigration: imageMigration
+            imageMigration: imageMigration,
+            hasLockedSecretSyncVault: hasLockedSecretSyncVault
         )
         return (result, notify)
     }

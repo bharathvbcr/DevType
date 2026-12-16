@@ -223,6 +223,9 @@ extension VoicePreferencesViewController {
 
     func reloadSpeechOutputControls() {
         let isEnabled = isSpeechSynthesisEnabledForPreview
+        if !isEnabled {
+            stopSpeechPreview()
+        }
         applySpeechEnabledPresentation(isEnabled: isEnabled)
 
         let voices = VoiceResolutionPolicy.shared.admittedDescriptors(
