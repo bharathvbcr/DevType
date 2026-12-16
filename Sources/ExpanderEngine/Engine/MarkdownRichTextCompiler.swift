@@ -48,6 +48,16 @@ public enum MarkdownRichTextCompiler {
         public let plainText: String
     }
 
+    public struct PlainTextOutput: Equatable, Sendable {
+        public let plainText: String
+        /// Structural raw-Markdown UTF-16 to rendered `plainText` UTF-16 offset map.
+        public let offsetMap: UTF16OffsetMap
+
+        public func projectCursorOffset(_ rawUTF16Offset: Int) -> Int {
+            offsetMap.project(rawUTF16Offset)
+        }
+    }
+
     public struct CompiledOutput {
         public let html: Data
         public let rtf: Data
@@ -271,6 +281,36 @@ public enum MarkdownRichTextCompiler {
         )
         compiler.visit(document)
         return compiler.plainText
+    }
+
+    /// Compiles `markdown` to clean plain text and its structural raw-to-plain `UTF16OffsetMap`,
+    /// skipping `NSAttributedString`, font conversion, HTML, and RTF serialization.
+    public static func compilePlainTextWithOffsetMap(
+        _ markdown: String,
+        literalRanges: [NSRange] = []
+    ) -> PlainTextOutput {
+        let prepared = prepareWithOffsetMap(markdown, literalRanges: literalRanges)
+        guard !prepared.normalized.isEmpty else {
+            return PlainTextOutput(
+                plainText: "",
+                offsetMap: prepared.rawToNormalized.composed(with: .identity(length: 0))
+            )
+        }
+        let document = Document(parsing: prepared.normalized, options: [.disableSmartOpts])
+        var compiler = ASTCompiler(
+            normalized: prepared.normalized,
+            baseFont: nil,
+            textColor: nil,
+            includeAttributed: false,
+            includeHTML: false,
+            buildOffsetMap: true
+        )
+        compiler.visit(document)
+        let normToPlain = compiler.finishOffsetMap()
+        return PlainTextOutput(
+            plainText: compiler.plainText,
+            offsetMap: prepared.rawToNormalized.composed(with: normToPlain)
+        )
     }
 
     /// Compiles `markdown` to sanitized semantic HTML and clean plain text for sandboxed

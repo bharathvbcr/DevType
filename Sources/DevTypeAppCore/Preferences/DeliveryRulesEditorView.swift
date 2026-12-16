@@ -13,7 +13,8 @@ extension PasteShortcut {
 }
 
 /// Native AppKit editor for global and per-app injection delivery policies
-/// (backend mode, optional custom paste chord, post-paste actions, and per-app settle delay).
+/// (backend mode, optional custom paste chord, post-paste actions, plain-text override,
+/// and per-app settle delay).
 final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelegate {
 
     private let policyStore: AppInjectionPolicyStore
@@ -28,6 +29,7 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
     let globalShortcutRecorder: ShortcutRecorderView
     private(set) var globalResetShortcutButton: CapsuleButton!
     let globalPostPasteActionsPopup = DevTypeTheme.makePopUpButton()
+    let globalForcePlainTextPopup = DevTypeTheme.makePopUpButton()
 
     let rulesTableView = NSTableView()
     let bundleIDField = NSTextField()
@@ -35,6 +37,7 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
     let appShortcutRecorder: ShortcutRecorderView
     private(set) var appResetShortcutButton: CapsuleButton!
     let appPostPasteActionsPopup = DevTypeTheme.makePopUpButton()
+    let appForcePlainTextPopup = DevTypeTheme.makePopUpButton()
     let appSettleDelayField = NSTextField()
     private(set) var quickActionButton: CapsuleButton!
     private(set) var chooseAppButton: CapsuleButton!
@@ -146,6 +149,7 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
         globalShortcutRecorder.setShortcut(global.pasteShortcut?.devTypeShortcut)
         globalResetShortcutButton.isEnabled = global.pasteShortcut != nil
         selectGlobalPostPasteActionMode(global.postPasteActions ?? .disabled)
+        selectGlobalForcePlainText(global.forcePlainText ?? false)
 
         rules = policyStore.allAppPolicies()
         rulesTableView.reloadData()
@@ -243,6 +247,27 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
         globalPostPasteRow.alignment = .centerY
         globalPostPasteRow.spacing = 8
         globalPostPasteRow.translatesAutoresizingMaskIntoConstraints = false
+
+        configureForcePlainTextPopup(
+            globalForcePlainTextPopup,
+            includeInheritDefault: false,
+            accessibilityLabel: loc.s("prefs.general.deliveryRules.globalForcePlainText"),
+            accessibilityHelp: loc.s("prefs.general.deliveryRules.forcePlainText.help"),
+            action: #selector(globalForcePlainTextChanged)
+        )
+        let globalForcePlainTextLabel = DevTypeTheme.makeLabel(
+            loc.s("prefs.general.deliveryRules.forcePlainText"),
+            style: .caption,
+            color: DevTypeTheme.textSecondary
+        )
+        let globalForcePlainTextRow = NSStackView(views: [
+            globalForcePlainTextLabel,
+            globalForcePlainTextPopup
+        ])
+        globalForcePlainTextRow.orientation = .horizontal
+        globalForcePlainTextRow.alignment = .centerY
+        globalForcePlainTextRow.spacing = 8
+        globalForcePlainTextRow.translatesAutoresizingMaskIntoConstraints = false
 
         let unicodeHint = DevTypeTheme.makeLabel(
             loc.s("prefs.general.deliveryRules.unicodeHint"),
@@ -413,6 +438,29 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
         appPostPasteRow.spacing = 8
         appPostPasteRow.translatesAutoresizingMaskIntoConstraints = false
 
+        configureForcePlainTextPopup(
+            appForcePlainTextPopup,
+            includeInheritDefault: true,
+            accessibilityLabel: loc.s("prefs.general.deliveryRules.appForcePlainText"),
+            accessibilityHelp: loc.s("prefs.general.deliveryRules.forcePlainText.help"),
+            action: nil
+        )
+        selectAppForcePlainText(nil)
+
+        let appForcePlainTextLabel = DevTypeTheme.makeLabel(
+            loc.s("prefs.general.deliveryRules.forcePlainText"),
+            style: .caption,
+            color: DevTypeTheme.textSecondary
+        )
+        let appForcePlainTextRow = NSStackView(views: [
+            appForcePlainTextLabel,
+            appForcePlainTextPopup
+        ])
+        appForcePlainTextRow.orientation = .horizontal
+        appForcePlainTextRow.alignment = .centerY
+        appForcePlainTextRow.spacing = 8
+        appForcePlainTextRow.translatesAutoresizingMaskIntoConstraints = false
+
         saveRuleButton = CapsuleButton(
             title: loc.s("prefs.general.deliveryRules.saveRule"),
             symbol: "plus",
@@ -454,6 +502,7 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
             globalSectionLabel,
             globalControlsRow,
             globalPostPasteRow,
+            globalForcePlainTextRow,
             unicodeHint,
             postPasteHint,
             perAppSectionLabel,
@@ -461,6 +510,7 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
             appPickerRow,
             appRuleControlsRow,
             appPostPasteRow,
+            appForcePlainTextRow,
             actionRow,
             feedbackBanner
         ])
@@ -588,6 +638,55 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
         }
     }
 
+    private func configureForcePlainTextPopup(
+        _ popup: NSPopUpButton,
+        includeInheritDefault: Bool,
+        accessibilityLabel: String,
+        accessibilityHelp: String,
+        action: Selector?
+    ) {
+        popup.translatesAutoresizingMaskIntoConstraints = false
+        popup.removeAllItems()
+        if includeInheritDefault {
+            popup.addItem(withTitle: loc.s("prefs.general.deliveryRules.inheritForcePlainText"))
+            popup.lastItem?.representedObject = nil
+        }
+        popup.addItem(withTitle: forcePlainTextTitle(for: false))
+        popup.lastItem?.representedObject = false
+        popup.addItem(withTitle: forcePlainTextTitle(for: true))
+        popup.lastItem?.representedObject = true
+        popup.target = action == nil ? nil : self
+        popup.action = action
+        popup.setAccessibilityLabel(accessibilityLabel)
+        popup.setAccessibilityHelp(accessibilityHelp)
+    }
+
+    private func selectGlobalForcePlainText(_ forcePlainText: Bool) {
+        globalForcePlainTextPopup.selectItem(at: forcePlainText ? 1 : 0)
+    }
+
+    private func selectedGlobalForcePlainText() -> Bool {
+        globalForcePlainTextPopup.selectedItem?.representedObject as? Bool ?? false
+    }
+
+    private func selectAppForcePlainText(_ forcePlainText: Bool?) {
+        guard let forcePlainText else {
+            appForcePlainTextPopup.selectItem(at: 0)
+            return
+        }
+        appForcePlainTextPopup.selectItem(at: forcePlainText ? 2 : 1)
+    }
+
+    private func selectedAppForcePlainText() -> Bool? {
+        appForcePlainTextPopup.selectedItem?.representedObject as? Bool
+    }
+
+    private func forcePlainTextTitle(for forcePlainText: Bool) -> String {
+        forcePlainText
+            ? loc.s("prefs.general.deliveryRules.forcePlainText.on")
+            : loc.s("prefs.general.deliveryRules.forcePlainText.off")
+    }
+
     private func parseSettleDelayInput() -> (valid: Bool, seconds: TimeInterval?) {
         let trimmed = appSettleDelayField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -639,6 +738,13 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
     @objc func globalPostPasteActionsChanged() {
         var policy = policyStore.globalPolicy()
         policy.postPasteActions = selectedGlobalPostPasteActionMode()
+        policyStore.setGlobalPolicy(policy)
+        reload()
+    }
+
+    @objc func globalForcePlainTextChanged() {
+        var policy = policyStore.globalPolicy()
+        policy.forcePlainText = selectedGlobalForcePlainText()
         policyStore.setGlobalPolicy(policy)
         reload()
     }
@@ -720,7 +826,8 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
         let policy = AppInjectionPolicy(
             backend: selectedBackend(in: appBackendPopup),
             pasteShortcut: pasteShortcut,
-            postPasteActions: selectedAppPostPasteActionMode()
+            postPasteActions: selectedAppPostPasteActionMode(),
+            forcePlainText: selectedAppForcePlainText()
         )
         policyStore.setPolicy(policy, for: canonical)
         timingStore.setPostPasteSettleProfile(settleParse.seconds, forBundleID: canonical)
@@ -733,6 +840,7 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
         appShortcutRecorder.setShortcut(nil)
         appResetShortcutButton.isEnabled = false
         selectAppPostPasteActionMode(nil)
+        selectAppForcePlainText(nil)
         appSettleDelayField.stringValue = ""
         reload()
     }
@@ -764,6 +872,9 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
         ]
         if let postPasteActions = entry.policy.postPasteActions {
             parts.append(postPasteActionTitle(for: postPasteActions))
+        }
+        if let forcePlainText = entry.policy.forcePlainText {
+            parts.append(forcePlainTextTitle(for: forcePlainText))
         }
         if let settleSeconds = timingStore.persistedPostPasteSettleProfile(forBundleID: entry.bundleID) {
             let settleMs = Int((settleSeconds * 1000).rounded())
@@ -804,6 +915,7 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
         appShortcutRecorder.setShortcut(entry.policy.pasteShortcut?.devTypeShortcut)
         appResetShortcutButton.isEnabled = entry.policy.pasteShortcut != nil
         selectAppPostPasteActionMode(entry.policy.postPasteActions)
+        selectAppForcePlainText(entry.policy.forcePlainText)
         if let settleSeconds = timingStore.persistedPostPasteSettleProfile(forBundleID: entry.bundleID) {
             appSettleDelayField.stringValue = "\(Int((settleSeconds * 1000).rounded()))"
         } else {

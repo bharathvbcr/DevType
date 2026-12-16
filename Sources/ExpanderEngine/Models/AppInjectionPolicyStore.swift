@@ -103,39 +103,46 @@ public enum PostPasteActionMode: String, Codable, CaseIterable, Equatable, Senda
 }
 
 /// Global or per-app injection policy specifying backend mode, optional custom paste chord,
-/// and optional post-paste action mode for AX-unreadable pastes.
+/// optional post-paste action mode for AX-unreadable pastes, and optional plain-text override.
 public struct AppInjectionPolicy: Codable, Equatable, Sendable {
     public var backend: InjectionBackendMode
     public var pasteShortcut: PasteShortcut?
     /// `nil` inherits the global policy on per-app rules, and resolves to `.disabled` on the global
     /// policy: an unverified paste posts nothing after it unless the user opts in.
     public var postPasteActions: PostPasteActionMode?
+    /// `nil` inherits the global policy on per-app rules, and resolves to `false` on the global
+    /// policy: Markdown-formatted snippets emit rich representations unless forced to plain text.
+    public var forcePlainText: Bool?
 
     public init(
         backend: InjectionBackendMode = .auto,
         pasteShortcut: PasteShortcut? = nil,
-        postPasteActions: PostPasteActionMode? = nil
+        postPasteActions: PostPasteActionMode? = nil,
+        forcePlainText: Bool? = nil
     ) {
         self.backend = backend
         self.pasteShortcut = pasteShortcut?.isValid == true ? pasteShortcut : nil
         self.postPasteActions = postPasteActions
+        self.forcePlainText = forcePlainText
     }
 
     public static let `default` = AppInjectionPolicy(
         backend: .auto,
         pasteShortcut: nil,
-        postPasteActions: nil
+        postPasteActions: nil,
+        forcePlainText: nil
     )
 
     public var isDefault: Bool {
-        backend == .auto && pasteShortcut == nil && postPasteActions == nil
+        backend == .auto && pasteShortcut == nil && postPasteActions == nil && forcePlainText == nil
     }
 
     func sanitized() -> AppInjectionPolicy {
         AppInjectionPolicy(
             backend: backend,
             pasteShortcut: pasteShortcut?.isValid == true ? pasteShortcut : nil,
-            postPasteActions: postPasteActions
+            postPasteActions: postPasteActions,
+            forcePlainText: forcePlainText
         )
     }
 }
@@ -147,15 +154,19 @@ public struct ResolvedInjectionPolicy: Equatable, Sendable {
     public let pasteShortcut: PasteShortcut?
     /// Effective post-paste action mode for AX-unreadable pastes (defaults to `.disabled`).
     public let postPasteActions: PostPasteActionMode
+    /// Effective plain-text override for Markdown-formatted snippets (defaults to `false`).
+    public let forcePlainText: Bool
 
     public init(
         backend: InjectionBackendMode,
         pasteShortcut: PasteShortcut?,
-        postPasteActions: PostPasteActionMode = .disabled
+        postPasteActions: PostPasteActionMode = .disabled,
+        forcePlainText: Bool = false
     ) {
         self.backend = backend
         self.pasteShortcut = pasteShortcut?.isValid == true ? pasteShortcut : nil
         self.postPasteActions = postPasteActions
+        self.forcePlainText = forcePlainText
     }
 }
 
@@ -182,9 +193,10 @@ public struct AppInjectionPolicySnapshot: Codable, Equatable, Sendable {
 public final class AppInjectionPolicyStore {
     public static let shared = AppInjectionPolicyStore()
     public static let persistenceFileName = LibraryPackage.injectionPoliciesFileName
-    /// Stays 1: `postPasteActions` is an optional, additive field that v1 decoding already
-    /// tolerates. A bump would make every v1 reader (an older install, or a Mac receiving rules
-    /// through a synced `.devtype` package) reject the file and fall back to empty rules.
+    /// Stays 1: `postPasteActions` and `forcePlainText` are optional, additive fields that v1
+    /// decoding already tolerates. A bump would make every v1 reader (an older install, or a Mac
+    /// receiving rules through a synced `.devtype` package) reject the file and fall back to empty
+    /// rules.
     public static let persistenceSchemaVersion = 1
 
     private let explicitFileURL: URL?
@@ -453,9 +465,10 @@ public final class AppInjectionPolicyStore {
 
     /// The policy for `bundleID`. A per-app entry is authoritative for the backend, including
     /// `.auto`: an app rule set to Auto means "use DevType's built-in heuristics for this app"
-    /// even when the global default forces Unicode Typing or Clipboard Paste. Both `pasteShortcut`
-    /// and `postPasteActions` inherit when `nil` on the per-app rule (with global `postPasteActions`
-    /// defaulting to `.disabled`).
+    /// even when the global default forces Unicode Typing or Clipboard Paste. `pasteShortcut`,
+    /// `postPasteActions`, and `forcePlainText` inherit when `nil` on the per-app rule (with
+    /// global `postPasteActions` defaulting to `.disabled` and global `forcePlainText` defaulting
+    /// to `false`).
     public func resolvedPolicy(for bundleID: String?) -> ResolvedInjectionPolicy {
         lock.lock()
         let global = document.globalPolicy
@@ -468,17 +481,20 @@ public final class AppInjectionPolicyStore {
         lock.unlock()
 
         let globalPostPaste = global.postPasteActions ?? .disabled
+        let globalForcePlainText = global.forcePlainText ?? false
         if let appPolicy {
             return ResolvedInjectionPolicy(
                 backend: appPolicy.backend,
                 pasteShortcut: appPolicy.pasteShortcut ?? global.pasteShortcut,
-                postPasteActions: appPolicy.postPasteActions ?? globalPostPaste
+                postPasteActions: appPolicy.postPasteActions ?? globalPostPaste,
+                forcePlainText: appPolicy.forcePlainText ?? globalForcePlainText
             )
         }
         return ResolvedInjectionPolicy(
             backend: global.backend,
             pasteShortcut: global.pasteShortcut,
-            postPasteActions: globalPostPaste
+            postPasteActions: globalPostPaste,
+            forcePlainText: globalForcePlainText
         )
     }
 

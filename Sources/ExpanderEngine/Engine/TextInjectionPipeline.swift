@@ -2465,7 +2465,22 @@ public final class TextInjectionPipeline {
             return nil
         }
         if context.snippet.isMarkdownFormatted {
+            let forcePlainText = policyStore.resolvedPolicy(for: context.frontBundleID).forcePlainText
             context.trace?.beginRTFCompile()
+            if forcePlainText {
+                let compiled = MarkdownRichTextCompiler.compilePlainTextWithOffsetMap(
+                    textToInject,
+                    literalRanges: literalRanges
+                )
+                context.trace?.endRTFCompile()
+                let projectedCursor = cursorOffset.map { compiled.projectCursorOffset($0) }
+                return ResolvedText(
+                    text: compiled.plainText,
+                    cursorOffset: projectedCursor,
+                    trailingKeys: keysToPress,
+                    richRepresentations: []
+                )
+            }
             let compiled = MarkdownRichTextCompiler.compile(
                 textToInject,
                 literalRanges: literalRanges
@@ -2687,23 +2702,31 @@ public final class TextInjectionPipeline {
             literalRanges = expanded.literalRanges
         }
 
+        let underSecureInput = environment.secureInputActive()
+        let frontBundleID = environment.frontmostApp().bundleIdentifier
+        let frontBundle = frontBundleID ?? "nil"
+
         let textToInject: String
         let richRepresentations: [(NSPasteboard.PasteboardType, Data)]
         if snippet.isMarkdownFormatted {
-            let compiled = MarkdownRichTextCompiler.compile(
-                rawTextToInject,
-                literalRanges: literalRanges
-            )
-            textToInject = compiled.plainText
-            richRepresentations = compiled.richRepresentations
+            if policyStore.resolvedPolicy(for: frontBundleID).forcePlainText {
+                textToInject = MarkdownRichTextCompiler.compilePlainText(
+                    rawTextToInject,
+                    literalRanges: literalRanges
+                )
+                richRepresentations = []
+            } else {
+                let compiled = MarkdownRichTextCompiler.compile(
+                    rawTextToInject,
+                    literalRanges: literalRanges
+                )
+                textToInject = compiled.plainText
+                richRepresentations = compiled.richRepresentations
+            }
         } else {
             textToInject = rawTextToInject
             richRepresentations = []
         }
-
-        let underSecureInput = environment.secureInputActive()
-        let frontBundleID = environment.frontmostApp().bundleIdentifier
-        let frontBundle = frontBundleID ?? "nil"
         // #region agent log
         TextInjectionPipeline.debugLogInject(
             hypothesisId: "M4",
