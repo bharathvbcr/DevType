@@ -16,6 +16,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     var secretClipboard: SecretClipboard = .shared
     var clipboardCopyRouter: ClipboardCopyRouter = .shared
     var secretClipboardObserverToken: UUID?
+    var cancelBiometricLockMenuObservers: (() -> Void)?
     var secretAccessCoordinator: SecretAccessCoordinator = .shared
     var secretVaultAccessibilityCoordinator: SecretVaultAccessibilityCoordinator = .shared
     var secretVaultOperationCoordinator: SecretVaultOperationCoordinator = .shared
@@ -168,6 +169,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Cancels active voice dictation and speech playback on system sleep, display sleep,
     /// user switch, or screen lock.
     private var voiceLifecycleObserver: VoiceSystemLifecycleObserver?
+    /// Applies app-layer runtime side effects for typed `SyncedPreferencesStore` diffs.
+    var syncedPreferencesRuntimeCoordinator: SyncedPreferencesRuntimeCoordinator?
     /// Periodic daily timer and wake-from-sleep trigger for automatic update checks.
     private var updateScheduler: UpdateScheduler?
     private var updateStatusObserver: NSObjectProtocol?
@@ -228,7 +231,11 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         bindSnippetStore()
         bindSecretClipboard()
         bindSpeechController()
+        let preferencesCoordinator = SyncedPreferencesRuntimeCoordinator()
+        preferencesCoordinator.start()
+        syncedPreferencesRuntimeCoordinator = preferencesCoordinator
         bindSecretAccessCoordinator()
+        bindBiometricLockMenuObserver()
         _ = secretVaultAccessibilityCoordinator
         wireExpansionUsage()
         wireRepetitionSuggestions()
@@ -394,6 +401,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         stopResourceGovernance()
         voiceLifecycleObserver?.invalidate()
         voiceLifecycleObserver = nil
+        syncedPreferencesRuntimeCoordinator?.stop()
+        syncedPreferencesRuntimeCoordinator = nil
         MainActor.assumeIsolated {
             updateScheduler?.invalidate()
             updateScheduler = nil
@@ -427,6 +436,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
             secretClipboard.removeObserver(secretClipboardObserverToken)
             self.secretClipboardObserverToken = nil
         }
+        cancelBiometricLockMenuObservers?()
+        cancelBiometricLockMenuObservers = nil
         secretVaultAccessibilityCoordinator.reset()
         secretClipboard.clearIfStillOurs()
         // Likewise an expansion's payload still on the board: AppKit would materialise it at exit

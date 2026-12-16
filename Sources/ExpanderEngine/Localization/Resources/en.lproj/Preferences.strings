@@ -108,6 +108,7 @@
 "prefs.snippets.library.done.body" = "Now using:\n%@";
 "prefs.snippets.library.done.backup" = "A backup was saved to:\n%@";
 "prefs.snippets.library.done.images" = "Copied %d image attachment(s) to the new location.";
+"prefs.snippets.library.done.secretSyncVaultLocked" = "This package contains an encrypted secret sync vault. Unlock it with Touch ID and your sync passphrase to reconcile secrets onto this Mac.";
 "prefs.snippets.library.failed.title" = "Could Not Change Library Location";
 "prefs.snippets.library.progress.title" = "Updating Library Location";
 "prefs.snippets.library.progress.preflight" = "Checking library health…";
@@ -134,6 +135,7 @@
 "prefs.snippets.restore.reveal" = "Show Backups";
 "prefs.snippets.restore.done.title" = "Library Restored";
 "prefs.snippets.restore.done.body" = "Restored from the backup taken %@.";
+"prefs.snippets.restore.done.omittedSecrets" = "%d secret snippet(s) were not restored because their values were deleted.";
 "prefs.snippets.restore.failed.title" = "Could Not Restore the Library";
 "prefs.snippets.restore.kind.save" = "before an edit";
 "prefs.snippets.restore.kind.pre-overwrite" = "before Replace with Defaults";
