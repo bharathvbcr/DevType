@@ -1564,16 +1564,19 @@ final class ThemeEngineTests: XCTestCase {
         XCTAssertEqual(sheet.tableView.rowHeight, 81, accuracy: 0.001)
     }
 
-    func testPreferencesSidebarWidthScalesTo294At15x() throws {
+    /// #405 owns the sidebar scaling: it grows with text size but is capped at 256pt
+    /// (the nav list scrolls beyond that), so 1.5x lands on the cap rather than 294pt.
+    func testPreferencesSidebarWidthScalesWithTextSizeAndCapsAt256() throws {
         ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.0))
         let controller = PreferencesViewController(hotkeyManager: nil)
         _ = controller.view
 
-        let sidebarWidth = try XCTUnwrap(controller.sidebarWidthConstraint)
+        let sidebarWidth = try XCTUnwrap(controller.sidebarWidthConstraintForTesting)
         XCTAssertEqual(sidebarWidth.constant, 196, accuracy: 0.001)
 
         ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.5))
-        XCTAssertEqual(sidebarWidth.constant, 294, accuracy: 0.001)
+        XCTAssertEqual(sidebarWidth.constant, 256, accuracy: 0.001)
+        ThemeEngine.shared.applySimulatedSnapshot(ThemeSnapshot(textScale: 1.0))
     }
 
     func testSidebarNavRowContrastIndicatorAndBoundedTruncation() {
