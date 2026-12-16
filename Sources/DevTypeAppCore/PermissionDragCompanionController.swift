@@ -635,8 +635,11 @@ final class PermissionDragCompanionController: ThemeReactive {
 
     private func resizeAndPosition(
         _ activePanel: NSPanel,
-        snapshot: ThemeSnapshot = ThemeEngine.shared.snapshot
+        snapshot explicitSnapshot: ThemeSnapshot? = nil
     ) {
+        // A default argument is evaluated in a nonisolated context, so the main-actor
+        // ThemeEngine snapshot is resolved here instead of in the parameter default.
+        let snapshot = explicitSnapshot ?? ThemeEngine.shared.snapshot
         let visibleFrame: NSRect?
         if let pinnedScreen, NSScreen.screens.contains(where: { $0 === pinnedScreen }) {
             let currentFrame = pinnedScreen.visibleFrame
