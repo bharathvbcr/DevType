@@ -78,6 +78,10 @@ jobs:
       - name: Open reviewable calibration pull request
         # Never push directly to main and never auto-merge: every baseline update must pass
         # human review so regressions are never silently accepted.
+        # GITHUB_TOKEN opens this PR, so (1) the repository must allow GitHub Actions to create
+        # pull requests (Settings -> Actions -> General -> Workflow permissions), and (2) GitHub
+        # does not trigger pull_request workflows for it: close and reopen the PR, or push a
+        # commit to its branch, to run CI before merging.
         if: ${{ github.event_name == 'schedule' || inputs.open_pr }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -125,5 +129,5 @@ jobs:
               --base main \
               --head "${PR_BRANCH}" \
               --title "${COMMIT_MSG}" \
-              --body "Automated \`macos-26\` baseline calibration from ${SAMPLES} clean pure-release sample(s) ([workflow run](${RUN_URL})). Review all median and noise-floor deltas before merging — calibration PRs are never auto-merged."
+              --body "Automated \`macos-26\` baseline calibration from ${SAMPLES} clean pure-release sample(s) ([workflow run](${RUN_URL})). Review all median and noise-floor deltas before merging — calibration PRs are never auto-merged. CI does not start for pull requests opened by GITHUB_TOKEN: close and reopen this PR (or push to its branch) to run checks."
           fi
