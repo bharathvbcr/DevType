@@ -4,6 +4,11 @@
 Fails non-zero if any baseline metric is missing from the current run, exceeds its
 absolute ceiling, or regresses beyond its allowed factor (respecting a configurable
 noise floor for sub-millisecond measurements).
+
+A baseline row marked `"provisional": true` has no recorded measurement behind its
+`baseline_ms` yet: it still fails when missing or over its absolute ceiling, but a
+regression against the unmeasured baseline is reported as ADVISORY and does not fail.
+Calibration (Scripts/calibrate-benchmark-baseline.py) writes measured rows without it.
 """
 
 from __future__ import annotations
@@ -156,6 +161,7 @@ def evaluate_report(
             )
         )
         metric_max_noise_ratio = max(factor - 1.0, default_max_noise_ratio)
+        provisional = base_entry.get("provisional") is True
 
         if metric_id not in current_metrics:
             evaluations.append(
@@ -204,11 +210,13 @@ def evaluate_report(
             reason = f"exceeds ceiling ({measured_ms:.2f} ms > {ceiling_ms:.2f} ms)"
         elif measured_ms > allowed_ms:
             ratio_text = f"{ratio:.2f}x" if ratio is not None else "n/a"
-            status = "FAIL"
+            status = "ADVISORY" if provisional else "FAIL"
             reason = (
                 f"regressed {ratio_text} vs baseline "
                 f"({measured_ms:.2f} ms > allowed {allowed_ms:.2f} ms)"
             )
+            if provisional:
+                reason += "; provisional baseline, not yet measured"
         else:
             status = "PASS"
             reason = "within baseline"
@@ -282,7 +290,9 @@ def format_markdown_table(evaluations: list[MetricEvaluation]) -> str:
         cur_str = f"{item.measured_ms:.2f}" if item.measured_ms is not None else "missing"
         allow_str = f"{item.allowed_ms:.2f}" if item.allowed_ms is not None else "—"
         ratio_str = f"{item.ratio:.2f}x" if item.ratio is not None else "—"
-        status_str = f"**{item.status}** ({item.reason})" if item.status == "FAIL" else item.status
+        status_str = (
+            f"**{item.status}** ({item.reason})" if item.status in ("FAIL", "ADVISORY") else item.status
+        )
         lines.append(
             f"| `{item.metric_id}` | `{item.suite}` | {base_str} | {cur_str} | {allow_str} | {ratio_str} | {status_str} |"
         )

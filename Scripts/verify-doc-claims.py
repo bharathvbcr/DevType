@@ -357,9 +357,37 @@ def verify_benchmark_parity(repo_root: Path, claims: dict) -> list[str]:
     if not isinstance(metrics, dict):
         return errors
 
+    # Release-baseline rows marked "provisional" have no recorded measurement yet, so the
+    # published claims are not required to carry them (or a suite with only such rows).
+    baseline_doc: dict | None = None
+    baseline_path = repo_root / RELEASE_BASELINE_REL
+    if baseline_path.is_file():
+        try:
+            baseline_doc = json.loads(baseline_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            errors.append(f"invalid JSON in {RELEASE_BASELINE_REL}: {exc}")
+            return errors
+    provisional_keys: set[str] = set()
+    provisional_only_suites: set[str] = set()
+    baseline_rows = baseline_doc.get("metrics") if isinstance(baseline_doc, dict) else None
+    if isinstance(baseline_rows, dict):
+        measured_suites: set[str] = set()
+        provisional_suites: set[str] = set()
+        for key, row in baseline_rows.items():
+            if not isinstance(row, dict):
+                continue
+            suite = row.get("suite")
+            if row.get("provisional") is True:
+                provisional_keys.add(key)
+                if isinstance(suite, str):
+                    provisional_suites.add(suite)
+            elif isinstance(suite, str):
+                measured_suites.add(suite)
+        provisional_only_suites = provisional_suites - measured_suites
+
     run_bench_path = repo_root / RUN_BENCHMARKS_REL
     if run_bench_path.is_file():
-        expected_suites = parse_expected_benchmark_suites(run_bench_path)
+        expected_suites = parse_expected_benchmark_suites(run_bench_path) - provisional_only_suites
         metric_suites = {
             entry.get("suite")
             for entry in metrics.values()
@@ -381,20 +409,14 @@ def verify_benchmark_parity(repo_root: Path, claims: dict) -> list[str]:
                     f"{RUN_BENCHMARKS_REL}: {', '.join(missing_prov_suites)}"
                 )
 
-    baseline_path = repo_root / RELEASE_BASELINE_REL
-    if baseline_path.is_file():
-        try:
-            baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError as exc:
-            errors.append(f"invalid JSON in {RELEASE_BASELINE_REL}: {exc}")
-            return errors
-        baseline_metrics = baseline.get("metrics") if isinstance(baseline, dict) else None
+    if baseline_doc is not None:
+        baseline_metrics = baseline_doc.get("metrics") if isinstance(baseline_doc, dict) else None
         if not isinstance(baseline_metrics, dict) or not baseline_metrics:
             errors.append(f"{RELEASE_BASELINE_REL} has no metrics object")
         else:
             expected_keys = set(baseline_metrics.keys())
             actual_keys = set(metrics.keys())
-            missing_keys = sorted(expected_keys - actual_keys)
+            missing_keys = sorted(expected_keys - actual_keys - provisional_keys)
             extra_keys = sorted(actual_keys - expected_keys)
             if missing_keys:
                 errors.append(

@@ -178,7 +178,8 @@
       "suite": "AuditBenchmarkTests",
       "baseline_ms": 25.0,
       "ceiling_ms": 50.0,
-      "provenance": "Calibrated initial hosted macos-26 baseline pending first hosted runner measurement."
+      "provenance": "Calibrated initial hosted macos-26 baseline pending first hosted runner measurement.",
+      "provisional": true
     },
     "expansion.s1_plain_text": {
       "suite": "ExpansionHotPathBenchmarkTests",
@@ -219,7 +220,8 @@
       "suite": "ExpansionHotPathBenchmarkTests",
       "baseline_ms": 700.0,
       "ceiling_ms": 950.0,
-      "provenance": "Calibrated initial hosted macos-26 baseline from deterministic imageDeliveryHoldTimeout (500 ms) waits pending first hosted runner measurement."
+      "provenance": "Calibrated initial hosted macos-26 baseline from deterministic imageDeliveryHoldTimeout (500 ms) waits pending first hosted runner measurement.",
+      "provisional": true
     },
     "follow_through.b4_folded_macro_rank_40": {
       "suite": "FollowThroughBenchmarkTests",
@@ -330,7 +332,8 @@
       "suite": "PostPasteActionCoordinatorTests",
       "baseline_ms": 10.0,
       "ceiling_ms": 50.0,
-      "provenance": "Calibrated initial hosted macos-26 baseline for 1,000 deterministic ScheduledWorkQueue dispatches pending first hosted runner measurement."
+      "provenance": "Calibrated initial hosted macos-26 baseline for 1,000 deterministic ScheduledWorkQueue dispatches pending first hosted runner measurement.",
+      "provisional": true
     },
     "selection_monitor.hop_ms": {
       "suite": "SelectionMonitorBenchmarkTests",

@@ -381,6 +381,43 @@ class DocClaimsTests(unittest.TestCase):
             },
         )
 
+    def test_provisional_release_baseline_rows_are_not_required_in_published_claims(self):
+        self.emit_fixture("v1.2.0")
+        scripts_dir = self.repo / "Scripts"
+        scripts_dir.mkdir(parents=True, exist_ok=True)
+        (scripts_dir / "run-benchmarks.sh").write_text(
+            'full_suites = {"AuditBenchmarkTests", "PendingSuiteTests"}\n',
+            encoding="utf-8",
+        )
+        baseline_path = self.repo / "docs/benchmarks/release-baseline.json"
+
+        def write_baseline(provisional: bool) -> None:
+            pending = {"suite": "PendingSuiteTests", "baseline_ms": 5.0, "ceiling_ms": 50.0}
+            if provisional:
+                pending["provisional"] = True
+            baseline_path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "metrics": {
+                            "audit.p3_matcher_20k": {"suite": "AuditBenchmarkTests", "ceiling_ms": 40.0},
+                            "pending.metric_key": pending,
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+        write_baseline(provisional=False)
+        errors = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+        self.assertTrue(any("PendingSuiteTests" in e for e in errors), errors)
+        self.assertTrue(any("pending.metric_key" in e for e in errors), errors)
+
+        write_baseline(provisional=True)
+        errors = VERIFY.verify_repo(self.repo, release_tag="v1.2.0")
+        self.assertFalse(any("PendingSuiteTests" in e for e in errors), errors)
+        self.assertFalse(any("pending.metric_key" in e for e in errors), errors)
+
     def test_new_retired_claim_patterns_are_rejected(self):
         self.emit_fixture("v1.2.0")
         (self.repo / "README.md").write_text(

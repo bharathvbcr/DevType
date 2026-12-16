@@ -83,6 +83,42 @@ class BenchmarkBaselineCheckerTests(unittest.TestCase):
         self.assertIn("FAIL", result.stdout)
         self.assertIn("regressed", result.stdout)
 
+    def test_provisional_rows_regress_as_advisory_but_still_fail_their_ceiling(self) -> None:
+        provisional_ids = (
+            "audit.tap_callback_scoped_1000",
+            "expansion.s6_image_attachment",
+            "post_paste.coordinator_dispatch_1000",
+        )
+        for baseline_path in (BASELINE_PATH, HOSTED_BASELINE_PATH):
+            baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
+            for metric_id in provisional_ids:
+                self.assertIs(
+                    baseline["metrics"][metric_id].get("provisional"),
+                    True,
+                    f"{baseline_path.name}: {metric_id} awaits its first measurement",
+                )
+
+        baseline = json.loads(BASELINE_PATH.read_text(encoding="utf-8"))
+        row = baseline["metrics"]["post_paste.coordinator_dispatch_1000"]
+        # Past the regression bound but under the 50 ms ceiling: advisory, exit 0.
+        between = (row["baseline_ms"] * 3.0 + row["ceiling_ms"]) / 2.0
+        self.assertGreater(between, row["baseline_ms"] * 2.5)
+        self.assertLess(between, row["ceiling_ms"])
+        advisory = self._run_checker(
+            self._make_current_from_baseline({"post_paste.coordinator_dispatch_1000": between})
+        )
+        self.assertEqual(advisory.returncode, 0, advisory.stdout + advisory.stderr)
+        self.assertIn("ADVISORY", advisory.stdout)
+        self.assertIn("provisional baseline", advisory.stdout)
+
+        over_ceiling = self._run_checker(
+            self._make_current_from_baseline(
+                {"post_paste.coordinator_dispatch_1000": row["ceiling_ms"] + 1.0}
+            )
+        )
+        self.assertEqual(over_ceiling.returncode, 1, over_ceiling.stdout + over_ceiling.stderr)
+        self.assertIn("exceeds ceiling", over_ceiling.stdout)
+
     def test_detects_ceiling_violation(self) -> None:
         regressed = self._make_current_from_baseline({"snippet_store.async_dispatch_2000": 1.25})
         result = self._run_checker(regressed)
