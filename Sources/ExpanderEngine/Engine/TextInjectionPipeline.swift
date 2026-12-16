@@ -303,6 +303,7 @@ public final class TextInjectionPipeline {
         preResolvedText: String? = nil,
         preResolvedCursorOffset: Int? = nil,
         preResolvedLiteralRanges: [NSRange] = [],
+        preResolvedSegments: [ExpansionSegment]? = nil,
         trailingKeys: [String] = [],
         snippetLookup: ((String) -> String?)? = nil,
         fillValues: [Int: String] = [:],
@@ -333,7 +334,8 @@ public final class TextInjectionPipeline {
             plan: plan, terminator: terminator, eraseCountOverride: eraseCountOverride,
             erasePlan: erasePlan, preResolvedText: preResolvedText,
             preResolvedCursorOffset: preResolvedCursorOffset,
-            preResolvedLiteralRanges: preResolvedLiteralRanges, trailingKeys: trailingKeys,
+            preResolvedLiteralRanges: preResolvedLiteralRanges,
+            preResolvedSegments: preResolvedSegments, trailingKeys: trailingKeys,
             snippetLookup: snippetLookup, fillValues: fillValues, renderContext: renderContext,
             caseShape: caseShape, captures: captures, secureClipboardPaste: secureClipboardPaste,
             eraseCaretVouched: eraseCaretVouched, shouldContinue: shouldContinue, targetFocus: targetFocus,
@@ -357,6 +359,7 @@ public final class TextInjectionPipeline {
         preResolvedText: String? = nil,
         preResolvedCursorOffset: Int? = nil,
         preResolvedLiteralRanges: [NSRange] = [],
+        preResolvedSegments: [ExpansionSegment]? = nil,
         trailingKeys: [String] = [],
         snippetLookup: ((String) -> String?)? = nil,
         fillValues: [Int: String] = [:],
@@ -418,6 +421,7 @@ public final class TextInjectionPipeline {
                 preResolvedText: preResolvedText,
                 preResolvedCursorOffset: preResolvedCursorOffset,
                 preResolvedLiteralRanges: preResolvedLiteralRanges,
+                preResolvedSegments: preResolvedSegments,
                 trailingKeys: trailingKeys,
                 snippetLookup: snippetLookup,
                 fillValues: fillValues,
@@ -692,6 +696,95 @@ public final class TextInjectionPipeline {
             observationOnly: observationOnly,
             checkElement: PasteboardBroker.verifyFocusedElement(role: context.focusedRole, phase: phase),
             checkRange: checkRange
+        )
+    }
+
+    /// Pure policy: may a sequential multi-segment expansion continue after an inline key may have
+    /// moved focus to another field inside the same application?
+    ///
+    /// Stops immediately if the user typed, pressed Escape, was cancelled/superseded, revoked Post
+    /// Events permission, or switched to a different frontmost application PID or bundle. Moving
+    /// focus between fields inside the same application is expected and permitted.
+    static func canContinueMultiSegment(
+        operationStateCurrent: Bool,
+        canPostEvents: Bool,
+        expectedPID: pid_t?,
+        currentPID: pid_t?,
+        expectedBundleID: String?,
+        currentBundleID: String?
+    ) -> Bool {
+        guard operationStateCurrent, canPostEvents else { return false }
+        if let expectedPID, currentPID != expectedPID { return false }
+        if let expectedBundleID, !expectedBundleID.isEmpty, currentBundleID != expectedBundleID {
+            return false
+        }
+        return true
+    }
+
+    /// Pure policy: whether `segments` requires the sequential multi-segment pipeline rather than
+    /// the single-segment (or trailing-key-only) fast path.
+    static func requiresMultiSegmentExecution(_ segments: [ExpansionSegment]) -> Bool {
+        var sawKey = false
+        var sawText = false
+        for segment in segments {
+            switch segment {
+            case .key:
+                sawKey = true
+            case .text(let value, _):
+                if sawKey { return true }
+                if !value.isEmpty { sawText = true }
+            }
+        }
+        // Key-only snippets (e.g. `%key:tab%` with no text) also run through the sequential runner.
+        return sawKey && !sawText
+    }
+
+    /// The most `%key:` macros one expansion may press. A library snippet that asks for more is
+    /// refused before the trigger is touched, so an imported body cannot drive an unbounded run
+    /// of synthetic keys.
+    static let maximumKeySegments = 32
+
+    /// Pure policy: may the next text segment of a multi-segment expansion be delivered into the
+    /// element focused after a key that can move focus (Tab, Shift-Tab, Return, Escape)?
+    ///
+    /// It must exist, must not be a secure (password) field, and must be an editable text element:
+    /// AX says a text attribute is settable, or — when AX cannot answer at all — its role is a
+    /// text-entry role. Anything else (a button, a checkbox, a web area, nothing) ends the run
+    /// instead of falling through to ⌘V on a control that is not a text field.
+    static func multiSegmentTextTargetAllowed(
+        elementPresent: Bool,
+        role: String?,
+        isSecure: Bool,
+        acceptsTextMutation: Bool?
+    ) -> Bool {
+        guard elementPresent, !isSecure else { return false }
+        if let role, AXContextChecker.secureFieldRoles.contains(role) { return false }
+        switch acceptsTextMutation {
+        case .some(let settable):
+            return settable
+        case .none:
+            return AXWriteCapabilityStore.isTextEntryRole(role)
+        }
+    }
+
+    /// Whether an expansion asks for more `%key:` presses than `maximumKeySegments`.
+    static func exceedsKeySegmentLimit(segments: [ExpansionSegment], trailingKeys: [String]) -> Bool {
+        max(segments.filter(\.isKey).count, trailingKeys.count) > maximumKeySegments
+    }
+
+    private func canContinueMultiSegment(_ context: InjectContext, allowSecureInput: Bool = false) -> Bool {
+        let front = environment.frontmostApp()
+        return Self.canContinueMultiSegment(
+            operationStateCurrent: operationStateIsCurrent(
+                context.operation,
+                revision: context.inputRevision,
+                allowSecureInput: allowSecureInput
+            ),
+            canPostEvents: environment.canPostEvents(),
+            expectedPID: context.frontPID,
+            currentPID: front.processIdentifier,
+            expectedBundleID: context.frontBundleID,
+            currentBundleID: front.bundleIdentifier
         )
     }
 
@@ -1175,6 +1268,7 @@ public final class TextInjectionPipeline {
         let preResolvedText: String?
         let preResolvedCursorOffset: Int?
         let preResolvedLiteralRanges: [NSRange]
+        let preResolvedSegments: [ExpansionSegment]?
         let trailingKeys: [String]
         let snippetLookup: ((String) -> String?)?
         let fillValues: [Int: String]
@@ -1225,7 +1319,8 @@ public final class TextInjectionPipeline {
                 snippet: snippet, erasePlan: erasePlan, clipboardOverride: clipboardOverride,
                 plan: plan, swallowed: swallowed, preResolvedText: preResolvedText,
                 preResolvedCursorOffset: preResolvedCursorOffset,
-                preResolvedLiteralRanges: preResolvedLiteralRanges, trailingKeys: trailingKeys,
+                preResolvedLiteralRanges: preResolvedLiteralRanges,
+                preResolvedSegments: preResolvedSegments, trailingKeys: trailingKeys,
                 snippetLookup: snippetLookup, fillValues: fillValues, renderContext: renderContext,
                 caseShape: caseShape, captures: captures, secureClipboardPaste: secureClipboardPaste,
                 eraseCaretVouched: eraseCaretVouched, operation: operation,
@@ -1299,6 +1394,7 @@ public final class TextInjectionPipeline {
         var preResolvedText: String? { request.preResolvedText }
         var preResolvedCursorOffset: Int? { request.preResolvedCursorOffset }
         var preResolvedLiteralRanges: [NSRange] { request.preResolvedLiteralRanges }
+        var preResolvedSegments: [ExpansionSegment]? { request.preResolvedSegments }
         var trailingKeys: [String] { request.trailingKeys }
         var snippetLookup: ((String) -> String?)? { request.snippetLookup }
         var fillValues: [Int: String] { request.fillValues }
@@ -1472,6 +1568,7 @@ public final class TextInjectionPipeline {
                 swallowed: swallowed,
                 preResolvedText: request.preResolvedText,
                 preResolvedLiteralRanges: request.preResolvedLiteralRanges,
+                preResolvedSegments: request.preResolvedSegments,
                 trailingKeys: request.trailingKeys,
                 snippetLookup: request.snippetLookup,
                 fillValues: request.fillValues,
@@ -1899,8 +1996,21 @@ public final class TextInjectionPipeline {
             snapshot: context.snapshot,
             isTerminal: shellLike,
             needsCursorHID: needsCursor,
-            isMultiLine: isMultiLine
+            isMultiLine: isMultiLine,
+            hasKeySegments: resolved.hasKeySegments
         )
+
+        // Key macros require synthetic HID events; refuse before any mutation so `.axOnly` never
+        // concatenates multi-field text into a single field.
+        if resolved.hasKeySegments, !context.snapshot.canPostEvents {
+            refuseInject(
+                "Post Events permission is required for key macros",
+                path: "keyMacroNoPostEvents",
+                swallowed: swallowed,
+                completion: completion
+            )
+            return
+        }
 
         // Shell-like + multi-line without Post: refuse (planner should already catch this).
         if shellLike, isMultiLine, !context.snapshot.canPostEvents {
@@ -2058,6 +2168,20 @@ public final class TextInjectionPipeline {
 
         case .axPlusHID:
             break
+        }
+
+        if resolved.isMultiSegment {
+            executeMultiSegmentExpansion(
+                context: context,
+                resolved: resolved,
+                shellLike: shellLike,
+                focus: focus,
+                beforeMutation: canProceed,
+                afterMutation: canProceedAfterMutation,
+                duringPost: postingContinue,
+                completion: completion
+            )
+            return
         }
 
         // Tracks whether a text write actually *reached* the field. A non-`.replaced` outcome
@@ -2472,24 +2596,41 @@ public final class TextInjectionPipeline {
         }
     }
 
+    private struct ResolvedSegment {
+        enum Kind {
+            case text(String, richRepresentations: [(NSPasteboard.PasteboardType, Data)])
+            case key(String)
+        }
+        let kind: Kind
+    }
+
     /// The text one inject delivers, resolved once: the caller's pre-resolved text or the
-    /// rendered macros, the caret offset, and the `%key:` trailing keys.
+    /// rendered macros, the caret offset, the ordered segments, and the `%key:` keys.
     private struct ResolvedText {
         let text: String
         let cursorOffset: Int?
         let trailingKeys: [String]
         let richRepresentations: [(NSPasteboard.PasteboardType, Data)]
+        let segments: [ResolvedSegment]
+        let hasKeySegments: Bool
+        let isMultiSegment: Bool
 
         init(
             text: String,
             cursorOffset: Int?,
             trailingKeys: [String],
-            richRepresentations: [(NSPasteboard.PasteboardType, Data)] = []
+            richRepresentations: [(NSPasteboard.PasteboardType, Data)] = [],
+            segments: [ResolvedSegment] = [],
+            hasKeySegments: Bool? = nil,
+            isMultiSegment: Bool = false
         ) {
             self.text = text
             self.cursorOffset = cursorOffset
             self.trailingKeys = trailingKeys
             self.richRepresentations = richRepresentations
+            self.segments = segments
+            self.hasKeySegments = hasKeySegments ?? !trailingKeys.isEmpty
+            self.isMultiSegment = isMultiSegment
         }
 
         var totalUTF16: Int { text.utf16.count }
@@ -2497,14 +2638,40 @@ public final class TextInjectionPipeline {
         /// §3.1: whether the delivered end state supports an undo point at all.
         var undoable: Bool {
             ExpansionUndoPolicy.undoPointAllowed(
-                trailingKeys: trailingKeys, cursorOffset: cursorOffset, totalUTF16: totalUTF16
+                trailingKeys: trailingKeys,
+                cursorOffset: cursorOffset,
+                totalUTF16: totalUTF16,
+                hasKeySegments: hasKeySegments
             )
         }
     }
 
-    /// Refusal reason returned when a snippet contains a `%key:` macro before trailing position.
-    /// Shown to the user (toast / inject outcome), so it is read from the string tables in the
-    /// current UI language rather than being an English literal.
+    private static func compileResolvedSegments(
+        _ rawSegments: [ExpansionSegment],
+        isMarkdownFormatted: Bool,
+        forcePlainText: Bool
+    ) -> [ResolvedSegment] {
+        rawSegments.map { segment in
+            switch segment {
+            case .key(let name):
+                return ResolvedSegment(kind: .key(name))
+            case .text(let value, let ranges):
+                if isMarkdownFormatted, !value.isEmpty, forcePlainText {
+                    let plain = MarkdownRichTextCompiler.compilePlainTextWithOffsetMap(value, literalRanges: ranges)
+                    return ResolvedSegment(kind: .text(plain.plainText, richRepresentations: []))
+                }
+                if isMarkdownFormatted, !value.isEmpty {
+                    let compiled = MarkdownRichTextCompiler.compile(value, literalRanges: ranges)
+                    return ResolvedSegment(
+                        kind: .text(compiled.plainText, richRepresentations: compiled.richRepresentations)
+                    )
+                }
+                return ResolvedSegment(kind: .text(value, richRepresentations: []))
+            }
+        }
+    }
+
+    /// Refusal reason kept for compatibility with structured refusal telemetry (`InjectRefusalKind`).
     public static var inlineKeyRefusalMessage: String {
         LocalizationManager.shared.s(inlineKeyRefusalMessageKey)
     }
@@ -2512,9 +2679,8 @@ public final class TextInjectionPipeline {
     static let inlineKeyRefusalMessageKey = "inject.refused.inlineKey"
 
     /// Renders the snippet (unless the caller already did) and refuses an inject that cannot
-    /// proceed: a macro failure, a fill-in that was never presented, an inline `%key:` macro,
-    /// or an empty body with no caret marker. `nil` means the inject was refused and `completion`
-    /// already ran.
+    /// proceed: a macro failure, a fill-in that was never presented, or an empty body with no
+    /// caret marker or key segments. `nil` means the inject was refused and `completion` already ran.
     private func resolveText(
         context: InjectContext,
         completion: @escaping InjectionCompletion
@@ -2593,11 +2759,24 @@ public final class TextInjectionPipeline {
         let textToInject: String
         let keysToPress: [String]
         let literalRanges: [NSRange]
+        let rawSegments: [ExpansionSegment]
         if let preResolvedText = context.preResolvedText {
             textToInject = preResolvedText
             cursorOffset = context.preResolvedCursorOffset
             keysToPress = context.trailingKeys
             literalRanges = context.preResolvedLiteralRanges
+            if let preSegments = context.preResolvedSegments {
+                rawSegments = preSegments
+            } else {
+                var synthesized: [ExpansionSegment] = []
+                if !preResolvedText.isEmpty {
+                    synthesized.append(.text(preResolvedText, literalRanges: literalRanges))
+                }
+                for key in keysToPress {
+                    synthesized.append(.key(key))
+                }
+                rawSegments = synthesized
+            }
         } else {
             let lookup = context.snippetLookup ?? { _ in nil }
             let expanded = MacroRenderer.expand(
@@ -2619,21 +2798,18 @@ public final class TextInjectionPipeline {
                 )
                 return nil
             }
-            if expanded.hasInlineKey {
-                refuseInject(
-                    Self.inlineKeyRefusalMessage,
-                    path: InjectRefusalKind.inlineKeyRefusalPath,
-                    swallowed: swallowed,
-                    completion: completion
-                )
-                return nil
-            }
             textToInject = expanded.text
             cursorOffset = expanded.cursorOffset
             keysToPress = expanded.trailingKeys
             literalRanges = expanded.literalRanges
+            rawSegments = expanded.segments
         }
-        if InjectionPlanner.emptyExpansionDecision(text: textToInject, cursorOffset: cursorOffset) == .refuse {
+        let hasKeySegments = rawSegments.contains(where: \.isKey) || !keysToPress.isEmpty
+        if InjectionPlanner.emptyExpansionDecision(
+            text: textToInject,
+            cursorOffset: cursorOffset,
+            hasKeySegments: hasKeySegments
+        ) == .refuse {
             refuseInject(
                 "Expansion resolved to empty text — leaving the trigger in place",
                 path: "emptyExpansion",
@@ -2641,6 +2817,44 @@ public final class TextInjectionPipeline {
                 completion: completion
             )
             return nil
+        }
+        if Self.exceedsKeySegmentLimit(segments: rawSegments, trailingKeys: keysToPress) {
+            refuseInject(
+                "Snippet presses more than \(Self.maximumKeySegments) keys — leaving the trigger in place",
+                path: "keyMacroLimit",
+                swallowed: swallowed,
+                completion: completion
+            )
+            return nil
+        }
+        let isMultiSegment = Self.requiresMultiSegmentExecution(rawSegments)
+        // A secret is never typed segment by segment: a Tab could land the password in whatever
+        // field takes focus next. Same refusal as the secure paste path.
+        if isMultiSegment, context.snippet.isSecret {
+            refuseInject(
+                Self.inlineKeyRefusalMessage,
+                path: InjectRefusalKind.inlineKeyRefusalPath,
+                swallowed: swallowed,
+                completion: completion
+            )
+            return nil
+        }
+        if isMultiSegment {
+            let compiledSegments = Self.compileResolvedSegments(
+                rawSegments,
+                isMarkdownFormatted: context.snippet.isMarkdownFormatted,
+                forcePlainText: context.snippet.isMarkdownFormatted
+                    && policyStore.resolvedPolicy(for: context.frontBundleID).forcePlainText
+            )
+            return ResolvedText(
+                text: textToInject,
+                cursorOffset: cursorOffset,
+                trailingKeys: keysToPress,
+                richRepresentations: [],
+                segments: compiledSegments,
+                hasKeySegments: hasKeySegments,
+                isMultiSegment: true
+            )
         }
         if context.snippet.isMarkdownFormatted {
             let forcePlainText = policyStore.resolvedPolicy(for: context.frontBundleID).forcePlainText
@@ -2669,10 +2883,308 @@ public final class TextInjectionPipeline {
                 text: compiled.plainText,
                 cursorOffset: projectedCursor,
                 trailingKeys: keysToPress,
-                richRepresentations: compiled.richRepresentations
+                richRepresentations: compiled.richRepresentations,
+                hasKeySegments: hasKeySegments,
+                isMultiSegment: false
             )
         }
-        return ResolvedText(text: textToInject, cursorOffset: cursorOffset, trailingKeys: keysToPress)
+        return ResolvedText(
+            text: textToInject,
+            cursorOffset: cursorOffset,
+            trailingKeys: keysToPress,
+            hasKeySegments: hasKeySegments,
+            isMultiSegment: false
+        )
+    }
+
+    /// Executes an ordered multi-segment expansion sequentially after a single guarded trigger erase.
+    ///
+    /// Each text segment re-resolves the currently focused element and delivers through the existing
+    /// Unicode, AX direct, or clipboard path; clipboard segments share one outer `ClipboardSession`
+    /// so the user's clipboard is saved once before the first clipboard segment and restored once
+    /// after the final segment (or immediately on cancellation). Focus movement between fields inside
+    /// the same application is allowed, while switching apps, typing, pressing Escape, or revoking
+    /// Post Events stops execution immediately.
+    ///
+    /// Two rules keep a key from acting on text that may not be there:
+    /// - A text segment whose delivery is not confirmed (a Unicode post, or a paste AX could not
+    ///   read back) is followed by a key only when `PostPasteActionCoordinator` — the one owner of
+    ///   "keys after a paste we cannot confirm" — allows it for this app. Otherwise the run stops.
+    /// - After a key that can move focus, the next text segment goes in only when the newly focused
+    ///   element is an editable, non-secure text element (`multiSegmentTextTargetAllowed`). A Tab
+    ///   that lands on a button or a password field ends the run instead of pasting into it.
+    ///
+    /// Every stop before the last segment is an abandoned partial fill: it completes `.failedSilent`
+    /// (never a success, never an undo point), which the expansion announcer reports.
+    private func executeMultiSegmentExpansion(
+        context: InjectContext,
+        resolved: ResolvedText,
+        shellLike: Bool,
+        focus: FocusedElementSource,
+        beforeMutation canProceed: @escaping () -> Bool,
+        afterMutation canProceedAfterMutation: @escaping () -> Bool,
+        duringPost postingContinue: @escaping () -> Bool,
+        completion: @escaping InjectionCompletion
+    ) {
+        let swallowed = context.swallowed
+        let segments = resolved.segments
+        guard !segments.isEmpty else {
+            refuseInject(
+                "Expansion resolved to empty segments — leaving the trigger in place",
+                path: "emptyExpansion",
+                swallowed: swallowed,
+                completion: completion
+            )
+            return
+        }
+        let resolvedBackend = policyStore.resolvedPolicy(for: context.frontBundleID).backend
+        let frontBundle = context.frontBundleID ?? ""
+
+        let startSegments = {
+            var clipboardSession: PasteboardBroker.ClipboardSession?
+            var anyUnverified = false
+            var focusMayHaveMoved = false
+
+            let segmentContinue: () -> Bool = {
+                self.canContinueMultiSegment(context)
+            }
+
+            func conclude(
+                outcome: PermissionCoordinator.InjectOutcome,
+                path: String,
+                abandoned: Bool = false
+            ) {
+                let finalize = {
+                    if abandoned {
+                        PermissionCoordinator.shared.recordInjectOutcome(
+                            outcome,
+                            refuseContext: nil,
+                            path: context.purpose.deliveryPath(path)
+                        )
+                        completion(outcome)
+                        return
+                    }
+                    if context.replayKeptDelimiter, case .expansion = context.purpose {
+                        _ = self.reinjectSwallowedKey(context.swallowed)
+                    }
+                    PermissionCoordinator.shared.recordInjectOutcome(
+                        outcome,
+                        refuseContext: nil,
+                        path: context.purpose.deliveryPath(path)
+                    )
+                    // Key-bearing expansions are never undoable (`ExpansionUndoPolicy.undoPointAllowed`).
+                    completion(outcome)
+                }
+                if let session = clipboardSession {
+                    self.clipboard.endClipboardSession(session, completion: finalize)
+                } else {
+                    finalize()
+                }
+            }
+
+            /// Moves on after text segment `index`. A confirmed segment, or one with no key after
+            /// it, moves on at once; an unconfirmed one reaches a key only with the coordinator's leave.
+            func advance(afterText index: Int, confirmed: Bool) {
+                let next = index + 1
+                if !confirmed { anyUnverified = true }
+                guard !confirmed, next < segments.count, case .key = segments[next].kind else {
+                    runSegment(at: next)
+                    return
+                }
+                self.postPasteCoordinator.continueAfterUnverifiedSegment(
+                    bundleID: context.frontBundleID,
+                    canContinue: segmentContinue,
+                    proceed: { runSegment(at: next) },
+                    stop: {
+                        conclude(outcome: .failedSilent, path: "multiSegmentUnverifiedStop", abandoned: true)
+                    }
+                )
+            }
+
+            func runSegment(at index: Int) {
+                guard index < segments.count else {
+                    guard segmentContinue() else {
+                        conclude(outcome: .postedUnverified, path: "multiSegmentAbandoned", abandoned: true)
+                        return
+                    }
+                    conclude(outcome: anyUnverified ? .postedUnverified : .succeeded, path: "multiSegment")
+                    return
+                }
+
+                guard segmentContinue() else {
+                    conclude(outcome: .failedSilent, path: "multiSegmentCancelled", abandoned: true)
+                    return
+                }
+
+                switch segments[index].kind {
+                case .key(let keyName):
+                    self.hid.postKeySpecAsync(keyName, shouldContinue: segmentContinue) { posted in
+                        guard posted else {
+                            conclude(outcome: .failedSilent, path: "multiSegmentKeyFailed", abandoned: true)
+                            return
+                        }
+                        let movesFocus = HIDKeyPoster.isFocusMovingKey(keyName)
+                        if movesFocus { focusMayHaveMoved = true }
+                        let delay = movesFocus
+                            ? self.environment.inlineKeyFocusSettleDelay()
+                            : self.environment.inlineKeyPostDelay()
+                        if delay > 0 {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                                runSegment(at: index + 1)
+                            }
+                        } else {
+                            runSegment(at: index + 1)
+                        }
+                    }
+
+                case .text(let segText, let segRich):
+                    if segText.isEmpty && segRich.isEmpty {
+                        runSegment(at: index + 1)
+                        return
+                    }
+
+                    // Re-resolve the active focused element before each text segment so focus
+                    // movement from preceding keys (e.g. Tab) targets the newly focused field.
+                    let liveElement = self.environment.focusedElement()
+                    let liveRole = liveElement.flatMap { self.environment.focusedRole($0) }
+                    if focusMayHaveMoved {
+                        let allowed = Self.multiSegmentTextTargetAllowed(
+                            elementPresent: liveElement != nil,
+                            role: liveRole,
+                            isSecure: liveElement.map { self.environment.focusedElementSecure($0) } ?? true,
+                            acceptsTextMutation: liveElement.flatMap { self.environment.acceptsTextMutation($0) }
+                        )
+                        guard allowed else {
+                            conclude(outcome: .failedSilent, path: "multiSegmentAbandoned", abandoned: true)
+                            return
+                        }
+                        focusMayHaveMoved = false
+                    }
+                    let liveFocus = FocusedElementSource.resolved(liveElement)
+                    let segIsRich = !segRich.isEmpty
+                    let segPreferHID = segIsRich || resolvedBackend != .auto
+                        || AXWriteCapabilityStore.shared.shouldSkipAXSelectedText(bundleID: frontBundle, role: liveRole)
+
+                    let afterEraseAction = InjectionPlanner.insertAfterErase(
+                        bundleID: context.frontBundleID,
+                        text: segText,
+                        shellLike: shellLike,
+                        isRichPaste: segIsRich,
+                        policy: resolvedBackend
+                    )
+
+                    if afterEraseAction == .unicode,
+                       let events = HIDKeyPoster.unicodeInsertEvents(for: segText) {
+                        let posted = self.hid.postUnicodeInsert(events, shouldContinue: segmentContinue)
+                        if posted == events.count, posted > 0 {
+                            // A Unicode post is never read back: unconfirmed.
+                            advance(afterText: index, confirmed: false)
+                            return
+                        }
+                        if posted > 0 {
+                            conclude(outcome: .failedSilent, path: "multiSegmentUnicodePartial", abandoned: true)
+                            return
+                        }
+                    }
+
+                    if InjectionPlanner.mayWriteViaAX(shellLike: shellLike, preferHID: segPreferHID),
+                       self.ax.attemptAXDirectInjection(
+                           text: segText,
+                           bundleID: context.frontBundleID,
+                           focus: liveFocus
+                       ) {
+                        advance(afterText: index, confirmed: true)
+                        return
+                    }
+
+                    let session: PasteboardBroker.ClipboardSession
+                    if let existing = clipboardSession {
+                        session = existing
+                    } else {
+                        let created = self.clipboard.beginClipboardSession()
+                        clipboardSession = created
+                        session = created
+                    }
+
+                    let baseline = self.verifier.captureFocusedTextObservation(focus: liveFocus)
+                    self.clipboard.pasteViaClipboard(
+                        text: segText,
+                        expectedText: segText,
+                        baseline: baseline,
+                        focus: liveFocus,
+                        bundleID: context.frontBundleID,
+                        focusedRole: liveRole,
+                        publicationGate: .supersedesOwnPayload,
+                        additionalRepresentations: segRich,
+                        clipboardSession: session,
+                        shouldContinue: segmentContinue
+                    ) { result in
+                        switch result {
+                        case .delivered:
+                            advance(afterText: index, confirmed: true)
+                        case .unavailable:
+                            advance(afterText: index, confirmed: false)
+                        case .notPosted, .failed:
+                            conclude(outcome: .failedSilent, path: "multiSegmentPasteFailed", abandoned: true)
+                        }
+                    }
+                }
+            }
+
+            runSegment(at: 0)
+        }
+
+        if context.erasePlan.isEmpty {
+            guard canProceed() else {
+                refuseInject(
+                    "Expansion cancelled — input or target application changed before multi-segment inject",
+                    path: "eraseContextChanged",
+                    swallowed: swallowed,
+                    allowKeyReplay: false,
+                    completion: completion
+                )
+                return
+            }
+            startSegments()
+            return
+        }
+
+        eraser.performGuardedErase(
+            plan: context.erasePlan,
+            focus: focus,
+            afterPossibleWrite: false,
+            insertionPointFollowsExpectedText: context.eraseCaretVouched,
+            intent: context.purpose.eraseIntent,
+            canProceed: canProceed,
+            postingContinue: postingContinue,
+            elementAfterContinue: { context.focusedElement }
+        ) { erased in
+            guard erased else {
+                self.refuseInject(
+                    "Trigger erase did not complete — field may hold a partial trigger",
+                    path: "eraseIncomplete",
+                    swallowed: swallowed,
+                    allowKeyReplay: canProceedAfterMutation(),
+                    refuseContext: .capture(
+                        reason: "Trigger erase did not complete",
+                        decision: context.gateDecision
+                    ),
+                    completion: completion
+                )
+                return
+            }
+            guard self.canContinueMultiSegment(context) else {
+                self.refuseInject(
+                    "Expansion cancelled — input or target application changed after trigger erase",
+                    path: "multiSegmentCancelled",
+                    swallowed: swallowed,
+                    allowKeyReplay: false,
+                    completion: completion
+                )
+                return
+            }
+            startSegments()
+        }
     }
 
     /// Image snippets bypass all text/AX paths: erase the trigger with HID backspaces, then
@@ -2828,6 +3340,7 @@ public final class TextInjectionPipeline {
         swallowed: SwallowedKey,
         preResolvedText: String?,
         preResolvedLiteralRanges: [NSRange] = [],
+        preResolvedSegments: [ExpansionSegment]? = nil,
         trailingKeys: [String],
         snippetLookup: ((String) -> String?)?,
         fillValues: [Int: String] = [:],
@@ -2854,10 +3367,23 @@ public final class TextInjectionPipeline {
         let rawTextToInject: String
         let keysToPress: [String]
         let literalRanges: [NSRange]
+        let rawSegments: [ExpansionSegment]
         if let preResolvedText {
             rawTextToInject = preResolvedText
             keysToPress = trailingKeys
             literalRanges = preResolvedLiteralRanges
+            if let preResolvedSegments {
+                rawSegments = preResolvedSegments
+            } else {
+                var synthesized: [ExpansionSegment] = []
+                if !preResolvedText.isEmpty {
+                    synthesized.append(.text(preResolvedText, literalRanges: literalRanges))
+                }
+                for key in trailingKeys {
+                    synthesized.append(.key(key))
+                }
+                rawSegments = synthesized
+            }
         } else {
             let lookup = snippetLookup ?? { _ in nil }
             let expanded = MacroRenderer.expand(
@@ -2879,18 +3405,33 @@ public final class TextInjectionPipeline {
                 )
                 return
             }
-            if expanded.hasInlineKey {
-                refuseInject(
-                    Self.inlineKeyRefusalMessage,
-                    path: InjectRefusalKind.inlineKeyRefusalPath,
-                    swallowed: swallowed,
-                    completion: completion
-                )
-                return
-            }
             rawTextToInject = expanded.text
             keysToPress = expanded.trailingKeys
             literalRanges = expanded.literalRanges
+            rawSegments = expanded.segments
+        }
+
+        // The secure paste path (Inline Search, the palette, hotkeys, AI results) delivers one
+        // payload with Secure Input allowed. A key between two pieces of it could move a password
+        // into whatever field takes focus, so an inline `%key:` is refused here, before any
+        // mutation; trailing keys keep working.
+        if Self.requiresMultiSegmentExecution(rawSegments) {
+            refuseInject(
+                Self.inlineKeyRefusalMessage,
+                path: InjectRefusalKind.inlineKeyRefusalPath,
+                swallowed: swallowed,
+                completion: completion
+            )
+            return
+        }
+        if Self.exceedsKeySegmentLimit(segments: rawSegments, trailingKeys: keysToPress) {
+            refuseInject(
+                "Snippet presses more than \(Self.maximumKeySegments) keys — refused",
+                path: "keyMacroLimit",
+                swallowed: swallowed,
+                completion: completion
+            )
+            return
         }
 
         let underSecureInput = environment.secureInputActive()
