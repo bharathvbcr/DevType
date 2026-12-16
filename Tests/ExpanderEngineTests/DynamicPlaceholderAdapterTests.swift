@@ -290,6 +290,24 @@ final class DynamicPlaceholderAdapterTests: XCTestCase {
 
     // MARK: - Typinator Dialect
 
+    /// Typinator's input fields are double-braced. Fixtures are synthetic (written from the
+    /// reviewer's description of the syntax, not taken from a real Typinator export).
+    func testTypinatorDoubleBracedInputFieldsBecomeFillIns() {
+        let adapted = DynamicPlaceholderAdapter.adapt(
+            "Hi {{?Name}}, from {{?City<Paris>}} via {{?Mode(Car|*Train)}} and {{date}}",
+            dialect: .typinator
+        )
+        let expected = "Hi \(FillInBuilder.fillText(name: "Name", defaultValue: "")), "
+            + "from \(FillInBuilder.fillText(name: "City", defaultValue: "Paris")) "
+            + "via \(FillInBuilder.fillPopup(name: "Mode", options: ["Car", "Train"], defaultValue: "Train")) "
+            + "and {{date}}"
+        XCTAssertEqual(adapted.text, expected)
+        XCTAssertEqual(adapted.nodes.map(\.rawToken), ["{{?Name}}", "{{?City<Paris>}}", "{{?Mode(Car|*Train)}}"])
+
+        // Other dialects keep `{{?...}}` verbatim.
+        XCTAssertEqual(DynamicPlaceholderAdapter.adapt("{{?Name}}", dialect: .alfred).text, "{{?Name}}")
+    }
+
     func testTypinatorCursorClipboardDateAndFillInMacros() {
         let basic = DynamicPlaceholderAdapter.adapt(
             "Paste {clip} ({clip:upper}) on {YYYY}-{MM}-{DD+7} at {HH}:{mm} {^}",

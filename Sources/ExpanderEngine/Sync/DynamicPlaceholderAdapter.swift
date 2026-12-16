@@ -163,6 +163,21 @@ public enum DynamicPlaceholderAdapter {
 
         while index < chars.count {
             if chars[index] == "{" {
+                // Typinator writes its input fields double-braced: `{{?Name}}`,
+                // `{{?Name<default>}}` and `{{?Name(A|B)}}`. They are fill-ins, not DevType
+                // `{{...}}` macros, so they are translated rather than copied through.
+                if dialect == .typinator,
+                   index + 2 < chars.count, chars[index + 1] == "{", chars[index + 2] == "?",
+                   let node = parseTypinatorDoubleBracedField(
+                       chars: chars,
+                       openIndex: index,
+                       utf16Offsets: utf16Offsets
+                   ) {
+                    nodes.append(node.node)
+                    output.append(node.node.replacement)
+                    index = node.nextIndex
+                    continue
+                }
                 // Skip already double-braced `{{...}}` tokens verbatim.
                 if index + 1 < chars.count && chars[index + 1] == "{" {
                     output.append("{")
@@ -476,6 +491,37 @@ public enum DynamicPlaceholderAdapter {
         }
 
         return nil
+    }
+
+    /// `{{?Name}}`, `{{?Name<default>}}`, `{{?Name(A|*B)}}` → the single-brace forms
+    /// `parseTypinatorFillIn` already understands (`Name`, `Name=default`, `Name|A|*B`).
+    private static func parseTypinatorDoubleBracedField(
+        chars: [Character],
+        openIndex: Int,
+        utf16Offsets: [Int]
+    ) -> (node: PlaceholderNode, nextIndex: Int)? {
+        var close = openIndex + 3
+        while close + 1 < chars.count {
+            if chars[close] == "}" && chars[close + 1] == "}" { break }
+            if chars[close] == "\n" { return nil }
+            close += 1
+        }
+        guard close + 1 < chars.count else { return nil }
+        let body = String(chars[(openIndex + 3)..<close]).trimmingCharacters(in: .whitespaces)
+        let rawToken = String(chars[openIndex...(close + 1)])
+        let span = SourceSpan(start: utf16Offsets[openIndex], end: utf16Offsets[close + 2])
+
+        var translated = body
+        if body.hasSuffix(">"), let open = body.firstIndex(of: "<") {
+            let name = body[..<open].trimmingCharacters(in: .whitespaces)
+            let defaultValue = body[body.index(after: open)..<body.index(before: body.endIndex)]
+            translated = name.isEmpty ? String(defaultValue) : "\(name)=\(defaultValue)"
+        } else if body.hasSuffix(")"), let open = body.firstIndex(of: "("), open != body.startIndex {
+            let name = body[..<open].trimmingCharacters(in: .whitespaces)
+            let options = body[body.index(after: open)..<body.index(before: body.endIndex)]
+            translated = "\(name)|\(options)"
+        }
+        return (parseTypinatorFillIn(body: translated, rawToken: rawToken, span: span), close + 2)
     }
 
     private static func parseTypinatorFillIn(
