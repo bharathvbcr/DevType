@@ -1396,6 +1396,10 @@ public final class VoiceHUDPanel: NSPanel, ThemeReactive {
     private func updateAccessibility(status: String, transcript: String) {
         setAccessibilityLabel(status)
         setAccessibilityValue(transcript)
+        // updateState clears the transcript label's and cell's overrides first; a nil override on
+        // the NSTextFieldCell reads back as nil rather than the visible text, so publish the text
+        // this state presents (placeholder, message or canonical transcript) on both.
+        accessibilityCoordinator.setTranscriptAccessibilityOverride(transcript, on: transcriptLabel)
     }
 
     private func postAnnouncement(
