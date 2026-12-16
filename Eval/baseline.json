@@ -150,6 +150,14 @@
       "minPassRate": 0.8,
       "baselinePassRate": 0.9,
       "maxRegression": 0.1
+    },
+    "custom": {
+      "minPassRate": 0.8,
+      "baselinePassRate": 0.9,
+      "maxRegression": 0.1,
+      "minJudgeTone": 3.5,
+      "minJudgeFaithfulness": 4.0,
+      "minJudgeConciseness": 3.5
     }
   },
   "pipelines": {

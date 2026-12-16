@@ -254,6 +254,14 @@ public struct EvalBaseline: Codable, Equatable, Sendable {
                 )
             }
         }
+        map[AITransformKind.custom.rawValue] = KindBaseline(
+            minPassRate: 0.8,
+            baselinePassRate: 0.9,
+            maxRegression: 0.1,
+            minJudgeTone: 3.5,
+            minJudgeFaithfulness: 4.0,
+            minJudgeConciseness: 3.5
+        )
         return EvalBaseline(
             schemaVersion: 2,
             corpusVersion: "2.0.0",
@@ -495,7 +503,7 @@ public enum EvalGateEvaluator {
                 ))
             }
 
-            if judgeEnabled, EvalCorpus.subjectiveKinds.contains(kind) {
+            if judgeEnabled, EvalCorpus.subjectiveKinds.contains(kind) || kind == .custom {
                 if let minTone = rule.minJudgeTone, let avgTone = summary.averageJudgeTone, avgTone + epsilon < minTone {
                     failures.append(GateFailure(
                         kind: summary.kind,

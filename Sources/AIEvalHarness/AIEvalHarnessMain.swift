@@ -68,65 +68,63 @@ struct AIEvalHarnessMain {
         )
 
         do {
-            // The non-transform pipelines and the streaming latency benchmarks measure Apple
-            // Foundation Models directly, so they run only for --backend apple.
+            // Non-transform pipelines (palette routing, voice correction, snippet tagging)
+            // depend on Apple Foundation Models, so they run only for --backend apple.
+            // Streaming latency benchmarks run for all backends (apple, local, and router).
             var pipelineSummaries: [PipelineScoreSummary] = []
             var latencyBenchmarks: [StreamingLatencyMetricResult] = []
-            let runsAppleOnlySuites = options.backend == .apple && options.kindFilter == nil
-            if options.backend != .apple && options.kindFilter == nil
-                && (!options.skipPipelines || !options.skipLatencyBenchmarks) {
+            let runsAppleOnlyPipelines = options.backend == .apple && options.kindFilter == nil
+            if options.backend != .apple && options.kindFilter == nil && !options.skipPipelines {
                 writeStdErr(
-                    "note: --backend \(options.backend.rawValue) skips the Apple-only pipeline and streaming latency suites.\n"
+                    "note: --backend \(options.backend.rawValue) skips the Apple-only non-transform pipeline suites.\n"
                 )
             }
             #if canImport(FoundationModels)
-            if #available(macOS 26.0, *), runsAppleOnlySuites {
-                if !options.skipPipelines {
-                    let savedAIEnabled = AIPreferences.isEnabled
-                    let savedSemanticRouting = AIPreferences.isSemanticRoutingEnabled
-                    let savedTaggingEnabled = SnippetTagSuggester.isEnabled
-                    AIPreferences.isEnabled = true
-                    AIPreferences.isSemanticRoutingEnabled = true
-                    SnippetTagSuggester.isEnabled = true
-                    defer {
-                        AIPreferences.isEnabled = savedAIEnabled
-                        AIPreferences.isSemanticRoutingEnabled = savedSemanticRouting
-                        SnippetTagSuggester.isEnabled = savedTaggingEnabled
-                    }
-
-                    let paletteCorpus = try PaletteRoutingCorpus.loadBundledDefault()
-                    let voiceCorpus = try VoiceCorrectionCorpus.loadBundledDefault()
-                    let taggingCorpus = try SnippetTaggingCorpus.loadBundledDefault()
-                    let pipelineRunner = NonTransformEvalRunner(
-                        paletteExecutor: LivePaletteRoutingExecutor(),
-                        voiceExecutor: LiveVoiceCorrectionExecutor(),
-                        taggingExecutor: LiveSnippetTaggingExecutor()
-                    )
-                    pipelineSummaries = await pipelineRunner.runAll(
-                        paletteCorpus: paletteCorpus,
-                        voiceCorpus: voiceCorpus,
-                        taggingCorpus: taggingCorpus,
-                        baseline: baseline,
-                        maxDeferralRetries: options.maxDeferralRetries,
-                        deferralBackoffNanoseconds: backoffNs
-                    )
+            if #available(macOS 26.0, *), runsAppleOnlyPipelines, !options.skipPipelines {
+                let savedAIEnabled = AIPreferences.isEnabled
+                let savedSemanticRouting = AIPreferences.isSemanticRoutingEnabled
+                let savedTaggingEnabled = SnippetTagSuggester.isEnabled
+                AIPreferences.isEnabled = true
+                AIPreferences.isSemanticRoutingEnabled = true
+                SnippetTagSuggester.isEnabled = true
+                defer {
+                    AIPreferences.isEnabled = savedAIEnabled
+                    AIPreferences.isSemanticRoutingEnabled = savedSemanticRouting
+                    SnippetTagSuggester.isEnabled = savedTaggingEnabled
                 }
 
-                if !options.skipLatencyBenchmarks {
-                    let latencyRunner = StreamingLatencyBenchmarkRunner(
-                        executor: LiveAIStreamingBenchmarkExecutor()
-                    )
-                    latencyBenchmarks = await latencyRunner.run(
-                        baseline: baseline,
-                        maxDeferralRetries: options.maxDeferralRetries,
-                        deferralBackoffNanoseconds: backoffNs
-                    )
-                    for metric in latencyBenchmarks {
-                        print(metric.formatBenchResultLine())
-                    }
-                }
+                let paletteCorpus = try PaletteRoutingCorpus.loadBundledDefault()
+                let voiceCorpus = try VoiceCorrectionCorpus.loadBundledDefault()
+                let taggingCorpus = try SnippetTaggingCorpus.loadBundledDefault()
+                let pipelineRunner = NonTransformEvalRunner(
+                    paletteExecutor: LivePaletteRoutingExecutor(),
+                    voiceExecutor: LiveVoiceCorrectionExecutor(),
+                    taggingExecutor: LiveSnippetTaggingExecutor()
+                )
+                pipelineSummaries = await pipelineRunner.runAll(
+                    paletteCorpus: paletteCorpus,
+                    voiceCorpus: voiceCorpus,
+                    taggingCorpus: taggingCorpus,
+                    baseline: baseline,
+                    maxDeferralRetries: options.maxDeferralRetries,
+                    deferralBackoffNanoseconds: backoffNs
+                )
             }
             #endif
+
+            if options.kindFilter == nil && !options.skipLatencyBenchmarks {
+                let latencyRunner = StreamingLatencyBenchmarkRunner(
+                    executor: resolved.streamingBenchmarkExecutor
+                )
+                latencyBenchmarks = await latencyRunner.run(
+                    baseline: baseline,
+                    maxDeferralRetries: options.maxDeferralRetries,
+                    deferralBackoffNanoseconds: backoffNs
+                )
+                for metric in latencyBenchmarks {
+                    print(metric.formatBenchResultLine())
+                }
+            }
 
             let scorecard = try await runner.run(
                 corpus: corpus,
@@ -167,6 +165,7 @@ struct AIEvalHarnessMain {
 
     private struct ResolvedExecution {
         let executor: any AITransformExecutor
+        let streamingBenchmarkExecutor: any AIStreamingBenchmarkExecutor
         let judge: (any AISubjectiveJudge)?
         let backendLabel: String
         let modelLabel: String?
@@ -196,9 +195,11 @@ struct AIEvalHarnessMain {
                 ))
             }
             let executor = LiveAITransformExecutor()
+            let streamingBenchmarkExecutor = LiveAIStreamingBenchmarkExecutor()
             let judge: (any AISubjectiveJudge)? = options.skipJudge ? nil : OnDeviceJudge()
             return .success(ResolvedExecution(
                 executor: executor,
+                streamingBenchmarkExecutor: streamingBenchmarkExecutor,
                 judge: judge,
                 backendLabel: "apple",
                 modelLabel: "apple-foundation-models"
@@ -233,6 +234,7 @@ struct AIEvalHarnessMain {
             let judge = resolveOptionalAppleJudge(skipJudge: options.skipJudge)
             return .success(ResolvedExecution(
                 executor: BackendAITransformExecutor(backend: localBackend),
+                streamingBenchmarkExecutor: BackendAIStreamingBenchmarkExecutor(backend: localBackend),
                 judge: judge,
                 backendLabel: "local",
                 modelLabel: model
@@ -269,6 +271,7 @@ struct AIEvalHarnessMain {
             let judge = resolveOptionalAppleJudge(skipJudge: options.skipJudge)
             return .success(ResolvedExecution(
                 executor: BackendAITransformExecutor(backend: router),
+                streamingBenchmarkExecutor: BackendAIStreamingBenchmarkExecutor(backend: router),
                 judge: judge,
                 backendLabel: "router",
                 modelLabel: model

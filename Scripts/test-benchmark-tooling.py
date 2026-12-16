@@ -512,13 +512,39 @@ class BenchmarkRunnerTests(unittest.TestCase):
 
 
 class LocalAIEvalScriptTests(unittest.TestCase):
-    def test_local_baseline_covers_all_23_kinds_with_strict_objective_floors(self) -> None:
+    def test_local_baseline_v2_covers_all_24_kinds_with_provisional_latency_ceilings(self) -> None:
         baseline = json.loads(LOCAL_AI_BASELINE_PATH.read_text(encoding="utf-8"))
-        self.assertEqual(baseline["schemaVersion"], 1)
+        self.assertEqual(baseline["schemaVersion"], 2)
+        self.assertEqual(baseline["corpusVersion"], "2.0.0")
+        self.assertTrue(baseline["provenance"]["provisional"])
         kinds = baseline["kinds"]
-        self.assertEqual(len(kinds), 23)
+        self.assertEqual(len(kinds), 24)
+        self.assertIn("custom", kinds)
         for strict_kind in ("proofread", "tojson", "gitcommit", "totable"):
             self.assertEqual(kinds[strict_kind]["minPassRate"], 1.0)
+        latency = baseline["latencyBenchmarks"]
+        for metric_id in (
+            "ai_transform.single_shot_cold_ttft",
+            "ai_transform.single_shot_cold_total",
+            "ai_transform.single_shot_prewarmed_ttft",
+            "ai_transform.single_shot_prewarmed_total",
+            "ai_transform.multiline_proofread_total",
+        ):
+            self.assertIn(metric_id, latency)
+            self.assertGreater(latency[metric_id]["baselineMs"], 0)
+            self.assertGreaterEqual(latency[metric_id]["ceilingMs"], latency[metric_id]["baselineMs"])
+
+    def test_ai_eval_workflow_serializes_live_local_llm_job_with_fork_guardrail(self) -> None:
+        workflow = (ROOT / ".github/workflows/ai-eval.yml").read_text(encoding="utf-8")
+        self.assertIn("group: ai-eval-self-hosted", workflow)
+        self.assertIn("\n  live-local-llm-eval:\n", workflow)
+        local_job = workflow.split("\n  live-local-llm-eval:\n", 1)[1]
+        self.assertIn("needs: [live-ai-eval]", local_job)
+        self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", local_job)
+        self.assertIn("http://127.0.0.1:11434/api/tags", local_job)
+        self.assertIn("--backend local", local_job)
+        self.assertIn("--backend router", local_job)
+        self.assertIn("--baseline Eval/local-baseline.json", local_job)
 
     def test_rejects_non_loopback_endpoint_before_network_call(self) -> None:
         result = subprocess.run(
