@@ -790,50 +790,6 @@ enum AIPreviewWordDiff {
         }
         return out
     }
-
-    static func attributedOriginal(from original: String, to updated: String) -> NSAttributedString {
-        let base = baseAttributes()
-        let deleted = deletedAttributes()
-        let out = NSMutableAttributedString()
-        for change in changes(from: original, to: updated) {
-            switch change {
-            case .equal(let text):
-                out.append(NSAttributedString(string: text, attributes: base))
-            case .delete(let text):
-                out.append(NSAttributedString(string: text, attributes: deleted))
-            case .replace(let old, _):
-                out.append(NSAttributedString(string: old, attributes: deleted))
-            case .insert:
-                break
-            }
-        }
-        if out.length == 0 {
-            out.append(NSAttributedString(string: original, attributes: base))
-        }
-        return out
-    }
-
-    static func attributedUpdated(from original: String, to updated: String) -> NSAttributedString {
-        let base = baseAttributes()
-        let inserted = insertedAttributes()
-        let out = NSMutableAttributedString()
-        for change in changes(from: original, to: updated) {
-            switch change {
-            case .equal(let text):
-                out.append(NSAttributedString(string: text, attributes: base))
-            case .insert(let text):
-                out.append(NSAttributedString(string: text, attributes: inserted))
-            case .replace(_, let new):
-                out.append(NSAttributedString(string: new, attributes: inserted))
-            case .delete:
-                break
-            }
-        }
-        if out.length == 0 {
-            out.append(NSAttributedString(string: updated, attributes: base))
-        }
-        return out
-    }
 }
 
 /// Stand-in for `AITextTransformer.transformStreaming`. Production passes nil and the

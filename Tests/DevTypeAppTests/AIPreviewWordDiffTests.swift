@@ -100,37 +100,40 @@ final class AIPreviewWordDiffTests: XCTestCase {
         XCTAssertLessThan(light.r, 0.20, "Light Mode unchanged diff text must remain dark")
     }
 
-    func testSideBySideBuildersHighlightDeletionsAndInsertionsAt13pt() throws {
+    /// Side by Side renders each hunk as an original/transformed cell pair (#412). The
+    /// segment builders those cells use must keep 13pt text and mark the change with a
+    /// non-color cue: strikethrough on removed words, underline on added words.
+    func testSideBySideSegmentBuildersHighlightDeletionsAndInsertionsAt13pt() throws {
         DevTypeAccessibility.differentiateWithoutColorOverride = false
         DevTypeAccessibility.increaseContrastOverride = false
 
-        let original = AIPreviewWordDiff.attributedOriginal(
-            from: "alpha beta delta",
-            to: "alpha gamma delta"
+        let hunk = try XCTUnwrap(
+            AIPreviewWordDiff.hunks(from: "alpha beta delta", to: "alpha gamma delta").first
         )
-        XCTAssertEqual(original.string, "alpha beta delta")
+
+        let original = AIPreviewWordDiff.attributedOriginalSegment(for: hunk)
+        XCTAssertTrue(original.string.contains("beta"))
+        XCTAssertFalse(original.string.contains("gamma"))
         let originalNS = original.string as NSString
-        let origUnchanged = original.attributes(at: originalNS.range(of: "alpha ").location, effectiveRange: nil)
-        XCTAssertEqual((origUnchanged[.font] as? NSFont)?.pointSize, 13)
-        XCTAssertNotNil(origUnchanged[.foregroundColor] as? NSColor)
-        XCTAssertNil(origUnchanged[.strikethroughStyle])
+        let origContext = original.attributes(at: originalNS.range(of: "alpha").location, effectiveRange: nil)
+        XCTAssertEqual((origContext[.font] as? NSFont)?.pointSize, 13)
+        XCTAssertNotNil(origContext[.foregroundColor] as? NSColor)
+        XCTAssertNil(origContext[.strikethroughStyle])
 
         let origDeleted = original.attributes(at: originalNS.range(of: "beta").location, effectiveRange: nil)
         XCTAssertEqual((origDeleted[.font] as? NSFont)?.pointSize, 13)
         XCTAssertEqual(origDeleted[.strikethroughStyle] as? Int, NSUnderlineStyle.single.rawValue)
 
-        let updated = AIPreviewWordDiff.attributedUpdated(
-            from: "alpha beta delta",
-            to: "alpha gamma delta"
-        )
-        XCTAssertEqual(updated.string, "alpha gamma delta")
-        let updatedNS = updated.string as NSString
-        let updUnchanged = updated.attributes(at: updatedNS.range(of: "alpha ").location, effectiveRange: nil)
-        XCTAssertEqual((updUnchanged[.font] as? NSFont)?.pointSize, 13)
-        XCTAssertNotNil(updUnchanged[.foregroundColor] as? NSColor)
-        XCTAssertNil(updUnchanged[.underlineStyle])
+        let transformed = AIPreviewWordDiff.attributedTransformedSegment(for: hunk)
+        XCTAssertTrue(transformed.string.contains("gamma"))
+        XCTAssertFalse(transformed.string.contains("beta"))
+        let transformedNS = transformed.string as NSString
+        let updContext = transformed.attributes(at: transformedNS.range(of: "alpha").location, effectiveRange: nil)
+        XCTAssertEqual((updContext[.font] as? NSFont)?.pointSize, 13)
+        XCTAssertNotNil(updContext[.foregroundColor] as? NSColor)
+        XCTAssertNil(updContext[.underlineStyle])
 
-        let updInserted = updated.attributes(at: updatedNS.range(of: "gamma").location, effectiveRange: nil)
+        let updInserted = transformed.attributes(at: transformedNS.range(of: "gamma").location, effectiveRange: nil)
         XCTAssertEqual((updInserted[.font] as? NSFont)?.pointSize, 13)
         XCTAssertEqual(updInserted[.underlineStyle] as? Int, NSUnderlineStyle.single.rawValue)
     }
