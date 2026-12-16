@@ -1775,6 +1775,50 @@ final class VoiceSpeechOutputPreferencesTests: XCTestCase {
         XCTAssertEqual(notificationCount, 0)
     }
 
+    func testLocalOverrideNoticeNamesCollidingSyncedVoiceWithItsDisambiguatedPopupTitle() throws {
+        let eloquenceEddy = SpeechVoiceDescriptor(
+            identifier: "com.apple.eloquence.en-US.Eddy",
+            name: "Eddy",
+            language: "en-US",
+            quality: 1,
+            isNoveltyVoice: false
+        )
+        let voiceEddy = SpeechVoiceDescriptor(
+            identifier: "com.apple.voice.compact.en-US.Eddy",
+            name: "Eddy",
+            language: "en-US",
+            quality: 1,
+            isNoveltyVoice: false
+        )
+        let loc = LocalizationManager.shared
+        let titles = SpeechVoiceDescriptor.disambiguatedDisplayNames(
+            for: [eloquenceEddy, voiceEddy],
+            localization: loc
+        )
+        let synced = try XCTUnwrap(
+            [eloquenceEddy, voiceEddy].first { titles[$0.identifier] != $0.displayName(localization: loc) },
+            "One of two colliding voices must carry a disambiguated title"
+        )
+
+        VoicePreferences.speechVoiceIdentifier = synced.identifier
+        VoicePreferences.localSpeechVoiceOverride = .systemDefault
+        let mock = MockSpeechSynthesizer(voices: [eloquenceEddy, voiceEddy])
+        let controller = VoicePreferencesViewController(speechSynthesizer: mock)
+        _ = controller.view
+        controller.reload()
+
+        let popupTitle = try XCTUnwrap(
+            controller.voiceSpeechVoicePopup.itemArray.first {
+                ($0.representedObject as? String) == synced.identifier
+            }?.title
+        )
+        XCTAssertFalse(controller.voiceSpeechLocalOverrideContainer.isHidden)
+        XCTAssertEqual(
+            controller.voiceSpeechLocalOverrideLabel.stringValue,
+            loc.s("prefs.voice.speech.localOverride.noticeWithSynced", popupTitle)
+        )
+    }
+
     func testSwitchAllMacsToSystemDefaultClearsOverrideAndSyncedVoiceWhilePreservingCadence() {
         VoicePreferences.speechVoiceIdentifier = "com.apple.voice.premium.en-US.Ava"
         VoicePreferences.localSpeechVoiceOverride = .systemDefault

@@ -441,8 +441,12 @@ extension VoicePreferencesViewController {
         } else if localOverride != nil {
             voiceSpeechUnavailableContainer.isHidden = true
             if let syncedVoiceIdentifier {
-                let syncedDisplayName = availableVoices.first(where: { $0.identifier == syncedVoiceIdentifier })?
-                    .displayName(localization: loc)
+                // Name the synced voice exactly as its popup item does, so colliding voices stay
+                // distinguishable in the notice too.
+                let syncedDisplayName = SpeechVoiceDescriptor.disambiguatedDisplayNames(
+                    for: availableVoices,
+                    localization: loc
+                )[syncedVoiceIdentifier]
                     ?? Self.displayName(forUnavailableVoiceIdentifier: syncedVoiceIdentifier)
                 voiceSpeechLocalOverrideLabel.stringValue = loc.s(
                     "prefs.voice.speech.localOverride.noticeWithSynced",
