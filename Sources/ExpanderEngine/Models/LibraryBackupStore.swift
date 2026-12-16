@@ -30,6 +30,8 @@ public final class LibraryBackupStore {
         case preReset = "pre-reset"
         /// The library a `.replaceGroup` import replaced.
         case preReplaceImport = "pre-replace-import"
+        /// The library a `.merge` import updated existing snippets in.
+        case preMergeImport = "pre-merge-import"
         /// The library a group deletion or bulk snippet removal replaced.
         case preBulkDelete = "pre-bulk-delete"
         /// A library already at a Save As destination.

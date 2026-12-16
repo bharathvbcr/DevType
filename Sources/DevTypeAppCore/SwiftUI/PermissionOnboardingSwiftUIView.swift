@@ -87,6 +87,7 @@ final class PermissionOnboardingViewModel: ObservableObject {
     var onOpenHomeLimitedMode: (() -> Void)?
     var onSelectSandboxChip: ((String) -> Void)?
     var onSandboxTextChanged: ((String) -> Void)?
+    var onSandboxSubmit: (() -> Void)?
     var onSandboxRequestPermission: (() -> Void)?
     var onSandboxTestExpansion: (() -> Void)?
     var onSandboxOpenSettings: (() -> Void)?
@@ -293,7 +294,7 @@ struct PermissionOnboardingView: View {
                 .focused($focusedTarget, equals: .sandboxField)
                 .accessibilityLabel(viewModel.sandboxTitle)
                 .onSubmit {
-                    // Consume Return inside the sandbox field so Finish (.defaultAction) is not triggered.
+                    viewModel.onSandboxSubmit?()
                 }
                 .onChange(of: viewModel.sandboxInputText) { _, newValue in
                     viewModel.onSandboxTextChanged?(newValue)

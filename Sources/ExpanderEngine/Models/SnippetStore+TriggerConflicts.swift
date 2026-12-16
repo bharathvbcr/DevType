@@ -203,6 +203,7 @@ extension SnippetStore {
             let scope: EffectiveAppScope
         }
 
+        let tree = SnippetGroupTree(groups: groups)
         var empties: [Entry] = []
         var byFolded: [String: [Entry]] = [:]
         var all: [Entry] = []
@@ -218,8 +219,10 @@ extension SnippetStore {
                 // while the same duplicate/case/empty warning immediately returned.
                 guard snippet.enabled, snippet.isTypedTriggerExpandable else { continue }
                 guard let scope = Self.effectiveScope(of: snippet, in: group) else { continue }
-                let trigger = snippet.triggerKeyword
-                let resolvedMode = snippet.resolvedDelimiterMode(in: group)
+                let trigger = tree.effectiveTrigger(for: snippet, in: group.id)
+                var effectiveSnippet = snippet
+                effectiveSnippet.triggerKeyword = trigger
+                let resolvedMode = effectiveSnippet.resolvedDelimiterMode(in: group)
                 let entry = Entry(
                     id: snippet.id,
                     groupName: group.name,
@@ -387,14 +390,17 @@ extension SnippetStore {
     ) -> TriggerConflict? {
         guard candidate.enabled, candidate.isTypedTriggerExpandable else { return nil }
 
-        // The group the candidate would live in decides its inherited `ExpansionPolicy`. An
-        // explicit target that is disabled keeps the candidate out of the matcher altogether,
-        // exactly as `triggerConflicts(in:)` skips disabled groups.
+        // The group the candidate would live in decides its inherited `ExpansionPolicy` and
+        // composed group affixes. An explicit target that is disabled keeps the candidate out of
+        // the matcher altogether, exactly as `triggerConflicts(in:)` skips disabled groups.
+        let tree = SnippetGroupTree(groups: groups)
         let targetGroup = groupID.flatMap { id in groups.first { $0.id == id } }
         if let targetGroup, !targetGroup.enabled { return nil }
         let candidateGroup = targetGroup ?? groups.first(where: \.enabled) ?? groups.first
         let candidateGroupName = candidateGroup?.name ?? SnippetDocument.defaultGroupName
-        let candidateTrigger = candidate.triggerKeyword
+        let candidateTrigger = candidateGroup.map {
+            tree.effectiveTrigger(for: candidate, in: $0.id)
+        } ?? candidate.triggerKeyword
 
         if candidateTrigger.isEmpty {
             var emptyIDs: [UUID] = []
@@ -434,7 +440,9 @@ extension SnippetStore {
         }
 
         let candidateLower = candidateTrigger.lowercased()
-        let candidateFiresWithoutTerminator = candidate.resolvedDelimiterMode(in: candidateGroup) == .immediate
+        var effectiveCandidate = candidate
+        effectiveCandidate.triggerKeyword = candidateTrigger
+        let candidateFiresWithoutTerminator = effectiveCandidate.resolvedDelimiterMode(in: candidateGroup) == .immediate
 
         var duplicateIDs: [UUID] = []
         var duplicateGroups: [String] = []
@@ -453,7 +461,7 @@ extension SnippetStore {
                 guard let existingScope = Self.effectiveScope(of: snippet, in: group),
                       candidateScope.overlaps(existingScope) else { continue }
 
-                let trigger = snippet.triggerKeyword
+                let trigger = tree.effectiveTrigger(for: snippet, in: group.id)
                 guard !trigger.isEmpty else { continue }
                 let lower = trigger.lowercased()
 
@@ -497,7 +505,9 @@ extension SnippetStore {
                     ))
                 }
 
-                let existingFiresWithoutTerminator = snippet.resolvedDelimiterMode(in: group) == .immediate
+                var effectiveSnippet = snippet
+                effectiveSnippet.triggerKeyword = trigger
+                let existingFiresWithoutTerminator = effectiveSnippet.resolvedDelimiterMode(in: group) == .immediate
                 if existingFiresWithoutTerminator,
                    Self.prefixShadows(
                        shadowerTrigger: trigger,

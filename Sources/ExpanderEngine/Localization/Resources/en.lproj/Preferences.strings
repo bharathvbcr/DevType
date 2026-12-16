@@ -75,6 +75,8 @@
 "secrets.syncVault.title" = "Encrypted Secret Sync";
 "secrets.syncVault.toggle" = "Sync Secrets in Package (Passphrase-Encrypted)";
 "secrets.syncVault.unlockButton" = "Unlock & Sync Secrets…";
+"secrets.syncVault.syncNowButton" = "Sync Now";
+"secrets.syncVault.syncNow.toast" = "Secrets synced";
 "secrets.syncVault.authUnavailable" = "Touch ID or a Mac login password is required to unlock or enable encrypted secret sync.";
 "secrets.syncVault.authReason" = "Authorize access to your secrets for encrypted package sync.";
 "secrets.syncVault.note.requiresPackage" = "Move or link your library as a .devtype package first to enable optional passphrase-encrypted secret sync.";
@@ -127,6 +129,7 @@
 "prefs.snippets.restore.kind.pre-restore" = "before a restore";
 "prefs.snippets.restore.kind.pre-reset" = "before Reset to Defaults";
 "prefs.snippets.restore.kind.pre-replace-import" = "before Replace Group import";
+"prefs.snippets.restore.kind.pre-merge-import" = "before Merge import";
 "prefs.snippets.restore.kind.pre-bulk-delete" = "before bulk deletion";
 "prefs.snippets.restore.kind.pre-save-as" = "before Move Library";
 "prefs.snippets.restore.kind.pre-stop-sync" = "before Stop Syncing";
@@ -479,6 +482,10 @@
 "prefs.hotkeys.speakSelection.hint" = "Read the selected text aloud without switching apps; press again to stop.";
 "prefs.hotkeys.pauseResumeSpeech" = "Pause or Resume Speech";
 "prefs.hotkeys.pauseResumeSpeech.hint" = "Pause active speech playback and resume from the same position. Leave unset if you prefer using the Voice HUD or menu bar.";
+"prefs.hotkeys.toggleExpansion" = "Pause or Resume Expansion";
+"prefs.hotkeys.toggleExpansion.hint" = "Globally pause or resume text expansion. Leave unset if you prefer toggling from the menu bar.";
+"prefs.hotkeys.toggleMuteFrontmostApp" = "Mute or Unmute Frontmost App";
+"prefs.hotkeys.toggleMuteFrontmostApp.hint" = "Toggle per-app mute for the active external application. Leave unset if you prefer using the menu bar.";
 
 /* Voice History & Storage */
 "prefs.voice.history.card" = "Dictation History & Storage";
@@ -542,3 +549,18 @@
 "prefs.general.deliveryRules.useRecent" = "Use %@";
 "prefs.general.deliveryRules.saveRule" = "Save Rule";
 "prefs.general.deliveryRules.error.emptyBundleID" = "Enter a bundle ID before saving a delivery rule.";
+"prefs.general.deliveryRules.postPasteActions" = "Post-Paste Actions";
+"prefs.general.deliveryRules.globalPostPasteActions" = "Global post-paste actions";
+"prefs.general.deliveryRules.appPostPasteActions" = "App post-paste actions";
+"prefs.general.deliveryRules.postPasteActions.disabled" = "Disabled";
+"prefs.general.deliveryRules.postPasteActions.cursorOnly" = "Cursor Only";
+"prefs.general.deliveryRules.postPasteActions.cursorAndTrailingKeys" = "Cursor & Trailing Keys";
+"prefs.general.deliveryRules.inheritPostPasteActions" = "Use Default";
+"prefs.general.deliveryRules.postPasteActions.help" = "Controls whether DevType places the cursor or sends trailing key macros after a clipboard paste when macOS Accessibility cannot verify delivery.";
+"prefs.general.deliveryRules.postPasteHint" = "When Accessibility cannot verify clipboard paste delivery, Cursor Only safely positions the cursor while keeping trailing Enter/Tab macros blocked unless enabled per app.";
+"prefs.general.deliveryRules.settleDelay" = "Settle Delay (ms)";
+"prefs.general.deliveryRules.appSettleDelay" = "App post-paste settle delay in milliseconds";
+"prefs.general.deliveryRules.settleDelayPlaceholder" = "Auto (30–500)";
+"prefs.general.deliveryRules.settleDelay.help" = "Optional wait time in milliseconds (30–500 ms) before post-paste actions run in this app. Leave blank to use the built-in host default.";
+"prefs.general.deliveryRules.settleDelayValue" = "%d ms";
+"prefs.general.deliveryRules.error.invalidSettleDelay" = "Enter a positive settle delay in milliseconds (30–500 ms), or leave blank for Auto.";

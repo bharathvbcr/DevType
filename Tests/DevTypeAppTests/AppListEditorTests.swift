@@ -62,7 +62,7 @@ final class AppListEditorTests: XCTestCase {
         _ = NSApplication.shared
         let tracker = LastExternalAppTracker(
             notificationCenter: NotificationCenter(),
-            ownProcessIdentifier: { 4242 },
+            ownProcessIdentifier: { 4_242 },
             ownBundleIdentifier: { "com.devtype.DevType" }
         )
         let editor = makeEditor(tracker: tracker)
@@ -73,7 +73,7 @@ final class AppListEditorTests: XCTestCase {
         tracker.recordActivation(
             bundleIdentifier: "com.microsoft.VSCode",
             localizedName: "Visual Studio Code",
-            processIdentifier: 1001
+            processIdentifier: 1_001
         )
 
         XCTAssertTrue(editor.quickActionButton.isEnabled)
@@ -84,13 +84,13 @@ final class AppListEditorTests: XCTestCase {
         _ = NSApplication.shared
         let tracker = LastExternalAppTracker(
             notificationCenter: NotificationCenter(),
-            ownProcessIdentifier: { 4242 },
+            ownProcessIdentifier: { 4_242 },
             ownBundleIdentifier: { "com.devtype.DevType" }
         )
         tracker.recordActivation(
             bundleIdentifier: "com.microsoft.VSCode",
             localizedName: "Visual Studio Code",
-            processIdentifier: 1001
+            processIdentifier: 1_001
         )
 
         var announcements: [String] = []
@@ -278,7 +278,8 @@ final class AppListEditorTests: XCTestCase {
             "prefs.general.muteRecent",
             "prefs.ai.allowlist.allowRecent",
             "applist.noRecentApp",
-            "applist.error.selfExcluded"
+            "applist.error.selfExcluded",
+            "applist.browseApplications"
         ]
         for language in AppLanguage.concreteCases {
             let table = LocalizationManager.stringTable(for: language)
@@ -290,5 +291,84 @@ final class AppListEditorTests: XCTestCase {
                 )
             }
         }
+    }
+
+    func testRunningAppsMenuFiltersRegularAppsExcludesSelfAndSortsByName() {
+        _ = NSApplication.shared
+        let descriptors: [RunningAppsMenu.RawApplicationDescriptor] = [
+            ("com.devtype.DevType", "DevType", .regular, nil),
+            ("COM.DEVTYPE.DEVTYPE", "DevType Helper", .regular, nil),
+            ("com.apple.Safari", "Safari", .regular, nil),
+            ("com.apple.Terminal", "Terminal", .regular, nil),
+            ("com.microsoft.VSCode", "Visual Studio Code", .regular, nil),
+            ("com.microsoft.vscode", "Visual Studio Code", .regular, nil),
+            ("com.example.Agent", "Background Agent", .accessory, nil),
+            ("com.example.Daemon", "Background Daemon", .prohibited, nil),
+            (nil, "No Bundle ID", .regular, nil),
+            ("com.apple.dt.Xcode", "Xcode", .regular, nil)
+        ]
+
+        let candidates = RunningAppsMenu.candidates(
+            from: descriptors,
+            excludingSelfBundleID: "com.devtype.DevType"
+        )
+        XCTAssertEqual(
+            candidates.map(\.bundleIdentifier),
+            ["com.apple.Safari", "com.apple.Terminal", "com.microsoft.VSCode", "com.apple.dt.Xcode"]
+        )
+
+        var selected: [String] = []
+        var browseCount = 0
+        let (menu, proxy) = RunningAppsMenu.makeMenu(
+            candidates: candidates,
+            browseTitle: "Browse Applications…",
+            onSelectApp: { selected.append($0) },
+            onBrowse: { browseCount += 1 }
+        )
+        withExtendedLifetime(proxy) {
+            // 4 apps + separator + Browse Applications…
+            XCTAssertEqual(menu.items.count, 6)
+            XCTAssertEqual(menu.items.first?.title, "Safari")
+            XCTAssertTrue(menu.items[4].isSeparatorItem)
+            XCTAssertEqual(menu.items.last?.title, "Browse Applications…")
+
+            let firstItem = menu.items[0]
+            if let action = firstItem.action {
+                _ = (firstItem.target as AnyObject?)?.perform(action, with: firstItem)
+            }
+            let browseItem = menu.items[5]
+            if let action = browseItem.action {
+                _ = (browseItem.target as AnyObject?)?.perform(action, with: browseItem)
+            }
+        }
+        XCTAssertEqual(selected, ["com.apple.Safari"])
+        XCTAssertEqual(browseCount, 1)
+    }
+
+    func testAppIdentityRowViewRendersInstalledAppAndFallsBackForUninstalledBundleID() {
+        _ = NSApplication.shared
+        let installedIcon = NSImage(size: NSSize(width: 32, height: 32))
+        let genericIcon = NSImage(size: NSSize(width: 32, height: 32))
+        let resolver = AppIdentityResolver(
+            urlForBundleID: { id in
+                id == "com.apple.Safari" ? URL(fileURLWithPath: "/Applications/Safari.app") : nil
+            },
+            displayNameForURL: { _ in "Safari" },
+            iconForFile: { _ in installedIcon },
+            genericAppIcon: { genericIcon }
+        )
+
+        let row = AppIdentityRowView()
+        row.configure(bundleID: "com.apple.Safari", resolver: resolver)
+        XCTAssertEqual(row.primaryTextForTesting, "Safari")
+        XCTAssertEqual(row.secondaryTextForTesting, "com.apple.Safari")
+        XCTAssertEqual(row.iconImageForTesting?.size, NSSize(width: 16, height: 16))
+        XCTAssertEqual(row.accessibilityLabel(), "Safari (com.apple.Safari)")
+
+        row.configure(bundleID: "com.uninstalled.LegacyApp", resolver: resolver)
+        XCTAssertEqual(row.primaryTextForTesting, "com.uninstalled.LegacyApp")
+        XCTAssertEqual(row.secondaryTextForTesting, "")
+        XCTAssertEqual(row.iconImageForTesting?.size, NSSize(width: 16, height: 16))
+        XCTAssertEqual(row.accessibilityLabel(), "com.uninstalled.LegacyApp")
     }
 }

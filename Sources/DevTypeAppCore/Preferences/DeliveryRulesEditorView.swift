@@ -13,10 +13,11 @@ extension PasteShortcut {
 }
 
 /// Native AppKit editor for global and per-app injection delivery policies
-/// (backend mode and optional custom paste chord).
+/// (backend mode, optional custom paste chord, post-paste actions, and per-app settle delay).
 final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewDelegate {
 
     private let policyStore: AppInjectionPolicyStore
+    private let timingStore: InjectTimingStore
     private let tracker: LastExternalAppTracker
     private let loc = LocalizationManager.shared
     private let announcement: (String) -> Void
@@ -26,12 +27,15 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
     let globalBackendPopup = DevTypeTheme.makePopUpButton()
     let globalShortcutRecorder: ShortcutRecorderView
     private(set) var globalResetShortcutButton: CapsuleButton!
+    let globalPostPasteActionsPopup = DevTypeTheme.makePopUpButton()
 
     let rulesTableView = NSTableView()
     let bundleIDField = NSTextField()
     let appBackendPopup = DevTypeTheme.makePopUpButton()
     let appShortcutRecorder: ShortcutRecorderView
     private(set) var appResetShortcutButton: CapsuleButton!
+    let appPostPasteActionsPopup = DevTypeTheme.makePopUpButton()
+    let appSettleDelayField = NSTextField()
     private(set) var quickActionButton: CapsuleButton!
     private(set) var chooseAppButton: CapsuleButton!
     private(set) var saveRuleButton: CapsuleButton!
@@ -62,12 +66,14 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
 
     init(
         policyStore: AppInjectionPolicyStore = .shared,
+        timingStore: InjectTimingStore = .shared,
         tracker: LastExternalAppTracker = .shared,
         excludedSelfBundleID: @escaping () -> String? = { Bundle.main.bundleIdentifier },
         announcement: @escaping (String) -> Void = DevTypeAccessibility.announce,
         feedbackSound: @escaping () -> Void = { NSSound.beep() }
     ) {
         self.policyStore = policyStore
+        self.timingStore = timingStore
         self.tracker = tracker
         self.excludedSelfBundleID = excludedSelfBundleID
         self.announcement = announcement
@@ -139,6 +145,7 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
         selectBackend(global.backend, in: globalBackendPopup)
         globalShortcutRecorder.setShortcut(global.pasteShortcut?.devTypeShortcut)
         globalResetShortcutButton.isEnabled = global.pasteShortcut != nil
+        selectGlobalPostPasteActionMode(global.postPasteActions ?? .disabled)
 
         rules = policyStore.allAppPolicies()
         rulesTableView.reloadData()
@@ -216,6 +223,27 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
         globalControlsRow.spacing = 8
         globalControlsRow.translatesAutoresizingMaskIntoConstraints = false
 
+        configurePostPasteActionsPopup(
+            globalPostPasteActionsPopup,
+            includeInheritDefault: false,
+            accessibilityLabel: loc.s("prefs.general.deliveryRules.globalPostPasteActions"),
+            accessibilityHelp: loc.s("prefs.general.deliveryRules.postPasteActions.help"),
+            action: #selector(globalPostPasteActionsChanged)
+        )
+        let globalPostPasteLabel = DevTypeTheme.makeLabel(
+            loc.s("prefs.general.deliveryRules.postPasteActions"),
+            style: .caption,
+            color: DevTypeTheme.textSecondary
+        )
+        let globalPostPasteRow = NSStackView(views: [
+            globalPostPasteLabel,
+            globalPostPasteActionsPopup
+        ])
+        globalPostPasteRow.orientation = .horizontal
+        globalPostPasteRow.alignment = .centerY
+        globalPostPasteRow.spacing = 8
+        globalPostPasteRow.translatesAutoresizingMaskIntoConstraints = false
+
         let unicodeHint = DevTypeTheme.makeLabel(
             loc.s("prefs.general.deliveryRules.unicodeHint"),
             style: .micro,
@@ -223,6 +251,14 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
             wrapping: true
         )
         unicodeHint.translatesAutoresizingMaskIntoConstraints = false
+
+        let postPasteHint = DevTypeTheme.makeLabel(
+            loc.s("prefs.general.deliveryRules.postPasteHint"),
+            style: .micro,
+            color: DevTypeTheme.textTertiary,
+            wrapping: true
+        )
+        postPasteHint.translatesAutoresizingMaskIntoConstraints = false
 
         let perAppSectionLabel = DevTypeTheme.makeLabel(
             loc.s("prefs.general.deliveryRules.perAppSection"),
@@ -337,6 +373,46 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
         appRuleControlsRow.spacing = 8
         appRuleControlsRow.translatesAutoresizingMaskIntoConstraints = false
 
+        configurePostPasteActionsPopup(
+            appPostPasteActionsPopup,
+            includeInheritDefault: true,
+            accessibilityLabel: loc.s("prefs.general.deliveryRules.appPostPasteActions"),
+            accessibilityHelp: loc.s("prefs.general.deliveryRules.postPasteActions.help"),
+            action: nil
+        )
+        selectAppPostPasteActionMode(nil)
+
+        let appPostPasteLabel = DevTypeTheme.makeLabel(
+            loc.s("prefs.general.deliveryRules.postPasteActions"),
+            style: .caption,
+            color: DevTypeTheme.textSecondary
+        )
+        let appSettleDelayLabel = DevTypeTheme.makeLabel(
+            loc.s("prefs.general.deliveryRules.settleDelay"),
+            style: .caption,
+            color: DevTypeTheme.textSecondary
+        )
+
+        appSettleDelayField.translatesAutoresizingMaskIntoConstraints = false
+        appSettleDelayField.placeholderString = loc.s("prefs.general.deliveryRules.settleDelayPlaceholder")
+        appSettleDelayField.dtBindFont(style: .footnote)
+        appSettleDelayField.setAccessibilityLabel(loc.s("prefs.general.deliveryRules.appSettleDelay"))
+        appSettleDelayField.setAccessibilityHelp(loc.s("prefs.general.deliveryRules.settleDelay.help"))
+        appSettleDelayField.target = self
+        appSettleDelayField.action = #selector(saveRuleTapped)
+        appSettleDelayField.widthAnchor.constraint(equalToConstant: 110).isActive = true
+
+        let appPostPasteRow = NSStackView(views: [
+            appPostPasteLabel,
+            appPostPasteActionsPopup,
+            appSettleDelayLabel,
+            appSettleDelayField
+        ])
+        appPostPasteRow.orientation = .horizontal
+        appPostPasteRow.alignment = .centerY
+        appPostPasteRow.spacing = 8
+        appPostPasteRow.translatesAutoresizingMaskIntoConstraints = false
+
         saveRuleButton = CapsuleButton(
             title: loc.s("prefs.general.deliveryRules.saveRule"),
             symbol: "plus",
@@ -377,11 +453,14 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
         let rootStack = NSStackView(views: [
             globalSectionLabel,
             globalControlsRow,
+            globalPostPasteRow,
             unicodeHint,
+            postPasteHint,
             perAppSectionLabel,
             tableContainer,
             appPickerRow,
             appRuleControlsRow,
+            appPostPasteRow,
             actionRow,
             feedbackBanner
         ])
@@ -397,6 +476,7 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
             rootStack.trailingAnchor.constraint(equalTo: trailingAnchor),
             rootStack.bottomAnchor.constraint(equalTo: bottomAnchor),
             unicodeHint.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
+            postPasteHint.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             tableContainer.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             appPickerRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             feedbackBanner.widthAnchor.constraint(equalTo: rootStack.widthAnchor)
@@ -444,6 +524,84 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
         }
     }
 
+    private func configurePostPasteActionsPopup(
+        _ popup: NSPopUpButton,
+        includeInheritDefault: Bool,
+        accessibilityLabel: String,
+        accessibilityHelp: String,
+        action: Selector?
+    ) {
+        popup.translatesAutoresizingMaskIntoConstraints = false
+        popup.removeAllItems()
+        if includeInheritDefault {
+            popup.addItem(withTitle: loc.s("prefs.general.deliveryRules.inheritPostPasteActions"))
+            popup.lastItem?.representedObject = nil
+        }
+        for mode in PostPasteActionMode.allCases {
+            popup.addItem(withTitle: postPasteActionTitle(for: mode))
+            popup.lastItem?.representedObject = mode.rawValue
+        }
+        popup.target = action == nil ? nil : self
+        popup.action = action
+        popup.setAccessibilityLabel(accessibilityLabel)
+        popup.setAccessibilityHelp(accessibilityHelp)
+    }
+
+    private func selectGlobalPostPasteActionMode(_ mode: PostPasteActionMode) {
+        for (index, item) in PostPasteActionMode.allCases.enumerated() where item == mode {
+            globalPostPasteActionsPopup.selectItem(at: index)
+            return
+        }
+    }
+
+    private func selectedGlobalPostPasteActionMode() -> PostPasteActionMode {
+        guard let raw = globalPostPasteActionsPopup.selectedItem?.representedObject as? String,
+              let mode = PostPasteActionMode(rawValue: raw) else {
+            return .disabled
+        }
+        return mode
+    }
+
+    private func selectAppPostPasteActionMode(_ mode: PostPasteActionMode?) {
+        guard let mode else {
+            appPostPasteActionsPopup.selectItem(at: 0)
+            return
+        }
+        for (index, item) in PostPasteActionMode.allCases.enumerated() where item == mode {
+            appPostPasteActionsPopup.selectItem(at: index + 1)
+            return
+        }
+    }
+
+    private func selectedAppPostPasteActionMode() -> PostPasteActionMode? {
+        guard let raw = appPostPasteActionsPopup.selectedItem?.representedObject as? String else {
+            return nil
+        }
+        return PostPasteActionMode(rawValue: raw)
+    }
+
+    private func postPasteActionTitle(for mode: PostPasteActionMode) -> String {
+        switch mode {
+        case .disabled: return loc.s("prefs.general.deliveryRules.postPasteActions.disabled")
+        case .cursorOnly: return loc.s("prefs.general.deliveryRules.postPasteActions.cursorOnly")
+        case .cursorAndTrailingKeys: return loc.s("prefs.general.deliveryRules.postPasteActions.cursorAndTrailingKeys")
+        }
+    }
+
+    private func parseSettleDelayInput() -> (valid: Bool, seconds: TimeInterval?) {
+        let trimmed = appSettleDelayField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return (true, nil)
+        }
+        guard let milliseconds = Double(trimmed),
+              milliseconds.isFinite,
+              milliseconds > 0,
+              let clamped = InjectTiming.clampedOptionalPostPasteSettle(milliseconds / 1000.0) else {
+            return (false, nil)
+        }
+        return (true, clamped)
+    }
+
     private func applyDynamicLayerColors() {
         // swiftlint:disable no_raw_layer_cgcolor
         dtPerformWithEffectiveAppearance {
@@ -474,6 +632,13 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
     @objc private func globalBackendChanged() {
         var policy = policyStore.globalPolicy()
         policy.backend = selectedBackend(in: globalBackendPopup)
+        policyStore.setGlobalPolicy(policy)
+        reload()
+    }
+
+    @objc func globalPostPasteActionsChanged() {
+        var policy = policyStore.globalPolicy()
+        policy.postPasteActions = selectedGlobalPostPasteActionMode()
         policyStore.setGlobalPolicy(policy)
         reload()
     }
@@ -546,11 +711,19 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
             pasteShortcut = nil
         }
 
+        let settleParse = parseSettleDelayInput()
+        guard settleParse.valid else {
+            showFeedback(loc.s("prefs.general.deliveryRules.error.invalidSettleDelay"))
+            return
+        }
+
         let policy = AppInjectionPolicy(
             backend: selectedBackend(in: appBackendPopup),
-            pasteShortcut: pasteShortcut
+            pasteShortcut: pasteShortcut,
+            postPasteActions: selectedAppPostPasteActionMode()
         )
         policyStore.setPolicy(policy, for: canonical)
+        timingStore.setPostPasteSettleProfile(settleParse.seconds, forBundleID: canonical)
         DevTypeLog.app.info(
             "[Prefs] saved delivery rule for \(DevTypeLog.boundedPublicIdentifier(canonical, label: "bundleID"), privacy: .public)"
         )
@@ -559,6 +732,8 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
         selectBackend(.auto, in: appBackendPopup)
         appShortcutRecorder.setShortcut(nil)
         appResetShortcutButton.isEnabled = false
+        selectAppPostPasteActionMode(nil)
+        appSettleDelayField.stringValue = ""
         reload()
     }
 
@@ -567,6 +742,7 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
         guard row >= 0, row < rules.count else { return }
         let bundleID = rules[row].bundleID
         policyStore.removePolicy(for: bundleID)
+        timingStore.setPostPasteSettleProfile(nil, forBundleID: bundleID)
         clearFeedback()
         reload()
     }
@@ -582,7 +758,18 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
         let entry = rules[row]
         let shortcutLabel = entry.policy.pasteShortcut?.devTypeShortcut.displayString
             ?? loc.s("prefs.general.deliveryRules.defaultShortcutLabel")
-        let summary = "\(entry.bundleID) — \(backendTitle(for: entry.policy.backend)) · \(shortcutLabel)"
+        var parts = [
+            backendTitle(for: entry.policy.backend),
+            shortcutLabel
+        ]
+        if let postPasteActions = entry.policy.postPasteActions {
+            parts.append(postPasteActionTitle(for: postPasteActions))
+        }
+        if let settleSeconds = timingStore.persistedPostPasteSettleProfile(forBundleID: entry.bundleID) {
+            let settleMs = Int((settleSeconds * 1000).rounded())
+            parts.append(loc.s("prefs.general.deliveryRules.settleDelayValue", settleMs))
+        }
+        let summary = "\(entry.bundleID) — \(parts.joined(separator: " · "))"
 
         let identifier = NSUserInterfaceItemIdentifier("deliveryRuleRow")
         let label: NSTextField
@@ -616,6 +803,12 @@ final class DeliveryRulesEditorView: NSView, NSTableViewDataSource, NSTableViewD
         selectBackend(entry.policy.backend, in: appBackendPopup)
         appShortcutRecorder.setShortcut(entry.policy.pasteShortcut?.devTypeShortcut)
         appResetShortcutButton.isEnabled = entry.policy.pasteShortcut != nil
+        selectAppPostPasteActionMode(entry.policy.postPasteActions)
+        if let settleSeconds = timingStore.persistedPostPasteSettleProfile(forBundleID: entry.bundleID) {
+            appSettleDelayField.stringValue = "\(Int((settleSeconds * 1000).rounded()))"
+        } else {
+            appSettleDelayField.stringValue = ""
+        }
         clearFeedback()
     }
 }

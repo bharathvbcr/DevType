@@ -1037,20 +1037,33 @@ final class PermissionOnboardingUXTests: XCTestCase {
         let controller = PermissionOnboardingController(
             permissionSnapshotProvider: { snapshot },
             isTapRunningProvider: { false },
+            openSettingsHandler: { _ in },
             onFinished: { _ in }
         )
         let window = NSWindow(contentViewController: controller)
         window.styleMask = [.titled, .closable, .miniaturizable]
 
-        // Dismissed mid-wizard after navigating Back: the step and the Back pause are stale state.
+        // Dismissed mid-wizard after navigating Back and attempting both permission requests:
+        // the step, attempt flags, and Back pause are stale state.
+        controller.setStepForTesting(.inputMonitoring)
+        controller.secondaryButtonForTesting?.performClick(nil)
+        XCTAssertTrue(controller.didAttemptInputMonitoringRequestForTesting)
+        XCTAssertFalse(controller.limitedModeBannerForTesting.isHidden)
         controller.setStepForTesting(.accessibilityAndPost)
+        controller.setDidAttemptAccessibilityRequestForTesting(true)
         controller.backButtonForTesting?.performClick(nil)
         XCTAssertEqual(controller.currentStepForTesting, .inputMonitoring)
         XCTAssertTrue(controller.isAutoAdvancePausedForTesting)
+        XCTAssertTrue(controller.didAttemptAccessibilityRequestForTesting)
 
         controller.prepareForPresentation()
         XCTAssertEqual(controller.currentStepForTesting, .welcome)
         XCTAssertFalse(controller.isAutoAdvancePausedForTesting)
+        XCTAssertFalse(controller.didAttemptInputMonitoringRequestForTesting)
+        XCTAssertFalse(controller.didAttemptAccessibilityRequestForTesting)
+        controller.setStepForTesting(.inputMonitoring)
+        XCTAssertTrue(controller.limitedModeBannerForTesting.isHidden)
+        XCTAssertTrue(controller.limitedModeActionButtonForTesting.isHidden)
 
         // Re-opened after everything was granted elsewhere: start on Done, not the old step.
         controller.setStepForTesting(.inputMonitoring)
@@ -1107,15 +1120,27 @@ final class PermissionOnboardingUXTests: XCTestCase {
         window.styleMask = [.titled, .closable, .miniaturizable]
         window.setContentSize(NSSize(width: 620, height: 640))
 
-        // Step 2: Open Settings records Input Monitoring attempt and reveals Continue without Listening.
+        // Step 2: Open Settings records Input Monitoring attempt, keeps Request primary,
+        // and reveals Continue without Listening inside the secondary banner.
         controller.setStepForTesting(.inputMonitoring)
         XCTAssertFalse(controller.didAttemptInputMonitoringRequestForTesting)
         XCTAssertEqual(controller.primaryButtonForTesting?.title, loc.s("onboarding.request"))
+        XCTAssertTrue(controller.limitedModeBannerForTesting.isHidden)
+        XCTAssertTrue(controller.limitedModeActionButtonForTesting.isHidden)
 
         controller.secondaryButtonForTesting?.performClick(nil)
         XCTAssertEqual(openedKinds, [.inputMonitoring])
         XCTAssertTrue(controller.didAttemptInputMonitoringRequestForTesting)
-        XCTAssertEqual(controller.primaryButtonForTesting?.title, loc.s("onboarding.continueWithoutListen"))
+        XCTAssertEqual(controller.primaryButtonForTesting?.title, loc.s("onboarding.request"))
+        XCTAssertFalse(controller.limitedModeBannerForTesting.isHidden)
+        XCTAssertEqual(controller.limitedModeTextForTesting, loc.s("onboarding.im.blocked"))
+        XCTAssertFalse(controller.limitedModeActionButtonForTesting.isHidden)
+        XCTAssertTrue(controller.limitedModeActionButtonForTesting.isEnabled)
+        XCTAssertEqual(
+            controller.limitedModeActionButtonForTesting.title,
+            loc.s("onboarding.continueWithoutListen")
+        )
+        XCTAssertTrue(controller.limitedModeActionButtonForTesting.keyEquivalent.isEmpty)
 
         // Step 3: Open Settings records Accessibility attempt and reveals Limited Mode banner/button.
         controller.setStepForTesting(.accessibilityAndPost)
@@ -1173,6 +1198,8 @@ final class PermissionOnboardingUXTests: XCTestCase {
         XCTAssertEqual(attemptedURLs.count, 2)
         XCTAssertFalse(controller.didAttemptInputMonitoringRequestForTesting)
         XCTAssertEqual(controller.primaryButtonForTesting?.title, loc.s("onboarding.request"))
+        XCTAssertTrue(controller.limitedModeBannerForTesting.isHidden)
+        XCTAssertTrue(controller.limitedModeActionButtonForTesting.isHidden)
 
         controller.setStepForTesting(.accessibilityAndPost)
         controller.secondaryButtonForTesting?.performClick(nil)
@@ -1180,6 +1207,90 @@ final class PermissionOnboardingUXTests: XCTestCase {
         XCTAssertFalse(controller.didAttemptAccessibilityRequestForTesting)
         XCTAssertTrue(controller.limitedModeBannerForTesting.isHidden)
         XCTAssertTrue(controller.limitedModeActionButtonForTesting.isHidden)
+    }
+
+    func testStep2PrimaryStaysRequestAndBannerAdvancesWithoutListening() throws {
+        _ = NSApplication.shared
+        LocalizationManager.shared.language = .en
+        let loc = LocalizationManager.shared
+        let denied = PermissionSnapshot(canListenTap: false, canUseAX: false, canPostEvents: false)
+        var requestedKinds: [PermissionKind] = []
+
+        let companion = PermissionDragCompanionController(
+            probe: { denied },
+            isPackagedProvider: { true },
+            bundleURLProvider: { URL(fileURLWithPath: "/Applications/DevType.app") },
+            revealInFinder: { _ in },
+            pollInterval: 0,
+            autoDismissDelay: 0
+        )
+        let controller = PermissionOnboardingController(
+            permissionSnapshotProvider: { denied },
+            isTapRunningProvider: { false },
+            settingsDeepLinker: SettingsDeepLinker(openURL: { _ in true }),
+            requestPermissionHandler: { requestedKinds.append($0) },
+            dragCompanion: companion,
+            workspaceNotificationCenter: NotificationCenter(),
+            requestSettleInterval: 0.02,
+            onFinished: { _ in }
+        )
+        let window = NSWindow(contentViewController: controller)
+        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.setContentSize(NSSize(width: 620, height: 640))
+        defer { controller.viewDidDisappear() }
+
+        controller.setStepForTesting(.inputMonitoring)
+        let primaryButton = try XCTUnwrap(controller.primaryButtonForTesting)
+        let secondaryButton = try XCTUnwrap(controller.secondaryButtonForTesting)
+        let bypassButton = controller.limitedModeActionButtonForTesting
+
+        XCTAssertEqual(primaryButton.title, loc.s("onboarding.request"))
+        XCTAssertEqual(primaryButton.keyEquivalent, "\r")
+        XCTAssertTrue(bypassButton.keyEquivalent.isEmpty)
+        XCTAssertTrue(controller.limitedModeBannerForTesting.isHidden)
+
+        // Clicking Open Settings reveals the transient hint and the secondary bypass banner
+        // while keeping Request primary.
+        secondaryButton.performClick(nil)
+        XCTAssertTrue(controller.didAttemptInputMonitoringRequestForTesting)
+        XCTAssertEqual(primaryButton.title, loc.s("onboarding.request"))
+        XCTAssertFalse(controller.limitedModeBannerForTesting.isHidden)
+        XCTAssertEqual(controller.limitedModeTextForTesting, loc.s("onboarding.im.blocked"))
+        XCTAssertFalse(bypassButton.isHidden)
+        XCTAssertEqual(bypassButton.title, loc.s("onboarding.continueWithoutListen"))
+        XCTAssertTrue(bypassButton.keyEquivalent.isEmpty)
+        XCTAssertTrue(controller.statusLabelTextForTesting.contains(loc.s("onboarding.hint.imThenAX")))
+
+        // Clicking Request (or pressing Return) after an earlier attempt still invokes
+        // requestInputMonitoring() and hides the bypass banner while requestInFlight is true.
+        primaryButton.performClick(nil)
+        XCTAssertEqual(requestedKinds, [.inputMonitoring])
+        XCTAssertEqual(controller.currentStepForTesting, .inputMonitoring)
+        XCTAssertTrue(controller.requestInFlightForTesting)
+        XCTAssertTrue(controller.limitedModeBannerForTesting.isHidden)
+        XCTAssertTrue(bypassButton.isHidden)
+
+        // Once the request settles, the bypass banner returns with the still-missing hint.
+        let settleExpectation = expectation(description: "Input Monitoring request settles")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+            settleExpectation.fulfill()
+        }
+        wait(for: [settleExpectation], timeout: 1.0)
+        XCTAssertFalse(controller.requestInFlightForTesting)
+        XCTAssertFalse(controller.limitedModeBannerForTesting.isHidden)
+        XCTAssertFalse(bypassButton.isHidden)
+        XCTAssertTrue(controller.statusLabelTextForTesting.contains(loc.s("onboarding.im.stillMissing")))
+
+        // Clicking Continue without Listening advances to Step 3 and clears transientHint + drag companion.
+        bypassButton.performClick(nil)
+        XCTAssertEqual(controller.currentStepForTesting, .accessibilityAndPost)
+        XCTAssertFalse(controller.statusLabelTextForTesting.contains(loc.s("onboarding.im.stillMissing")))
+        XCTAssertFalse(controller.isObservingSystemSettingsActivationForTesting)
+        XCTAssertFalse(companion.isVisible)
+        XCTAssertTrue(controller.limitedModeBannerForTesting.isHidden)
+        guard case .idle = controller.presentationCoordinatorForTesting.state else {
+            return XCTFail("bypassing Input Monitoring must reset the shared presentation coordinator to idle")
+        }
     }
 
     func testFinishingOnboardingPersistsAcceptedPosture() throws {

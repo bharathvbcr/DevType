@@ -38,6 +38,7 @@ final class PreferencesViewController: NSViewController {
     // is built only when its tab is first selected.
     private let general: GeneralPreferencesViewController
     private let snippets: SnippetsPreferencesViewController
+    var snippetsPaneForTesting: SnippetsPreferencesViewController { snippets }
     private let stats = StatsPreferencesViewController()
     private let hotkeys = HotkeysPreferencesViewController()
     private let voice: VoicePreferencesViewController
@@ -52,13 +53,17 @@ final class PreferencesViewController: NSViewController {
         restorationState: PreferencesLocalizationState? = nil,
         onLocalizationBlockingOperationDidEnd: (() -> Void)? = nil,
         speechSynthesizer: SpeechSynthesizing = VoiceSpeechController.shared.makePreviewSynthesizer(),
-        operationCenter: AsyncOperationCenter = .shared
+        operationCenter: AsyncOperationCenter = .shared,
+        vaultCoordinator: SecretVaultOperationCoordinator = .shared
     ) {
         self.operationCenter = operationCenter
         self.notifyBlockingOperationEnded = onLocalizationBlockingOperationDidEnd
         self.restorationState = restorationState
         self.general = GeneralPreferencesViewController(operationCenter: operationCenter)
-        self.snippets = SnippetsPreferencesViewController(operationCenter: operationCenter)
+        self.snippets = SnippetsPreferencesViewController(
+            operationCenter: operationCenter,
+            vaultCoordinator: vaultCoordinator
+        )
         self.voice = VoicePreferencesViewController(
             operationCenter: operationCenter,
             onLocalizationBlockingOperationDidEnd: onLocalizationBlockingOperationDidEnd,

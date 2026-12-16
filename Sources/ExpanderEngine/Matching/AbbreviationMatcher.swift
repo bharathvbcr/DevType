@@ -89,6 +89,8 @@ public struct AbbreviationMatcher {
     private let hasCustomDelimiterSets: Bool
     /// Precompiled prefix-indexed matcher for structured parameterized triggers.
     public let parameterizedMatcher: ParameterizedTriggerMatcher
+    /// Precompiled `LinearRegex` window-title and exec-path scope rules keyed by snippet ID.
+    private let compiledScopeRules: [UUID: CompiledScopeRules]
 
     private struct CompiledRegexEntry {
         let snippet: SnippetModel
@@ -168,7 +170,12 @@ public struct AbbreviationMatcher {
         )
     }
 
-    public init(snippets: [SnippetModel], parameterizedMatcher: ParameterizedTriggerMatcher? = nil) {
+    public init(
+        snippets: [SnippetModel],
+        parameterizedMatcher: ParameterizedTriggerMatcher? = nil,
+        compiledScopeRules: [UUID: CompiledScopeRules]? = nil
+    ) {
+        let resolvedScopeRules = compiledScopeRules ?? CompiledScopeRules.buildTable(for: snippets)
         var exact: [String: SnippetModel] = [:]
         var insensitive: [String: SnippetModel] = [:]
         var exactVariants: [String: [SnippetModel]] = [:]
@@ -257,10 +264,14 @@ public struct AbbreviationMatcher {
         self.boundaryLengthsByFinalCharacter = indices.boundary
         self.compiledDelimiterSets = compiledDelimiters
         self.hasCustomDelimiterSets = hasCustomDelimiters
+        self.compiledScopeRules = resolvedScopeRules
         self.compiledRegexEntries = regexEntries
         self.regexTriggersOverBudget = overBudgetRegex
         self.uncompilableRegexTriggers = uncompilableRegex
-        self.parameterizedMatcher = parameterizedMatcher ?? ParameterizedTriggerMatcher(snippets: snippets)
+        self.parameterizedMatcher = parameterizedMatcher ?? ParameterizedTriggerMatcher(
+            snippets: snippets,
+            compiledScopeRules: resolvedScopeRules
+        )
     }
 
     public init(maxLength: Int, exact: [String: SnippetModel], insensitive: [String: SnippetModel]) {
@@ -326,6 +337,9 @@ public struct AbbreviationMatcher {
         self.boundaryLengthsByFinalCharacter = indices.boundary
         self.compiledDelimiterSets = compiledDelimiters
         self.hasCustomDelimiterSets = hasCustomDelimiters
+        self.compiledScopeRules = CompiledScopeRules.buildTable(
+            for: Array(exact.values) + Array(insensitive.values)
+        )
         self.compiledRegexEntries = []
         self.regexTriggersOverBudget = []
         self.uncompilableRegexTriggers = []
@@ -368,19 +382,21 @@ public struct AbbreviationMatcher {
     /// the ones that do.
     private func lookupAppScoped(_ key: String, scopeContext: ScopeMatchContext) -> SnippetModel? {
         if let variants = exactVariants[key] {
-            if let hit = variants.first(where: { $0.appliesTo(context: scopeContext) }) {
+            if let hit = variants.first(where: { $0.appliesTo(context: scopeContext, compiledScope: compiledScopeRules[$0.id]) }) {
                 return hit
             }
-        } else if let snippet = exact[key], snippet.appliesTo(context: scopeContext) {
+        } else if let snippet = exact[key],
+                  snippet.appliesTo(context: scopeContext, compiledScope: compiledScopeRules[snippet.id]) {
             return snippet
         }
 
         let lowered = key.lowercased()
         if let variants = insensitiveVariants[lowered] {
-            if let hit = variants.first(where: { $0.appliesTo(context: scopeContext) }) {
+            if let hit = variants.first(where: { $0.appliesTo(context: scopeContext, compiledScope: compiledScopeRules[$0.id]) }) {
                 return hit
             }
-        } else if let snippet = insensitive[lowered], snippet.appliesTo(context: scopeContext) {
+        } else if let snippet = insensitive[lowered],
+                  snippet.appliesTo(context: scopeContext, compiledScope: compiledScopeRules[snippet.id]) {
             return snippet
         }
         return nil
@@ -552,7 +568,7 @@ public struct AbbreviationMatcher {
     private func matchRegex(characters chars: [Character], scopeContext: ScopeMatchContext) -> AbbreviationMatch? {
         let n = chars.count
         for entry in compiledRegexEntries {
-            guard entry.snippet.appliesTo(context: scopeContext) else { continue }
+            guard entry.snippet.appliesTo(context: scopeContext, compiledScope: compiledScopeRules[entry.snippet.id]) else { continue }
             let needsURLVerification = entry.snippet.requiresDeferredURLVerification(for: scopeContext)
             if entry.delimiterMode == .immediate {
                 if let hit = entry.regex.matchSuffix(in: chars, endIndex: n) {

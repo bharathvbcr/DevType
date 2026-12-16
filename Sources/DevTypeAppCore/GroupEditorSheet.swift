@@ -11,11 +11,17 @@ struct GroupDraft: Equatable {
     var symbol: String
     var colorHex: String
     var enabled: Bool
+    /// Whether snippets in this group appear in Inline Search (Quick Search).
+    var includeInQuickSearch: Bool = true
     /// §4.4 at group level. Applies to every snippet in the group, composed with each
     /// snippet's own scope — see `SnippetStore.expandableSnippets`.
     var scope: SnippetAppScope = .unscoped
     /// Group-level default expansion policy inherited by snippets without an explicit override.
     var expansionPolicy: ExpansionPolicy?
+    /// Dynamic trigger prefix inherited by snippets in this group and its descendant subgroups.
+    var triggerPrefix: String = ""
+    /// Dynamic trigger suffix inherited by snippets in this group and its descendant subgroups.
+    var triggerSuffix: String = ""
 }
 
 /// Glass sheet for creating / editing a snippet group: name, SF-symbol icon,
@@ -31,8 +37,10 @@ enum GroupEditorSheet {
     static func present(
         from hostWindow: NSWindow?,
         existing: SnippetGroup?,
+        inheritedAffixes: (prefix: String, suffix: String) = ("", ""),
         loc: LocalizationManager = .shared,
         validate: @escaping (_ name: String) -> String?,
+        validateDraft: ((_ draft: GroupDraft) -> String?)? = nil,
         completion: @escaping (GroupDraft?) -> Void
     ) {
         // Same single-instance contract as MacroPalettePanel.present: a second
@@ -51,8 +59,10 @@ enum GroupEditorSheet {
 
         let controller = GroupEditorController(
             existing: existing,
+            inheritedAffixes: inheritedAffixes,
             loc: loc,
             validate: validate,
+            validateDraft: validateDraft,
             onFinish: { result in
                 if let result {
                     presenter.dismiss {
@@ -413,7 +423,7 @@ final class ColorSwatchButton: NSButton, ThemeReactive, AccessibleRadioChoiceCon
 
 // MARK: - Controller
 
-final class GroupEditorController: NSViewController, ModalSheetDirtyStateChecking {
+final class GroupEditorController: NSViewController, NSTextFieldDelegate, ModalSheetDirtyStateChecking {
     private static let iconChoices: [String] = [
         "folder.fill", "tag.fill", "star.fill", "bolt.fill", "envelope.fill",
         "terminal.fill", "curlybraces", "doc.text.fill", "link", "person.fill",
@@ -421,13 +431,24 @@ final class GroupEditorController: NSViewController, ModalSheetDirtyStateCheckin
     ]
 
     private let existing: SnippetGroup?
+    private let inheritedAffixes: (prefix: String, suffix: String)
     private let loc: LocalizationManager
     private let validate: (String) -> String?
+    private let validateDraft: ((GroupDraft) -> String?)?
     private let onFinish: (GroupDraft?) -> Void
     let announcementCoordinator: VoiceOverAnnouncementCoordinator
 
     private let nameField = GlassTextField()
+    private let prefixField = GlassTextField()
+    private let suffixField = GlassTextField()
+    private let inheritedAffixesLabel = DevTypeTheme.makeLabel(
+        "",
+        style: .micro, weight: .medium,
+        color: DevTypeTheme.textSecondary,
+        wrapping: true
+    )
     private let enabledSwitch = NSSwitch()
+    private let quickSearchSwitch = NSSwitch()
     private let errorLabel = DevTypeTheme.makeLabel("", style: .caption2, weight: .medium, color: DevTypeTheme.accentBright, wrapping: true)
     private lazy var validationFeedback = InlineValidationFeedback(
         label: errorLabel,
@@ -461,15 +482,19 @@ final class GroupEditorController: NSViewController, ModalSheetDirtyStateCheckin
 
     init(
         existing: SnippetGroup?,
+        inheritedAffixes: (prefix: String, suffix: String) = ("", ""),
         loc: LocalizationManager,
         announcementCoordinator: VoiceOverAnnouncementCoordinator = VoiceOverAnnouncementCoordinator(),
         validate: @escaping (String) -> String?,
+        validateDraft: ((GroupDraft) -> String?)? = nil,
         onFinish: @escaping (GroupDraft?) -> Void
     ) {
         self.existing = existing
+        self.inheritedAffixes = inheritedAffixes
         self.loc = loc
         self.announcementCoordinator = announcementCoordinator
         self.validate = validate
+        self.validateDraft = validateDraft
         self.onFinish = onFinish
         self.selectedSymbol = existing?.symbol ?? Self.iconChoices[0]
         self.selectedColorHex = existing?.colorHex ?? ""
@@ -628,6 +653,25 @@ final class GroupEditorController: NSViewController, ModalSheetDirtyStateCheckin
         toggleRow.translatesAutoresizingMaskIntoConstraints = false
         body.addSubview(toggleRow)
 
+        // Include in Inline Search toggle
+        quickSearchSwitch.state = (existing?.includeInQuickSearch ?? true) ? .on : .off
+        quickSearchSwitch.controlSize = .small
+        quickSearchSwitch.translatesAutoresizingMaskIntoConstraints = false
+        quickSearchSwitch.setAccessibilityLabel(loc.s("ax.groupeditor.includeInQuickSearch"))
+        let quickSearchLabel = DevTypeTheme.makeLabel(
+            loc.s("groupeditor.includeInQuickSearch"),
+            style: .caption, weight: .medium,
+            color: DevTypeTheme.textPrimary
+        )
+        quickSearchLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        let quickSearchRow = NSStackView(views: [quickSearchSwitch, quickSearchLabel])
+        quickSearchRow.orientation = .horizontal
+        quickSearchRow.alignment = .centerY
+        quickSearchRow.spacing = 7
+        quickSearchRow.translatesAutoresizingMaskIntoConstraints = false
+        body.addSubview(quickSearchRow)
+
         // Expansion policy section
         let policyHairline = DevTypeTheme.makeHairline()
         body.addSubview(policyHairline)
@@ -702,6 +746,62 @@ final class GroupEditorController: NSViewController, ModalSheetDirtyStateCheckin
         }
         refreshExpansionPolicyControls()
 
+        // Trigger affixes section
+        let affixesHairline = DevTypeTheme.makeHairline()
+        body.addSubview(affixesHairline)
+
+        let prefixCaption = caption(loc.s("groupeditor.triggerPrefix"))
+        prefixField.setTextStyle(.footnote, weight: .medium, family: .monospaced)
+        prefixField.setThemedPlaceholder(
+            loc.s("groupeditor.triggerPrefix.placeholder"),
+            style: .caption,
+            weight: .regular
+        )
+        prefixField.stringValue = existing?.triggerPrefix ?? ""
+        prefixField.delegate = self
+        prefixField.setAccessibilityLabel(loc.s("ax.groupeditor.triggerPrefix"))
+        prefixField.identifier = NSUserInterfaceItemIdentifier("groupeditor.triggerPrefixField")
+
+        let suffixCaption = caption(loc.s("groupeditor.triggerSuffix"))
+        suffixField.setTextStyle(.footnote, weight: .medium, family: .monospaced)
+        suffixField.setThemedPlaceholder(
+            loc.s("groupeditor.triggerSuffix.placeholder"),
+            style: .caption,
+            weight: .regular
+        )
+        suffixField.stringValue = existing?.triggerSuffix ?? ""
+        suffixField.delegate = self
+        suffixField.setAccessibilityLabel(loc.s("ax.groupeditor.triggerSuffix"))
+        suffixField.identifier = NSUserInterfaceItemIdentifier("groupeditor.triggerSuffixField")
+
+        let prefixColumn = NSStackView(views: [prefixCaption, prefixField])
+        prefixColumn.orientation = .vertical
+        prefixColumn.alignment = .leading
+        prefixColumn.spacing = 4
+        prefixColumn.translatesAutoresizingMaskIntoConstraints = false
+
+        let suffixColumn = NSStackView(views: [suffixCaption, suffixField])
+        suffixColumn.orientation = .vertical
+        suffixColumn.alignment = .leading
+        suffixColumn.spacing = 4
+        suffixColumn.translatesAutoresizingMaskIntoConstraints = false
+
+        let affixFieldsRow = NSStackView(views: [prefixColumn, suffixColumn])
+        affixFieldsRow.orientation = .horizontal
+        affixFieldsRow.distribution = .fillEqually
+        affixFieldsRow.spacing = 10
+        affixFieldsRow.translatesAutoresizingMaskIntoConstraints = false
+        body.addSubview(affixFieldsRow)
+
+        inheritedAffixesLabel.translatesAutoresizingMaskIntoConstraints = false
+        inheritedAffixesLabel.maximumNumberOfLines = 2
+        inheritedAffixesLabel.lineBreakMode = .byWordWrapping
+        inheritedAffixesLabel.preferredMaxLayoutWidth = GroupEditorSheet.panelSize.width - 40
+        inheritedAffixesLabel.setAccessibilityRole(NSAccessibility.Role.staticText)
+        inheritedAffixesLabel.identifier = NSUserInterfaceItemIdentifier("groupeditor.inheritedAffixesLabel")
+        body.addSubview(inheritedAffixesLabel)
+        refreshAffixPreview()
+
         // Inline error
         errorLabel.translatesAutoresizingMaskIntoConstraints = false
         errorLabel.isHidden = true
@@ -772,7 +872,11 @@ final class GroupEditorController: NSViewController, ModalSheetDirtyStateCheckin
             toggleRow.leadingAnchor.constraint(equalTo: nameField.leadingAnchor, constant: 2),
             toggleRow.trailingAnchor.constraint(equalTo: nameField.trailingAnchor),
 
-            policyHairline.topAnchor.constraint(equalTo: toggleRow.bottomAnchor, constant: 12),
+            quickSearchRow.topAnchor.constraint(equalTo: toggleRow.bottomAnchor, constant: 10),
+            quickSearchRow.leadingAnchor.constraint(equalTo: nameField.leadingAnchor, constant: 2),
+            quickSearchRow.trailingAnchor.constraint(lessThanOrEqualTo: nameField.trailingAnchor),
+
+            policyHairline.topAnchor.constraint(equalTo: quickSearchRow.bottomAnchor, constant: 12),
             policyHairline.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 20),
             policyHairline.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -20),
 
@@ -793,7 +897,21 @@ final class GroupEditorController: NSViewController, ModalSheetDirtyStateCheckin
             delimiterDetailsStack.trailingAnchor.constraint(equalTo: nameField.trailingAnchor),
             customDelimitersField.widthAnchor.constraint(equalTo: delimiterDetailsStack.widthAnchor),
 
-            errorLabel.topAnchor.constraint(equalTo: delimiterDetailsStack.bottomAnchor, constant: 8),
+            affixesHairline.topAnchor.constraint(equalTo: delimiterDetailsStack.bottomAnchor, constant: 12),
+            affixesHairline.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 20),
+            affixesHairline.trailingAnchor.constraint(equalTo: body.trailingAnchor, constant: -20),
+
+            affixFieldsRow.topAnchor.constraint(equalTo: affixesHairline.bottomAnchor, constant: 10),
+            affixFieldsRow.leadingAnchor.constraint(equalTo: nameField.leadingAnchor),
+            affixFieldsRow.trailingAnchor.constraint(equalTo: nameField.trailingAnchor),
+            prefixField.widthAnchor.constraint(equalTo: prefixColumn.widthAnchor),
+            suffixField.widthAnchor.constraint(equalTo: suffixColumn.widthAnchor),
+
+            inheritedAffixesLabel.topAnchor.constraint(equalTo: affixFieldsRow.bottomAnchor, constant: 6),
+            inheritedAffixesLabel.leadingAnchor.constraint(equalTo: nameField.leadingAnchor),
+            inheritedAffixesLabel.trailingAnchor.constraint(equalTo: nameField.trailingAnchor),
+
+            errorLabel.topAnchor.constraint(equalTo: inheritedAffixesLabel.bottomAnchor, constant: 8),
             errorLabel.leadingAnchor.constraint(equalTo: nameField.leadingAnchor),
             errorLabel.trailingAnchor.constraint(equalTo: nameField.trailingAnchor),
             errorLabel.bottomAnchor.constraint(equalTo: body.bottomAnchor, constant: -12),
@@ -821,8 +939,9 @@ final class GroupEditorController: NSViewController, ModalSheetDirtyStateCheckin
         guard let cancelButton, let saveButton else { return [] }
         let iconSection: [NSView] = iconButtons + [symbolField]
         let colorSection: [NSView] = swatchButtons + [colorWell]
-        let toggleSection: [NSView] = [enabledSwitch, scopeButton].compactMap { $0 }
+        let toggleSection: [NSView] = [enabledSwitch, scopeButton, quickSearchSwitch].compactMap { $0 }
         let policySection: [NSView] = [expansionModeControl, delimiterSetControl, customDelimitersField]
+        let affixSection: [NSView] = [prefixField, suffixField]
         let footerSection: [NSView] = [cancelButton, saveButton]
         let targetWindow = window ?? (isViewLoaded ? view.window : nil)
         return keyViewLoopCoordinator.update(
@@ -832,6 +951,7 @@ final class GroupEditorController: NSViewController, ModalSheetDirtyStateCheckin
                 colorSection,
                 toggleSection,
                 policySection,
+                affixSection,
                 footerSection
             ],
             in: targetWindow,
@@ -950,6 +1070,39 @@ final class GroupEditorController: NSViewController, ModalSheetDirtyStateCheckin
         rebuildKeyViewLoop()
     }
 
+    func controlTextDidChange(_ obj: Notification) {
+        if let field = obj.object as? NSTextField,
+           field === prefixField || field === suffixField {
+            refreshAffixPreview()
+        }
+    }
+
+    private func refreshAffixPreview() {
+        let ownPrefix = prefixField.stringValue
+        let ownSuffix = suffixField.stringValue
+        let hasInherited = !inheritedAffixes.prefix.isEmpty || !inheritedAffixes.suffix.isEmpty
+        let composedPrefix = inheritedAffixes.prefix + ownPrefix
+        let composedSuffix = ownSuffix + inheritedAffixes.suffix
+        let sample = "\(composedPrefix)<trigger>\(composedSuffix)"
+
+        if hasInherited {
+            let inheritedDisplay = "\(inheritedAffixes.prefix)…\(inheritedAffixes.suffix)"
+            inheritedAffixesLabel.stringValue = loc.s(
+                "groupeditor.affixes.inheritedPreview",
+                inheritedDisplay,
+                sample
+            )
+            inheritedAffixesLabel.isHidden = false
+        } else if !ownPrefix.isEmpty || !ownSuffix.isEmpty {
+            inheritedAffixesLabel.stringValue = loc.s("groupeditor.affixes.effectivePreview", sample)
+            inheritedAffixesLabel.isHidden = false
+        } else {
+            inheritedAffixesLabel.stringValue = ""
+            inheritedAffixesLabel.isHidden = true
+        }
+        inheritedAffixesLabel.setAccessibilityValue(inheritedAffixesLabel.stringValue)
+    }
+
     var currentDraft: GroupDraft {
         let policy = Self.expansionPolicyToSave(
             selected: ExpansionPolicy(
@@ -964,8 +1117,11 @@ final class GroupEditorController: NSViewController, ModalSheetDirtyStateCheckin
             symbol: selectedSymbol,
             colorHex: selectedColorHex,
             enabled: enabledSwitch.state == .on,
+            includeInQuickSearch: quickSearchSwitch.state == .on,
             scope: groupScope,
-            expansionPolicy: policy
+            expansionPolicy: policy,
+            triggerPrefix: prefixField.stringValue,
+            triggerSuffix: suffixField.stringValue
         )
     }
 
@@ -998,14 +1154,22 @@ final class GroupEditorController: NSViewController, ModalSheetDirtyStateCheckin
             shown: shownExpansionPolicy,
             existing: existing?.expansionPolicy
         )
-        onFinish(GroupDraft(
+        let draft = GroupDraft(
             name: name,
             symbol: selectedSymbol,
             colorHex: selectedColorHex,
             enabled: enabledSwitch.state == .on,
+            includeInQuickSearch: quickSearchSwitch.state == .on,
             scope: groupScope,
-            expansionPolicy: policy
-        ))
+            expansionPolicy: policy,
+            triggerPrefix: prefixField.stringValue,
+            triggerSuffix: suffixField.stringValue
+        )
+        if let error = validateDraft?(draft) {
+            showError(error)
+            return
+        }
+        onFinish(draft)
     }
 
     /// A stored group policy overrides every inheriting snippet's legacy firing rule (for example,

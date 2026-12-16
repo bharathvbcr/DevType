@@ -9,7 +9,10 @@ extension AppDelegate {
             let viewController = SnippetManagerViewController()
             let window = NSWindow(contentViewController: viewController)
             window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-            window.setContentSize(NSSize(width: 920, height: 600))
+            let initialWidth = SnippetInspectorLayoutPolicy.defaultWindowWidth(
+                visibleScreenWidth: NSScreen.main?.visibleFrame.width
+            )
+            window.setContentSize(NSSize(width: initialWidth, height: 600))
             window.minSize = NSSize(width: 700, height: 460)
             // §6.1: window titles were hardcoded English.
             DevTypeTheme.styleWindow(window, title: loc.s("window.snippets"))
@@ -52,6 +55,10 @@ extension AppDelegate {
         guard snippetManagerRenderedLanguage != loc.language else { return }
         guard window.attachedSheet == nil,
               let current = window.contentViewController as? SnippetManagerViewController else {
+            return
+        }
+        if current.inspectorController.hasUnsavedChanges,
+           !current.flushPendingInspectorEditIfValid() {
             return
         }
 
