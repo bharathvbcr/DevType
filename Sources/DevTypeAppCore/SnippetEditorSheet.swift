@@ -351,9 +351,31 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
     /// In-flight suggestion. Cancelled on every keystroke and when the sheet closes, so a
     /// result for a body the user has since rewritten can never land.
     var suggestionTask: Task<Void, Never>?
+    typealias PreviewHTMLCompiler = @Sendable (String, [NSRange]) -> MarkdownRichTextCompiler.PreviewHTMLOutput
+    typealias PreviewPlainTextCompiler = @Sendable (String) -> String
+
     /// Pending debounced preview refresh scheduled while typing in `replacementView`.
     /// Cancelled whenever a newer edit arrives, an immediate refresh runs, or the sheet closes.
     var previewRefreshWorkItem: DispatchWorkItem?
+    /// Serial background queue for Markdown preview HTML and plain-text compilation so live typing
+    /// never blocks `@MainActor`.
+    let previewCompilationQueue = DispatchQueue(
+        label: "com.devtype.snippet-editor.markdown-preview",
+        qos: .userInitiated
+    )
+    /// In-flight or queued background Markdown preview compilation work item.
+    var previewCompilationWorkItem: DispatchWorkItem?
+    /// Monotonically increasing revision token invalidated on every edit, clear, mode switch, or close.
+    var previewRevision: UInt64 = 0
+    /// Injectable compilers so tests can verify off-main execution and stale-edit supersession.
+    var compilePreviewHTML: PreviewHTMLCompiler = { markdown, literalRanges in
+        MarkdownRichTextCompiler.compilePreviewHTML(markdown, literalRanges: literalRanges)
+    }
+    var compilePreviewPlainText: PreviewPlainTextCompiler = { markdown in
+        MarkdownRichTextCompiler.compilePlainText(markdown)
+    }
+    /// Optional observer invoked on `@MainActor` after a compiled Markdown preview revision is applied.
+    var onMarkdownPreviewApplied: ((UInt64) -> Void)?
     static let previewDebounceInterval: TimeInterval = 0.06
     /// The chips currently offering the suggestion, so a new suggestion can replace them
     /// without disturbing the permanent option chips they sit beside.
@@ -456,6 +478,7 @@ final class SnippetEditorController: AccessiblePanelController, NSTextViewDelega
         // request whose answer nothing will read from holding the adapter warm.
         suggestionTask?.cancel()
         previewRefreshWorkItem?.cancel()
+        previewCompilationWorkItem?.cancel()
         // Normally Cancel drains this before dismissal. This final best-effort pass covers app
         // teardown after a failed compensation without ever staging anything new.
         _ = resourceTransaction.cancel()

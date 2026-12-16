@@ -391,4 +391,203 @@ final class SnippetEditorMarkdownTests: XCTestCase {
         controller.previewRefreshWorkItem?.cancel()
         controller.previewRefreshWorkItem = nil
     }
+
+    private final class ThreadSafeBox<Value>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var storage: Value
+
+        init(_ value: Value) {
+            storage = value
+        }
+
+        var value: Value {
+            get {
+                lock.lock()
+                defer { lock.unlock() }
+                return storage
+            }
+            set {
+                lock.lock()
+                storage = newValue
+                lock.unlock()
+            }
+        }
+    }
+
+    func testRefreshPreviewCompilesHTMLOffMainThreadAndAppliesOnMainActor() throws {
+        let group = SnippetGroup(name: "General")
+        let controller = SnippetEditorController(
+            existing: nil,
+            draft: nil,
+            groups: [group],
+            currentGroupID: group.id,
+            loc: loc,
+            persist: { _, _ in .refused(.failed("test host")) },
+            onDismiss: {}
+        )
+        _ = controller.view
+        defer { controller.tearDownMarkdownPreview() }
+
+        controller.plainChip.isOn = false
+        controller.updateMarkdownBarVisibility()
+        controller.isMarkdownPreviewActive = true
+        controller.replacementView.string = "## Async **Preview**"
+
+        let compilerRanOnMainThread = ThreadSafeBox<Bool?>(nil)
+        var appliedOnMainThread: Bool?
+        let appliedExpectation = expectation(description: "async markdown preview applied on MainActor")
+
+        controller.compilePreviewHTML = { markdown, literalRanges in
+            compilerRanOnMainThread.value = Thread.isMainThread
+            return MarkdownRichTextCompiler.compilePreviewHTML(markdown, literalRanges: literalRanges)
+        }
+        controller.onMarkdownPreviewApplied = { _ in
+            appliedOnMainThread = Thread.isMainThread
+            appliedExpectation.fulfill()
+        }
+
+        controller.refreshPreview()
+        wait(for: [appliedExpectation], timeout: 5.0)
+
+        XCTAssertEqual(compilerRanOnMainThread.value, false, "compilePreviewHTML must execute off the main thread")
+        XCTAssertEqual(appliedOnMainThread, true, "markdownPreviewController.update and stage.updatePreview must run on @MainActor")
+        XCTAssertTrue(controller.markdownPreviewController.lastRenderedHTML.contains("<strong>Preview</strong>"))
+        XCTAssertEqual(controller.markdownPreviewController.lastRenderedPlainText, "Async Preview")
+        let stageAX = controller.stage.accessibilityValue() as? String ?? ""
+        XCTAssertTrue(stageAX.contains("Async Preview"), "Expected stage preview to reflect compiled text, got: \(stageAX)")
+    }
+
+    func testRapidSequentialEditsDiscardStaleBackgroundCompilationAndApplyFinalEditOnly() throws {
+        let group = SnippetGroup(name: "General")
+        let controller = SnippetEditorController(
+            existing: nil,
+            draft: nil,
+            groups: [group],
+            currentGroupID: group.id,
+            loc: loc,
+            persist: { _, _ in .refused(.failed("test host")) },
+            onDismiss: {}
+        )
+        _ = controller.view
+        defer { controller.tearDownMarkdownPreview() }
+
+        controller.plainChip.isOn = false
+        controller.updateMarkdownBarVisibility()
+        controller.isMarkdownPreviewActive = true
+
+        let firstStarted = DispatchSemaphore(value: 0)
+        let releaseFirst = DispatchSemaphore(value: 0)
+        let finalApplied = expectation(description: "final edit applied")
+        var appliedPlainTexts: [String] = []
+
+        controller.compilePreviewHTML = { markdown, literalRanges in
+            if markdown.contains("First Edit") {
+                firstStarted.signal()
+                _ = releaseFirst.wait(timeout: .now() + 5.0)
+            }
+            return MarkdownRichTextCompiler.compilePreviewHTML(markdown, literalRanges: literalRanges)
+        }
+        controller.onMarkdownPreviewApplied = { [weak controller] _ in
+            guard let controller else { return }
+            appliedPlainTexts.append(controller.markdownPreviewController.lastRenderedPlainText)
+            if controller.markdownPreviewController.lastRenderedPlainText == "Final Edit" {
+                finalApplied.fulfill()
+            }
+        }
+
+        controller.replacementView.string = "**First Edit**"
+        controller.refreshPreview()
+        XCTAssertEqual(
+            firstStarted.wait(timeout: .now() + 5.0),
+            .success,
+            "Expected first background compilation to start on worker queue"
+        )
+
+        // Queue rapid sequential edits while the first compilation is still in flight.
+        controller.replacementView.string = "**Second Edit**"
+        controller.refreshPreview()
+        controller.replacementView.string = "**Final Edit**"
+        controller.refreshPreview()
+
+        // Allow the stale first compilation to finish; its revision token is now invalid.
+        releaseFirst.signal()
+
+        wait(for: [finalApplied], timeout: 5.0)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+
+        XCTAssertEqual(appliedPlainTexts, ["Final Edit"], "Stale background results must be discarded")
+        XCTAssertEqual(controller.markdownPreviewController.lastRenderedPlainText, "Final Edit")
+        XCTAssertTrue(controller.markdownPreviewController.lastRenderedHTML.contains("<strong>Final Edit</strong>"))
+    }
+
+    func testClearingTextSwitchingAwayFromMarkdownAndClosingInvalidatePendingPreview() throws {
+        let group = SnippetGroup(name: "General")
+        let controller = SnippetEditorController(
+            existing: nil,
+            draft: nil,
+            groups: [group],
+            currentGroupID: group.id,
+            loc: loc,
+            persist: { _, _ in .refused(.failed("test host")) },
+            onDismiss: {}
+        )
+        _ = controller.view
+        defer { controller.tearDownMarkdownPreview() }
+
+        func verifyCancellation(
+            markdown: String,
+            action: () -> Void
+        ) {
+            controller.plainChip.isOn = false
+            controller.updateMarkdownBarVisibility()
+            controller.isMarkdownPreviewActive = true
+            controller.markdownPreviewController.clear()
+
+            let started = DispatchSemaphore(value: 0)
+            let release = DispatchSemaphore(value: 0)
+            var appliedCount = 0
+
+            controller.compilePreviewHTML = { text, literalRanges in
+                started.signal()
+                _ = release.wait(timeout: .now() + 5.0)
+                return MarkdownRichTextCompiler.compilePreviewHTML(text, literalRanges: literalRanges)
+            }
+            controller.onMarkdownPreviewApplied = { _ in
+                appliedCount += 1
+            }
+
+            controller.replacementView.string = markdown
+            controller.refreshPreview()
+            XCTAssertEqual(started.wait(timeout: .now() + 5.0), .success)
+
+            let revisionBefore = controller.previewRevision
+            action()
+            XCTAssertNotEqual(controller.previewRevision, revisionBefore, "Expected active revision token to be invalidated")
+
+            release.signal()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+
+            XCTAssertEqual(appliedCount, 0, "Invalidated background preview must never apply")
+            XCTAssertTrue(controller.markdownPreviewController.lastRenderedHTML.isEmpty)
+        }
+
+        // 1. Clearing text cancels pending compilation and invalidates the revision token.
+        verifyCancellation(markdown: "**Before Clear**") {
+            controller.replacementView.string = ""
+            controller.refreshPreview()
+        }
+
+        // 2. Switching away from Markdown mode cancels pending compilation and tears down preview.
+        verifyCancellation(markdown: "**Before Plain Mode**") {
+            controller.plainChip.isOn = true
+            controller.updateMarkdownBarVisibility()
+        }
+        XCTAssertNil(controller.markdownPreviewController.webView)
+
+        // 3. Closing / tearing down cancels pending compilation and releases WKWebView.
+        verifyCancellation(markdown: "**Before Close**") {
+            controller.tearDownMarkdownPreview()
+        }
+        XCTAssertNil(controller.markdownPreviewController.webView)
+    }
 }
