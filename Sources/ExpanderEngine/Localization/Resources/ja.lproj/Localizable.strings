@@ -44,6 +44,10 @@
 "updates.rollback.confirmMessage" = "保存済みのバージョン %@ のバックアップを復元して DevType を再起動します。";
 "updates.rollback.confirmButton" = "ロールバック";
 "updates.rollback.failedTitle" = "ロールバックに失敗しました";
+"updates.autoRollback.title" = "アップデートを自動的にロールバックしました";
+"updates.autoRollback.messageWithVersions" = "DevType %@ の起動が完了しなかったため、以前のバージョン（%@）を自動的に復元しました。このバージョンの自動通知は一時停止されています。";
+"updates.autoRollback.messageRestoredOnly" = "直前のアップデートの起動が完了しなかったため、DevType %@ を自動的に復元しました。";
+"updates.autoRollback.messageGeneric" = "直前のアップデートの起動が完了しなかったため、以前のバージョンの DevType を自動的に復元しました。";
 "updates.installedNotes.title" = "DevType %@ の新機能";
 "updates.installedNotes.message" = "インストール済みの DevType %@ ビルドに同梱されているリリースノートです。";
 "updates.installedNotes.unavailable" = "このビルドに同梱されているリリースノートが見つかりませんでした。";
