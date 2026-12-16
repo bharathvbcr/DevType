@@ -622,4 +622,33 @@ final class RTFDRichTextTests: XCTestCase {
         XCTAssertEqual(cleanup.failed, 0)
         XCTAssertFalse(richTextStore.packageExists(path: writtenPath))
     }
+
+    func testRTFDCompileReservesCountersOncePerOperationAcrossSpansAndThePlainExpansion() throws {
+        let suite = "devtype.rtfd.counter.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let counters = MacroCounterStore(defaults: defaults)
+        let context = MacroRenderContext(clipboardText: "", environment: MacroEnvironment(counters: counters))
+        let document = NSMutableAttributedString(string: "A %counter:n% ")
+        document.append(NSAttributedString(
+            string: "B %counter:n%",
+            attributes: [.font: NSFont.boldSystemFont(ofSize: 12)]
+        ))
+
+        // The engine renders the plain fallback for planning, then the pipeline compiles the
+        // document with the same operation context: the counter must advance once in total.
+        let plain = MacroRenderer.expand(content: document.string, context: context)
+        XCTAssertEqual(counters.value(for: "n"), 1)
+        let compiled = RTFDRichTextCompiler.compile(attributedString: document, context: context)
+        XCTAssertEqual(counters.value(for: "n"), 1)
+        XCTAssertEqual(compiled.plainText, plain.text)
+
+        // Without a caller context the document is still one operation.
+        _ = RTFDRichTextCompiler.compile(
+            attributedString: document,
+            environment: MacroEnvironment(counters: counters)
+        )
+        XCTAssertEqual(counters.value(for: "n"), 2)
+    }
 }
+

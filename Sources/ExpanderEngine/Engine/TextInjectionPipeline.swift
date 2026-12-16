@@ -3364,6 +3364,9 @@ public final class TextInjectionPipeline {
         }
 
         let clipboardArg = clipboardOverride
+        // One operation for the plain expansion below and a rich-text compile further down, so a
+        // counter or random value in an RTFD snippet is reserved once, not once per render.
+        let operationContext = renderContext ?? MacroRenderContext(clipboardText: clipboardArg ?? "")
         let rawTextToInject: String
         let keysToPress: [String]
         let literalRanges: [NSRange]
@@ -3390,7 +3393,8 @@ public final class TextInjectionPipeline {
                 content: snippet.replacementText,
                 fillValues: [:],
                 lookup: lookup,
-                clipboardText: clipboardArg
+                clipboardText: clipboardArg,
+                context: operationContext
             )
             if let failure = expanded.failure {
                 refuseInject(failure.message, path: "macroPreparation", swallowed: swallowed, completion: completion)
@@ -3455,7 +3459,7 @@ public final class TextInjectionPipeline {
                 fillValues: fillValues,
                 lookup: snippetLookup ?? { _ in nil },
                 clipboardText: clipboardArg,
-                context: renderContext,
+                context: operationContext,
                 caseShape: caseShape,
                 captures: captures
             )

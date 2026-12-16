@@ -83,6 +83,15 @@ public enum RTFDRichTextCompiler {
         let resolvedCaptures = captures.isEmpty ? (context?.captures ?? environment.regexCaptures) : captures
         let resolvedEnvironment = context?.environment ?? environment
 
+        // Every span renders inside one operation: the caller's (shared with its plain-text
+        // expansion of the same snippet) or one made here, so volatile values are reserved once.
+        let operationContext = context ?? MacroRenderContext(
+            clipboardText: resolvedClipboard,
+            now: resolvedNow,
+            environment: resolvedEnvironment,
+            captures: resolvedCaptures
+        )
+
         let segments = splitSegments(attributedString)
         let output = NSMutableAttributedString()
         var plainUTF16Offset = 0
@@ -137,12 +146,7 @@ public enum RTFDRichTextCompiler {
 
                         // Probe field count for this span so fill-in IDs stay globally aligned
                         // with `MacroRenderer.expand(content: plainTextFallback)`.
-                        let spanContext = MacroRenderContext(
-                            clipboardText: resolvedClipboard,
-                            now: resolvedNow,
-                            environment: resolvedEnvironment,
-                            captures: resolvedCaptures
-                        )
+                        let spanContext = operationContext.derivedForAnotherSource()
                         let probe = MacroRenderer.expand(
                             content: rawMacro,
                             fillValues: [:],
@@ -169,12 +173,6 @@ public enum RTFDRichTextCompiler {
                         if shiftedValues.isEmpty {
                             expanded = probe
                         } else {
-                            let evalContext = MacroRenderContext(
-                                clipboardText: resolvedClipboard,
-                                now: resolvedNow,
-                                environment: resolvedEnvironment,
-                                captures: resolvedCaptures
-                            )
                             expanded = MacroRenderer.expand(
                                 content: rawMacro,
                                 fillValues: shiftedValues,
@@ -183,7 +181,7 @@ public enum RTFDRichTextCompiler {
                                 now: resolvedNow,
                                 templateEngine: templateEngine,
                                 environment: resolvedEnvironment,
-                                context: evalContext,
+                                context: spanContext,
                                 caseShape: caseShape,
                                 captures: resolvedCaptures
                             )

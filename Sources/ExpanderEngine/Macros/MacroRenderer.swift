@@ -120,6 +120,23 @@ public final class MacroRenderContext {
         scoped.regexCaptures = resolvedCaptures
         self.environment = scoped
     }
+    private init(sharingOperationOf parent: MacroRenderContext) {
+        operationID = parent.operationID
+        now = parent.now
+        clipboardText = parent.clipboardText
+        selectedText = parent.selectedText
+        captures = parent.captures
+        environment = parent.environment
+    }
+
+    /// A context for rendering another piece of the same operation (one macro span of a rich-text
+    /// document). It keeps this operation's clock, clipboard, captures and volatile-value memo,
+    /// so a counter, UUID or random value resolves once per operation however many pieces render
+    /// it, and has its own source pin.
+    public func derivedForAnotherSource() -> MacroRenderContext {
+        MacroRenderContext(sharingOperationOf: self)
+    }
+
     func tokens(for source: String, lookup: (String) -> String?) -> Result<[MacroToken], MacroRenderFailure> {
         compileLock.lock()
         defer { compileLock.unlock() }
